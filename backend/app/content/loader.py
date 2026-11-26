@@ -95,6 +95,7 @@ class Topic:
     modules: list[Module]
     order: int = 100
     tags: list[str] = field(default_factory=list)
+    playground: dict[str, str] | None = None      # e.g. {"path": "/sql-playground", "label": "Open the SQL Playground"}
 
     def module(self, slug: str) -> Module | None:
         return next((m for m in self.modules if m.slug == slug), None)
@@ -243,6 +244,7 @@ class ContentRegistry:
                 modules=modules,
                 order=int(meta.get("order", 100)),
                 tags=meta.get("tags", []),
+                playground=meta.get("playground"),
             )
             topics[topic.slug] = topic
             log.info("Loaded topic %s with %d modules", topic.slug, len(modules))

@@ -1,0 +1,799 @@
+slug: aggregation-joins
+title: "Aggregation & Joins"
+subtitle: COUNT, SUM, AVG with GROUP BY and HAVING; inner, left, full, cross and self joins; anti-joins and the fan-out trap; UNION, INTERSECT, EXCEPT and conditional aggregation
+icon: layers
+color: "#00b4d8"
+description: >
+  Real questions span tables and summarise thousands of rows: revenue per month, customers who never ordered, the
+  best-selling category. Learn to group and aggregate, to join tables correctly (and spot the joins that silently
+  double your numbers), and to build pivot-style reports in a single query.
+outcomes:
+  - Summarise data with COUNT, SUM, AVG, MIN, MAX, GROUP BY and HAVING
+  - Combine tables with INNER, LEFT, FULL, CROSS and self joins
+  - Find missing relationships with anti-joins and avoid the fan-out double-counting bug
+  - Build reports with UNION/INTERSECT/EXCEPT and conditional aggregation (FILTER, CASE)
+
+sections:
+  - slug: aggregates
+    title: "Aggregates, GROUP BY & HAVING"
+    summary: COUNT(*) vs COUNT(column) vs COUNT(DISTINCT), SUM/AVG/MIN/MAX, grouping by one or more columns, HAVING vs WHERE, and rounding.
+    minutes: 18
+    content: |
+      # Aggregates, GROUP BY & HAVING 📊
+
+      ```example
+      **The Monday dashboard.** The CEO wants four numbers every week: orders placed, revenue, average order value and
+      the busiest country. Nobody exports 30,000 rows to a spreadsheet for that — an **aggregate query** collapses
+      many rows into one summary row per group, and it runs in the database, next to the data.
+      ```
+
+      ```definition
+      An **aggregate function** turns many rows into one value: `count`, `sum`, `avg`, `min`, `max` (plus `string_agg`,
+      `array_agg`, `bool_and`…). **GROUP BY** splits the rows into groups first, so you get one summary row *per group*.
+      Aggregates **ignore NULLs** (except `count(*)`, which counts rows).
+      ```
+
+      ```sql-run
+      SELECT count(*)            AS products,
+             count(DISTINCT category_id) AS categories_used,
+             min(price)          AS cheapest,
+             max(price)          AS priciest,
+             round(avg(price), 2) AS avg_price,
+             sum(stock)          AS units_in_stock
+      FROM products;
+      ```
+
+      ## COUNT has three meanings
+
+      ```sql-run
+      SELECT count(*)           AS rows,          -- every row
+             count(body)        AS with_text,     -- rows where body IS NOT NULL
+             count(DISTINCT product_id) AS products_reviewed
+      FROM reviews;
+      ```
+
+      ## One row per group
+
+      ```sql-run
+      SELECT country, count(*) AS customers
+      FROM customers
+      GROUP BY country
+      ORDER BY customers DESC, country;
+      ```
+
+      ```warning
+      Every column in `SELECT` must either be **in GROUP BY** or **inside an aggregate**. `SELECT country, name, count(*)
+      … GROUP BY country` fails: which of India's three names should Postgres show? (Exception: if you group by a
+      table's primary key, you may select its other columns — Postgres knows they're unique per group.)
+      ```
+
+      ## WHERE filters rows, HAVING filters groups
+
+      ```sql-run
+      -- statuses with more than 2 orders, ignoring cancelled ones
+      SELECT status, count(*) AS orders
+      FROM orders
+      WHERE status <> 'cancelled'     -- before grouping: which ROWS take part
+      GROUP BY status
+      HAVING count(*) > 2             -- after grouping: which GROUPS survive
+      ORDER BY orders DESC;
+      ```
+
+      ## Revenue: aggregate an expression
+
+      ```sql-run
+      SELECT order_id,
+             sum(quantity * unit_price) AS order_total,
+             sum(quantity)              AS items
+      FROM order_items
+      GROUP BY order_id
+      ORDER BY order_total DESC
+      LIMIT 5;
+      ```
+
+      ```sql-challenge
+      title: Products per category
+      task: Return **category_id** and the **number of products** in it, most products first (ties by category_id).
+      ordered: true
+      ---
+      SELECT category_id
+      FROM products
+      ---
+      SELECT category_id, count(*) FROM products GROUP BY category_id ORDER BY count(*) DESC, category_id;
+      ```
+
+      ```sql-challenge
+      title: Big baskets
+      task: |
+        Which orders contain **more than 2 items in total** (sum of quantity)? Return **order_id** and the **total
+        quantity**.
+      hint: GROUP BY order_id, then HAVING sum(quantity) > 2.
+      ---
+      SELECT order_id, sum(quantity)
+      FROM order_items
+      ---
+      SELECT order_id, sum(quantity) FROM order_items GROUP BY order_id HAVING sum(quantity) > 2;
+      ```
+
+      ```check
+      Q: You want countries with at least 2 customers. Where does the condition go?
+      - WHERE count(*) >= 2
+      * HAVING count(*) >= 2
+      - ORDER BY count(*) >= 2
+      - GROUP BY count(*) >= 2
+      > Aggregates are only known after grouping, so filter groups with HAVING.
+      ```
+    quiz:
+      - q: "`count(*)` vs `count(city)` on customers:"
+        options: ["count(*) counts all rows; count(city) skips NULL cities", "They're always equal", "count(city) counts distinct cities", "count(*) skips NULLs"]
+        answer: 0
+        explain: "14 vs 13 in ShopFlow."
+      - q: "Aggregates such as `avg` treat NULL values by..."
+        options: ["Ignoring them", "Counting them as 0", "Returning NULL for the whole result", "Raising an error"]
+        answer: 0
+        explain: "avg over non-NULL values only."
+      - q: "`SELECT country, name, count(*) FROM customers GROUP BY country` fails because..."
+        options: ["name is neither grouped nor aggregated", "count(*) needs a column", "GROUP BY must come first", "country is text"]
+        answer: 0
+        explain: "Which name per country? Ambiguous."
+      - q: "WHERE vs HAVING:"
+        options: ["WHERE filters rows before grouping; HAVING filters groups after", "They're the same", "HAVING runs first", "WHERE can use aggregates"]
+        answer: 0
+        explain: "Row filter vs group filter."
+      - q: "`count(DISTINCT product_id)` on reviews counts..."
+        options: ["How many different products have reviews", "All reviews", "Reviews per product", "Products without reviews"]
+        answer: 0
+        explain: "Unique non-NULL values."
+      - q: "Revenue per order is..."
+        options: ["sum(quantity * unit_price) GROUP BY order_id", "count(*) GROUP BY order_id", "sum(quantity) * sum(unit_price)", "max(unit_price)"]
+        answer: 0
+        explain: "Multiply per row, then sum."
+      - q: "`sum(price)` on an empty set of rows returns..."
+        options: ["NULL", "0", "An error", "An empty string"]
+        answer: 0
+        explain: "Use coalesce(sum(x), 0) if you want 0."
+      - q: "`GROUP BY country` with 11 countries returns how many rows?"
+        options: ["11", "14", "1", "Depends on ORDER BY"]
+        answer: 0
+        explain: "One row per group."
+      - q: "Which is valid?"
+        options: ["SELECT status, count(*) FROM orders GROUP BY status HAVING count(*) > 2", "SELECT status, count(*) FROM orders WHERE count(*) > 2 GROUP BY status", "SELECT status FROM orders HAVING status > 2", "SELECT count(*) GROUP BY status FROM orders"]
+        answer: 0
+        explain: "Aggregate conditions go in HAVING."
+      - q: "`round(avg(price), 2)` ..."
+        options: ["Averages, then rounds to 2 decimal places", "Rounds each price first", "Returns an integer", "Is invalid"]
+        answer: 0
+        explain: "Functions nest naturally."
+
+  - slug: inner-joins
+    title: "Joining Tables: INNER JOIN"
+    summary: How keys connect tables, INNER JOIN with ON, joining three or four tables, table aliases, ambiguous columns, and the fan-out trap that doubles totals.
+    minutes: 19
+    content: |
+      # INNER JOIN 🔗
+
+      ```example
+      **"Who bought what?"** The order table only knows `customer_id = 7`; the items table only knows `product_id = 1`.
+      The answer — "Grace Lee bought a ProBook 14 in March" — lives across **four** tables. Splitting data this way
+      (each fact once) is what keeps a database consistent; **joins** put it back together when you ask a question.
+      ```
+
+      ```definition
+      An **INNER JOIN** combines rows from two tables **where the ON condition is true** — usually a foreign key equal
+      to a primary key. Rows without a match on the other side are **dropped**. The result has the columns of both.
+      ```
+
+      ```sql-run
+      SELECT o.id AS order_id, o.status, c.name AS customer, c.country
+      FROM orders o
+      JOIN customers c ON c.id = o.customer_id      -- JOIN means INNER JOIN
+      ORDER BY o.id
+      LIMIT 8;
+      ```
+
+      `orders o` gives the table a short **alias**. When two tables have the same column name (`id`, `name`) you must
+      say which one you mean — `o.id` vs `c.id` — or Postgres says *column reference "id" is ambiguous*.
+
+      ## Joining a chain of tables
+
+      ```sql-run
+      SELECT o.id AS order_id, c.name AS customer, p.name AS product,
+             oi.quantity, oi.unit_price, oi.quantity * oi.unit_price AS line_total
+      FROM orders o
+      JOIN customers   c  ON c.id = o.customer_id
+      JOIN order_items oi ON oi.order_id = o.id
+      JOIN products    p  ON p.id = oi.product_id
+      WHERE c.name = 'Aisha Khan'
+      ORDER BY o.id;
+      ```
+
+      ```diagram
+      flowchart TB
+        C[customers] -- "c.id = o.customer_id" --> O[orders]
+        O -- "o.id = oi.order_id" --> OI[order_items]
+        OI -- "oi.product_id = p.id" --> P[products]
+        P -- "p.category_id = cat.id" --> CAT[categories]
+      ```
+
+      ## Join + aggregate = reports
+
+      ```sql-run
+      -- revenue per category (cancelled orders excluded)
+      SELECT cat.name AS category, sum(oi.quantity * oi.unit_price) AS revenue
+      FROM order_items oi
+      JOIN orders     o   ON o.id = oi.order_id AND o.status <> 'cancelled'
+      JOIN products   p   ON p.id = oi.product_id
+      JOIN categories cat ON cat.id = p.category_id
+      GROUP BY cat.name
+      ORDER BY revenue DESC;
+      ```
+
+      ## The fan-out trap 🪤
+
+      Joining a "one" row to its "many" rows **repeats** the one-side's values. Sum them after the join and you
+      count them several times:
+
+      ```sql-run
+      -- ❌ Each customer's wallet balance is repeated once per order → wrong total
+      SELECT c.name, sum(w.balance) AS credit, count(o.id) AS orders
+      FROM customers c
+      JOIN wallets w ON w.customer_id = c.id
+      JOIN orders  o ON o.customer_id = c.id
+      GROUP BY c.name ORDER BY c.name;
+
+      -- ✅ Aggregate the "many" side first (or don't join it at all)
+      SELECT c.name, w.balance AS credit,
+             (SELECT count(*) FROM orders o WHERE o.customer_id = c.id) AS orders
+      FROM customers c
+      JOIN wallets w ON w.customer_id = c.id
+      ORDER BY c.name;
+      ```
+
+      ```warning
+      Aisha has 50.00 store credit and 4 orders — the first query reports **200.00**. This bug ships to production
+      dashboards all the time. Whenever a total looks too high, check whether a join multiplied the rows.
+      ```
+
+      ```sql-challenge
+      title: Who reviewed what
+      task: Return the **customer name**, **product name** and **rating** for every review.
+      hint: reviews has customer_id and product_id — join customers and products.
+      ---
+      SELECT r.rating
+      FROM reviews r
+      ---
+      SELECT c.name, p.name, r.rating FROM reviews r JOIN customers c ON c.id = r.customer_id JOIN products p ON p.id = r.product_id;
+      ```
+
+      ```sql-challenge
+      title: Revenue by country
+      ordered: true
+      task: |
+        Total revenue (`quantity * unit_price`) per customer **country**, **excluding cancelled orders**, highest first.
+        Return **country** and **revenue**.
+      ---
+      SELECT c.country, sum(oi.quantity * oi.unit_price) AS revenue
+      FROM orders o
+      ---
+      SELECT c.country, sum(oi.quantity * oi.unit_price) AS revenue FROM orders o JOIN customers c ON c.id = o.customer_id JOIN order_items oi ON oi.order_id = o.id WHERE o.status <> 'cancelled' GROUP BY c.country ORDER BY revenue DESC;
+      ```
+
+      ```check
+      Q: An INNER JOIN between customers and orders returns Noah Smith (0 orders)…
+      - once, with NULL order columns
+      * not at all
+      - once per product
+      - only with DISTINCT
+      > Inner joins keep only rows with a match on both sides. LEFT JOIN keeps him.
+      ```
+
+      ```interview
+      **"Your revenue report doubled after you added a join. Why?"** — "Fan-out: joining a one-to-many relationship
+      repeats the 'one' side for every matching row, so any sum over the one side is multiplied. Fix it by aggregating
+      the many side in a subquery or CTE before joining, or by joining only what the aggregate needs."
+      ```
+    quiz:
+      - q: "An INNER JOIN returns rows..."
+        options: ["Where the ON condition matches on both sides", "From the left table only", "All combinations", "Without matches"]
+        answer: 0
+        explain: "Unmatched rows are dropped."
+      - q: "`column reference \"id\" is ambiguous` means..."
+        options: ["Two joined tables both have an id — qualify it (o.id / c.id)", "id doesn't exist", "id is NULL", "You need DISTINCT"]
+        answer: 0
+        explain: "Use table aliases."
+      - q: "The usual join condition between orders and customers is..."
+        options: ["c.id = o.customer_id", "c.id = o.id", "c.name = o.status", "o.customer_id > c.id"]
+        answer: 0
+        explain: "Foreign key = primary key."
+      - q: "`FROM orders o` — `o` is..."
+        options: ["A table alias", "A column", "A schema", "An index"]
+        answer: 0
+        explain: "Short name for the table."
+      - q: "To get product names on each order line you join..."
+        options: ["order_items to products on oi.product_id = p.id", "orders to products directly", "customers to products", "categories to orders"]
+        answer: 0
+        explain: "order_items holds product_id."
+      - q: "The fan-out trap is..."
+        options: ["A one-to-many join repeating 'one' side values so sums double", "A join that returns no rows", "An index problem", "A syntax error"]
+        answer: 0
+        explain: "Aggregate the many side first."
+      - q: "`JOIN` without a type keyword in Postgres means..."
+        options: ["INNER JOIN", "LEFT JOIN", "CROSS JOIN", "FULL JOIN"]
+        answer: 0
+        explain: "Default is inner."
+      - q: "Can you join more than two tables in one query?"
+        options: ["Yes — chain JOIN … ON clauses", "No, only two", "Only with UNION", "Only with subqueries"]
+        answer: 0
+        explain: "Joins compose."
+      - q: "Adding a filter on the joined table (e.g. `AND o.status <> 'cancelled'`) inside an INNER JOIN's ON..."
+        options: ["Has the same effect as putting it in WHERE", "Is a syntax error", "Keeps cancelled orders", "Turns it into a LEFT JOIN"]
+        answer: 0
+        explain: "For INNER joins ON and WHERE filters are equivalent (not for LEFT joins!)."
+      - q: "Revenue per category needs which tables?"
+        options: ["order_items, products and categories (plus orders to exclude cancelled)", "customers only", "categories only", "reviews and events"]
+        answer: 0
+        explain: "Follow the keys."
+
+  - slug: outer-joins
+    title: "LEFT, FULL, CROSS & Self Joins"
+    summary: LEFT JOIN to keep unmatched rows, anti-joins (who never ordered), the WHERE-vs-ON trap, FULL and CROSS joins, and self joins for referrals and managers.
+    minutes: 19
+    content: |
+      # LEFT, FULL, CROSS & self joins ↔️
+
+      ```example
+      **Win-back campaign.** Marketing wants to email every customer who signed up but **never ordered**. An inner
+      join can't find them — they have no order to match. A **LEFT JOIN** keeps every customer and fills the order
+      columns with NULL when there's no match; then "never ordered" is just `WHERE o.id IS NULL`.
+      ```
+
+      ```sql-run
+      SELECT c.name, o.id AS order_id, o.status
+      FROM customers c
+      LEFT JOIN orders o ON o.customer_id = c.id
+      ORDER BY c.id, o.id;
+      ```
+
+      ```definition
+      A **LEFT JOIN** returns every row from the left table; when no right-side row matches, the right side's
+      columns are **NULL**. Filtering for those NULLs gives an **anti-join** — rows that have **no** match:
+      customers without orders, products never sold, users who never logged in.
+      ```
+
+      ```sql-run
+      -- customers who never ordered
+      SELECT c.name, c.signup_date
+      FROM customers c
+      LEFT JOIN orders o ON o.customer_id = c.id
+      WHERE o.id IS NULL;
+
+      -- products never sold
+      SELECT p.name FROM products p
+      LEFT JOIN order_items oi ON oi.product_id = p.id
+      WHERE oi.order_id IS NULL;
+      ```
+
+      ## The WHERE-vs-ON trap ⚠️
+
+      ```sql-run
+      -- Goal: every customer with their count of DELIVERED orders (0 if none)
+      -- ❌ WHERE removes the NULL rows → customers with no delivered orders vanish
+      SELECT c.name, count(o.id) AS delivered
+      FROM customers c LEFT JOIN orders o ON o.customer_id = c.id
+      WHERE o.status = 'delivered'
+      GROUP BY c.name ORDER BY delivered, c.name;
+
+      -- ✅ Put conditions on the right table in ON
+      SELECT c.name, count(o.id) AS delivered
+      FROM customers c LEFT JOIN orders o ON o.customer_id = c.id AND o.status = 'delivered'
+      GROUP BY c.name ORDER BY delivered, c.name;
+      ```
+
+      The first query silently drops Mei Chen and Noah Smith. With a LEFT JOIN, conditions on the **right** table
+      belong in `ON`; conditions on the left table go in `WHERE`.
+
+      Also notice `count(o.id)` rather than `count(*)`: for Noah, the joined row exists (all NULLs on the order side),
+      so `count(*)` would say 1.
+
+      ## FULL and CROSS joins
+
+      ```sql-run
+      -- FULL JOIN: rows from both sides, matched where possible — great for reconciling two lists
+      SELECT w.customer_id AS wallet_owner, c.id AS customer_with_orders_in_june
+      FROM wallets w
+      FULL JOIN (SELECT DISTINCT customer_id AS id FROM orders WHERE ordered_at >= '2025-06-01') c
+             ON c.id = w.customer_id
+      ORDER BY 1, 2;
+
+      -- CROSS JOIN: every combination — e.g. a sizes × colours matrix
+      SELECT s.size, c.colour
+      FROM (VALUES ('S'), ('M'), ('L')) AS s(size)
+      CROSS JOIN (VALUES ('black'), ('white')) AS c(colour);
+      ```
+
+      ## Self joins: a table joined to itself
+
+      ```sql-run
+      -- who referred whom (customers.referred_by → customers.id)
+      SELECT c.name AS customer, r.name AS referred_by
+      FROM customers c
+      JOIN customers r ON r.id = c.referred_by;
+
+      -- every employee with their manager (LEFT so the CEO stays)
+      SELECT e.name, e.title, m.name AS manager
+      FROM employees e
+      LEFT JOIN employees m ON m.id = e.manager_id
+      ORDER BY m.name NULLS FIRST, e.name;
+      ```
+
+      ```sql-challenge
+      title: Win-back list
+      task: Return the **name** and **email** of customers who have **never placed an order**.
+      hint: LEFT JOIN orders, then keep rows where the order id IS NULL.
+      ---
+      SELECT c.name, c.email
+      FROM customers c
+      ---
+      SELECT c.name, c.email FROM customers c LEFT JOIN orders o ON o.customer_id = c.id WHERE o.id IS NULL;
+      ```
+
+      ```sql-challenge
+      title: Products without reviews
+      task: Return the **name** of every product that has **no reviews**.
+      ---
+      SELECT p.name FROM products p
+      ---
+      SELECT p.name FROM products p LEFT JOIN reviews r ON r.product_id = p.id WHERE r.id IS NULL;
+      ```
+
+      ```sql-challenge
+      title: Orders per customer, including zero
+      ordered: true
+      task: |
+        Every customer's **name** and **number of orders** (0 for none), most orders first, ties by name.
+      hint: LEFT JOIN, and count(o.id) — not count(*).
+      ---
+      SELECT c.name, count(*) AS orders
+      FROM customers c
+      LEFT JOIN orders o ON o.customer_id = c.id
+      GROUP BY c.name
+      ORDER BY orders DESC, c.name;
+      ---
+      SELECT c.name, count(o.id) AS orders FROM customers c LEFT JOIN orders o ON o.customer_id = c.id GROUP BY c.name ORDER BY orders DESC, c.name;
+      ```
+
+      ```check
+      Q: After LEFT JOIN orders, you add WHERE o.status = 'paid'. What happens to customers without orders?
+      - They stay with NULLs
+      * They're removed — NULL = 'paid' isn't true
+      - They're counted as paid
+      - Postgres raises an error
+      > Move the condition into ON to keep them.
+      ```
+    quiz:
+      - q: "A LEFT JOIN keeps..."
+        options: ["Every left-table row, with NULLs where the right side has no match", "Only matching rows", "Every right-table row", "Only unmatched rows"]
+        answer: 0
+        explain: "Left side is preserved."
+      - q: "An anti-join (rows with no match) is written as..."
+        options: ["LEFT JOIN … WHERE right.id IS NULL", "INNER JOIN … WHERE right.id IS NULL", "CROSS JOIN", "FULL JOIN … WHERE left.id = right.id"]
+        answer: 0
+        explain: "Or NOT EXISTS (next module)."
+      - q: "With a LEFT JOIN, a condition on the right table belongs in..."
+        options: ["ON (to keep unmatched left rows)", "WHERE", "GROUP BY", "ORDER BY"]
+        answer: 0
+        explain: "WHERE would filter out the NULL rows."
+      - q: "Counting orders per customer after a LEFT JOIN, use..."
+        options: ["count(o.id)", "count(*)", "sum(o.id)", "count(c.id)"]
+        answer: 0
+        explain: "count(*) counts the NULL-filled row as 1."
+      - q: "A FULL JOIN returns..."
+        options: ["All rows from both sides, matched where possible", "Only matches", "Only left rows", "Every combination"]
+        answer: 0
+        explain: "Left ∪ right with NULLs for gaps."
+      - q: "A CROSS JOIN of 3 sizes and 2 colours returns how many rows?"
+        options: ["6", "5", "3", "2"]
+        answer: 0
+        explain: "Every combination: 3 × 2."
+      - q: "A self join is..."
+        options: ["Joining a table to itself with two aliases", "A join without ON", "A join on the same column", "Not allowed"]
+        answer: 0
+        explain: "e.g. employees e JOIN employees m."
+      - q: "Listing every employee with their manager — why LEFT JOIN?"
+        options: ["So the CEO (manager_id NULL) isn't dropped", "It's faster", "INNER JOIN can't self-join", "To remove duplicates"]
+        answer: 0
+        explain: "The top of the tree has no manager."
+      - q: "Products never sold: which query?"
+        options: ["FROM products p LEFT JOIN order_items oi ON oi.product_id = p.id WHERE oi.order_id IS NULL", "FROM products p JOIN order_items oi ON oi.product_id = p.id WHERE oi.order_id IS NULL", "FROM order_items WHERE product_id IS NULL", "FROM products WHERE stock = 0"]
+        answer: 0
+        explain: "Left join + IS NULL."
+      - q: "RIGHT JOIN is..."
+        options: ["A LEFT JOIN with the tables swapped", "Faster than LEFT JOIN", "The same as INNER", "Deprecated"]
+        answer: 0
+        explain: "Most people just write LEFT JOIN."
+
+  - slug: sets-conditional
+    title: "Set Operations & Conditional Aggregation"
+    summary: UNION vs UNION ALL, INTERSECT and EXCEPT, FILTER and CASE inside aggregates, and one-query pivot reports.
+    minutes: 16
+    content: |
+      # Set operations & conditional aggregation 🧮
+
+      ```example
+      **The weekly status board.** Operations wants one row per month with columns: delivered, shipped, open and
+      cancelled orders. You *could* run four queries and paste them together — or count conditionally in one pass.
+      ```
+
+      ## Conditional aggregation with FILTER
+
+      ```sql-run
+      SELECT date_trunc('month', ordered_at)::date                AS month,
+             count(*)                                              AS orders,
+             count(*) FILTER (WHERE status = 'delivered')          AS delivered,
+             count(*) FILTER (WHERE status IN ('pending','paid','shipped')) AS open,
+             count(*) FILTER (WHERE status = 'cancelled')          AS cancelled
+      FROM orders
+      GROUP BY 1
+      ORDER BY 1;
+      ```
+
+      ```definition
+      **FILTER (WHERE …)** limits which rows a single aggregate sees — so one query can compute many
+      conditional counts and sums side by side (a **pivot**). The portable spelling is `sum(CASE WHEN … THEN 1 ELSE 0
+      END)`, which works in every database.
+      ```
+
+      ```sql-run
+      -- the same idea with CASE, plus share of revenue with a coupon
+      SELECT c.country,
+             sum(oi.quantity * oi.unit_price)                                            AS revenue,
+             sum(CASE WHEN o.coupon IS NOT NULL THEN oi.quantity * oi.unit_price ELSE 0 END) AS with_coupon
+      FROM orders o
+      JOIN customers c    ON c.id = o.customer_id
+      JOIN order_items oi ON oi.order_id = o.id
+      WHERE o.status <> 'cancelled'
+      GROUP BY c.country
+      ORDER BY revenue DESC;
+      ```
+
+      `GROUP BY 1` means "group by the first SELECT column" — handy for long expressions.
+
+      ## UNION, INTERSECT, EXCEPT
+
+      Set operations stack the results of two queries with the **same number of columns** (and compatible types):
+
+      | Operator | Returns | Duplicates |
+      |---|---|---|
+      | `UNION` | rows in either query | removed (costs a sort/hash) |
+      | `UNION ALL` | rows in either query | **kept** — faster; use it when you know there are none |
+      | `INTERSECT` | rows in both | removed |
+      | `EXCEPT` | rows in the first but not the second | removed |
+
+      ```sql-run
+      -- one contact list from two sources
+      SELECT name, 'customer' AS kind FROM customers WHERE country = 'Germany'
+      UNION ALL
+      SELECT name, 'employee' FROM employees WHERE department = 'Sales'
+      ORDER BY kind, name;
+
+      -- customers who reviewed something AND ordered in June
+      SELECT customer_id FROM reviews
+      INTERSECT
+      SELECT customer_id FROM orders WHERE ordered_at >= '2025-06-01'
+      ORDER BY 1;
+
+      -- customers with a wallet but no orders since May
+      SELECT customer_id FROM wallets
+      EXCEPT
+      SELECT customer_id FROM orders WHERE ordered_at >= '2025-05-01'
+      ORDER BY 1;
+      ```
+
+      ```sql-challenge
+      title: Status board
+      task: |
+        One row per **status** with two columns: the **number of orders** and how many of them **used a coupon**.
+      hint: count(*) and count(*) FILTER (WHERE coupon IS NOT NULL) — or count(coupon).
+      ---
+      SELECT status, count(*)
+      FROM orders
+      GROUP BY status;
+      ---
+      SELECT status, count(*), count(*) FILTER (WHERE coupon IS NOT NULL) FROM orders GROUP BY status;
+      ```
+
+      ```sql-challenge
+      title: Everyone named in ShopFlow
+      task: Return a single column with the **names of all customers and all employees**, without duplicates.
+      ---
+      SELECT name FROM customers
+      ---
+      SELECT name FROM customers UNION SELECT name FROM employees;
+      ```
+
+      ```check
+      Q: You combine two lists that can't overlap and want it fast. Use…
+      - UNION
+      * UNION ALL
+      - INTERSECT
+      - EXCEPT
+      > UNION removes duplicates (extra work); UNION ALL just appends.
+      ```
+    quiz:
+      - q: "`count(*) FILTER (WHERE status = 'paid')` counts..."
+        options: ["Only rows where status = 'paid'", "All rows", "Distinct statuses", "Paid groups"]
+        answer: 0
+        explain: "FILTER restricts one aggregate."
+      - q: "The portable equivalent of `sum(x) FILTER (WHERE c)` is..."
+        options: ["sum(CASE WHEN c THEN x ELSE 0 END)", "sum(x) WHERE c", "sumif(x, c)", "count(c)"]
+        answer: 0
+        explain: "CASE inside the aggregate."
+      - q: "UNION vs UNION ALL:"
+        options: ["UNION removes duplicates; UNION ALL keeps them and is faster", "UNION ALL removes duplicates", "They're identical", "UNION ALL sorts"]
+        answer: 0
+        explain: "Dedup costs time."
+      - q: "Queries combined with UNION must have..."
+        options: ["The same number of columns with compatible types", "The same table", "The same WHERE", "Identical column names"]
+        answer: 0
+        explain: "Names come from the first query."
+      - q: "`A EXCEPT B` returns..."
+        options: ["Rows in A that aren't in B", "Rows in both", "Rows in B only", "All rows"]
+        answer: 0
+        explain: "Set difference."
+      - q: "`A INTERSECT B` returns..."
+        options: ["Rows present in both A and B", "Rows in either", "Rows in A only", "Duplicates only"]
+        answer: 0
+        explain: "Set intersection."
+      - q: "`GROUP BY 1` means..."
+        options: ["Group by the first column in SELECT", "Group everything into one row", "Group by the number 1", "Group by the primary key"]
+        answer: 0
+        explain: "Positional reference."
+      - q: "A pivot report (one column per status) in a single query uses..."
+        options: ["Conditional aggregation (FILTER or CASE)", "Four separate queries", "A CROSS JOIN", "UNION ALL only"]
+        answer: 0
+        explain: "Count conditionally in one pass."
+      - q: "ORDER BY in a UNION query applies to..."
+        options: ["The combined result (write it once, at the end)", "Only the first query", "Only the second query", "Nothing"]
+        answer: 0
+        explain: "Sort the final set."
+      - q: "`count(coupon)` on orders gives..."
+        options: ["The number of orders with a non-NULL coupon", "Distinct coupons", "All orders", "0"]
+        answer: 0
+        explain: "count(col) skips NULLs."
+
+test:
+  title: "Module 2 test: The Quarterly Business Review"
+  summary: 15 questions on aggregations and joins over ShopFlow — compute the numbers, find the bugs in report queries.
+  pass_mark: 70
+  intro: |
+    Finance is preparing the quarterly review and sends you their draft queries. All questions use the ShopFlow
+    dataset — try anything in the [SQL Playground](/sql-playground).
+
+    Useful facts: 14 customers (Noah Smith has **no orders**), 30 orders (3 **cancelled**), 45 order lines.
+    Aisha Khan has **4 orders** and **50.00** in her wallet. Revenue means `sum(quantity * unit_price)`.
+  questions:
+    - q: "How many rows does this return?"
+      code: |
+        SELECT c.name, count(o.id)
+        FROM customers c
+        LEFT JOIN orders o ON o.customer_id = c.id
+        GROUP BY c.name;
+      code_lang: sql
+      options: ["14", "13", "30", "11"]
+      answer: 0
+      explain: "One row per customer — the LEFT JOIN keeps Noah with a count of 0."
+      check_sql: "SELECT count(*) FROM (SELECT c.name FROM customers c LEFT JOIN orders o ON o.customer_id = c.id GROUP BY c.name) t"
+    - q: "Same query with an INNER JOIN — how many rows?"
+      code: |
+        SELECT c.name, count(o.id)
+        FROM customers c
+        JOIN orders o ON o.customer_id = c.id
+        GROUP BY c.name;
+      code_lang: sql
+      options: ["13", "14", "30", "1"]
+      answer: 0
+      explain: "Noah has no orders, so the inner join drops him."
+      check_sql: "SELECT count(*) FROM (SELECT c.name FROM customers c JOIN orders o ON o.customer_id = c.id GROUP BY c.name) t"
+    - q: "What does the draft report say Aisha's store credit is?"
+      code: |
+        SELECT c.name, sum(w.balance) AS credit
+        FROM customers c
+        JOIN wallets w ON w.customer_id = c.id
+        JOIN orders  o ON o.customer_id = c.id
+        WHERE c.name = 'Aisha Khan'
+        GROUP BY c.name;
+      code_lang: sql
+      options: ["200.00", "50.00", "4", "250.00"]
+      answer: 0
+      explain: "Fan-out: 50.00 repeated for each of her 4 orders."
+      check_sql: "SELECT sum(w.balance) FROM customers c JOIN wallets w ON w.customer_id = c.id JOIN orders o ON o.customer_id = c.id WHERE c.name = 'Aisha Khan'"
+    - q: "Total revenue across **non-cancelled** orders is:"
+      code: |
+        SELECT sum(oi.quantity * oi.unit_price)
+        FROM order_items oi JOIN orders o ON o.id = oi.order_id
+        WHERE o.status <> 'cancelled';
+      code_lang: sql
+      options: ["9567.46", "11075.45", "1507.99", "9067.46"]
+      answer: 0
+      explain: "11075.45 includes the 3 cancelled orders."
+      check_sql: "SELECT sum(oi.quantity * oi.unit_price) FROM order_items oi JOIN orders o ON o.id = oi.order_id WHERE o.status <> 'cancelled'"
+    - q: "This query is meant to list every customer with their number of **delivered** orders (0 if none). How many rows does it return?"
+      code: |
+        SELECT c.name, count(o.id)
+        FROM customers c
+        LEFT JOIN orders o ON o.customer_id = c.id
+        WHERE o.status = 'delivered'
+        GROUP BY c.name;
+      code_lang: sql
+      options: ["12", "14", "13", "19"]
+      answer: 0
+      explain: "WHERE drops customers with no delivered order (Mei and Noah) — move the condition into ON."
+      check_sql: "SELECT count(*) FROM (SELECT c.name FROM customers c LEFT JOIN orders o ON o.customer_id = c.id WHERE o.status = 'delivered' GROUP BY c.name) t"
+    - q: "Which country has the most customers?"
+      options: ["India", "Germany", "UK", "USA"]
+      answer: 0
+      explain: "India has 3."
+      check_sql: "SELECT country FROM customers GROUP BY country ORDER BY count(*) DESC LIMIT 1"
+    - q: "What's the average review rating, rounded to 2 decimals?"
+      code: |
+        SELECT round(avg(rating), 2) FROM reviews;
+      code_lang: sql
+      options: ["4.19", "4.20", "4.00", "3.75"]
+      answer: 0
+      explain: "67 / 16 = 4.1875 → 4.19."
+      check_sql: "SELECT round(avg(rating), 2) FROM reviews"
+    - q: "How many products have **never** been ordered?"
+      code: |
+        SELECT count(*) FROM products p
+        LEFT JOIN order_items oi ON oi.product_id = p.id
+        WHERE oi.order_id IS NULL;
+      code_lang: sql
+      options: ["1", "0", "2", "14"]
+      answer: 0
+      explain: "Only the discontinued Retro Phone."
+      check_sql: "SELECT count(*) FROM products p LEFT JOIN order_items oi ON oi.product_id = p.id WHERE oi.order_id IS NULL"
+    - q: "Which category earned the most revenue (non-cancelled orders)?"
+      options: ["Laptops", "Kitchen", "Headphones", "Programming"]
+      answer: 0
+      explain: "Three laptop sales over 1,000 each dominate."
+      check_sql: "SELECT cat.name FROM order_items oi JOIN orders o ON o.id = oi.order_id AND o.status <> 'cancelled' JOIN products p ON p.id = oi.product_id JOIN categories cat ON cat.id = p.category_id GROUP BY cat.name ORDER BY sum(oi.quantity * oi.unit_price) DESC LIMIT 1"
+    - q: "How many customers were referred by another customer?"
+      code: |
+        SELECT count(*) FROM customers c JOIN customers r ON r.id = c.referred_by;
+      code_lang: sql
+      options: ["7", "6", "5", "14"]
+      answer: 0
+      explain: "Customers 3, 5, 6, 8, 10, 11 and 13 — the self join drops everyone whose referred_by is NULL."
+      check_sql: "SELECT count(*) FROM customers c JOIN customers r ON r.id = c.referred_by"
+    - q: "Which query returns statuses having **more than 2** orders?"
+      options: ["SELECT status FROM orders GROUP BY status HAVING count(*) > 2", "SELECT status FROM orders WHERE count(*) > 2 GROUP BY status", "SELECT status FROM orders GROUP BY status WHERE count(*) > 2", "SELECT DISTINCT status FROM orders LIMIT 2"]
+      answer: 0
+      explain: "Group conditions go in HAVING, after GROUP BY."
+    - q: "How many rows does this return?"
+      code: |
+        SELECT customer_id FROM reviews
+        UNION
+        SELECT customer_id FROM wallets;
+      code_lang: sql
+      options: ["12", "21", "16", "5"]
+      answer: 0
+      explain: "UNION removes duplicates: the distinct customers in either list."
+      check_sql: "SELECT count(*) FROM (SELECT customer_id FROM reviews UNION SELECT customer_id FROM wallets) t"
+    - q: "And with `UNION ALL` instead?"
+      options: ["21", "12", "16", "5"]
+      answer: 0
+      explain: "16 reviews + 5 wallets, duplicates kept."
+      check_sql: "SELECT count(*) FROM (SELECT customer_id FROM reviews UNION ALL SELECT customer_id FROM wallets) t"
+    - q: "How many **delivered** orders used a coupon?"
+      code: |
+        SELECT count(*) FILTER (WHERE coupon IS NOT NULL)
+        FROM orders WHERE status = 'delivered';
+      code_lang: sql
+      options: ["7", "9", "19", "3"]
+      answer: 0
+      explain: "Two coupon orders are still paid/pending (SUMMER15)."
+      check_sql: "SELECT count(*) FILTER (WHERE coupon IS NOT NULL) FROM orders WHERE status = 'delivered'"
+    - q: "Why does `count(*)` report **1** order for Noah in a LEFT JOIN report, while `count(o.id)` reports 0?"
+      options: ["The LEFT JOIN produces one row for him with NULL order columns; count(*) counts that row", "Noah has one cancelled order", "count(*) ignores NULLs", "It's a Postgres bug"]
+      answer: 0
+      explain: "count(column) skips NULLs; count(*) counts rows."

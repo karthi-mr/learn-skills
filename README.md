@@ -305,6 +305,42 @@ A short course: 6 modules · 25 sections · 250 quiz questions · **6 module tes
 Real-world stories include the Facebook 2021 BGP outage, Dyn/Mirai, Equifax, Target, Colonial Pipeline, WannaCry,
 NotPetya at Maersk, Heartbleed, DigiNotar, MOVEit, British Airways, Capital One, Log4Shell and more.
 
+## 🐘 The SQL & PostgreSQL course
+
+A course with a real database in the browser: 6 modules · 24 sections · 240 quiz questions · **6 module tests**
+(90 scenario questions) · **96 runnable SQL blocks** · **37 graded query challenges** — no projects.
+
+| # | Module | Sections | Module test (15 questions on a scenario) |
+|---|---|---|---|
+| 1 | SQL Foundations | relational model & ShopFlow, WHERE/AND/OR/LIKE/NULL, ORDER BY/LIMIT/DISTINCT ON & evaluation order, types/casting/COALESCE/CASE | The Monday Morning Questions |
+| 2 | Aggregation & Joins | aggregates/GROUP BY/HAVING, INNER JOIN & the fan-out trap, LEFT/FULL/CROSS/self joins & anti-joins, UNION/INTERSECT/EXCEPT & FILTER pivots | The Quarterly Business Review |
+| 3 | Subqueries, CTEs & Window Functions | EXISTS & the NOT IN NULL trap, LATERAL, CTEs & recursive org charts, ranking/running totals/LAG, dates/time zones/gap-free series/text | The Analytics Deep Dive |
+| 4 | Designing Tables & Changing Data | DDL & constraints, normalization & relationships, INSERT/UPDATE/DELETE/RETURNING/upserts, transactions, isolation & row locks | The Checkout Incident Review |
+| 5 | Indexes & Query Performance | heap pages & scans, B-tree/composite/partial/expression/covering/GIN, reading EXPLAIN ANALYZE, SARGable filters/keyset pagination/N+1 | The Slow Dashboard (a real plan) |
+| 6 | PostgreSQL Power Features & Production | JSONB/arrays/full-text search, views/materialized views/functions/triggers, roles/RLS/SQL injection, MVCC/VACUUM/backups/replicas/pooling/migrations | Production Readiness Review |
+
+**How the database runs.** Lessons use [PGlite](https://pglite.dev) — real PostgreSQL 18 compiled to WebAssembly —
+inside a Web Worker in the learner's browser (`frontend/src/lib/sqlWorker.js`). Nothing reaches the server, so
+learners can DROP, UPDATE and experiment freely; a query running longer than 10 s (15 s in the Playground) is
+stopped by restarting the worker. The ~5 MB engine downloads only when a SQL block is first run. The CSP allows
+`'wasm-unsafe-eval'` for this.
+
+- **The dataset** (`frontend/src/lib/sqlDatasets.js`): ShopFlow — 14 customers, an 8-node category tree, 14 products
+  (with tag arrays), 30 orders / 45 lines, 16 reviews, 14 JSONB events, wallets and a 12-person org chart.
+- **` ```sql-run `** — an editable query; every Run starts from a fresh copy of the dataset and statements run one
+  by one like `psql` (so `BEGIN … COMMIT` works). Leading `-- @db none` uses an empty database, `-- @title …` names
+  the block, `-- @expect error` marks a block that fails on purpose.
+- **` ```sql-challenge `** — a graded exercise: header lines `title:`, `task:` (markdown), optional `hint:`,
+  `ordered: true` and `db: none`; then `---`, the starter SQL, `---`, the reference solution. The learner's last
+  result table is compared with the solution's (column names ignored, numbers compared by value, row order only
+  when `ordered`). Solved challenges are remembered in the browser.
+- **SQL Playground** (`/sql-playground`, linked from the topic page via `playground:` in `topic.yaml`): a persistent
+  scratch database with a schema browser, sample queries, history and reset.
+- **Module tests** may give a question a `check_sql:` — the verifier runs it and checks the marked answer.
+
+`cd frontend && npm run test:sql` runs every sql-run block, every challenge (the solution must return rows and the
+starter must not already be correct) and every `check_sql` against real PostgreSQL. CI runs it on every push.
+
 ## 🏗️ The System Design course
 
 12 modules · 72 sections · 720 quiz questions · 12 graded projects · every lesson explains ideas through real companies

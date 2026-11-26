@@ -1,0 +1,736 @@
+slug: performance
+title: "Indexes & Query Performance"
+subtitle: How PostgreSQL stores rows in pages, sequential vs index scans, B-tree, composite, partial, expression, covering and GIN indexes, reading EXPLAIN ANALYZE, join algorithms, and fixing slow queries (SARGable filters, keyset pagination, N+1, statistics, VACUUM)
+icon: gauge
+color: "#f59e0b"
+description: >
+  A query that takes 3 ms on your laptop can take 30 seconds on a production table with 50 million rows. Learn what
+  Postgres actually does to answer a query, how indexes change that, how to read a query plan like a detective, and
+  the handful of fixes that solve most real slow-query incidents.
+outcomes:
+  - Explain heap pages, sequential scans and why index lookups are fast
+  - Choose B-tree, composite, partial, expression, covering and GIN indexes — and know their write cost
+  - Read EXPLAIN / EXPLAIN ANALYZE output and spot bad estimates and expensive nodes
+  - Fix slow queries with SARGable predicates, keyset pagination, fewer round trips and fresh statistics
+
+sections:
+  - slug: storage
+    title: "How PostgreSQL Finds Your Rows"
+    summary: Tables as heaps of 8 KB pages, sequential scans, what an index is, selectivity, and why the planner sometimes ignores your index.
+    minutes: 17
+    content: |
+      # How PostgreSQL finds your rows 🔍
+
+      ```example
+      **The 9 AM slowdown.** A support dashboard looks up orders by customer email. It was instant at launch; two years
+      and 40 million orders later every search takes 25 seconds and the CPU sits at 100% each morning. Nothing in the
+      code changed — the data grew, and without an index Postgres has to read **every** row to find a handful.
+      ```
+
+      ```definition
+      A table is stored as a **heap**: an unordered pile of **8 KB pages**, each holding many rows. With no other
+      help, finding rows means a **sequential scan** — read every page, test every row. An **index** is a separate,
+      sorted structure (usually a **B-tree**) that maps values to row locations, so Postgres can jump straight to the
+      few pages that matter.
+      ```
+
+      Let's build a realistically big table — 300,000 page views — and time a lookup without and with an index:
+
+      ```sql-run
+      CREATE TABLE page_views AS
+      SELECT g AS id,
+             (g % 20000) + 1                         AS user_id,
+             (ARRAY['/', '/products', '/cart', '/checkout'])[1 + g % 4] AS path,
+             timestamptz '2025-01-01' + g * interval '1 minute' AS at
+      FROM generate_series(1, 300000) AS g;
+      ANALYZE page_views;
+
+      SELECT pg_size_pretty(pg_relation_size('page_views')) AS table_size,
+             pg_relation_size('page_views') / 8192          AS pages;
+
+      EXPLAIN ANALYZE SELECT * FROM page_views WHERE user_id = 4242;
+      ```
+
+      The plan says **Seq Scan** and *Rows Removed by Filter: 299985*: Postgres read the whole table to return 15 rows.
+      Now add an index:
+
+      ```sql-run
+      CREATE TABLE page_views AS
+      SELECT g AS id, (g % 20000) + 1 AS user_id, timestamptz '2025-01-01' + g * interval '1 minute' AS at
+      FROM generate_series(1, 300000) AS g;
+      CREATE INDEX page_views_user_id_idx ON page_views (user_id);
+      ANALYZE page_views;
+
+      EXPLAIN ANALYZE SELECT * FROM page_views WHERE user_id = 4242;
+      SELECT pg_size_pretty(pg_relation_size('page_views_user_id_idx')) AS index_size;
+      ```
+
+      The plan switches to an **Index Scan** or **Bitmap Index Scan**, and the execution time drops by an order of
+      magnitude. On 40 million rows the difference is seconds versus milliseconds.
+
+      ## How a B-tree lookup works
+
+      ```diagram
+      flowchart TB
+        R["root: … 5000 | 10000 | 15000 …"] --> A["branch: 4000 | 4200 | 4400"]
+        A --> L["leaf: 4241 → (page 31, row 7) · 4242 → (page 12, row 3), (page 212, row 9) …"]
+        L --> H[("heap pages: read only these")]
+      ```
+
+      A B-tree is shallow — even a billion entries are only 4–5 levels deep — so a lookup touches a handful of pages
+      instead of every page.
+
+      ## Selectivity: when the index isn't worth it
+
+      ```sql-run
+      CREATE TABLE page_views AS
+      SELECT g AS id, (ARRAY['/', '/products', '/cart', '/checkout'])[1 + g % 4] AS path
+      FROM generate_series(1, 300000) AS g;
+      CREATE INDEX ON page_views (path);
+      ANALYZE page_views;
+      -- 25% of rows match: a Bitmap scan — collect matching row locations from the index, then read pages in order
+      EXPLAIN SELECT * FROM page_views WHERE path = '/cart';
+      -- 75% of rows match: the index isn't worth it any more → Seq Scan
+      EXPLAIN SELECT * FROM page_views WHERE path IN ('/', '/products', '/cart');
+      ```
+
+      Postgres changes strategy as more rows match: a handful → **Index Scan**; a sizeable slice → **Bitmap
+      Heap Scan** (index first, then each needed page once, in physical order); most of the table → **Seq Scan**,
+      because reading every page in order is cheaper than jumping around for nearly all of them.
+
+      ```tip
+      The planner is **cost-based**: it estimates how many rows match (from statistics gathered by `ANALYZE`) and
+      picks the cheapest plan. Indexes win for **selective** conditions (few matching rows); for a large fraction of
+      the table a sequential scan is genuinely faster. "Postgres ignored my index" is often the right call.
+      ```
+
+      ```check
+      Q: A query returns 3 rows out of 10 million and runs a Seq Scan. Most likely fix?
+      - Add more RAM
+      * Add an index on the filtered column
+      - Use LIMIT
+      - Rewrite it with a CTE
+      > Selective lookups are exactly what B-tree indexes are for.
+      ```
+
+      ```flashcards
+      Heap :: The table's unordered pages of rows
+      Page :: 8 KB block — the unit Postgres reads and caches
+      Seq Scan :: Read every page and test every row
+      Selectivity :: The fraction of rows a condition matches — low = index-friendly
+      ```
+    quiz:
+      - q: "PostgreSQL stores table rows in..."
+        options: ["8 KB pages of an unordered heap", "One file per row", "Sorted order by primary key", "Memory only"]
+        answer: 0
+        explain: "The heap isn't sorted."
+      - q: "A sequential scan..."
+        options: ["Reads every page of the table", "Uses an index", "Reads only the first page", "Sorts the table"]
+        answer: 0
+        explain: "Fine for small tables or big fractions."
+      - q: "A B-tree index helps because..."
+        options: ["It's sorted and shallow, so a lookup reads a few pages", "It stores the whole table twice", "It compresses the table", "It caches results"]
+        answer: 0
+        explain: "Logarithmic lookups."
+      - q: "`Rows Removed by Filter: 299985` in a plan means..."
+        options: ["Postgres read ~300k rows and threw almost all away — a missing index?", "Rows were deleted", "An error", "The index removed them"]
+        answer: 0
+        explain: "Lots of wasted work."
+      - q: "Why might Postgres choose a Seq Scan even with an index?"
+        options: ["The condition matches a large fraction of rows, so scanning is cheaper", "Indexes are disabled by default", "It's a bug", "Indexes only work on primary keys"]
+        answer: 0
+        explain: "Cost-based planning."
+      - q: "The planner's row estimates come from..."
+        options: ["Statistics collected by ANALYZE (and autovacuum)", "Counting every time", "The application", "Indexes only"]
+        answer: 0
+        explain: "Stale stats → bad plans."
+      - q: "A B-tree with a billion entries is about how deep?"
+        options: ["4–5 levels", "1,000 levels", "30 levels", "1 level"]
+        answer: 0
+        explain: "Very high fan-out per page."
+      - q: "`pg_relation_size('t')` returns..."
+        options: ["The table's size on disk in bytes", "Row count", "Number of indexes", "Column count"]
+        answer: 0
+        explain: "pg_size_pretty makes it readable."
+      - q: "Selectivity of `path = '/cart'` when 25% of rows match is..."
+        options: ["Low selectivity — not index-friendly", "High selectivity", "Irrelevant", "Always index-friendly"]
+        answer: 0
+        explain: "Few matches = selective."
+      - q: "Is an index used automatically once created?"
+        options: ["Yes, whenever the planner estimates it's cheaper", "Only with a hint", "Only after a restart", "Only for primary keys"]
+        answer: 0
+        explain: "No query changes needed."
+
+  - slug: indexes
+    title: "Choosing the Right Index"
+    summary: B-tree basics, composite indexes and column order, partial, expression, unique and covering (INCLUDE) indexes, GIN for JSONB/arrays/text, BRIN, and the write cost of every index.
+    minutes: 20
+    content: |
+      # Choosing the right index 🗂️
+
+      ```example
+      **"Just index every column."** A team adds 14 indexes to their orders table to make every dashboard fast. Reads
+      get quicker — and checkout gets slower, because each INSERT now updates 15 structures, and the indexes take more
+      disk than the table. Good indexing means a few indexes that match **real query patterns**.
+      ```
+
+      ## Composite indexes: column order matters
+
+      An index on `(customer_id, ordered_at)` is sorted by customer first, then by time within each customer — like a
+      phone book sorted by last name, then first name.
+
+      ```sql-run
+      CREATE TABLE big_orders AS
+      SELECT g AS id, (g % 50000) + 1 AS customer_id,
+             (ARRAY['pending','paid','shipped','delivered'])[1 + g % 4] AS status,
+             timestamptz '2024-01-01' + (g % 500) * interval '1 day' AS ordered_at
+      FROM generate_series(1, 300000) AS g;
+      CREATE INDEX big_orders_cust_time ON big_orders (customer_id, ordered_at);
+      ANALYZE big_orders;
+
+      -- ✅ uses the index: leading column given
+      EXPLAIN SELECT * FROM big_orders WHERE customer_id = 42 ORDER BY ordered_at DESC LIMIT 5;
+      -- ❌ can't use it efficiently: only the second column is filtered
+      EXPLAIN SELECT * FROM big_orders WHERE ordered_at >= '2025-05-01';
+      ```
+
+      ```definition
+      The **leftmost-prefix rule**: a composite B-tree index on `(a, b, c)` helps queries that filter on `a`, on
+      `a and b`, or on `a, b and c` — and can also deliver rows sorted by them. A filter on `b` alone usually can't use
+      it. Put equality columns first and the range/sort column last.
+      ```
+
+      ## Partial, expression and unique indexes
+
+      ```sql-run
+      CREATE TABLE big_orders AS
+      SELECT g AS id, CASE WHEN g % 100 = 0 THEN 'pending' ELSE 'delivered' END AS status,     -- 1% pending
+             'User' || g || '@Example.com' AS email
+      FROM generate_series(1, 300000) AS g;
+      -- partial: index only the 1% of rows the app keeps asking about ("open orders")
+      CREATE INDEX big_orders_pending ON big_orders (id) WHERE status = 'pending';
+      -- expression: index what the query computes (case-insensitive email lookup)
+      CREATE INDEX big_orders_email_lower ON big_orders (lower(email));
+      ANALYZE big_orders;
+
+      EXPLAIN SELECT id FROM big_orders WHERE status = 'pending';
+      EXPLAIN SELECT id FROM big_orders WHERE lower(email) = 'user4242@example.com';
+      SELECT indexname, pg_size_pretty(pg_relation_size(indexname::regclass)) AS size
+      FROM pg_indexes WHERE tablename = 'big_orders';
+      ```
+
+      Notice how small the partial index is. A **unique index** (`CREATE UNIQUE INDEX … ON users (lower(email))`)
+      also enforces a rule — here, that emails are unique regardless of case.
+
+      ## Covering indexes: answer from the index alone
+
+      ```sql
+      CREATE INDEX orders_customer_covering ON orders (customer_id) INCLUDE (status, ordered_at);
+      -- SELECT status, ordered_at FROM orders WHERE customer_id = 42
+      -- → "Index Only Scan": no trip to the heap at all
+      ```
+
+      ## Beyond B-tree
+
+      | Index type | Good for | Example |
+      |---|---|---|
+      | **B-tree** (default) | `=`, `<`, `>`, `BETWEEN`, `ORDER BY`, prefix `LIKE 'abc%'` | ids, emails, timestamps |
+      | **GIN** | "contains" on many values per row | `jsonb @>`, arrays `@>`/`&&`, full-text search |
+      | **GiST / SP-GiST** | geometry, ranges, nearest-neighbour | PostGIS, `tsrange` overlap |
+      | **BRIN** | huge, naturally ordered tables | append-only logs by time — tiny index |
+      | **Hash** | equality only | rarely better than B-tree |
+
+      ```sql-run
+      -- GIN on an array column: products tagged 'work'
+      CREATE INDEX products_tags_gin ON products USING gin (tags);
+      SET enable_seqscan = off;            -- tiny table: force the index so we can see it in the plan
+      EXPLAIN SELECT name FROM products WHERE tags @> ARRAY['work'];
+      ```
+
+      ```warning
+      Every index costs: **disk**, **RAM** for caching it, and **slower writes** (each INSERT/UPDATE/DELETE maintains
+      every index). Find unused ones with `pg_stat_user_indexes` (`idx_scan = 0`) and drop them. On a busy production
+      table, build new indexes with `CREATE INDEX CONCURRENTLY` so writes aren't blocked.
+      ```
+
+      ```sql-challenge
+      title: Index the right thing
+      db: none
+      task: |
+        Create a table **users** `(id int, email text)` filled with 100,000 rows where email is `'User' || id ||
+        '@Example.com'`. Create an index so that `WHERE lower(email) = …` can use it, run `ANALYZE users`, then return
+        the **id** of the user whose lowercased email is `'user777@example.com'`.
+      hint: CREATE INDEX ON users (lower(email)); — an expression index.
+      ---
+      CREATE TABLE users AS SELECT g AS id, 'User' || g || '@Example.com' AS email FROM generate_series(1, 100000) g;
+      ---
+      CREATE TABLE users AS SELECT g AS id, 'User' || g || '@Example.com' AS email FROM generate_series(1, 100000) g;
+      CREATE INDEX ON users (lower(email));
+      ANALYZE users;
+      SELECT id FROM users WHERE lower(email) = 'user777@example.com';
+      ```
+
+      ```check
+      Q: Index on (customer_id, ordered_at). Which query can NOT use it well?
+      - WHERE customer_id = 7
+      - WHERE customer_id = 7 AND ordered_at > '2025-01-01'
+      * WHERE ordered_at > '2025-01-01'
+      - WHERE customer_id = 7 ORDER BY ordered_at
+      > Leftmost-prefix rule: the leading column must be constrained.
+      ```
+
+      ```interview
+      **"How do you decide what to index?"** — "From real query patterns, not columns: look at the slow and frequent
+      queries in pg_stat_statements, index their WHERE/JOIN/ORDER BY columns with equality columns first in composite
+      indexes, use partial or expression indexes when queries filter a subset or a computed value, and drop indexes
+      that pg_stat_user_indexes shows are never used, because every index slows writes."
+      ```
+    quiz:
+      - q: "A composite index on (a, b) efficiently supports..."
+        options: ["WHERE a = ? and WHERE a = ? AND b = ?", "Only WHERE b = ?", "Any column order", "Only ORDER BY b"]
+        answer: 0
+        explain: "Leftmost prefix."
+      - q: "In a composite index you usually put first..."
+        options: ["Equality-filtered columns, then the range/sort column", "The widest column", "Text columns", "The primary key"]
+        answer: 0
+        explain: "Equality first, range last."
+      - q: "A partial index `… WHERE status = 'pending'` ..."
+        options: ["Indexes only rows matching the condition — small and fast for that query", "Indexes half the columns", "Is invalid", "Indexes all rows except pending"]
+        answer: 0
+        explain: "Great for hot subsets."
+      - q: "To make `WHERE lower(email) = ?` use an index, create..."
+        options: ["An expression index ON t (lower(email))", "An index on email", "A GIN index", "A BRIN index"]
+        answer: 0
+        explain: "Index what the query computes."
+      - q: "`INCLUDE (status)` on an index makes it..."
+        options: ["Covering, enabling index-only scans for queries needing status", "Unique", "Partial", "A GIN index"]
+        answer: 0
+        explain: "Extra payload columns."
+      - q: "Which index type suits `jsonb @>` containment and array `@>` queries?"
+        options: ["GIN", "B-tree", "Hash", "BRIN"]
+        answer: 0
+        explain: "Generalized inverted index."
+      - q: "BRIN indexes are best for..."
+        options: ["Very large tables whose values follow physical order, like append-only logs by time", "Unique emails", "Small lookup tables", "JSON documents"]
+        answer: 0
+        explain: "Tiny summaries per block range."
+      - q: "The main cost of extra indexes is..."
+        options: ["Slower writes plus disk and memory", "Slower reads", "No cost", "Lost data"]
+        answer: 0
+        explain: "Every write maintains every index."
+      - q: "On a busy production table, build a new index with..."
+        options: ["CREATE INDEX CONCURRENTLY", "LOCK TABLE first", "VACUUM FULL", "ALTER TABLE … REBUILD"]
+        answer: 0
+        explain: "Doesn't block writes (takes longer)."
+      - q: "Unused indexes can be found with..."
+        options: ["pg_stat_user_indexes where idx_scan = 0", "EXPLAIN", "pg_dump", "\\dt"]
+        answer: 0
+        explain: "Then drop them."
+
+  - slug: explain
+    title: "Reading EXPLAIN & EXPLAIN ANALYZE"
+    summary: Plan trees read inside-out, cost vs actual time, rows estimated vs actual, scan types, Nested Loop vs Hash Join vs Merge Join, sorts, and BUFFERS.
+    minutes: 19
+    content: |
+      # Reading query plans 🕵️
+
+      ```example
+      **The report that took 4 minutes.** EXPLAIN ANALYZE showed the planner expected **1 row** from a filter that
+      actually returned **2 million**, so it chose a Nested Loop that ran an inner lookup 2 million times. The fix
+      wasn't an index — it was running `ANALYZE` after a big data import so the estimate was right. Reading plans tells
+      you *which* fix you need.
+      ```
+
+      ```definition
+      **EXPLAIN** describes the plan Postgres *would* use, with **estimated** cost and rows. **EXPLAIN ANALYZE** actually
+      **runs** the query and adds real time and row counts per step. A plan is a **tree**: read it from the most
+      indented (innermost) nodes outward — each node feeds its rows to its parent.
+      ```
+
+      ```sql-run
+      EXPLAIN ANALYZE
+      SELECT c.country, count(*) AS orders
+      FROM orders o
+      JOIN customers c ON c.id = o.customer_id
+      WHERE o.status <> 'cancelled'
+      GROUP BY c.country;
+      ```
+
+      ## Anatomy of a plan line
+
+      ```text
+      Hash Join  (cost=1.32..2.85 rows=27 width=32) (actual time=0.041..0.058 rows=27.00 loops=1)
+      │          │      │    │    │                  │                         │          └ times this node ran
+      │          │      │    │    │                  └ real ms: first row..all rows       └ real rows
+      │          │      │    │    └ estimated bytes per row
+      │          │      │    └ estimated rows
+      │          │      └ estimated total cost (arbitrary units)
+      │          └ estimated startup cost
+      └ node type
+      ```
+
+      **The most useful habit:** compare **rows** (estimated) with **actual rows**. A 100× mismatch means the
+      planner was working from wrong assumptions — stale statistics, correlated columns or a function it can't see into.
+
+      ## Scan and join nodes you'll meet
+
+      | Node | Meaning |
+      |---|---|
+      | Seq Scan | read the whole table |
+      | Index Scan | walk the index, fetch each matching heap row |
+      | Index Only Scan | answer from the index alone (covering index + visibility map) |
+      | Bitmap Index/Heap Scan | collect matching row locations, then read pages in order — good for medium selectivity |
+      | **Nested Loop** | for each outer row, look up inner rows — great when the outer side is small and the inner side indexed |
+      | **Hash Join** | build a hash table of one side, probe it with the other — good for big unsorted inputs |
+      | **Merge Join** | walk two sorted inputs together |
+      | Sort / Incremental Sort | ORDER BY, or input for a merge; watch for `external merge Disk` |
+      | HashAggregate / GroupAggregate | GROUP BY |
+
+      ```sql-run
+      CREATE TABLE users AS SELECT g AS id, 'user' || g AS name FROM generate_series(1, 50000) g;
+      CREATE TABLE logins AS SELECT g AS id, (g % 50000) + 1 AS user_id FROM generate_series(1, 200000) g;
+      ALTER TABLE users ADD PRIMARY KEY (id);
+      ANALYZE users; ANALYZE logins;
+
+      -- few outer rows + index on the inner side → Nested Loop
+      EXPLAIN ANALYZE SELECT * FROM logins l JOIN users u ON u.id = l.user_id WHERE l.id < 20;
+
+      -- everything joined to everything → Hash Join
+      EXPLAIN ANALYZE SELECT count(*) FROM logins l JOIN users u ON u.id = l.user_id;
+      ```
+
+      ## BUFFERS: how much data was touched
+
+      ```sql-run
+      CREATE TABLE t AS SELECT g AS id, md5(g::text) AS v FROM generate_series(1, 200000) g;
+      ANALYZE t;
+      EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM t WHERE v LIKE 'abc%';
+      ```
+
+      `shared hit` = pages found in Postgres's cache; `read` = pages fetched from the OS/disk. Large `read` numbers on
+      hot queries mean the working set doesn't fit in memory.
+
+      ```warning
+      `EXPLAIN ANALYZE` **really executes** the statement. For an UPDATE or DELETE, wrap it:
+      `BEGIN; EXPLAIN ANALYZE DELETE …; ROLLBACK;`
+      ```
+
+      ```check
+      Q: A node shows rows=1 but actual rows=1,800,000 under a Nested Loop. Most likely first step?
+      - Add more indexes everywhere
+      * Run ANALYZE (refresh statistics) and check the estimate again
+      - Increase LIMIT
+      - Rewrite in another language
+      > Bad estimates cause bad join choices.
+      ```
+    quiz:
+      - q: "EXPLAIN vs EXPLAIN ANALYZE:"
+        options: ["EXPLAIN estimates; EXPLAIN ANALYZE also runs the query and reports actual times and rows", "They're identical", "ANALYZE only updates statistics", "EXPLAIN runs the query"]
+        answer: 0
+        explain: "ANALYZE executes!"
+      - q: "A plan tree is read..."
+        options: ["From the innermost (most indented) nodes outward", "Top line first only", "Alphabetically", "Bottom line only"]
+        answer: 0
+        explain: "Children feed parents."
+      - q: "`cost=1.32..2.85` represents..."
+        options: ["Estimated startup..total cost in planner units", "Milliseconds", "Rows", "Bytes"]
+        answer: 0
+        explain: "Arbitrary units for comparing plans."
+      - q: "The best early warning of a bad plan is..."
+        options: ["A big gap between estimated rows and actual rows", "A high cost number", "Using a Hash Join", "Many lines in the plan"]
+        answer: 0
+        explain: "Estimates drive choices."
+      - q: "A Nested Loop is ideal when..."
+        options: ["The outer side is small and the inner side has an index on the join key", "Both sides are huge and unsorted", "There's no join condition", "Sorting is required"]
+        answer: 0
+        explain: "Lookups per outer row."
+      - q: "A Hash Join..."
+        options: ["Builds a hash table from one input and probes it with the other", "Requires sorted inputs", "Only works on primary keys", "Is always slowest"]
+        answer: 0
+        explain: "Good for large unsorted inputs."
+      - q: "`Index Only Scan` means..."
+        options: ["The query was answered from the index without visiting the table heap (mostly)", "The index was rebuilt", "Only one index exists", "A seq scan of the index file"]
+        answer: 0
+        explain: "Covering index + visibility map."
+      - q: "`Sort Method: external merge Disk: 120MB` suggests..."
+        options: ["The sort didn't fit in work_mem and spilled to disk", "An index was used", "Nothing important", "A deadlock"]
+        answer: 0
+        explain: "Consider work_mem or an index providing order."
+      - q: "`EXPLAIN (ANALYZE, BUFFERS)` adds..."
+        options: ["How many pages were found in cache (hit) vs read", "Index definitions", "Lock info", "Network time"]
+        answer: 0
+        explain: "Data touched per node."
+      - q: "To EXPLAIN ANALYZE a DELETE without deleting anything:"
+        options: ["BEGIN; EXPLAIN ANALYZE DELETE …; ROLLBACK;", "Use EXPLAIN ANALYZE alone", "Run it on Fridays", "It's impossible"]
+        answer: 0
+        explain: "ANALYZE executes the statement."
+
+  - slug: tuning
+    title: "Fixing Slow Queries"
+    summary: SARGable predicates, leading wildcards, keyset vs OFFSET pagination, the ORM N+1 problem, statistics and ANALYZE, VACUUM and bloat, pg_stat_statements, and a tuning checklist.
+    minutes: 19
+    content: |
+      # Fixing slow queries 🛠️
+
+      ```example
+      **The year-end report.** `WHERE extract(year FROM ordered_at) = 2025` ran for minutes even though `ordered_at` had
+      an index. Rewriting it as `WHERE ordered_at >= '2025-01-01' AND ordered_at < '2026-01-01'` returned in 40 ms. Same
+      meaning, but only the second form lets the index be used.
+      ```
+
+      ## 1. Keep predicates SARGable
+
+      ```definition
+      **SARGable** (Search-ARGument-able) means the indexed column stands **alone** on one side of the
+      comparison, so the index can be searched. Wrapping the column in a function or calculation (`lower(email) = …`,
+      `price * 1.18 > 100`, `ordered_at::date = …`) hides it from a plain index.
+      ```
+
+      ```sql-run
+      CREATE TABLE events_big AS
+      SELECT g AS id, timestamptz '2023-01-01' + g * interval '5 minutes' AS at
+      FROM generate_series(1, 300000) g;
+      CREATE INDEX ON events_big (at);
+      ANALYZE events_big;
+
+      -- ❌ function on the column: Seq Scan
+      EXPLAIN SELECT count(*) FROM events_big WHERE extract(year FROM at) = 2025;
+      -- ✅ range on the bare column: index
+      EXPLAIN SELECT count(*) FROM events_big WHERE at >= '2025-01-01' AND at < '2026-01-01';
+      ```
+
+      Same for text: `LIKE 'abc%'` (prefix) can use a B-tree index (with `text_pattern_ops` or the C collation);
+      `LIKE '%abc%'` can't — that needs a **trigram GIN index** (`pg_trgm`) or full-text search.
+
+      ## 2. Paginate with keys, not OFFSET
+
+      ```sql-run
+      CREATE TABLE feed AS SELECT g AS id, md5(g::text) AS body FROM generate_series(1, 300000) g;
+      ALTER TABLE feed ADD PRIMARY KEY (id);
+      ANALYZE feed;
+
+      -- ❌ OFFSET: produces 250,000 rows and throws them away
+      EXPLAIN ANALYZE SELECT id FROM feed ORDER BY id LIMIT 20 OFFSET 250000;
+      -- ✅ keyset: "the 20 after the last id I showed" — jumps straight there
+      EXPLAIN ANALYZE SELECT id FROM feed WHERE id > 250000 ORDER BY id LIMIT 20;
+      ```
+
+      ## 3. Kill the N+1
+
+      ```python
+      # ❌ 1 query for the orders + N queries for the customers (an ORM's lazy loading does this silently)
+      orders = db.execute("SELECT * FROM orders WHERE status = 'paid'")
+      for o in orders:
+          customer = db.execute("SELECT name FROM customers WHERE id = %s", [o.customer_id])
+
+      # ✅ one round trip
+      rows = db.execute("""
+          SELECT o.id, c.name FROM orders o JOIN customers c ON c.id = o.customer_id
+          WHERE o.status = 'paid'""")
+      ```
+
+      Each query costs a network round trip (often 0.5–2 ms) — 1,000 tiny queries can be slower than one big one.
+      Watch for it in ORMs (`select_related`/`joinedload`/`include` fix it).
+
+      ## 4. Keep statistics and tables healthy
+
+      - **ANALYZE** refreshes the statistics the planner estimates from. Autovacuum does it automatically, but run it
+        yourself after bulk loads.
+      - **VACUUM** reclaims space from dead row versions. Updates and deletes leave old versions behind (that's how
+        MVCC lets readers and writers not block each other — Module 6); heavy churn without vacuuming causes **bloat**.
+      - **pg_stat_statements** ranks queries by total time — fix the top of that list, not the query someone
+        complained about loudest.
+
+      ```sql
+      -- the queries costing the most time overall (extension must be enabled on the server)
+      SELECT calls, round(total_exec_time) AS total_ms, round(mean_exec_time, 1) AS mean_ms, query
+      FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT 10;
+      ```
+
+      ## The tuning checklist ✅
+
+      ```steps
+      ## Measure
+      Find the expensive queries (pg_stat_statements, slow-query log via log_min_duration_statement).
+      ## Explain
+      EXPLAIN (ANALYZE, BUFFERS): which node takes the time? Are estimates far off?
+      ## Fix the query
+      SARGable predicates, fewer rows earlier, keyset pagination, no N+1, select only needed columns.
+      ## Fix the access path
+      The right index (composite order, partial, expression, covering) — and drop unused ones.
+      ## Fix the environment
+      Fresh statistics, vacuum health, enough memory (shared_buffers, work_mem), connection pooling.
+      ```
+
+      ```sql-challenge
+      title: Make it SARGable
+      task: |
+        This works but can't use an index on `ordered_at`:
+        `SELECT id FROM orders WHERE ordered_at::date = '2025-03-15'`.
+        Rewrite it with a **half-open range on the bare column** and return the same **id**(s).
+      hint: ordered_at >= '2025-03-15' AND ordered_at < '2025-03-16'
+      ---
+      SELECT id FROM orders WHERE ordered_at = '2025-03-15';
+      ---
+      SELECT id FROM orders WHERE ordered_at >= '2025-03-15' AND ordered_at < '2025-03-16';
+      ```
+
+      ```sql-challenge
+      title: Keyset pagination
+      ordered: true
+      task: |
+        The app showed customers ordered by **id** and the last one on the page had id **9**. Return the **next 3**
+        customers' **id** and **name** using keyset pagination — `WHERE id > …`, no OFFSET. (The checker compares
+        results, so it can't see OFFSET — but on a big table only the keyset version stays fast.)
+      ---
+      -- page 1:
+      SELECT id, name FROM customers ORDER BY id LIMIT 3;
+      ---
+      SELECT id, name FROM customers WHERE id > 9 ORDER BY id LIMIT 3;
+      ```
+
+      ```check
+      Q: Which predicate can use a plain B-tree index on created_at?
+      - date_trunc('day', created_at) = '2025-06-01'
+      - created_at::date = '2025-06-01'
+      * created_at >= '2025-06-01' AND created_at < '2025-06-02'
+      - extract(day FROM created_at) = 1
+      > Leave the column bare; move the computation to the constant side.
+      ```
+
+      ```interview
+      **"A page got slow in production. Walk me through it."** — "Find the query (APM trace or pg_stat_statements),
+      run EXPLAIN (ANALYZE, BUFFERS) with production-like data, look for the expensive node and estimate-vs-actual
+      gaps. Typical fixes are a missing or wrong-order composite index, a non-SARGable predicate, OFFSET pagination,
+      an N+1 from the ORM, or stale statistics after a bulk load. Then verify with the plan and monitor."
+      ```
+    quiz:
+      - q: "`WHERE extract(year FROM ordered_at) = 2025` is slow despite an index on ordered_at because..."
+        options: ["The function on the column prevents using a plain index", "extract is buggy", "2025 isn't indexed", "It needs ORDER BY"]
+        answer: 0
+        explain: "Use a range on the bare column."
+      - q: "SARGable means..."
+        options: ["The indexed column stands alone so the index can be searched", "The query uses SELECT *", "The table is small", "The query has no WHERE"]
+        answer: 0
+        explain: "Search-ARGument-able."
+      - q: "`WHERE name LIKE '%phone%'` with a B-tree index on name..."
+        options: ["Can't use the B-tree — use pg_trgm GIN or full-text search", "Uses it efficiently", "Is a syntax error", "Uses a BRIN"]
+        answer: 0
+        explain: "Leading wildcard."
+      - q: "Keyset pagination uses..."
+        options: ["WHERE id > :last_seen ORDER BY id LIMIT n", "OFFSET n", "Random sampling", "A cursor per user forever"]
+        answer: 0
+        explain: "Constant cost at any depth."
+      - q: "The N+1 problem is..."
+        options: ["One query for a list plus one query per item — many round trips", "A missing index", "A join returning N+1 rows", "A vacuum problem"]
+        answer: 0
+        explain: "Often from ORM lazy loading."
+      - q: "Run ANALYZE yourself especially..."
+        options: ["After bulk-loading or massively changing data", "Before every SELECT", "Never", "Only on empty tables"]
+        answer: 0
+        explain: "Fresh statistics → good estimates."
+      - q: "Bloat is caused by..."
+        options: ["Dead row versions from updates/deletes not yet vacuumed", "Too many columns", "Long names", "Indexes on text"]
+        answer: 0
+        explain: "VACUUM reclaims them."
+      - q: "`pg_stat_statements` helps you..."
+        options: ["Find which queries consume the most total time", "Back up the database", "Create indexes automatically", "Kill sessions"]
+        answer: 0
+        explain: "Fix the top of the list."
+      - q: "`log_min_duration_statement = 500` logs..."
+        options: ["Every statement taking longer than 500 ms", "500 statements", "Only errors", "Statements every 500 s"]
+        answer: 0
+        explain: "A slow-query log."
+      - q: "First step when a query is slow:"
+        options: ["Measure and look at EXPLAIN (ANALYZE, BUFFERS)", "Add indexes on every column", "Upgrade hardware", "Rewrite the app"]
+        answer: 0
+        explain: "Diagnose before fixing."
+
+test:
+  title: "Module 5 test: The Slow Dashboard"
+  summary: 15 questions on a real slow-query investigation — read the plans, pick the index, fix the query.
+  pass_mark: 70
+  intro: |
+    The customer-support dashboard is slow. The `orders` table has **50 million rows** and these indexes:
+
+    ```sql
+    CREATE INDEX orders_customer_time ON orders (customer_id, ordered_at);
+    CREATE INDEX orders_status        ON orders (status);
+    ```
+
+    About 0.1% of orders are `pending`; 97% are `delivered`. The slowest query, from EXPLAIN ANALYZE:
+
+    ```text
+    Limit  (actual time=8123.4..8123.5 rows=20 loops=1)
+      ->  Sort  (actual time=8123.4..8123.4 rows=20 loops=1)
+            Sort Key: ordered_at DESC
+            Sort Method: top-N heapsort  Memory: 30kB
+            ->  Seq Scan on orders  (cost=0.00..1250000.00 rows=1 width=64) (actual time=0.03..8020.1 rows=412 loops=1)
+                  Filter: (lower(email) = 'aisha@example.com'::text)
+                  Rows Removed by Filter: 49999588
+    Planning Time: 0.2 ms
+    Execution Time: 8123.6 ms
+    ```
+
+    The dashboard also pages through results with `ORDER BY id LIMIT 50 OFFSET :page * 50`.
+  questions:
+    - q: "Where is almost all of the 8.1 seconds spent?"
+      options: ["The Seq Scan on orders", "The Sort", "The Limit", "Planning"]
+      answer: 0
+      explain: "8020 ms of the 8123 ms is the scan; the sort of 412 rows is trivial."
+    - q: "What does `Rows Removed by Filter: 49999588` tell you?"
+      options: ["Postgres read every row and discarded almost all of them", "Rows were deleted", "The index removed duplicates", "The sort removed rows"]
+      answer: 0
+      explain: "Classic missing-index signature."
+    - q: "Which index makes this query fast?"
+      options: ["CREATE INDEX ON orders (lower(email))", "CREATE INDEX ON orders (email)", "CREATE INDEX ON orders USING brin (email)", "CREATE INDEX ON orders (ordered_at)"]
+      answer: 0
+      explain: "The filter is on lower(email), so index the expression."
+    - q: "How should you create that index on the live 50M-row table?"
+      options: ["CREATE INDEX CONCURRENTLY …", "CREATE INDEX … during peak hours", "VACUUM FULL orders first", "LOCK TABLE orders; CREATE INDEX …"]
+      answer: 0
+      explain: "Concurrently avoids blocking writes."
+    - q: "The estimate said rows=1 but actually 412 rows matched. Is that the main problem here?"
+      options: ["No — the main problem is the missing index; the estimate is off but the plan choice (scan) was forced", "Yes — run ANALYZE and it will be fast", "Yes — increase LIMIT", "No — the problem is the Sort"]
+      answer: 0
+      explain: "Without a usable index, any estimate leads to a full scan."
+    - q: "Which queries can use `orders_customer_time (customer_id, ordered_at)` efficiently?"
+      options: ["WHERE customer_id = 7 ORDER BY ordered_at DESC LIMIT 20", "WHERE ordered_at > now() - interval '1 day'", "WHERE status = 'pending'", "WHERE lower(email) = 'x'"]
+      answer: 0
+      explain: "Leading column constrained; the index also provides the order."
+    - q: "`WHERE status = 'delivered'` (97% of rows) will most likely use..."
+      options: ["A Seq Scan — the index isn't worth it for most of the table", "orders_status index scan", "orders_customer_time", "An Index Only Scan"]
+      answer: 0
+      explain: "Low selectivity."
+    - q: "A better index for the frequent query `WHERE status = 'pending' ORDER BY ordered_at` is..."
+      options: ["CREATE INDEX ON orders (ordered_at) WHERE status = 'pending'", "CREATE INDEX ON orders (status, email)", "CREATE INDEX ON orders USING gin (status)", "None — indexes don't help ORDER BY"]
+      answer: 0
+      explain: "A small partial index over the 0.1% of pending rows, already in the needed order."
+    - q: "Pages deep into the dashboard (OFFSET 2,000,000) are slow. The fix:"
+      options: ["Keyset pagination: WHERE id < :last_id ORDER BY id DESC LIMIT 50", "A bigger LIMIT", "An index on OFFSET", "SELECT DISTINCT"]
+      answer: 0
+      explain: "OFFSET produces and discards all skipped rows."
+    - q: "Which predicate on `ordered_at` (indexed) is SARGable?"
+      options: ["ordered_at >= '2025-06-01' AND ordered_at < '2025-07-01'", "date_trunc('month', ordered_at) = '2025-06-01'", "to_char(ordered_at, 'YYYY-MM') = '2025-06'", "extract(month FROM ordered_at) = 6"]
+      answer: 0
+      explain: "Bare column, range on the constant side."
+    - q: "The dashboard loads 50 orders, then runs one query per order to fetch the customer's name. What's this called and how do you fix it?"
+      options: ["N+1 — fetch with one JOIN (or one IN query)", "A deadlock — add retries", "Bloat — run VACUUM", "Fan-out — use DISTINCT"]
+      answer: 0
+      explain: "51 round trips → 1."
+    - q: "After a nightly import of 5M rows, plans become bad until the next day. The likely fix:"
+      options: ["Run ANALYZE orders right after the import", "Drop all indexes", "Increase max_connections", "Use SERIALIZABLE"]
+      answer: 0
+      explain: "Statistics are stale until autovacuum catches up."
+    - q: "Which tool ranks queries by total time consumed across all calls?"
+      options: ["pg_stat_statements", "pg_dump", "EXPLAIN", "pg_stat_activity"]
+      answer: 0
+      explain: "pg_stat_activity shows what's running now."
+    - q: "`Sort Method: external merge  Disk: 900MB` appears in a nightly report's plan. What does it mean?"
+      options: ["The sort exceeded work_mem and spilled to disk", "An index was used for sorting", "The table is 900 MB", "A merge join happened"]
+      answer: 0
+      explain: "Raise work_mem for that session, or provide the order with an index."
+    - q: "A teammate proposes indexing all 30 columns of `orders` 'to be safe'. The best response:"
+      options: ["Index for real query patterns — every index slows writes and uses memory/disk", "Great idea", "Only index text columns", "Indexes have no cost in Postgres"]
+      answer: 0
+      explain: "Measure, then add the few indexes that matter; drop unused ones."

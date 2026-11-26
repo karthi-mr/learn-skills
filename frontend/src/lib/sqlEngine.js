@@ -1,0 +1,169 @@
+// Shared by the browser worker (sqlWorker.js) and the Node tests (sql.test.mjs): reset a PGlite database to a
+// dataset, run a learner's script, turn results into plain display tables, and compare a challenge answer.
+import { DATASETS, SESSION_SQL } from './sqlDatasets.js'
+
+const MAX_ROWS = 500
+
+// Postgres type OIDs we format specially
+const DATE = 1082
+const TIMESTAMP = 1114
+const TIMESTAMPTZ = 1184
+const pad = (n) => String(n).padStart(2, '0')
+
+function formatDate(d, oid) {
+  if (!(d instanceof Date) || Number.isNaN(d.getTime())) return String(d)
+  const ymd = `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`
+  if (oid === DATE) return ymd
+  const hms = `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`
+  return oid === TIMESTAMP ? `${ymd} ${hms}` : `${ymd} ${hms}+00`
+}
+
+const JSON_TYPES = new Set([114, 3802])   // json, jsonb
+
+export function formatValue(v, oid) {
+  if (v === null || v === undefined) return null
+  if (JSON_TYPES.has(oid)) return JSON.stringify(v)
+  if (v instanceof Date) return formatDate(v, oid)
+  if (Array.isArray(v)) return `{${v.map((x) => (x === null ? 'NULL' : typeof x === 'object' ? JSON.stringify(x) : String(x))).join(',')}}`
+  if (typeof v === 'object') return JSON.stringify(v)
+  if (typeof v === 'boolean') return v ? 'true' : 'false'
+  return String(v)
+}
+
+/** Put the database back to a clean copy of the dataset (learner scripts can change anything). */
+export async function resetDb(db, dataset = 'shop') {
+  try { await db.exec('ROLLBACK') } catch { /* no open transaction */ }
+  await db.exec('RESET ROLE; RESET ALL;')
+  const roles = await db.query("SELECT rolname FROM pg_roles WHERE rolname NOT LIKE 'pg\\_%' AND rolname <> current_user")
+  let drop = 'DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public; GRANT ALL ON SCHEMA public TO public;'
+  for (const { rolname } of roles.rows) {
+    const r = `"${rolname.replace(/"/g, '""')}"`
+    drop += ` DROP OWNED BY ${r} CASCADE; DROP ROLE ${r};`
+  }
+  // other schemas a lesson may have created
+  const schemas = await db.query("SELECT nspname FROM pg_namespace WHERE nspname NOT IN ('public','information_schema') AND nspname NOT LIKE 'pg\\_%'")
+  for (const { nspname } of schemas.rows) drop += ` DROP SCHEMA "${nspname.replace(/"/g, '""')}" CASCADE;`
+  await db.exec(drop)
+  await db.exec(SESSION_SQL + (DATASETS[dataset]?.sql || ''))
+}
+
+/**
+ * Split a script into statements like psql does: semicolons outside quotes ('…', "…"), dollar-quoted bodies
+ * ($$…$$, $fn$…$fn$) and comments. Returns [{ text, start }] (start = offset in the script).
+ */
+export function splitSql(sql) {
+  const out = []
+  let start = 0
+  let i = 0
+  const push = (end) => {
+    const text = sql.slice(start, end)
+    if (text.replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, '').trim()) out.push({ text, start })
+  }
+  while (i < sql.length) {
+    const c = sql[i]
+    const next = sql[i + 1]
+    if (c === '-' && next === '-') { const nl = sql.indexOf('\n', i); i = nl < 0 ? sql.length : nl; continue }
+    if (c === '/' && next === '*') { const e = sql.indexOf('*/', i + 2); i = e < 0 ? sql.length : e + 2; continue }
+    if (c === "'" || c === '"') {
+      let j = i + 1
+      while (j < sql.length) {
+        if (sql[j] === c && sql[j + 1] === c) { j += 2; continue }   // '' escape
+        if (sql[j] === c) break
+        j++
+      }
+      i = j + 1
+      continue
+    }
+    if (c === '$') {
+      const m = /^\$[A-Za-z_]*\$/.exec(sql.slice(i))
+      if (m) { const e = sql.indexOf(m[0], i + m[0].length); i = e < 0 ? sql.length : e + m[0].length; continue }
+    }
+    if (c === ';') { push(i + 1); start = i + 1 }
+    i++
+  }
+  push(sql.length)
+  return out
+}
+
+const commandOf = (text) => {
+  const words = text.replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, ' ').trim().split(/\s+/)
+  const w = (words[0] || '').toUpperCase().replace(/[^A-Z]/g, '')
+  if (['CREATE', 'DROP', 'ALTER'].includes(w)) {
+    const what = words.slice(1, 3).join(' ').toUpperCase().replace(/^(OR REPLACE|UNIQUE|TEMP|TEMPORARY|MATERIALIZED)\s+/, '')
+    return `${w} ${what.split(/\s+/)[0]}`
+  }
+  return w
+}
+
+/**
+ * Run a script statement by statement on one session (so BEGIN … COMMIT works across statements).
+ * Stops at the first error. Returns { results, error, ms }; each result is a display table or a command status.
+ */
+export async function runScript(db, sql) {
+  const t0 = Date.now()
+  const results = []
+  const statements = splitSql(sql)
+  for (let n = 0; n < statements.length; n++) {
+    const { text, start } = statements[n]
+    try {
+      const out = await db.exec(text, { rowMode: 'array' })
+      const r = out[out.length - 1] || { fields: [], rows: [] }
+      const columns = r.fields.map((f) => f.name)
+      const command = commandOf(text)
+      if (!columns.length) {
+        results.push({ command, columns: [], rows: [], affected: r.affectedRows ?? 0 })
+        continue
+      }
+      const rows = r.rows.slice(0, MAX_ROWS).map((row) => row.map((v, i) => formatValue(v, r.fields[i].dataTypeID)))
+      results.push({ command, columns, rows, total: r.rows.length, truncated: r.rows.length > MAX_ROWS })
+    } catch (e) {
+      const error = describeError(e, sql, start)
+      error.statement = n + 1
+      return { results, error, ms: Date.now() - t0 }
+    }
+  }
+  return { results, error: null, ms: Date.now() - t0 }
+}
+
+export function describeError(e, sql, offset = 0) {
+  const out = { message: e?.message || String(e) }
+  if (e?.code) out.code = e.code
+  if (e?.hint) out.hint = e.hint
+  if (e?.detail) out.detail = e.detail
+  const pos = Number(e?.position)
+  if (pos > 0 && sql) {
+    const abs = offset + pos - 1                       // index of the failing character in the whole script
+    const before = sql.slice(0, abs)
+    out.line = before.split('\n').length
+    out.col = abs - before.lastIndexOf('\n')
+  }
+  return out
+}
+
+/** The last result that returned rows: what a challenge answer is judged on. */
+export const lastTable = (results) => [...results].reverse().find((r) => r.columns.length) || null
+
+// numbers compare by value, so 39 and 39.00 are equal
+const norm = (v) => (v !== null && /^-?\d+(\.\d+)?$/.test(v) ? String(Number(v)) : v)
+const key = (row) => JSON.stringify(row.map(norm))
+
+/** Compare a learner's table with the expected one. Column names are ignored (aliases are fine). */
+export function compareTables(expected, actual, ordered = false) {
+  if (!actual) return { ok: false, message: 'Your query didn’t return a table — end with a SELECT (or RETURNING).' }
+  if (actual.columns.length !== expected.columns.length) {
+    return { ok: false, message: `Expected ${expected.columns.length} column${expected.columns.length === 1 ? '' : 's'} (${expected.columns.join(', ')}), you returned ${actual.columns.length}.` }
+  }
+  if (actual.rows.length !== expected.rows.length) {
+    return { ok: false, message: `Expected ${expected.rows.length} row${expected.rows.length === 1 ? '' : 's'}, you returned ${actual.rows.length}.` }
+  }
+  const a = actual.rows.map(key)
+  const e = expected.rows.map(key)
+  if (ordered) {
+    if (a.every((k, i) => k === e[i])) return { ok: true, message: 'Correct! 🎉' }
+    if ([...a].sort().join('\n') === [...e].sort().join('\n')) return { ok: false, message: 'Right rows, wrong order — check your ORDER BY.' }
+  } else if ([...a].sort().join('\n') === [...e].sort().join('\n')) {
+    return { ok: true, message: 'Correct! 🎉' }
+  }
+  const missing = e.filter((k) => !a.includes(k)).length
+  return { ok: false, message: `Same shape, different values — ${missing} expected row${missing === 1 ? ' is' : 's are'} missing from your result.` }
+}

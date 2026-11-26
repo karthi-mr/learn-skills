@@ -1,0 +1,808 @@
+slug: design-and-writes
+title: "Designing Tables & Changing Data"
+subtitle: CREATE TABLE with identity columns, types and constraints, ALTER TABLE, normalization and relationships, INSERT/UPDATE/DELETE with RETURNING, upserts, transactions, isolation levels and locking
+icon: wand
+color: "#10b981"
+description: >
+  Queries read data; applications also have to store it safely. Design tables whose constraints make bad data
+  impossible, model one-to-many and many-to-many relationships, write changes that can't half-happen, and understand
+  what transactions, isolation levels and locks really guarantee when two customers click "Buy" at the same moment.
+outcomes:
+  - Create and evolve tables with identity keys, sensible types and NOT NULL, UNIQUE, CHECK and foreign-key constraints
+  - Normalize a messy table and model one-to-many and many-to-many relationships
+  - Write INSERT, UPDATE, DELETE and upserts safely, using RETURNING
+  - Use transactions, savepoints, isolation levels and row locks to keep data correct under concurrency
+
+sections:
+  - slug: ddl-constraints
+    title: "Creating Tables & Constraints"
+    summary: CREATE TABLE, identity columns, choosing types, NOT NULL, DEFAULT, UNIQUE, CHECK, PRIMARY and FOREIGN KEY with ON DELETE, ALTER and DROP.
+    minutes: 19
+    content: |
+      # Creating tables & constraints 🏗️
+
+      ```example
+      **The negative stock bug.** Two warehouse scripts both subtract an item that's down to its last unit, and the shop
+      happily shows "−1 in stock" and keeps selling. A one-line `CHECK (stock >= 0)` would have made the second update
+      **fail** instead of corrupting the data. Constraints are rules the database enforces for every app, script and
+      person — forever, even when someone forgets a validation in code.
+      ```
+
+      ```sql-run
+      -- @db none
+      CREATE TABLE products (
+        id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,   -- auto-numbered 1, 2, 3…
+        sku         text NOT NULL UNIQUE,                             -- business identifier, no duplicates
+        name        text NOT NULL,
+        price       numeric(10,2) NOT NULL CHECK (price >= 0),
+        stock       integer NOT NULL DEFAULT 0 CHECK (stock >= 0),
+        created_at  timestamptz NOT NULL DEFAULT now()
+      );
+
+      INSERT INTO products (sku, name, price) VALUES ('KB-01', 'Keyboard', 49.00), ('MS-01', 'Mouse', 19.00);
+      SELECT * FROM products;
+      ```
+
+      | Constraint | Guarantees | Typical use |
+      |---|---|---|
+      | `PRIMARY KEY` | unique + NOT NULL; one per table | the row's identity |
+      | `NOT NULL` | value always present | required fields |
+      | `DEFAULT …` | value when none is given | `now()`, `0`, `true` |
+      | `UNIQUE` | no two rows share the value(s) | emails, SKUs, `(user_id, product_id)` |
+      | `CHECK (…)` | condition must not be false | `price >= 0`, `status IN (…)` |
+      | `REFERENCES t(id)` | value exists in the other table | relationships |
+
+      ## Watch the constraints reject bad data
+
+      ```sql-run
+      -- @db none
+      -- @expect error
+      CREATE TABLE products (
+        id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        sku text NOT NULL UNIQUE,
+        stock integer NOT NULL DEFAULT 0 CHECK (stock >= 0)
+      );
+      INSERT INTO products (sku, stock) VALUES ('KB-01', 1);
+      UPDATE products SET stock = stock - 2 WHERE sku = 'KB-01';   -- would go to -1 → rejected
+      ```
+
+      Try changing the last statement to a duplicate SKU, or to `INSERT … (sku) VALUES (NULL)` — each fails with a clear
+      error message naming the constraint.
+
+      ## Foreign keys and ON DELETE
+
+      ```sql-run
+      -- @db none
+      CREATE TABLE authors (id int PRIMARY KEY, name text NOT NULL);
+      CREATE TABLE posts (
+        id        int PRIMARY KEY,
+        author_id int NOT NULL REFERENCES authors(id) ON DELETE CASCADE,   -- delete posts with their author
+        title     text NOT NULL
+      );
+      INSERT INTO authors VALUES (1, 'Ada'), (2, 'Linus');
+      INSERT INTO posts VALUES (10, 1, 'Engines'), (11, 1, 'Notes'), (12, 2, 'Kernels');
+      DELETE FROM authors WHERE id = 1;
+      SELECT * FROM posts;    -- Ada's two posts are gone too
+      ```
+
+      | `ON DELETE` | When the parent row is deleted |
+      |---|---|
+      | `NO ACTION` / `RESTRICT` (default) | the delete **fails** while children exist |
+      | `CASCADE` | children are deleted too (posts of a deleted author) |
+      | `SET NULL` | children keep living with NULL (an order whose sales rep left) |
+
+      ## Evolving a table: ALTER TABLE
+
+      ```sql-run
+      ALTER TABLE customers ADD COLUMN phone text;                         -- new nullable column: instant
+      ALTER TABLE customers ADD COLUMN vip boolean NOT NULL DEFAULT false; -- default fills existing rows
+      ALTER TABLE products  ADD CONSTRAINT stock_not_huge CHECK (stock < 100000);
+      ALTER TABLE customers RENAME COLUMN signup_date TO signed_up_on;
+      SELECT id, name, phone, vip, signed_up_on FROM customers LIMIT 3;
+      ```
+
+      ```tip
+      Use `GENERATED ALWAYS AS IDENTITY` for new auto-numbered keys (the SQL-standard successor of `serial`). Prefer
+      `bigint` for ids of tables that may grow large — running out of 2.1 billion `integer` ids is a real outage story.
+      ```
+
+      ```sql-challenge
+      title: Design a coupons table
+      db: none
+      task: |
+        Create a table **coupons** with columns **code** (text, primary key), **percent_off** (integer that must be
+        **between 1 and 90**) and **active** (boolean, NOT NULL, default **true**). Then insert `('SPRING5', 5)` and
+        `('VIP20', 20)` (letting `active` default) and finish with `SELECT * FROM coupons ORDER BY code;`.
+      hint: CHECK (percent_off BETWEEN 1 AND 90) and DEFAULT true.
+      ---
+      CREATE TABLE coupons (
+        code text PRIMARY KEY
+      );
+      ---
+      CREATE TABLE coupons (code text PRIMARY KEY, percent_off integer NOT NULL CHECK (percent_off BETWEEN 1 AND 90), active boolean NOT NULL DEFAULT true);
+      INSERT INTO coupons (code, percent_off) VALUES ('SPRING5', 5), ('VIP20', 20);
+      SELECT * FROM coupons ORDER BY code;
+      ```
+
+      ```check
+      Q: A product has 1 unit left and stock has CHECK (stock >= 0). Two updates each subtract 1. What happens?
+      - Stock becomes −1
+      * The first succeeds, the second fails with a check-constraint error
+      - Both fail
+      - Postgres silently skips the second
+      > The constraint makes the invalid state impossible.
+      ```
+    quiz:
+      - q: "`GENERATED ALWAYS AS IDENTITY` ..."
+        options: ["Auto-numbers a column (the standard replacement for serial)", "Makes a column unique only", "Encrypts ids", "Generates UUIDs"]
+        answer: 0
+        explain: "Postgres assigns 1, 2, 3…"
+      - q: "A PRIMARY KEY implies..."
+        options: ["UNIQUE and NOT NULL", "Only UNIQUE", "Only NOT NULL", "A foreign key"]
+        answer: 0
+        explain: "Identity of the row."
+      - q: "`CHECK (price >= 0)` rejects..."
+        options: ["Rows where price is negative", "NULL prices", "Duplicate prices", "Nothing"]
+        answer: 0
+        explain: "NULL passes a CHECK (unknown isn't false) — add NOT NULL too."
+      - q: "`DEFAULT now()` on created_at means..."
+        options: ["If the INSERT doesn't give a value, the current time is used", "The column can't be changed", "It updates on every UPDATE", "It's always NULL"]
+        answer: 0
+        explain: "Defaults apply on insert only."
+      - q: "`ON DELETE CASCADE` on posts.author_id means deleting an author..."
+        options: ["Also deletes their posts", "Fails while posts exist", "Sets author_id to NULL", "Deletes all authors"]
+        answer: 0
+        explain: "Children follow the parent."
+      - q: "The default foreign key behaviour when deleting a referenced parent row is..."
+        options: ["The delete fails", "Cascade", "Set NULL", "Ignore"]
+        answer: 0
+        explain: "NO ACTION/RESTRICT."
+      - q: "`UNIQUE (user_id, product_id)` guarantees..."
+        options: ["No two rows have the same pair", "Each column is unique on its own", "The pair is NOT NULL", "Faster joins only"]
+        answer: 0
+        explain: "Composite uniqueness — e.g. one review per user per product."
+      - q: "`ALTER TABLE customers ADD COLUMN phone text;` ..."
+        options: ["Adds a nullable column to existing rows", "Fails because rows exist", "Rewrites every row with ''", "Drops the table"]
+        answer: 0
+        explain: "Existing rows get NULL."
+      - q: "Why prefer bigint ids for big tables?"
+        options: ["integer runs out at about 2.1 billion", "bigint is faster", "integer can't be a primary key", "It's required"]
+        answer: 0
+        explain: "Id exhaustion causes outages."
+      - q: "A CHECK constraint on a NULL value..."
+        options: ["Passes (NULL isn't false) — use NOT NULL to forbid NULLs", "Fails", "Raises a warning", "Converts it to 0"]
+        answer: 0
+        explain: "Unknown is not a violation."
+
+  - slug: modeling
+    title: "Data Modeling & Normalization"
+    summary: Turning a messy spreadsheet into tables, 1NF/2NF/3NF in plain words, one-to-one, one-to-many and many-to-many, surrogate vs natural keys, and when to denormalize.
+    minutes: 17
+    content: |
+      # Data modeling & normalization 📐
+
+      ```example
+      **The orders spreadsheet.** One row per order line: order number, date, customer name, customer email, customer
+      city, product name, product price, quantity. It works — until a customer moves city (update 40 rows, miss some),
+      a product is renamed (old orders show the old name… or don't), or a product has no orders yet (nowhere to store
+      it). These **update, insert and delete anomalies** are what normalization removes.
+      ```
+
+      ```definition
+      **Normalization** means storing each fact **once**, in the table it describes, and linking tables with keys.
+      In plain words: **1NF** — one value per cell, no repeating groups (no `tags = "a,b,c"` text lists to split);
+      **2NF** — every column depends on the *whole* key; **3NF** — non-key columns don't depend on other non-key
+      columns (a customer's city belongs in `customers`, not in every order line).
+      ```
+
+      ```sql-run
+      -- @db none
+      -- The spreadsheet, as one table…
+      CREATE TABLE flat_orders (order_no int, ordered date, customer text, email text, city text,
+                                product text, price numeric, qty int);
+      INSERT INTO flat_orders VALUES
+        (1, '2025-01-05', 'Aisha', 'aisha@example.com', 'Mumbai', 'ProBook 14', 1199, 1),
+        (1, '2025-01-05', 'Aisha', 'aisha@example.com', 'Mumbai', 'StudioPods', 149, 1),
+        (2, '2025-01-27', 'Aisha', 'aisha@example.com', 'Pune',   'USB-C Hub',   45, 2);  -- city now disagrees!
+      SELECT DISTINCT customer, email, city FROM flat_orders;   -- which city is right?
+      ```
+
+      ShopFlow is the normalized version: `customers` (name, email, city once), `products` (name, price once),
+      `orders` (who and when), `order_items` (which products, how many, at what price).
+
+      ## Relationship types
+
+      ```diagram
+      erDiagram
+        customers ||--o{ orders : "one-to-many"
+        orders ||--|{ order_items : "has lines"
+        products ||--o{ order_items : "many-to-many via order_items"
+        customers ||--o| wallets : "one-to-one"
+      ```
+
+      | Relationship | Example | How |
+      |---|---|---|
+      | one-to-many | a customer has many orders | foreign key on the "many" side (`orders.customer_id`) |
+      | many-to-many | orders ↔ products | a **junction table** (`order_items`) with two foreign keys |
+      | one-to-one | customer ↔ wallet | foreign key that is also the primary key (`wallets.customer_id`) |
+
+      ```sql-run
+      -- many-to-many in action: products in the same order as a ProBook ("customers also bought")
+      SELECT p2.name, count(*) AS times_bought_together
+      FROM order_items a
+      JOIN order_items b ON b.order_id = a.order_id AND b.product_id <> a.product_id
+      JOIN products p2   ON p2.id = b.product_id
+      WHERE a.product_id = (SELECT id FROM products WHERE name = 'ProBook 14')
+      GROUP BY p2.name ORDER BY 2 DESC;
+      ```
+
+      ## Keys: surrogate or natural?
+
+      A **natural key** is a real-world identifier (email, ISBN, country code); a **surrogate key** is a meaningless
+      number or UUID. Most teams use a surrogate primary key **plus** a UNIQUE constraint on the natural key: emails
+      change, ids never need to.
+
+      ## When to denormalize
+
+      Normalize by default; denormalize **on purpose** when reads dominate and you can keep copies correct:
+
+      - `order_items.unit_price` copies the price **at sale time** — that's history, not duplication.
+      - A `orders.total` column cached for fast lists (kept right by a trigger or the app).
+      - Reporting tables / materialized views rebuilt nightly (Module 6).
+
+      ```sql-challenge
+      title: Many-to-many — product tags
+      db: none
+      task: |
+        Model tags properly. Create **products** `(id int PRIMARY KEY, name text)`, **tags** `(id int PRIMARY KEY,
+        name text UNIQUE)` and a junction table **product_tags** `(product_id, tag_id)` with foreign keys and a
+        composite primary key. Insert products `(1,'Kettle')`, `(2,'Hub')`, tags `(1,'smart')`, `(2,'work')`, and
+        link Kettle→smart, Hub→smart, Hub→work. Finish by returning each **tag name** and **how many products** have it.
+      ---
+      CREATE TABLE products (id int PRIMARY KEY, name text);
+      CREATE TABLE tags (id int PRIMARY KEY, name text UNIQUE);
+      ---
+      CREATE TABLE products (id int PRIMARY KEY, name text);
+      CREATE TABLE tags (id int PRIMARY KEY, name text UNIQUE);
+      CREATE TABLE product_tags (product_id int REFERENCES products(id), tag_id int REFERENCES tags(id), PRIMARY KEY (product_id, tag_id));
+      INSERT INTO products VALUES (1, 'Kettle'), (2, 'Hub');
+      INSERT INTO tags VALUES (1, 'smart'), (2, 'work');
+      INSERT INTO product_tags VALUES (1, 1), (2, 1), (2, 2);
+      SELECT t.name, count(*) FROM tags t JOIN product_tags pt ON pt.tag_id = t.id GROUP BY t.name;
+      ```
+
+      ```check
+      Q: Where should a customer's city live in a normalized design?
+      - In every order row
+      * Once, in customers
+      - In order_items
+      - In a comma-separated list in products
+      > Store each fact once, with the thing it describes.
+      ```
+
+      ```interview
+      **"Normalize or denormalize?"** — "Normalize by default so each fact has one home and updates can't contradict
+      each other. Denormalize deliberately for measured read performance or to capture history — like storing the
+      price paid on each order line — and make sure something keeps the copies correct."
+      ```
+    quiz:
+      - q: "An update anomaly is..."
+        options: ["The same fact stored in many rows gets updated in some but not all", "A failed UPDATE statement", "A slow query", "A deadlock"]
+        answer: 0
+        explain: "Normalization prevents it."
+      - q: "First normal form (1NF) forbids..."
+        options: ["Multiple values packed into one cell (like 'a,b,c')", "NULLs", "Foreign keys", "More than 10 columns"]
+        answer: 0
+        explain: "One value per cell."
+      - q: "A many-to-many relationship is modelled with..."
+        options: ["A junction table holding two foreign keys", "Two foreign keys on one side", "An array column only", "A CHECK constraint"]
+        answer: 0
+        explain: "e.g. order_items, product_tags."
+      - q: "In a one-to-many relationship, the foreign key goes on..."
+        options: ["The 'many' side", "The 'one' side", "Both sides", "A third table always"]
+        answer: 0
+        explain: "orders.customer_id."
+      - q: "Storing `unit_price` on order_items is..."
+        options: ["Deliberate history — the price paid can differ from today's price", "A normalization error", "Redundant and wrong", "Required by SQL"]
+        answer: 0
+        explain: "Not duplication: a different fact."
+      - q: "A surrogate key is..."
+        options: ["A meaningless identifier like an identity number or UUID", "An email address", "A foreign key", "A composite key"]
+        answer: 0
+        explain: "Natural keys come from the real world."
+      - q: "Common practice for keys:"
+        options: ["Surrogate primary key plus UNIQUE on the natural key", "Only natural keys", "No keys", "Email as primary key always"]
+        answer: 0
+        explain: "Natural identifiers change."
+      - q: "A one-to-one relationship can be modelled by..."
+        options: ["A foreign key that is also the primary key", "A junction table", "An array", "A CHECK"]
+        answer: 0
+        explain: "wallets.customer_id."
+      - q: "The 'customers also bought' query joins order_items to..."
+        options: ["Itself, on the same order_id and a different product", "customers only", "categories", "reviews"]
+        answer: 0
+        explain: "A self join over the junction table."
+      - q: "Denormalization is justified when..."
+        options: ["Reads dominate, it's measured, and something keeps the copies correct", "Always", "Never", "Tables have more than 3 columns"]
+        answer: 0
+        explain: "On purpose, not by accident."
+
+  - slug: writes
+    title: "INSERT, UPDATE, DELETE & Upserts"
+    summary: Multi-row and INSERT…SELECT inserts, UPDATE with expressions and FROM, DELETE, RETURNING, ON CONFLICT upserts, TRUNCATE, and habits that prevent accidents.
+    minutes: 18
+    content: |
+      # Changing data safely ✍️
+
+      ```example
+      **The UPDATE without WHERE.** An engineer meant to deactivate one discontinued product and ran
+      `UPDATE products SET active = false;` — on production. Every product disappeared from the shop until the
+      backup was restored. Good habits make this kind of accident rare: preview with SELECT, use RETURNING, and wrap
+      risky changes in a transaction you can roll back.
+      ```
+
+      ## INSERT
+
+      ```sql-run
+      INSERT INTO customers (id, name, email, country, signup_date)
+      VALUES (15, 'Olu Ade', 'olu@example.com', 'Nigeria', '2025-07-01'),
+             (16, 'Pia Berg', 'pia@example.com', 'Sweden', '2025-07-02')
+      RETURNING id, name, signup_date;
+      ```
+
+      `RETURNING` hands back the rows you wrote — ids generated by the database, defaults, computed values — in the
+      same round trip. No second query, no race.
+
+      ```sql-run
+      -- INSERT … SELECT: copy query results into a table
+      CREATE TABLE vip_customers (customer_id int PRIMARY KEY, spent numeric);
+      INSERT INTO vip_customers (customer_id, spent)
+      SELECT o.customer_id, sum(oi.quantity * oi.unit_price)
+      FROM orders o JOIN order_items oi ON oi.order_id = o.id
+      WHERE o.status <> 'cancelled'
+      GROUP BY o.customer_id
+      HAVING sum(oi.quantity * oi.unit_price) > 1000
+      RETURNING *;
+      ```
+
+      ## UPDATE
+
+      ```sql-run
+      -- 10% price rise on books, see exactly what changed
+      UPDATE products
+      SET price = round(price * 1.10, 2)
+      WHERE category_id IN (SELECT id FROM categories WHERE name IN ('Books', 'Programming'))
+      RETURNING name, price;
+
+      -- UPDATE … FROM: use another table in the update
+      UPDATE orders o
+      SET status = 'delivered'
+      FROM customers c
+      WHERE c.id = o.customer_id AND c.country = 'Japan' AND o.status = 'shipped'
+      RETURNING o.id, c.name, o.status;
+      ```
+
+      ## DELETE and TRUNCATE
+
+      ```sql-run
+      DELETE FROM reviews WHERE rating <= 2 RETURNING id, body;
+      SELECT count(*) AS reviews_left FROM reviews;
+      ```
+
+      `TRUNCATE table` empties a whole table instantly (no per-row work) — for staging tables, not for "delete some rows".
+
+      ## Upsert: INSERT … ON CONFLICT
+
+      ```sql-run
+      -- give 10.00 store credit: create the wallet, or add to it if it exists
+      INSERT INTO wallets (customer_id, balance) VALUES (1, 10.00), (4, 10.00)
+      ON CONFLICT (customer_id)
+      DO UPDATE SET balance = wallets.balance + EXCLUDED.balance
+      RETURNING *;
+      ```
+
+      ```definition
+      An **upsert** is an insert that — if it would violate the unique key — updates the existing row instead, atomically:
+      `INSERT … ON CONFLICT (key) DO UPDATE …`. `EXCLUDED` is the row you tried to insert. `ON CONFLICT DO NOTHING`
+      skips duplicates. Use it for counters, "save settings", syncing data from an API.
+      ```
+
+      ## Safety habits 🦺
+
+      ```steps
+      ## 1. SELECT first
+      Write the WHERE clause as a SELECT, check the row count, then change SELECT * to UPDATE/DELETE.
+      ## 2. Use a transaction
+      BEGIN; UPDATE …; check with SELECT or RETURNING; then COMMIT — or ROLLBACK if the count looks wrong.
+      ## 3. RETURNING
+      See exactly which rows changed, and log them.
+      ## 4. Limit the blast radius
+      Production users with only the privileges they need (Module 6); require WHERE in tools that support it.
+      ```
+
+      ```sql-challenge
+      title: Restock and report
+      task: |
+        Add **20** to the stock of every **out-of-stock active** product and return the **name** and new **stock** of
+        the rows you changed — in a single statement.
+      hint: UPDATE … SET stock = stock + 20 WHERE … RETURNING name, stock;
+      ---
+      UPDATE products SET stock = stock + 20
+      ---
+      UPDATE products SET stock = stock + 20 WHERE active AND stock = 0 RETURNING name, stock;
+      ```
+
+      ```sql-challenge
+      title: Upsert store credit
+      task: |
+        Give customers **2** and **7** an extra **15.00** of store credit each — creating a wallet if they don't have
+        one — in one statement that **returns the customer_id and new balance**.
+      ---
+      INSERT INTO wallets (customer_id, balance) VALUES (2, 15.00), (7, 15.00)
+      RETURNING customer_id, balance;
+      ---
+      INSERT INTO wallets (customer_id, balance) VALUES (2, 15.00), (7, 15.00) ON CONFLICT (customer_id) DO UPDATE SET balance = wallets.balance + EXCLUDED.balance RETURNING customer_id, balance;
+      ```
+
+      ```check
+      Q: What does RETURNING give you after an INSERT?
+      - The number of rows only
+      * The inserted rows, including database-generated values like ids and defaults
+      - The previous version of the rows
+      - Nothing in Postgres
+      > Saves a round trip and avoids guessing the generated id.
+      ```
+    quiz:
+      - q: "`INSERT … RETURNING id` is useful because..."
+        options: ["You get the generated id in the same statement", "It speeds up inserts", "It undoes the insert", "It's required"]
+        answer: 0
+        explain: "No second query."
+      - q: "`UPDATE products SET active = false;` (no WHERE) ..."
+        options: ["Updates every row", "Updates nothing", "Is a syntax error", "Updates the first row"]
+        answer: 0
+        explain: "Always double-check the WHERE."
+      - q: "`INSERT INTO t (…) SELECT …` ..."
+        options: ["Inserts the query's result rows", "Is invalid", "Inserts one row", "Creates t"]
+        answer: 0
+        explain: "Copy data between tables."
+      - q: "`UPDATE orders o SET … FROM customers c WHERE c.id = o.customer_id …` lets you..."
+        options: ["Use another table's columns to choose/compute the update", "Update two tables at once", "Join without a condition", "Nothing"]
+        answer: 0
+        explain: "Postgres's UPDATE … FROM."
+      - q: "In `ON CONFLICT (customer_id) DO UPDATE SET balance = wallets.balance + EXCLUDED.balance`, EXCLUDED is..."
+        options: ["The row that was proposed for insertion", "The deleted row", "The old row", "A system table"]
+        answer: 0
+        explain: "wallets.balance is the existing row."
+      - q: "`ON CONFLICT DO NOTHING` ..."
+        options: ["Skips rows that would violate the unique key", "Deletes conflicts", "Raises an error", "Updates everything"]
+        answer: 0
+        explain: "Idempotent inserts."
+      - q: "TRUNCATE vs DELETE without WHERE:"
+        options: ["TRUNCATE empties the table at once without per-row work", "They're identical", "TRUNCATE keeps the rows", "DELETE is faster"]
+        answer: 0
+        explain: "TRUNCATE is for whole tables."
+      - q: "The safest way to run a risky UPDATE by hand is..."
+        options: ["BEGIN, run it with RETURNING (or SELECT after), check, then COMMIT or ROLLBACK", "Run it twice", "Disable constraints first", "Use TRUNCATE"]
+        answer: 0
+        explain: "Transactions are your undo button."
+      - q: "`DELETE FROM reviews WHERE rating <= 2 RETURNING id` returns..."
+        options: ["The ids of the deleted rows", "The remaining ids", "The count only", "Nothing"]
+        answer: 0
+        explain: "RETURNING works for DELETE too."
+      - q: "An upsert requires..."
+        options: ["A unique constraint or primary key to detect the conflict", "A trigger", "A sequence", "A view"]
+        answer: 0
+        explain: "ON CONFLICT (cols) needs a matching unique index."
+
+  - slug: transactions
+    title: "Transactions, Isolation & Locking"
+    summary: ACID, BEGIN/COMMIT/ROLLBACK and savepoints, what isolation levels prevent (lost updates, non-repeatable reads, phantoms), row locks with SELECT FOR UPDATE, deadlocks and SKIP LOCKED queues.
+    minutes: 21
+    content: |
+      # Transactions, isolation & locking 🔐
+
+      ```example
+      **The double-spent gift card.** A customer opens two browser tabs and redeems the same 50.00 gift card in both at
+      the same instant. Both requests read "balance = 50", both subtract 50, both succeed — the shop gives away 100.
+      Transactions and locks are how databases make "check, then change" safe when many things happen at once.
+      ```
+
+      ```definition
+      A **transaction** is a group of statements that succeed or fail as one unit: `BEGIN` … `COMMIT` makes every change permanent
+      together; `ROLLBACK` (or any error) undoes them all. **ACID**: **A**tomic (all or nothing), **C**onsistent
+      (constraints hold), **I**solated (concurrent transactions don't see each other's half-done work), **D**urable
+      (committed = survives a crash).
+      ```
+
+      ```sql-run
+      -- transfer 30.00 of store credit from Aisha (1) to Chloé (3), atomically
+      BEGIN;
+      UPDATE wallets SET balance = balance - 30 WHERE customer_id = 1;
+      UPDATE wallets SET balance = balance + 30 WHERE customer_id = 3;
+      COMMIT;
+      SELECT * FROM wallets ORDER BY customer_id;
+      ```
+
+      ```sql-run
+      -- @expect error
+      -- transfer 80.00 from Aisha, who only has 50.00: the CHECK fails → the whole transaction is aborted
+      BEGIN;
+      UPDATE wallets SET balance = balance + 80 WHERE customer_id = 3;   -- this ran…
+      UPDATE wallets SET balance = balance - 80 WHERE customer_id = 1;   -- …but this violates balance >= 0
+      COMMIT;
+      ```
+
+      After an error inside a transaction, Postgres refuses further statements ("current transaction is aborted")
+      until you `ROLLBACK` — the credit added to Chloé is undone too. Run `SELECT * FROM wallets` afterwards in the
+      Playground to see nothing changed.
+
+      ## Savepoints: undo part of a transaction
+
+      ```sql-run
+      BEGIN;
+      INSERT INTO reviews VALUES (17, 2, 1, 5, 'Great laptop', '2025-07-01');
+      SAVEPOINT before_risky;
+      UPDATE products SET price = 0 WHERE id = 2;      -- oops
+      ROLLBACK TO SAVEPOINT before_risky;              -- undo only the price change
+      COMMIT;
+      SELECT (SELECT count(*) FROM reviews) AS reviews, (SELECT price FROM products WHERE id = 2) AS airlite_price;
+      ```
+
+      ## Isolation: what can concurrent transactions see?
+
+      Two transactions running at the same time can interfere in specific, named ways:
+
+      | Anomaly | What happens | Prevented at |
+      |---|---|---|
+      | dirty read | you see another transaction's **uncommitted** change | never happens in Postgres |
+      | non-repeatable read | re-reading a row gives a different value (someone committed in between) | Repeatable Read |
+      | phantom read | re-running a WHERE returns new rows | Repeatable Read (in Postgres) |
+      | lost update | two read-modify-writes overwrite each other | Repeatable Read / Serializable, or row locks |
+      | write skew | two transactions each check a rule, both write, the rule breaks | Serializable |
+
+      Postgres's default is **Read Committed**: every *statement* sees data committed before it started.
+      `BEGIN ISOLATION LEVEL REPEATABLE READ` gives the whole transaction one snapshot; `SERIALIZABLE` additionally
+      aborts transactions that couldn't have run one-after-another (your app retries them).
+
+      ```diagram
+      sequenceDiagram
+        participant A as Tab A
+        participant DB as wallets (balance 50)
+        participant B as Tab B
+        A->>DB: SELECT balance → 50
+        B->>DB: SELECT balance → 50
+        A->>DB: UPDATE balance = 50 - 50 → 0
+        B->>DB: UPDATE balance = 50 - 50 → 0
+        Note over A,B: Both redeemed 50 — the lost update
+      ```
+
+      ## Fixing the double spend 🛠️
+
+      **Option 1 — let the UPDATE check and change in one atomic step** (best when possible):
+
+      ```sql-run
+      UPDATE wallets SET balance = balance - 50
+      WHERE customer_id = 1 AND balance >= 50
+      RETURNING balance;            -- 1 row = redeemed; 0 rows = not enough credit (the second tab gets 0 rows)
+      ```
+
+      **Option 2 — lock the row while you decide** with `SELECT … FOR UPDATE`. A second transaction trying to lock the
+      same row **waits** until the first commits, then sees the new balance:
+
+      ```sql-run
+      BEGIN;
+      SELECT balance FROM wallets WHERE customer_id = 1 FOR UPDATE;   -- other writers of this row now wait
+      -- the app checks balance >= 50 here…
+      UPDATE wallets SET balance = balance - 50 WHERE customer_id = 1;
+      COMMIT;
+      ```
+
+      ```tip
+      **Job queues** use `SELECT … FOR UPDATE SKIP LOCKED LIMIT 1`: each worker grabs a different unlocked job instead
+      of waiting. A **deadlock** happens when A locks row 1 then wants row 2 while B holds 2 and wants 1 — Postgres
+      detects it and aborts one; avoid it by locking rows in a consistent order (e.g. by id).
+      ```
+
+      ```recognize
+      This in-browser database has a single connection, so you can't open two competing sessions here — but every
+      statement above behaves exactly as on a server. To see blocking live, open two `psql` windows on a real Postgres
+      and run the FOR UPDATE example in both.
+      ```
+
+      ```sql-challenge
+      title: Safe redemption
+      task: |
+        Redeem **20.00** from customer **2**'s wallet **only if** they have at least 20.00, in a single atomic
+        statement, returning **customer_id** and the new **balance**.
+      ---
+      UPDATE wallets SET balance = balance - 20
+      WHERE customer_id = 2
+      ---
+      UPDATE wallets SET balance = balance - 20 WHERE customer_id = 2 AND balance >= 20 RETURNING customer_id, balance;
+      ```
+
+      ```check
+      Q: Two transactions both read stock = 1 and then both set stock = 0 and ship. What is this?
+      - A dirty read
+      - A phantom read
+      * A lost update
+      - A deadlock
+      > Fix with an atomic conditional UPDATE, SELECT … FOR UPDATE, or a stricter isolation level.
+      ```
+
+      ```interview
+      **"How do you prevent double-spending a balance?"** — "Make the check and the change one atomic statement:
+      UPDATE … SET balance = balance - x WHERE id = … AND balance >= x, and treat 0 affected rows as 'insufficient'.
+      If the logic is more complex, lock the row with SELECT … FOR UPDATE inside a transaction, or use SERIALIZABLE and
+      retry on serialization failures. And a CHECK (balance >= 0) as the last line of defence."
+      ```
+    quiz:
+      - q: "Atomicity means..."
+        options: ["All statements in the transaction take effect, or none do", "Each statement runs fast", "Data is encrypted", "Only one user at a time"]
+        answer: 0
+        explain: "The A in ACID."
+      - q: "If a statement fails inside BEGIN … COMMIT in Postgres..."
+        options: ["The transaction is aborted; further statements fail until ROLLBACK, and nothing is committed", "Only that statement is skipped", "Earlier statements are committed", "Postgres retries it"]
+        answer: 0
+        explain: "Use savepoints to recover part of it."
+      - q: "`ROLLBACK TO SAVEPOINT s` ..."
+        options: ["Undoes changes made after the savepoint, keeping the transaction open", "Ends the transaction", "Commits up to s", "Deletes the savepoint only"]
+        answer: 0
+        explain: "Partial undo."
+      - q: "PostgreSQL's default isolation level is..."
+        options: ["Read Committed", "Serializable", "Read Uncommitted", "Repeatable Read"]
+        answer: 0
+        explain: "Each statement sees what was committed before it began."
+      - q: "A dirty read (seeing uncommitted data)..."
+        options: ["Never happens in PostgreSQL", "Happens at Read Committed", "Is prevented only by Serializable", "Is a feature"]
+        answer: 0
+        explain: "Postgres doesn't implement Read Uncommitted."
+      - q: "Two transactions read balance 50 and both write 0 after subtracting 50. This is..."
+        options: ["A lost update", "A phantom read", "A deadlock", "Write-ahead logging"]
+        answer: 0
+        explain: "Read-modify-write race."
+      - q: "`SELECT … FOR UPDATE` ..."
+        options: ["Locks the selected rows so other writers/lockers wait until you finish", "Updates the rows", "Makes the select faster", "Locks the whole database"]
+        answer: 0
+        explain: "Row-level lock."
+      - q: "`UPDATE wallets SET balance = balance - 50 WHERE id = 1 AND balance >= 50` prevents double spending because..."
+        options: ["The check and the change happen atomically on the latest committed row", "It runs twice", "It uses an index", "It doesn't"]
+        answer: 0
+        explain: "The second concurrent update re-checks and matches 0 rows."
+      - q: "`FOR UPDATE SKIP LOCKED` is commonly used for..."
+        options: ["Job queues where workers grab different rows", "Backups", "Faster sorting", "Read replicas"]
+        answer: 0
+        explain: "Workers don't block each other."
+      - q: "A deadlock is resolved by Postgres by..."
+        options: ["Aborting one of the transactions", "Waiting forever", "Committing both", "Restarting the server"]
+        answer: 0
+        explain: "Lock rows in a consistent order to avoid it."
+
+test:
+  title: "Module 4 test: The Checkout Incident Review"
+  summary: 15 questions on schema design, constraints, writes and transactions — predict what happens to the data.
+  pass_mark: 70
+  intro: |
+    Last Friday's checkout incident is being reviewed and you're asked what each statement would do. Questions use
+    the ShopFlow dataset; each starts from a **fresh** copy. Try them in the [SQL Playground](/sql-playground)
+    (reset the database between experiments).
+
+    Relevant schema:
+
+    ```sql
+    CREATE TABLE wallets (
+      customer_id  integer PRIMARY KEY REFERENCES customers(id),
+      balance      numeric(10,2) NOT NULL CHECK (balance >= 0)
+    );
+    -- wallets: (1, 50.00), (2, 20.00), (3, 0.00), (5, 75.00), (6, 10.00)
+    -- orders.customer_id REFERENCES customers(id)   (default ON DELETE behaviour)
+    -- order_items: PRIMARY KEY (order_id, product_id)
+    ```
+  questions:
+    - q: "What is customer 1's balance after this script?"
+      code: |
+        BEGIN;
+        UPDATE wallets SET balance = balance + 80 WHERE customer_id = 3;
+        UPDATE wallets SET balance = balance - 80 WHERE customer_id = 1;
+        COMMIT;
+      code_lang: sql
+      options: ["50.00", "-30.00", "0.00", "130.00"]
+      answer: 0
+      explain: "The second UPDATE violates CHECK (balance >= 0), the transaction aborts, and COMMIT rolls back. Nothing changed."
+    - q: "…and customer 3's balance after the same script?"
+      options: ["0.00", "80.00", "50.00", "NULL"]
+      answer: 0
+      explain: "Atomicity: the first UPDATE is undone too."
+    - q: "How many rows does this return?"
+      code: |
+        UPDATE wallets SET balance = balance - 50
+        WHERE customer_id IN (1, 2) AND balance >= 50
+        RETURNING customer_id;
+      code_lang: sql
+      options: ["1", "2", "0", "5"]
+      answer: 0
+      explain: "Only customer 1 has at least 50.00."
+      check_sql: "WITH u AS (UPDATE wallets SET balance = balance - 50 WHERE customer_id IN (1, 2) AND balance >= 50 RETURNING customer_id) SELECT count(*) FROM u"
+    - q: "What is customer 2's balance after this upsert?"
+      code: |
+        INSERT INTO wallets (customer_id, balance) VALUES (2, 15.00)
+        ON CONFLICT (customer_id) DO UPDATE SET balance = wallets.balance + EXCLUDED.balance;
+      code_lang: sql
+      options: ["35.00", "15.00", "20.00", "An error"]
+      answer: 0
+      explain: "20.00 existing + 15.00 proposed."
+      check_sql: "INSERT INTO wallets (customer_id, balance) VALUES (2, 15.00) ON CONFLICT (customer_id) DO UPDATE SET balance = wallets.balance + EXCLUDED.balance; SELECT balance FROM wallets WHERE customer_id = 2"
+    - q: "How many wallets exist after this?"
+      code: |
+        INSERT INTO wallets (customer_id, balance) VALUES (2, 5.00), (4, 5.00), (7, 5.00)
+        ON CONFLICT DO NOTHING;
+      code_lang: sql
+      options: ["7", "8", "5", "6"]
+      answer: 0
+      explain: "Customer 2 already has one (skipped); 4 and 7 are new → 5 + 2."
+      check_sql: "INSERT INTO wallets (customer_id, balance) VALUES (2, 5.00), (4, 5.00), (7, 5.00) ON CONFLICT DO NOTHING; SELECT count(*) FROM wallets"
+    - q: "What happens?"
+      code: |
+        DELETE FROM customers WHERE id = 1;
+      code_lang: sql
+      options: ["It fails: orders (and other tables) still reference customer 1", "Customer 1 and their orders are deleted", "Customer 1 is deleted, orders keep customer_id 1", "Only the wallet is deleted"]
+      answer: 0
+      explain: "Orders, wallets, reviews and customer 6's referred_by all point at customer 1; the default foreign-key action blocks deleting a referenced parent."
+    - q: "How many rows in `order_items` after this statement?"
+      code: |
+        INSERT INTO order_items VALUES (1, 1, 1, 1199.00);
+      code_lang: sql
+      options: ["45 — the insert fails on the (order_id, product_id) primary key", "46", "44", "1"]
+      answer: 0
+      explain: "Order 1 already has a line for product 1."
+    - q: "After this script, what does `SELECT count(*) FROM reviews` return?"
+      code: |
+        BEGIN;
+        INSERT INTO reviews VALUES (17, 2, 1, 5, 'Great', '2025-07-01');
+        SAVEPOINT s;
+        DELETE FROM reviews;
+        ROLLBACK TO SAVEPOINT s;
+        COMMIT;
+      code_lang: sql
+      options: ["17", "16", "0", "1"]
+      answer: 0
+      explain: "The delete is undone; the insert before the savepoint is committed."
+      check_sql: "BEGIN; INSERT INTO reviews VALUES (17, 2, 1, 5, 'Great', '2025-07-01'); SAVEPOINT s; DELETE FROM reviews; ROLLBACK TO SAVEPOINT s; COMMIT; SELECT count(*) FROM reviews"
+    - q: "Two checkout requests run at the same time for the last unit of a product. Which approach stops both from selling it?"
+      options: ["UPDATE products SET stock = stock - 1 WHERE id = $1 AND stock > 0 — and treat 0 updated rows as sold out", "SELECT stock first in each request, then UPDATE if it's > 0", "Run the two requests on different read replicas", "Lower the isolation level to Read Uncommitted"]
+      answer: 0
+      explain: "The conditional UPDATE re-checks the latest row atomically. Read-then-write without a lock is the lost-update bug."
+    - q: "A design stores `tags = 'laptop,work'` as text in `products`. Which normal form does it break?"
+      options: ["First (1NF) — several values in one cell", "Second (2NF)", "Third (3NF)", "None"]
+      answer: 0
+      explain: "Use a junction table (or a typed array if you really need one)."
+    - q: "Where does the foreign key go for 'a customer has many orders'?"
+      options: ["orders.customer_id → customers.id", "customers.order_id → orders.id", "In a junction table only", "Both tables get one"]
+      answer: 0
+      explain: "On the many side."
+    - q: "How many rows does this UPDATE change?"
+      code: |
+        UPDATE products SET stock = stock + 20 WHERE active AND stock = 0;
+      code_lang: sql
+      options: ["1", "2", "0", "14"]
+      answer: 0
+      explain: "BassBeat (active, stock 0). The Retro Phone also has stock 0 but is inactive."
+      check_sql: "WITH u AS (UPDATE products SET stock = stock + 20 WHERE active AND stock = 0 RETURNING 1) SELECT count(*) FROM u"
+    - q: "Which isolation level does PostgreSQL use by default, and what does each statement see?"
+      options: ["Read Committed — data committed before the statement began", "Serializable — a single snapshot per transaction", "Read Uncommitted — everything, including uncommitted rows", "Repeatable Read — data committed before the transaction began"]
+      answer: 0
+      explain: "Read Committed is the default."
+    - q: "A worker pool processes jobs from a `jobs` table. Which query lets each worker grab a different job without waiting?"
+      options: ["SELECT … FROM jobs WHERE status = 'new' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED", "SELECT … FROM jobs LIMIT 1", "LOCK TABLE jobs; SELECT …", "SELECT … FOR SHARE"]
+      answer: 0
+      explain: "SKIP LOCKED passes over rows other workers have locked."
+    - q: "What does this return?"
+      code: |
+        INSERT INTO customers (id, name, email, country, signup_date)
+        VALUES (15, 'Olu Ade', 'OLU@example.com', 'Nigeria', '2025-07-01')
+        RETURNING lower(email);
+      code_lang: sql
+      options: ["olu@example.com", "OLU@example.com", "15", "Nothing — INSERT can't return expressions"]
+      answer: 0
+      explain: "RETURNING accepts any expression over the written row."
+      check_sql: "INSERT INTO customers (id, name, email, country, signup_date) VALUES (15, 'Olu Ade', 'OLU@example.com', 'Nigeria', '2025-07-01') RETURNING lower(email)"

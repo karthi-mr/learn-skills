@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { motion } from 'framer-motion'
-import { ArrowRight, Award, CheckCircle2, Circle, ClipboardCheck, Clock, Eye, FlaskConical, GraduationCap, Lock, PlayCircle, Timer, Trophy } from 'lucide-react'
+import { ArrowRight, Award, CheckCircle2, Circle, ClipboardCheck, Clock, Eye, FlaskConical, Database, GraduationCap, Lock, PlayCircle, Timer, Trophy } from 'lucide-react'
 import { api } from '../api'
 import { Bar, Crumbs, ErrorState, Icon, Loader, Page, ProgressRing } from '../components/ui'
 
@@ -51,6 +51,9 @@ export default function TopicPage() {
               </div>
             )}
             {data.completed && <div className="trophy-banner"><Trophy size={20} /> You've mastered {data.title}! 🎉</div>}
+            {data.playground && (
+              <Link className="btn btn-ghost topic-playground-btn" to={data.playground.path}><Database size={16} /> {data.playground.label}</Link>
+            )}
           </div>
           <ProgressRing percent={data.percent} size={140} stroke={12} color={data.gradient[0]} sub="complete" />
         </div>

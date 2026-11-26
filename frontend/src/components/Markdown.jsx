@@ -6,6 +6,7 @@ import Playground from './widgets/Playground'
 import PythonRunner from './widgets/PythonRunner'
 import ReactRunner from './widgets/ReactRunner'
 import SheetRunner from './SheetRunner'
+import SqlRunner, { SqlChallenge } from './widgets/SqlRunner'
 import { Chart, Diagram, Trace } from './widgets/Visuals'
 
 const CALLOUTS = ['tip', 'info', 'warning', 'note', 'definition', 'recognize', 'shortcut', 'example', 'interview']
@@ -33,6 +34,8 @@ function Pre({ node }) {
   if (lang === 'jsx-run') return <ReactRunner source={text} />
   if (lang === 'tsx-run') return <ReactRunner source={text} lang="tsx" />
   if (lang === 'sheet-run') return <SheetRunner source={text} />
+  if (lang === 'sql-run') return <SqlRunner source={text} />
+  if (lang === 'sql-challenge') return <SqlChallenge source={text} />
   if (lang === 'trace') return <Trace source={text} />
   if (lang === 'chart') return <Chart source={text} />
   if (lang === 'diagram') return <Diagram source={text} />

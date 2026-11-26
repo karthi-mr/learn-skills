@@ -1,0 +1,787 @@
+slug: postgres-power
+title: "PostgreSQL Power Features & Production"
+subtitle: JSONB, arrays and full-text search, views and materialized views, SQL and PL/pgSQL functions, triggers, roles and privileges, row-level security, SQL injection, MVCC and VACUUM, backups, replication, connection pooling, monitoring and zero-downtime migrations
+icon: shield
+color: "#e11d48"
+description: >
+  The features that make teams pick PostgreSQL — and the knowledge that keeps it healthy in production. Store and
+  query JSON documents next to relational data, search text, push logic into views, functions and triggers, lock
+  data down with roles and row-level security, never ship an SQL injection, and understand how MVCC, vacuum,
+  backups, replicas and pooling keep a real database fast and safe.
+outcomes:
+  - Query JSONB and arrays, and build full-text search with tsvector and GIN
+  - Use views, materialized views, functions, triggers and generated columns appropriately
+  - Apply least privilege with roles and GRANT, isolate tenants with row-level security, and prevent SQL injection
+  - Explain MVCC and VACUUM, plan backups and replicas, use connection pooling and ship schema changes safely
+
+sections:
+  - slug: jsonb-arrays
+    title: "JSONB, Arrays & Full-Text Search"
+    summary: When to use JSONB, the -> ->> #>> @> and ? operators, building JSON, GIN indexes, arrays with ANY and unnest, and full-text search with tsvector, tsquery and ranking.
+    minutes: 19
+    content: |
+      # JSONB, arrays & full-text search 🧩
+
+      ```example
+      **The analytics event firehose.** Every click on ShopFlow produces an event, and every team wants to attach
+      something different: the search query, the UTM campaign, the device, the A/B test variant. Adding a column for
+      every new field means a migration every week. Storing the variable part as **JSONB** keeps the fixed part
+      relational (who, when, type) and the rest flexible — and still queryable and indexable.
+      ```
+
+      ```definition
+      **JSONB** stores JSON in a parsed, binary form: keys are deduplicated, it's fast to query, and it can be indexed
+      with **GIN**. (`json` keeps the raw text and is rarely what you want.) Use JSONB for genuinely variable or nested
+      attributes — not to avoid designing tables for data you query and join all the time.
+      ```
+
+      ```sql-run
+      SELECT id, type,
+             payload->'utm'              AS utm_json,       -- -> returns jsonb
+             payload->>'device'          AS device,         -- ->> returns text
+             payload #>> '{utm,source}'  AS utm_source,     -- path, as text
+             (payload->>'qty')::int      AS qty             -- cast text to a number
+      FROM events
+      ORDER BY id;
+      ```
+
+      | Operator | Meaning | Example |
+      |---|---|---|
+      | `->` / `->>` | get key as jsonb / as text | `payload->>'device'` |
+      | `#>` / `#>>` | get by path | `payload #>> '{utm,source}'` |
+      | `@>` | contains (GIN-indexable) | `payload @> '{"device": "mobile"}'` |
+      | `?` | has key | `payload ? 'utm'` |
+      | `jsonb_build_object`, `jsonb_agg` | build JSON | API-shaped results straight from SQL |
+
+      ```sql-run
+      -- which marketing sources bring traffic, by device?
+      SELECT payload #>> '{utm,source}' AS source, payload->>'device' AS device, count(*)
+      FROM events
+      WHERE payload ? 'utm'
+      GROUP BY 1, 2 ORDER BY 3 DESC;
+
+      -- containment: all mobile events (a GIN index on payload makes this fast at scale)
+      SELECT id, type FROM events WHERE payload @> '{"device": "mobile"}';
+
+      -- build an API response in SQL: each customer with their orders as a JSON array
+      SELECT jsonb_build_object(
+               'customer', c.name,
+               'orders', jsonb_agg(jsonb_build_object('id', o.id, 'status', o.status) ORDER BY o.id)
+             ) AS doc
+      FROM customers c JOIN orders o ON o.customer_id = c.id
+      WHERE c.id IN (1, 2)
+      GROUP BY c.id;
+      ```
+
+      ## Arrays
+
+      ```sql-run
+      SELECT name, tags,
+             'work' = ANY (tags)        AS for_work,
+             cardinality(tags)          AS n_tags
+      FROM products WHERE tags && ARRAY['work', 'travel'];   -- && = overlaps
+
+      -- unnest: one row per element → count tag popularity
+      SELECT tag, count(*) FROM products, unnest(tags) AS tag
+      GROUP BY tag ORDER BY 2 DESC, tag LIMIT 5;
+      ```
+
+      ## Full-text search 🔎
+
+      `ILIKE '%great%'` can't rank results, doesn't understand "functions" ≈ "function", and can't use a normal index.
+      Full-text search turns text into **lexemes** (normalised words) and matches queries against them:
+
+      ```sql-run
+      SELECT to_tsvector('english', 'Finally understood window functions') AS document_lexemes,
+             to_tsquery('english', 'function & window')                  AS query;
+
+      SELECT p.name, r.body,
+             ts_rank(to_tsvector('english', r.body), q) AS rank
+      FROM reviews r
+      JOIN products p ON p.id = r.product_id,
+           websearch_to_tsquery('english', 'great sound') AS q
+      WHERE to_tsvector('english', coalesce(r.body, '')) @@ q
+      ORDER BY rank DESC;
+      ```
+
+      In production you'd store the vector in a generated column with a GIN index:
+      `ALTER TABLE reviews ADD COLUMN search tsvector GENERATED ALWAYS AS (to_tsvector('english', coalesce(body,''))) STORED;`
+      `CREATE INDEX ON reviews USING gin (search);`
+
+      ```sql-challenge
+      title: Search events
+      task: |
+        Return the **id** and the search **query** text (`payload->>'query'`) of every `search` event that returned
+        **zero results** (`payload->>'results'` is `'0'` — or cast it to an integer).
+      ---
+      SELECT id, payload FROM events WHERE type = 'search';
+      ---
+      SELECT id, payload->>'query' FROM events WHERE type = 'search' AND (payload->>'results')::int = 0;
+      ```
+
+      ```sql-challenge
+      title: Campaign traffic
+      task: |
+        Count events per **utm campaign** (`payload #>> '{utm,campaign}'`) for events that **have** a campaign.
+        Return **campaign** and **events**.
+      ---
+      SELECT payload #>> '{utm,campaign}' AS campaign
+      FROM events
+      ---
+      SELECT payload #>> '{utm,campaign}' AS campaign, count(*) AS events FROM events WHERE payload #>> '{utm,campaign}' IS NOT NULL GROUP BY 1;
+      ```
+
+      ```check
+      Q: payload->'device' vs payload->>'device'?
+      - Same thing
+      * -> returns jsonb ("mobile" with quotes), ->> returns text (mobile)
+      - ->> is for arrays only
+      - -> is invalid in Postgres
+      > Use ->> when you compare with text or cast to a number.
+      ```
+    quiz:
+      - q: "JSONB vs JSON in Postgres:"
+        options: ["JSONB is stored parsed and binary — faster to query and indexable with GIN", "JSON is faster for queries", "They're identical", "JSONB keeps whitespace and key order"]
+        answer: 0
+        explain: "Prefer jsonb."
+      - q: "`payload->>'device'` returns..."
+        options: ["The value as text", "The value as jsonb", "A boolean", "The key name"]
+        answer: 0
+        explain: "->> = as text."
+      - q: "`payload @> '{\"device\": \"mobile\"}'` means..."
+        options: ["payload contains that key/value pair", "payload equals it exactly", "payload has the key device", "A syntax error"]
+        answer: 0
+        explain: "Containment, GIN-indexable."
+      - q: "`payload ? 'utm'` tests..."
+        options: ["Whether the top-level key utm exists", "Whether utm is NULL", "A regex", "Whether payload is empty"]
+        answer: 0
+        explain: "Key existence."
+      - q: "When is JSONB a poor choice?"
+        options: ["For core attributes you filter, join and constrain all the time", "For variable event properties", "For rarely-queried extra metadata", "For API payload archives"]
+        answer: 0
+        explain: "Model those as columns with types and constraints."
+      - q: "`'work' = ANY (tags)` ..."
+        options: ["Is true when the tags array contains 'work'", "Compares the whole array", "Counts tags", "Is invalid"]
+        answer: 0
+        explain: "ANY over an array."
+      - q: "`unnest(tags)` ..."
+        options: ["Turns an array into one row per element", "Sorts an array", "Removes NULLs", "Builds an array"]
+        answer: 0
+        explain: "array_agg does the reverse."
+      - q: "Full-text search matches 'functions' to a query for 'function' because..."
+        options: ["Both are normalised to the same lexeme (stemming)", "LIKE is used internally", "It ignores the last letter", "It doesn't"]
+        answer: 0
+        explain: "to_tsvector stems words."
+      - q: "The full-text match operator is..."
+        options: ["@@", "~~", "LIKE", "=="]
+        answer: 0
+        explain: "tsvector @@ tsquery."
+      - q: "To make full-text search fast you typically..."
+        options: ["Store a tsvector (generated column) and index it with GIN", "Use a B-tree on the text", "Use ILIKE", "Use BRIN"]
+        answer: 0
+        explain: "GIN handles many lexemes per row."
+
+  - slug: views-functions
+    title: "Views, Functions & Triggers"
+    summary: Views as saved queries, materialized views for heavy reports, SQL and PL/pgSQL functions, triggers for updated_at and audit logs, generated columns, and when logic belongs in the database.
+    minutes: 19
+    content: |
+      # Views, functions & triggers ⚙️
+
+      ```example
+      **Three dashboards, three revenue numbers.** Finance excludes cancelled orders, marketing forgets to, and the
+      CEO's dashboard counts coupons differently. Defining "revenue" **once** in a database view gives everyone the
+      same number — and when the definition changes, it changes everywhere.
+      ```
+
+      ## Views: saved queries
+
+      ```sql-run
+      CREATE VIEW order_totals AS
+      SELECT o.id, o.customer_id, o.status, o.ordered_at,
+             sum(oi.quantity * oi.unit_price) AS total
+      FROM orders o JOIN order_items oi ON oi.order_id = o.id
+      GROUP BY o.id;
+
+      CREATE VIEW revenue_by_month AS
+      SELECT date_trunc('month', ordered_at)::date AS month, sum(total) AS revenue
+      FROM order_totals WHERE status <> 'cancelled'
+      GROUP BY 1;
+
+      SELECT * FROM revenue_by_month ORDER BY month;
+      ```
+
+      ```definition
+      A **view** is a named query: selecting from it runs the underlying query every time, so it's always current and
+      stores no data. A **materialized view** runs the query once and **stores the result**; it's fast to read but
+      stale until `REFRESH MATERIALIZED VIEW` (add `CONCURRENTLY`, with a unique index, to avoid blocking readers).
+      ```
+
+      ```sql-run
+      CREATE MATERIALIZED VIEW product_stats AS
+      SELECT p.id, p.name, count(r.id) AS reviews, round(avg(r.rating), 2) AS avg_rating
+      FROM products p LEFT JOIN reviews r ON r.product_id = p.id
+      GROUP BY p.id;
+
+      INSERT INTO reviews VALUES (17, 4, 2, 1, 'Broke in a week', '2025-07-01');
+      SELECT name, reviews FROM product_stats WHERE id = 4;    -- still 0: stale snapshot
+      REFRESH MATERIALIZED VIEW product_stats;
+      SELECT name, reviews FROM product_stats WHERE id = 4;    -- now 1
+      ```
+
+      ## Functions
+
+      ```sql-run
+      -- a plain SQL function: reusable, inlinable
+      CREATE FUNCTION order_total(p_order int) RETURNS numeric
+      LANGUAGE sql STABLE AS $$
+        SELECT coalesce(sum(quantity * unit_price), 0) FROM order_items WHERE order_id = p_order
+      $$;
+
+      -- PL/pgSQL: variables, IF, loops, errors
+      CREATE FUNCTION loyalty_tier(p_customer int) RETURNS text
+      LANGUAGE plpgsql STABLE AS $$
+      DECLARE spent numeric;
+      BEGIN
+        SELECT coalesce(sum(order_total(id)), 0) INTO spent
+        FROM orders WHERE customer_id = p_customer AND status <> 'cancelled';
+        IF spent >= 1500 THEN RETURN 'gold';
+        ELSIF spent >= 500 THEN RETURN 'silver';
+        ELSE RETURN 'bronze';
+        END IF;
+      END $$;
+
+      SELECT name, loyalty_tier(id) AS tier FROM customers ORDER BY id;
+      ```
+
+      ## Triggers: run code when rows change
+
+      ```sql-run
+      -- 1. keep updated_at correct no matter who writes
+      ALTER TABLE products ADD COLUMN updated_at timestamptz NOT NULL DEFAULT now();
+      CREATE FUNCTION touch_updated_at() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN NEW.updated_at := now(); RETURN NEW; END $$;
+      CREATE TRIGGER products_touch BEFORE UPDATE ON products
+        FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
+
+      -- 2. an audit log of every price change
+      CREATE TABLE price_audit (product_id int, old_price numeric, new_price numeric, changed_at timestamptz DEFAULT now());
+      CREATE FUNCTION audit_price() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.price IS DISTINCT FROM OLD.price THEN
+          INSERT INTO price_audit (product_id, old_price, new_price) VALUES (OLD.id, OLD.price, NEW.price);
+        END IF;
+        RETURN NEW;
+      END $$;
+      CREATE TRIGGER products_audit AFTER UPDATE ON products FOR EACH ROW EXECUTE FUNCTION audit_price();
+
+      UPDATE products SET price = price * 0.9 WHERE category_id = 8;
+      SELECT * FROM price_audit;
+      ```
+
+      ## Generated columns
+
+      ```sql-run
+      ALTER TABLE order_items ADD COLUMN line_total numeric GENERATED ALWAYS AS (quantity * unit_price) STORED;
+      SELECT order_id, product_id, quantity, unit_price, line_total FROM order_items ORDER BY line_total DESC LIMIT 3;
+      ```
+
+      ```warning
+      Logic in the database is enforced for **every** client, but it's also invisible to people reading only the app
+      code. Use it for **data integrity** (constraints, audit trails, updated_at, derived columns, shared definitions)
+      and keep business workflows (emails, payments, API calls) in the application.
+      ```
+
+      ```sql-challenge
+      title: A reusable revenue definition
+      task: |
+        Create a view **customer_revenue** with **customer_id** and **revenue** (sum of `quantity * unit_price` over
+        **non-cancelled** orders), then return all rows of the view with **revenue > 1000**.
+      ---
+      CREATE VIEW customer_revenue AS
+      SELECT o.customer_id
+      FROM orders o;
+      ---
+      CREATE VIEW customer_revenue AS SELECT o.customer_id, sum(oi.quantity * oi.unit_price) AS revenue FROM orders o JOIN order_items oi ON oi.order_id = o.id WHERE o.status <> 'cancelled' GROUP BY o.customer_id;
+      SELECT * FROM customer_revenue WHERE revenue > 1000;
+      ```
+
+      ```check
+      Q: A report query takes 40 s and the numbers may be up to an hour old. Best fit?
+      - A view
+      * A materialized view refreshed every hour
+      - A trigger
+      - A CTE
+      > Store the result, refresh on a schedule.
+      ```
+    quiz:
+      - q: "A (plain) view..."
+        options: ["Stores a query and runs it each time — always current, no stored data", "Stores a copy of the data", "Is a table index", "Can't be joined"]
+        answer: 0
+        explain: "A named query."
+      - q: "A materialized view..."
+        options: ["Stores the query result until REFRESH MATERIALIZED VIEW", "Updates automatically on every insert", "Is the same as a view", "Can't be indexed"]
+        answer: 0
+        explain: "Fast reads, possibly stale."
+      - q: "`REFRESH MATERIALIZED VIEW CONCURRENTLY` requires..."
+        options: ["A unique index on the materialized view", "A trigger", "Superuser", "No readers"]
+        answer: 0
+        explain: "And doesn't block readers."
+      - q: "`LANGUAGE plpgsql` functions add..."
+        options: ["Variables, IF/ELSIF, loops and error handling", "Only SELECT", "JavaScript", "Nothing over SQL"]
+        answer: 0
+        explain: "Procedural language."
+      - q: "A BEFORE UPDATE row trigger can..."
+        options: ["Modify NEW before the row is written (e.g. set updated_at)", "Only log", "Run after commit", "Change OLD"]
+        answer: 0
+        explain: "Return the modified NEW."
+      - q: "In a trigger, OLD and NEW are..."
+        options: ["The row before and after the change", "Two tables", "Timestamps", "Variables you declare"]
+        answer: 0
+        explain: "INSERT has only NEW, DELETE only OLD."
+      - q: "`GENERATED ALWAYS AS (quantity * unit_price) STORED` ..."
+        options: ["Computes and stores the value automatically on every write", "Is a view", "Must be set by the app", "Is computed only on read"]
+        answer: 0
+        explain: "Derived column."
+      - q: "A good use of triggers is..."
+        options: ["Audit logs and maintaining updated_at", "Sending emails", "Calling payment APIs", "Rendering HTML"]
+        answer: 0
+        explain: "Data integrity, not side effects."
+      - q: "Why define 'revenue' in a view?"
+        options: ["One shared definition so every report gives the same number", "It's faster to type", "Views encrypt data", "Views are required for GROUP BY"]
+        answer: 0
+        explain: "Single source of truth."
+      - q: "`STABLE` on a function tells Postgres..."
+        options: ["It doesn't modify data and returns the same result for the same inputs within a statement", "It never changes in any context", "It's slow", "It can only be called once"]
+        answer: 0
+        explain: "IMMUTABLE is stricter, VOLATILE is the default."
+
+  - slug: security
+    title: "Roles, Privileges, Row-Level Security & SQL Injection"
+    summary: Roles and GRANT/REVOKE, least-privilege application users, read-only analysts, row-level security for multi-tenant apps, SQL injection and parameterized queries, and protecting connections and secrets.
+    minutes: 20
+    content: |
+      # Database security 🛡️
+
+      ```example
+      **The search box that leaked every account.** A login form built its query by gluing text:
+      `"SELECT * FROM users WHERE email = '" + email + "'"`. Someone typed `' OR '1'='1` as their email and the query
+      became `… WHERE email = '' OR '1'='1'` — true for every row. SQL injection is still one of the most common
+      causes of breaches, and the fix has been known for decades: **parameterized queries**.
+      ```
+
+      ## SQL injection and the fix
+
+      ```sql-run
+      -- what the vulnerable code builds when the "email" is:  ' OR '1'='1
+      SELECT id, name, email FROM customers WHERE email = '' OR '1'='1';
+      ```
+
+      ```python
+      # ❌ string building: the input becomes part of the SQL
+      cur.execute(f"SELECT * FROM customers WHERE email = '{email}'")
+
+      # ✅ parameters: the SQL is fixed, the value travels separately and can never change its meaning
+      cur.execute("SELECT * FROM customers WHERE email = %s", (email,))
+      ```
+
+      ```definition
+      **SQL injection** is what happens when user input is concatenated into SQL text and changes the statement's structure.
+      **Parameterized queries** (prepared statements, placeholders like `$1` / `%s` / `?`) send the SQL and the values
+      separately, so input is always treated as data. ORMs and query builders do this for you — until someone uses a
+      raw-SQL escape hatch with an f-string.
+      ```
+
+      Identifiers (table/column names chosen at runtime) can't be parameters — **whitelist** them in code, or quote
+      with `format('%I', name)` / `quote_ident` inside the database.
+
+      ## Roles and privileges: least privilege
+
+      ```sql-run
+      -- a read-only role for analysts, and a narrowly-scoped role for the support tool
+      CREATE ROLE analyst NOLOGIN;
+      GRANT SELECT ON ALL TABLES IN SCHEMA public TO analyst;
+
+      CREATE ROLE support_tool NOLOGIN;
+      GRANT SELECT ON customers, orders TO support_tool;
+      GRANT UPDATE (status) ON orders TO support_tool;     -- column-level: may only change status
+
+      SET ROLE support_tool;
+      SELECT count(*) FROM orders;                          -- allowed
+      UPDATE orders SET status = 'delivered' WHERE id = 21; -- allowed (status only)
+      RESET ROLE;
+      SELECT grantee, table_name, privilege_type
+      FROM information_schema.role_table_grants
+      WHERE grantee = 'support_tool' ORDER BY table_name, privilege_type;
+      ```
+
+      ```sql-run
+      -- @expect error
+      CREATE ROLE support_tool NOLOGIN;
+      GRANT SELECT ON customers, orders TO support_tool;
+      SET ROLE support_tool;
+      SELECT * FROM wallets;           -- ERROR: permission denied for table wallets
+      ```
+
+      ```tip
+      Production checklist: the app connects as a role that **doesn't own** the tables and has only the DML it needs
+      (no DROP, no superuser); migrations run as a separate owner role; analysts get read-only access (ideally on a
+      replica); passwords live in a secrets manager; connections require TLS (`sslmode=verify-full`).
+      ```
+
+      ## Row-level security: one database, many tenants
+
+      ```example
+      **The SaaS nightmare.** A B2B app stores every company's data in shared tables and filters by
+      `WHERE tenant_id = ?` in code. One endpoint forgets the filter and Company A sees Company B's invoices.
+      **Row-level security** moves the filter into the database, so a forgotten WHERE can't leak data.
+      ```
+
+      ```sql-run
+      CREATE TABLE invoices (id int PRIMARY KEY, tenant text NOT NULL, amount numeric);
+      INSERT INTO invoices VALUES (1, 'acme', 100), (2, 'acme', 250), (3, 'globex', 900);
+
+      ALTER TABLE invoices ENABLE ROW LEVEL SECURITY;
+      CREATE POLICY tenant_isolation ON invoices
+        USING (tenant = current_setting('app.tenant'));      -- applies to every query by non-owners
+
+      CREATE ROLE web_app NOLOGIN;
+      GRANT SELECT ON invoices TO web_app;
+
+      SET app.tenant = 'acme';        -- the app sets this per request, from the logged-in user
+      SET ROLE web_app;
+      SELECT * FROM invoices;         -- no WHERE, still only acme's rows
+      RESET ROLE;
+      ```
+
+      ```sql-challenge
+      title: Spot the injection
+      task: |
+        An attacker typed `x' OR 'a'='a` into a vulnerable "find my orders by coupon" box, producing the query below.
+        How many orders does it leak? Run it as given and return the **count** of rows it would return.
+      ---
+      SELECT * FROM orders WHERE coupon = 'x' OR 'a'='a';
+      ---
+      SELECT count(*) FROM orders WHERE coupon = 'x' OR 'a'='a';
+      ```
+
+      ```check
+      Q: What fully prevents SQL injection for values?
+      - Escaping quotes with replace()
+      - Validating that input is short
+      * Parameterized queries / prepared statements
+      - Using POST instead of GET
+      > The SQL text never contains the input.
+      ```
+
+      ```interview
+      **"How do you secure an application's database access?"** — "Parameterized queries everywhere; an app role with
+      least privilege that doesn't own the schema; separate roles for migrations and read-only analytics; row-level
+      security for multi-tenant data; TLS and secrets from a vault; network access limited to the app; and auditing of
+      privileged actions."
+      ```
+    quiz:
+      - q: "SQL injection is caused by..."
+        options: ["Concatenating user input into SQL text", "Using too many indexes", "Long queries", "Missing foreign keys"]
+        answer: 0
+        explain: "Input changes the statement."
+      - q: "The reliable fix for injecting values is..."
+        options: ["Parameterized queries", "Removing quotes from input", "Longer passwords", "HTTPS only"]
+        answer: 0
+        explain: "Values travel separately from SQL."
+      - q: "A table or column name chosen at runtime should be..."
+        options: ["Whitelisted in code or quoted with format('%I', …)", "Passed as a parameter", "Concatenated directly", "Base64-encoded"]
+        answer: 0
+        explain: "Identifiers can't be parameters."
+      - q: "Least privilege for an application role means..."
+        options: ["Only the privileges it needs — no ownership, no DDL, no superuser", "Superuser for convenience", "Read-only always", "One role for everyone"]
+        answer: 0
+        explain: "Limit the blast radius."
+      - q: "`GRANT UPDATE (status) ON orders TO support_tool` ..."
+        options: ["Lets the role update only the status column", "Grants all updates", "Grants SELECT", "Is invalid"]
+        answer: 0
+        explain: "Column-level privilege."
+      - q: "Row-level security (RLS) ..."
+        options: ["Applies a policy filter to every query on the table for non-owner roles", "Encrypts rows", "Locks rows during updates", "Is a backup feature"]
+        answer: 0
+        explain: "The database enforces the WHERE."
+      - q: "In the RLS example, `current_setting('app.tenant')` comes from..."
+        options: ["A setting the app sets per request (SET app.tenant = …)", "The table owner", "The client IP", "A cookie automatically"]
+        answer: 0
+        explain: "Often with SET LOCAL inside a transaction."
+      - q: "Table owners and superusers are, by default, ..."
+        options: ["Not subject to RLS (unless FORCE ROW LEVEL SECURITY)", "Always filtered", "Blocked", "Read-only"]
+        answer: 0
+        explain: "Which is why the app shouldn't own its tables."
+      - q: "`sslmode=verify-full` in a connection string ..."
+        options: ["Requires TLS and verifies the server's certificate and hostname", "Disables TLS", "Encrypts the disk", "Is the default"]
+        answer: 0
+        explain: "Prevents man-in-the-middle."
+      - q: "Analysts running heavy reports should ideally use..."
+        options: ["A read-only role, preferably on a replica", "The app's role", "The superuser", "The migration role"]
+        answer: 0
+        explain: "Isolation of risk and load."
+
+  - slug: operations
+    title: "Running PostgreSQL in Production"
+    summary: MVCC, dead tuples and (auto)VACUUM, backups with pg_dump and point-in-time recovery, streaming replication and read replicas, connection pooling, monitoring, zero-downtime migrations, and where to go next.
+    minutes: 20
+    content: |
+      # Running PostgreSQL in production 🚀
+
+      ```example
+      **The migration that took the site down.** A developer added a column with a default and an index to a
+      200-million-row table at noon. The `ALTER` waited for a lock behind a long report, every query queued behind
+      the `ALTER`, connections ran out, and the site was down for 20 minutes. Production Postgres rewards knowing how
+      locks, vacuum, backups and replicas actually work.
+      ```
+
+      ## MVCC: why readers never block writers
+
+      ```definition
+      **MVCC** (multi-version concurrency control) means an UPDATE doesn't overwrite a row — it writes a **new version** and
+      marks the old one dead once no transaction needs it. Readers see the version that matches their snapshot, so
+      reads and writes don't block each other. **VACUUM** later reclaims dead versions; **autovacuum** runs it
+      automatically. Long-running transactions keep old versions alive and cause **bloat**.
+      ```
+
+      ```sql-run
+      -- each row version has system columns: xmin = the transaction that created it
+      SELECT xmin, ctid, customer_id, balance FROM wallets WHERE customer_id = 1;
+      UPDATE wallets SET balance = balance + 1 WHERE customer_id = 1;
+      SELECT xmin, ctid, customer_id, balance FROM wallets WHERE customer_id = 1;   -- new xmin and ctid: a new row version
+      ```
+
+      ```sql
+      -- tables with the most dead rows, and when autovacuum last ran
+      SELECT relname, n_live_tup, n_dead_tup, last_autovacuum
+      FROM pg_stat_user_tables ORDER BY n_dead_tup DESC LIMIT 10;
+
+      -- long-running or idle-in-transaction sessions (they block vacuum and hold locks)
+      SELECT pid, state, now() - xact_start AS xact_age, left(query, 60)
+      FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY xact_age DESC;
+      ```
+
+      ## Backups and recovery 💾
+
+      | Method | What you get | Use it for |
+      |---|---|---|
+      | `pg_dump` / `pg_restore` | a logical snapshot of one database | small/medium DBs, migrations between versions, copies for dev |
+      | Physical base backup + **WAL archiving** (pgBackRest, Barman, cloud snapshots) | the cluster at **any point in time** (PITR) | production: "restore to 14:31, just before the bad DELETE" |
+
+      ```bash
+      pg_dump -Fc -d shopflow -f shopflow.dump            # custom format, compressed
+      pg_restore -d shopflow_restored --jobs 4 shopflow.dump
+      ```
+
+      ```warning
+      A backup you've never restored is a hope, not a backup. Schedule restore tests, measure how long they take
+      (your RTO) and how much data you could lose (your RPO).
+      ```
+
+      ## Replication & high availability
+
+      ```diagram
+      flowchart LR
+        APP[App] -->|writes + reads| P[(Primary)]
+        P -- "WAL stream" --> R1[(Replica 1)]
+        P -- "WAL stream" --> R2[(Replica 2)]
+        BI[Analytics / reports] -->|read-only| R1
+        P -. "failover (Patroni / managed service)" .-> R2
+      ```
+
+      **Streaming replication** ships the write-ahead log (WAL) to replicas that replay it: read replicas take
+      reporting load off the primary, and a replica can be promoted if the primary dies (managed services and tools like
+      Patroni automate failover). Replicas usually lag a little — don't read your own write from a replica.
+
+      ## Connection pooling
+
+      Each Postgres connection is a process using several MB of memory; thousands of app processes each holding
+      connections exhausts the server. A **pooler** (PgBouncer, or the one built into your managed service/driver)
+      lets thousands of clients share a few dozen real connections.
+
+      ## Zero-downtime schema changes 🧯
+
+      ```steps
+      ## Set a lock timeout
+      SET lock_timeout = '3s' — a DDL waiting for a lock fails fast instead of queueing every query behind it.
+      ## Add, don't rewrite
+      ADD COLUMN (nullable, or with a constant default) is instant; avoid type changes that rewrite the table.
+      ## Indexes concurrently
+      CREATE INDEX CONCURRENTLY — no write blocking.
+      ## Constraints in two steps
+      ADD CONSTRAINT … NOT VALID, then VALIDATE CONSTRAINT later (no long exclusive lock).
+      ## Expand → migrate → contract
+      Add the new column, backfill in batches, switch the app, then drop the old column in a later release.
+      ```
+
+      ## Where to go next 🧭
+
+      ```steps
+      ## Practise
+      The SQL Playground, then a local Postgres (Docker) with a real dataset; read EXPLAIN for everything.
+      ## Extensions
+      PostGIS (maps), pg_trgm (fuzzy search), TimescaleDB (time series), pgvector (AI embeddings and similarity search).
+      ## Operate
+      A managed Postgres (RDS, Cloud SQL, Azure, Neon, Supabase), backups, monitoring with pg_stat_statements.
+      ## Connect the courses
+      FastAPI + SQLAlchemy + Alembic (the FastAPI course), Docker & Kubernetes for running it, Networking & Security for TLS.
+      ```
+
+      ```check
+      Q: Why doesn't a long SELECT block concurrent UPDATEs in Postgres?
+      - SELECTs take no snapshot
+      * MVCC: writers create new row versions; the reader keeps seeing its snapshot
+      - Postgres serializes all queries
+      - UPDATEs wait for SELECTs anyway
+      > Readers and writers don't block each other.
+      ```
+
+      ```interview
+      **"What does VACUUM do and why does it matter?"** — "MVCC leaves dead row versions after updates and deletes;
+      VACUUM marks that space reusable, updates the visibility map for index-only scans and prevents transaction-ID
+      wraparound. Autovacuum does it continuously; you tune it for hot tables and watch for long transactions that
+      prevent cleanup and cause bloat."
+      ```
+    quiz:
+      - q: "Under MVCC, an UPDATE..."
+        options: ["Writes a new row version; the old one becomes dead later", "Overwrites the row in place immediately", "Locks the whole table", "Deletes the table"]
+        answer: 0
+        explain: "Hence VACUUM."
+      - q: "Autovacuum's job is to..."
+        options: ["Reclaim dead row versions and refresh statistics automatically", "Back up the database", "Create indexes", "Kill slow queries"]
+        answer: 0
+        explain: "Keep tables healthy."
+      - q: "A transaction left open for hours ('idle in transaction') ..."
+        options: ["Prevents vacuum from cleaning up and can hold locks → bloat and blocking", "Is harmless", "Speeds up reads", "Is impossible"]
+        answer: 0
+        explain: "Watch pg_stat_activity."
+      - q: "Point-in-time recovery requires..."
+        options: ["A base backup plus archived WAL", "Only pg_dump", "A replica", "A materialized view"]
+        answer: 0
+        explain: "Replay WAL to any moment."
+      - q: "`pg_dump` produces..."
+        options: ["A logical backup of one database", "A physical copy of the data directory", "A replica", "WAL files"]
+        answer: 0
+        explain: "Restore with pg_restore/psql."
+      - q: "Read replicas are used to..."
+        options: ["Offload read/reporting traffic and provide failover candidates", "Speed up writes", "Replace backups", "Store indexes"]
+        answer: 0
+        explain: "Replicas aren't backups — a bad DELETE replicates too."
+      - q: "Why use a connection pooler like PgBouncer?"
+        options: ["Each Postgres connection is a costly process; a pooler lets many clients share few connections", "To encrypt data", "To create indexes", "For backups"]
+        answer: 0
+        explain: "Protects the server from connection storms."
+      - q: "`SET lock_timeout = '3s'` before a migration..."
+        options: ["Makes DDL give up instead of queueing all traffic behind it", "Speeds up the migration", "Disables locks", "Is required for ALTER"]
+        answer: 0
+        explain: "Retry later instead of causing an outage."
+      - q: "Adding a CHECK constraint without a long lock on a big table:"
+        options: ["ADD CONSTRAINT … NOT VALID, then VALIDATE CONSTRAINT", "Just ADD CONSTRAINT at noon", "Drop the table first", "Use a trigger"]
+        answer: 0
+        explain: "Validation takes a weaker lock."
+      - q: "'Expand → migrate → contract' means..."
+        options: ["Add the new structure, move data and code to it, then remove the old one in a later release", "Grow the disk", "Shrink tables with VACUUM FULL", "Split the database"]
+        answer: 0
+        explain: "Safe, backwards-compatible steps."
+
+test:
+  title: "Module 6 test: Production Readiness Review"
+  summary: 15 questions from a launch review of ShopFlow's database — JSONB queries, views, security and operations.
+  pass_mark: 70
+  intro: |
+    ShopFlow is moving to a managed PostgreSQL before a big sale. You're reviewing the plan. Query questions use the
+    ShopFlow dataset — try them in the [SQL Playground](/sql-playground).
+
+    The `events` table stores clickstream data as JSONB, for example:
+
+    ```json
+    {"path": "/products/5", "device": "tablet", "utm": {"source": "instagram", "campaign": "spring"}}
+    {"query": "sql book", "device": "desktop", "results": 2}
+    ```
+
+    The current setup: the web app connects as the **table owner**; analysts query the **primary** directly; backups
+    are a nightly `pg_dump` that has **never been restored**; the app opens a new connection per request.
+  questions:
+    - q: "How many events came from a **mobile** device?"
+      code: |
+        SELECT count(*) FROM events WHERE payload @> '{"device": "mobile"}';
+      code_lang: sql
+      options: ["7", "6", "5", "14"]
+      answer: 0
+      explain: "Containment on the device key."
+      check_sql: "SELECT count(*) FROM events WHERE payload @> '{\"device\": \"mobile\"}'"
+    - q: "How many events have a `utm` key at all?"
+      code: |
+        SELECT count(*) FROM events WHERE payload ? 'utm';
+      code_lang: sql
+      options: ["4", "3", "5", "14"]
+      answer: 0
+      explain: "Events 1, 7, 9 and 11."
+      check_sql: "SELECT count(*) FROM events WHERE payload ? 'utm'"
+    - q: "What does this return for event 7?"
+      code: |
+        SELECT payload #>> '{utm,campaign}' FROM events WHERE id = 7;
+      code_lang: sql
+      options: ["spring", "\"spring\"", "instagram", "NULL"]
+      answer: 0
+      explain: "#>> follows the path and returns text (no quotes)."
+      check_sql: "SELECT payload #>> '{utm,campaign}' FROM events WHERE id = 7"
+    - q: "Which search query returned zero results?"
+      code: |
+        SELECT payload->>'query' FROM events
+        WHERE type = 'search' AND (payload->>'results')::int = 0;
+      code_lang: sql
+      options: ["retro phone", "laptop", "espresso", "sql book"]
+      answer: 0
+      explain: "A product we've discontinued — a merchandising insight."
+      check_sql: "SELECT payload->>'query' FROM events WHERE type = 'search' AND (payload->>'results')::int = 0"
+    - q: "How many products have the tag 'work'?"
+      code: |
+        SELECT count(*) FROM products WHERE 'work' = ANY (tags);
+      code_lang: sql
+      options: ["3", "2", "4", "1"]
+      answer: 0
+      explain: "ProBook 14, USB-C Hub and Desk Lamp."
+      check_sql: "SELECT count(*) FROM products WHERE 'work' = ANY (tags)"
+    - q: "The 'revenue' number differs between three dashboards. The best database-side fix:"
+      options: ["Define revenue once in a view (or materialized view) that every dashboard uses", "Add an index", "Give each team its own copy of the tables", "Use JSONB"]
+      answer: 0
+      explain: "One definition, one number."
+    - q: "A materialized view of product ratings shows 0 reviews for a product that just got one. Why?"
+      options: ["It's a stored snapshot until REFRESH MATERIALIZED VIEW runs", "Reviews need a trigger", "The view is broken", "JSONB caching"]
+      answer: 0
+      explain: "Schedule refreshes (CONCURRENTLY with a unique index)."
+    - q: "The web app connects as the table owner. What's the main risk?"
+      options: ["A bug or injection can DROP/ALTER tables, and RLS doesn't apply to owners by default", "Slower queries", "No risk", "It can't read the tables"]
+      answer: 0
+      explain: "Use a least-privilege app role; migrations use the owner role."
+    - q: "The search endpoint builds `\"... WHERE name ILIKE '%\" + term + \"%'\"`. What's the fix?"
+      options: ["Use a parameter: WHERE name ILIKE '%' || $1 || '%' (or pass '%term%' as the parameter)", "Escape quotes by doubling them by hand", "Limit the term to 20 characters", "Use POST"]
+      answer: 0
+      explain: "Parameters keep input as data."
+    - q: "How many orders would `SELECT * FROM orders WHERE coupon = 'x' OR 'a'='a'` (an injected query) return?"
+      options: ["30", "0", "9", "1"]
+      answer: 0
+      explain: "'a'='a' is true for every row."
+      check_sql: "SELECT count(*) FROM orders WHERE coupon = 'x' OR 'a'='a'"
+    - q: "Analysts run 10-minute reports on the primary during the sale. Recommendation:"
+      options: ["Give them a read-only role on a read replica", "Give them the owner role", "Run reports inside long transactions", "Disable autovacuum during reports"]
+      answer: 0
+      explain: "Protect the primary's load; least privilege."
+    - q: "The backup plan is a nightly pg_dump never tested. What's most important to add?"
+      options: ["Regular restore tests, plus base backups with WAL archiving for point-in-time recovery", "A second pg_dump at noon", "A read replica instead of backups", "Nothing — pg_dump is enough"]
+      answer: 0
+      explain: "Untested backups fail when needed; replicas replicate mistakes."
+    - q: "The app opens a new database connection for every HTTP request, and at peak there will be 5,000 requests per second. What's needed?"
+      options: ["A connection pool (driver pool and/or PgBouncer)", "max_connections = 5000", "More indexes", "SERIALIZABLE isolation"]
+      answer: 0
+      explain: "Connections are expensive processes."
+    - q: "A migration must add a NOT NULL column `region` to the 200M-row orders table without downtime. Which plan?"
+      options: ["Add it nullable (or with a constant default), backfill in batches, then add NOT NULL via a NOT VALID check + VALIDATE", "ALTER TABLE … ADD COLUMN region text NOT NULL DEFAULT compute_region(id) at noon", "Recreate the table", "Lock the table overnight"]
+      answer: 0
+      explain: "Expand → migrate → contract, with short locks and lock_timeout."
+    - q: "During the sale, `pg_stat_activity` shows a session 'idle in transaction' for 3 hours. Why worry?"
+      options: ["It holds locks and stops vacuum from removing dead rows, causing bloat and blocking", "It uses no resources", "It speeds up other queries", "It's how replication works"]
+      answer: 0
+      explain: "Set idle_in_transaction_session_timeout and fix the code path."

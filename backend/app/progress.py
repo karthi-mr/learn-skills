@@ -217,6 +217,7 @@ def topic_progress(db: Session, user: User, topic: Topic, activity: Activity | N
         "gradient": topic.gradient,
         "level": topic.level,
         "tags": topic.tags,
+        "playground": topic.playground,
         "modules": modules,
         "modules_completed": done,
         "projects_deferred": sum(1 for m in modules if m["project"] and m["project"]["skipped"]),

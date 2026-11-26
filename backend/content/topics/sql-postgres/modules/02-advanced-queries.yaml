@@ -1,0 +1,861 @@
+slug: advanced-queries
+title: "Subqueries, CTEs & Window Functions"
+subtitle: Scalar, IN, EXISTS and correlated subqueries, the NOT IN NULL trap, LATERAL, CTEs and recursive CTEs, window functions (ranking, running totals, LAG/LEAD, top-N per group), dates, intervals, time series and text functions
+icon: sigma
+color: "#7c5cff"
+description: >
+  This is where SQL becomes an analytics superpower. Break hard questions into readable steps with CTEs, walk trees
+  like an org chart with recursion, and use window functions to rank, compare with the previous row and compute
+  running totals without losing detail — then master dates and text, the two data types every real report fights with.
+outcomes:
+  - Use scalar, IN, EXISTS and correlated subqueries — and avoid the NOT IN NULL trap
+  - Structure complex queries with CTEs and walk hierarchies with WITH RECURSIVE
+  - Rank, number, compare and accumulate with window functions (OVER, PARTITION BY, frames)
+  - Work with timestamps, intervals, time zones, gap-free time series and text functions
+
+sections:
+  - slug: subqueries
+    title: "Subqueries: Queries Inside Queries"
+    summary: Scalar subqueries, IN and EXISTS, correlated subqueries, the NOT IN + NULL trap, derived tables and LATERAL joins.
+    minutes: 18
+    content: |
+      # Subqueries 🪆
+
+      ```example
+      **"Which products cost more than average?"** You need a number (the average) before you can filter by it. A
+      **subquery** computes it inline — one query, always up to date, no copy-pasting yesterday's average.
+      ```
+
+      ```sql-run
+      SELECT name, price
+      FROM products
+      WHERE price > (SELECT avg(price) FROM products)    -- scalar subquery: one value
+      ORDER BY price DESC;
+      ```
+
+      | Kind | Returns | Used like |
+      |---|---|---|
+      | **Scalar** | one value | `WHERE price > (SELECT avg(price) …)`, or as a column |
+      | **IN / NOT IN** | one column, many rows | `WHERE id IN (SELECT customer_id FROM orders)` |
+      | **EXISTS / NOT EXISTS** | true/false: "is there any row?" | `WHERE EXISTS (SELECT 1 FROM …)` |
+      | **Derived table** | a whole table | `FROM (SELECT …) AS t` |
+      | **Correlated** | re-evaluated per outer row | references the outer query's columns |
+
+      ## EXISTS and correlated subqueries
+
+      ```sql-run
+      -- customers who wrote at least one 5-star review
+      SELECT c.name
+      FROM customers c
+      WHERE EXISTS (
+        SELECT 1 FROM reviews r
+        WHERE r.customer_id = c.id AND r.rating = 5    -- refers to the outer row: correlated
+      );
+
+      -- each product with its own review count (a correlated scalar subquery as a column)
+      SELECT p.name,
+             (SELECT count(*) FROM reviews r WHERE r.product_id = p.id) AS reviews
+      FROM products p
+      ORDER BY reviews DESC, p.name;
+      ```
+
+      ## The NOT IN + NULL trap 💣
+
+      ```sql-run
+      -- customers who never referred anybody… returns NOTHING?!
+      SELECT name FROM customers
+      WHERE id NOT IN (SELECT referred_by FROM customers);
+
+      -- why: the list contains NULLs, and x NOT IN (…, NULL) is never true
+      SELECT DISTINCT referred_by FROM customers ORDER BY 1;
+
+      -- ✅ NOT EXISTS is NULL-safe
+      SELECT c.name FROM customers c
+      WHERE NOT EXISTS (SELECT 1 FROM customers x WHERE x.referred_by = c.id);
+      ```
+
+      ```warning
+      `NOT IN (subquery)` returns **no rows at all** if the subquery yields a single NULL. Prefer **NOT EXISTS** (or a
+      LEFT JOIN … IS NULL anti-join) for "rows without a match". Postgres also plans NOT EXISTS better.
+      ```
+
+      ## Derived tables and LATERAL
+
+      ```sql-run
+      -- average order value: first total each order, then average the totals
+      SELECT round(avg(total), 2) AS avg_order_value
+      FROM (
+        SELECT order_id, sum(quantity * unit_price) AS total
+        FROM order_items GROUP BY order_id
+      ) AS per_order;
+
+      -- LATERAL: for each customer, their 2 most recent orders (a "top-N per row" join)
+      SELECT c.name, recent.id, recent.ordered_at::date
+      FROM customers c
+      CROSS JOIN LATERAL (
+        SELECT o.id, o.ordered_at FROM orders o
+        WHERE o.customer_id = c.id
+        ORDER BY o.ordered_at DESC LIMIT 2
+      ) AS recent
+      ORDER BY c.name, recent.ordered_at DESC;
+      ```
+
+      ```definition
+      **LATERAL** lets a subquery in FROM refer to columns of tables listed before it — it runs once per outer row,
+      like a for-each loop. It's the cleanest way to say "the top N related rows for each row".
+      ```
+
+      ```sql-challenge
+      title: Above-average orders
+      task: |
+        Return the **order_id** and **total** (`sum(quantity * unit_price)`) of every order whose total is **above
+        the average order total**.
+      hint: Compute per-order totals in a derived table or HAVING, and compare with a scalar subquery of their average.
+      ---
+      SELECT order_id, sum(quantity * unit_price) AS total
+      FROM order_items
+      GROUP BY order_id
+      ---
+      SELECT order_id, sum(quantity * unit_price) AS total FROM order_items GROUP BY order_id HAVING sum(quantity * unit_price) > (SELECT avg(t) FROM (SELECT sum(quantity * unit_price) AS t FROM order_items GROUP BY order_id) x);
+      ```
+
+      ```sql-challenge
+      title: Never reviewed anything
+      task: Return the **name** of every customer who has **not written any review**. Use NOT EXISTS.
+      ---
+      SELECT c.name FROM customers c
+      ---
+      SELECT c.name FROM customers c WHERE NOT EXISTS (SELECT 1 FROM reviews r WHERE r.customer_id = c.id);
+      ```
+
+      ```check
+      Q: The subquery in `WHERE id NOT IN (SELECT referred_by FROM customers)` contains a NULL. The result is…
+      - every customer
+      - customers who referred nobody
+      * no rows
+      - an error
+      > id NOT IN (…, NULL) is unknown for every row.
+      ```
+    quiz:
+      - q: "A scalar subquery must return..."
+        options: ["At most one row with one column", "Exactly one column, any rows", "A table", "A boolean"]
+        answer: 0
+        explain: "More than one row is an error."
+      - q: "`WHERE EXISTS (SELECT 1 FROM …)` is true when..."
+        options: ["The subquery returns at least one row", "The subquery returns 1", "The subquery returns no NULLs", "Always"]
+        answer: 0
+        explain: "What's selected doesn't matter — only whether rows exist."
+      - q: "A correlated subquery..."
+        options: ["References columns of the outer query and is evaluated per outer row", "Runs once only", "Can't be used in SELECT", "Must use JOIN"]
+        answer: 0
+        explain: "e.g. WHERE r.customer_id = c.id."
+      - q: "`x NOT IN (1, 2, NULL)` is..."
+        options: ["Never true (unknown or false)", "True when x = 3", "Always true", "An error"]
+        answer: 0
+        explain: "Comparing with NULL makes it unknown."
+      - q: "The safest way to find rows with no match is..."
+        options: ["NOT EXISTS", "NOT IN", "IN", "UNION"]
+        answer: 0
+        explain: "NULL-safe and well optimised."
+      - q: "A subquery in FROM (a derived table) must..."
+        options: ["Have an alias (FROM (…) AS t) — optional since PG 16 but good practice", "Return one row", "Be correlated", "Use LATERAL"]
+        answer: 0
+        explain: "Name it so you can refer to its columns."
+      - q: "`CROSS JOIN LATERAL (… ORDER BY … LIMIT 2)` per customer gives..."
+        options: ["Up to 2 rows per customer", "2 rows total", "All orders", "An error"]
+        answer: 0
+        explain: "LATERAL runs per outer row."
+      - q: "Average order value needs a derived table because..."
+        options: ["You must sum lines per order first, then average those totals", "avg can't use multiplication", "orders has no total", "It doesn't"]
+        answer: 0
+        explain: "Two levels of aggregation."
+      - q: "`WHERE price > (SELECT avg(price) FROM products)` is..."
+        options: ["A scalar subquery comparison", "A correlated subquery", "A join", "Invalid"]
+        answer: 0
+        explain: "Returns one value."
+      - q: "`SELECT 1` inside EXISTS is a convention because..."
+        options: ["The selected value is ignored; only row existence matters", "It's required syntax", "It makes it faster", "It returns true"]
+        answer: 0
+        explain: "Any expression works."
+
+  - slug: ctes
+    title: "CTEs & Recursive Queries"
+    summary: WITH clauses for readable step-by-step queries, chaining CTEs, recursive CTEs for org charts and category trees, and generate_series.
+    minutes: 18
+    content: |
+      # CTEs & recursive queries 🧱
+
+      ```example
+      **The 80-line query nobody dares to touch.** Nested subqueries five levels deep, copied between dashboards.
+      Rewritten with **CTEs**, it becomes a story read top to bottom: "first per-order totals, then per-customer
+      totals, then rank them" — each step named, testable on its own.
+      ```
+
+      ```definition
+      A **CTE** (common table expression) is a named, temporary result defined with `WITH name AS (…)` and used by the
+      query that follows — like a variable holding a table. Several CTEs can be chained, each using the earlier ones.
+      ```
+
+      ```sql-run
+      WITH order_totals AS (
+        SELECT o.id, o.customer_id, sum(oi.quantity * oi.unit_price) AS total
+        FROM orders o
+        JOIN order_items oi ON oi.order_id = o.id
+        WHERE o.status <> 'cancelled'
+        GROUP BY o.id
+      ),
+      customer_totals AS (
+        SELECT customer_id, count(*) AS orders, sum(total) AS spent
+        FROM order_totals
+        GROUP BY customer_id
+      )
+      SELECT c.name, ct.orders, ct.spent,
+             round(ct.spent / ct.orders, 2) AS avg_order
+      FROM customer_totals ct
+      JOIN customers c ON c.id = ct.customer_id
+      ORDER BY ct.spent DESC;
+      ```
+
+      ```tip
+      Debug a CTE chain by replacing the final SELECT with `SELECT * FROM order_totals` — each step is a table you can
+      look at. Since PostgreSQL 12, simple CTEs are inlined into the main query, so they cost nothing extra.
+      ```
+
+      ## Recursive CTEs: walking a tree 🌳
+
+      ShopFlow's org chart is a tree: each employee has a `manager_id`. "Everyone under the CTO, at any depth" can't be
+      written with a fixed number of joins — the tree could be 3 or 30 levels deep. **WITH RECURSIVE** repeats a step
+      until no new rows appear:
+
+      ```sql-run
+      WITH RECURSIVE team AS (
+        -- anchor: where we start
+        SELECT id, name, title, manager_id, 1 AS depth
+        FROM employees WHERE title = 'CTO'
+        UNION ALL
+        -- recursive step: people whose manager is already in the team
+        SELECT e.id, e.name, e.title, e.manager_id, t.depth + 1
+        FROM employees e
+        JOIN team t ON e.manager_id = t.id
+      )
+      SELECT repeat('    ', depth - 1) || name AS person, title, depth
+      FROM team
+      ORDER BY depth, name;
+      ```
+
+      ```steps
+      ## Round 1 (anchor)
+      Tom Hughes (CTO) — depth 1.
+      ## Round 2
+      People whose manager is Tom: Omar Haddad and Marco Bianchi — depth 2.
+      ## Round 3
+      People whose manager is Omar or Marco: Lena, Raj, Zoe — depth 3.
+      ## Round 4
+      Nobody reports to Lena, Raj or Zoe → no new rows → stop.
+      ```
+
+      The same pattern walks the **category tree** — e.g. every category under Electronics, with its full path:
+
+      ```sql-run
+      WITH RECURSIVE tree AS (
+        SELECT id, name, name::text AS path FROM categories WHERE parent_id IS NULL
+        UNION ALL
+        SELECT c.id, c.name, t.path || ' › ' || c.name
+        FROM categories c JOIN tree t ON c.parent_id = t.id
+      )
+      SELECT path FROM tree ORDER BY path;
+      ```
+
+      ```warning
+      A recursive CTE must eventually stop producing rows. Data with a cycle (A manages B, B manages A) loops forever —
+      protect yourself with a depth limit (`WHERE t.depth < 20`) or PostgreSQL 14's `CYCLE` clause.
+      ```
+
+      ## generate_series: rows from nothing
+
+      ```sql-run
+      SELECT generate_series(1, 5) AS n;
+      SELECT d::date AS day FROM generate_series('2025-06-01'::date, '2025-06-07', interval '1 day') AS d;
+      ```
+
+      ```sql-challenge
+      title: The CTO's organisation
+      task: |
+        Return the **name** of everyone who reports to **Tom Hughes** (the CTO), directly or indirectly — not Tom himself.
+      hint: Anchor on Tom's direct reports (manager_id = Tom's id), then recurse with UNION ALL.
+      ---
+      WITH RECURSIVE team AS (
+        SELECT id, name FROM employees WHERE manager_id = 2
+      )
+      SELECT name FROM team;
+      ---
+      WITH RECURSIVE team AS (SELECT id, name FROM employees WHERE manager_id = (SELECT id FROM employees WHERE name = 'Tom Hughes') UNION ALL SELECT e.id, e.name FROM employees e JOIN team t ON e.manager_id = t.id) SELECT name FROM team;
+      ```
+
+      ```sql-challenge
+      title: Everything under Electronics
+      task: Return the **name** of every category under **Electronics** at any depth (not Electronics itself).
+      ---
+      WITH RECURSIVE sub AS (
+        SELECT id, name FROM categories WHERE parent_id = 1
+      )
+      SELECT name FROM sub;
+      ---
+      WITH RECURSIVE sub AS (SELECT id, name FROM categories WHERE parent_id = 1 UNION ALL SELECT c.id, c.name FROM categories c JOIN sub s ON c.parent_id = s.id) SELECT name FROM sub;
+      ```
+
+      ```interview
+      **"How would you query a hierarchy of unknown depth?"** — "A recursive CTE: an anchor query for the root, UNION
+      ALL a step that joins the table to the rows found so far, until no new rows appear. I'd track depth and a path,
+      and guard against cycles with a depth limit or the CYCLE clause."
+      ```
+    quiz:
+      - q: "A CTE is defined with..."
+        options: ["WITH name AS (query)", "CREATE CTE", "DECLARE name", "SUBQUERY name"]
+        answer: 0
+        explain: "Then used like a table."
+      - q: "Main benefit of CTEs over nested subqueries:"
+        options: ["Readability — named steps you can test one at a time", "They always run faster", "They store data permanently", "They replace indexes"]
+        answer: 0
+        explain: "Since PG 12 simple CTEs are inlined, so they're usually free."
+      - q: "A recursive CTE consists of..."
+        options: ["An anchor query UNION ALL a recursive step referencing the CTE", "Two anchors", "A loop keyword", "A function"]
+        answer: 0
+        explain: "Repeats until the step returns no rows."
+      - q: "When does a recursive CTE stop?"
+        options: ["When the recursive step produces no new rows", "After 10 rounds", "When LIMIT is reached only", "Never"]
+        answer: 0
+        explain: "Empty iteration ends it."
+      - q: "Why use a recursive CTE for an org chart?"
+        options: ["The depth is unknown, so a fixed number of self joins won't do", "Joins can't use employees", "It's required for trees by law", "It's faster than any join"]
+        answer: 0
+        explain: "Arbitrary depth."
+      - q: "Data with a cycle in a recursive CTE causes..."
+        options: ["An infinite loop unless you limit depth or use CYCLE", "An immediate error", "Duplicate removal", "Nothing"]
+        answer: 0
+        explain: "Guard against cycles."
+      - q: "`generate_series(1, 5)` returns..."
+        options: ["5 rows: 1, 2, 3, 4, 5", "One row with 5", "An array", "0 rows"]
+        answer: 0
+        explain: "A set-returning function."
+      - q: "Can a later CTE use an earlier one in the same WITH?"
+        options: ["Yes", "No", "Only if recursive", "Only with JOIN LATERAL"]
+        answer: 0
+        explain: "Chain steps."
+      - q: "In the category tree query, `t.path || ' › ' || c.name` builds..."
+        options: ["The full path from the root to each category", "A count", "A join key", "An index"]
+        answer: 0
+        explain: "Electronics › Audio › Headphones."
+      - q: "Since PostgreSQL 12, a CTE referenced once is usually..."
+        options: ["Inlined into the main query (no extra cost)", "Always materialised", "Stored on disk", "Cached across queries"]
+        answer: 0
+        explain: "Use MATERIALIZED to force it."
+
+  - slug: window-functions
+    title: "Window Functions"
+    summary: OVER and PARTITION BY, ROW_NUMBER, RANK and DENSE_RANK, running totals and moving averages, LAG and LEAD, top-N per group, and frames.
+    minutes: 21
+    content: |
+      # Window functions 🪟
+
+      ```example
+      **"Show each sale, and also the running total for the month, and how it compares with the previous sale."**
+      GROUP BY can't do it — it collapses the rows. **Window functions** compute across related rows while keeping
+      every row. They're the single most useful thing an analyst learns after joins.
+      ```
+
+      ```definition
+      A **window function** is a function followed by **OVER (…)**. It looks at a "window" of rows related to the
+      current one — all rows, or the rows in the same **PARTITION BY** group, in a given **ORDER BY** — and returns a
+      value **for each row**. Rows are not collapsed.
+      ```
+
+      ```sql-run
+      SELECT name, department, salary,
+             avg(salary) OVER ()                         AS company_avg,
+             avg(salary) OVER (PARTITION BY department)  AS dept_avg,
+             salary - avg(salary) OVER (PARTITION BY department) AS vs_dept
+      FROM employees
+      ORDER BY department, salary DESC;
+      ```
+
+      ## Ranking: ROW_NUMBER vs RANK vs DENSE_RANK
+
+      Raj and Zoe both earn 110,000 — watch how the three functions treat the tie:
+
+      ```sql-run
+      SELECT name, salary,
+             row_number() OVER (ORDER BY salary DESC) AS row_number,   -- 1,2,3,4… always unique
+             rank()       OVER (ORDER BY salary DESC) AS rank,         -- ties share, then a gap
+             dense_rank() OVER (ORDER BY salary DESC) AS dense_rank    -- ties share, no gap
+      FROM employees
+      WHERE department = 'Engineering'
+      ORDER BY salary DESC;
+      ```
+
+      ## Top-N per group
+
+      "The top 2 earners in every department" — rank within the partition, then filter in an outer query (window
+      functions run *after* WHERE, so you can't filter on them directly):
+
+      ```sql-run
+      SELECT department, name, salary
+      FROM (
+        SELECT department, name, salary,
+               row_number() OVER (PARTITION BY department ORDER BY salary DESC) AS rn
+        FROM employees
+      ) ranked
+      WHERE rn <= 2
+      ORDER BY department, salary DESC;
+      ```
+
+      ## Running totals and moving averages
+
+      ```sql-run
+      WITH daily AS (
+        SELECT o.ordered_at::date AS day, sum(oi.quantity * oi.unit_price) AS revenue
+        FROM orders o JOIN order_items oi ON oi.order_id = o.id
+        WHERE o.status <> 'cancelled'
+        GROUP BY 1
+      )
+      SELECT day, revenue,
+             sum(revenue) OVER (ORDER BY day)                                       AS running_total,
+             round(avg(revenue) OVER (ORDER BY day ROWS BETWEEN 2 PRECEDING AND CURRENT ROW), 2) AS moving_avg_3,
+             sum(revenue) OVER (PARTITION BY date_trunc('month', day) ORDER BY day) AS month_to_date
+      FROM daily
+      ORDER BY day;
+      ```
+
+      With `ORDER BY` inside OVER, aggregates become **cumulative**: the default frame is "from the first row up to
+      this one". `ROWS BETWEEN 2 PRECEDING AND CURRENT ROW` sets an explicit frame of three rows.
+
+      ## LAG and LEAD: compare with neighbours
+
+      ```sql-run
+      -- days between each customer's consecutive orders
+      SELECT customer_id, id AS order_id, ordered_at::date AS day,
+             lag(ordered_at::date) OVER w                AS previous_order,
+             ordered_at::date - lag(ordered_at::date) OVER w AS days_since_previous
+      FROM orders
+      WHERE customer_id IN (1, 2)
+      WINDOW w AS (PARTITION BY customer_id ORDER BY ordered_at)
+      ORDER BY customer_id, ordered_at;
+      ```
+
+      `WINDOW w AS (…)` names a window so several functions can share it. `lead()` looks forward instead of back;
+      `first_value`, `last_value`, `ntile(4)` (quartiles) and `percent_rank` round out the toolbox.
+
+      ```sql-challenge
+      title: Rank products by price within category
+      task: |
+        For every product return **name**, **category_id**, **price** and **price_rank** — its rank by price within
+        its category, most expensive = 1 (use `rank()`).
+      ---
+      SELECT name, category_id, price
+      FROM products;
+      ---
+      SELECT name, category_id, price, rank() OVER (PARTITION BY category_id ORDER BY price DESC) AS price_rank FROM products;
+      ```
+
+      ```sql-challenge
+      title: Each customer's first order
+      task: |
+        Using `row_number()`, return each customer's **first** order: **customer_id**, **order id** and **ordered_at**.
+      hint: Number orders per customer by ordered_at, then keep rn = 1 in an outer query.
+      ---
+      SELECT customer_id, id, ordered_at,
+             row_number() OVER (PARTITION BY customer_id ORDER BY ordered_at) AS rn
+      FROM orders;
+      ---
+      SELECT customer_id, id, ordered_at FROM (SELECT customer_id, id, ordered_at, row_number() OVER (PARTITION BY customer_id ORDER BY ordered_at) AS rn FROM orders) t WHERE rn = 1;
+      ```
+
+      ```sql-challenge
+      title: Running revenue by order
+      ordered: true
+      task: |
+        For each **non-cancelled** order (by id) return **id**, its **total**, and **running_total** — the sum of
+        totals of all non-cancelled orders up to and including this one, ordered by id.
+      ---
+      WITH totals AS (
+        SELECT o.id, sum(oi.quantity * oi.unit_price) AS total
+        FROM orders o JOIN order_items oi ON oi.order_id = o.id
+        WHERE o.status <> 'cancelled'
+        GROUP BY o.id
+      )
+      SELECT id, total FROM totals ORDER BY id;
+      ---
+      WITH totals AS (SELECT o.id, sum(oi.quantity * oi.unit_price) AS total FROM orders o JOIN order_items oi ON oi.order_id = o.id WHERE o.status <> 'cancelled' GROUP BY o.id) SELECT id, total, sum(total) OVER (ORDER BY id) AS running_total FROM totals ORDER BY id;
+      ```
+
+      ```check
+      Q: Salaries 150, 110, 110, 100 ordered descending. What does dense_rank() give the 100?
+      - 4
+      * 3
+      - 2
+      - 1
+      > rank() gives 4 (gap after the tie), dense_rank() gives 3.
+      ```
+
+      ```interview
+      **"Get the latest row per group."** — "Number the rows with row_number() OVER (PARTITION BY group ORDER BY
+      created_at DESC) and keep rn = 1. In Postgres, DISTINCT ON (group) … ORDER BY group, created_at DESC is a shorter
+      alternative. And for very large tables a LATERAL subquery with an index on (group, created_at) can be fastest."
+      ```
+    quiz:
+      - q: "A window function differs from GROUP BY because..."
+        options: ["It keeps every row and adds a computed value per row", "It always returns one row", "It can't use aggregates", "It runs before WHERE"]
+        answer: 0
+        explain: "No collapsing."
+      - q: "`avg(salary) OVER (PARTITION BY department)` gives each row..."
+        options: ["The average salary of that row's department", "The company average", "A running average", "The department's max"]
+        answer: 0
+        explain: "Partition = group."
+      - q: "With ties, `rank()` produces..."
+        options: ["1, 2, 2, 4", "1, 2, 2, 3", "1, 2, 3, 4", "1, 1, 1, 1"]
+        answer: 0
+        explain: "Shared rank, then a gap."
+      - q: "With ties, `dense_rank()` produces..."
+        options: ["1, 2, 2, 3", "1, 2, 2, 4", "1, 2, 3, 4", "2, 2, 3, 4"]
+        answer: 0
+        explain: "No gap."
+      - q: "`row_number()` with ties..."
+        options: ["Still gives unique numbers (tie order arbitrary unless you add a tiebreaker)", "Gives equal numbers", "Fails", "Skips numbers"]
+        answer: 0
+        explain: "Always 1, 2, 3…"
+      - q: "Why can't you write `WHERE row_number() OVER (…) = 1`?"
+        options: ["Window functions are computed after WHERE — filter in an outer query or CTE", "row_number needs GROUP BY", "It's allowed", "WHERE can't compare numbers"]
+        answer: 0
+        explain: "Wrap it."
+      - q: "`sum(revenue) OVER (ORDER BY day)` computes..."
+        options: ["A running total up to each day", "The grand total on every row", "The daily revenue", "A moving average"]
+        answer: 0
+        explain: "ORDER BY in OVER makes it cumulative."
+      - q: "`lag(x) OVER (ORDER BY t)` returns..."
+        options: ["The value of x in the previous row", "The next row's x", "The first row's x", "x minus 1"]
+        answer: 0
+        explain: "lead() looks ahead."
+      - q: "`ROWS BETWEEN 2 PRECEDING AND CURRENT ROW` defines..."
+        options: ["A 3-row sliding frame", "Two partitions", "The first 2 rows", "A gap"]
+        answer: 0
+        explain: "Used for moving averages."
+      - q: "`WINDOW w AS (PARTITION BY customer_id ORDER BY ordered_at)` lets you..."
+        options: ["Reuse one window definition in several functions (OVER w)", "Create a view", "Limit rows", "Create an index"]
+        answer: 0
+        explain: "DRY windows."
+
+  - slug: dates-text
+    title: "Dates, Time Series & Text"
+    summary: date_trunc and extract, intervals and date arithmetic, timestamptz and time zones, gap-free reports with generate_series, cohorts, and string functions, regex and string_agg.
+    minutes: 19
+    content: |
+      # Dates, time series & text 📅
+
+      ```example
+      **The chart with missing days.** A daily-sales chart skips June 2nd because nothing sold that day — the line
+      jumps straight from the 1st to the 3rd and the trend looks better than it was. Real reports need **every** day,
+      including zeros. That's a job for `generate_series` and a LEFT JOIN.
+      ```
+
+      ## Truncating and extracting
+
+      ```sql-run
+      SELECT ordered_at,
+             date_trunc('month', ordered_at)  AS month_start,
+             date_trunc('week',  ordered_at)  AS week_start,     -- weeks start on Monday
+             extract(dow  FROM ordered_at)    AS weekday,        -- 0 = Sunday
+             extract(hour FROM ordered_at)    AS hour,
+             to_char(ordered_at, 'Dy DD Mon YYYY HH24:MI') AS pretty
+      FROM orders
+      ORDER BY id LIMIT 5;
+      ```
+
+      ## Intervals and date arithmetic
+
+      ```sql-run
+      SELECT id,
+             shipped_at - ordered_at                         AS time_to_ship,      -- an interval
+             round(extract(epoch FROM shipped_at - ordered_at) / 3600, 1) AS hours,
+             ordered_at + interval '30 days'                 AS return_deadline,
+             age('2025-07-01', ordered_at::date)             AS age_on_july_1
+      FROM orders
+      WHERE shipped_at IS NOT NULL
+      ORDER BY time_to_ship DESC
+      LIMIT 5;
+      ```
+
+      ## Time zones 🌍
+
+      `timestamptz` stores an absolute instant (in UTC). **Display** depends on the session's `TimeZone`; convert
+      explicitly with `AT TIME ZONE`:
+
+      ```sql-run
+      SELECT id, ordered_at,
+             ordered_at AT TIME ZONE 'Asia/Kolkata'      AS mumbai_local,
+             ordered_at AT TIME ZONE 'America/Toronto'   AS toronto_local,
+             (ordered_at AT TIME ZONE 'Asia/Kolkata')::date AS mumbai_day
+      FROM orders WHERE id IN (8, 30);
+      ```
+
+      ```warning
+      "Orders per day" depends on *whose* day. Order 8 was placed at 21:10 UTC on Feb 20 — that's already **Feb 21**
+      in Mumbai. Decide the reporting time zone and convert before truncating:
+      `date_trunc('day', ordered_at AT TIME ZONE 'Asia/Kolkata')`.
+      ```
+
+      ## Gap-free time series
+
+      ```sql-run
+      WITH days AS (
+        SELECT d::date AS day FROM generate_series('2025-06-01'::date, '2025-06-14', interval '1 day') AS d
+      ),
+      sales AS (
+        SELECT ordered_at::date AS day, count(*) AS orders
+        FROM orders WHERE status <> 'cancelled' GROUP BY 1
+      )
+      SELECT days.day, coalesce(sales.orders, 0) AS orders
+      FROM days LEFT JOIN sales USING (day)
+      ORDER BY days.day;
+      ```
+
+      `USING (day)` is shorthand for `ON days.day = sales.day` when both columns share a name.
+
+      ## Cohorts: a classic growth question
+
+      ```sql-run
+      -- customers grouped by signup month: how many placed an order within 365 days?
+      SELECT date_trunc('quarter', c.signup_date)::date AS cohort,
+             count(*)                                    AS customers,
+             count(*) FILTER (WHERE EXISTS (
+               SELECT 1 FROM orders o
+               WHERE o.customer_id = c.id AND o.ordered_at < c.signup_date + interval '365 days'
+             ))                                          AS ordered_within_a_year
+      FROM customers c
+      GROUP BY 1 ORDER BY 1;
+      ```
+
+      ## Text functions
+
+      ```sql-run
+      SELECT name,
+             lower(email)                              AS email,
+             split_part(email, '@', 2)                 AS domain,
+             split_part(name, ' ', 1)                  AS first_name,
+             length(name)                              AS len,
+             left(name, 1) || '.'                      AS initial,
+             replace(name, '''', '')                   AS no_apostrophe,
+             name ~ '^[A-M]'                           AS a_to_m          -- regular expression match
+      FROM customers
+      ORDER BY id DESC LIMIT 4;
+
+      -- many rows → one string
+      SELECT country, string_agg(name, ', ' ORDER BY name) AS customers
+      FROM customers GROUP BY country HAVING count(*) > 1;
+      ```
+
+      ```sql-challenge
+      title: Orders per weekday
+      ordered: true
+      task: |
+        Count **non-cancelled** orders per weekday name, using `to_char(ordered_at, 'Day')` trimmed with `trim()`.
+        Return **weekday** and **orders**, most orders first, ties by weekday.
+      ---
+      SELECT trim(to_char(ordered_at, 'Day')) AS weekday
+      FROM orders
+      ---
+      SELECT trim(to_char(ordered_at, 'Day')) AS weekday, count(*) AS orders FROM orders WHERE status <> 'cancelled' GROUP BY 1 ORDER BY orders DESC, weekday;
+      ```
+
+      ```sql-challenge
+      title: Shipping speed
+      task: |
+        For orders that have shipped, return **id** and **days_to_ship** = the number of whole days between
+        `ordered_at` and `shipped_at` as an integer (`shipped_at::date - ordered_at::date`). Only orders that took
+        **2 or more days**.
+      ---
+      SELECT id FROM orders WHERE shipped_at IS NOT NULL;
+      ---
+      SELECT id, shipped_at::date - ordered_at::date AS days_to_ship FROM orders WHERE shipped_at IS NOT NULL AND shipped_at::date - ordered_at::date >= 2;
+      ```
+
+      ```check
+      Q: You chart daily orders but days with no orders vanish. The fix:
+      - ORDER BY day
+      - count(*) instead of count(id)
+      * generate_series of all days LEFT JOIN the daily counts, coalesce to 0
+      - date_trunc('day', …)
+      > Make the calendar first, then join the data onto it.
+      ```
+    quiz:
+      - q: "`date_trunc('month', ts)` returns..."
+        options: ["The first moment of ts's month", "The month number", "The last day of the month", "Text 'month'"]
+        answer: 0
+        explain: "2025-03-15 18:00 → 2025-03-01 00:00."
+      - q: "`shipped_at - ordered_at` (both timestamptz) gives..."
+        options: ["An interval", "An integer number of days", "A timestamp", "An error"]
+        answer: 0
+        explain: "date - date gives an integer; timestamp - timestamp gives an interval."
+      - q: "`ts + interval '30 days'` ..."
+        options: ["Adds 30 days to the timestamp", "Is an error", "Sets the day to 30", "Returns an interval"]
+        answer: 0
+        explain: "Date arithmetic."
+      - q: "`timestamptz` values are stored..."
+        options: ["As an absolute instant (UTC) and displayed in the session time zone", "In local time without zone", "As text", "With the original zone name"]
+        answer: 0
+        explain: "Conversion happens on output."
+      - q: "Counting 'orders per day for our Indian customers' should..."
+        options: ["Convert to Asia/Kolkata before truncating to a day", "Use UTC days", "Ignore time zones", "Use date_part('hour')"]
+        answer: 0
+        explain: "The day boundary depends on the zone."
+      - q: "To include days with zero orders in a report you..."
+        options: ["generate_series the days and LEFT JOIN the counts", "Use INNER JOIN", "Add DISTINCT", "Use HAVING count(*) >= 0"]
+        answer: 0
+        explain: "Build the calendar, then join."
+      - q: "`split_part('aisha@example.com', '@', 2)` returns..."
+        options: ["'example.com'", "'aisha'", "'@'", "2"]
+        answer: 0
+        explain: "Second piece."
+      - q: "`string_agg(name, ', ' ORDER BY name)` ..."
+        options: ["Joins the group's names into one comma-separated string, sorted", "Splits a string", "Counts names", "Returns an array"]
+        answer: 0
+        explain: "array_agg gives an array."
+      - q: "`name ~ '^[A-M]'` is..."
+        options: ["A regular-expression match: name starts with A–M", "A LIKE pattern", "Bitwise NOT", "Invalid"]
+        answer: 0
+        explain: "~ is regex match; ~* is case-insensitive."
+      - q: "`extract(dow FROM ts)` returns 0 for..."
+        options: ["Sunday", "Monday", "January", "Midnight"]
+        answer: 0
+        explain: "isodow gives Monday = 1 … Sunday = 7."
+
+test:
+  title: "Module 3 test: The Analytics Deep Dive"
+  summary: 15 questions on subqueries, CTEs, window functions and dates over ShopFlow — predict the numbers, choose the right technique.
+  pass_mark: 70
+  intro: |
+    The analytics team is building a dashboard and asks you to check their queries. Everything runs on the ShopFlow
+    dataset — try queries in the [SQL Playground](/sql-playground).
+
+    The **employees** table (12 people): Sara Ito (CEO) manages Tom Hughes (CTO), Priya Shah (Head of Sales) and
+    Fatima Noor (Support Lead). Tom manages Omar Haddad and Marco Bianchi; Omar manages Lena Fischer, Raj Patel and
+    Zoe Kim (Raj and Zoe both earn **110,000**). Priya manages Ana Souza and Kenji Mori; Fatima manages Leo Martins.
+    Departments: Engineering (6), Sales (3), Support (2), Executive (1).
+  questions:
+    - q: "How many rows does this return?"
+      code: |
+        WITH RECURSIVE t AS (
+          SELECT id FROM employees WHERE name = 'Tom Hughes'
+          UNION ALL
+          SELECT e.id FROM employees e JOIN t ON e.manager_id = t.id
+        )
+        SELECT count(*) FROM t;
+      code_lang: sql
+      options: ["6", "5", "3", "12"]
+      answer: 0
+      explain: "Tom + Omar + Marco + Lena + Raj + Zoe."
+      check_sql: "WITH RECURSIVE t AS (SELECT id FROM employees WHERE name = 'Tom Hughes' UNION ALL SELECT e.id FROM employees e JOIN t ON e.manager_id = t.id) SELECT count(*) FROM t"
+    - q: "In Engineering ordered by salary descending, what `rank()` does Marco Bianchi (125,000) get?"
+      options: ["4", "3", "5", "2"]
+      answer: 0
+      explain: "Tom 210k (1), Omar 150k (2), Lena 135k (3), Marco 125k (4)."
+      check_sql: "SELECT r FROM (SELECT name, rank() OVER (PARTITION BY department ORDER BY salary DESC) r FROM employees) t WHERE name = 'Marco Bianchi'"
+    - q: "In Engineering ordered by salary descending, what `dense_rank()` do Raj and Zoe (110,000 each) get?"
+      options: ["5", "6", "4", "3"]
+      answer: 0
+      explain: "210k, 150k, 135k, 125k, then the 110k tie shares rank 5. (rank() also gives 5 here; they differ for whoever comes after a tie.)"
+      check_sql: "SELECT dense_rank FROM (SELECT name, dense_rank() OVER (PARTITION BY department ORDER BY salary DESC) dense_rank FROM employees) t WHERE name = 'Zoe Kim'"
+    - q: "This query is meant to find customers who never referred anyone. How many rows does it return?"
+      code: |
+        SELECT name FROM customers
+        WHERE id NOT IN (SELECT referred_by FROM customers);
+      code_lang: sql
+      options: ["0", "7", "8", "14"]
+      answer: 0
+      explain: "referred_by contains NULLs, so NOT IN is never true. Use NOT EXISTS."
+      check_sql: "SELECT count(*) FROM customers WHERE id NOT IN (SELECT referred_by FROM customers)"
+    - q: "Rewritten with NOT EXISTS — how many customers never referred anyone?"
+      code: |
+        SELECT count(*) FROM customers c
+        WHERE NOT EXISTS (SELECT 1 FROM customers x WHERE x.referred_by = c.id);
+      code_lang: sql
+      options: ["7", "0", "6", "14"]
+      answer: 0
+      explain: "Customers 1, 2, 3, 5, 6, 7 and 8 referred someone; the other 7 didn't."
+      check_sql: "SELECT count(*) FROM customers c WHERE NOT EXISTS (SELECT 1 FROM customers x WHERE x.referred_by = c.id)"
+    - q: "What does this return?"
+      code: |
+        SELECT max(salary) FILTER (WHERE department = 'Sales')
+             - min(salary) FILTER (WHERE department = 'Sales')
+        FROM employees;
+      code_lang: sql
+      options: ["75000", "5000", "160000", "70000"]
+      answer: 0
+      explain: "Priya 160,000 − Kenji 85,000."
+      check_sql: "SELECT max(salary) FILTER (WHERE department = 'Sales') - min(salary) FILTER (WHERE department = 'Sales') FROM employees"
+    - q: "Which query returns the **top 2 earners per department**?"
+      options: ["Rank with row_number() OVER (PARTITION BY department ORDER BY salary DESC) in a subquery, then WHERE rn <= 2", "SELECT … WHERE row_number() OVER (…) <= 2", "SELECT department, max(salary) FROM employees GROUP BY department LIMIT 2", "SELECT * FROM employees ORDER BY salary DESC LIMIT 2"]
+      answer: 0
+      explain: "Window functions run after WHERE; filter them in an outer query."
+    - q: "How many rows does this return?"
+      code: |
+        SELECT d::date
+        FROM generate_series('2025-06-01'::date, '2025-06-30', interval '1 day') d;
+      code_lang: sql
+      options: ["30", "29", "31", "1"]
+      answer: 0
+      explain: "Both ends included."
+      check_sql: "SELECT count(*) FROM generate_series('2025-06-01'::date, '2025-06-30', interval '1 day') d"
+    - q: "How many days of June 2025 had **no** (non-cancelled) orders?"
+      code: |
+        SELECT count(*) FROM generate_series('2025-06-01'::date, '2025-06-30', interval '1 day') d
+        WHERE NOT EXISTS (SELECT 1 FROM orders o
+                          WHERE o.ordered_at::date = d::date AND o.status <> 'cancelled');
+      code_lang: sql
+      options: ["23", "24", "7", "30"]
+      answer: 0
+      explain: "7 non-cancelled June orders on 7 different days → 23 empty days."
+      check_sql: "SELECT count(*) FROM generate_series('2025-06-01'::date, '2025-06-30', interval '1 day') d WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.ordered_at::date = d::date AND o.status <> 'cancelled')"
+    - q: "Order 8 was placed at `2025-02-20 21:10 UTC`. What date is it in Mumbai (UTC+5:30)?"
+      code: |
+        SELECT (ordered_at AT TIME ZONE 'Asia/Kolkata')::date FROM orders WHERE id = 8;
+      code_lang: sql
+      options: ["2025-02-21", "2025-02-20", "2025-02-19", "2025-02-22"]
+      answer: 0
+      explain: "21:10 + 5:30 = 02:40 the next day."
+      check_sql: "SELECT ((ordered_at AT TIME ZONE 'Asia/Kolkata')::date)::text FROM orders WHERE id = 8"
+    - q: "What's Aisha's (customer 1) gap in days between her 1st and 2nd orders?"
+      code: |
+        SELECT ordered_at::date - lag(ordered_at::date) OVER (ORDER BY ordered_at)
+        FROM orders WHERE customer_id = 1 ORDER BY ordered_at LIMIT 1 OFFSET 1;
+      code_lang: sql
+      options: ["22", "21", "47", "NULL"]
+      answer: 0
+      explain: "Jan 5 → Jan 27."
+      check_sql: "SELECT g FROM (SELECT ordered_at, ordered_at::date - lag(ordered_at::date) OVER (ORDER BY ordered_at) g FROM orders WHERE customer_id = 1) t ORDER BY ordered_at LIMIT 1 OFFSET 1"
+    - q: "What is the **average order value** (total per order, averaged over all 30 orders, rounded to 2)?"
+      code: |
+        SELECT round(avg(t), 2) FROM (
+          SELECT sum(quantity * unit_price) AS t FROM order_items GROUP BY order_id
+        ) x;
+      code_lang: sql
+      options: ["369.18", "240.77", "11075.45", "318.92"]
+      answer: 0
+      explain: "11,075.45 / 30 orders."
+      check_sql: "SELECT round(avg(t), 2) FROM (SELECT sum(quantity * unit_price) AS t FROM order_items GROUP BY order_id) x"
+    - q: "Which technique answers *'each customer's two most recent orders'* most directly?"
+      options: ["A LATERAL subquery with ORDER BY … LIMIT 2 per customer (or row_number() <= 2)", "GROUP BY customer_id LIMIT 2", "SELECT DISTINCT customer_id", "A CROSS JOIN"]
+      answer: 0
+      explain: "Top-N per row."
+    - q: "How many customers wrote at least one 5-star review?"
+      code: |
+        SELECT count(*) FROM customers c
+        WHERE EXISTS (SELECT 1 FROM reviews r WHERE r.customer_id = c.id AND r.rating = 5);
+      code_lang: sql
+      options: ["7", "8", "6", "16"]
+      answer: 0
+      explain: "Reviews 1, 3, 4, 8, 10, 14, 16 come from seven different customers."
+      check_sql: "SELECT count(*) FROM customers c WHERE EXISTS (SELECT 1 FROM reviews r WHERE r.customer_id = c.id AND r.rating = 5)"
+    - q: "`sum(x) OVER (ORDER BY day)` on rows with x = 10, 20, 30 (days 1, 2, 3) returns…"
+      options: ["10, 30, 60", "60, 60, 60", "10, 20, 30", "30, 50, 60"]
+      answer: 0
+      explain: "Running total."
