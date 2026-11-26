@@ -6,6 +6,8 @@ previous one is mastered.
 
 **Stack:** FastAPI · React (Vite) · PostgreSQL · Docker
 
+[![CI](https://github.com/karthi-mr/learn-skills/actions/workflows/ci.yml/badge.svg)](https://github.com/karthi-mr/learn-skills/actions/workflows/ci.yml)
+
 ## 🚀 Run it
 
 ```bash
@@ -45,6 +47,7 @@ cd ../frontend && npm install && npm run dev    # http://localhost:5173
 | Quiz answers never reach the browser before you submit | `routers/learn.py` |
 | **Fresh retakes:** every attempt shuffles the question order and each question's options. A module test draws **10 of its 15 scenario questions + 5 from the module's lesson quizzes** (spread across sections), so a retake is a different paper. What was served is signed into an `attempt` token sent back with the answers and graded server-side; stored answers are mapped back to the authored positions so Insights' "most missed" stays accurate | `backend/app/attempts.py` |
 | **Final exam:** each topic ends with a 30-question exam drawn evenly from every module (lesson quizzes + module-test questions). It unlocks when every module is cleared; pass with 70% | `attempts.py`, `routers/learn.py` |
+| **Timed final exam (optional):** 90 seconds per question (45 min for 30). The clock starts when the exam opens and the page submits itself at zero; the server checks the time too (30 s grace). A late submission is still graded but counts as untimed. Passing in timed mode puts a *“passed in timed mode”* badge on the certificate, and a better retake later updates the certificate | `attempts.py`, `routers/learn.py` |
 | **Certificate:** pass the final exam with every module completed (deferred projects must be finished — the certificate is issued as soon as they are) to get a public, printable certificate at `/certificate/<id>`. It shows your name, never your email | `certificates` table |
 | Locked modules open as a **read-only preview** (outline, outcomes, project brief & rubric); lessons, quizzes and submissions stay locked | `routers/learn.py` |
 | A project check that fails **twice** shows a smaller next step (the functions / endpoints / commands it exercises + the most relevant lesson); after **three** failures the exact check (hidden test, patterns or HTTP steps) can be revealed | `backend/app/hints.py` |
@@ -68,6 +71,16 @@ Pass marks are configurable via env vars `QUIZ_PASS_MARK` / `PROJECT_PASS_MARK` 
 - **Download your data:** one JSON file with everything stored about you.
 - **Delete account:** password + typing `DELETE`; removes the account, progress, notes and certificates.
 - **Certificates:** links to every certificate you've earned.
+
+## 🎯 Goals & streaks (Dashboard)
+
+- **Daily goal** (activities per day) and **weekly goal** (lessons mastered per week — a lesson counts the first time
+  you pass its quiz) are saved on your account (`PUT /api/me/goals`), so every device sees the same goals.
+- **This week** card: progress ring, days left, active days, an 8-week history with the goal line, and your
+  **goal streak** (weeks in a row the goal was met; this week doesn't break it until it's over).
+- When you studied yesterday but not yet today, the dashboard warns that your **day streak** ends tonight.
+- Achievements: *Unstoppable* (30-day streak), *Consistent* (weekly goal 4 weeks in a row), *Exam ready*,
+  *Against the clock* (timed exam) and *Certified*.
 
 ## 🏠 Dashboard
 
@@ -564,6 +577,39 @@ The app version is shown at the top right of every page (`v1.0.0`). It lives in
 `frontend/package.json` (`"version"`), and `backend/app/main.py` (FastAPI `version=`) is kept in sync.
 Every change bumps the **patch** number (1.0.0 → 1.0.1 → 1.0.2 …); minor/major bumps are decided
 explicitly.
+
+## 🗄️ Database migrations (Alembic)
+
+The schema is managed by Alembic migrations in `backend/migrations/`; the server applies them **automatically
+at startup** (`backend/app/migrate.py`), so upgrading is just pulling/building the new image — existing data is kept.
+
+- A new, empty database gets every migration.
+- A database created by v1.0.17 or earlier (made by `create_all`, no migration history) is adopted: missing tables
+  are created, it's stamped as the baseline `0001`, then newer migrations run.
+- On Postgres an advisory lock makes sure only one server migrates at a time.
+
+**After changing `backend/app/models.py`**, add a migration and commit it with the change:
+
+```bash
+cd backend && alembic revision --autogenerate -m "add streaks table"
+```
+
+Review the generated file in `backend/migrations/versions/`. CI runs `alembic check` and
+`tests/test_migrations.py`, which fail if the models and migrations disagree.
+
+## ✅ Continuous integration (GitHub Actions)
+
+`.github/workflows/ci.yml` runs on every push to `main` and every pull request:
+
+| Job | What it checks |
+|---|---|
+| Backend tests + migrations | Migrations apply to a real Postgres and match the models (`alembic check`); all unit and API tests |
+| Docker image + full suite | Builds the backend image and runs **every** test inside it: graders, the code sandbox and every reference solution scoring 100 (~10 min) |
+| Frontend | Formula-engine tests and the production build |
+| Frontend Docker image | The nginx image builds |
+
+A red ❌ on the commit (or the badge at the top) means: don't run `./scripts/publish.sh` yet. Open the
+failing job on GitHub's **Actions** tab to see which test broke.
 
 ## 🐳 Sharing via Docker Hub (private repo)
 

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { AnimatePresence, motion } from 'framer-motion'
-import { ArrowLeft, ArrowRight, Award, CheckCircle2, ClipboardCheck, FlaskConical, GraduationCap, Loader2, RotateCcw, Send, Shuffle, Table2, Trophy, XCircle } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Award, CheckCircle2, ClipboardCheck, FlaskConical, GraduationCap, Loader2, RotateCcw, Send, Shuffle, Table2, Timer, Trophy, XCircle } from 'lucide-react'
 import { api } from '../api'
 import CodeBlock from '../components/CodeBlock'
 import Markdown from '../components/Markdown'
@@ -11,6 +11,8 @@ export default function QuizPage({ kind = 'quiz' }) {
   const { topic, module, section } = useParams()
   const isExam = kind === 'exam'
   const isTest = kind === 'test' || isExam            // module test or topic final exam: percent pass mark
+  const [params] = useSearchParams()
+  const timed = isExam && params.get('timed') === '1'
   const navigate = useNavigate()
   const [quiz, setQuiz] = useState(null)
   const [error, setError] = useState(null)
@@ -21,13 +23,30 @@ export default function QuizPage({ kind = 'quiz' }) {
   const [submitting, setSubmitting] = useState(false)
   const idxRef = useRef(0)
   useEffect(() => { idxRef.current = idx }, [idx])
+  const [left, setLeft] = useState(null)              // timed exam: seconds remaining
+  const endAt = useRef(null)
+  const submitRef = useRef(null)
 
   const load = () => {
-    setQuiz(null); setResult(null); setIdx(0); idxRef.current = 0
-    const req = isExam ? api.exam(topic) : isTest ? api.moduleTest(topic, module) : api.quiz(topic, module, section)
-    req.then((q) => { setQuiz(q); setAnswers(Array(q.questions.length).fill(null)) }).catch(setError)
+    setQuiz(null); setResult(null); setIdx(0); idxRef.current = 0; setLeft(null); endAt.current = null
+    const req = isExam ? api.exam(topic, timed) : isTest ? api.moduleTest(topic, module) : api.quiz(topic, module, section)
+    req.then((q) => {
+      setQuiz(q); setAnswers(Array(q.questions.length).fill(null))
+      if (q.time_limit) { endAt.current = Date.now() + q.time_limit * 1000; setLeft(q.time_limit) }
+    }).catch(setError)
   }
-  useEffect(load, [topic, module, section, kind])
+  useEffect(load, [topic, module, section, kind, timed])
+
+  // Timed exam: count down; when time runs out, submit whatever is answered.
+  useEffect(() => {
+    if (!endAt.current || result) return
+    const tick = setInterval(() => {
+      const s = Math.max(0, Math.round((endAt.current - Date.now()) / 1000))
+      setLeft(s)
+      if (s === 0) { clearInterval(tick); submitRef.current?.(true) }
+    }, 1000)
+    return () => clearInterval(tick)
+  }, [quiz, result])
 
   useEffect(() => {
     if (!quiz || result) return
@@ -62,7 +81,9 @@ export default function QuizPage({ kind = 'quiz' }) {
     setIdx(next)
   }
 
-  const submit = async () => {
+  const submit = async (auto = false) => {
+    if (submitting) return
+    if (auto) endAt.current = null
     setSubmitting(true)
     try {
       const r = isExam ? await api.submitExam(topic, answers, quiz.attempt)
@@ -78,6 +99,9 @@ export default function QuizPage({ kind = 'quiz' }) {
       setSubmitting(false)
     }
   }
+
+  submitRef.current = submit
+  const clock = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`
 
   if (result) {
     const pct = Math.round((result.score / result.total) * 100)
@@ -117,6 +141,13 @@ export default function QuizPage({ kind = 'quiz' }) {
               <button className="btn btn-ghost btn-lg" onClick={load} title="A retake gets a freshly shuffled set of questions"><RotateCcw size={18} /> Retake (new questions)</button>
               <Link className="btn btn-ghost btn-lg" to={lessonLink}>{isExam ? 'Back to the track' : isTest ? 'Back to the module' : 'Review lesson'}</Link>
             </div>
+            {result.time_limit && (
+              <div className={`timed-note ${result.late ? 'late' : ''}`}>
+                <Timer size={15} /> {result.late
+                  ? `Submitted after the ${clock(result.time_limit)} limit (${clock(result.seconds)}), so it counts as an untimed attempt.`
+                  : `Timed exam: finished in ${clock(result.seconds)} of ${clock(result.time_limit)}.${result.passed ? ' Your certificate shows it was passed in timed mode.' : ''}`}
+              </div>
+            )}
             <div className="muted small mt">Best score so far: {result.best_score}/{result.total} · Total XP: {result.xp.toLocaleString()}</div>
           </div>
         </motion.section>
@@ -160,7 +191,10 @@ export default function QuizPage({ kind = 'quiz' }) {
           <p className="eyebrow">{isExam ? <><GraduationCap size={14} /> Final exam · {total} questions · pass with {passText}</> : isTest ? `Module test · ${total} questions · pass with ${passText}` : `Section quiz · pass with ${passText}`}</p>
           <h1 className="page-title">{quiz.section.title}</h1>
         </div>
-        <div className="quiz-count"><strong>{answered}</strong>/{total} answered</div>
+        <div className="row gap-sm">
+          {left != null && <div className={`exam-timer ${left <= 300 ? 'low' : ''}`} role="timer" aria-live={left <= 60 ? 'assertive' : 'off'}><Timer size={16} /> {clock(left)}</div>}
+          <div className="quiz-count"><strong>{answered}</strong>/{total} answered</div>
+        </div>
       </div>
       <div className="quiz-dots">
         {quiz.questions.map((_, i) => (
@@ -201,7 +235,7 @@ export default function QuizPage({ kind = 'quiz' }) {
         {idx < total - 1 ? (
           <button className="btn btn-primary" onClick={() => go(1)}>{answers[idx] === null ? 'Skip' : 'Next'} <ArrowRight size={16} /></button>
         ) : (
-          <button className="btn btn-primary btn-lg" onClick={submit} disabled={submitting}>
+          <button className="btn btn-primary btn-lg" onClick={() => submit()} disabled={submitting}>
             {submitting ? <Loader2 size={18} className="spin" /> : <Send size={18} />} Submit {answered < total ? `(${total - answered} unanswered)` : isExam ? 'exam' : isTest ? 'test' : 'quiz'}
           </button>
         )}

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { motion } from 'framer-motion'
-import { ArrowRight, Award, CheckCircle2, Circle, ClipboardCheck, Clock, Eye, FlaskConical, GraduationCap, Lock, PlayCircle, Trophy } from 'lucide-react'
+import { ArrowRight, Award, CheckCircle2, Circle, ClipboardCheck, Clock, Eye, FlaskConical, GraduationCap, Lock, PlayCircle, Timer, Trophy } from 'lucide-react'
 import { api } from '../api'
 import { Bar, Crumbs, ErrorState, Icon, Loader, Page, ProgressRing } from '../components/ui'
 
@@ -143,9 +143,17 @@ function FinalExam({ topic, exam, title, onClaim }) {
         ) : exam.certificate_ready ? (
           <button className="btn btn-primary" onClick={claim} disabled={busy}><Award size={16} /> Get your certificate</button>
         ) : exam.unlocked ? (
-          <Link className="btn btn-primary" to={`/learn/${topic}/exam`}><GraduationCap size={16} /> {exam.attempts ? 'Retake the exam' : 'Take the exam'}</Link>
+          <div className="row gap-sm">
+            <Link className="btn btn-primary" to={`/learn/${topic}/exam`}><GraduationCap size={16} /> {exam.attempts ? 'Retake the exam' : 'Take the exam'}</Link>
+            <Link className="btn btn-ghost" to={`/learn/${topic}/exam?timed=1`} title={`${exam.questions} questions in ${Math.round(exam.questions * 1.5)} minutes — the clock starts when the exam opens`}><Timer size={16} /> Timed · {Math.round(exam.questions * 1.5)} min</Link>
+          </div>
         ) : null}
-        {cert && <Link className="link-btn small" to={`/learn/${topic}/exam`}>Retake for a better score</Link>}
+        {cert && (
+          <span className="small">
+            <Link className="link-btn" to={`/learn/${topic}/exam`}>Retake for a better score</Link>
+            {!cert.timed && <> · <Link className="link-btn" to={`/learn/${topic}/exam?timed=1`}><Timer size={12} /> Try it timed</Link></>}
+          </span>
+        )}
       </div>
     </section>
   )

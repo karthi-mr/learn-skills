@@ -18,6 +18,8 @@ class User(Base):
     name: Mapped[str] = mapped_column(String(120))
     password_hash: Mapped[str] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    daily_goal: Mapped[int] = mapped_column(Integer, default=2, server_default="2")      # activities per day
+    weekly_goal: Mapped[int] = mapped_column(Integer, default=3, server_default="3")     # lessons mastered per week
 
     quiz_attempts: Mapped[list["QuizAttempt"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     submissions: Mapped[list["ProjectSubmission"]] = relationship(back_populates="user", cascade="all, delete-orphan")

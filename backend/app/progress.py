@@ -202,7 +202,8 @@ def topic_progress(db: Session, user: User, topic: Topic, activity: Activity | N
         "total": e_total,
         "attempts": e_attempts,
         "passed": exam_passed,
-        "certificate": {"code": cert.code, "issued_at": cert.issued_at.isoformat()} if cert else None,
+        "certificate": {"code": cert.code, "issued_at": cert.issued_at.isoformat(),
+                        "timed": bool((cert.details or {}).get("timed"))} if cert else None,
         "certificate_ready": exam_passed and topic_completed,
     }
     total_steps = sum(len(m["sections"]) + 1 for m in modules) or 1

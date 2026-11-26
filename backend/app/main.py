@@ -9,7 +9,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from . import models  # noqa: F401  (register tables)
 from .config import get_settings
 from .content.loader import registry
-from .db import Base, engine, wait_for_db
+from .db import engine, wait_for_db
+from .migrate import run_migrations
 from .grader.service import sandbox_self_check
 from .models import User
 from .routers import auth, learn
@@ -45,14 +46,14 @@ async def lifespan(app: FastAPI):
     except Exception as exc:  # noqa: BLE001
         log.error("code sandbox FAILED — running learner code is disabled: %s", exc)
     wait_for_db()
-    Base.metadata.create_all(engine)
+    log.info("database schema at revision %s", run_migrations(engine))
     registry.load(settings.content_dir, settings.project_pass_mark)
     yield
 
 
 app = FastAPI(
     title=f"{settings.app_name} API",
-    version="1.0.17",
+    version="1.0.19",
     lifespan=lifespan,
     docs_url="/api/docs",
     redoc_url="/api/redoc",

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { Award, Check, Copy, Printer } from 'lucide-react'
+import { Award, Check, Copy, Printer, Timer } from 'lucide-react'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import ThemeSwitch from '../components/ThemeSwitch'
@@ -48,6 +48,7 @@ export default function CertificatePage() {
           <p className="cert-small">has completed every module of</p>
           <h2 className="cert-topic">{cert.topic.title}</h2>
           {cert.topic.tagline && <p className="cert-tagline">{cert.topic.tagline}</p>}
+          {cert.timed && <span className="cert-timed"><Timer size={14} /> Final exam passed in timed mode</span>}
 
           <div className="cert-stats">
             <div><strong>{cert.exam_percent}%</strong><span>final exam ({cert.exam_score}/{cert.exam_total})</span></div>

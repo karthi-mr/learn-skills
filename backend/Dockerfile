@@ -36,6 +36,8 @@ RUN groupadd --gid 1000 skillforge && useradd --create-home --uid 1000 --gid 100
 
 # Application files stay owned by root: readable by both users, writable by neither.
 COPY app ./app
+COPY migrations ./migrations
+COPY alembic.ini ./
 COPY content ./content
 
 EXPOSE 8000

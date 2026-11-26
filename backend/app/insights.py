@@ -16,11 +16,13 @@ from sqlalchemy.orm import Session
 from .config import get_settings
 from .content.loader import registry
 from .models import ProblemProgress, ProjectSubmission, QuizAttempt, User
+from .attempts import EXAM_PASS_MARK, EXAM_SLUG
 from .progress import TEST_SLUG, all_progress, quiz_passed, test_passed
 
 settings = get_settings()
 HEATMAP_DAYS = 84          # 12 weeks
 TREND_WEEKS = 12
+GOAL_HISTORY_WEEKS = 8
 
 
 def _local(dt: datetime, offset_min: int) -> datetime:
@@ -43,6 +45,66 @@ def _streaks(days: set[date], today: date) -> tuple[int, int]:
         current += 1
         cursor -= timedelta(days=1)
     return current, longest
+
+
+def _lesson_pass_dates(quizzes, offset_min: int) -> list[date]:
+    """Local date each lesson section was first passed (module tests and exams don't count as lessons)."""
+    seen, out = set(), []
+    for q in quizzes:                                  # oldest first
+        if q.section_slug in (TEST_SLUG, EXAM_SLUG):
+            continue
+        key = (q.topic_slug, q.module_slug, q.section_slug)
+        if key not in seen and quiz_passed(q.score, q.total):
+            seen.add(key)
+            out.append(_local(q.created_at, offset_min).date())
+    return out
+
+
+def _monday(d: date) -> date:
+    return d - timedelta(days=d.weekday())
+
+
+def _goal_weeks(pass_dates: list[date], weekly_goal: int, today: date) -> tuple[int, int, Counter]:
+    """(current goal streak, longest goal streak) in weeks, plus lessons per week. The current streak may end
+    last week while this week is still in progress."""
+    per_week = Counter(_monday(d) for d in pass_dates)
+    met = sorted(w for w, n in per_week.items() if n >= weekly_goal)
+    longest = run = 0
+    prev = None
+    for w in met:
+        run = run + 1 if prev is not None and w - prev == timedelta(weeks=1) else 1
+        longest = max(longest, run)
+        prev = w
+    this = _monday(today)
+    cursor = this if per_week[this] >= weekly_goal else this - timedelta(weeks=1)
+    current = 0
+    while per_week[cursor] >= weekly_goal:
+        current += 1
+        cursor -= timedelta(weeks=1)
+    return current, longest, per_week
+
+
+def goals(user: User, quizzes, per_day: dict, current_streak: int, today: date, offset_min: int) -> dict[str, Any]:
+    pass_dates = _lesson_pass_dates(quizzes, offset_min)
+    goal_streak, best_goal_streak, per_week = _goal_weeks(pass_dates, user.weekly_goal, today)
+    this = _monday(today)
+    history = []
+    for i in range(GOAL_HISTORY_WEEKS - 1, -1, -1):
+        w = this - timedelta(weeks=i)
+        history.append({"week": w.isoformat(), "lessons": per_week[w], "met": per_week[w] >= user.weekly_goal})
+    active_today = sum(per_day.get(today, Counter()).values())
+    return {
+        "daily_goal": user.daily_goal,
+        "weekly_goal": user.weekly_goal,
+        "today": active_today,
+        "week": {"start": this.isoformat(), "lessons": per_week[this],
+                 "active_days": sum(1 for d in per_day if _monday(d) == this),
+                 "days_left": 6 - today.weekday(), "met": per_week[this] >= user.weekly_goal},
+        "history": history,
+        "goal_streak": goal_streak,
+        "best_goal_streak": best_goal_streak,
+        "streak_at_risk": current_streak > 0 and active_today == 0,
+    }
 
 
 def _load(db: Session, user: User):
@@ -258,6 +320,7 @@ def insights(db: Session, user: User, offset_min: int = 0, now: datetime | None 
         "most_missed": most_missed,
         "projects": project_rows[:10],
         "next_steps": next_steps[:5] + deferred[:5],
+        "goals": goals(user, quizzes, per_day, current_streak, today, offset_min),
     }
 
 
@@ -274,6 +337,11 @@ ACHIEVEMENTS = [
     ("explorer", "Explorer", "Start three different topics", "compass"),
     ("streak-7", "On a roll", "Study 7 days in a row", "zap"),
     ("problems-25", "Problem solver", "Solve 25 practice problems", "brain"),
+    ("streak-30", "Unstoppable", "Study 30 days in a row", "flame"),
+    ("goal-4", "Consistent", "Hit your weekly goal 4 weeks in a row", "target"),
+    ("exam-passed", "Exam ready", "Pass a topic's final exam", "graduation"),
+    ("timed-exam", "Against the clock", "Pass a final exam in timed mode", "timer"),
+    ("certified", "Certified", "Earn a topic certificate", "award"),
 ]
 
 
@@ -354,6 +422,10 @@ def summary(db: Session, user: User, offset_min: int = 0, now: datetime | None =
         if q.topic_slug not in started_topics:
             started_topics.append(q.topic_slug)
 
+    _, best_goal_streak, _ = _goal_weeks(_lesson_pass_dates(quizzes, offset_min), user.weekly_goal, today)
+    exam_passes = [q for q in quizzes if q.module_slug == EXAM_SLUG and test_passed(q.score, q.total, EXAM_PASS_MARK)]
+    certificates = sorted(p["exam"]["certificate"]["issued_at"] for p in progress.values() if p["exam"]["certificate"])
+
     def nth(dates, n):
         return dates[n - 1].isoformat() if len(dates) >= n else None
 
@@ -371,6 +443,11 @@ def summary(db: Session, user: User, offset_min: int = 0, now: datetime | None =
         "explorer": True if len(started_topics) >= 3 else None,
         "streak-7": True if longest >= 7 else None,
         "problems-25": nth(sorted(pr.created_at for pr in problems), 25),
+        "streak-30": True if longest >= 30 else None,
+        "goal-4": True if best_goal_streak >= 4 else None,
+        "exam-passed": exam_passes[0].created_at.isoformat() if exam_passes else None,
+        "timed-exam": next((q.created_at.isoformat() for q in exam_passes if (q.answers or {}).get("timed")), None),
+        "certified": certificates[0] if certificates else None,
     }
     achievements = [{"id": aid, "title": title, "description": desc, "icon": icon,
                      "achieved": bool(earned[aid]), "achieved_at": earned[aid] if isinstance(earned[aid], str) else None}

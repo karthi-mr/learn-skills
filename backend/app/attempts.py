@@ -34,6 +34,8 @@ TEST_OWN = 10                   # a module test = 10 of its own scenario questio
 TEST_FROM_LESSONS = 5           # … + 5 drawn from the module's section quizzes
 EXAM_QUESTIONS = 30
 EXAM_PASS_MARK = 70             # percent
+EXAM_SECONDS_PER_QUESTION = 90  # timed mode: 30 questions → 45 minutes
+TIMED_GRACE_SECONDS = 30        # network / auto-submit slack
 
 
 @dataclass
@@ -140,7 +142,7 @@ def _needs_context(topic: Topic, ref: Ref, with_context: bool) -> bool:
 
 
 def serve(topic: Topic, refs: list[Ref], user_id: int, kind: str, scope: str, with_source: bool = False,
-          with_context: bool = False) -> dict[str, Any]:
+          with_context: bool = False, time_limit: int | None = None) -> dict[str, Any]:
     """Questions to send to the browser (answers stripped) plus the signed attempt token.
     with_context: module-test questions outside their own test (the final exam) carry a `context` key pointing at
     that module's scenario/dataset in `contexts`, since their questions refer to it."""
@@ -154,13 +156,18 @@ def serve(topic: Topic, refs: list[Ref], user_id: int, kind: str, scope: str, wi
             item["context"] = ref.module
             contexts[ref.module] = topic.module(ref.module).test.intro
         questions.append(item)
+    now = datetime.now(timezone.utc)
     token = jwt.encode({
         "purpose": "attempt", "u": user_id, "k": kind, "t": topic.slug, "s": scope,
         "q": [[r.module, r.src, r.index, r.perm] for r in refs],
         "n": secrets.token_hex(4),
-        "exp": datetime.now(timezone.utc) + timedelta(hours=ATTEMPT_HOURS),
+        "iat": now,
+        "tl": time_limit,
+        "exp": now + timedelta(hours=ATTEMPT_HOURS),
     }, settings.jwt_secret, algorithm=settings.jwt_algorithm)
     out = {"questions": questions, "attempt": token}
+    if time_limit:
+        out["time_limit"] = time_limit
     if with_context:
         out["contexts"] = contexts
     return out
@@ -168,6 +175,14 @@ def serve(topic: Topic, refs: list[Ref], user_id: int, kind: str, scope: str, wi
 
 def _stale() -> HTTPException:
     return HTTPException(status.HTTP_409_CONFLICT, "This attempt has expired or the questions changed — reload to get a fresh set.")
+
+
+def timing(token: str) -> tuple[bool, int, int | None]:
+    """For an already-validated token: (submitted within the time limit?, seconds taken, time limit or None)."""
+    data = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
+    seconds = max(0, int(datetime.now(timezone.utc).timestamp() - data.get("iat", 0)))
+    limit = data.get("tl")
+    return bool(limit) and seconds <= limit + TIMED_GRACE_SECONDS, seconds, limit
 
 
 def read_token(token: str | None, user_id: int, kind: str, topic: Topic, scope: str) -> list[Ref]:

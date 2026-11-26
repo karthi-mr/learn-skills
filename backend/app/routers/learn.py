@@ -21,7 +21,7 @@ from ..search import search as search_lessons
 from ..grader.service import SubmissionError, compile_react, grade, run_playground, run_python, run_shell, run_typescript
 from ..models import Certificate, LessonNote, ProblemProgress, ProjectSkip, ProjectSubmission, QuizAttempt, TopicPin, User
 from .. import attempts
-from ..attempts import EXAM_PASS_MARK, EXAM_SLUG, TEST_SLUG
+from ..attempts import EXAM_PASS_MARK, EXAM_SECONDS_PER_QUESTION, EXAM_SLUG, TEST_SLUG
 from ..progress import all_progress, load_activity, quiz_passed, test_passed, topic_progress
 from ..security import get_current_user
 
@@ -295,17 +295,21 @@ EXAM_INTRO = (
 
 
 @router.get("/topics/{topic_slug}/exam")
-def get_exam(topic_slug: str, db: DB, user: CurrentUser) -> dict[str, Any]:
+def get_exam(topic_slug: str, db: DB, user: CurrentUser, timed: bool = False) -> dict[str, Any]:
+    """A fresh exam paper. `timed=true` starts a clock (90 s per question); the server checks it on submit."""
     topic = _topic(topic_slug)
     exam = topic_progress(db, user, topic)["exam"]
     if not exam["unlocked"]:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Clear every module in this track to unlock the final exam.")
-    served = attempts.serve(topic, attempts.draw_exam(topic), user.id, "exam", topic.slug, with_source=True, with_context=True)
+    refs = attempts.draw_exam(topic)
+    limit = len(refs) * EXAM_SECONDS_PER_QUESTION if timed else None
+    served = attempts.serve(topic, refs, user.id, "exam", topic.slug, with_source=True, with_context=True, time_limit=limit)
     return {
         "kind": "exam",
         "section": {"slug": "exam", "title": f"{topic.title} — final exam"},
         "module": {"slug": "", "title": topic.title, "color": topic.gradient[0]},
-        "intro": EXAM_INTRO.format(n=len(served["questions"]), pass_mark=EXAM_PASS_MARK),
+        "intro": EXAM_INTRO.format(n=len(served["questions"]), pass_mark=EXAM_PASS_MARK)
+                 + (f" **Timed:** {limit // 60} minutes — it submits itself when time runs out." if limit else ""),
         "pass_mark": EXAM_PASS_MARK,
         "progress": exam,
         **served,
@@ -315,9 +319,17 @@ def get_exam(topic_slug: str, db: DB, user: CurrentUser) -> dict[str, Any]:
 def _issue_certificate(db: Session, user: User, topic: Topic, progress: dict[str, Any]) -> Certificate | None:
     """Create the topic's certificate if it's earned (idempotent). Returns it, or None if not earned yet."""
     existing = db.scalar(select(Certificate).where(Certificate.user_id == user.id, Certificate.topic_slug == topic.slug))
-    if existing:
-        return existing
     exam = progress["exam"]
+    timed = _passed_timed(db, user, topic)
+    if existing:
+        # a better retake (higher score, or a first pass in timed mode) updates the certificate
+        better = (exam["best_score"] or 0) * existing.exam_total > existing.exam_score * (exam["total"] or 1)
+        if better or (timed and not existing.details.get("timed")):
+            if better:
+                existing.exam_score, existing.exam_total = exam["best_score"], exam["total"]
+            existing.details = {**existing.details, "timed": timed or bool(existing.details.get("timed"))}
+            db.commit()
+        return existing
     if not exam["certificate_ready"]:
         return None
     modules = [{
@@ -327,10 +339,17 @@ def _issue_certificate(db: Session, user: User, topic: Topic, progress: dict[str
     minutes = sum(s.minutes for m in topic.modules for s in m.sections)
     cert = Certificate(code=secrets.token_urlsafe(9), user_id=user.id, topic_slug=topic.slug, name=user.name,
                        exam_score=exam["best_score"], exam_total=exam["total"],
-                       details={"modules": modules, "hours": round(minutes / 60, 1), "sections": progress["sections_total"]})
+                       details={"modules": modules, "hours": round(minutes / 60, 1), "sections": progress["sections_total"],
+                                "timed": timed})
     db.add(cert)
     db.commit()
     return cert
+
+
+def _passed_timed(db: Session, user: User, topic: Topic) -> bool:
+    rows = db.scalars(select(QuizAttempt).where(QuizAttempt.user_id == user.id, QuizAttempt.topic_slug == topic.slug,
+                                                QuizAttempt.module_slug == EXAM_SLUG)).all()
+    return any((r.answers or {}).get("timed") and test_passed(r.score, r.total, EXAM_PASS_MARK) for r in rows)
 
 
 def _certificate_out(c: Certificate) -> dict[str, Any]:
@@ -357,8 +376,10 @@ def submit_exam(topic_slug: str, body: QuizSubmission, db: DB, user: CurrentUser
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Clear every module in this track to unlock the final exam.")
     refs = attempts.read_token(body.attempt, user.id, "exam", topic, topic.slug)
     score, review, original = attempts.grade(topic, refs, body.answers, with_source=True, with_context=True)
+    on_time, seconds, limit = attempts.timing(body.attempt)
     db.add(QuizAttempt(user_id=user.id, topic_slug=topic.slug, module_slug=EXAM_SLUG, section_slug=EXAM_SLUG,
-                       score=score, total=len(refs), answers={"served": original}))
+                       score=score, total=len(refs),
+                       answers={"served": original, "timed": on_time, "seconds": seconds, "time_limit": limit}))
     db.commit()
     progress = topic_progress(db, user, topic)
     cert = _issue_certificate(db, user, topic, progress)
@@ -373,6 +394,10 @@ def submit_exam(topic_slug: str, body: QuizSubmission, db: DB, user: CurrentUser
         "next_section": None,
         "topic_completed": progress["completed"],
         "contexts": {r["context"]: topic.module(r["context"]).test.intro for r in review if r.get("context")},
+        "timed": on_time,
+        "late": bool(limit) and not on_time,           # over the limit: counts as an untimed attempt
+        "seconds": seconds,
+        "time_limit": limit,
         "certificate": _certificate_out(cert) if cert else None,
         "certificate_new": bool(cert) and before["exam"]["certificate"] is None,
         "xp": progress["xp"],
@@ -668,6 +693,23 @@ def _stats(db: Session, user: User, progress: dict[str, dict] | None = None) -> 
         "project_submissions": db.query(ProjectSubmission).filter(ProjectSubmission.user_id == user.id).count(),
         "activity": activity[:10],
     }
+
+
+# ---------------------------------------------------------------- goals
+class GoalsIn(BaseModel):
+    daily_goal: int | None = Field(default=None, ge=1, le=20, description="Activities per day")
+    weekly_goal: int | None = Field(default=None, ge=1, le=50, description="Lessons mastered per week")
+
+
+@router.put("/me/goals")
+def set_goals(body: GoalsIn, db: DB, user: CurrentUser) -> dict[str, int]:
+    """Save the learner's daily and weekly goals (on the account, so every device sees them)."""
+    if body.daily_goal is not None:
+        user.daily_goal = body.daily_goal
+    if body.weekly_goal is not None:
+        user.weekly_goal = body.weekly_goal
+    db.commit()
+    return {"daily_goal": user.daily_goal, "weekly_goal": user.weekly_goal}
 
 
 # ---------------------------------------------------------------- insights & summary

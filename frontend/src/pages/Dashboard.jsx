@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import {
-  ArrowRight, Award, BookCheck, Brain, CheckCircle2, ClipboardCheck, Clock, Flame, FlaskConical, Library, Lock,
+  ArrowRight, Award, BookCheck, CalendarCheck, Brain, CheckCircle2, ClipboardCheck, Clock, Flame, FlaskConical, Library, Lock,
   PlayCircle, RefreshCw, Sparkles, Target, TrendingDown, XCircle,
 } from 'lucide-react'
 import { api } from '../api'
@@ -11,14 +11,17 @@ import CodeBlock from '../components/CodeBlock'
 import Markdown from '../components/Markdown'
 import { ErrorState, Icon, Loader, Page, ProgressRing } from '../components/ui'
 
-const GOAL_KEY = 'skillforge.dailyGoal'
 const GOALS = [1, 2, 3, 5]
+const WEEKLY_GOALS = [1, 2, 3, 5, 7, 10]
+const OLD_GOAL_KEY = 'skillforge.dailyGoal'   // the daily goal used to live in this browser only
 
-function readGoal() {
-  try { const g = Number(localStorage.getItem(GOAL_KEY)); return GOALS.includes(g) ? g : 2 } catch { return 2 }
-}
-function saveGoal(g) {
-  try { localStorage.setItem(GOAL_KEY, String(g)) } catch { /* private mode etc. — the goal just isn't remembered */ }
+// One-time move of a browser-only daily goal onto the account.
+function legacyGoal() {
+  try {
+    const g = Number(localStorage.getItem(OLD_GOAL_KEY))
+    localStorage.removeItem(OLD_GOAL_KEY)
+    return GOALS.includes(g) ? g : null
+  } catch { return null }
 }
 
 function timeAgo(iso) {
@@ -113,14 +116,22 @@ export default function Dashboard() {
   const { user } = useAuth()
   const [data, setData] = useState(null)
   const [error, setError] = useState(null)
-  const [goal, setGoal] = useState(readGoal)
+  const [goals, setGoalsState] = useState(null)
 
   useEffect(() => {
-    api.dashboard().then(setData).catch(setError)     // one request: stats + insights + summary
+    api.dashboard().then((d) => {                     // one request: stats + insights + summary
+      setData(d)
+      setGoalsState({ daily: d.insights.goals.daily_goal, weekly: d.insights.goals.weekly_goal })
+      const old = legacyGoal()
+      if (old && old !== d.insights.goals.daily_goal) {
+        setGoalsState((g) => ({ ...g, daily: old }))
+        api.setGoals({ daily_goal: old }).catch(() => {})
+      }
+    }).catch(setError)
   }, [])
 
   if (error) return <ErrorState error={error} />
-  if (!data) return <Loader />
+  if (!data || !goals) return <Loader />
 
   const { stats, insights, summary } = data
   const hour = new Date().getHours()
@@ -136,7 +147,12 @@ export default function Dashboard() {
   const week = insights.heatmap.slice(-7)
   const today = week[week.length - 1]
   const doneToday = today?.total || 0
+  const goal = goals.daily
   const goalPct = Math.min(100, Math.round((100 * doneToday) / goal))
+  const g = insights.goals
+  const weekLessons = g.week.lessons
+  const weekPct = Math.min(100, Math.round((100 * weekLessons) / goals.weekly))
+  const weekMax = Math.max(goals.weekly, ...g.history.map((h) => h.lessons), 1)
 
   const steps = insights.next_steps.filter((s) => s.kind !== 'deferred_project').slice(0, 3)
   const deferred = insights.next_steps.filter((s) => s.kind === 'deferred_project')
@@ -146,7 +162,12 @@ export default function Dashboard() {
   const recentEarned = [...earned].sort((a, b) => (b.achieved_at || '').localeCompare(a.achieved_at || '')).slice(0, 2)
   const nextUp = summary.achievements.filter((a) => !a.achieved).slice(0, 3)
 
-  const changeGoal = (g) => { setGoal(g); saveGoal(g) }
+  const changeGoal = (v) => { setGoalsState((s) => ({ ...s, daily: v })); api.setGoals({ daily_goal: v }).catch(() => {}) }
+  const changeWeekly = (v) => {
+    setGoalsState((s) => ({ ...s, weekly: v }))
+    // the goal streak depends on the target, so reload the numbers after saving it
+    api.setGoals({ weekly_goal: v }).then(() => api.dashboard()).then(setData).catch(() => {})
+  }
 
   return (
     <Page>
@@ -156,6 +177,7 @@ export default function Dashboard() {
           <h1 className="page-title">{user.name} <span className="wave">👋</span></h1>
           <p className="muted lead">
             {doneToday >= goal ? `Daily goal reached — ${doneToday} activit${doneToday === 1 ? 'y' : 'ies'} today. 🎉`
+              : g.streak_at_risk ? `🔥 Your ${streak}-day streak ends tonight — one quiz or lesson today keeps it alive.`
               : streak > 0 ? `You're on a ${streak}-day streak — keep it going today!`
                 : 'Ready to level up? Every quiz you pass earns XP.'}
           </p>
@@ -260,8 +282,8 @@ export default function Dashboard() {
                 <div className="muted small">Quizzes, tests, projects and problems all count.</div>
                 <div className="goal-picker" role="group" aria-label="Daily goal">
                   <span className="muted small">Daily goal:</span>
-                  {GOALS.map((g) => (
-                    <button key={g} type="button" className={`chip-btn ${g === goal ? 'on' : ''}`} onClick={() => changeGoal(g)} aria-pressed={g === goal}>{g}</button>
+                  {GOALS.map((v) => (
+                    <button key={v} type="button" className={`chip-btn ${v === goal ? 'on' : ''}`} onClick={() => changeGoal(v)} aria-pressed={v === goal}>{v}</button>
                   ))}
                 </div>
               </div>
@@ -276,6 +298,40 @@ export default function Dashboard() {
                   </div>
                 )
               })}
+            </div>
+          </section>
+
+          <section className="card dash-card weekly-goal">
+            <div className="dash-card-head">
+              <h2 className="section-title"><CalendarCheck size={18} /> This week</h2>
+              <span className="muted small" title="Weeks in a row you hit your weekly goal">
+                <Target size={13} /> {g.goal_streak}-week goal streak{g.best_goal_streak > g.goal_streak ? ` · best ${g.best_goal_streak}` : ''}
+              </span>
+            </div>
+            <div className="goal-row">
+              <ProgressRing percent={weekPct} size={92} stroke={9} color={weekPct >= 100 ? 'var(--ok)' : '#7c5cff'} label={`${weekLessons}/${goals.weekly}`} sub="lessons" />
+              <div className="grow">
+                <strong>{g.week.met ? 'Weekly goal reached! 🎉' : `${goals.weekly - weekLessons} more lesson${goals.weekly - weekLessons === 1 ? '' : 's'} · ${g.week.days_left === 0 ? 'last day' : `${g.week.days_left} day${g.week.days_left === 1 ? '' : 's'} left`}`}</strong>
+                <div className="muted small">A lesson counts the first time you pass its quiz. {g.week.active_days} active day{g.week.active_days === 1 ? '' : 's'} so far.</div>
+                <div className="goal-picker" role="group" aria-label="Weekly goal">
+                  <span className="muted small">Weekly goal:</span>
+                  {WEEKLY_GOALS.map((v) => (
+                    <button key={v} type="button" className={`chip-btn ${v === goals.weekly ? 'on' : ''}`} onClick={() => changeWeekly(v)} aria-pressed={v === goals.weekly}>{v}</button>
+                  ))}
+                </div>
+              </div>
+            </div>
+            <div className="goal-history" aria-label="Lessons per week, last 8 weeks">
+              {g.history.map((h, i) => (
+                <div key={h.week} className={`goal-week ${h.lessons >= goals.weekly ? 'met' : ''} ${i === g.history.length - 1 ? 'now' : ''}`}
+                  title={`Week of ${new Date(`${h.week}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}: ${h.lessons} lesson${h.lessons === 1 ? '' : 's'}`}>
+                  <span className="goal-bar">
+                    <span className="goal-fill" style={{ height: `${Math.round((100 * h.lessons) / weekMax)}%` }} />
+                    <i className="goal-mark" style={{ bottom: `${Math.min(96, Math.round((100 * goals.weekly) / weekMax))}%` }} />
+                  </span>
+                  <span className="muted small">{i === g.history.length - 1 ? 'now' : `-${g.history.length - 1 - i}w`}</span>
+                </div>
+              ))}
             </div>
           </section>
 

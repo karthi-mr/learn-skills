@@ -198,7 +198,8 @@ def export_data(user: CurrentUser, db: DB):
     data: dict[str, Any] = {
         "exported_at": datetime.now(timezone.utc).isoformat(),
         "app": settings.app_name,
-        "profile": {"name": user.name, "email": user.email, "created_at": user.created_at.isoformat()},
+        "profile": {"name": user.name, "email": user.email, "created_at": user.created_at.isoformat(),
+                    "daily_goal": user.daily_goal, "weekly_goal": user.weekly_goal},
     }
     for model in USER_TABLES:
         rows = db.scalars(select(model).where(model.user_id == user.id).order_by(model.id)).all()
