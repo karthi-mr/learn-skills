@@ -1,0 +1,710 @@
+"""Grades project submissions against the criteria declared in a module's YAML.
+
+Criterion types
+---------------
+static  – regex checks over the submitted source code
+          patterns:      every regex must match
+          any:           at least one regex must match
+          not_patterns:  none may match
+          files:         these relative paths must exist
+http    – a list of HTTP steps executed against the learner's app (see runner.py)
+pytest  – runs the learner's own test-suite; passes if it is green and has
+          at least `min_tests` tests
+vitest  – hidden JavaScript/React tests (Vitest + React Testing Library, jsdom). Tests import the
+          learner's files via the `@submission/...` alias. All vitest criteria run in one batch.
+tsc     – strict TypeScript type-check of the submission (`files:` optional list to check)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from ..config import get_settings
+
+settings = get_settings()
+RUNNER = Path(__file__).with_name("runner.py")
+MAX_UNZIPPED = 10 * 1024 * 1024
+SINGLE_FILE_TYPES = (".py", ".sh", ".js", ".jsx", ".ts", ".tsx", ".yml", ".yaml")
+SOURCE_GLOBS = ("*.py", "*.sh", "*.js", "*.jsx", "*.ts", "*.tsx", "*.css", "*.yml", "*.yaml")
+IGNORED_DIRS = {"__pycache__", ".venv", "venv", "env", ".git", "node_modules", ".pytest_cache", "__MACOSX"}
+
+
+class SubmissionError(ValueError):
+    pass
+
+
+# ---------------------------------------------------------------------------------------------
+# Sandbox: in the Docker image, learner code runs as a separate unprivileged user (SANDBOX_UID)
+# so it can't read the API server's secrets (/proc/<pid>/environ), modify the app, or signal the
+# server. The server keeps only CAP_SETUID/CAP_SETGID (see the Dockerfile) and uses `setpriv` to
+# switch user and drop every capability; `prlimit` caps processes/file sizes and `timeout` kills
+# the whole process group. Without SANDBOX_UID (local development) code runs as the current user.
+SANDBOX = settings.sandbox_uid is not None
+if SANDBOX:
+    os.umask(0)  # files created for a run must be usable — and removable — by both users
+    settings.sandbox_tmp.mkdir(mode=0o711, parents=True, exist_ok=True)
+    os.chmod(settings.sandbox_tmp, 0o711)  # others may enter a run dir they know, but can't list them
+
+
+def _new_tmp(prefix: str) -> Path:
+    """A fresh working directory for one run (unguessable name, shared with the sandbox user)."""
+    if not SANDBOX:
+        return Path(tempfile.mkdtemp(prefix=prefix))
+    path = Path(tempfile.mkdtemp(prefix=prefix, dir=settings.sandbox_tmp))
+    os.chmod(path, 0o777)
+    return path
+
+
+def _sandboxed(cmd: list[str], timeout: float) -> list[str]:
+    if not SANDBOX:
+        return cmd
+    return [
+        "setpriv", f"--reuid={settings.sandbox_uid}", f"--regid={settings.sandbox_gid}", "--clear-groups",
+        "--inh-caps=-all", "--ambient-caps=-all", "--",
+        "prlimit", f"--nproc={settings.sandbox_max_procs}", f"--fsize={settings.sandbox_max_file_bytes}", "--core=0", "--",
+        "timeout", "--kill-after=2", str(int(timeout)), *cmd,
+    ]
+
+
+SANDBOX_BROKEN: str | None = None  # set by sandbox_self_check() when isolation can't be guaranteed
+
+
+def _run(cmd: list[str], *, timeout: float, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+    """Run learner-controlled code (sandboxed in Docker). Raises TimeoutExpired like subprocess.run."""
+    import time as _time
+
+    if SANDBOX_BROKEN:
+        raise SubmissionError("Code execution is disabled on this server: " + SANDBOX_BROKEN)
+
+    started = _time.monotonic()
+    proc = subprocess.run(_sandboxed(cmd, timeout), capture_output=True, text=True, timeout=timeout + 10, **kwargs)
+    if SANDBOX and proc.returncode in (124, 137) and _time.monotonic() - started >= timeout - 0.5:
+        raise subprocess.TimeoutExpired(cmd, timeout, output=proc.stdout, stderr=proc.stderr)
+    return proc
+
+
+def _cleanup(path: Path) -> None:
+    shutil.rmtree(path, ignore_errors=True)
+    if SANDBOX and path.exists():  # learner code may have created files only the sandbox user can delete
+        subprocess.run(_sandboxed(["rm", "-rf", str(path)], 30), capture_output=True, timeout=40)
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def sandbox_self_check() -> str:
+    """Verify at startup that learner code really runs as the sandbox user without capabilities.
+    If it doesn't, all code execution is refused (fail closed)."""
+    global SANDBOX_BROKEN
+    if not SANDBOX:
+        return "disabled (local development: learner code runs as the current user)"
+    try:
+        result = _probe_sandbox()
+    except Exception as exc:  # noqa: BLE001 — any failure means we can't trust isolation
+        SANDBOX_BROKEN = str(exc)
+        raise
+    SANDBOX_BROKEN = None
+    return result
+
+
+def _probe_sandbox() -> str:
+    probe = _run(["sh", "-c", "id -u; grep -E '^Cap(Prm|Eff|Amb):' /proc/self/status"], timeout=10)
+    words = probe.stdout.split()  # "<uid> CapPrm: <hex> CapEff: <hex> CapAmb: <hex>"
+    if probe.returncode != 0 or not words or words[0] != str(settings.sandbox_uid):
+        raise RuntimeError(f"code sandbox is not working: {probe.stdout!r} {probe.stderr!r}")
+    if any(int(value, 16) for value in words[2::2]):
+        raise RuntimeError(f"code sandbox still has capabilities: {probe.stdout!r}")
+    return f"enabled (uid {settings.sandbox_uid}, no capabilities)"
+
+
+def _safe_extract(zip_bytes: bytes, dest: Path) -> None:
+    import io
+
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
+    except zipfile.BadZipFile as exc:
+        raise SubmissionError("The uploaded file is not a valid .zip archive") from exc
+    total = 0
+    for info in zf.infolist():
+        parts = Path(info.filename).parts
+        if info.is_dir() or any(p in IGNORED_DIRS for p in parts) or (parts and parts[-1].startswith("._")):
+            continue  # skip folders, virtualenvs/caches and macOS "._" metadata files
+        target = (dest / info.filename).resolve()
+        if not str(target).startswith(str(dest.resolve())):
+            raise SubmissionError("Archive contains unsafe paths")
+        total += info.file_size
+        if total > MAX_UNZIPPED:
+            raise SubmissionError("Archive is too large once extracted (10 MB max)")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with zf.open(info) as src, target.open("wb") as out:
+            shutil.copyfileobj(src, out)
+
+
+def _find_root(extract_dir: Path, entrypoint: str) -> Path:
+    """Locate the folder that contains the entrypoint (zips often have a wrapper dir)."""
+    candidates = [p for p in extract_dir.rglob(Path(entrypoint).name) if str(p).endswith(entrypoint)]
+    candidates = [c for c in candidates if not any(part in IGNORED_DIRS for part in c.parts)]
+    if not candidates:
+        raise SubmissionError(f"Could not find `{entrypoint}` in your upload")
+    best = min(candidates, key=lambda p: len(p.parts))
+    root = best
+    for _ in Path(entrypoint).parts:
+        root = root.parent
+    return root
+
+
+def prepare_workdir(filename: str, data: bytes, entrypoint: str) -> tuple[Path, Path]:
+    """Return (tempdir, project_root)."""
+    tmp = _new_tmp("grade_")
+    lower = filename.lower()
+    if lower.endswith(".zip"):
+        _safe_extract(data, tmp / "src")
+        root = _find_root(tmp / "src", entrypoint)
+    elif lower.endswith(SINGLE_FILE_TYPES):
+        if "/" in entrypoint:
+            raise SubmissionError(f"This project expects a .zip containing `{entrypoint}`")
+        root = tmp / "src"
+        root.mkdir()
+        (root / entrypoint).write_bytes(data)
+    else:
+        raise SubmissionError("Please upload a single " + "/".join(SINGLE_FILE_TYPES) + " file or a .zip archive")
+    return tmp, root
+
+
+def _all_source(root: Path) -> str:
+    chunks = []
+    for p in sorted({f for g in SOURCE_GLOBS for f in root.rglob(g)}):
+        if any(part in IGNORED_DIRS for part in p.parts):
+            continue
+        try:
+            chunks.append(f"# ==== {p.relative_to(root)} ====\n" + p.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            pass
+    return "\n".join(chunks)
+
+
+GITCONFIG = """[user]
+\tname = Learner
+\temail = learner@example.com
+[init]
+\tdefaultBranch = main
+[advice]
+\tdetachedHead = false
+\tskippedCherryPicks = false
+[core]
+\tpager = cat
+[color]
+\tui = false
+"""
+
+
+def _ensure_gitconfig(home: Path) -> None:
+    """Default identity/branch for git in lessons and graders; learners can still override it with git config."""
+    cfg = home / ".gitconfig"
+    try:
+        if home.is_dir() and not cfg.exists():
+            cfg.write_text(GITCONFIG, encoding="utf-8")
+            cfg.chmod(0o666)
+    except OSError:
+        pass
+
+
+def _sandbox_env(home: Path) -> dict[str, str]:
+    _ensure_gitconfig(home)
+    return {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(home),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONUNBUFFERED": "1",
+        "LANG": "C.UTF-8",
+    }
+
+
+def run_http_checks(root: Path, module: str, checks: list[dict], tmp: Path) -> dict[str, Any]:
+    spec_path, out_path = tmp / "spec.json", tmp / "out.json"
+    spec_path.write_text(json.dumps({"module": module, "checks": checks}))
+    try:
+        proc = _run(
+            [sys.executable, "-I", str(RUNNER), str(root), str(spec_path), str(out_path)],
+            cwd=root,
+            env=_sandbox_env(tmp),
+            timeout=settings.grader_timeout_seconds,
+        )
+    except subprocess.TimeoutExpired:
+        return {"import_error": f"Your app took longer than {settings.grader_timeout_seconds}s — is there an infinite loop or a blocking call?", "checks": {}}
+    if not out_path.exists():
+        return {"import_error": "The grader could not run your app.\n" + (proc.stderr or proc.stdout)[-2000:], "checks": {}}
+    return json.loads(out_path.read_text())
+
+
+def run_pytest(root: Path, tmp: Path, min_tests: int) -> tuple[bool, str]:
+    try:
+        proc = _run(
+            [sys.executable, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider", "-x"],
+            cwd=root,
+            env={**_sandbox_env(tmp), "PYTHONPATH": str(root)},
+            timeout=settings.grader_timeout_seconds * 2,
+        )
+    except subprocess.TimeoutExpired:
+        return False, "pytest timed out"
+    out = (proc.stdout + proc.stderr)[-1500:]
+    passed = re.search(r"(\d+) passed", out)
+    n = int(passed.group(1)) if passed else 0
+    if proc.returncode != 0:
+        return False, f"pytest failed (exit code {proc.returncode}).\n{out}"
+    if n < min_tests:
+        return False, f"Found {n} passing test(s); at least {min_tests} required.\n{out}"
+    return True, f"{n} tests passed"
+
+
+def run_mutant(root: Path, tmp: Path, mutation: dict) -> tuple[bool, str]:
+    """Plant a known bug in a copy of the project; the learner's tests must now FAIL."""
+    mutant_root = tmp / f"mutant_{abs(hash(json.dumps(mutation, sort_keys=True))) % 10**8}"
+    shutil.copytree(root, mutant_root, ignore=shutil.ignore_patterns(*IGNORED_DIRS, "*.db"))
+    target = mutant_root / mutation["file"]
+    if not target.exists():
+        return False, f"`{mutation['file']}` is missing — keep the starter app in your zip."
+    text = target.read_text(encoding="utf-8")
+    if mutation["replace"] not in text:
+        return False, f"Could not plant the bug because `{mutation['file']}` was modified. Keep the starter app unchanged."
+    target.write_text(text.replace(mutation["replace"], mutation["with"], int(mutation.get("count", -1))), encoding="utf-8")
+    try:
+        proc = _run(
+            [sys.executable, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider", "-x"],
+            cwd=mutant_root,
+            env={**_sandbox_env(tmp), "PYTHONPATH": str(mutant_root)},
+            timeout=settings.grader_timeout_seconds * 2,
+        )
+    except subprocess.TimeoutExpired:
+        return True, "caught (timeout)"
+    if proc.returncode == 0:
+        return False, "Your tests still pass with this bug planted — add a test that would catch it."
+    return True, "caught"
+
+
+def run_unit(root: Path, tmp: Path, c: dict) -> tuple[bool, str]:
+    """Run a hidden test file (from the criterion) against the learner's code.
+
+    The test lives OUTSIDE the learner's folder, so their own conftest.py can't interfere.
+    """
+    test_dir = tmp / f"hidden_{c['id']}"
+    test_dir.mkdir(parents=True, exist_ok=True)
+    (test_dir / f"test_{c['id'].replace('-', '_')}.py").write_text(c["tests"], encoding="utf-8")
+    try:
+        proc = _run(
+            [sys.executable, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider", "--tb=short", "-x", str(test_dir)],
+            cwd=test_dir,
+            env={**_sandbox_env(tmp), "PYTHONPATH": str(root)},
+            timeout=c.get("timeout", settings.grader_timeout_seconds),
+        )
+    except subprocess.TimeoutExpired:
+        return False, "Your code took too long (infinite loop or very slow algorithm?)"
+    if proc.returncode == 0:
+        return True, "passed"
+    out = proc.stdout + proc.stderr
+    lines = [l for l in out.splitlines() if l.startswith(("E ", ">", "FAILED", "ERROR")) or "Error" in l]
+    detail = "\n".join(lines[-25:]) or out[-1500:]
+    return False, detail[-2000:]
+
+
+def run_mypy(root: Path, tmp: Path, args: list[str]) -> tuple[bool, str]:
+    """Type-check the submission with mypy (e.g. --strict solution.py)."""
+    try:
+        proc = _run(
+            [sys.executable, "-m", "mypy", "--no-color-output", "--cache-dir", str(tmp / ".mypy_cache"), *args],
+            cwd=root, env=_sandbox_env(tmp), timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        return False, "mypy timed out"
+    if proc.returncode == 0:
+        return True, "mypy: no issues"
+    return False, (proc.stdout + proc.stderr)[-2000:]
+
+
+def _link_react_kit(tmp: Path) -> None:
+    """Make the preinstalled toolkit resolvable from the run directory (read-only symlink)."""
+    if not (settings.react_kit / "node_modules").exists():
+        raise SubmissionError("The React toolkit isn't installed on this server (it ships in the Docker image).")
+    link = tmp / "node_modules"
+    if not link.exists():
+        link.symlink_to(settings.react_kit / "node_modules", target_is_directory=True)
+
+
+VITEST_SETUP = """import '@testing-library/jest-dom/vitest';
+import { cleanup } from '@testing-library/react';
+import { afterEach, vi } from 'vitest';
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+"""
+
+
+def run_vitest(root: Path, tmp: Path, criteria: list[dict]) -> dict[str, tuple[bool, str]]:
+    """Run every vitest criterion in ONE Vitest invocation; returns {criterion id: (passed, message)}."""
+    _link_react_kit(tmp)
+    vt = tmp / "vt"
+    vt.mkdir(exist_ok=True)
+    (vt / "setup.js").write_text(VITEST_SETUP, encoding="utf-8")
+    files: dict[str, str] = {}
+    for i, c in enumerate(criteria):
+        name = f"c{i:02d}.test.{c.get('lang', 'jsx')}"
+        (vt / name).write_text(c["tests"], encoding="utf-8")
+        files[name] = c["id"]
+    result_file = tmp / "vitest-result.json"
+    (tmp / "vitest.config.mjs").write_text(
+        "import { defineConfig } from 'vitest/config';\n"
+        "export default defineConfig({\n"
+        f"  root: {json.dumps(str(tmp))},\n"
+        f"  cacheDir: {json.dumps(str(tmp / '.vite'))},\n"
+        "  esbuild: { jsx: 'automatic' },\n"
+        f"  resolve: {{ alias: {{ '@submission': {json.dumps(str(root))} }} }},\n"
+        "  test: {\n"
+        "    environment: 'jsdom', globals: true, include: ['vt/**/*.test.{js,jsx,ts,tsx}'],\n"
+        "    setupFiles: ['vt/setup.js'], testTimeout: 10000, hookTimeout: 10000,\n"
+        "    pool: 'forks', poolOptions: { forks: { maxForks: 2, minForks: 1 } },\n"
+        "  },\n"
+        "});\n",
+        encoding="utf-8",
+    )
+    vitest = settings.react_kit / "node_modules" / "vitest" / "vitest.mjs"
+    try:
+        proc = _run(
+            ["node", str(vitest), "run", "--config", str(tmp / "vitest.config.mjs"),
+             "--reporter=json", f"--outputFile={result_file}"],
+            cwd=tmp, env={**_sandbox_env(tmp), "CI": "1", "NODE_ENV": "test"}, timeout=180,
+        )
+    except subprocess.TimeoutExpired:
+        return {cid: (False, "The tests timed out — infinite loop or a promise that never resolves?") for cid in files.values()}
+    if not result_file.exists():
+        detail = (proc.stderr or proc.stdout)[-1500:]
+        return {cid: (False, "The test runner couldn't start.\n" + detail) for cid in files.values()}
+    report = json.loads(result_file.read_text())
+    out: dict[str, tuple[bool, str]] = {cid: (False, "No test result") for cid in files.values()}
+    for tr in report.get("testResults", []):
+        cid = files.get(Path(tr.get("name", "")).name)
+        if cid is None:
+            continue
+        asserts = tr.get("assertionResults", [])
+        failed = [a for a in asserts if a.get("status") != "passed"]
+        if tr.get("status") == "passed" and asserts and not failed:
+            out[cid] = (True, "passed")
+            continue
+        if failed:
+            first = failed[0]
+            msg = "\n".join(first.get("failureMessages") or [])
+            msg = re.sub(r"\x1b\[[0-9;]*m", "", msg)
+            lines = [l for l in msg.splitlines()
+                     if "node_modules" not in l and "file://" not in l and not re.match(r"\s+at ", l)]
+            out[cid] = (False, f"✗ {first.get('title', 'test')}: " + "\n".join(lines)[:1500])
+        else:
+            msg = re.sub(r"\x1b\[[0-9;]*m", "", tr.get("message") or "Your file could not be loaded")
+            out[cid] = (False, msg[:1500])
+    return out
+
+
+def run_tsc(root: Path, tmp: Path, c: dict) -> tuple[bool, str]:
+    """Strict TypeScript check of the submission (no emit)."""
+    _link_react_kit(tmp)
+    include = [str(root / f) for f in c.get("files", [])] or [str(root / "**" / "*.ts"), str(root / "**" / "*.tsx")]
+    if c.get("tests"):  # hidden type-level tests, e.g. `// @ts-expect-error` lines that must stay errors
+        (tmp / "typetests").mkdir(exist_ok=True)
+        (tmp / "typetests" / "check.tsx").write_text(c["tests"], encoding="utf-8")
+        include.append(str(tmp / "typetests" / "check.tsx"))
+    (tmp / "tsconfig.json").write_text(json.dumps({
+        "compilerOptions": {
+            "target": "ES2022", "lib": ["ES2022", "DOM", "DOM.Iterable"], "module": "ESNext",
+            "moduleResolution": "Bundler", "jsx": "react-jsx", "strict": True, "noEmit": True,
+            "skipLibCheck": True, "noUncheckedIndexedAccess": True, "noImplicitOverride": True,
+            "allowImportingTsExtensions": True, "isolatedModules": True,
+            "typeRoots": [str(settings.react_kit / "node_modules" / "@types")],
+            "baseUrl": str(tmp), "paths": {"@submission/*": [str(root) + "/*"]},
+        },
+        "include": include,
+    }), encoding="utf-8")
+    tsc = settings.react_kit / "node_modules" / "typescript" / "bin" / "tsc"
+    try:
+        proc = _run(["node", str(tsc), "-p", str(tmp / "tsconfig.json"), "--pretty", "false"],
+                    cwd=tmp, env=_sandbox_env(tmp), timeout=120)
+    except subprocess.TimeoutExpired:
+        return False, "TypeScript check timed out"
+    if proc.returncode == 0:
+        return True, "tsc --strict: no errors"
+    out = (proc.stdout + proc.stderr).replace(str(root) + "/", "").replace(str(tmp) + "/typetests/", "[hidden type test] ")
+    return False, out[-2000:]
+
+
+def compile_react(code: str, lang: str = "jsx") -> dict[str, Any]:
+    """Bundle a lesson snippet (which must `export default` a component) into one browser script.
+
+    Compilation runs esbuild in the sandbox; nothing from the snippet executes on the server.
+    Returns {"ok": True, "js": ...} or {"ok": False, "error": ...}.
+    """
+    tmp = _new_tmp("rx_")
+    try:
+        _link_react_kit(tmp)
+        (tmp / f"App.{lang}").write_text(code, encoding="utf-8")
+        (tmp / "entry.jsx").write_text(REACT_ENTRY.replace("__APP__", f"./App.{lang}"), encoding="utf-8")
+        esbuild = settings.react_kit / "node_modules" / "esbuild" / "bin" / "esbuild"
+        proc = _run(
+            [str(esbuild), str(tmp / "entry.jsx"), "--bundle", "--format=iife", "--jsx=automatic",
+             "--minify", "--target=es2020", "--loader:.js=jsx", "--log-level=error", "--charset=utf8",
+             "--define:process.env.NODE_ENV=\"development\"", f"--outfile={tmp / 'out.js'}"],
+            cwd=tmp, env=_sandbox_env(tmp), timeout=30,
+        )
+        if proc.returncode != 0 or not (tmp / "out.js").exists():
+            err = re.sub(r"\x1b\[[0-9;]*m", "", proc.stderr or proc.stdout).replace(str(tmp) + "/", "")
+            return {"ok": False, "error": err.strip()[-3000:] or "Compilation failed"}
+        return {"ok": True, "js": (tmp / "out.js").read_text(encoding="utf-8")}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "Compilation timed out"}
+    finally:
+        _cleanup(tmp)
+
+
+REACT_ENTRY = """import * as React from 'react';
+import { createRoot } from 'react-dom/client';
+import * as Mod from '__APP__';
+
+class Boundary extends React.Component {
+  constructor(p) { super(p); this.state = { error: null }; }
+  static getDerivedStateFromError(error) { return { error }; }
+  componentDidCatch(error) { console.error(String(error && error.stack || error)); }
+  render() {
+    if (this.state.error) return React.createElement('pre', { className: '__sf_err' }, String(this.state.error.message || this.state.error));
+    return this.props.children;
+  }
+}
+const App = Mod.default;
+const root = createRoot(document.getElementById('root'));
+if (typeof App !== 'function') {
+  root.render(React.createElement('pre', { className: '__sf_err' }, 'Your code must `export default` a component, e.g.\\nexport default function App() { ... }'));
+} else {
+  root.render(React.createElement(Boundary, null, React.createElement(App)));
+}
+"""
+
+
+def run_python(code: str, stdin: str = "") -> dict[str, Any]:
+    """Execute a lesson snippet in a throwaway sandbox process."""
+    import time as _time
+
+    tmp = _new_tmp("py_")
+    try:
+        (tmp / "main.py").write_text(code, encoding="utf-8")
+        started = _time.perf_counter()
+        try:
+            proc = _run([sys.executable, "-I", "main.py"], cwd=tmp, env=_sandbox_env(tmp), input=stdin, timeout=10)
+            out, err, code_ = proc.stdout, proc.stderr, proc.returncode
+        except subprocess.TimeoutExpired as exc:
+            out = (exc.stdout or b"").decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            err, code_ = "⏱️ Stopped after 10 seconds (infinite loop?)", -1
+        return {
+            "stdout": out[-20000:],
+            "stderr": err[-8000:],
+            "exit_code": code_,
+            "duration_ms": round((_time.perf_counter() - started) * 1000),
+        }
+    finally:
+        _cleanup(tmp)
+
+
+_TSC_LINE = re.compile(r"^main\.ts\((\d+),(\d+)\): error (TS\d+): (.*)$")
+
+
+def run_typescript(code: str) -> dict[str, Any]:
+    """Type-check a lesson snippet with `tsc --strict`, then strip types (esbuild) and run it with Node.
+
+    Like the real compiler, type errors don't stop the code from running — the learner sees both the
+    diagnostics and the console output. Everything runs in the sandbox.
+    """
+    import time as _time
+
+    tmp = _new_tmp("ts_")
+    try:
+        _link_react_kit(tmp)
+        (tmp / "main.ts").write_text(code, encoding="utf-8")
+        (tmp / "tsconfig.json").write_text(json.dumps({
+            "compilerOptions": {
+                "target": "ES2023", "lib": ["ES2023", "DOM"], "module": "ESNext", "moduleResolution": "Bundler",
+                "strict": True, "noEmit": True, "skipLibCheck": True, "noUncheckedIndexedAccess": True,
+                "noImplicitOverride": True, "moduleDetection": "force", "types": [],
+            },
+            "files": ["main.ts"],
+        }), encoding="utf-8")
+        started = _time.perf_counter()
+        tsc = settings.react_kit / "node_modules" / "typescript" / "bin" / "tsc"
+        errors: list[dict[str, Any]] = []
+        try:
+            proc = _run(["node", str(tsc), "-p", "tsconfig.json", "--pretty", "false"], cwd=tmp, env=_sandbox_env(tmp), timeout=30)
+            for line in (proc.stdout + proc.stderr).splitlines():
+                m = _TSC_LINE.match(line.strip())
+                if m:
+                    errors.append({"line": int(m[1]), "col": int(m[2]), "code": m[3], "message": m[4]})
+                elif errors and line.startswith(" "):
+                    errors[-1]["message"] += "\n" + line.strip()
+        except subprocess.TimeoutExpired:
+            errors.append({"line": 0, "col": 0, "code": "timeout", "message": "Type check timed out"})
+        typecheck_ms = round((_time.perf_counter() - started) * 1000)
+
+        esbuild = settings.react_kit / "node_modules" / "esbuild" / "bin" / "esbuild"
+        build = _run([str(esbuild), "main.ts", "--format=esm", "--platform=neutral", "--target=es2022",
+                      "--log-level=error", "--outfile=out.mjs"], cwd=tmp, env=_sandbox_env(tmp), timeout=30)
+        if build.returncode != 0 or not (tmp / "out.mjs").exists():
+            err = re.sub(r"\x1b\[[0-9;]*m", "", build.stderr or build.stdout).replace(str(tmp) + "/", "")
+            return {"stdout": "", "stderr": err.strip()[-4000:] or "Syntax error", "exit_code": 1, "type_errors": errors,
+                    "typecheck_ms": typecheck_ms, "duration_ms": round((_time.perf_counter() - started) * 1000)}
+        try:
+            run = _run(["node", "out.mjs"], cwd=tmp, env=_sandbox_env(tmp), timeout=10)
+            out, err, code_ = run.stdout, run.stderr, run.returncode
+        except subprocess.TimeoutExpired as exc:
+            out = (exc.stdout or b"").decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            err, code_ = "⏱️ Stopped after 10 seconds (infinite loop?)", -1
+        err = err.replace(str(tmp) + "/", "").replace("file://", "")
+        return {"stdout": out[-20000:], "stderr": err[-8000:], "exit_code": code_, "type_errors": errors,
+                "typecheck_ms": typecheck_ms, "duration_ms": round((_time.perf_counter() - started) * 1000)}
+    finally:
+        _cleanup(tmp)
+
+
+def run_shell(code: str, stdin: str = "") -> dict[str, Any]:
+    """Execute a lesson shell snippet with bash in a throwaway directory."""
+    import time as _time
+
+    tmp = _new_tmp("sh_")
+    try:
+        work = tmp / "playground"
+        work.mkdir()
+        (tmp / "main.sh").write_text(code, encoding="utf-8")
+        env = {**_sandbox_env(tmp), "USER": "learner", "SHELL": "/bin/bash", "TERM": "dumb", "TZ": "UTC"}
+        started = _time.perf_counter()
+        try:
+            proc = _run(["bash", str(tmp / "main.sh")], cwd=work, env=env, input=stdin, timeout=10)
+            out, err, code_ = proc.stdout, proc.stderr, proc.returncode
+        except subprocess.TimeoutExpired as exc:
+            out = (exc.stdout or b"").decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            err, code_ = "⏱️ Stopped after 10 seconds (infinite loop or waiting for input?)", -1
+        return {
+            "stdout": out[-20000:],
+            "stderr": err[-8000:],
+            "exit_code": code_,
+            "duration_ms": round((_time.perf_counter() - started) * 1000),
+        }
+    finally:
+        _cleanup(tmp)
+
+
+def _static_check(c: dict, source: str, root: Path) -> tuple[bool, str | None]:
+    flags = re.MULTILINE | re.DOTALL
+    for rel in c.get("files", []):
+        if not (root / rel).exists():
+            return False, f"Expected file `{rel}` was not found"
+    for pat in c.get("patterns", []):
+        if not re.search(pat, source, flags):
+            return False, None
+    if c.get("any") and not any(re.search(p, source, flags) for p in c["any"]):
+        return False, None
+    for pat in c.get("not_patterns", []):
+        if re.search(pat, source, flags):
+            return False, None
+    return True, None
+
+
+def grade(project, filename: str, data: bytes) -> dict[str, Any]:
+    """Grade an upload. Returns {score, passed, criteria:[...], import_error}."""
+    tmp, root = prepare_workdir(filename, data, project.entrypoint)
+    try:
+        source = _all_source(root)
+        module = project.entrypoint[:-3].replace("/", ".")
+        http_checks = [{"id": c["id"], "steps": c["steps"]} for c in project.criteria if c["type"] == "http"]
+        http_report = run_http_checks(root, module, http_checks, tmp) if http_checks else {"checks": {}, "import_error": None}
+        import_error = http_report.get("import_error")
+
+        results = []
+        score = 0
+        base_pytest: tuple[bool, str] | None = None
+        vitest_criteria = [c for c in project.criteria if c["type"] == "vitest"]
+        vitest_results = run_vitest(root, tmp, vitest_criteria) if vitest_criteria else {}
+        for c in project.criteria:
+            ok, msg = False, None
+            if c["type"] == "static":
+                if c.get("file"):
+                    target = root / c["file"]
+                    if not target.exists():
+                        ok, msg = False, f"Expected file `{c['file']}` was not found"
+                    else:
+                        ok, msg = _static_check(c, target.read_text(encoding="utf-8", errors="replace"), root)
+                else:
+                    ok, msg = _static_check(c, source, root)
+            elif c["type"] == "http":
+                if import_error:
+                    msg = "Your app could not be started, so this check could not run."
+                else:
+                    r = http_report["checks"].get(c["id"], {})
+                    ok, msg = bool(r.get("passed")), r.get("message")
+            elif c["type"] == "unit":
+                ok, msg = run_unit(root, tmp, c)
+            elif c["type"] == "vitest":
+                ok, msg = vitest_results.get(c["id"], (False, "Not run"))
+            elif c["type"] == "tsc":
+                ok, msg = run_tsc(root, tmp, c)
+            elif c["type"] == "mypy":
+                ok, msg = run_mypy(root, tmp, c.get("args", ["--strict", project.entrypoint]))
+            elif c["type"] == "pytest" and "mutation" in c:
+                if base_pytest is None:
+                    base_pytest = run_pytest(root, tmp, 1)
+                if not base_pytest[0]:
+                    msg = "Your test suite must pass on the original app before bugs can be planted."
+                else:
+                    ok, msg = run_mutant(root, tmp, c["mutation"])
+            elif c["type"] == "pytest":
+                ok, msg = run_pytest(root, tmp, int(c.get("min_tests", 1)))
+                if base_pytest is None:
+                    base_pytest = run_pytest(root, tmp, 1) if not ok else (True, msg)
+            if not ok and not msg:
+                msg = c.get("hint") or "Requirement not met"
+            points = int(c["points"])
+            score += points if ok else 0
+            results.append({
+                "id": c["id"],
+                "title": c["title"],
+                "category": c.get("category", c["type"]),
+                "points": points,
+                "earned": points if ok else 0,
+                "passed": ok,
+                "message": None if ok else msg,
+                "hint": None if ok else c.get("hint"),
+            })
+        return {
+            "score": score,
+            "passed": score >= project.pass_mark,
+            "pass_mark": project.pass_mark,
+            "criteria": results,
+            "import_error": import_error,
+            "files": sorted(str(p.relative_to(root)) for g in SOURCE_GLOBS for p in root.rglob(g) if not any(x in IGNORED_DIRS for x in p.parts))[:50],
+        }
+    finally:
+        _cleanup(tmp)
+
+
+def run_playground(code: str, request: dict[str, Any]) -> dict[str, Any]:
+    tmp = _new_tmp("play_")
+    try:
+        root = tmp / "src"
+        root.mkdir()
+        (root / "main.py").write_text(code, encoding="utf-8")
+        step = {k: v for k, v in request.items() if k in ("method", "path", "json", "headers", "params", "data")}
+        report = run_http_checks(root, "main", [{"id": "play", "steps": [step]}], tmp)
+        if report.get("import_error"):
+            return {"ok": False, "error": report["import_error"], "stdout": report.get("stdout", "")}
+        check = report["checks"].get("play", {})
+        responses = check.get("responses", [])
+        if not responses:
+            return {"ok": False, "error": check.get("message") or "No response", "stdout": report.get("stdout", "")}
+        return {"ok": True, "response": responses[-1], "stdout": report.get("stdout", "")}
+    finally:
+        _cleanup(tmp)

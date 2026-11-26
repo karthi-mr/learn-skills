@@ -1,0 +1,596 @@
+slug: cd
+title: "Continuous Delivery & Deployment"
+subtitle: Delivery vs deployment, build-once-promote-many, container images and registries, rolling/blue-green/canary releases and rollbacks, safe database migrations, environments with approvals and OIDC, and GitOps
+icon: rocket
+color: "#f59e0b"
+description: >
+  CI proves a change works; CD gets it to users safely and repeatedly. Build one immutable artifact, promote it
+  through environments, release it with blue-green or canary strategies, roll back in seconds, change databases
+  without downtime, and deploy without storing long-lived cloud keys — the way modern platform teams do.
+outcomes:
+  - Distinguish continuous delivery from continuous deployment
+  - Build, tag and publish immutable container images and promote them
+  - Choose rolling, blue-green or canary releases and plan rollbacks
+  - Run zero-downtime database migrations with expand/contract
+  - Use environments, approvals, OIDC and GitOps for deployments
+
+sections:
+  - slug: delivery-vs-deployment
+    title: "Continuous Delivery vs Continuous Deployment"
+    summary: Always-releasable vs automatically released, the deployment pipeline, build once and promote, and the cost of manual releases.
+    minutes: 18
+    content: |
+      # Delivery vs deployment 🚚
+
+      ```definition
+      **Continuous Delivery**: every change that passes the pipeline is **releasable** — deploying to production is
+      a business decision, often one click. **Continuous Deployment**: every change that passes is deployed to
+      production **automatically**, no human step. Both rely on a **deployment pipeline** that **builds once** and
+      **promotes the same artifact** through environments (staging → production), so what you tested is exactly
+      what you ship.
+      ```
+
+      ```diagram
+      flowchart LR
+        C["commit"] --> CI["CI: test + build<br/>image :sha"] --> S["staging<br/>(auto)"] --> G{"approval?<br/>delivery = yes<br/>deployment = no"} --> P["production"]
+        P --> M["monitor &<br/>auto-rollback"]
+      ```
+
+      ```example
+      **From quarterly releases to thousands a day.** Amazon reported back in 2011 that it deployed to production
+      every 11.6 seconds on average; Etsy went from painful bi-weekly deploys to 50+ per day with its "Deployinator";
+      GitHub deploys its monolith many times a day via ChatOps. The opposite end: **Knight Capital** in 2012 deployed
+      new code manually to 7 of 8 servers — the one forgotten server ran old code against a repurposed flag and lost
+      **$440 million in 45 minutes**. Automated, repeatable deploys exist to prevent exactly that.
+      ```
+
+      ```recognize
+      Rebuilding the artifact per environment ("we build again for prod") breaks the promise — dependencies or base
+      images may differ. Build once, tag by commit sha, configure per environment with variables/secrets.
+      ```
+
+      ```check
+      Q: Every green commit is automatically deployed to production with no human approval. This is…
+      - Continuous integration
+      - Continuous delivery
+      * Continuous deployment
+      - Manual release
+      > Delivery = releasable; deployment = released automatically.
+      ```
+
+    quiz:
+      - q: "Continuous delivery means..."
+        options: ["Every change is deployed automatically", "Every passing change is releasable on demand", "Weekly releases", "No tests"]
+        answer: 1
+        explain: "Release is a decision."
+      - q: "Continuous deployment means..."
+        options: ["Manual approval for each release", "Passing changes go to production automatically", "Only staging", "Daily builds"]
+        answer: 1
+        explain: "No human gate."
+      - q: "Build once, promote many means..."
+        options: ["Rebuild per environment", "The same artifact moves through all environments", "Only build for prod", "Build on laptops"]
+        answer: 1
+        explain: "What you test is what you ship."
+      - q: "Why tag artifacts with the commit sha?"
+        options: ["Looks nice", "Traceability and immutability: exactly which code is running", "Required by Docker", "Smaller images"]
+        answer: 1
+        explain: "Audit and rollback."
+      - q: "Knight Capital's 2012 loss was caused partly by..."
+        options: ["A DDoS", "A manual, inconsistent deployment to servers", "A Git bug", "A cloud outage"]
+        answer: 1
+        explain: "$440M in 45 minutes."
+      - q: "Environment-specific settings should come from..."
+        options: ["Rebuilding the code", "Configuration/variables/secrets at deploy time", "Hard-coded values", "Branches"]
+        answer: 1
+        explain: "12-factor config."
+      - q: "A deployment pipeline's purpose..."
+        options: ["Slow releases", "Make releases repeatable, automated and low-risk", "Replace developers", "Avoid testing"]
+        answer: 1
+        explain: "Boring deploys."
+      - q: "ChatOps deploys (e.g. GitHub's) mean..."
+        options: ["Deploying by chat commands that trigger automation", "Manual SSH", "Email approvals", "No logs"]
+        answer: 0
+        explain: "Visible and auditable."
+      - q: "Staging should be..."
+        options: ["Completely different from prod", "As production-like as practical", "Unused", "Developers' laptops"]
+        answer: 1
+        explain: "Catch issues early."
+      - q: "Frequent small deploys reduce risk because..."
+        options: ["They don't", "Each change is small, easy to diagnose and roll back", "Servers like it", "Fewer tests"]
+        answer: 1
+        explain: "Small blast radius."
+
+  - slug: artifacts-images
+    title: "Artifacts, Container Images & Registries"
+    summary: Immutable artifacts, Docker images and tags (sha, semver, never just latest), registries like GHCR, digests, and SBOMs.
+    minutes: 18
+    content: |
+      # Artifacts & container images 📦
+
+      ```definition
+      An **artifact** is the deployable output of a build: a wheel, a JAR, a binary or — most commonly — a
+      **container image** pushed to a **registry** (GitHub Container Registry `ghcr.io`, Docker Hub, ECR). Tag images
+      with the **commit sha** and the **release version** (`:1.4.0`); avoid deploying `:latest`, which is mutable.
+      The image **digest** (`sha256:…`) identifies exact bytes. An **SBOM** (software bill of materials) lists what's
+      inside for vulnerability tracking.
+      ```
+
+      ```bash-run
+      # Simulate an immutable artifact store with content digests
+      mkdir -p registry src && cd src
+      echo 'print("v1")' > app.py
+      build() { tar --sort=name --mtime='2020-01-01' --owner=0 --group=0 -cf - app.py | sha256sum | cut -c1-12; }
+      sha=$(git init -q . && git add . && git commit -qm v1 && git rev-parse --short HEAD)
+      digest=$(build)
+      echo "$digest" > "../registry/shop:$sha" && echo "$digest" > "../registry/shop:1.0.0"
+      echo "pushed shop:$sha and shop:1.0.0 → digest sha256:$digest"
+      echo "rebuild of the same commit → sha256:$(build) (reproducible = same digest)"
+      echo 'print("v2")' > app.py && git commit -qam v2
+      echo "new commit $(git rev-parse --short HEAD) → sha256:$(build) (new bytes, new digest)"
+      ls ../registry
+      ```
+
+      ```example
+      **Tags at real companies.** Kubernetes manifests at most companies reference images like
+      `ghcr.io/acme/api:3f9a1c2` or pin by digest (`@sha256:…`) so a node pulling the image hours later gets the
+      **same bytes**. US federal guidance (Executive Order 14028, 2021) pushed vendors to provide SBOMs; tools like
+      Syft and GitHub's dependency graph generate them in CI.
+      ```
+
+      ```check
+      Q: Why is deploying `myapp:latest` to production risky?
+      - It's slower to pull
+      * The tag is mutable — different nodes or a later rollback may get different code
+      - Docker forbids it
+      - It has no layers
+      > Immutable, traceable tags only.
+      ```
+
+    quiz:
+      - q: "An artifact is..."
+        options: ["Source code", "The deployable output of a build", "A Git tag", "A test"]
+        answer: 1
+        explain: "Build output."
+      - q: "GHCR stands for..."
+        options: ["GitHub Container Registry", "Git Hosted Code Repo", "Global Helm Chart Registry", "GitHub Cache"]
+        answer: 0
+        explain: "ghcr.io."
+      - q: "Why avoid `:latest` in production?"
+        options: ["Long name", "It's mutable and not traceable", "It's forbidden", "It's slow"]
+        answer: 1
+        explain: "Immutability."
+      - q: "An image digest identifies..."
+        options: ["The repo", "The exact image content bytes", "The author", "The branch"]
+        answer: 1
+        explain: "sha256 of content."
+      - q: "An SBOM is..."
+        options: ["A build tool", "A list of components/dependencies inside an artifact", "A test report", "A secret"]
+        answer: 1
+        explain: "Supply-chain transparency."
+      - q: "A reproducible build means..."
+        options: ["Builds are fast", "Same inputs produce bit-identical outputs", "Builds are cached", "Builds are signed"]
+        answer: 1
+        explain: "Verifiable."
+      - q: "Good image tags include..."
+        options: ["latest only", "Commit sha and/or semantic version", "Developer name", "Date only"]
+        answer: 1
+        explain: "Traceable."
+      - q: "Pinning by digest `@sha256:…` ensures..."
+        options: ["Smaller images", "Every pull gets identical bytes", "Faster CI", "Auto-updates"]
+        answer: 1
+        explain: "Immutable reference."
+      - q: "Pushing to GHCR from Actions typically authenticates with..."
+        options: ["A password in YAML", "The GITHUB_TOKEN with packages: write", "SSH keys", "No auth"]
+        answer: 1
+        explain: "Built-in token."
+      - q: "Syft generates..."
+        options: ["Tests", "SBOMs", "Dockerfiles", "Tags"]
+        answer: 1
+        explain: "SBOM tool."
+
+  - slug: strategies-rollback
+    title: "Deployment Strategies & Rollbacks"
+    summary: Recreate, rolling, blue-green, canary and shadow releases, automated canary analysis, and rolling back fast.
+    minutes: 22
+    content: |
+      # Deployment strategies & rollbacks 🎛️
+
+      | Strategy | How | Downtime | Rollback | Cost |
+      |---|---|---|---|---|
+      | Recreate | stop v1, start v2 | yes | redeploy v1 | low |
+      | Rolling | replace instances a few at a time | no | roll back gradually | low |
+      | **Blue-green** | run v2 (green) beside v1 (blue), switch traffic at once | no | switch back instantly | 2× infra |
+      | **Canary** | send 1% → 10% → 50% → 100% of traffic to v2 while watching metrics | no | route back to v1 | low |
+
+      ```bash-run
+      # Blue-green with an atomic symlink switch (how many PHP/Capistrano deploys work)
+      mkdir -p releases/v1 releases/v2
+      echo "price=100" > releases/v1/app.conf && echo "price=80 (sale)" > releases/v2/app.conf
+      ln -sfn releases/v1 current && echo "serving: $(cat current/app.conf)"
+      ln -sfn releases/v2 current.tmp && mv -T current.tmp current     # atomic swap
+      echo "switched to green → serving: $(cat current/app.conf)"
+      echo "🚨 errors spike! rolling back…"
+      ln -sfn releases/v1 current.tmp && mv -T current.tmp current
+      echo "rolled back in one step → serving: $(cat current/app.conf)"
+      ```
+
+      ```python-run
+      # Automated canary analysis: promote only if the canary is not worse than the baseline
+      import random
+      random.seed(7)
+      def error_rate(bug_rate, requests=2000):
+          return sum(random.random() < bug_rate for _ in range(requests)) / requests
+
+      baseline = error_rate(0.010)
+      for name, bug in [("v2.4.0", 0.011), ("v2.5.0", 0.045)]:
+          canary = error_rate(bug)
+          verdict = "PROMOTE ✅" if canary <= baseline * 1.5 else "ROLLBACK ❌"
+          print(f"{name}: baseline {baseline:.2%}  canary {canary:.2%}  → {verdict}")
+      ```
+
+      ```example
+      **Canaries everywhere.** Google's SRE book describes canarying as a core release practice; Netflix built
+      Spinnaker and Kayenta for automated canary analysis; Kubernetes tools like Argo Rollouts and Flagger shift
+      traffic step by step and **roll back automatically** when error rate or latency exceed thresholds. The 2024
+      CrowdStrike outage — a faulty update pushed to millions of Windows machines at once — is the textbook case for
+      why staged rollouts matter.
+      ```
+
+      ```check
+      Q: You need instant rollback and can afford double infrastructure briefly. Which strategy?
+      - Recreate
+      * Blue-green
+      - Canary
+      - Big bang
+      > Switch traffic back to blue.
+      ```
+
+    quiz:
+      - q: "A canary release sends..."
+        options: ["All traffic to v2", "A small percentage of traffic to v2 first", "No traffic", "Traffic to staging"]
+        answer: 1
+        explain: "Gradual exposure."
+      - q: "Blue-green deploys..."
+        options: ["Replace instances gradually", "Run two environments and switch traffic at once", "Require downtime", "Use feature flags only"]
+        answer: 1
+        explain: "Instant switch."
+      - q: "Main cost of blue-green..."
+        options: ["Downtime", "Double infrastructure during the switch", "Slow rollback", "No testing"]
+        answer: 1
+        explain: "2× capacity."
+      - q: "Rolling deploys..."
+        options: ["Replace instances a few at a time", "Switch all at once", "Need two clusters", "Stop everything"]
+        answer: 0
+        explain: "Incremental."
+      - q: "Automated canary analysis compares..."
+        options: ["Code style", "Canary metrics vs baseline metrics", "Commit messages", "Costs"]
+        answer: 1
+        explain: "Data-driven."
+      - q: "Argo Rollouts and Flagger provide..."
+        options: ["Git hosting", "Progressive delivery on Kubernetes", "Unit tests", "Secrets"]
+        answer: 1
+        explain: "Canary/blue-green."
+      - q: "The 2024 CrowdStrike incident illustrates the need for..."
+        options: ["More features", "Staged rollouts", "Bigger servers", "Fewer tests"]
+        answer: 1
+        explain: "Limit blast radius."
+      - q: "Recreate strategy causes..."
+        options: ["No downtime", "Downtime between stop and start", "Double cost", "Canary traffic"]
+        answer: 1
+        explain: "Simple but disruptive."
+      - q: "A fast rollback is easiest when..."
+        options: ["You rebuild old code", "The previous immutable artifact is still available", "You fix forward only", "You delete logs"]
+        answer: 1
+        explain: "Redeploy the old image."
+      - q: "`mv -T current.tmp current` is used because..."
+        options: ["It's faster", "rename is atomic — no moment without a valid target", "It deletes old files", "It copies"]
+        answer: 1
+        explain: "Atomic swap."
+
+  - slug: migrations
+    title: "Zero-Downtime Database Migrations"
+    summary: Why schema changes break rollbacks, expand/migrate/contract, backwards-compatible changes, and migrations in pipelines.
+    minutes: 16
+    content: |
+      # Zero-downtime database migrations 🗄️
+
+      ```definition
+      During a rolling or canary deploy, **old and new code run at the same time** against the **same database**, and
+      you may roll back. So every schema change must be **backwards compatible**. Use **expand → migrate → contract**:
+      1. **Expand**: add the new column/table (nullable or with default); old code ignores it.
+      2. **Migrate**: deploy code that writes both, backfill data, then read from the new one.
+      3. **Contract**: once nothing uses the old column, drop it in a **later** release.
+      ```
+
+      ```python-run
+      import sqlite3
+      db = sqlite3.connect(":memory:")
+      db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)")
+      db.executemany("INSERT INTO users (name) VALUES (?)", [("Ada Lovelace",), ("Grace Hopper",)])
+
+      # Release 1 — EXPAND: add nullable columns (old code still works: it never mentions them)
+      db.execute("ALTER TABLE users ADD COLUMN first_name TEXT")
+      db.execute("ALTER TABLE users ADD COLUMN last_name TEXT")
+      def old_code_insert(name): db.execute("INSERT INTO users (name) VALUES (?)", (name,))
+      old_code_insert("Linus Torvalds")                       # v1 instances still running — fine
+
+      # Release 2 — MIGRATE: new code writes both shapes; backfill existing rows
+      def new_code_insert(first, last): db.execute("INSERT INTO users (name, first_name, last_name) VALUES (?,?,?)", (f"{first} {last}", first, last))
+      new_code_insert("Barbara", "Liskov")
+      for uid, name in db.execute("SELECT id, name FROM users WHERE first_name IS NULL").fetchall():
+          first, _, last = name.partition(" ")
+          db.execute("UPDATE users SET first_name=?, last_name=? WHERE id=?", (first, last, uid))
+
+      # Release 3 — CONTRACT (later, after no code reads `name`): ALTER TABLE users DROP COLUMN name
+      for row in db.execute("SELECT first_name, last_name FROM users ORDER BY id"): print(row)
+      ```
+
+      ```example
+      **Stripe's online migrations.** Stripe has described moving huge datasets with a four-step dual-write pattern —
+      dual writing, changing reads, changing writes, removing old data — so no deploy ever needs downtime. GitHub's
+      `gh-ost` and Percona's `pt-online-schema-change` let MySQL tables with billions of rows be altered without
+      locking them.
+      ```
+
+      ```check
+      Q: You want to rename column `name` to `full_name`. What's the safe approach during rolling deploys?
+      - ALTER TABLE ... RENAME COLUMN in the same release as the code change
+      * Add full_name, dual-write and backfill, switch reads, then drop name in a later release
+      - Take the site down
+      - Rename it and hope no old instances remain
+      > Old code still reads `name` during the rollout.
+      ```
+
+    quiz:
+      - q: "During a rolling deploy..."
+        options: ["Only new code runs", "Old and new code run simultaneously against the same DB", "The DB is offline", "No traffic flows"]
+        answer: 1
+        explain: "Mixed versions."
+      - q: "Expand/contract starts with..."
+        options: ["Dropping columns", "Adding new schema elements in a backwards-compatible way", "Renaming tables", "Deleting data"]
+        answer: 1
+        explain: "Expand first."
+      - q: "When do you drop the old column?"
+        options: ["Same release", "In a later release once nothing uses it", "Never", "Before deploying"]
+        answer: 1
+        explain: "Contract last."
+      - q: "A new NOT NULL column without default breaks..."
+        options: ["Nothing", "Old code that inserts rows without it", "Indexes", "Reads"]
+        answer: 1
+        explain: "Incompatible."
+      - q: "Backfilling means..."
+        options: ["Deleting rows", "Populating new columns for existing rows", "Restoring backups", "Adding indexes"]
+        answer: 1
+        explain: "Migrate data."
+      - q: "Dual writing is..."
+        options: ["Writing to two DBs for backup", "New code writing both old and new shapes during transition", "Two developers", "Two commits"]
+        answer: 1
+        explain: "Transition period."
+      - q: "gh-ost is..."
+        options: ["A Git tool", "An online schema migration tool for MySQL", "A CI runner", "A cache"]
+        answer: 1
+        explain: "GitHub's tool."
+      - q: "Why keep migrations backwards compatible?"
+        options: ["Style", "So you can roll back the code without breaking the DB", "Speed", "Required by SQL"]
+        answer: 1
+        explain: "Rollbacks."
+      - q: "Where do migrations usually run in CD?"
+        options: ["Manually on laptops", "As an automated pipeline step before/with the deploy", "Never", "After a week"]
+        answer: 1
+        explain: "Repeatable."
+      - q: "Renaming a column directly during a canary..."
+        options: ["Is safe", "Breaks whichever version expects the other name", "Speeds up deploys", "Is required"]
+        answer: 1
+        explain: "Mixed versions."
+
+  - slug: environments-gitops
+    title: "Environments, Approvals, OIDC & GitOps"
+    summary: GitHub environments with protection rules and secrets, OIDC instead of long-lived cloud keys, GitOps with Argo CD/Flux, and post-deploy verification.
+    minutes: 20
+    content: |
+      # Environments, OIDC & GitOps 🔐
+
+      ```definition
+      - **Environments** (`environment: production`) group deployment **secrets** and **protection rules**:
+        required reviewers, wait timers, allowed branches/tags. A job targeting it pauses for approval.
+      - **OIDC**: instead of storing a long-lived `AWS_SECRET_ACCESS_KEY`, the workflow requests a short-lived
+        **identity token** (`permissions: id-token: write`) and the cloud trusts tokens from your repo/branch.
+      - **GitOps**: the desired state of each environment lives in Git (manifests); an agent in the cluster (**Argo
+        CD**, **Flux**) continuously pulls and applies it. A deploy = a commit; a rollback = `git revert`.
+      ```
+
+      ```diagram
+      sequenceDiagram
+        participant W as GitHub Actions job
+        participant G as GitHub OIDC provider
+        participant A as Cloud (AWS/GCP/Azure)
+        W->>G: request ID token (repo, ref, environment claims)
+        G-->>W: signed JWT (expires in minutes)
+        W->>A: exchange JWT for temporary credentials
+        A-->>W: creds valid ~1h, scoped to one role
+        W->>A: deploy
+      ```
+
+      ```example
+      **Why OIDC matters.** The 2021 Codecov breach, the CircleCI breach disclosed in January 2023 (customers told to rotate every secret)
+      and countless leaked CI keys share a root cause: long-lived credentials sitting in CI systems. With OIDC there is
+      no static cloud key to steal — tokens expire within minutes and are bound to a specific repo, branch and
+      environment. Intuit, which created Argo CD, runs thousands of services via GitOps where every production change
+      is a reviewed pull request.
+      ```
+
+      ```check
+      Q: What's the main security win of OIDC-based cloud deployments?
+      - Faster deploys
+      * No long-lived cloud secrets stored in CI; short-lived, scoped credentials instead
+      - Free cloud usage
+      - No need for IAM
+      > Nothing durable to leak.
+      ```
+
+    quiz:
+      - q: "A GitHub environment can require..."
+        options: ["A merge queue", "Reviewers to approve before the job runs", "Bigger runners", "Signed tags"]
+        answer: 1
+        explain: "Protection rules."
+      - q: "Environment secrets are available..."
+        options: ["To every job", "Only to jobs that target that environment", "Publicly", "Only on forks"]
+        answer: 1
+        explain: "Scoped."
+      - q: "OIDC deployments need which permission?"
+        options: ["contents: write", "id-token: write", "packages: read", "issues: write"]
+        answer: 1
+        explain: "Request the JWT."
+      - q: "OIDC credentials are..."
+        options: ["Long-lived", "Short-lived and scoped", "Stored in YAML", "Shared"]
+        answer: 1
+        explain: "Expire quickly."
+      - q: "GitOps means..."
+        options: ["Using GitHub", "Desired environment state lives in Git and an agent reconciles it", "Manual kubectl", "Git hooks"]
+        answer: 1
+        explain: "Pull-based CD."
+      - q: "In GitOps, a rollback is..."
+        options: ["SSH into servers", "Reverting the commit in the config repo", "Impossible", "Deleting the cluster"]
+        answer: 1
+        explain: "Git is the source of truth."
+      - q: "Argo CD was created at..."
+        options: ["Google", "Intuit", "Netflix", "Amazon"]
+        answer: 1
+        explain: "Now a CNCF project."
+      - q: "The 2023 CircleCI incident led to..."
+        options: ["Faster builds", "Customers rotating all stored secrets", "Free minutes", "New YAML"]
+        answer: 1
+        explain: "Stolen CI secrets."
+      - q: "`concurrency` on a production deploy job should..."
+        options: ["Cancel in-progress deploys", "Queue deploys and not cancel one midway", "Run many at once", "Be omitted"]
+        answer: 1
+        explain: "Never half-deploy."
+      - q: "After deploying, a good pipeline..."
+        options: ["Stops", "Runs smoke tests and watches metrics, rolling back on failure", "Deletes logs", "Rebuilds"]
+        answer: 1
+        explain: "Verify."
+
+project:
+  title: "Release Pipeline"
+  summary: Write deploy.yml — on version tags, build and push a container image to GHCR, deploy to staging, then to production behind an environment gate, with OIDC-ready permissions and safe concurrency.
+  deliverable: Upload `deploy.yml` (it would live at `.github/workflows/deploy.yml`).
+  entrypoint: deploy.yml
+  pass_mark: 70
+  starter: |
+    # .github/workflows/deploy.yml — CD pipeline
+    # Requirements (checked by parsing this YAML):
+    #  1. Trigger on pushed tags matching v*.*.* (on.push.tags) — and workflow_dispatch
+    #  2. Top-level permissions: contents: read
+    #  3. Job "build": permissions contents: read + packages: write; logs in to ghcr.io with
+    #     docker/login-action (username github.actor, password secrets.GITHUB_TOKEN); builds and pushes with
+    #     docker/build-push-action (push: true) and tags that include ghcr.io/…:${{ github.sha }} AND the
+    #     release tag ${{ github.ref_name }}
+    #  4. Job "deploy-staging": needs build, environment staging, permissions include id-token: write,
+    #     a run step that deploys the image by sha (mentions github.sha)
+    #  5. Job "deploy-production": needs deploy-staging, environment production (name: production, optional url),
+    #     id-token: write, concurrency group "production" with cancel-in-progress: false
+    #  6. Every job: ubuntu runner and timeout-minutes
+    #  7. No long-lived cloud keys: never reference secrets named like AWS_SECRET_ACCESS_KEY
+    name: Deploy
+    on: {}
+    jobs: {}
+  brief: |
+    ## 🚀 The mission
+
+    Write the pipeline that turns `git tag v1.4.0 && git push --tags` into a safe production release:
+
+    ```text
+    tag v1.4.0 → build image (:sha, :v1.4.0) → staging (auto) → production (approval gate) ✅
+    ```
+
+    The grader parses your YAML and checks triggers, least-privilege permissions, image tags, environments,
+    OIDC readiness and concurrency. Pass mark **70**.
+  criteria:
+    - id: triggers
+      title: "Tag trigger and top-level permissions"
+      type: unit
+      category: Workflow
+      points: 15
+      tests: |
+        import os, pathlib, yaml
+        WF = yaml.safe_load((pathlib.Path(os.environ["PYTHONPATH"]) / "deploy.yml").read_text())
+        ON = WF.get("on", WF.get(True)) or {}
+        def test_tags():
+            tags = (ON.get("push") or {}).get("tags") or []
+            tags = [tags] if isinstance(tags, str) else tags
+            assert any(t.startswith("v") and "*" in t for t in tags)
+            assert "branches" not in (ON.get("push") or {}), "deploy on tags, not every push"
+            assert "workflow_dispatch" in ON
+        def test_permissions(): assert WF.get("permissions") == {"contents": "read"}
+    - id: build
+      title: "Build and push the image to GHCR"
+      type: unit
+      category: Artifacts
+      points: 30
+      tests: |
+        import os, pathlib, yaml
+        WF = yaml.safe_load((pathlib.Path(os.environ["PYTHONPATH"]) / "deploy.yml").read_text())
+        JOB = WF["jobs"]["build"]
+        def step(prefix): return next((s for s in JOB["steps"] if s.get("uses", "").startswith(prefix)), None)
+        def test_permissions():
+            assert JOB.get("permissions", {}).get("packages") == "write"
+            assert JOB["permissions"].get("contents") == "read"
+        def test_login():
+            s = step("docker/login-action@"); assert s, "docker/login-action missing"
+            w = s.get("with", {})
+            assert w.get("registry") == "ghcr.io"
+            assert "github.actor" in str(w.get("username")) and "secrets.GITHUB_TOKEN" in str(w.get("password"))
+        def test_build_push():
+            s = step("docker/build-push-action@"); assert s, "docker/build-push-action missing"
+            w = s.get("with", {}); tags = str(w.get("tags"))
+            assert w.get("push") in (True, "true")
+            image_ref = tags + str(WF.get("env", {})) + str(JOB.get("env", {}))   # ghcr.io may come from an env var
+            assert "ghcr.io/" in image_ref and "github.sha" in tags and "github.ref_name" in tags
+        def test_checkout_first(): assert JOB["steps"][0].get("uses", "").startswith("actions/checkout@")
+    - id: staging
+      title: "Staging deployment"
+      type: unit
+      category: Environments
+      points: 20
+      tests: |
+        import os, pathlib, yaml
+        WF = yaml.safe_load((pathlib.Path(os.environ["PYTHONPATH"]) / "deploy.yml").read_text())
+        JOB = WF["jobs"]["deploy-staging"]
+        def env_name(j): e = j.get("environment"); return e.get("name") if isinstance(e, dict) else e
+        def test_staging():
+            needs = JOB.get("needs"); needs = [needs] if isinstance(needs, str) else needs
+            assert needs == ["build"] and env_name(JOB) == "staging"
+            assert JOB.get("permissions", {}).get("id-token") == "write"
+            assert "github.sha" in " ".join(s.get("run", "") for s in JOB["steps"])
+    - id: production
+      title: "Gated production deployment with safe concurrency"
+      type: unit
+      category: Environments
+      points: 25
+      tests: |
+        import os, pathlib, yaml
+        WF = yaml.safe_load((pathlib.Path(os.environ["PYTHONPATH"]) / "deploy.yml").read_text())
+        JOB = WF["jobs"]["deploy-production"]
+        def env_name(j): e = j.get("environment"); return e.get("name") if isinstance(e, dict) else e
+        def test_production():
+            needs = JOB.get("needs"); needs = [needs] if isinstance(needs, str) else needs
+            assert needs == ["deploy-staging"] and env_name(JOB) == "production"
+            assert JOB.get("permissions", {}).get("id-token") == "write"
+        def test_concurrency():
+            c = JOB.get("concurrency")
+            assert isinstance(c, dict) and c.get("group") == "production" and c.get("cancel-in-progress") is False
+    - id: hygiene
+      title: "Timeouts, runners and no long-lived cloud keys"
+      type: unit
+      category: Security
+      points: 10
+      tests: |
+        import os, pathlib, re, yaml
+        TEXT = (pathlib.Path(os.environ["PYTHONPATH"]) / "deploy.yml").read_text()
+        WF = yaml.safe_load(TEXT)
+        def test_jobs():
+            for name, job in WF["jobs"].items():
+                assert str(job.get("runs-on", "")).startswith("ubuntu-"), name
+                assert 0 < int(job.get("timeout-minutes", 0)) <= 60, name
+        def test_no_static_keys():
+            assert not re.search(r"secrets\.(AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|GCP_SA_KEY|AZURE_CLIENT_SECRET)", TEXT)

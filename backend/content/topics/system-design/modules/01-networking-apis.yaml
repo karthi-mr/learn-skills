@@ -1,0 +1,934 @@
+slug: networking-apis
+title: "Networking, the Web & API Design"
+subtitle: What happens when you type a URL, DNS and CDNs, TCP/UDP and HTTP/1.1→3, REST vs GraphQL vs gRPC, API design and real-time communication
+icon: cloud
+color: "#4da3ff"
+description: >
+  Every system starts with a request crossing the internet. Follow a request from the browser through DNS,
+  TCP, TLS and HTTP; see how DNS and CDNs route users to the nearest server; compare HTTP versions and
+  transport protocols; choose between REST, GraphQL and gRPC; design clean, evolvable APIs with pagination,
+  versioning and idempotency; and pick the right real-time technique — polling, SSE, WebSockets or webhooks.
+outcomes:
+  - Explain each step of loading a web page and where latency comes from
+  - Use DNS TTLs, GeoDNS and CDNs (push vs pull) to bring content close to users
+  - Choose TCP vs UDP and HTTP/1.1 vs 2 vs 3 for a workload
+  - Choose REST, GraphQL or gRPC and design resource-oriented APIs
+  - Implement cursor pagination, idempotency keys and HTTP caching rules
+  - Pick polling, long polling, SSE, WebSockets or webhooks for real-time features
+
+sections:
+  - slug: url-journey
+    title: What Happens When You Type a URL
+    summary: DNS lookup, TCP and TLS handshakes, the HTTP request, the server's work and rendering — and where the milliseconds go.
+    minutes: 20
+    content: |
+      # What happens when you type a URL 🌐
+
+      ```definition
+      Loading `https://shop.example.com/cart` triggers a chain: the browser **resolves the name** to an IP
+      (DNS), opens a **TCP connection** (3-way handshake), negotiates **TLS** encryption, sends an **HTTP
+      request**, the server (often behind a CDN and load balancer) builds a response, and the browser
+      **renders** HTML, then fetches CSS/JS/images. Each step costs round trips — and round trips are what
+      make far-away servers feel slow.
+      ```
+
+      ```diagram
+      sequenceDiagram
+        participant B as Browser
+        participant D as DNS resolver
+        participant L as Load balancer / CDN
+        participant S as App server
+        B->>D: shop.example.com?
+        D-->>B: 203.0.113.10 (cached for TTL)
+        B->>L: TCP SYN / SYN-ACK / ACK (1 RTT)
+        B->>L: TLS handshake (1 RTT with TLS 1.3)
+        B->>L: GET /cart
+        L->>S: forward request
+        S-->>L: 200 OK + HTML
+        L-->>B: response
+        B->>L: GET /app.js, /style.css, /logo.png …
+      ```
+
+      ```python-run
+      # Rough page-load timing for a user 100 ms (round trip) away from the server.
+      rtt = 100
+      steps = {
+          "DNS (cache miss)": rtt,
+          "TCP handshake": rtt,
+          "TLS 1.3 handshake": rtt,
+          "HTTP request → first byte": rtt + 50,   # + 50 ms server work
+      }
+      total = 0
+      for name, ms in steps.items():
+          total += ms
+          print(f"{name:28} +{ms:4} ms  → {total:5} ms")
+      print(f"\nSame user via a CDN edge 10 ms away: ~{4 * 10 + 50} ms to first byte (if the edge has it cached: ~{4 * 10} ms)")
+      ```
+
+      ```example
+      **Google.com's first byte.** Google answers from data centers and edge locations near you, keeps
+      connections warm, uses TLS 1.3 and HTTP/3 (QUIC, which merges the transport and TLS handshakes), and
+      inlines critical CSS. Each of those removes a round trip — which is why the page appears almost
+      instantly even though a lot happens behind it.
+      ```
+
+      ```interview
+      "Walk me through what happens when you type a URL" is a classic warm-up. Hit the big steps — DNS, TCP,
+      TLS, HTTP, load balancer, app, DB, response, render — and mention caching at each layer (browser,
+      DNS, CDN, app cache).
+      ```
+
+      ```check
+      Q: Which change removes the most latency for users on another continent?
+      - A faster CPU on the app server
+      * Serving content from a CDN edge near the user
+      - A bigger database
+      - Minifying HTML
+      > Distance (round trips) dominates; CDNs shorten the trip.
+      ```
+
+    quiz:
+      - q: "The first network step when visiting a new domain is usually..."
+        options: ["TLS handshake", "DNS resolution", "HTTP GET", "Rendering"]
+        answer: 1
+        explain: "Name → IP."
+      - q: "TCP's 3-way handshake costs about..."
+        options: ["0 round trips", "1 round trip", "5 round trips", "10 ms always"]
+        answer: 1
+        explain: "SYN, SYN-ACK, ACK."
+      - q: "TLS is used to..."
+        options: ["Compress data", "Encrypt and authenticate the connection", "Resolve names", "Balance load"]
+        answer: 1
+        explain: "HTTPS."
+      - q: "Why do round trips matter more than bandwidth for small pages?"
+        options: ["They don't", "Each handshake/request waits a full network round trip", "Bandwidth is free", "Servers are slow"]
+        answer: 1
+        explain: "Latency-bound."
+      - q: "HTTP keep-alive helps by..."
+        options: ["Caching DNS", "Reusing a TCP/TLS connection for many requests", "Compressing images", "Encrypting cookies"]
+        answer: 1
+        explain: "Skip handshakes."
+      - q: "TLS 1.3 vs TLS 1.2..."
+        options: ["Slower", "Fewer round trips in the handshake", "No encryption", "Same"]
+        answer: 1
+        explain: "1-RTT handshake."
+      - q: "After HTML arrives the browser..."
+        options: ["Is done", "Parses it and fetches CSS, JS and images", "Closes the connection", "Re-resolves DNS"]
+        answer: 1
+        explain: "Sub-resources."
+      - q: "A load balancer in the path..."
+        options: ["Renders pages", "Distributes requests across servers", "Resolves DNS", "Stores files"]
+        answer: 1
+        explain: "Next module."
+      - q: "Caching can happen at..."
+        options: ["Only the database", "Browser, DNS, CDN and application layers", "Only the CDN", "Nowhere"]
+        answer: 1
+        explain: "Every layer."
+      - q: "HTTP/3 reduces handshakes by..."
+        options: ["Removing TLS", "Combining transport and TLS setup in QUIC over UDP", "Using FTP", "Using more TCP connections"]
+        answer: 1
+        explain: "QUIC."
+
+  - slug: dns-cdn
+    title: DNS & CDNs
+    summary: How DNS resolves names, TTLs and caching, GeoDNS and anycast, and CDNs (push vs pull, cache keys, invalidation).
+    minutes: 22
+    content: |
+      # DNS & CDNs 🗺️
+
+      ```definition
+      **DNS** (Domain Name System) is the internet's phone book: a hierarchy of servers (root → `.com` →
+      `example.com`'s authoritative servers) that maps names to IPs. Answers are cached for their **TTL**
+      (time to live). A **CDN** (Content Delivery Network) is a global fleet of **edge servers** that cache
+      your content close to users, so most requests never reach your origin.
+      ```
+
+      ```diagram
+      flowchart LR
+        B["Browser"] -->|"1. cache?"| R["Recursive resolver<br/>(ISP / 8.8.8.8)"]
+        R -->|"2"| Root["Root server"]
+        R -->|"3"| TLD[".com TLD"]
+        R -->|"4"| Auth["example.com<br/>authoritative"]
+        Auth -->|"A 203.0.113.10, TTL 300"| R --> B
+      ```
+
+      ## DNS tricks used by big sites
+
+      | Technique | What it does |
+      |---|---|
+      | **Short TTL** (30–300 s) | lets you move traffic quickly (failover) at the cost of more lookups |
+      | **GeoDNS** | returns a different IP depending on the user's location |
+      | **Weighted records** | 90% to the stable fleet, 10% to a canary |
+      | **Anycast** | the *same* IP is announced from many locations; routing delivers you to the nearest |
+
+      ## CDNs: pull vs push
+
+      | | Pull CDN | Push CDN |
+      |---|---|---|
+      | how content arrives | edge fetches from origin on first miss, then caches | you upload content to the CDN ahead of time |
+      | good for | websites, APIs with cacheable GETs | large, predictable files (video libraries, game patches) |
+      | downside | first user per edge pays a miss | you manage uploads and storage |
+
+      ```example
+      **Netflix Open Connect.** Netflix built its own CDN: "Open Connect Appliances" — servers full of disks
+      placed *inside* internet providers' networks. Popular shows are **pushed** to them overnight based on
+      predicted demand, so when you press play the video usually travels only a few kilometres. The Netflix
+      backend (on AWS) handles browsing, recommendations and billing; the heavy bytes come from the edge.
+      ```
+
+      ```example
+      **Cache-busting at every company.** Static files are named with a content hash (`app.3f9a1c.js`) and
+      cached at the CDN "forever". A new deploy produces new filenames, so there's nothing to invalidate —
+      only the small `index.html` is cached briefly.
+      ```
+
+      ```warning
+      DNS caching means changes are **not instant**: with a TTL of 1 hour, some users keep hitting the old IP
+      for up to an hour (and some resolvers ignore TTLs). Lower the TTL *before* a planned migration.
+      ```
+
+      ```check
+      Q: You're migrating your site to new servers next week and want a fast cut-over. What should you do now?
+      - Raise the DNS TTL to 1 day
+      * Lower the DNS TTL (e.g. to 60 seconds) ahead of time
+      - Disable the CDN
+      - Change the domain name
+      > Old answers expire quickly once the TTL is short.
+      ```
+
+    quiz:
+      - q: "A DNS TTL controls..."
+        options: ["Page load time", "How long resolvers may cache an answer", "TCP timeouts", "TLS version"]
+        answer: 1
+        explain: "Time to live."
+      - q: "GeoDNS..."
+        options: ["Encrypts DNS", "Returns different answers based on the user's location", "Is a CDN", "Blocks countries"]
+        answer: 1
+        explain: "Route to nearest region."
+      - q: "Anycast means..."
+        options: ["One IP announced from many locations, routed to the nearest", "Many IPs for one server", "Multicast video", "A DNS record type"]
+        answer: 0
+        explain: "Used by CDNs and public DNS."
+      - q: "A pull CDN fetches content..."
+        options: ["Before any request", "From the origin on the first cache miss", "Never", "From other users"]
+        answer: 1
+        explain: "Lazy caching."
+      - q: "Push CDNs suit..."
+        options: ["Rapidly changing API responses", "Large predictable files like a video catalogue", "Login pages", "WebSockets"]
+        answer: 1
+        explain: "Pre-positioned."
+      - q: "Netflix Open Connect places servers..."
+        options: ["Only in AWS", "Inside ISP networks close to viewers", "In users' homes", "On satellites"]
+        answer: 1
+        explain: "Edge appliances."
+      - q: "Content-hashed filenames let you..."
+        options: ["Skip HTTPS", "Cache assets forever and avoid invalidation on deploy", "Avoid DNS", "Compress better"]
+        answer: 1
+        explain: "New content = new name."
+      - q: "A short DNS TTL costs..."
+        options: ["Nothing", "More DNS lookups / slightly more latency", "Security", "Storage"]
+        answer: 1
+        explain: "Trade-off for agility."
+      - q: "The authoritative DNS server for example.com..."
+        options: ["Is the root server", "Holds the actual records for that domain", "Is the browser", "Is a CDN edge"]
+        answer: 1
+        explain: "Source of truth."
+      - q: "Most requests to a well-configured CDN..."
+        options: ["Reach the origin", "Are served from edge caches", "Fail", "Go through DNS each time"]
+        answer: 1
+        explain: "High hit ratio."
+
+  - slug: transport-http
+    title: "TCP, UDP & HTTP/1.1 → HTTP/3"
+    summary: Reliable vs fast transport, head-of-line blocking, multiplexing in HTTP/2, QUIC in HTTP/3, and which apps use what.
+    minutes: 20
+    content: |
+      # TCP, UDP & HTTP/1.1 → HTTP/3 🚚
+
+      ```definition
+      **TCP** delivers a reliable, ordered byte stream (retransmits lost packets, controls congestion).
+      **UDP** just sends datagrams — no ordering, no retransmission, minimal overhead. **HTTP** runs on top:
+      HTTP/1.1 sends one request at a time per connection, **HTTP/2** multiplexes many streams over one TCP
+      connection, and **HTTP/3** runs over **QUIC** (on UDP) to avoid TCP's head-of-line blocking and set up
+      connections faster.
+      ```
+
+      | | TCP | UDP |
+      |---|---|---|
+      | delivery | reliable, ordered | best-effort, unordered |
+      | setup | handshake | none |
+      | use when | correctness matters: web, APIs, files, email, DB connections | freshness matters more than completeness: live video/voice, games, DNS |
+
+      | Version | Key idea | Pain it removed |
+      |---|---|---|
+      | HTTP/1.1 | keep-alive, text headers | one request at a time → browsers open ~6 connections per host |
+      | HTTP/2 | binary frames, **multiplexing**, header compression | many parallel requests over one connection |
+      | HTTP/3 | **QUIC over UDP**, built-in TLS 1.3 | TCP head-of-line blocking; faster handshakes; survives network changes (Wi-Fi → 4G) |
+
+      ```example
+      **Zoom and online games use UDP.** In a video call, a packet that arrives 300 ms late is useless — the
+      moment has passed. So real-time media uses UDP (via protocols like RTP/WebRTC) and simply skips or
+      conceals lost packets. **YouTube and Google Search** were early HTTP/3 (QUIC) adopters because it
+      reduced rebuffering and handshake time, especially on lossy mobile networks.
+      ```
+
+      ```python-run
+      # Head-of-line blocking: one lost packet stalls every stream sharing a TCP connection.
+      import random
+      random.seed(7)
+      streams, packets_per_stream, loss, retransmit_ms = 6, 20, 0.02, 200
+
+      lost = [any(random.random() < loss for _ in range(packets_per_stream)) for _ in range(streams)]
+      tcp_delay = retransmit_ms if any(lost) else 0               # one TCP stream → everyone waits
+      quic_delays = [retransmit_ms if l else 0 for l in lost]     # QUIC: only the affected stream waits
+      print("streams with a lost packet:", sum(lost))
+      print("HTTP/2 over TCP — every stream delayed by", tcp_delay, "ms")
+      print("HTTP/3 over QUIC — per-stream delays:", quic_delays)
+      ```
+
+      ```interview
+      If asked "TCP or UDP for X?", answer with the requirement: "Chat messages must arrive and in order →
+      TCP (WebSockets). The live voice in the same app tolerates loss but not delay → UDP/WebRTC."
+      ```
+
+      ```check
+      Q: A multiplayer game sends player positions 30 times a second. Lost updates are quickly replaced by newer ones. Best transport?
+      - TCP, so nothing is lost
+      * UDP, accepting loss for lower latency
+      - SMTP
+      - HTTP/1.1 polling
+      > Stale positions aren't worth waiting for.
+      ```
+
+    quiz:
+      - q: "TCP guarantees..."
+        options: ["Low latency", "Reliable, ordered delivery", "No handshake", "Multicast"]
+        answer: 1
+        explain: "Retransmission and ordering."
+      - q: "UDP is preferred for..."
+        options: ["File downloads", "Live voice/video and games", "Bank transfers", "Email"]
+        answer: 1
+        explain: "Late = useless."
+      - q: "HTTP/2's main improvement is..."
+        options: ["Text headers", "Multiplexing many requests over one connection", "No TLS", "UDP transport"]
+        answer: 1
+        explain: "Streams."
+      - q: "Head-of-line blocking in HTTP/2 comes from..."
+        options: ["DNS", "TCP: one lost packet delays all streams", "HTML parsing", "Cookies"]
+        answer: 1
+        explain: "Shared ordered stream."
+      - q: "HTTP/3 runs over..."
+        options: ["TCP", "QUIC on UDP", "SCTP", "WebSockets"]
+        answer: 1
+        explain: "QUIC."
+      - q: "A benefit of QUIC on mobile..."
+        options: ["Bigger packets", "Connections survive network changes and handshakes are faster", "No encryption", "Works without IP"]
+        answer: 1
+        explain: "Connection IDs."
+      - q: "DNS queries typically use..."
+        options: ["UDP (falling back to TCP for large answers)", "Only TCP", "HTTP/1.1", "SMTP"]
+        answer: 0
+        explain: "Small, fast."
+      - q: "Why did HTTP/1.1 browsers open ~6 connections per host?"
+        options: ["Security", "Only one request at a time per connection", "DNS limits", "To use UDP"]
+        answer: 1
+        explain: "Parallelism workaround."
+      - q: "Database connections use..."
+        options: ["UDP", "TCP", "QUIC only", "ICMP"]
+        answer: 1
+        explain: "Correctness."
+      - q: "Choosing a transport should start from..."
+        options: ["Popularity", "The requirement: completeness vs freshness/latency", "Port numbers", "Language"]
+        answer: 1
+        explain: "Trade-off."
+
+  - slug: api-styles
+    title: "REST vs GraphQL vs gRPC"
+    summary: Resource-oriented REST, client-shaped GraphQL queries, fast typed gRPC between services — and when each wins.
+    minutes: 20
+    content: |
+      # REST vs GraphQL vs gRPC 🔌
+
+      ```definition
+      - **REST** models the API as **resources** with URLs (`/users/42/orders`) and HTTP verbs (GET, POST,
+        PUT/PATCH, DELETE); responses are usually JSON and cacheable by HTTP infrastructure.
+      - **GraphQL** exposes one endpoint and a **typed schema**; the client asks for *exactly* the fields it
+        needs in one query.
+      - **gRPC** defines services in Protocol Buffers and calls remote methods over HTTP/2 with compact binary
+        messages and generated client code — popular **between internal services**.
+      ```
+
+      ```text
+      REST:     GET /users/42                → {id, name, email, avatar, …all fields}
+                GET /users/42/orders?limit=3 → [{…}, {…}, {…}]          (2 round trips)
+
+      GraphQL:  POST /graphql
+                { user(id: 42) { name orders(last: 3) { total status } } }   (1 round trip, only needed fields)
+
+      gRPC:     rpc GetUser(GetUserRequest) returns (User);   // .proto contract, binary, HTTP/2 streaming
+      ```
+
+      | | REST | GraphQL | gRPC |
+      |---|---|---|---|
+      | best for | public APIs, CRUD, cacheable reads | many clients with different data needs (mobile/web) | service-to-service, low latency, streaming |
+      | caching | ✅ HTTP/CDN caching works naturally | harder (POST, varied queries) | app-level |
+      | over/under-fetching | common | solved | defined by contract |
+      | browser support | native | native | needs a proxy (gRPC-Web) |
+      | contract | OpenAPI (optional) | schema (required) | .proto (required) |
+
+      ```example
+      **GitHub offers both REST and GraphQL** — GraphQL lets integrations fetch a repo, its issues and
+      their labels in one request. **Shopify's** storefront API is GraphQL so each theme fetches only what it
+      renders. **Google and Netflix** use gRPC (and similar binary RPC) heavily between internal services where
+      milliseconds and CPU per request matter at enormous request volumes.
+      ```
+
+      ```recognize
+      - Public, simple, cacheable → **REST**.
+      - Many front-ends with different screens, deep nested data → **GraphQL** (often as a gateway over services).
+      - Internal microservices, polyglot teams, streaming, strict latency → **gRPC**.
+      ```
+
+      ```check
+      Q: A mobile app's home screen calls 7 REST endpoints to assemble one view, wasting battery and round trips. What helps most?
+      - Switch the database to NoSQL
+      * Put a GraphQL (or backend-for-frontend) layer in front so one request returns the shaped data
+      - Use UDP
+      - Add more REST endpoints
+      > One round trip, exactly the needed fields.
+      ```
+
+    quiz:
+      - q: "REST APIs are organised around..."
+        options: ["Remote functions", "Resources identified by URLs", "A single endpoint", "Binary schemas"]
+        answer: 1
+        explain: "Nouns + verbs."
+      - q: "GraphQL solves..."
+        options: ["Encryption", "Over- and under-fetching by letting clients choose fields", "DNS", "Load balancing"]
+        answer: 1
+        explain: "Client-shaped queries."
+      - q: "gRPC uses..."
+        options: ["XML over SMTP", "Protocol Buffers over HTTP/2", "JSON over UDP", "GraphQL"]
+        answer: 1
+        explain: "Binary, typed."
+      - q: "Where is gRPC most common?"
+        options: ["Public browser APIs", "Internal service-to-service calls", "Email", "Static sites"]
+        answer: 1
+        explain: "Needs proxy in browsers."
+      - q: "Which style plays best with HTTP/CDN caching?"
+        options: ["REST (GET by URL)", "GraphQL POST", "gRPC", "All equally"]
+        answer: 0
+        explain: "Cache by URL."
+      - q: "Over-fetching means..."
+        options: ["Too many requests", "Receiving more fields than needed", "Too little data", "Retries"]
+        answer: 1
+        explain: "Wasted bytes."
+      - q: "A backend-for-frontend (BFF) is..."
+        options: ["A database", "A server layer that shapes APIs for one specific client", "A CDN", "A test tool"]
+        answer: 1
+        explain: "Tailored aggregation."
+      - q: "Idempotent HTTP methods include..."
+        options: ["POST only", "GET, PUT and DELETE", "PATCH only", "None"]
+        answer: 1
+        explain: "Same effect when repeated."
+      - q: "A strict, generated client contract is a feature of..."
+        options: ["Plain REST", "gRPC (and GraphQL schemas)", "HTML", "FTP"]
+        answer: 1
+        explain: ".proto / schema."
+      - q: "GitHub providing GraphQL lets integrations..."
+        options: ["Skip auth", "Fetch nested data (repo → issues → labels) in one request", "Use UDP", "Avoid rate limits"]
+        answer: 1
+        explain: "One round trip."
+
+  - slug: api-design
+    title: "Designing Good APIs: Pagination, Versioning & Idempotency"
+    summary: Resource naming, status codes, offset vs cursor pagination, versioning, idempotency keys, rate-limit headers and HTTP caching.
+    minutes: 24
+    content: |
+      # Designing good APIs 🧩
+
+      ```definition
+      A good API is **predictable** (consistent names and errors), **evolvable** (versioned, additive
+      changes), **safe to retry** (idempotent), and **efficient** (paginated, cacheable). The API is a
+      contract other teams and companies build on — changing it later is expensive.
+      ```
+
+      ## Conventions
+
+      | Concern | Good practice |
+      |---|---|
+      | naming | plural nouns: `GET /orders`, `GET /orders/123`, `POST /orders` |
+      | status codes | 200/201/204 success, 400 validation, 401/403 auth, 404, 409 conflict, 429 rate limit, 5xx server |
+      | errors | consistent body: `{"error": {"code": "card_declined", "message": "…"}}` |
+      | versioning | `/v1/…`, a header, or a dated version; only **add** fields within a version |
+      | rate limits | `429` + `Retry-After`; `X-RateLimit-Remaining` headers |
+      | caching | `Cache-Control: max-age=60`, `ETag` + `If-None-Match` → `304 Not Modified` |
+
+      ## Pagination: offset vs cursor
+
+      ```python-run
+      import base64, json
+
+      rows = [{"id": i, "title": f"post {i}"} for i in range(1, 11)]
+
+      # Offset pagination: simple, but slow for deep pages and unstable when rows are inserted
+      def page_offset(offset, limit): return rows[offset:offset + limit]
+
+      # Cursor pagination: "give me items after id X" — fast with an index, stable under inserts
+      def encode(c): return base64.urlsafe_b64encode(json.dumps(c).encode()).decode().rstrip("=")
+      def decode(s): return json.loads(base64.urlsafe_b64decode(s + "=" * (-len(s) % 4)))
+      def page_cursor(cursor, limit):
+          after = decode(cursor)["after"] if cursor else 0
+          page = [r for r in rows if r["id"] > after][:limit]
+          nxt = encode({"after": page[-1]["id"]}) if len(page) == limit else None
+          return page, nxt
+
+      page, nxt = page_cursor(None, 4)
+      print([r["id"] for r in page], "next cursor:", nxt)
+      rows.insert(0, {"id": 0, "title": "new post"})           # a new row arrives meanwhile
+      print("offset page 2:", [r["id"] for r in page_offset(4, 4)], "← shifted, item 4 repeats")
+      print("cursor page 2:", [r["id"] for r in page_cursor(nxt, 4)[0]], "← stable")
+      ```
+
+      ## Idempotency keys
+
+      ```example
+      **Stripe's `Idempotency-Key` header.** Networks fail *after* the server processed a payment but before
+      the client got the response. If the client retries `POST /charges`, the customer could be charged twice.
+      Stripe lets clients send `Idempotency-Key: <uuid>`; the server stores the first result for that key and
+      returns the **same response** to retries. Reusing a key with a *different* request body is rejected.
+      Stripe also versions its API **by date** (each account is pinned to a version), so old integrations keep
+      working for years.
+      ```
+
+      ```diagram
+      sequenceDiagram
+        participant C as Client
+        participant A as API
+        participant S as Idempotency store
+        C->>A: POST /charges (Key: abc, $20)
+        A->>S: key abc? → none
+        A->>A: charge card
+        A->>S: save abc → 201 {id: ch_1}
+        A--xC: response lost (timeout)
+        C->>A: retry POST /charges (Key: abc, $20)
+        A->>S: key abc? → found
+        A-->>C: 201 {id: ch_1} (no second charge)
+      ```
+
+      ```interview
+      Whenever money, orders or messages are created, say: "POST is not idempotent, so the client sends an
+      idempotency key and the server dedupes on it."
+      ```
+
+      ```check
+      Q: A feed API uses ?page=50&size=20 and users see duplicates while new posts arrive. Best fix?
+      - Increase the page size
+      * Switch to cursor (keyset) pagination
+      - Cache every page forever
+      - Use PUT instead of GET
+      > Cursors anchor on the last seen item, not a shifting offset.
+      ```
+
+    quiz:
+      - q: "Which status code means 'rate limited'?"
+        options: ["400", "403", "429", "503"]
+        answer: 2
+        explain: "Too Many Requests."
+      - q: "Cursor pagination is better than offset because..."
+        options: ["It's shorter", "It stays stable under inserts and is fast with an index", "It allows random page jumps", "It uses POST"]
+        answer: 1
+        explain: "Keyset."
+      - q: "A downside of cursor pagination..."
+        options: ["Duplicates", "Can't jump directly to page 37", "Slow", "Insecure"]
+        answer: 1
+        explain: "Sequential navigation."
+      - q: "Idempotency keys prevent..."
+        options: ["SQL injection", "Duplicate side effects on retries", "Slow responses", "Caching"]
+        answer: 1
+        explain: "Dedupe."
+      - q: "Reusing an idempotency key with a different body should..."
+        options: ["Process it as new", "Be rejected as a conflict", "Return 200", "Be ignored silently"]
+        answer: 1
+        explain: "Mismatch."
+      - q: "Safe API evolution within a version means..."
+        options: ["Renaming fields", "Only adding optional fields", "Removing endpoints", "Changing types"]
+        answer: 1
+        explain: "Additive changes."
+      - q: "ETag + If-None-Match lets the server reply..."
+        options: ["201", "304 Not Modified", "404", "429"]
+        answer: 1
+        explain: "Saves bandwidth."
+      - q: "Retry-After is sent with..."
+        options: ["200", "301", "429 or 503", "404"]
+        answer: 2
+        explain: "When to try again."
+      - q: "REST resource naming convention..."
+        options: ["/getOrders", "/orders (plural noun) with HTTP verbs", "/order_list.php", "/api?action=list"]
+        answer: 1
+        explain: "Nouns."
+      - q: "Stripe pins each account to an API version by date so that..."
+        options: ["It's faster", "Old integrations keep working when the API evolves", "It saves storage", "Keys expire"]
+        answer: 1
+        explain: "Stability."
+
+  - slug: realtime
+    title: "Real-time: Polling, SSE, WebSockets & Webhooks"
+    summary: Short and long polling, Server-Sent Events, WebSockets, webhooks for server-to-server push, and scaling persistent connections.
+    minutes: 20
+    content: |
+      # Real-time communication ⚡
+
+      ```definition
+      - **Short polling**: the client asks "anything new?" every N seconds — simple, wasteful, delayed.
+      - **Long polling**: the server holds the request open until there's news (or a timeout), then the client re-asks.
+      - **Server-Sent Events (SSE)**: one long HTTP response the server keeps writing events to — server → client only.
+      - **WebSockets**: a persistent, two-way connection upgraded from HTTP — both sides send any time.
+      - **Webhooks**: *server-to-server* push — your service calls a URL that another company registered.
+      ```
+
+      | Technique | Direction | Latency | Cost | Typical use |
+      |---|---|---|---|---|
+      | short polling | client pull | up to the interval | many empty requests | dashboards refreshing every minute |
+      | long polling | pull (held) | low | a held request per client | older chat systems, fallbacks |
+      | SSE | server → client | low | one connection, auto-reconnect | live scores, notifications, **LLM token streaming** |
+      | WebSocket | both ways | lowest | stateful connections to manage | chat, multiplayer, collaborative editing |
+      | webhook | server → server | low | retries/signatures needed | payment events, Git pushes |
+
+      ```example
+      - **Slack and WhatsApp Web** keep a WebSocket open per client so messages and typing indicators arrive instantly.
+      - **ChatGPT-style apps** stream generated tokens to the browser with **SSE** (or a streamed HTTP response).
+      - **Stripe and GitHub webhooks**: when a payment succeeds or code is pushed, they POST an event to your
+        URL, sign it (HMAC header) so you can verify it, and **retry with backoff** if you don't answer 2xx.
+      ```
+
+      ## Scaling persistent connections
+
+      ```diagram
+      flowchart LR
+        U1["User A"] -->|WebSocket| G1["Gateway 1"]
+        U2["User B"] -->|WebSocket| G2["Gateway 2"]
+        G1 & G2 --> P["Pub/Sub (Redis / Kafka)"]
+        Svc["Chat service"] --> P
+        G1 -.->|"user A is on gateway 1"| Reg[("Connection registry")]
+      ```
+
+      ```recognize
+      - Millions of open connections → dedicated **gateway servers** that only hold connections.
+      - "Send to user X" → look up which gateway holds X (a registry) or broadcast via **pub/sub** to all gateways.
+      - Gateways are stateful → plan for reconnects (clients resume with "last event id").
+      ```
+
+      ```check
+      Q: An LLM answer should appear token by token in the browser; the browser never needs to send mid-stream. Simplest fit?
+      * Server-Sent Events (or a streamed HTTP response)
+      - Short polling every 5 seconds
+      - Webhooks to the browser
+      - FTP
+      > One-way server push over plain HTTP.
+      ```
+
+    quiz:
+      - q: "Short polling's main drawback..."
+        options: ["Complexity", "Wasted requests and delay up to the interval", "No browser support", "Requires UDP"]
+        answer: 1
+        explain: "Mostly empty answers."
+      - q: "Long polling works by..."
+        options: ["Polling faster", "The server holding the request until data is ready or timeout", "Using UDP", "Webhooks"]
+        answer: 1
+        explain: "Held request."
+      - q: "SSE is..."
+        options: ["Bidirectional", "Server → client streaming over HTTP", "Server-to-server", "UDP-based"]
+        answer: 1
+        explain: "EventSource."
+      - q: "WebSockets are best for..."
+        options: ["One-off downloads", "Two-way, low-latency interaction like chat or games", "Static pages", "Batch jobs"]
+        answer: 1
+        explain: "Full duplex."
+      - q: "Webhooks are..."
+        options: ["Browser APIs", "HTTP callbacks from one server to another when events happen", "WebSockets", "DNS records"]
+        answer: 1
+        explain: "Server push between services."
+      - q: "Webhook receivers should verify..."
+        options: ["Nothing", "A signature (e.g. HMAC) to confirm the sender", "The user's IP", "Cookies"]
+        answer: 1
+        explain: "Anyone can POST to a URL."
+      - q: "Webhook senders typically retry when..."
+        options: ["The receiver returns 2xx", "The receiver fails or times out", "Never", "Always twice"]
+        answer: 1
+        explain: "At-least-once."
+      - q: "To send a message to a user connected to one of 100 gateways..."
+        options: ["Guess", "Use a connection registry or pub/sub fan-out to gateways", "Restart gateways", "Use DNS"]
+        answer: 1
+        explain: "Routing to the right connection."
+      - q: "Why separate connection gateways from business logic?"
+        options: ["Security only", "They hold huge numbers of stateful connections and scale differently", "They're cheaper", "Required by WebSockets"]
+        answer: 1
+        explain: "Different scaling profile."
+      - q: "Streaming LLM tokens usually uses..."
+        options: ["SSE / streamed HTTP", "SMTP", "Webhooks", "Short polling"]
+        answer: 0
+        explain: "One-way stream."
+
+project:
+  title: API Toolkit
+  summary: Build the core mechanics behind real APIs — a TTL DNS cache, cursor pagination, HTTP cache freshness and ETags, a route matcher and Stripe-style idempotency.
+  deliverable: Upload `api_toolkit.py`.
+  entrypoint: api_toolkit.py
+  pass_mark: 70
+  starter: |
+    """API Toolkit — implement each piece. `clock` arguments are callables returning seconds (inject time for tests)."""
+    import base64
+    import json
+    import time
+    from typing import Any, Callable
+
+
+    class DnsCache:
+        """Caches name -> ip until its TTL expires."""
+
+        def __init__(self, clock: Callable[[], float] = time.monotonic):
+            raise NotImplementedError
+
+        def put(self, name: str, ip: str, ttl: float) -> None:
+            """Store (overwrite) a record. Names are case-insensitive ('API.example.com' == 'api.example.com')."""
+            raise NotImplementedError
+
+        def get(self, name: str) -> str | None:
+            """The ip if present and not expired (expired when now >= stored_at + ttl), else None (and drop it)."""
+            raise NotImplementedError
+
+
+    def encode_cursor(data: dict) -> str:
+        """URL-safe base64 of compact JSON (separators=(',', ':'), sort_keys=True) with '=' padding stripped."""
+        raise NotImplementedError
+
+
+    def decode_cursor(cursor: str) -> dict:
+        """Inverse of encode_cursor. Raise ValueError for anything that isn't a valid cursor for a JSON object."""
+        raise NotImplementedError
+
+
+    def paginate(items: list[dict], limit: int, cursor: str | None = None) -> tuple[list[dict], str | None]:
+        """Keyset pagination over items sorted by ascending 'id'.
+        Return up to `limit` items with id > cursor's 'after' (or from the start when cursor is None),
+        and next_cursor = encode_cursor({'after': last_id}) if more items exist after this page, else None.
+        ValueError if limit < 1."""
+        raise NotImplementedError
+
+
+    def is_fresh(headers: dict[str, str], age_seconds: float) -> bool:
+        """May a cache serve this stored response without revalidating?
+        Header names are case-insensitive. Look at Cache-Control (directives are comma-separated, case-insensitive):
+        no-store or no-cache -> False; max-age=N -> age_seconds < N; no max-age -> False."""
+        raise NotImplementedError
+
+
+    def etag_matches(if_none_match: str | None, etag: str) -> bool:
+        """True when an If-None-Match header matches the current ETag (so the server can reply 304).
+        '*' matches anything; the header may list several tags separated by commas; weak tags (W/"x")
+        compare equal to strong ones ("x"). None or '' -> False."""
+        raise NotImplementedError
+
+
+    class Router:
+        """Matches '/users/{id}/posts/{post_id}' style patterns."""
+
+        def add(self, method: str, pattern: str, name: str) -> None:
+            raise NotImplementedError
+
+        def match(self, method: str, path: str) -> tuple[str, dict[str, str]] | None:
+            """(name, params) for the first route added whose method (case-insensitive) and pattern match the path
+            exactly (same number of segments; '{x}' matches one non-empty segment). A trailing '/' is ignored
+            (except for '/'). No match -> None."""
+            raise NotImplementedError
+
+        def allowed_methods(self, path: str) -> list[str]:
+            """Sorted, upper-case, de-duplicated methods of routes whose pattern matches the path (for 405 + Allow)."""
+            raise NotImplementedError
+
+
+    class IdempotencyConflict(Exception):
+        """Same idempotency key reused with a different request."""
+
+
+    class IdempotencyStore:
+        """Stripe-style idempotency: run the handler once per key, replay its result for retries."""
+
+        def __init__(self, clock: Callable[[], float] = time.monotonic, ttl: float = 24 * 3600):
+            raise NotImplementedError
+
+        def execute(self, key: str, request: Any, handler: Callable[[], Any]) -> Any:
+            """First call for `key`: run handler() and remember (request, result) — but if handler raises,
+            remember nothing (a retry may succeed). Later calls within `ttl` with an equal request return the
+            stored result without calling handler; with a different request raise IdempotencyConflict.
+            After ttl expires the key is forgotten."""
+            raise NotImplementedError
+  brief: |
+    ## 🔌 The mission
+
+    Real API platforms (Stripe, GitHub, every CDN) rely on a handful of small, precise mechanisms. Build them:
+
+    ```python
+    cache = DnsCache(clock); cache.put("api.example.com", "203.0.113.10", ttl=300)
+    page, nxt = paginate(posts, limit=20)            # then paginate(posts, 20, nxt) …
+    is_fresh({"Cache-Control": "public, max-age=60"}, age_seconds=30)   # True
+    etag_matches('W/"v1", "v2"', '"v2"')             # True → 304 Not Modified
+    router.add("GET", "/users/{id}", "get_user"); router.match("GET", "/users/42")  # ('get_user', {'id': '42'})
+    store.execute("key-123", {"amount": 2000}, charge_card)   # charged once, retries replay
+    ```
+
+    Time-dependent parts take a `clock` callable so the hidden tests can move time forward. Pass mark **70**.
+  criteria:
+    - id: dns
+      title: "DnsCache honours TTLs"
+      type: unit
+      category: DNS
+      points: 15
+      tests: |
+        from api_toolkit import DnsCache
+        class Clock:
+            t = 1000.0
+            def __call__(self): return self.t
+        def test_ttl():
+            clk = Clock(); c = DnsCache(clk)
+            c.put("API.example.com", "1.1.1.1", 300)
+            assert c.get("api.example.com") == "1.1.1.1"
+            clk.t += 299.9; assert c.get("api.EXAMPLE.com") == "1.1.1.1"
+            clk.t += 0.1; assert c.get("api.example.com") is None
+            assert c.get("missing.example.com") is None
+        def test_overwrite():
+            clk = Clock(); c = DnsCache(clk)
+            c.put("a.com", "1.1.1.1", 10); clk.t += 5
+            c.put("a.com", "2.2.2.2", 10); clk.t += 8
+            assert c.get("a.com") == "2.2.2.2"
+    - id: cursor
+      title: "encode_cursor / decode_cursor"
+      type: unit
+      category: Pagination
+      points: 15
+      tests: |
+        import base64, json, pytest
+        from api_toolkit import encode_cursor, decode_cursor
+        def test_roundtrip():
+            for d in ({"after": 42}, {"after": 7, "dir": "desc"}, {}):
+                s = encode_cursor(d)
+                assert "=" not in s and "+" not in s and "/" not in s
+                assert decode_cursor(s) == d
+        def test_format():
+            assert encode_cursor({"b": 1, "a": 2}) == base64.urlsafe_b64encode(b'{"a":2,"b":1}').decode().rstrip("=")
+        def test_invalid():
+            for bad in ("%%%", "bm90IGpzb24", base64.urlsafe_b64encode(b"[1,2]").decode().rstrip("=")):
+                with pytest.raises(ValueError): decode_cursor(bad)
+    - id: paginate
+      title: "Keyset pagination"
+      type: unit
+      category: Pagination
+      points: 15
+      tests: |
+        import pytest
+        from api_toolkit import paginate, decode_cursor
+        items = [{"id": i} for i in (1, 2, 3, 5, 8, 13, 21)]
+        def test_walk():
+            seen, cursor, pages = [], None, 0
+            while True:
+                page, cursor = paginate(items, 3, cursor); pages += 1
+                seen += [x["id"] for x in page]
+                if cursor is None: break
+            assert seen == [1, 2, 3, 5, 8, 13, 21] and pages == 3
+        def test_exact_end():
+            page, nxt = paginate(items[:6], 3)
+            page2, nxt2 = paginate(items[:6], 3, nxt)
+            assert [x["id"] for x in page2] == [5, 8, 13] and nxt2 is None
+            assert decode_cursor(nxt) == {"after": 3}
+        def test_stable_under_insert():
+            page, nxt = paginate(items, 3)
+            more = [{"id": 0}] + items
+            assert [x["id"] for x in paginate(more, 3, nxt)[0]] == [5, 8, 13]
+        def test_bad_limit():
+            with pytest.raises(ValueError): paginate(items, 0)
+    - id: http-cache
+      title: "HTTP cache freshness and ETags"
+      type: unit
+      category: HTTP caching
+      points: 20
+      tests: |
+        from api_toolkit import is_fresh, etag_matches
+        def test_fresh():
+            assert is_fresh({"Cache-Control": "public, max-age=60"}, 30) is True
+            assert is_fresh({"cache-control": "MAX-AGE=60"}, 60) is False
+            assert is_fresh({"Cache-Control": "max-age=60, no-cache"}, 1) is False
+            assert is_fresh({"Cache-Control": "no-store"}, 0) is False
+            assert is_fresh({}, 0) is False
+            assert is_fresh({"Cache-Control": "private,max-age=3600"}, 10) is True
+        def test_etag():
+            assert etag_matches('"v1"', '"v1"')
+            assert etag_matches('W/"v1"', '"v1"')
+            assert etag_matches('"v0", W/"v2" , "v3"', 'W/"v2"')
+            assert etag_matches('*', '"anything"')
+            assert not etag_matches('"v1"', '"v2"')
+            assert not etag_matches(None, '"v1"') and not etag_matches('', '"v1"')
+    - id: router
+      title: "Router matching and allowed methods"
+      type: unit
+      category: API design
+      points: 15
+      tests: |
+        from api_toolkit import Router
+        def make():
+            r = Router()
+            r.add("GET", "/users", "list_users")
+            r.add("POST", "/users", "create_user")
+            r.add("GET", "/users/{id}", "get_user")
+            r.add("delete", "/users/{id}", "delete_user")
+            r.add("GET", "/users/{id}/posts/{post_id}", "get_post")
+            r.add("GET", "/", "root")
+            return r
+        def test_match():
+            r = make()
+            assert r.match("GET", "/users") == ("list_users", {})
+            assert r.match("post", "/users/") == ("create_user", {})
+            assert r.match("GET", "/users/42") == ("get_user", {"id": "42"})
+            assert r.match("GET", "/users/42/posts/7") == ("get_post", {"id": "42", "post_id": "7"})
+            assert r.match("GET", "/") == ("root", {})
+            assert r.match("GET", "/users/42/posts") is None
+            assert r.match("PUT", "/users/42") is None
+        def test_allowed():
+            r = make()
+            assert r.allowed_methods("/users/9") == ["DELETE", "GET"]
+            assert r.allowed_methods("/users") == ["GET", "POST"]
+            assert r.allowed_methods("/nope") == []
+    - id: idempotency
+      title: "Idempotency keys: replay, conflict, failures and expiry"
+      type: unit
+      category: Reliability
+      points: 20
+      tests: |
+        import pytest
+        from api_toolkit import IdempotencyStore, IdempotencyConflict
+        class Clock:
+            t = 0.0
+            def __call__(self): return self.t
+        def test_replay_and_conflict():
+            calls = []
+            def charge():
+                calls.append(1); return {"id": f"ch_{len(calls)}"}
+            s = IdempotencyStore(Clock())
+            assert s.execute("k1", {"amount": 20}, charge) == {"id": "ch_1"}
+            assert s.execute("k1", {"amount": 20}, charge) == {"id": "ch_1"}
+            assert len(calls) == 1
+            with pytest.raises(IdempotencyConflict): s.execute("k1", {"amount": 99}, charge)
+            assert s.execute("k2", {"amount": 20}, charge) == {"id": "ch_2"}
+        def test_failure_not_cached():
+            s = IdempotencyStore(Clock()); attempts = []
+            def flaky():
+                attempts.append(1)
+                if len(attempts) == 1: raise RuntimeError("card network timeout")
+                return "ok"
+            with pytest.raises(RuntimeError): s.execute("k", 1, flaky)
+            assert s.execute("k", 1, flaky) == "ok" and len(attempts) == 2
+        def test_expiry():
+            clk = Clock(); s = IdempotencyStore(clk, ttl=100); n = []
+            s.execute("k", 1, lambda: n.append(1) or len(n))
+            clk.t = 99; assert s.execute("k", 1, lambda: 999) == 1
+            clk.t = 100; assert s.execute("k", 1, lambda: n.append(1) or len(n)) == 2

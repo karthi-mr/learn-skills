@@ -1,0 +1,1330 @@
+slug: security
+title: Auth & Security
+subtitle: Password hashing, JWT, OAuth2, role-based access & best practices
+icon: lock
+color: "#ff4d8d"
+description: >
+  Secure your API the right way: hash passwords, understand OAuth2 and its flows, issue and
+  verify JWT access tokens, protect routes with dependencies, enforce roles and permissions,
+  and apply the security practices that keep real APIs safe.
+outcomes:
+  - Hash and verify passwords safely (Argon2 / bcrypt)
+  - Explain OAuth2 roles and flows and implement the password flow
+  - Create and verify signed JWT access tokens with expiry
+  - Protect routes with a get_current_user dependency and ownership checks
+  - Implement role- and permission-based access control with scopes
+  - Apply OWASP API security best practices
+
+sections:
+  - slug: security-fundamentals
+    title: Password Hashing & Security Fundamentals
+    summary: Authentication vs authorization, hashing, and OAuth2PasswordBearer.
+    minutes: 18
+    content: |
+      # Security fundamentals 🔐
+
+      ```flashcards
+      Authentication (AuthN) :: WHO are you? Proving identity (login)
+      Authorization (AuthZ) :: WHAT may you do? Permissions after identity is known
+      401 Unauthorized :: Not authenticated — missing/invalid credentials
+      403 Forbidden :: Authenticated, but not allowed to do this
+      Hash :: One-way function; you can verify a password but never reverse it
+      ```
+
+      ## Never store plain passwords 🙅
+
+      If your database leaks, plain passwords (or reversible encryption) expose every user —
+      and they reuse passwords elsewhere. Store a **slow, salted hash** instead.
+
+      | Algorithm | Verdict |
+      |---|---|
+      | Argon2id | ✅ modern recommended (FastAPI docs use it via `pwdlib`) |
+      | bcrypt | ✅ battle-tested, widely available |
+      | PBKDF2 | 👍 OK with high iterations |
+      | MD5 / SHA-256 (plain) | ❌ far too fast → brute-forceable |
+
+      ```python
+      # pip install "pwdlib[argon2]"
+      from pwdlib import PasswordHash
+
+      password_hash = PasswordHash.recommended()     # Argon2id
+
+      hashed = password_hash.hash("correct horse battery staple")
+      password_hash.verify("correct horse battery staple", hashed)   # True
+      password_hash.verify("wrong", hashed)                           # False
+      ```
+
+      Or with `bcrypt` directly:
+
+      ```python
+      import bcrypt
+      hashed = bcrypt.hashpw(b"secret", bcrypt.gensalt())
+      bcrypt.checkpw(b"secret", hashed)    # True
+      ```
+
+      ```playground
+      POST /register
+      {"username": "ada", "password": "super-secret-123"}
+      ---
+      import bcrypt
+      from fastapi import FastAPI
+      from pydantic import BaseModel
+
+      app = FastAPI()
+      USERS = {}
+
+      class Register(BaseModel):
+          username: str
+          password: str
+
+      @app.post("/register", status_code=201)
+      def register(body: Register):
+          hashed = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
+          USERS[body.username] = hashed
+          # NEVER return the hash in real life — shown here for learning only
+          return {"username": body.username, "stored_hash": hashed}
+      ```
+
+      ```tip
+      Run it twice: the hash changes every time because of the random **salt** — yet
+      `checkpw` still verifies both. That's what defeats rainbow tables.
+      ```
+
+      ## How clients prove identity
+
+      ```steps
+      ## 1. Login
+      The client sends username + password **once** to `/token`.
+      ## 2. Token issued
+      The server verifies the hash and returns an **access token**.
+      ## 3. Authenticated requests
+      Every following request sends `Authorization: Bearer <token>`.
+      ## 4. Verification
+      The server validates the token on each request — no password needed.
+      ```
+
+      ## `OAuth2PasswordBearer`
+
+      ```python
+      from fastapi.security import OAuth2PasswordBearer
+
+      oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
+
+      @app.get("/items")
+      def items(token: Annotated[str, Depends(oauth2_scheme)]):
+          return {"token": token}
+      ```
+
+      This dependency:
+      - reads the `Authorization: Bearer ...` header and returns the token string,
+      - returns **401** automatically when it is missing,
+      - adds the 🔒 **Authorize** button to `/docs`, pointing at `tokenUrl`.
+
+      ```check
+      Q: A logged-in regular user tries to delete another user's post. Which status code?
+      - 401
+      * 403
+      - 404
+      - 422
+      > They are authenticated (not 401) but not authorised to perform the action.
+      ```
+
+      ```warning
+      Always serve authenticated APIs over **HTTPS** — Bearer tokens in plain HTTP can be sniffed.
+      ```
+
+    quiz:
+      - q: "Authentication answers which question?"
+        options: ["What can you do?", "Who are you?", "How fast is the API?", "Where is the server?"]
+        answer: 1
+        explain: "Authorization answers what you can do."
+      - q: "Why store password hashes instead of passwords?"
+        options: ["Hashes are shorter", "A DB leak doesn't reveal the real passwords", "It's required by SQL", "To make login faster"]
+        answer: 1
+        explain: "Hashes are one-way."
+      - q: "Why is plain SHA-256 a poor password hash?"
+        options: ["It's reversible", "It's too fast, making brute force cheap", "It's not supported", "It produces numbers"]
+        answer: 1
+        explain: "Password hashes must be deliberately slow and salted."
+      - q: "What is a salt?"
+        options: ["A secret server key", "Random data mixed into each hash so equal passwords hash differently", "An encryption algorithm", "A token"]
+        answer: 1
+        explain: "Salts defeat precomputed rainbow tables."
+      - q: "Which algorithm do the current FastAPI docs recommend via pwdlib?"
+        options: ["MD5", "Argon2", "SHA-1", "Base64"]
+        answer: 1
+        explain: "PasswordHash.recommended() uses Argon2id."
+      - q: "What does OAuth2PasswordBearer return when used with Depends?"
+        options: ["The user object", "The bearer token string from the Authorization header", "The password", "A JWT secret"]
+        answer: 1
+        explain: "Turning that into a user is your job."
+      - q: "What does OAuth2PasswordBearer do when the Authorization header is missing?"
+        options: ["Returns None", "Responds 401 automatically", "Responds 500", "Redirects to /login"]
+        answer: 1
+        explain: "auto_error=True is the default."
+      - q: "In which header are bearer tokens sent?"
+        options: ["X-Token", "Authorization: Bearer <token>", "Cookie", "Accept"]
+        answer: 1
+        explain: "Standard Authorization header."
+      - q: "Base64 encoding a password before storing is..."
+        options: ["Secure hashing", "Not security at all — it's trivially reversible", "Encryption", "Required"]
+        answer: 1
+        explain: "Encoding is not hashing."
+      - q: "What does tokenUrl in OAuth2PasswordBearer configure?"
+        options: ["Where tokens are stored", "The endpoint clients (and /docs) use to obtain a token", "The JWT secret", "The redirect URL"]
+        answer: 1
+        explain: "It's used by the docs' Authorize dialog."
+
+  - slug: oauth2-explained
+    title: OAuth2 Explained
+    summary: Roles, grant types, scopes, OpenID Connect — and where FastAPI's password flow fits.
+    minutes: 20
+    content: |
+      # OAuth2 explained 🗝️
+
+      **OAuth2** is the industry-standard *authorization framework* — it's what happens when you
+      click "Sign in with Google" or connect an app to GitHub. It defines **who** is involved and
+      **how** an app obtains an **access token** to call an API on a user's behalf.
+
+      ## The four roles
+
+      | Role | Example |
+      |---|---|
+      | **Resource owner** | You, the user |
+      | **Client** | The app that wants access (your React frontend, a mobile app) |
+      | **Authorization server** | Issues tokens (Auth0, Keycloak, Google, Cognito — or your own `/token`) |
+      | **Resource server** | The API holding the data — **your FastAPI app** |
+
+      In small apps your FastAPI service plays **both** authorization server (it issues tokens at
+      `/token`) and resource server (it verifies them on every request).
+
+      ## Grant types (flows)
+
+      ```steps
+      ## Authorization Code + PKCE — the default for apps with users
+      The user is redirected to the authorization server's login page, consents, and the app receives a one-time **code** which it exchanges for tokens. **PKCE** protects the exchange for browser and mobile apps. Use this for "Sign in with …".
+      ## Client Credentials — machine to machine
+      A backend service authenticates with its own `client_id` + `client_secret` to get a token. No user involved (e.g. a nightly job calling your API).
+      ## Resource Owner Password — first-party apps only
+      The client sends the user's username + password straight to `/token`. Simple — and what FastAPI's tutorial uses — but only appropriate when the client is your own trusted app. It's deprecated in the OAuth 2.1 draft for third-party clients.
+      ## Refresh Token — staying logged in
+      Exchange a long-lived refresh token for a new short-lived access token without asking for the password again.
+      ```
+
+      ```warning
+      The **Implicit** flow (tokens returned in the URL fragment) is obsolete. Use Authorization
+      Code + PKCE instead.
+      ```
+
+      ## The password flow in FastAPI
+
+      ```python
+      from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+
+      oauth2_scheme = OAuth2PasswordBearer(
+          tokenUrl="auth/token",
+          scopes={"posts:read": "Read posts", "posts:write": "Create and edit posts"},
+      )
+
+      @app.post("/auth/token")
+      def login(form: Annotated[OAuth2PasswordRequestForm, Depends()]):
+          user = authenticate(form.username, form.password)       # verify the hash
+          if not user:
+              raise HTTPException(401, "Incorrect username or password",
+                                  headers={"WWW-Authenticate": "Bearer"})
+          granted = [s for s in form.scopes if s in user.allowed_scopes]
+          return {"access_token": create_token(user.username, granted), "token_type": "bearer"}
+      ```
+
+      `OAuth2PasswordRequestForm` parses the **form fields** the spec mandates: `username`,
+      `password`, an optional space-separated `scope` string (→ `form.scopes` list), and optional
+      `client_id` / `client_secret`.
+
+      ```http
+      POST /auth/token
+      Content-Type: application/x-www-form-urlencoded
+
+      username=alice&password=wonderland-123&scope=posts:read posts:write
+      ---
+      200 OK
+
+      {"access_token": "eyJhbGciOi...", "token_type": "bearer"}
+      ```
+
+      ## Scopes — fine-grained permissions in the token
+
+      A **scope** is a named permission (`posts:write`, `admin`, `billing:read`). The client asks
+      for scopes; the server grants a subset; the token carries them; each endpoint demands the
+      scopes it needs:
+
+      ```python
+      from fastapi import Security
+      from fastapi.security import SecurityScopes
+
+      def get_current_user(security_scopes: SecurityScopes, token: Annotated[str, Depends(oauth2_scheme)]):
+          payload = decode(token)
+          token_scopes = payload.get("scopes", [])
+          for needed in security_scopes.scopes:
+              if needed not in token_scopes:
+                  raise HTTPException(403, f"Missing scope: {needed}",
+                                      headers={"WWW-Authenticate": f'Bearer scope="{security_scopes.scope_str}"'})
+          return load_user(payload["sub"])
+
+      @app.post("/posts")
+      def create_post(user: Annotated[User, Security(get_current_user, scopes=["posts:write"])]): ...
+      ```
+
+      `Security()` is `Depends()` plus a list of required scopes. Swagger's 🔒 Authorize dialog even
+      shows checkboxes for the scopes you declared.
+
+      ```playground
+      POST /auth/token
+      ---
+      from typing import Annotated
+      from fastapi import Depends, FastAPI
+      from fastapi.security import OAuth2PasswordRequestForm
+
+      app = FastAPI()
+
+      @app.post("/auth/token")
+      def token(form: Annotated[OAuth2PasswordRequestForm, Depends()]):
+          return {"username": form.username, "scopes_requested": form.scopes,
+                  "note": "the form fields were parsed by OAuth2PasswordRequestForm"}
+
+      @app.post("/echo-form-demo")
+      def demo():
+          from fastapi.testclient import TestClient
+          return TestClient(app).post("/auth/token", data={
+              "username": "alice", "password": "pw", "scope": "posts:read posts:write"}).json()
+      ```
+
+      ```tip
+      The first request has no form data, so you'll see a 422 listing the **required form
+      fields**. Change the path to `/echo-form-demo` to see a real login form being parsed.
+      ```
+
+      ## OpenID Connect (OIDC)
+
+      OAuth2 answers *"may this app access the API?"* — it is about **authorization**. **OpenID
+      Connect** is a thin layer on top that adds **authentication**: an **ID token** (a JWT
+      describing *who* logged in) and a standard `/userinfo` endpoint. "Sign in with Google" is OIDC.
+
+      With an external identity provider (Auth0, Keycloak, Cognito, Entra ID), your FastAPI app
+      becomes a pure **resource server**: it never sees passwords, it just validates tokens using the
+      provider's public keys (JWKS) and checks `iss`, `aud` and `exp`.
+
+      ```check
+      Q: A nightly billing job (no human user) must call your API. Which grant type fits?
+      - Authorization Code + PKCE
+      - Password grant
+      * Client Credentials
+      - Implicit
+      > Machine-to-machine access uses the client's own credentials.
+      ```
+
+      ```flashcards
+      Resource server :: The API that validates tokens — your FastAPI app
+      Authorization server :: Issues tokens (your /token endpoint, or Auth0/Keycloak/Google)
+      Authorization Code + PKCE :: Recommended flow for user logins in web/mobile apps
+      Client Credentials :: Machine-to-machine flow, no user involved
+      Scope :: Named permission carried in the token, e.g. posts:write
+      Security(dep, scopes=[...]) :: Depends() that also declares required scopes
+      OpenID Connect :: Identity layer on OAuth2 that adds ID tokens (authentication)
+      ```
+
+    quiz:
+      - q: "In OAuth2 terms, what is your FastAPI API that validates tokens?"
+        options: ["Client", "Resource server", "Resource owner", "User agent"]
+        answer: 1
+        explain: "The resource server holds the protected data."
+      - q: "Which flow is recommended for 'Sign in with…' in web and mobile apps?"
+        options: ["Implicit", "Password", "Authorization Code with PKCE", "Client Credentials"]
+        answer: 2
+        explain: "Code + PKCE is the modern standard."
+      - q: "When is the Resource Owner Password flow appropriate?"
+        options: ["For any third-party app", "Only for first-party, fully trusted clients", "Never", "For machine-to-machine"]
+        answer: 1
+        explain: "Third parties should never see user passwords."
+      - q: "Which fields does OAuth2PasswordRequestForm read?"
+        options: ["JSON email and password", "Form fields username, password and optional scope", "Headers only", "Query parameters"]
+        answer: 1
+        explain: "The spec mandates form encoding."
+      - q: "What is an OAuth2 scope?"
+        options: ["A Python variable scope", "A named permission granted to a token", "The token's expiry", "A database schema"]
+        answer: 1
+        explain: "e.g. posts:write."
+      - q: "What does `Security(get_current_user, scopes=['posts:write'])` add over Depends?"
+        options: ["Nothing", "Declares required scopes that the dependency can check via SecurityScopes", "Encryption", "Rate limiting"]
+        answer: 1
+        explain: "SecurityScopes collects all required scopes."
+      - q: "A valid token lacks a required scope. Best status code?"
+        options: ["401", "403", "404", "422"]
+        answer: 1
+        explain: "Authenticated, but insufficient permission."
+      - q: "What does OpenID Connect add to OAuth2?"
+        options: ["Rate limiting", "Authentication via ID tokens and userinfo", "Password hashing", "Database access"]
+        answer: 1
+        explain: "OAuth2 is authorization; OIDC adds identity."
+      - q: "Which flow is obsolete and should not be used?"
+        options: ["Authorization Code", "Client Credentials", "Implicit", "Refresh Token"]
+        answer: 2
+        explain: "Implicit leaks tokens via URLs; use Code + PKCE."
+      - q: "With an external identity provider, how does your API validate tokens?"
+        options: ["Asks the user for the password", "Verifies the signature with the provider's public keys (JWKS) and checks iss, aud, exp", "Trusts any token", "Calls the database"]
+        answer: 1
+        explain: "Your API becomes a pure resource server."
+
+  - slug: jwt-auth
+    title: JWT Access Tokens
+    summary: The OAuth2 password flow, creating and verifying JWTs.
+    minutes: 22
+    content: |
+      # JWT access tokens 🎟️
+
+      A **JWT** (JSON Web Token) is a compact, *signed* string with three base64url parts:
+
+      ```text
+      eyJhbGciOiJIUzI1NiJ9 . eyJzdWIiOiJhZGEiLCJleHAiOjE3MzAwMDB9 . 3q2-7Gx...
+         header                       payload (claims)                 signature
+      ```
+
+      Anyone can **read** the payload, but nobody can **change** it without the secret key —
+      the signature would no longer match.
+
+      ```warning
+      Never put secrets (passwords, card numbers) in a JWT payload. It is signed, **not encrypted**.
+      ```
+
+      | Claim | Meaning |
+      |---|---|
+      | `sub` | subject — who the token is about (username / user id) |
+      | `exp` | expiry time (Unix timestamp) — PyJWT rejects expired tokens |
+      | `iat` | issued at |
+      | `scopes` / `role` | custom claims for permissions |
+
+      ## Creating tokens with PyJWT
+
+      ```python
+      # pip install pyjwt
+      from datetime import datetime, timedelta, timezone
+      import jwt
+
+      SECRET_KEY = "change-me"      # load from env in real apps: openssl rand -hex 32
+      ALGORITHM = "HS256"
+
+      def create_access_token(sub: str, minutes: int = 30) -> str:
+          expire = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+          return jwt.encode({"sub": sub, "exp": expire}, SECRET_KEY, algorithm=ALGORITHM)
+      ```
+
+      ## The login endpoint (OAuth2 password flow)
+
+      OAuth2 says the token endpoint receives **form data** with `username` and `password`, and
+      returns `{"access_token": ..., "token_type": "bearer"}`.
+
+      ```python
+      from fastapi.security import OAuth2PasswordRequestForm
+
+      @app.post("/token")
+      def login(form: Annotated[OAuth2PasswordRequestForm, Depends()]):
+          user = USERS.get(form.username)
+          if not user or not verify_password(form.password, user["hashed_password"]):
+              raise HTTPException(
+                  status_code=401,
+                  detail="Incorrect username or password",
+                  headers={"WWW-Authenticate": "Bearer"},
+              )
+          return {"access_token": create_access_token(user["username"]), "token_type": "bearer"}
+      ```
+
+      ```info
+      Use the **same** error for "unknown user" and "wrong password" so attackers can't discover
+      which usernames exist.
+      ```
+
+      ## Verifying tokens
+
+      ```python
+      def decode_token(token: str) -> str:
+          try:
+              payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+          except jwt.ExpiredSignatureError:
+              raise HTTPException(401, "Token expired", headers={"WWW-Authenticate": "Bearer"})
+          except jwt.InvalidTokenError:
+              raise HTTPException(401, "Invalid token", headers={"WWW-Authenticate": "Bearer"})
+          return payload["sub"]
+      ```
+
+      ```warning
+      Always pass `algorithms=[...]` explicitly to `jwt.decode` — never let the token choose its
+      own algorithm.
+      ```
+
+      ## Full flow in the playground
+
+      ```playground
+      POST /token-and-me
+      ---
+      from datetime import datetime, timedelta, timezone
+      import jwt
+      from fastapi import FastAPI
+
+      SECRET_KEY = "demo-secret-key-that-is-long-enough-for-hs256"
+      app = FastAPI()
+
+      @app.post("/token-and-me")
+      def demo():
+          token = jwt.encode(
+              {"sub": "ada", "exp": datetime.now(timezone.utc) + timedelta(minutes=5)},
+              SECRET_KEY, algorithm="HS256",
+          )
+          decoded = jwt.decode(token, SECRET_KEY, algorithms=["HS256"])
+          header, payload, signature = token.split(".")
+          try:
+              jwt.decode(token[:-3] + "abc", SECRET_KEY, algorithms=["HS256"])
+              tampered = "accepted?!"
+          except jwt.InvalidTokenError as e:
+              tampered = f"rejected: {type(e).__name__}"
+          return {"token": token, "decoded": decoded, "parts": 3, "tampered_token": tampered}
+      ```
+
+      ```check
+      Q: Which content type does an OAuth2PasswordRequestForm endpoint expect?
+      - application/json
+      * application/x-www-form-urlencoded (form fields username & password)
+      - multipart/form-data with a file
+      - text/plain
+      > The OAuth2 spec mandates form fields; that's why /docs' Authorize dialog works.
+      ```
+
+      ## Access vs refresh tokens
+
+      Short-lived **access tokens** (15–60 min) limit damage if stolen. Long-lived **refresh
+      tokens** (stored securely) can obtain new access tokens without re-entering the password.
+
+    quiz:
+      - q: "What are the three parts of a JWT?"
+        options: ["user, password, salt", "header, payload, signature", "key, value, hash", "id, secret, expiry"]
+        answer: 1
+        explain: "Separated by dots, base64url-encoded."
+      - q: "Is a JWT payload encrypted?"
+        options: ["Yes, always", "No, it's only signed — anyone can read it", "Only with HS256", "Only the exp claim"]
+        answer: 1
+        explain: "Never put secrets in it."
+      - q: "Which claim conventionally identifies the user?"
+        options: ["exp", "sub", "iss", "alg"]
+        answer: 1
+        explain: "sub = subject."
+      - q: "What happens when decoding a token whose `exp` is in the past with PyJWT?"
+        options: ["It decodes fine", "ExpiredSignatureError is raised", "It returns None", "The exp is refreshed"]
+        answer: 1
+        explain: "PyJWT validates exp automatically."
+      - q: "What does a tampered payload cause when decoding?"
+        options: ["Nothing", "A signature verification error (InvalidSignatureError)", "A new token", "A 200"]
+        answer: 1
+        explain: "The signature no longer matches."
+      - q: "Which class parses `username` and `password` form fields for the token endpoint?"
+        options: ["OAuth2PasswordBearer", "OAuth2PasswordRequestForm", "HTTPBasic", "LoginForm"]
+        answer: 1
+        explain: "Use it with Depends()."
+      - q: "What JSON should the token endpoint return?"
+        options: ["{'token': ...}", "{'access_token': ..., 'token_type': 'bearer'}", "{'jwt': ...}", "Just the string"]
+        answer: 1
+        explain: "That's the OAuth2 response format."
+      - q: "Why return the same error for unknown user and wrong password?"
+        options: ["Less code", "So attackers can't enumerate valid usernames", "HTTP requires it", "To save bandwidth"]
+        answer: 1
+        explain: "Avoid leaking which accounts exist."
+      - q: "Why pass `algorithms=['HS256']` explicitly to jwt.decode?"
+        options: ["Optional decoration", "To prevent algorithm-confusion attacks", "It's faster", "To enable encryption"]
+        answer: 1
+        explain: "Never trust the algorithm specified by the token."
+      - q: "What's the purpose of short-lived access tokens?"
+        options: ["Save DB space", "Limit the damage window if a token is stolen", "Make login slower", "Support XML"]
+        answer: 1
+        explain: "Pair with refresh tokens for usability."
+
+  - slug: protecting-routes
+    title: Protecting Routes & Ownership
+    summary: get_current_user, ownership checks, roles and security best practices.
+    minutes: 20
+    content: |
+      # Protecting routes 🛡️
+
+      ## `get_current_user` — the heart of auth
+
+      Chain dependencies: token → payload → user.
+
+      ```python
+      oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/token")
+
+      def get_current_user(token: Annotated[str, Depends(oauth2_scheme)]) -> dict:
+          credentials_error = HTTPException(
+              status_code=401,
+              detail="Could not validate credentials",
+              headers={"WWW-Authenticate": "Bearer"},
+          )
+          try:
+              payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+              username = payload.get("sub")
+          except jwt.InvalidTokenError:
+              raise credentials_error
+          user = USERS.get(username)
+          if user is None:
+              raise credentials_error
+          return user
+
+      CurrentUser = Annotated[dict, Depends(get_current_user)]
+
+      @app.get("/users/me", response_model=UserOut)
+      def me(user: CurrentUser):
+          return user
+      ```
+
+      Any endpoint that declares `user: CurrentUser` is now protected. 🎉
+
+      ```steps
+      ## oauth2_scheme
+      Extracts the bearer token, or 401 if missing.
+      ## jwt.decode
+      Verifies signature + expiry, or 401.
+      ## Lookup
+      Finds the user in the DB — they may have been deleted since the token was issued → 401.
+      ## Inject
+      Your endpoint receives a real user object.
+      ```
+
+      ## Ownership checks (403)
+
+      ```python
+      @app.put("/posts/{post_id}", response_model=PostOut)
+      def update_post(post_id: int, body: PostUpdate, user: CurrentUser):
+          post = POSTS.get(post_id)
+          if post is None:
+              raise HTTPException(404, "Post not found")
+          if post["owner"] != user["username"]:
+              raise HTTPException(403, "You can only edit your own posts")
+          post.update(body.model_dump(exclude_unset=True))
+          return post
+      ```
+
+      ```check
+      Q: The token is valid but the post belongs to someone else. What should update_post return?
+      - 401
+      * 403
+      - 200 and edit anyway
+      - 500
+      > Authenticated but not permitted → 403 Forbidden.
+      ```
+
+      ## Role-based access control (RBAC)
+
+      ```python
+      def require_role(*roles: str):
+          def checker(user: CurrentUser):
+              if user["role"] not in roles:
+                  raise HTTPException(403, "Insufficient permissions")
+              return user
+          return checker
+
+      @app.delete("/admin/users/{username}", dependencies=[Depends(require_role("admin"))])
+      def delete_user(username: str): ...
+      ```
+
+      A **dependency factory** (a function returning a dependency) lets you parametrise checks.
+
+      ## Try a protected route
+
+      ```playground
+      GET /users/me
+      Authorization: Bearer not-a-real-token
+      ---
+      from typing import Annotated
+      import jwt
+      from fastapi import Depends, FastAPI, HTTPException
+      from fastapi.security import OAuth2PasswordBearer
+
+      SECRET = "demo-secret-key-that-is-long-enough-for-hs256"
+      app = FastAPI()
+      oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
+
+      def get_current_user(token: Annotated[str, Depends(oauth2_scheme)]):
+          try:
+              return jwt.decode(token, SECRET, algorithms=["HS256"])["sub"]
+          except jwt.InvalidTokenError:
+              raise HTTPException(401, "Could not validate credentials", headers={"WWW-Authenticate": "Bearer"})
+
+      @app.get("/users/me")
+      def me(user: Annotated[str, Depends(get_current_user)]):
+          return {"username": user}
+
+      @app.get("/demo-token")
+      def demo_token():
+          return {"token": jwt.encode({"sub": "ada"}, SECRET, algorithm="HS256")}
+      ```
+
+      ```tip
+      Run `GET /demo-token`, copy the token into the `Authorization: Bearer ...` line, then call
+      `GET /users/me` again → 200 `{"username": "ada"}`.
+      ```
+
+      ## Security checklist ✅
+
+      | Do | Why |
+      |---|---|
+      | Load `SECRET_KEY` from env / secrets manager | never commit secrets |
+      | Hash with Argon2/bcrypt | slow + salted |
+      | Short `exp` on tokens | limit damage |
+      | Response models without hashes | no leaks |
+      | HTTPS everywhere | tokens are bearer credentials |
+      | Rate-limit `/token` | slow down brute force |
+      | Validate all input with Pydantic | reject garbage early |
+      | Restrictive CORS origins | browsers enforce it for you |
+
+      ```flashcards
+      get_current_user :: Dependency turning a bearer token into a user (or 401)
+      CurrentUser alias :: Annotated[User, Depends(get_current_user)] reused everywhere
+      Ownership check :: Compare resource owner with current user → 403 if different
+      Dependency factory :: Function that returns a dependency, e.g. require_role("admin")
+      WWW-Authenticate: Bearer :: Header to include on 401 responses for bearer auth
+      ```
+
+    quiz:
+      - q: "What does `get_current_user` typically depend on?"
+        options: ["The request body", "oauth2_scheme (the bearer token)", "A cookie only", "Nothing"]
+        answer: 1
+        explain: "It decodes the token returned by the scheme."
+      - q: "If the token is valid but the user was deleted, what should happen?"
+        options: ["Return 200", "Raise 401", "Raise 404", "Create the user"]
+        answer: 1
+        explain: "Credentials no longer map to a user."
+      - q: "How do you protect an endpoint so only logged-in users can call it?"
+        options: ["Check request.ip", "Declare a parameter `user: CurrentUser` (Depends(get_current_user))", "Use @app.private", "Add a comment"]
+        answer: 1
+        explain: "The dependency rejects unauthenticated requests."
+      - q: "A user edits someone else's post. Status?"
+        options: ["401", "403", "409", "422"]
+        answer: 1
+        explain: "Forbidden."
+      - q: "What is a dependency factory?"
+        options: ["A class that builds DBs", "A function returning a dependency, enabling parameters like roles", "A pytest fixture", "A middleware"]
+        answer: 1
+        explain: "require_role('admin') returns a checker."
+      - q: "Where should SECRET_KEY come from in production?"
+        options: ["Hard-coded in main.py", "Environment variables or a secrets manager", "The JWT itself", "The client"]
+        answer: 1
+        explain: "Never commit secrets to git."
+      - q: "Which header should a 401 for bearer auth include?"
+        options: ["Location", "WWW-Authenticate: Bearer", "X-Error", "Set-Cookie"]
+        answer: 1
+        explain: "Per the HTTP spec for auth challenges."
+      - q: "Why use a response model like UserOut for /users/me?"
+        options: ["Speed", "To ensure the password hash is never returned", "To enable CORS", "Required for JWT"]
+        answer: 1
+        explain: "Output filtering prevents leaks."
+      - q: "What's a good defence against password brute-forcing at /token?"
+        options: ["Longer JWTs", "Rate limiting and slow hashes", "Disable HTTPS", "Return detailed errors"]
+        answer: 1
+        explain: "Limit attempts and make each one expensive."
+      - q: "RBAC stands for..."
+        options: ["Remote Bearer Access Control", "Role-Based Access Control", "Rapid Backend API Cache", "Request Body Auth Check"]
+        answer: 1
+        explain: "Permissions granted via roles."
+
+  - slug: role-based-access
+    title: Role-Based Access Control
+    summary: Roles vs permissions, permission matrices, admin seeding and avoiding data leaks.
+    minutes: 20
+    content: |
+      # Role-based access control (RBAC) 🎭
+
+      Authentication tells you **who** is calling. Authorization decides **what they may do**.
+      As apps grow, checking `if user.username == "admin"` everywhere becomes a mess. RBAC gives
+      structure:
+
+      ```steps
+      ## Users have roles
+      alice → `editor`, bob → `user`, carol → `admin`.
+      ## Roles grant permissions
+      `editor` → `posts:read`, `posts:write`, `posts:publish`.
+      ## Endpoints require permissions
+      `POST /posts/{id}/publish` requires `posts:publish`.
+      ## The check is one reusable dependency
+      Code asks "does this user have permission X?" — never "is this user alice?".
+      ```
+
+      ## A permission matrix in code
+
+      ```python
+      from enum import Enum
+
+      class Role(str, Enum):
+          user = "user"
+          editor = "editor"
+          admin = "admin"
+
+      ROLE_PERMISSIONS: dict[Role, set[str]] = {
+          Role.user:   {"posts:read", "posts:write_own"},
+          Role.editor: {"posts:read", "posts:write_own", "posts:write_any", "posts:publish"},
+          Role.admin:  {"posts:read", "posts:write_own", "posts:write_any", "posts:publish",
+                        "users:read", "users:manage"},
+      }
+      ```
+
+      Checking **permissions** (not roles) at endpoints means adding a new role later is a one-line
+      change to the matrix — no endpoint changes.
+
+      ## A reusable permission dependency
+
+      ```python
+      class RequirePermission:
+          def __init__(self, *perms: str):
+              self.perms = set(perms)
+
+          def __call__(self, user: CurrentUser) -> User:
+              granted = ROLE_PERMISSIONS[user.role]
+              missing = self.perms - granted
+              if missing:
+                  raise HTTPException(403, f"Missing permission: {', '.join(sorted(missing))}")
+              return user
+
+      @app.get("/admin/users", dependencies=[Depends(RequirePermission("users:read"))])
+      def list_users(): ...
+
+      @app.post("/posts/{post_id}/publish")
+      def publish(post_id: int, user: Annotated[User, Depends(RequirePermission("posts:publish"))]): ...
+      ```
+
+      ## Combining roles with ownership
+
+      Many rules are "**own** resources, or **any** resource with a higher permission":
+
+      ```python
+      def can_edit(user: User, post: Post) -> bool:
+          perms = ROLE_PERMISSIONS[user.role]
+          return "posts:write_any" in perms or (
+              "posts:write_own" in perms and post.owner_id == user.id
+          )
+
+      @app.delete("/posts/{post_id}", status_code=204)
+      def delete_post(post_id: int, user: CurrentUser, db: DbSession):
+          post = get_post_or_404(db, post_id)
+          if not can_edit(user, post):
+              raise HTTPException(403, "Not allowed")
+          ...
+      ```
+
+      ```playground
+      DELETE /posts/1
+      X-User: bob
+      ---
+      from typing import Annotated
+      from fastapi import Depends, FastAPI, Header, HTTPException
+
+      ROLE_PERMISSIONS = {
+          "user": {"posts:read", "posts:write_own"},
+          "admin": {"posts:read", "posts:write_own", "posts:write_any", "users:read"},
+      }
+      USERS = {"alice": "user", "bob": "user", "carol": "admin"}
+      POSTS = {1: {"id": 1, "owner": "alice", "title": "Hello"}}
+
+      app = FastAPI()
+
+      def current_user(x_user: Annotated[str, Header()]):   # stand-in for JWT auth
+          if x_user not in USERS:
+              raise HTTPException(401, "Unknown user")
+          return {"name": x_user, "role": USERS[x_user]}
+
+      def can_edit(user, post):
+          perms = ROLE_PERMISSIONS[user["role"]]
+          return "posts:write_any" in perms or ("posts:write_own" in perms and post["owner"] == user["name"])
+
+      @app.delete("/posts/{post_id}")
+      def delete_post(post_id: int, user: Annotated[dict, Depends(current_user)]):
+          post = POSTS.get(post_id)
+          if not post:
+              raise HTTPException(404, "Post not found")
+          if not can_edit(user, post):
+              raise HTTPException(403, f"{user['name']} ({user['role']}) may not delete this post")
+          return {"deleted": post_id, "by": user["name"]}
+      ```
+
+      ```tip
+      Change `X-User` to `alice` (owner) and `carol` (admin) — both succeed; `bob` gets 403.
+      ```
+
+      ## Where do roles live?
+
+      | Option | Pros | Cons |
+      |---|---|---|
+      | `role` column on the users table, loaded per request | instant revocation | one DB read per request |
+      | role / permissions inside the JWT | no DB read | changes apply only when the token is reissued |
+      | external IdP groups/claims | central management | external dependency |
+
+      A common compromise: put the role in the JWT with a **short expiry** (15–30 min).
+
+      ## Seeding the first admin
+
+      Nobody can promote the first admin through the API. Create one at startup from settings:
+
+      ```python
+      @asynccontextmanager
+      async def lifespan(app):
+          if not find_user(settings.admin_username):
+              create_user(settings.admin_username, hash_password(settings.admin_password), role="admin")
+          yield
+      ```
+
+      ```warning
+      Never let clients choose their own role at registration (`{"role": "admin"}` in the body).
+      Registration always creates the lowest role; only admins can promote.
+      ```
+
+      ## 403 or 404?
+
+      If bob requests alice's **private** document, answering **403** confirms that the document
+      exists. For sensitive resources, return **404** — "not found *for you*". This prevents
+      **IDOR** (Insecure Direct Object Reference) enumeration.
+
+      ```check
+      Q: Your endpoints check `if user.role == 'admin'`. A new 'moderator' role should be able to delete posts. What's the better design?
+      - Add `or user.role == 'moderator'` in every endpoint
+      * Check a permission (posts:delete_any) and grant it to roles in a single matrix
+      - Make every moderator an admin
+      - Remove the check
+      > Endpoint code depends on permissions; the role→permission mapping lives in one place.
+      ```
+
+      ```flashcards
+      Role :: A named bundle of permissions assigned to users (admin, editor, user)
+      Permission :: A single capability like posts:publish
+      Permission matrix :: One mapping from roles to permissions
+      RequirePermission(...) :: Reusable dependency enforcing permissions
+      Admin seeding :: Creating the first admin from settings at startup
+      IDOR :: Accessing others' objects by guessing ids — prevent with ownership checks
+      ```
+
+    quiz:
+      - q: "Why check permissions rather than role names in endpoints?"
+        options: ["It's faster", "Adding or changing roles then only requires editing the role→permission matrix", "JWT requires it", "Roles are insecure"]
+        answer: 1
+        explain: "Decouples endpoints from role design."
+      - q: "A regular user calls GET /admin/users. Correct status?"
+        options: ["200", "401", "403", "500"]
+        answer: 2
+        explain: "Authenticated but lacking permission."
+      - q: "How should the first admin account be created?"
+        options: ["Clients send role=admin at registration", "Seeded at startup from secure settings", "Hard-coded password in the code", "Never"]
+        answer: 1
+        explain: "Seed from configuration; never trust client-supplied roles."
+      - q: "What is IDOR?"
+        options: ["A hashing algorithm", "Accessing other users' objects by manipulating ids", "A JWT claim", "A database index"]
+        answer: 1
+        explain: "Insecure Direct Object Reference."
+      - q: "Why might you return 404 instead of 403 for another user's private document?"
+        options: ["404 is faster", "To avoid confirming that the document exists", "403 is deprecated", "Browsers require it"]
+        answer: 1
+        explain: "Prevents enumeration of private resources."
+      - q: "Trade-off of storing the role inside the JWT?"
+        options: ["None", "No DB lookup, but role changes apply only when a new token is issued", "Tokens become invalid", "It breaks OAuth2"]
+        answer: 1
+        explain: "Keep expiry short to limit staleness."
+      - q: "Which rule correctly implements 'edit own posts, or any post with posts:write_any'?"
+        options: ["owner == user only", "'posts:write_any' in perms or (owner == user and 'posts:write_own' in perms)", "role == 'admin'", "Always True"]
+        answer: 1
+        explain: "Combines permission and ownership."
+      - q: "What's a clean way to create reusable permission checks?"
+        options: ["Copy-paste ifs", "A callable class dependency like RequirePermission('users:read')", "Middleware per route", "Comments"]
+        answer: 1
+        explain: "Parametrised dependencies."
+      - q: "A registration body contains `\"role\": \"admin\"`. What should happen?"
+        options: ["Create an admin", "Ignore it — registration always assigns the default role", "Return 500", "Store it for later"]
+        answer: 1
+        explain: "Never let clients escalate their own privileges."
+      - q: "RBAC stands for..."
+        options: ["Role-Based Access Control", "Rapid Bearer Auth Check", "Remote Backend Access Control", "Request Body Access Control"]
+        answer: 0
+        explain: "Permissions assigned via roles."
+
+  - slug: security-best-practices
+    title: Security Best Practices
+    summary: OWASP API Top 10, injection, secrets, HTTPS, headers, CORS, rate limits and token hygiene.
+    minutes: 22
+    content: |
+      # Security best practices 🛡️
+
+      Authentication and roles are only part of the story. The **OWASP API Security Top 10** lists
+      the ways real APIs actually get breached. Here's how each maps to FastAPI.
+
+      | # | Risk | FastAPI defence |
+      |---|---|---|
+      | API1 | **Broken object-level authorization** (IDOR) | ownership checks in every endpoint touching an object |
+      | API2 | **Broken authentication** | hashed passwords, short-lived JWTs, rate-limited login |
+      | API3 | **Broken object property authorization** | separate In/Out models — no mass assignment, no leaked fields |
+      | API4 | **Unrestricted resource consumption** | pagination caps, body-size limits, rate limiting, timeouts |
+      | API5 | **Broken function-level authorization** | permission dependencies on admin routes |
+      | API6 | Unrestricted access to sensitive business flows | throttling, CAPTCHAs on signup/checkout |
+      | API7 | **Server-side request forgery (SSRF)** | validate/allow-list URLs your server fetches |
+      | API8 | **Security misconfiguration** | debug off, strict CORS, security headers, no stack traces |
+      | API9 | Improper inventory management | versioned routes, retire old versions, document everything |
+      | API10 | Unsafe consumption of third-party APIs | validate their responses with Pydantic too |
+
+      ## 1. Mass assignment (API3)
+
+      ```python
+      # ❌ the client can set is_admin=true or owner_id=someone_else
+      @app.patch("/users/me")
+      def update_me(data: dict, user: CurrentUser):
+          for k, v in data.items():
+              setattr(user, k, v)
+
+      # ✅ an explicit model lists exactly what may change
+      class UserUpdate(BaseModel):
+          model_config = ConfigDict(extra="forbid")
+          display_name: str | None = None
+          bio: str | None = Field(default=None, max_length=500)
+      ```
+
+      ## 2. Injection
+
+      SQLAlchemy parameterises queries for you. The danger is building SQL with f-strings:
+
+      ```python
+      # ❌ SQL injection: name = "x' OR '1'='1"
+      db.execute(text(f"SELECT * FROM users WHERE name = '{name}'"))
+
+      # ✅ bound parameters
+      db.execute(text("SELECT * FROM users WHERE name = :name"), {"name": name})
+      db.scalars(select(User).where(User.name == name))
+      ```
+
+      The same idea applies to shell commands (`subprocess.run([...])` with a list, never
+      `shell=True` with user input) and file paths (never join raw user input into a path).
+
+      ```playground
+      GET /search?name=x' OR '1'='1
+      ---
+      from fastapi import FastAPI
+      from sqlalchemy import create_engine, text
+      from sqlalchemy.pool import StaticPool
+
+      engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+      with engine.begin() as c:
+          c.execute(text("CREATE TABLE users (name TEXT, secret TEXT)"))
+          c.execute(text("INSERT INTO users VALUES ('alice', 'a-secret'), ('bob', 'b-secret')"))
+
+      app = FastAPI()
+
+      @app.get("/search")
+      def search(name: str):
+          with engine.connect() as c:
+              unsafe = c.execute(text(f"SELECT name, secret FROM users WHERE name = '{name}'")).all()
+              safe = c.execute(text("SELECT name, secret FROM users WHERE name = :n"), {"n": name}).all()
+          return {"unsafe_fstring_query": [list(r) for r in unsafe],
+                  "safe_bound_parameters": [list(r) for r in safe]}
+      ```
+
+      ```tip
+      The f-string version leaks **every** secret; the bound-parameter version returns nothing.
+      ```
+
+      ## 3. Secrets & token hygiene
+
+      ```steps
+      ## Secrets from the environment
+      `SecretStr` settings, never in git. Generate keys with `openssl rand -hex 32`.
+      ## Short-lived access tokens
+      15–30 minutes. Pair with refresh tokens stored server-side (or as httpOnly cookies) so they can be **revoked**.
+      ## Revocation
+      Keep a deny-list of token ids (`jti`) in Redis until they expire, or bump a per-user `token_version` on logout/password change.
+      ## Rotate signing keys
+      Support multiple keys (`kid` header) so you can rotate without logging everyone out.
+      ```
+
+      ## 4. Transport & headers
+
+      - **HTTPS everywhere** — terminate TLS at your proxy/load balancer; add **HSTS**.
+      - Security headers via a small middleware:
+
+      ```python
+      @app.middleware("http")
+      async def security_headers(request, call_next):
+          response = await call_next(request)
+          response.headers["X-Content-Type-Options"] = "nosniff"
+          response.headers["X-Frame-Options"] = "DENY"
+          response.headers["Referrer-Policy"] = "no-referrer"
+          response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
+          return response
+      ```
+
+      - `TrustedHostMiddleware(allowed_hosts=["api.example.com"])` blocks Host-header attacks.
+      - **CORS**: list exact origins; never `allow_origins=["*"]` with credentials.
+
+      ## 5. Don't leak information
+
+      | Leak | Fix |
+      |---|---|
+      | Stack traces in responses | debug off; generic 500 handler that logs details server-side |
+      | "user not found" vs "wrong password" | one generic login error |
+      | Password hashes / internal fields in JSON | response models |
+      | Secrets in logs | `SecretStr`, scrub Authorization headers from logs |
+      | Sequential ids revealing volume | UUIDs or ownership checks (or both) |
+
+      ## 6. Limit resource consumption
+
+      Cap `limit` query params, set request-size limits at the proxy (`client_max_body_size`),
+      put timeouts on outbound calls, and **rate limit** logins and expensive endpoints
+      (module 8 shows how).
+
+      ## 7. Keep dependencies patched
+
+      Run `pip-audit` (or GitHub Dependabot) in CI and pin versions with a lock file.
+
+      ```check
+      Q: An endpoint accepts `data: dict` and does setattr(user, k, v) for every key. Which OWASP risk is this?
+      - SSRF
+      * Broken object property level authorization (mass assignment)
+      - Injection
+      - Improper inventory management
+      > Clients could set fields like is_admin. Use an explicit Pydantic model with extra="forbid".
+      ```
+
+      ```flashcards
+      OWASP API Top 10 :: The most common API security risks
+      Mass assignment :: Clients setting fields they shouldn't — prevent with explicit models
+      Bound parameters :: :name placeholders that make SQL injection impossible
+      HSTS :: Header forcing browsers to use HTTPS
+      jti deny-list :: Revoke individual JWTs before they expire
+      pip-audit :: Scans dependencies for known vulnerabilities
+      ```
+
+    quiz:
+      - q: "What is the #1 risk in the OWASP API Top 10?"
+        options: ["SQL injection", "Broken object level authorization (IDOR)", "XSS", "DDoS"]
+        answer: 1
+        explain: "Missing ownership checks are the most common API breach."
+      - q: "How do you prevent SQL injection when using text() queries?"
+        options: ["Escape quotes manually", "Use bound parameters like :name with a params dict", "Use f-strings carefully", "Only use GET requests"]
+        answer: 1
+        explain: "Bound parameters are never interpreted as SQL."
+      - q: "What prevents mass assignment?"
+        options: ["Accepting dict bodies", "Explicit Pydantic input models (optionally extra='forbid')", "Using PATCH", "JWT"]
+        answer: 1
+        explain: "Only declared fields can be changed."
+      - q: "What does HSTS do?"
+        options: ["Hashes passwords", "Tells browsers to always use HTTPS for the site", "Blocks CORS", "Signs JWTs"]
+        answer: 1
+        explain: "Strict-Transport-Security header."
+      - q: "How can you revoke a specific JWT before it expires?"
+        options: ["You can't ever", "Keep a deny-list of its jti (e.g. in Redis) until expiry", "Change the user's email", "Restart the server"]
+        answer: 1
+        explain: "Or bump a per-user token version."
+      - q: "What should a production 500 response contain?"
+        options: ["The full stack trace", "A generic message; details are logged server-side", "Environment variables", "The SQL query"]
+        answer: 1
+        explain: "Never leak internals."
+      - q: "Which middleware protects against Host-header attacks?"
+        options: ["GZipMiddleware", "TrustedHostMiddleware", "CORSMiddleware", "SessionMiddleware"]
+        answer: 1
+        explain: "It rejects unexpected Host headers."
+      - q: "Your API fetches a user-supplied URL. Which risk must you guard against?"
+        options: ["Mass assignment", "SSRF (server-side request forgery)", "CSRF", "IDOR"]
+        answer: 1
+        explain: "Validate/allow-list destinations; block internal addresses."
+      - q: "Which tool checks your Python dependencies for known vulnerabilities?"
+        options: ["black", "pip-audit", "mypy", "uvicorn"]
+        answer: 1
+        explain: "Run it in CI."
+      - q: "Unlimited `limit` query parameters primarily risk..."
+        options: ["Injection", "Unrestricted resource consumption", "Broken authentication", "SSRF"]
+        answer: 1
+        explain: "Cap page sizes and request sizes."
+
+project:
+  title: Secure Blog API
+  summary: Registration, hashed passwords, JWT login, protected routes, ownership rules and an admin role.
+  deliverable: Upload a single `main.py` file.
+  entrypoint: main.py
+  pass_mark: 70
+  brief: |
+    ## ✍️ The mission
+
+    Build the backend of a multi-author blog. Anyone may read posts, only registered users can
+    write, **only the author** can edit or delete their own posts — and an **admin** can manage
+    everything. Storage can be in memory or SQLite.
+
+    Libraries available in the grader: `pyjwt`, `bcrypt`, `pwdlib[argon2]`, `email-validator`, `sqlalchemy`.
+
+    ## 👤 Users
+    | Method | Path | Behaviour |
+    |---|---|---|
+    | POST | `/auth/register` | JSON `{username (3–30), email, password (min 8)}` → **201** `{id, username, email, role}` with `role = "user"`. **Never** return the password or hash. Ignore any `role` the client sends. Duplicate username → **400** or **409** |
+    | POST | `/auth/token` | **OAuth2 form** (`username`, `password`) → `{"access_token": "...", "token_type": "bearer"}`; bad credentials → **401** |
+    | GET | `/users/me` | current user `{id, username, email, role}`; missing/invalid token → **401** |
+
+    - Hash passwords with **bcrypt** or **Argon2** (`pwdlib`).
+    - Sign JWTs with **PyJWT** (`jwt.encode`) including `sub` and `exp`.
+    - Use **`OAuth2PasswordBearer(tokenUrl="auth/token")`** and a `get_current_user` dependency.
+
+    ## 👑 Admin (role-based access)
+    - On startup, seed an admin user: username **`admin`**, password **`admin-password-123`**, role **`admin`**.
+    - `GET /admin/users` → list of all users (no hashes) — **admins only** (others → **403**).
+    - Admins may delete **any** post.
+
+    ## 📰 Posts
+    | Method | Path | Behaviour |
+    |---|---|---|
+    | GET | `/posts` | public list |
+    | POST | `/posts` | auth required → **201** `{id, title, content, owner}` where `owner` is the author's **username**; no token → 401 |
+    | PUT | `/posts/{post_id}` | author only → 200 updated post; another user → **403**; unknown → 404 |
+    | DELETE | `/posts/{post_id}` | author **or admin** → **204**; another user → **403** |
+
+    ## 🏁 Grading
+    The grader registers users, logs in as them and as the admin, and checks every rule. Pass mark **70**.
+  criteria:
+    - id: crypto
+      title: "Passwords hashed (bcrypt/Argon2) and JWTs signed with OAuth2PasswordBearer"
+      type: static
+      category: Structure
+      points: 10
+      any: ['bcrypt', 'pwdlib', 'argon2', 'passlib']
+      patterns: ['jwt\.encode\s*\(', 'OAuth2PasswordBearer\s*\(']
+      hint: "Use bcrypt or pwdlib for hashing, jwt.encode for tokens and OAuth2PasswordBearer."
+    - id: register
+      title: "Register returns 201 with role 'user' and no password leak"
+      type: http
+      category: Users
+      points: 10
+      steps:
+        - method: POST
+          path: /auth/register
+          json: {username: "alice{{rand}}", email: "alice{{rand}}@example.com", password: "wonderland-123", role: admin}
+          expect: {status: 201, keys: [id, username, email], json: {role: user}, not_keys: [password, hashed_password, password_hash]}
+    - id: duplicate
+      title: "Duplicate username rejected"
+      type: http
+      category: Users
+      points: 5
+      steps:
+        - method: POST
+          path: /auth/register
+          json: {username: "alice{{rand}}", email: "other{{rand}}@example.com", password: "wonderland-123"}
+          expect: {status: [400, 409]}
+    - id: token
+      title: "POST /auth/token issues a bearer token from form data"
+      type: http
+      category: Tokens
+      points: 10
+      steps:
+        - method: POST
+          path: /auth/token
+          data: {username: "alice{{rand}}", password: "wonderland-123"}
+          expect: {status: 200, keys: [access_token], json: {token_type: bearer}}
+          save: {alice_token: access_token}
+    - id: bad-login
+      title: "Wrong password → 401"
+      type: http
+      category: Tokens
+      points: 5
+      steps:
+        - method: POST
+          path: /auth/token
+          data: {username: "alice{{rand}}", password: "not-the-password"}
+          expect: {status: 401}
+    - id: me
+      title: "GET /users/me returns the current user; bad/missing token → 401"
+      type: http
+      category: Protected routes
+      points: 10
+      steps:
+        - path: /users/me
+          headers: {Authorization: "Bearer {{alice_token}}"}
+          expect: {status: 200, json: {username: "alice{{rand}}"}, not_keys: [password, hashed_password, password_hash]}
+        - path: /users/me
+          expect: {status: 401}
+        - path: /users/me
+          headers: {Authorization: "Bearer this.is.garbage"}
+          expect: {status: 401}
+    - id: create-post
+      title: "Authenticated users create posts; anonymous → 401"
+      type: http
+      category: Posts
+      points: 10
+      steps:
+        - method: POST
+          path: /posts
+          json: {title: Anonymous, content: should fail}
+          expect: {status: 401}
+        - method: POST
+          path: /posts
+          headers: {Authorization: "Bearer {{alice_token}}"}
+          json: {title: Hello world, content: My first post}
+          expect: {status: 201, keys: [id, title, content, owner], json: {owner: "alice{{rand}}"}}
+          save: {post_id: id}
+        - path: /posts
+          expect: {status: 200, type: list, min_len: 1}
+    - id: update-owner
+      title: "Only the author may update a post (others → 403)"
+      type: http
+      category: Ownership
+      points: 10
+      steps:
+        - method: POST
+          path: /auth/register
+          json: {username: "bob{{rand}}", email: "bob{{rand}}@example.com", password: "builder-12345"}
+          expect: {status: 201}
+        - method: POST
+          path: /auth/token
+          data: {username: "bob{{rand}}", password: "builder-12345"}
+          expect: {status: 200}
+          save: {bob_token: access_token}
+        - method: PUT
+          path: /posts/{{post_id}}
+          headers: {Authorization: "Bearer {{bob_token}}"}
+          json: {title: Hacked, content: by bob}
+          expect: {status: 403}
+        - method: PUT
+          path: /posts/{{post_id}}
+          headers: {Authorization: "Bearer {{alice_token}}"}
+          json: {title: Hello again, content: edited}
+          expect: {status: 200, json: {title: Hello again}}
+    - id: delete-owner
+      title: "Only the author may delete their post (others → 403)"
+      type: http
+      category: Ownership
+      points: 10
+      steps:
+        - method: DELETE
+          path: /posts/{{post_id}}
+          headers: {Authorization: "Bearer {{bob_token}}"}
+          expect: {status: 403}
+        - method: DELETE
+          path: /posts/{{post_id}}
+          headers: {Authorization: "Bearer {{alice_token}}"}
+          expect: {status: 204}
+    - id: admin
+      title: "Admin role: /admin/users is admin-only and admins can delete any post"
+      type: http
+      category: Role-based access
+      points: 20
+      steps:
+        - path: /admin/users
+          headers: {Authorization: "Bearer {{alice_token}}"}
+          expect: {status: 403}
+        - method: POST
+          path: /auth/token
+          data: {username: admin, password: admin-password-123}
+          expect: {status: 200}
+          save: {admin_token: access_token}
+        - path: /admin/users
+          headers: {Authorization: "Bearer {{admin_token}}"}
+          expect: {status: 200, type: list, min_len: 3, not_keys: [password, hashed_password, password_hash]}
+        - method: POST
+          path: /posts
+          headers: {Authorization: "Bearer {{bob_token}}"}
+          json: {title: Spam, content: buy now}
+          save: {spam_id: id}
+        - method: DELETE
+          path: /posts/{{spam_id}}
+          headers: {Authorization: "Bearer {{admin_token}}"}
+          expect: {status: 204}

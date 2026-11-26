@@ -1,0 +1,859 @@
+slug: scaling-load-balancing
+title: "Scaling & Load Balancing"
+subtitle: Vertical vs horizontal scaling, stateless services, load-balancing algorithms, health checks and failover, autoscaling, gateways and proxies, monoliths vs microservices
+icon: gauge
+color: "#7c5cff"
+description: >
+  When one server is no longer enough, you either buy a bigger one or add more. Learn when each works,
+  how load balancers spread traffic (and which algorithm to choose), how health checks and failover keep
+  traffic away from broken machines, how autoscaling follows demand, what reverse proxies, API gateways and
+  service meshes do, and how to decide between a monolith and microservices — with examples from Stack
+  Overflow, Netflix, Lyft and Amazon.
+outcomes:
+  - Choose vertical or horizontal scaling and make services stateless
+  - Pick a load-balancing algorithm (round robin, weighted, least connections, power of two choices)
+  - Design health checks, failover and connection draining
+  - Configure autoscaling with sensible metrics, cooldowns and limits
+  - Explain reverse proxies, API gateways and service meshes
+  - Decide when to split a monolith into services
+
+sections:
+  - slug: vertical-horizontal
+    title: Vertical vs Horizontal Scaling
+    summary: Scaling up vs scaling out, the limits of each, stateless services and where state should live.
+    minutes: 18
+    content: |
+      # Vertical vs horizontal scaling 📈
+
+      ```definition
+      **Vertical scaling** (scale *up*) gives one machine more CPU, RAM or faster disks. **Horizontal
+      scaling** (scale *out*) adds more machines and spreads the work. Vertical is simple but has a ceiling
+      and a single point of failure; horizontal is nearly unlimited and fault-tolerant but requires
+      **stateless** services and a load balancer.
+      ```
+
+      | | Vertical (up) | Horizontal (out) |
+      |---|---|---|
+      | effort | change instance size | redesign for statelessness, add LB |
+      | ceiling | biggest machine you can buy | practically none |
+      | failure | one box = everything | lose one of many |
+      | cost curve | high-end hardware gets expensive fast | commodity machines, linear-ish |
+      | best for | databases (at first), simple apps | web/API tiers, workers |
+
+      ```example
+      **Stack Overflow vs Netflix.** Stack Overflow has famously served a top-50 website from a *small*
+      number of powerful, well-tuned servers (SQL Server on big machines, heavy caching) — vertical scaling
+      done well can go very far. **Netflix**, by contrast, runs thousands of stateless instances on AWS and
+      assumes any one of them may disappear at any time (they built **Chaos Monkey** to randomly kill
+      instances in production to prove it). Both are right for their workloads and teams.
+      ```
+
+      ## Make it stateless
+
+      ```diagram
+      flowchart LR
+        subgraph Stateful["❌ Stateful"]
+          U1["User"] --> S1["Server 1<br/>session in memory"]
+          U1 -.->|"next request"| S2["Server 2<br/>'who are you?'"]
+        end
+        subgraph Stateless["✅ Stateless"]
+          U2["User"] --> LB["LB"] --> A1["Server 1"] & A2["Server 2"]
+          A1 & A2 --> R[("Redis: sessions")]
+        end
+      ```
+
+      ```recognize
+      State hides in: in-memory sessions, local file uploads, in-process caches, scheduled jobs running on
+      "the" server, WebSocket connections. Move them to a shared store (Redis/DB), object storage (S3), a
+      distributed cache, a job scheduler, or dedicated connection gateways.
+      ```
+
+      ```interview
+      A good default: "Scale the stateless app tier horizontally behind a load balancer; scale the database
+      vertically first, then with read replicas, and shard only when necessary."
+      ```
+
+      ```check
+      Q: Users report being logged out randomly after you add a second app server. Most likely cause?
+      * Sessions are stored in each server's memory
+      - DNS TTL is too long
+      - The database is too slow
+      - TLS is misconfigured
+      > Requests alternate between servers that don't share session state.
+      ```
+
+    quiz:
+      - q: "Vertical scaling means..."
+        options: ["Adding more machines", "Making one machine bigger", "Adding a CDN", "Sharding"]
+        answer: 1
+        explain: "Scale up."
+      - q: "A main limitation of vertical scaling..."
+        options: ["Needs a load balancer", "Hardware ceiling and single point of failure", "Requires statelessness", "Can't run databases"]
+        answer: 1
+        explain: "One big box."
+      - q: "Horizontal scaling requires services to be..."
+        options: ["Written in Go", "Stateless (or share state externally)", "Vertical", "On one machine"]
+        answer: 1
+        explain: "Any server, any request."
+      - q: "Where should user sessions live in a horizontally scaled app?"
+        options: ["Each server's memory", "A shared store like Redis or the DB (or signed tokens)", "Local files", "Cookies only, unsigned"]
+        answer: 1
+        explain: "Shared or client-held."
+      - q: "Uploaded files in a stateless design go to..."
+        options: ["The app server's disk", "Object storage like S3", "Memory", "Logs"]
+        answer: 1
+        explain: "Shared storage."
+      - q: "Chaos Monkey randomly..."
+        options: ["Deletes data", "Terminates production instances to prove resilience", "Changes DNS", "Blocks users"]
+        answer: 1
+        explain: "Netflix's tool."
+      - q: "Stack Overflow's architecture shows that..."
+        options: ["Vertical scaling never works", "A few powerful, well-tuned servers can serve huge traffic", "Microservices are required", "Caching is useless"]
+        answer: 1
+        explain: "Scale up can go far."
+      - q: "Databases are often scaled vertically first because..."
+        options: ["They're stateless", "Distributing data is complex", "They can't use replicas", "It's free"]
+        answer: 1
+        explain: "Sharding is hard."
+      - q: "Cost of horizontal scaling compared to buying ever-bigger machines..."
+        options: ["Always higher", "Usually more linear with commodity machines", "Infinite", "Zero"]
+        answer: 1
+        explain: "High-end hardware is pricey."
+      - q: "A cron job running on 'the' app server breaks when you scale out because..."
+        options: ["Cron is slow", "It runs on every server (duplicates) or only one that may disappear", "DNS changes", "TLS"]
+        answer: 1
+        explain: "Hidden state — use a scheduler."
+
+  - slug: load-balancers
+    title: "Load Balancers & Algorithms"
+    summary: L4 vs L7 load balancing, round robin, weighted, least connections, least response time, hashing and the power of two choices.
+    minutes: 24
+    content: |
+      # Load balancers & algorithms ⚖️
+
+      ```definition
+      A **load balancer (LB)** sits in front of a pool of servers and decides which one handles each
+      request. **Layer 4** LBs route by IP/port (fast, protocol-agnostic); **Layer 7** LBs understand HTTP
+      (route by path, header or cookie, terminate TLS, retry). The **algorithm** decides who gets the next
+      request.
+      ```
+
+      | Algorithm | How | Good when |
+      |---|---|---|
+      | Round robin | next server in order | identical servers, similar requests |
+      | Weighted round robin | bigger servers get more turns | mixed instance sizes, canaries (5% weight) |
+      | Least connections | server with fewest active requests | long or uneven requests (uploads, WebSockets) |
+      | Least response time | fastest recent responder | latency-sensitive, heterogeneous backends |
+      | Hash (IP / key) | same client/key → same server | caches, sticky sessions (with consistent hashing) |
+      | Power of two choices | pick 2 random servers, use the less loaded | huge fleets, many LBs without shared state |
+
+      ```python-run
+      import random, statistics
+      random.seed(1)
+
+      def simulate(pick, servers=10, requests=20_000):
+          load = [0] * servers
+          active = []                                   # (finish_time, server)
+          worst = 0
+          for t in range(requests):
+              active = [(f, s) for f, s in active if f > t]
+              load = [0] * servers
+              for _, s in active: load[s] += 1
+              s = pick(load)
+              duration = random.choice([1, 1, 1, 2, 50])  # most requests fast, some very slow
+              active.append((t + duration, s))
+              worst = max(worst, load[s] + 1)
+          return worst
+
+      rr = iter(range(10**9))
+      print("round robin        max in-flight on one server:", simulate(lambda load: next(rr) % len(load)))
+      print("random             max in-flight on one server:", simulate(lambda load: random.randrange(len(load))))
+      print("least connections  max in-flight on one server:", simulate(lambda load: load.index(min(load))))
+      def p2c(load):
+          a, b = random.sample(range(len(load)), 2)
+          return a if load[a] <= load[b] else b
+      print("power of two       max in-flight on one server:", simulate(p2c))
+      ```
+
+      ```example
+      **Real load balancers.** AWS offers an **NLB** (Layer 4, millions of connections, static IPs) and an
+      **ALB** (Layer 7, path/host routing, WebSockets). **NGINX** and **HAProxy** implement round robin,
+      weighted and least-connections; NGINX's "smooth weighted round robin" spreads a 5:1:1 weighting as
+      `a a b a c a a` instead of `a a a a a b c`. **Envoy** (created at Lyft) uses power-of-two-choices style
+      least-request balancing by default for large fleets.
+      ```
+
+      ```recognize
+      - Requests of wildly different durations → avoid plain round robin; use **least connections/request**.
+      - Many independent LB instances → **power of two choices** avoids herding (everyone picking the same "least loaded" server).
+      - Need cache affinity (same user → same cache) → **consistent hashing** (Module 4).
+      ```
+
+      ```check
+      Q: Your service handles a mix of 5 ms API calls and 30-second file uploads, and round robin leaves some servers overloaded. Best algorithm?
+      - Plain round robin with more servers
+      * Least connections (or least outstanding requests)
+      - Random
+      - DNS round robin
+      > Route new work to servers with the fewest in-flight requests.
+      ```
+
+    quiz:
+      - q: "A Layer 7 load balancer can route by..."
+        options: ["Only IP", "HTTP path, host or headers", "MAC address", "Nothing"]
+        answer: 1
+        explain: "Application layer."
+      - q: "Layer 4 load balancers are..."
+        options: ["Slower but smarter", "Faster and protocol-agnostic, routing by IP/port", "Only for HTTP", "DNS servers"]
+        answer: 1
+        explain: "Transport layer."
+      - q: "Round robin struggles when..."
+        options: ["Servers are identical", "Request durations vary a lot", "Traffic is low", "TLS is on"]
+        answer: 1
+        explain: "Long requests pile up."
+      - q: "Weighted round robin is useful for..."
+        options: ["Identical servers", "Different server sizes or canary traffic splits", "Databases only", "UDP"]
+        answer: 1
+        explain: "Proportional turns."
+      - q: "Least connections sends new requests to..."
+        options: ["The newest server", "The server with fewest active requests", "A random server", "The first server"]
+        answer: 1
+        explain: "Balances in-flight work."
+      - q: "Power of two choices..."
+        options: ["Uses two LBs", "Samples two servers and picks the less loaded one", "Sends each request twice", "Uses two algorithms"]
+        answer: 1
+        explain: "Simple and near-optimal."
+      - q: "Why can 'always pick the least loaded' be bad with many LBs?"
+        options: ["Too slow", "All LBs herd to the same server at once with stale info", "Uses memory", "Breaks TLS"]
+        answer: 1
+        explain: "Herding."
+      - q: "Hash-based balancing gives..."
+        options: ["Perfectly even load always", "Affinity: the same key goes to the same server", "Random routing", "TLS termination"]
+        answer: 1
+        explain: "Useful for caches."
+      - q: "NGINX's smooth weighted round robin for weights 5:1:1 produces..."
+        options: ["a a a a a b c", "a a b a c a a", "a b c a b c a", "random"]
+        answer: 1
+        explain: "Interleaved."
+      - q: "Envoy was originally created at..."
+        options: ["Google", "Lyft", "Netflix", "Amazon"]
+        answer: 1
+        explain: "Service proxy."
+
+  - slug: health-failover
+    title: "Health Checks, Failover & Draining"
+    summary: Active and passive health checks, thresholds, active-passive vs active-active, connection draining and sticky-session pitfalls.
+    minutes: 20
+    content: |
+      # Health checks, failover & draining 🩺
+
+      ```definition
+      A **health check** decides whether a server should receive traffic. **Active** checks probe an endpoint
+      (`GET /health` every 5 s); **passive** checks watch real traffic (too many 5xx/timeouts → eject).
+      **Thresholds** (e.g. 3 failures to mark down, 2 successes to mark up) avoid flapping. **Failover**
+      moves traffic to healthy capacity; **connection draining** lets a server finish in-flight requests
+      before it's removed.
+      ```
+
+      ```diagram
+      stateDiagram-v2
+        [*] --> Healthy
+        Healthy --> Healthy: check OK
+        Healthy --> Unhealthy: 3 consecutive failures
+        Unhealthy --> Unhealthy: check fails
+        Unhealthy --> Healthy: 2 consecutive successes
+      ```
+
+      | Pattern | How | Trade-off |
+      |---|---|---|
+      | Active-passive | standby takes over when the primary fails | simple; standby capacity sits idle; failover takes seconds |
+      | Active-active | all nodes serve traffic | uses all capacity; must handle shared state and split traffic |
+
+      ```example
+      **Deploys at AWS ELB / Kubernetes.** During a rolling deploy, Kubernetes marks a pod *not ready*,
+      the load balancer stops sending *new* requests (draining) while in-flight ones finish (e.g. a 30 s
+      grace period), then the pod is replaced. Readiness probes keep traffic away until the new pod is warm —
+      which is why good teams deploy dozens of times a day without users noticing.
+      ```
+
+      ```warning
+      **Shallow vs deep health checks.** A `/health` that only returns 200 says "the process is alive". A deep
+      check that also pings the database can be dangerous: if the DB has a blip, *every* server fails its check
+      and the LB removes the entire fleet. Common practice: liveness = shallow, readiness = check only what
+      this instance truly needs, and LBs "fail open" if all targets look unhealthy.
+      ```
+
+      ```recognize
+      Sticky sessions (always send a user to the same server) are a smell: uneven load, lost sessions when that
+      server dies, harder deploys. Prefer stateless servers; use stickiness only for things like long-lived
+      connection affinity.
+      ```
+
+      ```check
+      Q: The database had a 10-second blip and the load balancer removed all app servers, causing a full outage. What went wrong?
+      - Health checks were too shallow
+      * Health checks were deep (checked the DB), so all servers failed them at once
+      - Round robin was used
+      - DNS TTL was long
+      > A shared dependency made every instance look unhealthy simultaneously.
+      ```
+
+    quiz:
+      - q: "Active health checks..."
+        options: ["Watch real traffic", "Periodically probe an endpoint", "Use DNS", "Need users"]
+        answer: 1
+        explain: "Probing."
+      - q: "Passive health checks..."
+        options: ["Probe /health", "Infer health from real request failures", "Are manual", "Only run at startup"]
+        answer: 1
+        explain: "Outlier detection."
+      - q: "Thresholds like '3 failures to mark down' prevent..."
+        options: ["Security issues", "Flapping on single transient errors", "Deploys", "Caching"]
+        answer: 1
+        explain: "Stability."
+      - q: "Connection draining..."
+        options: ["Kills connections immediately", "Stops new requests but lets in-flight ones finish", "Clears caches", "Restarts the LB"]
+        answer: 1
+        explain: "Graceful removal."
+      - q: "Active-active failover..."
+        options: ["Wastes standby capacity", "Uses all nodes for traffic", "Has no failover", "Needs one node"]
+        answer: 1
+        explain: "All serving."
+      - q: "Active-passive's main cost..."
+        options: ["Complex state", "Idle standby capacity and failover delay", "No redundancy", "More bandwidth"]
+        answer: 1
+        explain: "Standby waits."
+      - q: "Readiness probes in Kubernetes..."
+        options: ["Kill pods", "Keep traffic away until the pod can serve", "Scale pods", "Update DNS"]
+        answer: 1
+        explain: "Ready vs alive."
+      - q: "A risk of deep health checks..."
+        options: ["Too fast", "A shared dependency failure marks every instance unhealthy", "They're cheap", "No risk"]
+        answer: 1
+        explain: "Correlated removal."
+      - q: "Sticky sessions cause..."
+        options: ["Perfect balance", "Uneven load and lost sessions when a server dies", "Lower latency always", "Nothing"]
+        answer: 1
+        explain: "Prefer stateless."
+      - q: "'Fail open' for a load balancer means..."
+        options: ["Reject all traffic", "If all targets look unhealthy, keep sending traffic anyway", "Open firewall", "Disable TLS"]
+        answer: 1
+        explain: "Avoid self-inflicted outage."
+
+  - slug: autoscaling
+    title: Autoscaling
+    summary: Reactive, scheduled and predictive scaling, choosing metrics, the HPA formula, cooldowns, limits and cold starts.
+    minutes: 20
+    content: |
+      # Autoscaling 🔁
+
+      ```definition
+      **Autoscaling** adds or removes instances automatically. **Reactive** scaling follows a metric (CPU,
+      requests per instance, queue length); **scheduled** scaling follows the calendar (scale up at 9 a.m.);
+      **predictive** scaling forecasts demand from history. Good autoscaling needs **min/max limits**,
+      **cooldowns** to avoid thrashing and attention to **cold-start** time.
+      ```
+
+      ```python-run
+      import math
+
+      def desired_replicas(current, metric, target, minimum=2, maximum=50, tolerance=0.1):
+          """Kubernetes HPA style: scale proportionally to how far the metric is from target."""
+          ratio = metric / target
+          if abs(ratio - 1) <= tolerance:
+              return current                      # close enough: don't thrash
+          return max(minimum, min(maximum, math.ceil(current * ratio)))
+
+      print(desired_replicas(4, metric=90, target=60))    # CPU 90% vs 60% target → 6
+      print(desired_replicas(10, metric=20, target=60))   # mostly idle → 4
+      print(desired_replicas(5, metric=63, target=60))    # within 10% → stay at 5
+      print(desired_replicas(40, metric=300, target=60))  # spike → capped at 50
+      ```
+
+      | Metric | Good for | Caveat |
+      |---|---|---|
+      | CPU % | compute-bound services | I/O-bound services may be slow at low CPU |
+      | requests / instance | web APIs | needs per-instance capacity known |
+      | queue depth / lag | workers | scale on backlog ÷ processing rate |
+      | p95 latency | user-facing | lagging signal; may scale too late |
+
+      ```example
+      **Predictable peaks.** Ticketing sites and e-commerce stores (Black Friday) **pre-scale** before the
+      event because reactive autoscaling takes minutes to boot instances — too late for a sale that sells
+      out in seconds. Netflix built predictive autoscaling (Scryer) because its traffic follows strong daily
+      patterns; scaling ahead of the evening peak beats reacting to it.
+      ```
+
+      ```warning
+      Autoscaling the app tier can **overload the database** (more servers = more connections and queries).
+      Cap max replicas, use connection pooling, and make sure downstream dependencies can take the load.
+      ```
+
+      ```check
+      Q: A worker pool processes jobs from a queue; CPU stays low but the backlog grows to millions. Which metric should drive scaling?
+      - CPU utilisation
+      * Queue depth (backlog ÷ processing rate)
+      - Memory
+      - Number of deploys
+      > Scale on the work waiting, not on CPU.
+      ```
+
+    quiz:
+      - q: "Reactive autoscaling uses..."
+        options: ["The calendar", "Current metrics like CPU or request rate", "Manual tickets", "DNS"]
+        answer: 1
+        explain: "Responds to load."
+      - q: "Scheduled scaling fits..."
+        options: ["Random spikes", "Known daily/weekly patterns", "Unknown loads", "Databases only"]
+        answer: 1
+        explain: "Calendar-based."
+      - q: "Cooldown periods prevent..."
+        options: ["Security incidents", "Thrashing up and down", "Deploys", "Caching"]
+        answer: 1
+        explain: "Stability."
+      - q: "Why pre-scale before a big sale?"
+        options: ["Cheaper", "Instances take minutes to start — reactive scaling is too late", "Required by AWS", "Better SEO"]
+        answer: 1
+        explain: "Cold starts."
+      - q: "Best scaling signal for queue workers..."
+        options: ["CPU", "Queue depth / consumer lag", "Disk space", "Number of users"]
+        answer: 1
+        explain: "Backlog."
+      - q: "HPA formula: desired = ceil(current × metric / target). With 4 pods at 90% CPU and target 60%..."
+        options: ["4", "5", "6", "8"]
+        answer: 2
+        explain: "4 × 1.5 = 6."
+      - q: "Max replica limits protect..."
+        options: ["Nothing", "Costs and downstream systems like the database", "DNS", "TLS"]
+        answer: 1
+        explain: "Blast radius."
+      - q: "Scaling the app tier without care can..."
+        options: ["Speed up the DB", "Overload the database with connections", "Fix bugs", "Reduce cost"]
+        answer: 1
+        explain: "Downstream pressure."
+      - q: "Predictive scaling relies on..."
+        options: ["Random guesses", "Historical traffic patterns", "User surveys", "Logs only"]
+        answer: 1
+        explain: "Forecasting."
+      - q: "A tolerance band (e.g. ±10%) in autoscaling avoids..."
+        options: ["Overprovisioning", "Constant small adjustments", "Outages", "Costs"]
+        answer: 1
+        explain: "Hysteresis."
+
+  - slug: gateways-proxies
+    title: "Reverse Proxies, API Gateways & Service Meshes"
+    summary: What a reverse proxy does, API gateways (auth, rate limits, routing), backends-for-frontends and sidecar-based service meshes.
+    minutes: 18
+    content: |
+      # Reverse proxies, API gateways & service meshes 🚪
+
+      ```definition
+      A **reverse proxy** receives client requests on behalf of servers (TLS termination, compression,
+      caching, buffering slow clients). An **API gateway** is a reverse proxy specialised for APIs:
+      **authentication, rate limiting, routing to services, request/response transformation, API keys and
+      analytics** in one place. A **service mesh** puts a small proxy (**sidecar**) next to every service to
+      handle service-to-service traffic: mTLS, retries, timeouts, load balancing and telemetry.
+      ```
+
+      ```diagram
+      flowchart LR
+        C["Mobile / Web"] --> GW["API gateway<br/>auth · rate limit · routing"]
+        GW --> U["Users service"] & O["Orders service"] & P["Payments service"]
+        subgraph Mesh["Service mesh"]
+          O --- SO["sidecar"]
+          P --- SP["sidecar"]
+          SO <-->|"mTLS, retries, metrics"| SP
+        end
+      ```
+
+      | Layer | Handles | Examples |
+      |---|---|---|
+      | reverse proxy | TLS, compression, static files, buffering | NGINX, HAProxy, Caddy |
+      | API gateway | auth, quotas, routing, API keys, versioning | Kong, AWS API Gateway, Apigee, Netflix Zuul |
+      | service mesh | east-west traffic: mTLS, retries, observability | Istio, Linkerd (on Envoy-like sidecars) |
+
+      ```example
+      **Netflix Zuul and Lyft Envoy.** Netflix built **Zuul** as its edge gateway: every device request passes
+      through it for authentication, routing to hundreds of services and dynamic traffic shifting during
+      incidents. **Lyft** built **Envoy** to make service-to-service networking consistent across languages;
+      it became the data plane of service meshes like Istio. Both show the pattern: move cross-cutting network
+      concerns *out* of every service and into shared infrastructure.
+      ```
+
+      ```warning
+      The gateway is on every request's path: keep it **thin** (no business logic), highly available, and
+      horizontally scaled — otherwise it becomes the bottleneck and single point of failure.
+      ```
+
+      ```check
+      Q: Five teams each implemented their own JWT validation and rate limiting slightly differently. What centralises this?
+      - A bigger database
+      * An API gateway in front of the services
+      - A CDN for JSON
+      - Vertical scaling
+      > Cross-cutting edge concerns belong in the gateway.
+      ```
+
+    quiz:
+      - q: "A reverse proxy sits in front of..."
+        options: ["Clients", "Servers, receiving requests on their behalf", "DNS", "Databases only"]
+        answer: 1
+        explain: "Server-side proxy."
+      - q: "TLS termination at the proxy means..."
+        options: ["No encryption", "The proxy decrypts HTTPS so backends don't have to", "TLS is disabled for users", "Certificates are optional"]
+        answer: 1
+        explain: "Offload."
+      - q: "An API gateway typically handles..."
+        options: ["Business logic", "Auth, rate limiting and routing", "Database queries", "Rendering"]
+        answer: 1
+        explain: "Cross-cutting."
+      - q: "A service mesh mainly manages..."
+        options: ["Client-to-edge traffic", "Service-to-service (east-west) traffic", "DNS", "Storage"]
+        answer: 1
+        explain: "Internal calls."
+      - q: "A sidecar is..."
+        options: ["A database replica", "A proxy deployed alongside each service instance", "A CDN", "A cron job"]
+        answer: 1
+        explain: "Per-instance proxy."
+      - q: "mTLS provides..."
+        options: ["Compression", "Mutual authentication and encryption between services", "Caching", "Routing"]
+        answer: 1
+        explain: "Both sides verify."
+      - q: "Netflix Zuul is..."
+        options: ["A database", "An edge API gateway", "A CDN appliance", "A queue"]
+        answer: 1
+        explain: "Edge service."
+      - q: "Why keep the gateway thin?"
+        options: ["Licensing", "It's on every request's path — logic there becomes a bottleneck and coupling point", "Security rules", "It can't run code"]
+        answer: 1
+        explain: "Critical path."
+      - q: "Buffering slow clients at the proxy protects..."
+        options: ["DNS", "App servers from being tied up by slow uploads/downloads", "Databases", "CDNs"]
+        answer: 1
+        explain: "Slowloris-style issues."
+      - q: "Istio/Linkerd are examples of..."
+        options: ["API gateways", "Service meshes", "Databases", "Message queues"]
+        answer: 1
+        explain: "Mesh control planes."
+
+  - slug: monolith-microservices
+    title: "Monoliths, Modular Monoliths & Microservices"
+    summary: What microservices buy and cost, Conway's law, when to split, and why some companies move back.
+    minutes: 20
+    content: |
+      # Monoliths, modular monoliths & microservices 🧱
+
+      ```definition
+      A **monolith** is one deployable application. A **modular monolith** is one deployable with strict
+      internal module boundaries. **Microservices** split the system into independently deployable services,
+      each owning its data, communicating over the network. Microservices trade **in-process simplicity**
+      for **team independence and independent scaling** — and add network failures, distributed data and
+      operational overhead.
+      ```
+
+      | | Monolith | Microservices |
+      |---|---|---|
+      | deploy | one unit | many independent units |
+      | team scaling | coordination grows with team size | teams own services end to end |
+      | data | one DB, easy joins & transactions | DB per service, no cross-service joins |
+      | failures | function calls don't time out | network calls fail, need retries/timeouts |
+      | ops | one app to monitor | tracing, service discovery, many pipelines |
+      | best stage | early product, small team | large orgs, clear domains, different scaling needs |
+
+      ```example
+      **Amazon (2002) and Amazon Prime Video (2023).** Amazon's famous internal mandate required teams to
+      expose functionality only through service interfaces, enabling "two-pizza teams" to move independently —
+      the road to AWS. Twenty years later, the **Prime Video** team publicly described moving a video-quality
+      monitoring system from distributed serverless microservices **back to a single process**, cutting its
+      infrastructure cost by about **90%** because data was shuffled between services for no benefit.
+      **Shopify** runs one of the world's largest Rails apps as a *modular monolith* with enforced boundaries.
+      Lesson: architecture should follow team structure and actual needs, not fashion.
+      ```
+
+      ```definition
+      **Conway's law:** systems tend to mirror the communication structure of the organisations that build
+      them. Split services along team and domain boundaries (*bounded contexts*), not technical layers.
+      ```
+
+      ```recognize
+      Signals you might need to split: teams block each other's deploys; one part needs very different
+      scaling (video encoding vs profile pages); different reliability or security needs (payments); a
+      module has a clean domain boundary and owns its data. Signals you shouldn't: small team, unclear
+      domains, "because Netflix does it".
+      ```
+
+      ```interview
+      Unless asked otherwise, draw a few **coarse services** around clear domains (users, posts, feed,
+      media) rather than dozens of tiny ones, and say how they communicate (sync REST/gRPC vs async events).
+      ```
+
+      ```check
+      Q: A 6-person startup is considering 25 microservices for its MVP. Best advice?
+      - Do it, it's best practice
+      * Start with a modular monolith and split later along proven boundaries
+      - Use one service per database table
+      - Avoid modules entirely
+      > Microservices cost a lot of operational overhead small teams can't afford.
+      ```
+
+    quiz:
+      - q: "A key benefit of microservices..."
+        options: ["Fewer network calls", "Independent deployment and scaling per team/service", "Easier joins", "No ops work"]
+        answer: 1
+        explain: "Autonomy."
+      - q: "A key cost of microservices..."
+        options: ["Single deploy", "Network failures, distributed data and operational overhead", "No scaling", "Shared DB"]
+        answer: 1
+        explain: "Distributed complexity."
+      - q: "A modular monolith is..."
+        options: ["Many deployables", "One deployable with enforced internal boundaries", "A database", "Serverless"]
+        answer: 1
+        explain: "Boundaries without the network."
+      - q: "Conway's law says systems mirror..."
+        options: ["Hardware", "The organisation's communication structure", "The database schema", "User behaviour"]
+        answer: 1
+        explain: "Org → architecture."
+      - q: "Microservices should each own..."
+        options: ["A shared database", "Their own data", "No data", "The UI"]
+        answer: 1
+        explain: "Database per service."
+      - q: "Prime Video moved a monitoring system back to a monolith and saved about..."
+        options: ["10%", "50%", "90%", "0%"]
+        answer: 2
+        explain: "Reported ~90% cost reduction."
+      - q: "A good reason to split out a service..."
+        options: ["It's trendy", "It has very different scaling or reliability needs and a clear boundary", "To add more repos", "To use a new language"]
+        answer: 1
+        explain: "Real need."
+      - q: "Cross-service joins in microservices are..."
+        options: ["Easy SQL joins", "Not possible directly — use APIs, events or denormalised read models", "Required", "Faster"]
+        answer: 1
+        explain: "Separate DBs."
+      - q: "Amazon's service mandate enabled..."
+        options: ["A single monolith", "Independent two-pizza teams and eventually AWS", "Fewer services", "No APIs"]
+        answer: 1
+        explain: "Service interfaces."
+      - q: "For a small team's MVP the usual recommendation is..."
+        options: ["Microservices from day one", "A (modular) monolith", "Serverless only", "No backend"]
+        answer: 1
+        explain: "Optimise for speed."
+
+project:
+  title: Load Balancer Lab
+  summary: Implement round robin with health, NGINX's smooth weighted round robin, least connections, power of two choices, health-check state machines and a Kubernetes-style autoscaler.
+  deliverable: Upload `load_balancer.py`.
+  entrypoint: load_balancer.py
+  pass_mark: 70
+  starter: |
+    """Load Balancer Lab — implement every class/function."""
+    import math
+    import random
+
+
+    class NoHealthyServer(Exception):
+        pass
+
+
+    class RoundRobin:
+        def __init__(self, servers: list[str]):
+            raise NotImplementedError
+
+        def mark_down(self, server: str) -> None: raise NotImplementedError
+        def mark_up(self, server: str) -> None: raise NotImplementedError
+
+        def next(self) -> str:
+            """Cycle through servers in order, skipping ones marked down. The rotation position keeps advancing
+            (a down server's turn is skipped, not lost for others). NoHealthyServer if every server is down."""
+            raise NotImplementedError
+
+
+    class SmoothWeightedRoundRobin:
+        """NGINX's algorithm. Each pick: every server's current += its weight; choose the server with the highest
+        current (ties: the one listed first); then subtract the total weight from the chosen one's current.
+        Weights {'a': 5, 'b': 1, 'c': 1} produce a, a, b, a, c, a, a and then repeat."""
+
+        def __init__(self, weights: dict[str, int]):
+            raise NotImplementedError
+
+        def next(self) -> str: raise NotImplementedError
+
+
+    class LeastConnections:
+        def __init__(self, servers: list[str]):
+            raise NotImplementedError
+
+        def acquire(self) -> str:
+            """Pick the server with the fewest active connections (ties: earliest in the list) and count +1."""
+            raise NotImplementedError
+
+        def release(self, server: str) -> None:
+            """Count -1 (never below 0). ValueError for an unknown server."""
+            raise NotImplementedError
+
+        def active(self, server: str) -> int: raise NotImplementedError
+
+
+    def power_of_two_choices(load: dict[str, int], rng: random.Random) -> str:
+        """Sample two DIFFERENT servers with rng.sample(sorted(load), 2) and return the one with lower load
+        (tie: the first sampled). With a single server, return it. ValueError if load is empty."""
+        raise NotImplementedError
+
+
+    class HealthChecker:
+        """Every server starts healthy. A healthy server goes down after `fall` consecutive failed checks;
+        an unhealthy one comes back after `rise` consecutive successes. Any opposite result resets the streak."""
+
+        def __init__(self, fall: int = 3, rise: int = 2):
+            raise NotImplementedError
+
+        def record(self, server: str, ok: bool) -> None: raise NotImplementedError
+        def is_healthy(self, server: str) -> bool: raise NotImplementedError
+        def healthy(self, servers: list[str]) -> list[str]:
+            """The healthy ones, in the given order."""
+            raise NotImplementedError
+
+
+    def desired_replicas(current: int, metric: float, target: float, minimum: int = 1, maximum: int = 100,
+                         tolerance: float = 0.1) -> int:
+        """Kubernetes HPA: if |metric/target - 1| <= tolerance keep `current` (still clamped to [minimum, maximum]);
+        otherwise ceil(current * metric / target) clamped to [minimum, maximum]. With current == 0 return minimum.
+        ValueError if target <= 0 or minimum > maximum."""
+        raise NotImplementedError
+  brief: |
+    ## ⚖️ The mission
+
+    Load balancers are simple to use and subtle to build. Implement the algorithms behind NGINX, HAProxy,
+    Envoy and the Kubernetes autoscaler:
+
+    ```python
+    lb = SmoothWeightedRoundRobin({"big": 5, "small1": 1, "small2": 1})
+    [lb.next() for _ in range(7)]      # ['big', 'big', 'small1', 'big', 'small2', 'big', 'big']
+    lc = LeastConnections(["a", "b"]); lc.acquire(); lc.acquire()   # 'a', then 'b'
+    hc = HealthChecker(fall=3, rise=2)  # flapping-resistant health state
+    desired_replicas(4, metric=90, target=60)   # 6
+    ```
+
+    Pass mark **70**.
+  criteria:
+    - id: round-robin
+      title: "Round robin skips unhealthy servers"
+      type: unit
+      category: Algorithms
+      points: 15
+      tests: |
+        import pytest
+        from load_balancer import RoundRobin, NoHealthyServer
+        def test_cycle():
+            rr = RoundRobin(["a", "b", "c"])
+            assert [rr.next() for _ in range(7)] == ["a", "b", "c", "a", "b", "c", "a"]
+        def test_skip():
+            rr = RoundRobin(["a", "b", "c"])
+            rr.mark_down("b")
+            assert [rr.next() for _ in range(4)] == ["a", "c", "a", "c"]
+            rr.mark_up("b")
+            assert [rr.next() for _ in range(3)] == ["a", "b", "c"]
+        def test_none():
+            rr = RoundRobin(["a"]); rr.mark_down("a")
+            with pytest.raises(NoHealthyServer): rr.next()
+    - id: smooth-weighted
+      title: "Smooth weighted round robin (NGINX)"
+      type: unit
+      category: Algorithms
+      points: 20
+      tests: |
+        from collections import Counter
+        from load_balancer import SmoothWeightedRoundRobin
+        def test_nginx_sequence():
+            lb = SmoothWeightedRoundRobin({"a": 5, "b": 1, "c": 1})
+            assert [lb.next() for _ in range(14)] == list("aabacaa") * 2
+        def test_proportions():
+            lb = SmoothWeightedRoundRobin({"x": 3, "y": 2, "z": 1})
+            picks = [lb.next() for _ in range(600)]
+            assert Counter(picks) == {"x": 300, "y": 200, "z": 100}
+            assert "xxx" not in "".join(picks[:6])
+        def test_equal():
+            lb = SmoothWeightedRoundRobin({"p": 1, "q": 1})
+            assert [lb.next() for _ in range(4)] == ["p", "q", "p", "q"]
+    - id: least-conn
+      title: "Least connections"
+      type: unit
+      category: Algorithms
+      points: 15
+      tests: |
+        import pytest
+        from load_balancer import LeastConnections
+        def test_lc():
+            lc = LeastConnections(["a", "b", "c"])
+            assert [lc.acquire() for _ in range(3)] == ["a", "b", "c"]
+            lc.release("b")
+            assert lc.acquire() == "b"
+            lc.release("a"); lc.release("a")
+            assert lc.active("a") == 0
+            assert lc.acquire() == "a" and lc.active("b") == 1
+            with pytest.raises(ValueError): lc.release("zzz")
+    - id: p2c
+      title: "Power of two choices"
+      type: unit
+      category: Algorithms
+      points: 10
+      tests: |
+        import random, pytest
+        from load_balancer import power_of_two_choices
+        def test_never_busiest():
+            rng = random.Random(42)
+            load = {"a": 1, "b": 9, "c": 2, "d": 3}
+            picks = {power_of_two_choices(load, rng) for _ in range(300)}
+            assert "b" not in picks and picks <= {"a", "c", "d"} and len(picks) == 3
+        def test_deterministic():
+            load = {"a": 5, "b": 1, "c": 5}
+            r1, r2 = random.Random(7), random.Random(7)
+            first = rng_sample = r2.sample(sorted(load), 2)
+            expected = min(first, key=lambda s: (load[s], first.index(s)))
+            assert power_of_two_choices(load, r1) == expected
+        def test_edges():
+            assert power_of_two_choices({"only": 3}, random.Random(1)) == "only"
+            with pytest.raises(ValueError): power_of_two_choices({}, random.Random(1))
+    - id: health
+      title: "Health checker with fall/rise thresholds"
+      type: unit
+      category: Health checks
+      points: 20
+      tests: |
+        from load_balancer import HealthChecker
+        def test_fall_rise():
+            hc = HealthChecker(fall=3, rise=2)
+            assert hc.is_healthy("a")
+            hc.record("a", False); hc.record("a", False)
+            assert hc.is_healthy("a")
+            hc.record("a", True); hc.record("a", False); hc.record("a", False)
+            assert hc.is_healthy("a")
+            hc.record("a", False)
+            assert not hc.is_healthy("a")
+            hc.record("a", True); hc.record("a", False); hc.record("a", True)
+            assert not hc.is_healthy("a")
+            hc.record("a", True)
+            assert hc.is_healthy("a")
+        def test_list():
+            hc = HealthChecker(fall=1, rise=1)
+            hc.record("b", False)
+            assert hc.healthy(["a", "b", "c"]) == ["a", "c"]
+    - id: autoscale
+      title: "Kubernetes-style desired_replicas"
+      type: unit
+      category: Autoscaling
+      points: 20
+      tests: |
+        import pytest
+        from load_balancer import desired_replicas
+        def test_scale():
+            assert desired_replicas(4, 90, 60) == 6
+            assert desired_replicas(10, 20, 60) == 4
+            assert desired_replicas(5, 63, 60) == 5
+            assert desired_replicas(5, 57, 60) == 5
+            assert desired_replicas(40, 300, 60, maximum=50) == 50
+            assert desired_replicas(3, 1, 60, minimum=2) == 2
+            assert desired_replicas(0, 80, 60, minimum=2) == 2
+            assert desired_replicas(1, 61, 60, minimum=3) == 3
+        def test_validation():
+            with pytest.raises(ValueError): desired_replicas(1, 1, 0)
+            with pytest.raises(ValueError): desired_replicas(1, 1, 1, minimum=5, maximum=2)

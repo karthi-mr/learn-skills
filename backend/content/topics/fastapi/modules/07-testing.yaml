@@ -1,0 +1,1124 @@
+slug: testing
+title: Testing
+subtitle: pytest, TestClient, dependency overrides & test databases
+icon: flask
+color: "#22d38a"
+description: >
+  Prove your API works — and keeps working. Learn pytest from the ground up, test every
+  endpoint with TestClient, swap real dependencies for fakes with dependency_overrides, and
+  give every test a clean, isolated database.
+outcomes:
+  - Write pytest tests with fixtures, parametrize, markers and pytest.raises
+  - Test endpoints end-to-end with TestClient, including auth, errors and WebSockets
+  - Replace auth, settings and external services with dependency_overrides
+  - Build isolated test databases with in-memory SQLite and transactional fixtures
+  - Measure coverage and write tests that actually catch bugs
+
+sections:
+  - slug: pytest-fundamentals
+    title: pytest Fundamentals
+    summary: Test discovery, assert, fixtures, conftest.py, parametrize, markers and coverage.
+    minutes: 22
+    content: |
+      # pytest fundamentals 🧪
+
+      **pytest** is the de-facto Python testing tool. A test is just a function whose name starts
+      with `test_`, in a file named `test_*.py`, containing plain `assert` statements.
+
+      ```python
+      # tests/test_pricing.py
+      from app.pricing import apply_discount
+
+      def test_ten_percent_discount():
+          assert apply_discount(100.0, percent=10) == 90.0
+
+      def test_discount_never_negative():
+          assert apply_discount(5.0, percent=200) == 0.0
+      ```
+
+      ```bash
+      pytest                 # discover and run everything
+      pytest -q              # quiet output
+      pytest -x              # stop at first failure
+      pytest -k discount     # only tests whose name matches
+      pytest --lf            # re-run only the last failures
+      pytest -v tests/test_pricing.py::test_ten_percent_discount
+      ```
+
+      When an `assert` fails, pytest **rewrites** it to show both sides — no `assertEqual` needed:
+
+      ```text
+      >       assert apply_discount(100.0, percent=10) == 90.0
+      E       assert 91.0 == 90.0
+      E        +  where 91.0 = apply_discount(100.0, percent=10)
+      ```
+
+      ## The test pyramid
+
+      ```steps
+      ## Unit tests (many, milliseconds)
+      Pure functions and services: `apply_discount`, `BookmarkService.create`.
+      ## API tests (some, fast)
+      Call endpoints through `TestClient` with a test database — the sweet spot for FastAPI.
+      ## End-to-end tests (few, slow)
+      Real containers, real Postgres, maybe a browser.
+      ```
+
+      ## Fixtures — reusable setup
+
+      A fixture is a function decorated with `@pytest.fixture`. Tests **request** it by naming it as
+      a parameter — dependency injection, pytest-style:
+
+      ```python
+      import pytest
+
+      @pytest.fixture
+      def cart():
+          return Cart(items=[Item("book", 12.5), Item("pen", 2.0)])
+
+      def test_total(cart):
+          assert cart.total() == 14.5
+
+      def test_empty_after_clear(cart):       # each test gets a FRESH cart
+          cart.clear()
+          assert cart.total() == 0
+      ```
+
+      ### Setup and teardown with `yield`
+
+      ```python
+      @pytest.fixture
+      def temp_db_file(tmp_path):             # tmp_path is a built-in fixture
+          path = tmp_path / "test.db"
+          yield path                          # test runs here
+          # teardown code (cleanup) runs after the test
+      ```
+
+      ### Scopes
+
+      | `scope=` | Created once per… |
+      |---|---|
+      | `"function"` (default) | test |
+      | `"module"` | test file |
+      | `"session"` | whole test run (e.g. a DB engine) |
+
+      ### `conftest.py`
+
+      Fixtures in `tests/conftest.py` are available to **every** test in that folder — no imports needed.
+
+      ## Parametrize — one test, many cases
+
+      ```python
+      @pytest.mark.parametrize("price, percent, expected", [
+          (100, 10, 90),
+          (100, 0, 100),
+          (100, 100, 0),
+          (5, 200, 0),
+      ])
+      def test_apply_discount(price, percent, expected):
+          assert apply_discount(price, percent=percent) == expected
+      ```
+
+      ## Expecting exceptions & other markers
+
+      ```python
+      def test_negative_price_rejected():
+          with pytest.raises(ValueError, match="price must be positive"):
+              apply_discount(-1, percent=10)
+
+      @pytest.mark.skip(reason="needs Postgres")
+      def test_postgres_specific(): ...
+
+      @pytest.mark.xfail(reason="known bug #123")
+      def test_rounding_edge_case(): ...
+      ```
+
+      ## Run real tests right here
+
+      This playground writes a test file and runs **pytest in a subprocess**, returning its output:
+
+      ```playground
+      GET /run-tests
+      ---
+      import subprocess, sys, textwrap
+      from pathlib import Path
+      from fastapi import FastAPI
+
+      TESTS = textwrap.dedent('''
+          import pytest
+
+          def apply_discount(price, percent):
+              if price < 0:
+                  raise ValueError("price must be positive")
+              return max(price - price * percent / 100, 0)
+
+          @pytest.fixture
+          def base_price():
+              return 100
+
+          @pytest.mark.parametrize("percent, expected", [(10, 90), (0, 100), (150, 0)])
+          def test_discounts(base_price, percent, expected):
+              assert apply_discount(base_price, percent) == expected
+
+          def test_negative_price():
+              with pytest.raises(ValueError, match="positive"):
+                  apply_discount(-5, 10)
+      ''')
+
+      app = FastAPI()
+
+      @app.get("/run-tests")
+      def run_tests():
+          Path("test_demo.py").write_text(TESTS)
+          out = subprocess.run([sys.executable, "-m", "pytest", "-v", "--no-header", "-p", "no:cacheprovider", "test_demo.py"],
+                               capture_output=True, text=True)
+          return {"exit_code": out.returncode, "output": out.stdout.splitlines()[-8:]}
+      ```
+
+      ```tip
+      Change `(150, 0)` to `(150, 10)` and run again to see a failing parametrized case.
+      ```
+
+      ## Coverage
+
+      ```bash
+      pip install pytest-cov
+      pytest --cov=app --cov-report=term-missing
+      ```
+
+      Coverage shows which lines **ran**, not whether they were **checked**. 100% coverage with weak
+      asserts still misses bugs — which is exactly what this module's project measures.
+
+      ```check
+      Q: Five tests each need a fresh, populated cart object. What's the idiomatic pytest solution?
+      - A global variable
+      * A fixture (in conftest.py if other files need it) requested as a parameter
+      - Copy the setup into each test
+      - A class with setUp
+      > Fixtures are created fresh for each test (function scope) and injected by name.
+      ```
+
+      ```flashcards
+      test_*.py / test_* :: How pytest discovers tests
+      Fixture :: Reusable setup injected into tests by parameter name
+      yield fixture :: Code after yield is teardown
+      conftest.py :: Shares fixtures with all tests in its folder
+      @pytest.mark.parametrize :: Run one test with many input/expected pairs
+      pytest.raises :: Assert that code raises an exception
+      tmp_path :: Built-in fixture giving a fresh temporary directory
+      ```
+
+    quiz:
+      - q: "Which function will pytest collect as a test by default?"
+        options: ["check_total()", "test_total()", "TotalTest()", "total_test()"]
+        answer: 1
+        explain: "Names starting with test_ in files named test_*.py."
+      - q: "How does a test use a fixture named `client`?"
+        options: ["import client", "Declare a parameter named client", "Call client() manually", "Use @uses(client)"]
+        answer: 1
+        explain: "pytest injects fixtures by parameter name."
+      - q: "What runs after `yield` in a fixture?"
+        options: ["Nothing", "Teardown code after the test finishes", "The test itself", "Another fixture"]
+        answer: 1
+        explain: "yield fixtures provide setup and teardown."
+      - q: "Where do you put fixtures shared by many test files?"
+        options: ["main.py", "tests/conftest.py", "setup.cfg", "__init__.py"]
+        answer: 1
+        explain: "conftest.py fixtures are auto-discovered."
+      - q: "What is the default fixture scope?"
+        options: ["session", "module", "function", "class"]
+        answer: 2
+        explain: "A fresh instance per test."
+      - q: "How do you assert that code raises ValueError?"
+        options: ["try/except/pass", "with pytest.raises(ValueError):", "assert raises(ValueError)", "@expect(ValueError)"]
+        answer: 1
+        explain: "Optionally with match= to check the message."
+      - q: "What does @pytest.mark.parametrize do?"
+        options: ["Runs tests in parallel", "Runs one test function once per parameter set", "Skips a test", "Adds coverage"]
+        answer: 1
+        explain: "Great for tables of cases."
+      - q: "Which flag stops at the first failure?"
+        options: ["-q", "-x", "-k", "--lf"]
+        answer: 1
+        explain: "-x exits on first failure."
+      - q: "What does 100% line coverage guarantee?"
+        options: ["No bugs", "Every line executed during tests — not that behaviour was verified", "Fast tests", "Correct types"]
+        answer: 1
+        explain: "Weak asserts can still miss bugs."
+      - q: "Which built-in fixture gives a fresh temporary directory?"
+        options: ["tmpdir_factory only", "tmp_path", "tempfile", "os.tmp"]
+        answer: 1
+        explain: "tmp_path is a pathlib.Path unique per test."
+
+  - slug: testclient
+    title: API Tests with TestClient
+    summary: Exercise endpoints in-process — JSON, forms, files, headers, auth flows, lifespan, WebSockets and async clients.
+    minutes: 22
+    content: |
+      # API tests with TestClient 🔁
+
+      `TestClient` calls your FastAPI app **in-process** — no server, no network, no ports — with an
+      `httpx`-style API. It's fast enough to run hundreds of API tests in seconds.
+
+      ```python
+      from fastapi.testclient import TestClient
+      from app.main import app
+
+      client = TestClient(app)
+
+      def test_create_todo():
+          r = client.post("/todos", json={"title": "Write tests"}, headers={"X-Token": "secret-token"})
+          assert r.status_code == 201
+          body = r.json()
+          assert body["title"] == "Write tests"
+          assert body["done"] is False
+          assert "id" in body
+      ```
+
+      ## Sending every kind of input
+
+      ```python
+      client.get("/todos", params={"done": "true", "limit": 5})            # query string
+      client.post("/todos", json={"title": "x"})                           # JSON body
+      client.post("/login", data={"username": "a", "password": "b"})       # form fields
+      client.post("/upload", files={"file": ("a.txt", b"hello", "text/plain")})
+      client.get("/me", headers={"Authorization": f"Bearer {token}"})
+      client.get("/me", cookies={"session": "abc"})
+      ```
+
+      ## What to assert
+
+      ```steps
+      ## Status code first
+      `assert r.status_code == 201` — the most important contract.
+      ## The body
+      Specific fields and values, not just "it's JSON": `assert r.json()["title"] == "x"`.
+      ## Side effects
+      After `DELETE`, a `GET` returns 404. After `POST`, the list grows by one.
+      ## Headers when they matter
+      `assert r.headers["content-type"].startswith("text/csv")`.
+      ```
+
+      ## Test the unhappy paths — that's where bugs live
+
+      ```python
+      def test_unknown_todo_returns_404():
+          assert client.get("/todos/999999").status_code == 404
+
+      def test_empty_title_is_rejected():
+          r = client.post("/todos", json={"title": ""}, headers=AUTH)
+          assert r.status_code == 422
+
+      def test_write_requires_token():
+          assert client.post("/todos", json={"title": "x"}).status_code == 401
+      ```
+
+      ## Fixtures for clients and auth
+
+      ```python
+      # tests/conftest.py
+      @pytest.fixture
+      def client():
+          with TestClient(app) as c:          # `with` runs lifespan startup/shutdown
+              yield c
+
+      @pytest.fixture
+      def auth_headers(client):
+          client.post("/auth/register", json={"username": "ann", "password": "pw-12345678"})
+          token = client.post("/auth/token", data={"username": "ann", "password": "pw-12345678"}).json()["access_token"]
+          return {"Authorization": f"Bearer {token}"}
+
+      def test_me(client, auth_headers):
+          assert client.get("/users/me", headers=auth_headers).json()["username"] == "ann"
+      ```
+
+      ```warning
+      Without `with TestClient(app) as c:`, **lifespan doesn't run** — anything you load at startup
+      (models, seed data, `app.state`) will be missing in tests.
+      ```
+
+      ## Run API tests live
+
+      ```playground
+      GET /run-tests
+      ---
+      import subprocess, sys, textwrap
+      from pathlib import Path
+      from fastapi import FastAPI
+
+      APP = textwrap.dedent('''
+          from fastapi import FastAPI, HTTPException
+          from pydantic import BaseModel, Field
+          app = FastAPI()
+          TODOS = {}
+          class TodoIn(BaseModel):
+              title: str = Field(min_length=1)
+          @app.post("/todos", status_code=201)
+          def create(t: TodoIn):
+              tid = len(TODOS) + 1
+              TODOS[tid] = {"id": tid, "title": t.title, "done": False}
+              return TODOS[tid]
+          @app.get("/todos/{tid}")
+          def get(tid: int):
+              if tid not in TODOS:
+                  raise HTTPException(404, "Todo not found")
+              return TODOS[tid]
+      ''')
+      TESTS = textwrap.dedent('''
+          import pytest
+          from fastapi.testclient import TestClient
+          from todo_app import app
+
+          @pytest.fixture
+          def client():
+              with TestClient(app) as c:
+                  yield c
+
+          def test_create_and_fetch(client):
+              r = client.post("/todos", json={"title": "Write tests"})
+              assert r.status_code == 201
+              assert client.get(f"/todos/{r.json()['id']}").json()["title"] == "Write tests"
+
+          def test_404(client):
+              assert client.get("/todos/999").status_code == 404
+
+          @pytest.mark.parametrize("body", [{}, {"title": ""}, {"title": 123}])
+          def test_validation(client, body):
+              assert client.post("/todos", json=body).status_code == 422
+      ''')
+
+      app = FastAPI()
+
+      @app.get("/run-tests")
+      def run_tests():
+          Path("todo_app.py").write_text(APP)
+          Path("test_todos.py").write_text(TESTS)
+          out = subprocess.run([sys.executable, "-m", "pytest", "-v", "--no-header", "-p", "no:cacheprovider", "test_todos.py"],
+                               capture_output=True, text=True, env={"PYTHONPATH": ".", "PATH": "/usr/bin:/bin"})
+          return {"exit_code": out.returncode, "output": out.stdout.splitlines()[-9:]}
+      ```
+
+      ```tip
+      `{"title": 123}` fails validation — a number is not coerced to a string. Change the
+      expected status in the parametrized test to 201 to watch a test fail.
+      ```
+
+      ## WebSockets
+
+      ```python
+      def test_ws_echo(client):
+          with client.websocket_connect("/ws/echo") as ws:
+              ws.send_json({"msg": "hi"})
+              assert ws.receive_json() == {"msg": "hi"}
+      ```
+
+      ## Async tests with httpx
+
+      If your test itself must `await` things (e.g. an async DB fixture), use `httpx.AsyncClient`
+      with `ASGITransport`:
+
+      ```python
+      import pytest
+      from httpx import ASGITransport, AsyncClient
+
+      @pytest.mark.anyio
+      async def test_root_async():
+          async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+              r = await ac.get("/")
+          assert r.status_code == 200
+      ```
+
+      ```check
+      Q: Your app loads a model in lifespan, but in tests app.state.model is missing. Why?
+      - TestClient can't access app.state
+      * The client was created without `with TestClient(app) as c:` so lifespan never ran
+      - Models can't be tested
+      - pytest skips lifespan by default for all clients
+      > The context manager triggers startup and shutdown.
+      ```
+
+      ```flashcards
+      TestClient(app) :: Calls the ASGI app in-process with an httpx-like API
+      json= / data= / files= :: Send JSON, form fields or multipart files
+      with TestClient(app) as c :: Also runs lifespan startup/shutdown
+      auth_headers fixture :: Logs in once and returns the Authorization header
+      websocket_connect :: Open a WebSocket in tests
+      ASGITransport + AsyncClient :: Async alternative for async tests
+      ```
+
+    quiz:
+      - q: "Does TestClient need a running Uvicorn server?"
+        options: ["Yes", "No — it calls the ASGI app in-process", "Only for POST", "Only in CI"]
+        answer: 1
+        explain: "That's why it's fast."
+      - q: "How do you send form fields with TestClient?"
+        options: ["json=", "data=", "form=", "params="]
+        answer: 1
+        explain: "data= sends application/x-www-form-urlencoded."
+      - q: "How do you upload a file?"
+        options: ["client.post(url, file='a.txt')", "client.post(url, files={'file': ('a.txt', b'hi', 'text/plain')})", "client.upload()", "data=open(...)"]
+        answer: 1
+        explain: "files= sends multipart/form-data."
+      - q: "What should you usually assert first?"
+        options: ["Response time", "The status code", "Header order", "Nothing"]
+        answer: 1
+        explain: "It's the core contract of the endpoint."
+      - q: "Why test unhappy paths (404, 401, 422)?"
+        options: ["They're optional", "Error handling is where many bugs hide", "To slow down CI", "They're easier"]
+        answer: 1
+        explain: "Missing checks are classic bugs."
+      - q: "What does `with TestClient(app) as c:` add?"
+        options: ["Nothing", "Runs lifespan startup and shutdown", "Starts a real server", "Enables HTTPS"]
+        answer: 1
+        explain: "Needed when startup populates state."
+      - q: "What's a good way to reuse a logged-in user across tests?"
+        options: ["Hard-code a token", "An auth_headers fixture that registers/logs in and returns headers", "Disable auth in production", "Global variables"]
+        answer: 1
+        explain: "Or override get_current_user (next section)."
+      - q: "How do you test a WebSocket endpoint?"
+        options: ["You can't", "with client.websocket_connect('/ws') as ws: ...", "Using requests", "Only with a browser"]
+        answer: 1
+        explain: "TestClient supports WebSockets."
+      - q: "When would you use httpx.AsyncClient with ASGITransport?"
+        options: ["Never", "When the test itself must await async code", "For sync apps only", "For load testing"]
+        answer: 1
+        explain: "Async tests need an async client."
+      - q: "After DELETE /todos/1 returns 204, what extra assertion makes the test stronger?"
+        options: ["None", "GET /todos/1 now returns 404", "The server is still up", "The body is empty JSON"]
+        answer: 1
+        explain: "Verify the side effect, not just the status."
+
+  - slug: dependency-overrides
+    title: Dependency Overrides
+    summary: Swap auth, settings and external services for fakes; clean up reliably; mocks vs fakes.
+    minutes: 18
+    content: |
+      # Dependency overrides 🔁
+
+      Your endpoints depend on things you don't want in tests: a real login flow, production
+      settings, a payment provider, an email service. Because FastAPI resolves dependencies for you,
+      it can also **replace** them:
+
+      ```python
+      app.dependency_overrides[original_dependency] = replacement
+      ```
+
+      Every endpoint that `Depends(original_dependency)` — directly or through sub-dependencies —
+      now gets `replacement` instead. The replacement can itself declare parameters and dependencies.
+
+      ## 1. Skip authentication
+
+      ```python
+      from app.security import get_current_user
+
+      def fake_admin():
+          return User(id=1, username="test-admin", role="admin")
+
+      def test_admin_can_list_users(client):
+          app.dependency_overrides[get_current_user] = fake_admin
+          r = client.get("/admin/users")
+          assert r.status_code == 200
+      ```
+
+      Test the *auth itself* separately (wrong token → 401) — overrides are for testing **other**
+      behaviour without logging in every time.
+
+      ## 2. Swap settings
+
+      ```python
+      def test_small_page_size(client):
+          app.dependency_overrides[get_settings] = lambda: Settings(max_page_size=2)
+          assert client.get("/bookmarks?limit=3", headers=KEY).status_code == 400
+      ```
+
+      ## 3. Fake external services
+
+      ```python
+      class FakeEmailService:
+          def __init__(self):
+              self.sent: list[tuple[str, str]] = []
+          def send(self, to: str, subject: str) -> None:
+              self.sent.append((to, subject))
+
+      def test_registration_sends_welcome_email(client):
+          fake = FakeEmailService()
+          app.dependency_overrides[get_email_service] = lambda: fake
+          client.post("/auth/register", json={...})
+          assert fake.sent == [("ann@example.com", "Welcome!")]
+      ```
+
+      A **fake** is a small working implementation you can inspect. It's usually clearer than a
+      `Mock` with dozens of `assert_called_with` lines.
+
+      ## 4. Always clean up
+
+      Overrides are global to the `app` object — forget to clear them and they leak into the next
+      test. Put cleanup in a fixture:
+
+      ```python
+      @pytest.fixture
+      def client():
+          with TestClient(app) as c:
+              yield c
+          app.dependency_overrides.clear()      # teardown: runs even if the test failed
+      ```
+
+      ## See an override in action
+
+      ```playground
+      GET /demo
+      ---
+      from typing import Annotated
+      from fastapi import Depends, FastAPI, Header, HTTPException
+
+      app = FastAPI()
+
+      def get_current_user(authorization: Annotated[str | None, Header()] = None):
+          if authorization != "Bearer real-token":
+              raise HTTPException(401, "Not authenticated")
+          return {"username": "real-user", "role": "user"}
+
+      @app.get("/me")
+      def me(user: Annotated[dict, Depends(get_current_user)]):
+          return user
+
+      @app.get("/demo")
+      def demo():
+          from fastapi.testclient import TestClient
+          c = TestClient(app)
+          before = c.get("/me").status_code
+          app.dependency_overrides[get_current_user] = lambda: {"username": "fake-admin", "role": "admin"}
+          during = c.get("/me").json()
+          app.dependency_overrides.clear()
+          after = c.get("/me").status_code
+          return {"without_override": before, "with_override": during, "after_clear": after}
+      ```
+
+      ## 5. `monkeypatch` and mocks for non-dependencies
+
+      Not everything is a dependency. For module-level functions or env vars use pytest's
+      `monkeypatch` (auto-reverted after each test):
+
+      ```python
+      def test_uses_env(monkeypatch):
+          monkeypatch.setenv("APP_ENVIRONMENT", "test")
+          monkeypatch.setattr("app.services.payments.charge", lambda amount: {"status": "ok"})
+      ```
+
+      For outbound HTTP calls made with httpx, libraries like **respx** intercept requests so tests
+      never touch the network.
+
+      ```info
+      Design tip: if something is hard to override, make it a dependency. Code written for DI is
+      code written for testing.
+      ```
+
+      ```check
+      Q: Test A sets app.dependency_overrides[get_current_user] but never clears it. What happens to test B?
+      - Nothing, overrides are per test
+      * Test B also gets the fake user — overrides are global on the app object
+      - pytest raises an error
+      - The override is cleared automatically after one request
+      > Clear overrides in a fixture's teardown.
+      ```
+
+      ```flashcards
+      app.dependency_overrides[dep] = fake :: Replace a dependency for every endpoint using it
+      dependency_overrides.clear() :: Remove all overrides — do it in teardown
+      Fake :: Small working implementation you can inspect in tests
+      Mock :: Object recording calls; assert how it was used
+      monkeypatch :: pytest fixture to patch attributes/env vars, auto-reverted
+      respx :: Mocks httpx requests in tests
+      ```
+
+    quiz:
+      - q: "How do you replace get_current_user in tests?"
+        options: ["Edit the source", "app.dependency_overrides[get_current_user] = fake_user", "monkeypatch the router", "Set an env var"]
+        answer: 1
+        explain: "Overrides apply wherever the dependency is used."
+      - q: "Does an override also apply when the dependency is used as a sub-dependency?"
+        options: ["No", "Yes — anywhere in the dependency graph", "Only in routers", "Only for async"]
+        answer: 1
+        explain: "FastAPI swaps it during resolution."
+      - q: "Why clear overrides in a fixture teardown?"
+        options: ["Speed", "They're global on the app and would leak into later tests", "pytest requires it", "Memory"]
+        answer: 1
+        explain: "Keep tests isolated."
+      - q: "What's a fake?"
+        options: ["A failing test", "A small working implementation (e.g. in-memory email outbox) used in tests", "A skipped test", "A production stub"]
+        answer: 1
+        explain: "Fakes are easy to inspect."
+      - q: "If you override auth everywhere, what must you still test?"
+        options: ["Nothing", "The real auth behaviour (401 on missing/bad tokens) separately", "Only the docs", "The database driver"]
+        answer: 1
+        explain: "Don't leave the real dependency untested."
+      - q: "Which pytest fixture patches env vars and attributes and undoes it automatically?"
+        options: ["tmp_path", "monkeypatch", "capsys", "request"]
+        answer: 1
+        explain: "monkeypatch.setenv / setattr."
+      - q: "Can a replacement dependency declare its own parameters?"
+        options: ["No", "Yes — FastAPI resolves them like any dependency", "Only query params", "Only headers"]
+        answer: 1
+        explain: "It's resolved normally."
+      - q: "How do you override settings for one test?"
+        options: ["Edit .env", "app.dependency_overrides[get_settings] = lambda: Settings(max_page_size=2)", "Restart pytest", "Global variable"]
+        answer: 1
+        explain: "Settings as a dependency make this trivial."
+      - q: "Which library intercepts outgoing httpx requests in tests?"
+        options: ["respx", "pytest-cov", "uvicorn", "alembic"]
+        answer: 0
+        explain: "respx mocks httpx routes."
+      - q: "What's the design lesson of dependency overrides?"
+        options: ["Avoid DI", "If something is hard to replace in tests, make it a dependency", "Use globals", "Test only in production"]
+        answer: 1
+        explain: "DI-friendly code is test-friendly code."
+
+  - slug: test-databases
+    title: Test Databases
+    summary: In-memory SQLite with StaticPool, per-test isolation, transactional rollbacks, factories and Postgres in CI.
+    minutes: 20
+    content: |
+      # Test databases 🗄️🧪
+
+      Tests that touch your real `app.db` are slow, order-dependent and dangerous. Each test should
+      start from a **known, isolated** database.
+
+      ## Strategy 1: in-memory SQLite per test
+
+      ```python
+      # tests/conftest.py
+      import pytest
+      from fastapi.testclient import TestClient
+      from sqlalchemy import create_engine
+      from sqlalchemy.orm import sessionmaker
+      from sqlalchemy.pool import StaticPool
+
+      from app.main import app, Base, get_db
+
+      @pytest.fixture
+      def db_session():
+          engine = create_engine(
+              "sqlite://",                                   # in-memory
+              connect_args={"check_same_thread": False},
+              poolclass=StaticPool,                          # ONE shared connection
+          )
+          Base.metadata.create_all(engine)
+          TestingSession = sessionmaker(bind=engine, expire_on_commit=False)
+          session = TestingSession()
+          yield session
+          session.close()
+          engine.dispose()                                   # memory freed, DB gone
+
+      @pytest.fixture
+      def client(db_session):
+          app.dependency_overrides[get_db] = lambda: db_session
+          with TestClient(app) as c:
+              yield c
+          app.dependency_overrides.clear()
+      ```
+
+      ```steps
+      ## Why `sqlite://`
+      No file — the database lives in memory and vanishes with the engine.
+      ## Why `StaticPool`
+      Each new connection to an in-memory SQLite DB is a *different, empty* database. StaticPool reuses one connection so your tables are always there.
+      ## Why `check_same_thread=False`
+      TestClient runs sync endpoints in worker threads.
+      ## Why override `get_db`
+      Every endpoint now uses the test session instead of the real one.
+      ```
+
+      ## Strategy 2: transactional rollback (fast with real Postgres)
+
+      Create the schema **once per session**, then wrap each test in a transaction that is rolled
+      back:
+
+      ```python
+      @pytest.fixture(scope="session")
+      def engine():
+          eng = create_engine(TEST_DATABASE_URL)
+          Base.metadata.create_all(eng)
+          yield eng
+          Base.metadata.drop_all(eng)
+
+      @pytest.fixture
+      def db_session(engine):
+          connection = engine.connect()
+          transaction = connection.begin()
+          session = Session(bind=connection, join_transaction_mode="create_savepoint")
+          yield session
+          session.close()
+          transaction.rollback()          # undo everything this test did
+          connection.close()
+      ```
+
+      ## Strategy 3: real Postgres in CI
+
+      SQLite differs from Postgres (types, JSON, case sensitivity, constraints). Run your suite
+      against Postgres too — a `services: postgres` container in GitHub Actions (module 10) or
+      **testcontainers** (`PostgresContainer("postgres:16")`) started from a session fixture.
+
+      | Strategy | Speed | Realism | Use for |
+      |---|---|---|---|
+      | in-memory SQLite + StaticPool | ⚡⚡⚡ | medium | most API tests |
+      | transactional rollback on Postgres | ⚡⚡ | high | DB-heavy suites |
+      | fresh Postgres container | ⚡ | highest | CI / integration |
+
+      ## Test data factories
+
+      Building objects by hand in every test is noisy. A tiny factory helps:
+
+      ```python
+      @pytest.fixture
+      def make_todo(db_session):
+          def _make(title="Todo", done=False):
+              todo = Todo(title=title, done=done)
+              db_session.add(todo)
+              db_session.commit()
+              return todo
+          return _make
+
+      def test_filter_done(client, make_todo):
+          make_todo("a", done=True)
+          make_todo("b", done=False)
+          r = client.get("/todos", params={"done": True})
+          assert [t["title"] for t in r.json()] == ["a"]
+      ```
+
+      (Libraries like **factory_boy** and **polyfactory** generalise this.)
+
+      ## Prove isolation
+
+      ```playground
+      GET /run-tests
+      ---
+      import subprocess, sys, textwrap
+      from pathlib import Path
+      from fastapi import FastAPI
+
+      CONFTEST = textwrap.dedent('''
+          import pytest
+          from sqlalchemy import create_engine, String
+          from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+          from sqlalchemy.pool import StaticPool
+
+          class Base(DeclarativeBase): pass
+          class Todo(Base):
+              __tablename__ = "todos"
+              id: Mapped[int] = mapped_column(primary_key=True)
+              title: Mapped[str] = mapped_column(String(100))
+
+          @pytest.fixture
+          def db():
+              engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+              Base.metadata.create_all(engine)
+              s = sessionmaker(bind=engine)()
+              yield s
+              s.close(); engine.dispose()
+      ''')
+      TESTS = textwrap.dedent('''
+          from conftest import Todo
+
+          def test_first_adds_two(db):
+              db.add_all([Todo(title="a"), Todo(title="b")]); db.commit()
+              assert db.query(Todo).count() == 2
+
+          def test_second_starts_empty(db):
+              assert db.query(Todo).count() == 0     # isolation!
+      ''')
+
+      app = FastAPI()
+
+      @app.get("/run-tests")
+      def run_tests():
+          Path("conftest.py").write_text(CONFTEST)
+          Path("test_isolation.py").write_text(TESTS)
+          out = subprocess.run([sys.executable, "-m", "pytest", "-v", "--no-header", "-p", "no:cacheprovider", "test_isolation.py"],
+                               capture_output=True, text=True, env={"PYTHONPATH": ".", "PATH": "/usr/bin:/bin"})
+          return {"exit_code": out.returncode, "output": out.stdout.splitlines()[-5:]}
+      ```
+
+      ```warning
+      Don't create the in-memory engine without `StaticPool` — you'll get
+      `no such table: todos` because each connection sees its own empty database.
+      ```
+
+      ```check
+      Q: Your in-memory SQLite tests randomly fail with 'no such table'. What's missing?
+      - pytest-asyncio
+      * poolclass=StaticPool so every connection shares the same in-memory database
+      - A bigger timeout
+      - Alembic
+      > Each new connection to sqlite:// is a brand-new empty DB.
+      ```
+
+      ```flashcards
+      sqlite:// :: In-memory SQLite database that disappears with the engine
+      StaticPool :: Reuse one connection so the in-memory DB persists across sessions
+      Override get_db :: Point every endpoint at the test session
+      Transactional rollback :: Wrap each test in a transaction and roll it back
+      testcontainers :: Start real databases in Docker from tests
+      Factory fixture :: Fixture returning a function that builds test objects
+      ```
+
+    quiz:
+      - q: "What URL creates an in-memory SQLite database?"
+        options: ["sqlite:///memory", "sqlite://", "memory://", "sqlite:///./test.db"]
+        answer: 1
+        explain: "No path means in-memory."
+      - q: "Why is StaticPool needed with in-memory SQLite?"
+        options: ["Speed", "So all sessions share one connection — otherwise each sees an empty DB", "Thread safety for Postgres", "To enable async"]
+        answer: 1
+        explain: "Each connection to sqlite:// is a new database."
+      - q: "How do endpoints start using the test database?"
+        options: ["Edit DATABASE_URL in main.py", "app.dependency_overrides[get_db] = test session provider", "Restart the app", "Use a different router"]
+        answer: 1
+        explain: "Override the session dependency."
+      - q: "Why does each test need an isolated database?"
+        options: ["Disk space", "So tests don't depend on each other's data or order", "pytest requires it", "Faster imports"]
+        answer: 1
+        explain: "Order-dependent tests are flaky."
+      - q: "What does the transactional-rollback strategy do?"
+        options: ["Drops the DB after each test", "Runs each test inside a transaction that is rolled back afterwards", "Uses SQLite only", "Disables commits"]
+        answer: 1
+        explain: "Fast cleanup with a real database."
+      - q: "Why also run tests against real Postgres?"
+        options: ["SQLite is slower", "SQLite differs in types and behaviour; production bugs can hide", "Postgres is required for pytest", "No reason"]
+        answer: 1
+        explain: "Catch dialect-specific issues."
+      - q: "What is a factory fixture?"
+        options: ["A Docker image", "A fixture returning a function that creates test objects with defaults", "A Pydantic model", "A pytest plugin"]
+        answer: 1
+        explain: "Keeps tests short and readable."
+      - q: "What's the benefit of a session-scoped engine fixture?"
+        options: ["Isolation", "Create the schema once for the whole run (faster)", "Async support", "Coverage"]
+        answer: 1
+        explain: "Combine with per-test rollback for isolation."
+      - q: "Which library starts real Postgres containers from tests?"
+        options: ["testcontainers", "respx", "alembic", "black"]
+        answer: 0
+        explain: "testcontainers-python."
+      - q: "An in-memory test DB is created with the default pool. What error is typical?"
+        options: ["ImportError", "no such table", "422", "Timeout"]
+        answer: 1
+        explain: "A different connection sees no tables."
+
+project:
+  title: Bulletproof the Todo API
+  summary: You are given a working Todo API. Write a test suite good enough to catch five planted bugs.
+  deliverable: Upload a `.zip` containing the unchanged `app/` package plus your `tests/` folder.
+  entrypoint: app/main.py
+  pass_mark: 70
+  starter_files:
+    app/__init__.py: ""
+    app/main.py: |
+      from typing import Annotated
+
+      from fastapi import Depends, FastAPI, Header, HTTPException
+      from pydantic import BaseModel, ConfigDict, Field
+      from sqlalchemy import String, create_engine, select
+      from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+
+      DATABASE_URL = "sqlite:///./todos.db"
+      API_TOKEN = "secret-token"
+
+      engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+      SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+
+      class Base(DeclarativeBase):
+          pass
+
+
+      class Todo(Base):
+          __tablename__ = "todos"
+          id: Mapped[int] = mapped_column(primary_key=True)
+          title: Mapped[str] = mapped_column(String(100))
+          done: Mapped[bool] = mapped_column(default=False)
+
+
+      Base.metadata.create_all(engine)
+
+
+      def get_db():
+          db = SessionLocal()
+          try:
+              yield db
+          finally:
+              db.close()
+
+
+      def verify_token(x_token: Annotated[str | None, Header()] = None):
+          if x_token != API_TOKEN:
+              raise HTTPException(status_code=401, detail="Invalid token")
+
+
+      class TodoIn(BaseModel):
+          title: str = Field(min_length=1, max_length=100)
+
+
+      class TodoUpdate(BaseModel):
+          title: str | None = Field(default=None, max_length=100)
+          done: bool | None = None
+
+
+      class TodoOut(BaseModel):
+          model_config = ConfigDict(from_attributes=True)
+          id: int
+          title: str
+          done: bool
+
+
+      app = FastAPI(title="Todo API")
+      DB = Annotated[Session, Depends(get_db)]
+
+
+      def get_todo_or_404(db: Session, todo_id: int) -> Todo:
+          todo = db.get(Todo, todo_id)
+          if todo is None:
+              raise HTTPException(status_code=404, detail="Todo not found")
+          return todo
+
+
+      @app.post("/todos", response_model=TodoOut, status_code=201, dependencies=[Depends(verify_token)])
+      def create_todo(body: TodoIn, db: DB):
+          todo = Todo(title=body.title)
+          db.add(todo)
+          db.commit()
+          db.refresh(todo)
+          return todo
+
+
+      @app.get("/todos", response_model=list[TodoOut])
+      def list_todos(db: DB, done: bool | None = None):
+          stmt = select(Todo).order_by(Todo.id)
+          if done is not None:
+              stmt = stmt.where(Todo.done == done)
+          return db.scalars(stmt).all()
+
+
+      @app.get("/todos/{todo_id}", response_model=TodoOut)
+      def get_todo(todo_id: int, db: DB):
+          return get_todo_or_404(db, todo_id)
+
+
+      @app.patch("/todos/{todo_id}", response_model=TodoOut, dependencies=[Depends(verify_token)])
+      def update_todo(todo_id: int, body: TodoUpdate, db: DB):
+          todo = get_todo_or_404(db, todo_id)
+          for field, value in body.model_dump(exclude_unset=True).items():
+              setattr(todo, field, value)
+          db.commit()
+          db.refresh(todo)
+          return todo
+
+
+      @app.delete("/todos/{todo_id}", status_code=204, dependencies=[Depends(verify_token)])
+      def delete_todo(todo_id: int, db: DB):
+          todo = get_todo_or_404(db, todo_id)
+          db.delete(todo)
+          db.commit()
+  brief: |
+    ## 🧪 The mission
+
+    This time **you don't write the API — you write the tests.** The starter code below is a
+    working Todo API (SQLAlchemy + SQLite, token auth via the `X-Token` header). Your job: a test
+    suite strong enough that **any of five realistic bugs would make it fail.**
+
+    The grader will:
+    1. run your suite against the **original** app — it must pass;
+    2. plant **one bug at a time** into `app/main.py` and run your suite again — it must now **fail**.
+
+    You don't know exactly which bugs will be planted — so test the API's whole contract.
+
+    ## 📁 What to upload (zip)
+    ```text
+    todo-tests/
+    ├── app/
+    │   ├── __init__.py
+    │   └── main.py          # the starter app — DO NOT MODIFY
+    └── tests/
+        ├── __init__.py      # optional
+        ├── conftest.py      # fixtures: test DB, client, auth headers
+        └── test_todos.py    # at least 8 tests
+    ```
+
+    ## ✅ Requirements for your suite
+    1. **At least 8 passing tests** (`pytest` from the project root, `from app.main import app`).
+    2. A **`tests/conftest.py`** with `@pytest.fixture`s.
+    3. A **test database**: an in-memory SQLite engine (`StaticPool`) or a `tmp_path` file — never the
+       real `todos.db` — wired in with **`app.dependency_overrides[get_db]`**.
+    4. Tests that pin down the API's contract:
+
+    | Endpoint | Contract |
+    |---|---|
+    | `POST /todos` | needs header `X-Token: secret-token` (else **401**); body `{title}` 1–100 chars (else **422**); returns **201** `{id, title, done: false}` |
+    | `GET /todos` | list ordered by id; optional `?done=true/false` filter |
+    | `GET /todos/{id}` | the todo, or **404** |
+    | `PATCH /todos/{id}` | token required; partial update of `title` / `done` |
+    | `DELETE /todos/{id}` | token required; **204**, then the todo is gone |
+
+    ## 💡 Hints
+    - Check status codes **and** bodies **and** side effects (after DELETE, GET → 404).
+    - Test both "with token" and "without token".
+    - Test boundaries: empty title, unknown ids, filters.
+
+    ## 🏁 Grading
+    Suite & structure 45 pts + 5 planted bugs × 11 pts. Pass mark **70**.
+  criteria:
+    - id: suite
+      title: "Your suite passes on the original app with ≥ 8 tests"
+      type: pytest
+      category: Suite
+      points: 15
+      min_tests: 8
+    - id: conftest
+      title: "tests/conftest.py defines pytest fixtures"
+      type: static
+      category: Fixtures
+      points: 10
+      files: [tests/conftest.py]
+      patterns: ['@pytest\.fixture']
+    - id: overrides
+      title: "Uses app.dependency_overrides"
+      type: static
+      category: Dependency overrides
+      points: 10
+      patterns: ['dependency_overrides\s*\[']
+    - id: test-db
+      title: "Uses an isolated test database for get_db"
+      type: static
+      category: Test database
+      points: 10
+      patterns: ['get_db']
+      any: ['StaticPool', 'sqlite://["'']', 'tmp_path']
+      hint: "Override get_db with a session bound to an in-memory SQLite engine (StaticPool) or a tmp_path file."
+    - id: bug-status
+      title: "Catches bug: POST /todos returns 200 instead of 201"
+      type: pytest
+      category: Planted bugs
+      points: 11
+      mutation: {file: app/main.py, replace: "status_code=201", with: "status_code=200"}
+    - id: bug-404
+      title: "Catches bug: missing todo no longer returns 404"
+      type: pytest
+      category: Planted bugs
+      points: 11
+      mutation: {file: app/main.py, replace: 'raise HTTPException(status_code=404, detail="Todo not found")', with: "return todo"}
+    - id: bug-auth
+      title: "Catches bug: token check disabled"
+      type: pytest
+      category: Planted bugs
+      points: 11
+      mutation: {file: app/main.py, replace: "if x_token != API_TOKEN:", with: "if False:"}
+    - id: bug-validation
+      title: "Catches bug: empty titles accepted"
+      type: pytest
+      category: Planted bugs
+      points: 11
+      mutation: {file: app/main.py, replace: "title: str = Field(min_length=1, max_length=100)", with: "title: str = Field(max_length=100)"}
+    - id: bug-delete
+      title: "Catches bug: DELETE doesn't actually delete"
+      type: pytest
+      category: Planted bugs
+      points: 11
+      mutation: {file: app/main.py, replace: "db.delete(todo)", with: "pass"}

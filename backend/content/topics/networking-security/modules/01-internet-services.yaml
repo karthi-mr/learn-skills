@@ -1,0 +1,475 @@
+slug: internet-services
+title: "Internet Services & Troubleshooting"
+subtitle: DNS resolution, record types and TTLs; HTTP methods, status codes, headers and cookies; DHCP, NAT and how BGP glues the internet together; and a bottom-up troubleshooting toolkit (ping, traceroute, dig, curl, ss, tcpdump)
+icon: globe
+color: "#06b6d4"
+description: >
+  Most "the internet is down" moments are really DNS, HTTP, NAT or routing problems — and the 2021 Facebook outage
+  shows a single BGP change can take a giant offline. Learn how these services work, read their output like an
+  engineer, and debug methodically from the bottom of the stack up.
+outcomes:
+  - Explain DNS resolution, common record types and TTL caching
+  - Read HTTP requests and responses — methods, status codes, headers, cookies
+  - Describe DHCP, NAT and BGP and how they shape connectivity
+  - Troubleshoot with ping, traceroute, dig, curl, ss and packet captures
+
+sections:
+  - slug: dns
+    title: "DNS: The Internet's Phone Book"
+    summary: Recursive resolvers, root/TLD/authoritative servers, A/AAAA/CNAME/MX/TXT/NS records, TTLs and caching, and DNS failures in the real world.
+    minutes: 16
+    content: |
+      # DNS 📖
+
+      ```definition
+      **DNS** turns names (`shop.example.com`) into IP addresses. Your device asks a **recursive resolver** (your ISP's,
+      or `1.1.1.1` / `8.8.8.8`), which walks the hierarchy — **root** → **TLD** (`.com`) → the domain's
+      **authoritative** server — and **caches** the answer for its **TTL** (time to live, in seconds).
+      ```
+
+      | Record | Maps | Example |
+      |---|---|---|
+      | **A** / **AAAA** | name → IPv4 / IPv6 | `shop.example.com → 203.0.113.10` |
+      | **CNAME** | name → another name (alias) | `www → shop.cdn-provider.net` |
+      | **MX** | domain → mail servers | `example.com → mail.example.com (priority 10)` |
+      | **TXT** | text (SPF, DKIM, domain verification) | `v=spf1 include:_spf.google.com -all` |
+      | **NS** | domain → its authoritative name servers | `ns1.dnsprovider.com` |
+
+      ```text
+      $ dig shop.example.com +noall +answer
+      shop.example.com.        300  IN  CNAME  shop.cdn-provider.net.
+      shop.cdn-provider.net.    60  IN  A      203.0.113.10
+      ```
+
+      ```example
+      **When DNS breaks, "everything" breaks.** In October 2016 the **Mirai** botnet — hundreds of thousands of hacked
+      cameras and routers — flooded DNS provider **Dyn**, and Twitter, Netflix, GitHub and Reddit became unreachable
+      for many users even though their servers were fine. The joke "it's always DNS" exists for a reason; big sites now
+      use multiple DNS providers.
+      ```
+
+      ```recognize
+      Planning a migration? **Lower the TTL** (e.g. 3600 → 60) a day before changing the record, so caches expire
+      quickly after the switch; raise it again afterwards.
+      ```
+
+      ```check
+      Q: An A record has TTL 300. You change its IP. How long may some users still get the old IP?
+      - Forever
+      * Up to about 300 seconds (5 minutes) from when their resolver cached it
+      - 0 seconds
+      - 300 days
+      > Caches honour the TTL.
+      ```
+
+    quiz:
+      - q: "DNS primarily translates..."
+        options: ["IP to MAC", "Domain names to IP addresses", "Ports to services", "HTTP to HTTPS"]
+        answer: 1
+        explain: "Phone book."
+      - q: "An A record maps a name to..."
+        options: ["An IPv6 address", "An IPv4 address", "Another name", "Mail servers"]
+        answer: 1
+        explain: "AAAA is IPv6."
+      - q: "A CNAME record..."
+        options: ["Stores text", "Points one name to another name", "Lists mail servers", "Sets the TTL"]
+        answer: 1
+        explain: "Alias."
+      - q: "MX records are used for..."
+        options: ["Websites", "Email delivery", "SSH", "VPNs"]
+        answer: 1
+        explain: "Mail exchangers."
+      - q: "TTL in DNS means..."
+        options: ["Time to login", "How long resolvers may cache the answer", "Total transfer limit", "Packet hops"]
+        answer: 1
+        explain: "Seconds of caching."
+      - q: "Who answers definitively for a domain?"
+        options: ["The root server", "The domain's authoritative name server", "Your browser", "The CDN"]
+        answer: 1
+        explain: "Authoritative."
+      - q: "SPF and DKIM are published as..."
+        options: ["A records", "TXT records", "CNAME records", "PTR records"]
+        answer: 1
+        explain: "Email authentication."
+      - q: "The 2016 Dyn attack disrupted big sites because..."
+        options: ["Their servers were hacked", "Their DNS provider was overwhelmed so names couldn't be resolved", "BGP was hijacked", "TLS expired"]
+        answer: 1
+        explain: "DDoS on DNS."
+      - q: "Before migrating a site to new servers you should..."
+        options: ["Raise the TTL", "Lower the TTL in advance", "Delete the record", "Use a CNAME to localhost"]
+        answer: 1
+        explain: "Fast cut-over."
+      - q: "1.1.1.1 and 8.8.8.8 are..."
+        options: ["Root servers", "Public recursive DNS resolvers", "Mail servers", "Gateways"]
+        answer: 1
+        explain: "Cloudflare and Google."
+
+  - slug: http
+    title: "HTTP & HTTPS in Practice"
+    summary: Requests and responses, methods, status code classes, important headers, cookies and sessions, redirects, and HTTPS vs HTTP.
+    minutes: 16
+    content: |
+      # HTTP & HTTPS 🌐
+
+      ```definition
+      **HTTP** is request/response: a **method** (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`), a path, **headers** and an
+      optional body; the server answers with a **status code**, headers and a body. **HTTPS** is HTTP inside **TLS**
+      (Module 4) — encrypted and authenticated. HTTP is stateless; **cookies** let servers remember sessions.
+      ```
+
+      | Status | Meaning | Real example |
+      |---|---|---|
+      | 2xx | success | `200 OK`, `201 Created` |
+      | 3xx | redirect | `301 Moved Permanently`, `302/307` temporary, `304 Not Modified` |
+      | 4xx | client error | `400` bad request, **`401` not authenticated**, **`403` authenticated but not allowed**, `404`, `429` too many requests |
+      | 5xx | server error | `500` bug, `502 Bad Gateway`, `503` unavailable, `504` gateway timeout |
+
+      ```text
+      $ curl -sI https://shop.example.com/old-page
+      HTTP/2 301
+      location: https://shop.example.com/new-page
+      strict-transport-security: max-age=31536000; includeSubDomains
+      set-cookie: session=abc123; Secure; HttpOnly; SameSite=Lax
+      cache-control: max-age=3600
+      ```
+
+      ```example
+      **502 vs 500 at 3 a.m.** A `500` means your application threw an error. A `502 Bad Gateway` from Nginx or a cloud
+      load balancer means the proxy couldn't get a valid response from your app at all — it crashed, isn't
+      listening, or the port is wrong. A `504` means the app was too slow. The status code tells the on-call engineer
+      which layer to look at first.
+      ```
+
+      ```recognize
+      Cookie flags matter for security: `Secure` (HTTPS only), `HttpOnly` (JavaScript can't read it — blunts XSS
+      session theft), `SameSite` (limits cross-site sending — blunts CSRF). `Strict-Transport-Security` (HSTS) tells
+      browsers to always use HTTPS.
+      ```
+
+      ```check
+      Q: A logged-in user requests the admin page but isn't an admin. Which status is correct?
+      - 401
+      * 403
+      - 404
+      - 500
+      > 401 = who are you? 403 = I know who you are, and no.
+      ```
+
+    quiz:
+      - q: "Which method is meant to create a resource?"
+        options: ["GET", "POST", "DELETE", "HEAD"]
+        answer: 1
+        explain: "POST (or PUT to a known URL)."
+      - q: "2xx status codes mean..."
+        options: ["Redirect", "Success", "Client error", "Server error"]
+        answer: 1
+        explain: "OK family."
+      - q: "`301` means..."
+        options: ["Not found", "Moved permanently (redirect)", "Server error", "Unauthorized"]
+        answer: 1
+        explain: "Permanent redirect."
+      - q: "`401` vs `403`:"
+        options: ["Same", "401 = not authenticated; 403 = authenticated but not allowed", "403 = not found", "401 = server error"]
+        answer: 1
+        explain: "AuthN vs AuthZ."
+      - q: "`429` means..."
+        options: ["Payment required", "Too many requests (rate limited)", "Gone", "Conflict"]
+        answer: 1
+        explain: "Rate limiting."
+      - q: "A `502 Bad Gateway` usually points to..."
+        options: ["The browser", "The upstream app behind the proxy not responding correctly", "DNS TTL", "The user's password"]
+        answer: 1
+        explain: "Proxy ↔ app problem."
+      - q: "The `HttpOnly` cookie flag..."
+        options: ["Allows HTTP only", "Prevents JavaScript from reading the cookie", "Encrypts the cookie", "Expires it"]
+        answer: 1
+        explain: "XSS defence."
+      - q: "HSTS tells browsers to..."
+        options: ["Cache forever", "Always use HTTPS for the site", "Block cookies", "Use HTTP/1.0"]
+        answer: 1
+        explain: "Strict-Transport-Security."
+      - q: "HTTP is stateless, so sessions are usually kept with..."
+        options: ["IP addresses only", "Cookies or tokens", "DNS", "Ports"]
+        answer: 1
+        explain: "Session identifiers."
+      - q: "`304 Not Modified` lets the browser..."
+        options: ["Delete cache", "Reuse its cached copy", "Retry later", "Log in"]
+        answer: 1
+        explain: "Caching."
+
+  - slug: dhcp-nat-bgp
+    title: "DHCP, NAT & BGP: How You Get Online"
+    summary: DHCP leases, NAT and port forwarding behind one public IP, CGNAT, and BGP routing between networks — with hijacks and the Facebook outage.
+    minutes: 16
+    content: |
+      # DHCP, NAT & BGP 🛰️
+
+      ```definition
+      - **DHCP** hands a joining device its IP address, subnet mask, **default gateway** and **DNS servers** (a lease).
+      - **NAT** (network address translation) lets many private devices share **one public IP**: the router rewrites
+        source addresses/ports on the way out and maps replies back. Inbound connections need **port forwarding**.
+      - **BGP** is how the ~75,000+ independent networks (**autonomous systems**: ISPs, clouds, Facebook…) tell each
+        other which IP ranges they can reach — the routing protocol of the internet itself.
+      ```
+
+      ```diagram
+      flowchart LR
+        L1["Laptop 192.168.1.20"] --> R["Home router<br/>NAT"]
+        L2["Phone 192.168.1.21"] --> R
+        L3["TV 192.168.1.22"] --> R
+        R -->|"all appear as 198.51.100.7"| ISP["ISP (AS 64500)"]
+        ISP -->|"BGP routes"| T["Transit / other ASes"] --> FB["Facebook AS32934"]
+      ```
+
+      ```example
+      **The day Facebook disappeared (4 Oct 2021).** During routine maintenance, a command unintentionally withdrew the
+      **BGP** routes to Facebook's networks — including its own **DNS** servers. For about **six hours** Facebook,
+      Instagram and WhatsApp vanished from the internet; resolvers worldwide couldn't find them, and reportedly even
+      employees' badge systems and internal tools were affected. Earlier, in **2008**, Pakistan Telecom announced a more
+      specific route for YouTube's addresses, and the hijack spread globally, taking YouTube down for hours.
+      ```
+
+      ```recognize
+      **CGNAT**: many ISPs (especially mobile) put customers behind a second layer of NAT (`100.64.0.0/10`), so you
+      can't port-forward at home. Home servers then use tunnels (Tailscale, Cloudflare Tunnel) instead.
+      ```
+
+      ```check
+      Q: Your laptop has 192.168.1.20 but a website sees 198.51.100.7. Why?
+      - The website is wrong
+      * Your router NATs your private address to its public IP
+      - DHCP changed it
+      - DNS translated it
+      > Private addresses aren't routed on the internet.
+      ```
+
+    quiz:
+      - q: "DHCP provides a device with..."
+        options: ["Only a hostname", "IP address, mask, gateway and DNS servers", "TLS certificates", "MAC addresses"]
+        answer: 1
+        explain: "Network config."
+      - q: "NAT lets..."
+        options: ["One device use many IPs", "Many private devices share one public IP", "DNS work", "Encryption"]
+        answer: 1
+        explain: "Address translation."
+      - q: "To host a game server behind home NAT you need..."
+        options: ["A new MAC", "Port forwarding on the router", "A CNAME", "A lower TTL"]
+        answer: 1
+        explain: "Inbound mapping."
+      - q: "BGP is used for..."
+        options: ["Local Wi-Fi", "Routing between autonomous systems across the internet", "Email", "File sharing"]
+        answer: 1
+        explain: "Inter-domain routing."
+      - q: "An autonomous system (AS) is..."
+        options: ["A robot", "A network under one administrative control with its own routing policy", "A DNS zone", "A VLAN"]
+        answer: 1
+        explain: "e.g. an ISP."
+      - q: "The 2021 Facebook outage was caused by..."
+        options: ["A DDoS", "BGP routes being withdrawn, making its DNS unreachable", "Expired certificates", "A ransomware attack"]
+        answer: 1
+        explain: "Configuration error."
+      - q: "A BGP hijack happens when..."
+        options: ["Someone steals a password", "A network announces IP ranges it doesn't own and traffic follows", "DNS TTLs are low", "Cables are cut"]
+        answer: 1
+        explain: "e.g. Pakistan/YouTube 2008."
+      - q: "CGNAT means..."
+        options: ["Customers get public IPs", "The ISP adds another NAT layer, so customers share public IPs", "Cloud gateway NAT", "No NAT"]
+        answer: 1
+        explain: "Carrier-grade NAT."
+      - q: "RPKI helps protect against..."
+        options: ["Phishing", "BGP route hijacks by validating who may announce prefixes", "SQL injection", "XSS"]
+        answer: 1
+        explain: "Route origin validation."
+      - q: "A DHCP 'lease' means..."
+        options: ["A permanent address", "The address is assigned for a limited time and renewed", "A paid IP", "A VPN"]
+        answer: 1
+        explain: "Time-limited."
+
+  - slug: troubleshooting
+    title: "Troubleshooting Toolkit"
+    summary: Bottom-up methodology; ping, traceroute/mtr, dig/nslookup, curl -v, ss/netstat, nc, and tcpdump/Wireshark — reading their output.
+    minutes: 17
+    content: |
+      # Troubleshooting toolkit 🧰
+
+      ```steps
+      ## 1. Link & IP
+      Am I connected? `ip addr`, `ip route` — do I have an address and a default gateway?
+      ## 2. Reachability
+      `ping 1.1.1.1` — can I reach the internet by IP? (ICMP may be blocked by firewalls — not proof of failure.)
+      ## 3. Name resolution
+      `dig example.com` / `nslookup` — does the name resolve, and to what?
+      ## 4. Path
+      `traceroute` / `mtr` — where along the path do packets stop or slow down?
+      ## 5. Port & service
+      `nc -vz host 443`, `curl -v https://host` — is the port open, does TLS work, what does HTTP return?
+      ## 6. Local listeners & packets
+      `ss -tlnp` — is my service listening, on which address? `tcpdump -i any port 443` / Wireshark — what's really on the wire?
+      ```
+
+      ```text
+      $ ss -tlnp
+      State   Local Address:Port   Process
+      LISTEN  127.0.0.1:8000       users:(("uvicorn",pid=812))     ← only localhost! remote clients can't connect
+      LISTEN  0.0.0.0:22           users:(("sshd",pid=401))
+
+      $ traceroute shop.example.com
+       1  192.168.1.1   1.2 ms
+       2  10.0.0.1      8.4 ms
+       3  * * *                                                     ← this hop doesn't answer probes (common)
+       4  203.0.113.10  21.7 ms
+      ```
+
+      ```example
+      **"Works on my machine, not from the internet."** A developer deploys an API to a VM; `curl localhost:8000` works on
+      the server, but nobody else can connect. `ss -tlnp` shows the app bound to **127.0.0.1** instead of **0.0.0.0**.
+      One config change fixes it. Second most common cause: the cloud **security group** doesn't allow the port
+      (Module 5).
+      ```
+
+      ```check
+      Q: ping 8.8.8.8 works but ping google.com says "unknown host". What's broken?
+      - The cable
+      * DNS resolution
+      - The default gateway
+      - TCP
+      > Connectivity by IP works; names don't resolve.
+      ```
+
+    quiz:
+      - q: "`ping` uses..."
+        options: ["TCP 80", "ICMP echo", "UDP 53", "ARP"]
+        answer: 1
+        explain: "ICMP."
+      - q: "Ping failing doesn't always mean the host is down because..."
+        options: ["Ping is broken", "Firewalls often block ICMP", "Hosts never reply", "DNS"]
+        answer: 1
+        explain: "Try the real port."
+      - q: "`traceroute` shows..."
+        options: ["Open ports", "The routers (hops) along the path and their latency", "DNS records", "Certificates"]
+        answer: 1
+        explain: "Path."
+      - q: "`* * *` on one traceroute hop usually means..."
+        options: ["The internet is down", "That router doesn't answer probes (often harmless if later hops respond)", "DNS failure", "Packet loss everywhere"]
+        answer: 1
+        explain: "Silent hop."
+      - q: "`dig example.com` is used to..."
+        options: ["Test TLS", "Query DNS records", "Scan ports", "Capture packets"]
+        answer: 1
+        explain: "DNS lookup."
+      - q: "`ss -tlnp` lists..."
+        options: ["DNS caches", "Listening TCP sockets and their processes", "Routes", "Firewall rules"]
+        answer: 1
+        explain: "Who's listening."
+      - q: "A service listening on 127.0.0.1:8000 can be reached from..."
+        options: ["Anywhere", "Only the same machine", "The LAN only", "The internet only"]
+        answer: 1
+        explain: "Bind to 0.0.0.0 for external access."
+      - q: "`curl -v https://host` shows..."
+        options: ["Only the body", "Connection, TLS handshake details, request and response headers", "DNS zone files", "Routing tables"]
+        answer: 1
+        explain: "Verbose."
+      - q: "tcpdump / Wireshark are used to..."
+        options: ["Write code", "Capture and inspect packets on the wire", "Resolve DNS", "Assign IPs"]
+        answer: 1
+        explain: "Packet analysis."
+      - q: "A good troubleshooting order is..."
+        options: ["Random", "Bottom-up: link/IP → reachability → DNS → port → application", "Application first always", "Reboot everything"]
+        answer: 1
+        explain: "Methodical."
+
+test:
+  title: "Module 2 test: Why Is the Shop Slow?"
+  summary: 15 questions on real dig, curl, ss and traceroute output from a web shop — DNS, HTTP status codes, NAT and troubleshooting steps.
+  pass_mark: 70
+  intro: |
+    Customers report problems with `shop.example.com`. You collect:
+
+    ```text
+    $ dig shop.example.com +noall +answer
+    shop.example.com.        300  IN  CNAME  shop.cdn-provider.net.
+    shop.cdn-provider.net.    60  IN  A      203.0.113.10
+
+    $ dig example.com MX +short
+    10 mail.example.com.
+
+    $ curl -sI https://shop.example.com/old-page
+    HTTP/2 301
+    location: https://shop.example.com/new-page
+
+    $ curl -sI https://shop.example.com/admin          (logged in as a normal customer)
+    HTTP/2 403
+
+    $ curl -sI https://shop.example.com/checkout
+    HTTP/2 502
+    server: cdn-provider
+
+    app-server$ ss -tlnp | grep 8000
+    LISTEN  127.0.0.1:8000   users:(("gunicorn",pid=2211))
+
+    $ ping -c2 shop.example.com
+    2 packets transmitted, 0 received, 100% packet loss
+    $ curl -s -o /dev/null -w "%{http_code}\n" https://shop.example.com/
+    200
+    ```
+  questions:
+    - q: "Which IP address do browsers finally connect to for shop.example.com?"
+      options: ["shop.cdn-provider.net", "203.0.113.10", "mail.example.com", "127.0.0.1"]
+      answer: 1
+      explain: "CNAME → A record."
+    - q: "What kind of record is `shop.example.com → shop.cdn-provider.net`?"
+      options: ["A", "CNAME (alias)", "MX", "TXT"]
+      answer: 1
+      explain: "Name to name."
+    - q: "You change the CNAME to a new CDN. Roughly how long may resolvers keep the old answer?"
+      options: ["60 seconds", "Up to 300 seconds", "24 hours", "Forever"]
+      answer: 1
+      explain: "The CNAME's TTL is 300."
+    - q: "What does the MX record tell you?"
+      options: ["The web server", "Where email for example.com is delivered (mail.example.com, priority 10)", "The DNS provider", "The CDN"]
+      answer: 1
+      explain: "Mail exchanger."
+    - q: "What does the 301 on /old-page mean?"
+      options: ["Error", "The page moved permanently to /new-page", "Not logged in", "Server overloaded"]
+      answer: 1
+      explain: "Permanent redirect via Location."
+    - q: "Why does /admin return 403 for the customer?"
+      options: ["They're not logged in", "They're authenticated but not authorised for admin", "The page doesn't exist", "The server crashed"]
+      answer: 1
+      explain: "401 would mean not authenticated."
+    - q: "/checkout returns 502 from the CDN. Where's the problem most likely?"
+      options: ["The customer's browser", "Between the CDN/proxy and the origin app — the app isn't responding properly", "DNS", "The MX record"]
+      answer: 1
+      explain: "Bad Gateway = upstream failure."
+    - q: "The app server shows gunicorn listening on 127.0.0.1:8000. What's the consequence?"
+      options: ["Everyone can connect", "Only processes on that server can connect — the CDN/load balancer can't reach it", "It only accepts HTTPS", "It's IPv6 only"]
+      answer: 1
+      explain: "Bind to 0.0.0.0 (behind a firewall) so the proxy can reach it."
+    - q: "Ping shows 100% loss but HTTPS returns 200. What's the best conclusion?"
+      options: ["The site is down", "ICMP is filtered; the site is up — test the real service port", "DNS is broken", "TLS is broken"]
+      answer: 1
+      explain: "Many firewalls block ping."
+    - q: "A traceroute to 203.0.113.10 shows `* * *` at hop 5 but hops 6–9 respond normally. What does hop 5 mean?"
+      options: ["Packets are lost there", "That router just doesn't answer traceroute probes — likely harmless", "DNS failure", "The CDN is down"]
+      answer: 1
+      explain: "Later hops prove traffic passes."
+    - q: "A customer gets `DNS_PROBE_FINISHED_NXDOMAIN` for `shpo.example.com`. Why?"
+      options: ["The server is down", "That name doesn't exist in DNS (typo)", "TLS expired", "Rate limiting"]
+      answer: 1
+      explain: "NXDOMAIN = no such domain."
+    - q: "From the office, the shop's logs show every employee as the same IP, 198.51.100.7. Why?"
+      options: ["A logging bug", "The office router NATs all private addresses to one public IP", "DHCP gave everyone that IP", "The CDN rewrites IPs"]
+      answer: 1
+      explain: "Many-to-one NAT."
+    - q: "Which tool shows whether the TLS handshake and HTTP headers look right for /checkout?"
+      options: ["ping", "curl -v", "arp", "dig"]
+      answer: 1
+      explain: "Verbose curl."
+    - q: "Which response code would the shop return to a bot sending 1,000 requests per second?"
+      options: ["200", "429 Too Many Requests", "301", "418"]
+      answer: 1
+      explain: "Rate limiting."
+    - q: "In 2021 Facebook vanished from the internet for ~6 hours. Which layer of this story failed?"
+      options: ["HTTP status codes", "BGP routing withdrew routes to its networks, including its DNS servers", "An expired TLS certificate", "A CDN cache"]
+      answer: 1
+      explain: "Routing, then DNS."

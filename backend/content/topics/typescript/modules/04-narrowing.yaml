@@ -1,0 +1,721 @@
+slug: narrowing
+title: "Narrowing & Discriminated Unions"
+subtitle: typeof/instanceof/in and control-flow analysis, discriminated unions, exhaustive switches with never, type predicates and assertion functions, and modelling state so illegal states are impossible
+icon: shield-check
+color: "#10b981"
+description: >
+  Unions are only useful if you can safely tell their members apart. Learn how TypeScript narrows types through
+  your if-statements, how a single "tag" property turns unions into discriminated unions, how never-based
+  exhaustiveness checks make adding a new case a compile error everywhere it matters, how to write your own type
+  guards and assertion functions, and how to model UI and payment state the way React Query and Redux do.
+outcomes:
+  - Narrow unions with typeof, truthiness, equality, in and instanceof
+  - Design discriminated unions with a literal tag
+  - Enforce exhaustive handling with never
+  - Write type predicates (x is T) and assertion functions (asserts x is T)
+  - Model loading/error/success and other state machines without impossible states
+
+sections:
+  - slug: narrowing-basics
+    title: "Narrowing & Control-Flow Analysis"
+    summary: How TypeScript refines a union inside if/else, switch, early returns and loops using typeof, truthiness, equality, in and instanceof.
+    minutes: 20
+    content: |
+      # Narrowing & control-flow analysis 🔍
+
+      ```definition
+      **Narrowing** is TypeScript refining a broad type to a more specific one based on checks in your code.
+      **Control-flow analysis** follows every branch, early `return` and `throw`, so after
+      `if (typeof x === "string") return …` the compiler knows `x` is no longer a string. Narrowing tools:
+      `typeof`, truthiness, `===`/`!==`, `in`, `instanceof`, `Array.isArray`, and your own type guards.
+      ```
+
+      ```ts-run
+      function formatInput(value: string | number | Date | null | undefined): string {
+        if (value == null) return "—";                         // null and undefined removed
+        if (typeof value === "string") return value.trim();    // value: string
+        if (typeof value === "number") return value.toFixed(2);// value: number
+        return value.toISOString();                            // value: Date (only option left)
+      }
+
+      type ApiError = { code: number; message: string };
+      type ApiData = { data: string[] };
+      function handle(res: ApiError | ApiData): string {
+        if ("data" in res) return `${res.data.length} items`;  // `in` narrows by property
+        return `Error ${res.code}: ${res.message}`;
+      }
+
+      function toMessage(e: unknown): string {
+        return e instanceof Error ? e.message : String(e);     // instanceof narrows classes
+      }
+
+      console.log(formatInput("  hi "), formatInput(3.14159), formatInput(null), formatInput(new Date(0)));
+      console.log(handle({ data: ["a", "b"] }), handle({ code: 404, message: "Not found" }), toMessage(new TypeError("bad")));
+      function len(v: string | string[]) { return v.length; }  // both have length — OK without narrowing
+      function upper(v: string | string[]) { return v.toUpperCase(); }   // ❌ Error: arrays have no toUpperCase
+      ```
+
+      ```warning
+      Truthiness narrowing treats `0`, `""` and `NaN` as falsy: `if (count) …` skips a legitimate `0`. When `0` or
+      `""` are valid values, compare with `!== undefined` / `!= null` instead.
+      ```
+
+      ```example
+      **Every API client does this.** The Fetch API's `response.ok`, Axios's `isAxiosError(e)`, and
+      `e instanceof DOMException && e.name === "AbortError"` (for cancelled requests) are narrowing checks you'll
+      write in every front-end. React Query's hooks return objects you narrow with `if (query.isError) …`.
+      ```
+
+      ```check
+      Q: `function f(x: string | null) { if (!x) return; … }` — what type is x after the if?
+      * string (but note: empty strings also returned early)
+      - string | null
+      - never
+      - unknown
+      > Truthiness removed null — and "" too.
+      ```
+
+    quiz:
+      - q: "Narrowing means..."
+        options: ["Converting values", "TypeScript refining a type based on checks in the code", "Removing properties", "Casting"]
+        answer: 1
+        explain: "Compile-time refinement."
+      - q: "`typeof x === 'string'` narrows x to..."
+        options: ["String object", "string", "any", "unknown"]
+        answer: 1
+        explain: "Primitive check."
+      - q: "`value == null` checks for..."
+        options: ["null only", "null and undefined", "falsy values", "0"]
+        answer: 1
+        explain: "Loose equality to both."
+      - q: "`'data' in res` narrows res to..."
+        options: ["Nothing", "Union members that have a data property", "any", "object"]
+        answer: 1
+        explain: "in operator."
+      - q: "`e instanceof Error` narrows e to..."
+        options: ["unknown", "Error", "string", "object"]
+        answer: 1
+        explain: "Class check."
+      - q: "After `if (typeof x === 'number') return;` x is..."
+        options: ["number", "The union minus number", "never", "unchanged"]
+        answer: 1
+        explain: "Control-flow analysis."
+      - q: "Truthiness narrowing danger..."
+        options: ["None", "0, '' and NaN are falsy and get excluded", "It's slow", "It throws"]
+        answer: 1
+        explain: "Legit falsy values."
+      - q: "Array.isArray(v) narrows v to..."
+        options: ["object", "an array type", "any", "never"]
+        answer: 1
+        explain: "Built-in guard."
+      - q: "Calling `.length` on string | string[] without narrowing..."
+        options: ["Error", "OK — both have length", "Runtime only", "Returns any"]
+        answer: 1
+        explain: "Common member."
+      - q: "Detecting an aborted fetch commonly checks..."
+        options: ["e === 'abort'", "e instanceof DOMException && e.name === 'AbortError'", "e.code === 0", "typeof e"]
+        answer: 1
+        explain: "AbortError."
+
+  - slug: discriminated-unions
+    title: "Discriminated Unions"
+    summary: A shared literal tag property that lets TypeScript pick the right union member — the pattern behind Redux actions, API results and shapes.
+    minutes: 22
+    content: |
+      # Discriminated unions 🏷️
+
+      ```definition
+      A **discriminated (tagged) union** is a union of object types that all share one **literal property** — the
+      *discriminant* (often `kind`, `type` or `status`). Checking that property narrows to exactly one member, so
+      you get the member's other properties safely. It's the most important modelling pattern in TypeScript.
+      ```
+
+      ```ts-run
+      type Shape =
+        | { kind: "circle"; radius: number }
+        | { kind: "rect"; width: number; height: number }
+        | { kind: "triangle"; base: number; height: number };
+
+      function area(s: Shape): number {
+        switch (s.kind) {
+          case "circle":   return Math.PI * s.radius ** 2;        // s: circle
+          case "rect":     return s.width * s.height;            // s: rect
+          case "triangle": return 0.5 * s.base * s.height;       // s: triangle
+        }
+      }
+
+      type Action =
+        | { type: "cart/added"; productId: string; quantity: number }
+        | { type: "cart/removed"; productId: string }
+        | { type: "cart/cleared" };
+
+      function describe(a: Action): string {
+        if (a.type === "cart/added") return `+${a.quantity} × ${a.productId}`;
+        if (a.type === "cart/removed") return `− ${a.productId}`;
+        return "cart emptied";
+      }
+
+      console.log(area({ kind: "circle", radius: 1 }).toFixed(2), area({ kind: "rect", width: 2, height: 3 }));
+      console.log(describe({ type: "cart/added", productId: "p1", quantity: 2 }), describe({ type: "cart/cleared" }));
+      const bad: Action = { type: "cart/removed", quantity: 1 };   // ❌ Error: missing productId / quantity not allowed
+      ```
+
+      ```example
+      **Redux, API responses and AST nodes.** Every Redux action is a discriminated union on `type`; Redux Toolkit's
+      `createSlice` generates them for you. API layers return `{ status: "success"; data } | { status: "error"; error }`.
+      The TypeScript compiler itself represents code as AST nodes discriminated by `kind` (`SyntaxKind`), and Babel and
+      ESLint use `node.type` the same way.
+      ```
+
+      ```recognize
+      Whenever you write an object with several optional fields where *only some combinations make sense*
+      (`{ loading?: boolean; data?: T; error?: string }`), you probably want a discriminated union instead.
+      ```
+
+      ```check
+      Q: What makes a union "discriminated"?
+      - All members are classes
+      * Every member has a common property with a distinct literal type
+      - It has more than two members
+      - It uses interfaces
+      > The literal tag lets TypeScript pick the member.
+      ```
+
+    quiz:
+      - q: "The discriminant property must be..."
+        options: ["A string", "A literal type unique per member", "Optional", "A number"]
+        answer: 1
+        explain: "Distinct literals."
+      - q: "In `switch (s.kind) { case 'circle': … }` s is narrowed to..."
+        options: ["Shape", "The circle member", "never", "any"]
+        answer: 1
+        explain: "Tag narrowing."
+      - q: "Redux actions are typically discriminated on..."
+        options: ["payload", "type", "id", "meta"]
+        answer: 1
+        explain: "action.type."
+      - q: "Why prefer `{status:'error'; error} | {status:'success'; data}` over optional fields?"
+        options: ["Shorter", "Impossible combinations (data and error together) can't be represented", "Faster", "Required by fetch"]
+        answer: 1
+        explain: "Illegal states unrepresentable."
+      - q: "Accessing a property only some members have, without narrowing..."
+        options: ["Works", "Is a type error", "Returns any", "Throws"]
+        answer: 1
+        explain: "Narrow first."
+      - q: "Tags can be..."
+        options: ["Only strings", "String, number or boolean literals", "Only enums", "Objects"]
+        answer: 1
+        explain: "Any literal."
+      - q: "The TypeScript compiler's AST nodes are discriminated by..."
+        options: ["name", "kind", "type", "id"]
+        answer: 1
+        explain: "SyntaxKind."
+      - q: "Destructuring the tag out first (`const { kind } = s`) then switching..."
+        options: ["Breaks narrowing of s in older versions — prefer s.kind", "Is required", "Is faster", "Errors"]
+        answer: 0
+        explain: "Modern TS handles many cases, but s.kind is clearest."
+      - q: "A discriminated union with 3 members and a switch handling 2..."
+        options: ["Always errors", "Can silently fall through unless you add an exhaustiveness check", "Throws at runtime", "Is impossible"]
+        answer: 1
+        explain: "Next section."
+      - q: "`{ type: 'cart/removed', quantity: 1 }` assigned to Action..."
+        options: ["OK", "Error — missing productId and unexpected quantity", "any", "Warning"]
+        answer: 1
+        explain: "Checked per member."
+
+  - slug: exhaustiveness
+    title: "Exhaustiveness Checking with never"
+    summary: assertNever, the default-case trick, and how adding a union member turns every unhandled switch into a compile error.
+    minutes: 18
+    content: |
+      # Exhaustiveness checking with `never` ✅
+
+      ```definition
+      After all union members are handled, the remaining type is **`never`**. Passing that value to a function that
+      accepts only `never` (`assertNever(x: never): never`) compiles — until someone **adds a new member** and
+      forgets a case. Then the leftover is no longer `never`, and the build fails at exactly the switch that needs
+      updating.
+      ```
+
+      ```ts-run
+      function assertNever(value: never): never {
+        throw new Error(`Unhandled case: ${JSON.stringify(value)}`);
+      }
+
+      type Plan = "free" | "pro" | "enterprise";
+      function monthlyPrice(plan: Plan): number {
+        switch (plan) {
+          case "free": return 0;
+          case "pro": return 20;
+          case "enterprise": return 99;
+          default: return assertNever(plan);          // plan: never ✅
+        }
+      }
+      console.log(monthlyPrice("pro"));
+
+      type Plan2 = "free" | "pro" | "enterprise" | "team";   // a new plan is added…
+      function seats(plan: Plan2): number {
+        switch (plan) {
+          case "free": return 1;
+          case "pro": return 5;
+          case "enterprise": return 500;
+          default: return assertNever(plan);          // ❌ Error: "team" is not assignable to never
+        }
+      }
+      console.log(seats("free"));
+      ```
+
+      ```example
+      **Adding a payment method safely.** When a checkout team adds `"upi"` to `PaymentMethod`, every
+      `switch` with an `assertNever` default — fee calculation, receipts, refunds, analytics labels — fails to
+      compile until it handles UPI. That turns "we forgot to update the refund logic" (a production incident) into
+      a red build. typescript-eslint's `switch-exhaustiveness-check` rule enforces the same idea.
+      ```
+
+      ```tip
+      `satisfies never` is a lightweight alternative inside switches: `default: plan satisfies never; throw …`.
+      A `Record<Plan, number>` lookup table is another exhaustive pattern — it must have every key.
+      ```
+
+      ```check
+      Q: Why does `assertNever(plan)` in the default branch compile today but fail after adding a new Plan member?
+      - assertNever has a bug
+      * Before, every case was handled so plan was never; now the new member reaches the default
+      - Switches can't have defaults
+      - never changes at runtime
+      > The leftover type is the unhandled member.
+      ```
+
+    quiz:
+      - q: "After handling every member of a union, the remaining type is..."
+        options: ["unknown", "never", "any", "void"]
+        answer: 1
+        explain: "Nothing left."
+      - q: "assertNever(x: never) compiles only when..."
+        options: ["x is any", "Every case has been handled", "x is a string", "Always"]
+        answer: 1
+        explain: "never-only parameter."
+      - q: "Exhaustiveness checks turn a missing case into..."
+        options: ["A runtime warning", "A compile error at the switch", "A test failure", "Nothing"]
+        answer: 1
+        explain: "Fail the build."
+      - q: "At runtime, assertNever..."
+        options: ["Is erased", "Throws if somehow reached (e.g. bad data)", "Returns undefined", "Logs"]
+        answer: 1
+        explain: "Defensive throw."
+      - q: "`Record<Plan, number>` is exhaustive because..."
+        options: ["It's a Map", "It requires a value for every Plan key", "It's readonly", "It's generic"]
+        answer: 1
+        explain: "All keys required."
+      - q: "typescript-eslint's rule for this is..."
+        options: ["no-explicit-any", "switch-exhaustiveness-check", "no-unused-vars", "prefer-const"]
+        answer: 1
+        explain: "Lint enforcement."
+      - q: "`plan satisfies never` in default..."
+        options: ["Changes plan's type", "Checks plan is never without changing it", "Throws", "Is invalid"]
+        answer: 1
+        explain: "Lightweight check."
+      - q: "Exhaustive switches are most valuable when..."
+        options: ["Unions never change", "Unions grow over time (new statuses, methods, plans)", "Only booleans", "Never"]
+        answer: 1
+        explain: "Safe evolution."
+      - q: "Without an exhaustiveness check, a new union member..."
+        options: ["Always errors", "May silently fall through to wrong default behaviour", "Is removed", "Is impossible"]
+        answer: 1
+        explain: "Silent bugs."
+      - q: "The return type of assertNever is..."
+        options: ["void", "never", "unknown", "undefined"]
+        answer: 1
+        explain: "Never returns normally."
+
+  - slug: type-guards
+    title: "Type Predicates & Assertion Functions"
+    summary: Writing your own guards with `x is T`, inferred predicates in filter, assertion functions with `asserts`, and validating unknown input.
+    minutes: 20
+    content: |
+      # Type predicates & assertion functions 🛡️
+
+      ```definition
+      A **type predicate** is a return type `value is T`: when the function returns `true`, TypeScript narrows the
+      argument to `T`. An **assertion function** has return type `asserts value is T` (or `asserts condition`): if it
+      returns at all, the value is `T` from then on — otherwise it throws. Both let you package reusable checks.
+      ```
+
+      ```ts-run
+      type Card = { type: "card"; last4: string };
+      type Upi = { type: "upi"; vpa: string };
+      type Method = Card | Upi;
+
+      function isCard(m: Method): m is Card { return m.type === "card"; }
+
+      function assertIsString(value: unknown, name: string): asserts value is string {
+        if (typeof value !== "string") throw new TypeError(`${name} must be a string`);
+      }
+
+      const methods: Method[] = [{ type: "card", last4: "4242" }, { type: "upi", vpa: "ana@okbank" }];
+      const cards = methods.filter(isCard);                          // Card[] thanks to the predicate
+      console.log(cards.map((c) => c.last4));
+
+      const fromEnv: unknown = "https://api.example.com";
+      assertIsString(fromEnv, "API_URL");
+      console.log(fromEnv.startsWith("https"));                       // narrowed to string after the assertion
+
+      const values = [1, null, 2, undefined, 3];
+      const numbers = values.filter((v) => v != null);                // TS 5.5+ infers the predicate: number[]
+      console.log(numbers.reduce((a, b) => a + b, 0));
+      function badGuard(m: Method): m is Card { return true; }        // compiles — predicates are trusted, so be careful!
+      ```
+
+      ```example
+      **Node's `assert` and Zod.** Node's `assert.ok(value)` and `assert.strictEqual` are typed as assertion
+      functions, so code after `assert(user)` treats `user` as defined. Zod's `schema.parse(data)` is the runtime
+      validation version: it either returns typed data or throws. Teams write predicates like `isAxiosError` or
+      `isApiError` once and reuse them in every catch block.
+      ```
+
+      ```warning
+      TypeScript **trusts** your predicate. A wrong guard (`return true`) silently lies to the compiler. Keep guards
+      small, test them, and prefer schema validation (Module 9) for complex external data.
+      ```
+
+      ```check
+      Q: What does `function isUser(x: unknown): x is User` tell the compiler?
+      - x is always a User
+      * When it returns true, x can be treated as User in that branch
+      - It throws if x isn't a User
+      - Nothing — it's a comment
+      > A conditional narrowing contract.
+      ```
+
+    quiz:
+      - q: "A type predicate's return type looks like..."
+        options: ["boolean", "x is T", "asserts T", "T"]
+        answer: 1
+        explain: "x is T."
+      - q: "`arr.filter(isCard)` with a predicate returns..."
+        options: ["Method[]", "Card[]", "boolean[]", "any[]"]
+        answer: 1
+        explain: "Narrowed array."
+      - q: "An assertion function signature is..."
+        options: ["(v): v is T", "(v): asserts v is T", "(v): T", "(v): never"]
+        answer: 1
+        explain: "asserts."
+      - q: "After calling `assertIsString(x)`, x is..."
+        options: ["unknown", "string", "never", "boolean"]
+        answer: 1
+        explain: "If it returned."
+      - q: "If a predicate's logic is wrong, TypeScript..."
+        options: ["Detects it", "Trusts it anyway", "Throws at runtime", "Warns"]
+        answer: 1
+        explain: "Trusted contract."
+      - q: "TypeScript 5.5 added..."
+        options: ["Enums", "Inferred type predicates (e.g. filter(v => v != null))", "Decorators", "JSX"]
+        answer: 1
+        explain: "Smarter filter."
+      - q: "Node's assert.ok is typed as..."
+        options: ["A predicate", "An assertion function (asserts value)", "void only", "any"]
+        answer: 1
+        explain: "asserts value."
+      - q: "Zod's parse is like an assertion because..."
+        options: ["It's compile-time", "It returns typed data or throws", "It mutates", "It logs"]
+        answer: 1
+        explain: "Runtime validation."
+      - q: "Predicates vs assertions: predicates..."
+        options: ["Throw", "Return boolean and narrow in the true branch", "Never narrow", "Are deprecated"]
+        answer: 1
+        explain: "Branching."
+      - q: "Reusable guards like isApiError are useful in..."
+        options: ["CSS", "catch blocks to narrow unknown errors", "Enums", "Imports"]
+        answer: 1
+        explain: "Error handling."
+
+  - slug: state-modeling
+    title: "Modelling State: Make Illegal States Unrepresentable"
+    summary: Replacing boolean soup with tagged state, async request state like React Query, state machines with typed transitions.
+    minutes: 20
+    content: |
+      # Modelling state 🚦
+
+      ```definition
+      **"Make illegal states unrepresentable"** means designing types so impossible combinations can't be written.
+      Instead of `{ isLoading: boolean; isError: boolean; data?: T; error?: string }` (16 combinations, most nonsense),
+      use a discriminated union where each **state** carries exactly the data that exists in it.
+      ```
+
+      ```ts-run
+      type RequestState<T> =
+        | { status: "idle" }
+        | { status: "loading"; startedAt: number }
+        | { status: "success"; data: T; receivedAt: number }
+        | { status: "error"; error: string; retryable: boolean };
+
+      function render(state: RequestState<string[]>): string {
+        switch (state.status) {
+          case "idle": return "Search for something";
+          case "loading": return "Loading…";
+          case "success": return state.data.length ? state.data.join(", ") : "No results";
+          case "error": return state.retryable ? `${state.error} — try again` : state.error;
+        }
+      }
+
+      console.log(render({ status: "idle" }));
+      console.log(render({ status: "success", data: ["ts", "tsx"], receivedAt: Date.now() }));
+      console.log(render({ status: "error", error: "Network error", retryable: true }));
+      const impossible: RequestState<string[]> = { status: "loading", startedAt: 1, data: [] };   // ❌ Error: data doesn't exist while loading
+      ```
+
+      ```example
+      **React Query, XState and payment flows.** TanStack Query exposes `status: "pending" | "error" | "success"`
+      (with flags derived from it), so `data` is only defined when `status === "success"`. **XState** builds typed
+      state machines where events valid only in certain states are enforced. Payment SDKs model checkout as
+      `idle → processing → succeeded | failed (retryable?)` so the UI can never show "paid" and "error" at once.
+      ```
+
+      ```diagram
+      stateDiagram-v2
+        [*] --> idle
+        idle --> processing: submit
+        processing --> succeeded: success
+        processing --> failed: failure
+        failed --> processing: retry (if retryable)
+        succeeded --> idle: reset
+        failed --> idle: reset
+      ```
+
+      ```check
+      Q: A component has isLoading, isError, data and error fields, and shows a spinner AND an error at once. Best fix?
+      - Add another boolean
+      * Replace them with a discriminated union of states
+      - Use any
+      - Use a class
+      > One status, data only where it exists.
+      ```
+
+    quiz:
+      - q: "\"Make illegal states unrepresentable\" means..."
+        options: ["Add validation", "Design types so impossible combinations can't be expressed", "Use any", "Remove state"]
+        answer: 1
+        explain: "Type-driven design."
+      - q: "4 independent booleans allow how many combinations?"
+        options: ["4", "8", "16", "2"]
+        answer: 2
+        explain: "2⁴ — most invalid."
+      - q: "In a RequestState union, `data` exists only when..."
+        options: ["Always", "status is 'success'", "status is 'loading'", "Never"]
+        answer: 1
+        explain: "Per-state data."
+      - q: "TanStack Query's status values include..."
+        options: ["'pending' | 'error' | 'success'", "true | false", "0 | 1", "'ok' | 'ko'"]
+        answer: 0
+        explain: "Tagged status."
+      - q: "XState is..."
+        options: ["A CSS library", "A library for typed state machines/statecharts", "A database", "A bundler"]
+        answer: 1
+        explain: "State machines."
+      - q: "A state machine transition function takes..."
+        options: ["Only state", "The current state and an event, returning the next state", "A DOM node", "A promise"]
+        answer: 1
+        explain: "(state, event) => state."
+      - q: "Invalid events in a state are usually..."
+        options: ["Thrown", "Ignored (state returned unchanged) or rejected explicitly", "Merged", "Logged as any"]
+        answer: 1
+        explain: "Design choice."
+      - q: "Generic RequestState<T> lets you..."
+        options: ["Avoid narrowing", "Reuse the pattern for any data type", "Skip errors", "Use classes"]
+        answer: 1
+        explain: "Reusable."
+      - q: "Showing a spinner and an error simultaneously is a symptom of..."
+        options: ["Slow network", "Boolean soup state", "CSS", "React bug"]
+        answer: 1
+        explain: "Representable invalid state."
+      - q: "A 'retryable' flag only on the error state..."
+        options: ["Is bad design", "Keeps data where it's meaningful", "Must be on all states", "Is impossible"]
+        answer: 1
+        explain: "Per-state data."
+
+project:
+  title: "Payment Methods & Checkout State Machine"
+  summary: Model payment methods and checkout state as discriminated unions, write exhaustive switches, a type predicate and an input parser for unknown data.
+  deliverable: Upload `payments.ts`.
+  entrypoint: payments.ts
+  pass_mark: 70
+  starter: |
+    // payments.ts — define the types and implement the functions.
+
+    // TODO PaymentMethod: a discriminated union on `type`:
+    //   { type: "card"; brand: "visa" | "mastercard" | "amex"; last4: string }
+    //   { type: "upi"; vpa: string }
+    //   { type: "wallet"; provider: "paypal" | "applepay" }
+    //   { type: "bank"; iban: string }
+    // TODO Card: the card member of PaymentMethod (export it).
+
+    // TODO PaymentState (on `status`): idle | processing (startedAt: number) |
+    //   succeeded (receiptId: string) | failed (error: string; retryable: boolean)
+    // TODO PaymentEvent (on `type`): submit (at: number) | success (receiptId: string) |
+    //   failure (error: string; retryable: boolean) | retry (at: number) | reset
+
+    // Throws "Unhandled case: <JSON>" — accepts only `never`.
+    export function assertNever(value) { throw new Error("TODO"); }
+
+    // "Visa •••• 4242" | "Mastercard •••• 1111" | "Amex •••• 0005" | "UPI ana@okbank" | "PayPal" | "Apple Pay"
+    // | "Bank •••• <last 4 characters of the IBAN>". Use an exhaustive switch.
+    export function describeMethod(method) { throw new Error("TODO"); }
+
+    // Fee in cents, rounded to the nearest cent: card 2.9% + 30 (amex 3.5% + 30), upi 0, wallet 3.4% + 30,
+    // bank 0.8% capped at 500.
+    export function fee(method, amountCents) { throw new Error("TODO"); }
+
+    // Type predicate for cards.
+    export function isCard(method) { throw new Error("TODO"); }
+
+    // Only the card methods (typed Card[]).
+    export function cardsOnly(methods) { throw new Error("TODO"); }
+
+    // idle --submit--> processing(startedAt = event.at); processing --success--> succeeded;
+    // processing --failure--> failed; failed --retry--> processing (ONLY if retryable);
+    // any state --reset--> idle. Any other combination returns the SAME state object unchanged.
+    export function transition(state, event) { throw new Error("TODO"); }
+
+    // Validate unknown input (e.g. JSON from an API) and return a PaymentMethod, or throw a TypeError.
+    // Check `type` and every field for its member (brands/providers must be valid; last4 exactly 4 digits).
+    export function parseMethod(input) { throw new Error("TODO"); }
+  brief: |
+    ## 💳 The mission
+
+    Build the core of a checkout: payment methods and the checkout state machine as discriminated unions.
+
+    ```ts
+    describeMethod({ type: "card", brand: "visa", last4: "4242" })   // "Visa •••• 4242"
+    fee({ type: "card", brand: "amex", last4: "0005" }, 10_000)      // 380
+    transition({ status: "idle" }, { type: "submit", at: 1 })        // { status: "processing", startedAt: 1 }
+    cardsOnly(methods)                                                // Card[]
+    parseMethod(JSON.parse(body))                                     // PaymentMethod or TypeError
+    ```
+
+    **Type-level tests:** `assertNever("x")` must be an error, invalid members (`{ type: "card", vpa: … }`) must be
+    rejected, `isCard` must narrow, `cardsOnly` must return `Card[]`, state properties must only be readable after
+    narrowing, `parseMethod` must accept `unknown`, and events must carry their required fields.
+    Pass mark **70**.
+  criteria:
+    - id: types
+      title: "Discriminated unions, predicates and never"
+      type: tsc
+      category: Types
+      points: 30
+      files: [payments.ts]
+      tests: |
+        import { assertNever, describeMethod, fee, isCard, cardsOnly, transition, parseMethod, type PaymentMethod, type Card, type PaymentState, type PaymentEvent } from "@submission/payments";
+        declare const m: PaymentMethod;
+        const m2: PaymentMethod = { type: "upi", vpa: "a@b" };
+        // @ts-expect-error — vpa doesn't belong to cards
+        const bad: PaymentMethod = { type: "card", vpa: "x" };
+        // @ts-expect-error — not a brand
+        const bad2: PaymentMethod = { type: "card", brand: "rupay", last4: "1234" };
+        function neverOnly() {
+          // @ts-expect-error — only never is accepted
+          assertNever("x");
+        }
+        const s: string = describeMethod(m);
+        const f: number = fee(m, 100);
+        if (isCard(m)) { const l: string = m.last4; }
+        // @ts-expect-error — last4 needs narrowing
+        m.last4;
+        const cs: Card[] = cardsOnly([m]);
+        const st: PaymentState = transition({ status: "idle" }, { type: "submit", at: 1 });
+        if (st.status === "failed") { const r: boolean = st.retryable; }
+        // @ts-expect-error — receiptId only exists on succeeded
+        st.receiptId;
+        // @ts-expect-error — success events need a receiptId
+        const ev: PaymentEvent = { type: "success" };
+        const reset: PaymentEvent = { type: "reset" };
+        const parsed: PaymentMethod = parseMethod(JSON.parse("{}") as unknown);
+        export { m2, bad, bad2, s, f, cs, reset, parsed, neverOnly };
+    - id: no-any
+      title: "No `any` left"
+      type: static
+      category: Types
+      file: payments.ts
+      points: 5
+      not_patterns: ['(?<![\w$])any(?![\w$])']
+      patterns: ['switch\s*\(']
+    - id: describe-fee
+      title: "describeMethod and fee"
+      type: vitest
+      lang: ts
+      category: Behaviour
+      points: 20
+      tests: |
+        import { describeMethod, fee } from "@submission/payments";
+        test("describe", () => {
+          expect(describeMethod({ type: "card", brand: "visa", last4: "4242" })).toBe("Visa •••• 4242");
+          expect(describeMethod({ type: "card", brand: "mastercard", last4: "1111" })).toBe("Mastercard •••• 1111");
+          expect(describeMethod({ type: "card", brand: "amex", last4: "0005" })).toBe("Amex •••• 0005");
+          expect(describeMethod({ type: "upi", vpa: "ana@okbank" })).toBe("UPI ana@okbank");
+          expect(describeMethod({ type: "wallet", provider: "paypal" })).toBe("PayPal");
+          expect(describeMethod({ type: "wallet", provider: "applepay" })).toBe("Apple Pay");
+          expect(describeMethod({ type: "bank", iban: "DE89370400440532013000" })).toBe("Bank •••• 3000");
+        });
+        test("fee", () => {
+          expect(fee({ type: "card", brand: "visa", last4: "1" }, 10_000)).toBe(320);
+          expect(fee({ type: "card", brand: "amex", last4: "1" }, 10_000)).toBe(380);
+          expect(fee({ type: "upi", vpa: "x" }, 10_000)).toBe(0);
+          expect(fee({ type: "wallet", provider: "paypal" }, 999)).toBe(64);
+          expect(fee({ type: "bank", iban: "x" }, 10_000)).toBe(80);
+          expect(fee({ type: "bank", iban: "x" }, 10_000_000)).toBe(500);
+        });
+    - id: machine
+      title: "Checkout state machine"
+      type: vitest
+      lang: ts
+      category: Behaviour
+      points: 25
+      tests: |
+        import { transition, type PaymentState } from "@submission/payments";
+        test("happy path", () => {
+          let s: PaymentState = { status: "idle" };
+          s = transition(s, { type: "submit", at: 10 });
+          expect(s).toEqual({ status: "processing", startedAt: 10 });
+          s = transition(s, { type: "success", receiptId: "rcpt_1" });
+          expect(s).toEqual({ status: "succeeded", receiptId: "rcpt_1" });
+          expect(transition(s, { type: "reset" })).toEqual({ status: "idle" });
+        });
+        test("failure and retry", () => {
+          const failed = transition({ status: "processing", startedAt: 1 }, { type: "failure", error: "card declined", retryable: true });
+          expect(failed).toEqual({ status: "failed", error: "card declined", retryable: true });
+          expect(transition(failed, { type: "retry", at: 5 })).toEqual({ status: "processing", startedAt: 5 });
+          const final = { status: "failed", error: "fraud", retryable: false } as const satisfies PaymentState;
+          expect(transition(final, { type: "retry", at: 6 })).toBe(final);
+        });
+        test("invalid events keep the same state", () => {
+          const idle: PaymentState = { status: "idle" };
+          expect(transition(idle, { type: "success", receiptId: "x" })).toBe(idle);
+          const done: PaymentState = { status: "succeeded", receiptId: "r" };
+          expect(transition(done, { type: "submit", at: 1 })).toBe(done);
+          const proc: PaymentState = { status: "processing", startedAt: 1 };
+          expect(transition(proc, { type: "submit", at: 2 })).toBe(proc);
+        });
+    - id: guards
+      title: "isCard, cardsOnly and parseMethod"
+      type: vitest
+      lang: ts
+      category: Behaviour
+      points: 20
+      tests: |
+        import { isCard, cardsOnly, parseMethod, assertNever } from "@submission/payments";
+        test("guards", () => {
+          const ms = [{ type: "card", brand: "visa", last4: "4242" }, { type: "upi", vpa: "a@b" }, { type: "card", brand: "amex", last4: "0005" }] as const;
+          expect(isCard(ms[0])).toBe(true);
+          expect(isCard(ms[1])).toBe(false);
+          expect(cardsOnly([...ms]).map((c) => c.last4)).toEqual(["4242", "0005"]);
+          expect(() => assertNever("oops" as never)).toThrow('Unhandled case: "oops"');
+        });
+        test("parseMethod", () => {
+          expect(parseMethod({ type: "card", brand: "visa", last4: "4242" })).toEqual({ type: "card", brand: "visa", last4: "4242" });
+          expect(parseMethod({ type: "wallet", provider: "applepay" })).toEqual({ type: "wallet", provider: "applepay" });
+          expect(parseMethod({ type: "bank", iban: "DE89" })).toEqual({ type: "bank", iban: "DE89" });
+          for (const bad of [null, "card", 42, {}, { type: "crypto" }, { type: "card", brand: "rupay", last4: "1234" },
+                             { type: "card", brand: "visa", last4: "42" }, { type: "upi" }, { type: "upi", vpa: 5 },
+                             { type: "wallet", provider: "gpay" }, { type: "bank", iban: "" }]) {
+            expect(() => parseMethod(bad)).toThrow(TypeError);
+          }
+        });

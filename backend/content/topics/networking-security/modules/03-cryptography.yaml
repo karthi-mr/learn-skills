@@ -1,0 +1,456 @@
+slug: cryptography
+title: "Cryptography & Secure Communication"
+subtitle: Symmetric and asymmetric encryption, hashing, HMACs and digital signatures, how TLS and certificates (PKI) protect HTTPS, and secure remote access with VPNs (WireGuard, IPsec) and SSH keys
+icon: key
+color: "#a855f7"
+description: >
+  Cryptography is how we get confidentiality, integrity and authenticity over a network we don't control. You don't
+  need the maths to use it well — you need to know which tool does what, how TLS and certificates fit together, and
+  the classic mistakes (rolling your own crypto, expired certs, leaked keys) that cause real incidents.
+outcomes:
+  - Choose between symmetric encryption, asymmetric encryption, hashing, HMACs and signatures
+  - Explain the TLS handshake, certificate chains and how browsers decide to trust a site
+  - Manage certificates (ACME/Let's Encrypt, renewal, revocation, HSTS)
+  - Use VPNs and SSH keys correctly for secure remote access
+
+sections:
+  - slug: encryption
+    title: "Symmetric & Asymmetric Encryption"
+    summary: Shared-key encryption (AES, ChaCha20), public/private key pairs (RSA, elliptic curves), key exchange, hybrid encryption, and why you never roll your own crypto.
+    minutes: 15
+    content: |
+      # Symmetric & asymmetric encryption 🔐
+
+      ```definition
+      **Symmetric** encryption uses **one shared key** to encrypt and decrypt — fast, used for bulk data (**AES-GCM**,
+      **ChaCha20-Poly1305**). The hard part is sharing the key safely. **Asymmetric** (public-key) cryptography uses a
+      **key pair**: anyone can encrypt with or verify against the **public** key; only the **private** key's owner can
+      decrypt or sign (**RSA**, elliptic curves like **X25519/Ed25519**). Real systems are **hybrid**: asymmetric crypto
+      agrees on a fresh symmetric key (**key exchange**, e.g. ECDHE), then symmetric crypto protects the data.
+      ```
+
+      | | Symmetric | Asymmetric |
+      |---|---|---|
+      | keys | one shared secret | public + private pair |
+      | speed | very fast | much slower |
+      | used for | encrypting data (disk, TLS records, VPN tunnels) | key exchange, signatures, identity |
+      | examples | AES-256-GCM, ChaCha20 | RSA-2048+, ECDHE/X25519, Ed25519 |
+
+      ```example
+      **Your phone uses both every second.** WhatsApp and Signal use the **Signal Protocol**: each device has key pairs;
+      X25519 key agreement derives fresh symmetric keys, and AES/HMAC protect each message — with keys that ratchet
+      forward so a stolen key can't decrypt past messages (**forward secrecy**). Full-disk encryption on laptops and
+      phones (FileVault, BitLocker, Android/iOS) is symmetric AES with keys protected by your passcode and hardware.
+      ```
+
+      ```warning
+      **Don't roll your own crypto.** Home-made schemes, ECB mode, reused nonces and hard-coded keys break real systems.
+      Use vetted libraries (libsodium, the platform's TLS, cloud KMS) and high-level APIs.
+      ```
+
+      ```check
+      Q: Why does TLS use asymmetric crypto only at the start of the connection?
+      - It's more secure for data
+      * It's slow — it's used to agree on a symmetric key, which then encrypts the data quickly
+      - Browsers forbid it later
+      - It only works on port 443
+      > Hybrid encryption.
+      ```
+
+    quiz:
+      - q: "Symmetric encryption uses..."
+        options: ["A public and a private key", "One shared secret key", "No keys", "A hash"]
+        answer: 1
+        explain: "Same key both ways."
+      - q: "AES is..."
+        options: ["An asymmetric algorithm", "A symmetric block cipher", "A hash function", "A VPN"]
+        answer: 1
+        explain: "Symmetric."
+      - q: "In public-key crypto, what can anyone do with your public key?"
+        options: ["Decrypt your messages", "Encrypt messages to you or verify your signatures", "Sign as you", "Nothing"]
+        answer: 1
+        explain: "Private key stays secret."
+      - q: "The hard problem symmetric crypto alone doesn't solve is..."
+        options: ["Speed", "Securely sharing the key", "Data size", "Compression"]
+        answer: 1
+        explain: "Key distribution."
+      - q: "Hybrid encryption means..."
+        options: ["Two passwords", "Asymmetric crypto establishes a symmetric key that encrypts the data", "Encrypting twice", "Hashing then encrypting"]
+        answer: 1
+        explain: "Best of both."
+      - q: "Forward secrecy ensures..."
+        options: ["Keys never expire", "A stolen long-term key can't decrypt past sessions", "Faster encryption", "Messages are signed"]
+        answer: 1
+        explain: "Ephemeral keys."
+      - q: "ECDHE / X25519 are used for..."
+        options: ["Hashing", "Key exchange", "Compression", "DNS"]
+        answer: 1
+        explain: "Agree on keys."
+      - q: "'Don't roll your own crypto' means..."
+        options: ["Never encrypt", "Use vetted libraries and protocols instead of inventing schemes", "Write your own AES", "Avoid TLS"]
+        answer: 1
+        explain: "Subtle failures."
+      - q: "Full-disk encryption (BitLocker, FileVault) uses..."
+        options: ["Asymmetric RSA for all data", "Symmetric AES for the data", "MD5", "No encryption"]
+        answer: 1
+        explain: "Fast bulk encryption."
+      - q: "Which is an asymmetric algorithm?"
+        options: ["AES", "ChaCha20", "RSA", "SHA-256"]
+        answer: 2
+        explain: "Public-key."
+
+  - slug: hashing-signatures
+    title: "Hashes, HMACs & Digital Signatures"
+    summary: One-way hashes for integrity, why MD5/SHA-1 are retired, HMAC for authenticated messages (webhooks), digital signatures for authenticity and non-repudiation, and code signing.
+    minutes: 16
+    content: |
+      # Hashes, HMACs & signatures ✍️
+
+      ```definition
+      - A **hash** (SHA-256, SHA-3, BLAKE2) maps any data to a fixed-size fingerprint; change one bit and the hash
+        changes completely. It proves **integrity** if you trust where the expected hash came from. MD5 and SHA-1 have
+        practical collisions — don't use them for security.
+      - An **HMAC** combines a hash with a **shared secret**: only someone with the key can produce a valid tag →
+        integrity **and** authenticity (e.g. webhook signatures).
+      - A **digital signature** uses a **private key** to sign and the **public key** to verify → authenticity,
+        integrity and **non-repudiation** (code signing, certificates, signed commits).
+      ```
+
+      ```python-run
+      import hashlib, hmac
+
+      print(hashlib.sha256(b"Pay Alice $100").hexdigest()[:32], "…")
+      print(hashlib.sha256(b"Pay Alice $900").hexdigest()[:32], "…  ← one character changed, totally different hash")
+
+      # Verifying a webhook like Stripe/GitHub do: HMAC-SHA256 of the raw body with a shared secret
+      secret = b"whsec_example_shared_secret"
+      body = b'{"event":"payment.succeeded","amount":4999}'
+      signature_header = hmac.new(secret, body, hashlib.sha256).hexdigest()      # sent by the provider
+
+      def verify(raw_body: bytes, sig: str) -> bool:
+          expected = hmac.new(secret, raw_body, hashlib.sha256).hexdigest()
+          return hmac.compare_digest(expected, sig)                             # constant-time comparison
+
+      print("genuine webhook:", verify(body, signature_header))
+      print("tampered amount:", verify(body.replace(b"4999", b"1"), signature_header))
+      ```
+
+      ```example
+      **Webhooks and software updates.** Stripe, GitHub and Shopify sign every webhook with an HMAC so your server can
+      reject forged "payment succeeded" events. Apple, Microsoft and Linux distributions **sign** software updates and
+      packages; your device verifies the signature with the vendor's public key before installing — which is why
+      attackers in the SolarWinds case had to compromise the build system *before* signing.
+      ```
+
+      ```check
+      Q: A download page lists a SHA-256 checksum. What does matching it prove?
+      - The file is free of malware
+      * The file wasn't altered or corrupted — assuming you got the checksum from a trusted source
+      - The author's identity
+      - The file is encrypted
+      > Integrity, not trust; signatures add authenticity.
+      ```
+
+    quiz:
+      - q: "A cryptographic hash is..."
+        options: ["Reversible encryption", "A one-way fixed-size fingerprint of data", "A key exchange", "A certificate"]
+        answer: 1
+        explain: "One-way."
+      - q: "Changing one character of the input..."
+        options: ["Changes one character of the hash", "Changes the hash completely", "Doesn't change it", "Shortens it"]
+        answer: 1
+        explain: "Avalanche effect."
+      - q: "Why are MD5 and SHA-1 retired for security?"
+        options: ["Too slow", "Practical collisions have been demonstrated", "They're encrypted", "Too long"]
+        answer: 1
+        explain: "Broken collision resistance."
+      - q: "An HMAC provides..."
+        options: ["Encryption", "Integrity and authenticity using a shared secret", "Non-repudiation", "Compression"]
+        answer: 1
+        explain: "Keyed hash."
+      - q: "Webhook providers sign payloads with HMAC so that..."
+        options: ["They load faster", "Receivers can reject forged or tampered events", "They're encrypted", "DNS works"]
+        answer: 1
+        explain: "Authentic events."
+      - q: "`hmac.compare_digest` is used because..."
+        options: ["It's faster", "Constant-time comparison avoids timing attacks", "It hashes twice", "It's required by Python"]
+        answer: 1
+        explain: "Timing side channels."
+      - q: "A digital signature is created with..."
+        options: ["The public key", "The signer's private key", "A shared secret", "A salt"]
+        answer: 1
+        explain: "Verify with public."
+      - q: "Non-repudiation means..."
+        options: ["Data is secret", "The signer can't credibly deny having signed", "Data is available", "Data is compressed"]
+        answer: 1
+        explain: "Only they hold the private key."
+      - q: "Software updates are signed so devices can verify..."
+        options: ["The download speed", "They come from the vendor and weren't modified", "The file size", "The IP address"]
+        answer: 1
+        explain: "Authenticity."
+      - q: "Hashes for passwords vs file integrity differ because..."
+        options: ["They don't", "Passwords need salted, deliberately slow hashes; integrity checks want fast hashes", "Passwords use MD5", "Files use bcrypt"]
+        answer: 1
+        explain: "Different goals."
+
+  - slug: tls-pki
+    title: "TLS, Certificates & PKI"
+    summary: The TLS 1.3 handshake, certificate chains and certificate authorities, SANs, ACME/Let's Encrypt and 90-day certs, expiry and revocation, HSTS, and famous TLS failures.
+    minutes: 18
+    content: |
+      # TLS & certificates 🔒
+
+      ```definition
+      **TLS** (the S in HTTPS) gives **encryption**, **integrity** and **server authentication**. In the handshake the
+      server presents a **certificate**: its public key and names (**SAN** list), signed by a **certificate authority
+      (CA)**. The browser follows the **chain** (leaf → intermediate → **root** in its trust store), checks names, dates
+      and revocation, then both sides derive session keys with **ECDHE**. **TLS 1.3** (2018) needs just one round trip
+      and removed old weak ciphers.
+      ```
+
+      ```diagram
+      sequenceDiagram
+        participant B as Browser
+        participant S as shop.example.com
+        B->>S: ClientHello (TLS 1.3, ciphers, key share)
+        S->>B: ServerHello (key share) + certificate chain + signature
+        Note over B: verify chain to a trusted root, name in SAN, dates
+        B->>S: Finished (all further data encrypted with session keys)
+      ```
+
+      ```text
+      $ openssl s_client -connect shop.example.com:443 -servername shop.example.com
+       0 s:CN = shop.example.com            i:C = US, O = Let's Encrypt, CN = R11
+       1 s:C = US, O = Let's Encrypt, CN = R11   i:O = Internet Security Research Group, CN = ISRG Root X1
+      Protocol: TLSv1.3   Cipher: TLS_AES_128_GCM_SHA256   Verify return code: 0 (ok)
+      ```
+
+      ```example
+      **Let's Encrypt changed the web.** Launched in 2015, it issues free, automated 90-day certificates via the **ACME**
+      protocol (certbot, Caddy, cert-manager) and has helped push HTTPS to the vast majority of page loads. The flip side:
+      **expired certificates** remain a top outage cause — Microsoft Teams (2020) and many others went down when a cert
+      silently expired. Two cautionary tales about trust: **DigiNotar** (2011), a CA hacked into issuing fake Google
+      certificates, was removed from browsers and went bankrupt; **Heartbleed** (2014), an OpenSSL bug, leaked server
+      memory including private keys, forcing mass key rotation.
+      ```
+
+      ```check
+      Q: A certificate's SAN lists shop.example.com and www.shop.example.com. Is it valid for api.shop.example.com?
+      - Yes, subdomains are always included
+      * No — the name isn't listed (a wildcard *.shop.example.com would be needed)
+      - Only with TLS 1.3
+      - Only on port 443
+      > Names must match the SAN list.
+      ```
+
+    quiz:
+      - q: "TLS provides..."
+        options: ["Only compression", "Encryption, integrity and server authentication", "DNS resolution", "Routing"]
+        answer: 1
+        explain: "HTTPS."
+      - q: "A certificate binds..."
+        options: ["An IP to a MAC", "A public key to names (domains), signed by a CA", "A user to a password", "A port to a service"]
+        answer: 1
+        explain: "Identity."
+      - q: "Browsers trust a certificate if..."
+        options: ["It has a nice logo", "It chains to a root CA in their trust store and the name/dates are valid", "It's self-signed", "It uses port 443"]
+        answer: 1
+        explain: "Chain of trust."
+      - q: "The SAN field lists..."
+        options: ["Allowed ciphers", "The hostnames the certificate is valid for", "The CA's address", "Expiry"]
+        answer: 1
+        explain: "Subject Alternative Names."
+      - q: "Let's Encrypt certificates are valid for..."
+        options: ["10 years", "90 days (automated renewal)", "1 day", "Forever"]
+        answer: 1
+        explain: "Automate with ACME."
+      - q: "ACME is..."
+        options: ["A CA", "The protocol for automated certificate issuance/renewal", "A cipher", "A browser"]
+        answer: 1
+        explain: "certbot, cert-manager."
+      - q: "A common cause of HTTPS outages is..."
+        options: ["Too many ciphers", "Expired certificates", "IPv6", "Long URLs"]
+        answer: 1
+        explain: "Monitor expiry."
+      - q: "Heartbleed was..."
+        options: ["A phishing campaign", "An OpenSSL bug that leaked server memory, including private keys", "A BGP hijack", "A DNS attack"]
+        answer: 1
+        explain: "2014."
+      - q: "DigiNotar was removed from browsers because..."
+        options: ["It was too expensive", "It was hacked and issued fraudulent certificates", "It used TLS 1.3", "It expired"]
+        answer: 1
+        explain: "CA trust is everything."
+      - q: "TLS 1.3 improvements include..."
+        options: ["More legacy ciphers", "A faster handshake and removal of weak algorithms", "No encryption", "Mandatory RSA key exchange"]
+        answer: 1
+        explain: "Modern by default."
+
+  - slug: vpn-ssh
+    title: "VPNs, SSH & Secure Remote Access"
+    summary: Site-to-site and remote-access VPNs (IPsec, WireGuard, OpenVPN), VPN appliances as targets, SSH keys and hardening, bastions and zero-trust access.
+    minutes: 14
+    content: |
+      # VPNs & SSH 🛡️
+
+      ```definition
+      A **VPN** creates an encrypted tunnel: **site-to-site** (office ↔ cloud VPC, usually **IPsec**) or **remote access**
+      (laptop ↔ company network: **WireGuard**, OpenVPN, vendor VPNs). **SSH** gives encrypted remote shells and
+      tunnels; use **key-based login** (`ed25519`), disable password and root login, and keep keys passphrase-protected
+      (or hardware-backed).
+      ```
+
+      ```bash
+      ssh-keygen -t ed25519 -C "ada@laptop"          # create a key pair
+      ssh-copy-id ada@server.example.com             # install the public key
+      # /etc/ssh/sshd_config hardening:
+      #   PasswordAuthentication no
+      #   PermitRootLogin no
+      ssh -J bastion.example.com ada@10.0.2.15       # reach a private server through a bastion/jump host
+      ```
+
+      ```example
+      **VPN gateways are prime targets.** In recent years attackers have mass-exploited flaws in internet-facing VPN
+      appliances (Pulse Secure, Fortinet, Citrix, Ivanti) within days of disclosure, and stolen VPN passwords without
+      MFA opened the door at Colonial Pipeline. Many companies are moving to **zero-trust access** (identity-aware
+      proxies, Tailscale/WireGuard meshes, Cloudflare Access) — per-app access checked on identity and device, instead
+      of putting a whole laptop "inside" the network.
+      ```
+
+      ```check
+      Q: Which SSH setup is most secure for a public server?
+      - Password login for root on port 22
+      * Key-based login (ed25519), PasswordAuthentication no, PermitRootLogin no
+      - Telnet with a long password
+      - SSH with password and port 2222
+      > Changing the port only reduces noise.
+      ```
+
+    quiz:
+      - q: "A site-to-site VPN connects..."
+        options: ["A laptop to Wi-Fi", "Two networks, like an office and a cloud VPC", "Two browsers", "DNS servers"]
+        answer: 1
+        explain: "Network to network."
+      - q: "WireGuard is..."
+        options: ["A firewall", "A modern, lean VPN protocol", "A CA", "A hash"]
+        answer: 1
+        explain: "Simple and fast."
+      - q: "The recommended SSH key type today is..."
+        options: ["DSA", "ed25519", "RSA-1024", "MD5"]
+        answer: 1
+        explain: "Modern curve."
+      - q: "`PasswordAuthentication no` in sshd_config..."
+        options: ["Disables SSH", "Allows only key-based (or other non-password) authentication", "Removes encryption", "Opens port 22"]
+        answer: 1
+        explain: "Stops password brute force."
+      - q: "A bastion (jump) host..."
+        options: ["Stores backups", "Is a hardened entry point used to reach private servers", "Is a DNS server", "Is a CDN"]
+        answer: 1
+        explain: "Controlled access."
+      - q: "Internet-facing VPN appliances are risky because..."
+        options: ["They're slow", "Their vulnerabilities are mass-exploited quickly after disclosure", "They use UDP", "They have no logs"]
+        answer: 1
+        explain: "Patch fast."
+      - q: "Zero-trust access differs from VPNs by..."
+        options: ["Using no encryption", "Granting per-application access based on identity and device rather than network membership", "Being slower", "Needing MPLS"]
+        answer: 1
+        explain: "Least privilege access."
+      - q: "Changing SSH from port 22 to 2222..."
+        options: ["Makes it secure", "Only reduces automated noise; it isn't real protection", "Breaks SSH", "Encrypts keys"]
+        answer: 1
+        explain: "Obscurity ≠ security."
+      - q: "`ssh -J bastion user@10.0.2.15` ..."
+        options: ["Joins a VPN", "Connects to 10.0.2.15 through the bastion host", "Copies keys", "Scans ports"]
+        answer: 1
+        explain: "ProxyJump."
+      - q: "Your private SSH key should be..."
+        options: ["Shared with the team", "Kept secret and protected with a passphrase or hardware", "Uploaded to the server", "Emailed to IT"]
+        answer: 1
+        explain: "Only the public key goes on servers."
+
+test:
+  title: "Module 4 test: Inspecting the Shop's HTTPS"
+  summary: 15 questions on real TLS output, certificates, webhooks and remote access — choose the right crypto tool and spot the risks.
+  pass_mark: 70
+  intro: |
+    You audit how the shop protects its traffic:
+
+    ```text
+    $ openssl s_client -connect shop.example.com:443 -servername shop.example.com
+    Certificate chain
+     0 s:CN = shop.example.com
+       i:C = US, O = Let's Encrypt, CN = R11
+     1 s:C = US, O = Let's Encrypt, CN = R11
+       i:C = US, O = Internet Security Research Group, CN = ISRG Root X1
+    Protocol  : TLSv1.3
+    Cipher    : TLS_AES_128_GCM_SHA256
+    Verify return code: 0 (ok)
+
+    $ openssl x509 -in shop.pem -noout -dates -ext subjectAltName
+    notBefore=Oct  1 00:00:00 2026 GMT
+    notAfter=Dec 30 23:59:59 2026 GMT
+    X509v3 Subject Alternative Name: DNS:shop.example.com, DNS:www.shop.example.com
+    ```
+
+    The payment provider sends webhooks with a header `X-Signature: <HMAC-SHA256 of the body using a shared secret>`.
+    Admins reach servers with `ssh root@shop-db.example.com` using a password.
+  questions:
+    - q: "Who signed (issued) the shop's own certificate?"
+      options: ["ISRG Root X1", "Let's Encrypt's intermediate R11", "The shop itself", "The browser"]
+      answer: 1
+      explain: "Entry 0's issuer (i:)."
+    - q: "Which certificate is the root of trust the browser already has?"
+      options: ["shop.example.com", "R11", "ISRG Root X1", "TLS_AES_128_GCM_SHA256"]
+      answer: 2
+      explain: "Roots live in the trust store."
+    - q: "How long is this certificate valid, and what does that imply?"
+      options: ["10 years — set and forget", "About 90 days — renewal must be automated (ACME)", "1 day", "It never expires"]
+      answer: 1
+      explain: "Oct 1 → Dec 30."
+    - q: "A new service at `api.shop.example.com` uses this same certificate. What do browsers show?"
+      options: ["Works fine", "A certificate name mismatch error — api isn't in the SAN list", "A 404", "TLS 1.2 warning"]
+      answer: 1
+      explain: "Add it to the SAN or use a wildcard."
+    - q: "If nobody renews it, what happens on 31 December 2026?"
+      options: ["Nothing", "Browsers show an expired-certificate error (ERR_CERT_DATE_INVALID)", "The site switches to HTTP", "The CA renews it automatically"]
+      answer: 1
+      explain: "Monitor expiry; automate renewal."
+    - q: "`TLS_AES_128_GCM_SHA256` — what encrypts the actual page data?"
+      options: ["RSA", "AES-128 in GCM mode (symmetric)", "SHA-256", "The certificate"]
+      answer: 1
+      explain: "Bulk data uses symmetric crypto."
+    - q: "Then what is the certificate's key pair used for?"
+      options: ["Encrypting every byte of the page", "Authenticating the server during the handshake (signing the key exchange)", "Compressing data", "DNS"]
+      answer: 1
+      explain: "Identity + key exchange."
+    - q: "`Verify return code: 0 (ok)` means..."
+      options: ["The site has no bugs", "The chain validated up to a trusted root", "TLS is disabled", "The cert is self-signed"]
+      answer: 1
+      explain: "Trusted chain."
+    - q: "The server's private key was accidentally committed to a public Git repo. What must happen?"
+      options: ["Delete the commit only", "Revoke the certificate, generate a new key pair and reissue — then purge the leak", "Nothing, the cert is still valid", "Change the DNS TTL"]
+      answer: 1
+      explain: "Anyone could impersonate the site."
+    - q: "How should the shop verify incoming webhooks?"
+      options: ["Check the sender's IP only", "Recompute HMAC-SHA256 over the raw body with the shared secret and compare in constant time", "Trust the JSON", "Hash with MD5"]
+      answer: 1
+      explain: "Authenticity + integrity."
+    - q: "An attacker changes `amount` in a captured webhook but can't recompute the signature. What happens?"
+      options: ["It's accepted", "Verification fails and the event is rejected", "The amount is rounded", "The CA blocks it"]
+      answer: 1
+      explain: "No secret, no valid HMAC."
+    - q: "What would sending `Strict-Transport-Security: max-age=31536000` add?"
+      options: ["Faster TLS", "Browsers always use HTTPS for the site for a year, blocking downgrade to HTTP", "Free certificates", "Certificate pinning to R11"]
+      answer: 1
+      explain: "HSTS."
+    - q: "What's wrong with `ssh root@shop-db.example.com` using a password?"
+      options: ["Nothing", "Root login and password auth invite brute force — use personal accounts with ed25519 keys and disable both", "SSH is unencrypted", "Port 22 is UDP"]
+      answer: 1
+      explain: "Harden sshd."
+    - q: "The database should not be reachable from the internet at all. How do admins reach it?"
+      options: ["Open port 5432 publicly", "Through a VPN, a bastion/jump host or a zero-trust access proxy", "Telnet", "Over HTTP"]
+      answer: 1
+      explain: "Private network access."
+    - q: "In 2014 many sites had to replace their TLS private keys at once. Why?"
+      options: ["Let's Encrypt launched", "Heartbleed — an OpenSSL bug could leak server memory including private keys", "TLS 1.3 was released", "DigiNotar"]
+      answer: 1
+      explain: "Patch, then rotate keys and certs."

@@ -1,0 +1,1132 @@
+slug: performance-quality
+title: "Phase 7 · Performance & Quality"
+subtitle: Rendering and reconciliation, the Profiler, code splitting, virtualization and images, testing, accessibility, and linting at scale (≈1–2 weeks)
+icon: gauge
+color: "#ffc53d"
+description: >
+  Make React apps fast, correct and usable by everyone. Understand exactly when and why components
+  re-render, measure with the React DevTools Profiler, split code with lazy and Suspense, virtualize long
+  lists and optimise images, test like a user with Vitest, React Testing Library and Playwright, build
+  accessible components, and keep a growing codebase consistent with ESLint, Prettier and a sensible
+  structure.
+outcomes:
+  - Explain render vs commit, reconciliation, keys and what triggers re-renders
+  - Profile renders and fix the real bottleneck
+  - Code-split routes and heavy components with lazy and Suspense
+  - Virtualize long lists and load images efficiently
+  - Write unit, integration and end-to-end tests that resemble real usage
+  - Build accessible components with semantic HTML, ARIA and keyboard support; set up linting and structure
+
+sections:
+  - slug: rendering
+    title: How Rendering & Reconciliation Work
+    summary: Trigger → render → commit, what causes re-renders, reconciliation rules, keys and element types, and batching.
+    minutes: 22
+    content: |
+      # How rendering & reconciliation work 🔬
+
+      ```definition
+      A React update has three steps: **trigger** (initial mount, or a state update), **render** (React calls
+      your components to compute the new element tree — pure, no DOM changes yet) and **commit** (React
+      applies the minimal DOM changes). **Reconciliation** compares the new tree with the previous one: the
+      **same element type at the same position** (or same **key**) keeps its state and DOM node; a different
+      type unmounts the old subtree and mounts a new one.
+      ```
+
+      ```diagram
+      flowchart LR
+        T["Trigger<br/>setState / mount"] --> R["Render<br/>call components → new tree (pure)"]
+        R --> Rec{"Reconcile<br/>diff with previous tree"}
+        Rec --> C["Commit<br/>minimal DOM updates"]
+        C --> E["Effects run"]
+      ```
+
+      ## What re-renders a component?
+
+      | Cause | Re-renders? |
+      |---|---|
+      | its own state changes | ✅ |
+      | its parent re-renders | ✅ (unless memoised and props are equal) |
+      | a context it reads changes | ✅ |
+      | a prop object is "the same" but a new reference | ✅ for `memo` children too |
+      | a ref changes | ❌ |
+      | a variable outside React changes | ❌ (React doesn't know) |
+
+      ```jsx-run
+      import { useState } from 'react';
+
+      function Field({ label }) {
+        const [text, setText] = useState('');
+        return <label style={{ display: 'block' }}>{label}: <input value={text} onChange={(e) => setText(e.target.value)} /></label>;
+      }
+
+      export default function App() {
+        const [isCompany, setIsCompany] = useState(false);
+        const [reset, setReset] = useState(0);
+        return (
+          <div>
+            <label><input type="checkbox" checked={isCompany} onChange={(e) => setIsCompany(e.target.checked)} /> company account</label>
+            {/* Same type at same position → state is KEPT when the label changes */}
+            {isCompany ? <Field label="Company name" /> : <Field label="Your name" />}
+            {/* A different key → React treats it as a new component and RESETS its state */}
+            <Field key={reset} label={`Notes (key=${reset})`} />
+            <button onClick={() => setReset((r) => r + 1)}>Reset notes via key</button>
+            <p style={{ opacity: 0.7 }}>Type in both fields, then toggle the checkbox and press reset.</p>
+          </div>
+        );
+      }
+      ```
+
+      ```recognize
+      - State "leaks" between two different items shown in the same place → give them different `key`s.
+      - State unexpectedly resets → you're changing the element **type** or **key**, or defining a component inside another component.
+      - A component re-renders "for no reason" → its parent re-rendered, or a context/prop reference changed.
+      ```
+
+      ```tip
+      Rendering is cheap; **committing** expensive DOM changes and running heavy calculations during render
+      are what hurt. Measure first (next lesson) — most re-renders don't matter.
+      ```
+
+      ```check
+      Q: A parent switches between <Input label="A" /> and <Input label="B" /> at the same position. What happens to Input's state?
+      * It's preserved — same type at the same position
+      - It resets
+      - React throws
+      - It depends on the label
+      > Add different keys to force a reset.
+      ```
+
+    quiz:
+      - q: "The render phase..."
+        options: ["Updates the DOM", "Calls components to compute the new tree (no DOM changes)", "Runs effects", "Fetches data"]
+        answer: 1
+        explain: "Commit touches the DOM."
+      - q: "Which does NOT trigger a re-render?"
+        options: ["setState", "Parent re-render", "Changing a ref's current", "Context value change"]
+        answer: 2
+        explain: "Refs are invisible to React."
+      - q: "Same component type at the same position across renders..."
+        options: ["Is remounted", "Keeps its state", "Is skipped", "Errors"]
+        answer: 1
+        explain: "Reconciliation preserves it."
+      - q: "Changing a component's key..."
+        options: ["Does nothing", "Unmounts and remounts it with fresh state", "Re-renders it only", "Changes styling"]
+        answer: 1
+        explain: "Key = identity."
+      - q: "Switching from <div> to <section> wrapping a subtree..."
+        options: ["Keeps child state", "Remounts the subtree (state lost)", "Errors", "No effect"]
+        answer: 1
+        explain: "Different type."
+      - q: "Defining a component inside another component's body causes..."
+        options: ["Nothing", "A new type every render → state resets", "Faster renders", "SSR errors"]
+        answer: 1
+        explain: "Define components at module level."
+      - q: "Commit phase is when..."
+        options: ["Components are called", "React applies DOM changes", "Data is fetched", "Keys are generated"]
+        answer: 1
+        explain: "Then effects run."
+      - q: "Are re-renders always a performance problem?"
+        options: ["Yes", "No — measure first; most are cheap", "Only in dev", "Only with hooks"]
+        answer: 1
+        explain: "Profile."
+      - q: "Multiple setState calls in one event cause..."
+        options: ["Multiple commits", "One batched render/commit", "None", "An error"]
+        answer: 1
+        explain: "Automatic batching."
+      - q: "When a parent re-renders, children wrapped in memo with equal props..."
+        options: ["Re-render anyway", "Are skipped", "Unmount", "Throw"]
+        answer: 1
+        explain: "Shallow prop comparison."
+
+  - slug: profiler
+    title: React DevTools & the Profiler
+    summary: Inspecting components, recording a profile, flame and ranked charts, "why did this render?", and the <Profiler> API.
+    minutes: 16
+    content: |
+      # React DevTools & the Profiler 🔍
+
+      ```definition
+      The **React Developer Tools** browser extension adds two tabs: **Components** (inspect the tree, props,
+      state, hooks; edit values live) and **Profiler** (record an interaction and see every commit: which
+      components rendered, how long each took, and — with "Record why each component rendered" enabled —
+      *why*). The **`<Profiler id onRender>`** component measures the same thing from code.
+      ```
+
+      ```steps
+      ## 1. Reproduce the slow interaction
+      Use a production-like build if you can (dev mode is slower and double-renders in StrictMode).
+      ## 2. Record
+      Profiler tab → ⏺ → do the interaction → ⏹.
+      ## 3. Read the flame chart
+      Width = render time; grey = didn't render. Find wide bars and components that rendered but didn't need to.
+      ## 4. Check "why did this render?"
+      Props changed (which?), state changed, parent rendered, context changed.
+      ## 5. Fix the cause, then re-measure
+      Move state down, split context, memoise a slow calculation, virtualize a list.
+      ```
+
+      ```jsx-run
+      import { Profiler, useState } from 'react';
+
+      function slowSquare(n) { const end = performance.now() + 15; while (performance.now() < end) {} return n * n; }
+
+      function Expensive({ n }) { return <p>{n}² = {slowSquare(n)}</p>; }
+
+      export default function App() {
+        const [n, setN] = useState(3);
+        const [log, setLog] = useState([]);
+        const onRender = (id, phase, actualDuration) => {
+          if (log.length < 6) queueMicrotask(() => setLog((l) => [...l, `${id} ${phase}: ${actualDuration.toFixed(1)} ms`].slice(-6)));
+        };
+        return (
+          <div>
+            <button onClick={() => setN((x) => x + 1)}>n + 1</button>
+            <Profiler id="Expensive" onRender={onRender}><Expensive n={n} /></Profiler>
+            <ol>{log.map((l, i) => <li key={i}>{l}</li>)}</ol>
+          </div>
+        );
+      }
+      ```
+
+      | Symptom in the Profiler | Likely fix |
+      |---|---|
+      | one component is very wide | memoise/move the slow calculation, virtualize |
+      | many small components re-render on every keystroke | move state down, split context, `memo` |
+      | everything under a provider re-renders | memoise the context value or split contexts |
+      | long commits with many DOM nodes | virtualization, pagination, fewer nodes |
+
+      ```tip
+      Also use the browser's **Performance** panel and **Lighthouse**: slow network, big bundles and layout
+      thrashing aren't visible in the React Profiler.
+      ```
+
+      ```check
+      Q: The Profiler shows a list of 2,000 rows re-rendering on every keystroke in an unrelated search box. First thing to try?
+      * Move the search state down so the list's parent doesn't re-render (or memoise the list)
+      - Add more RAM
+      - Switch to class components
+      - Disable StrictMode in production
+      > Fix the cause of the renders.
+      ```
+
+    quiz:
+      - q: "The React DevTools Profiler shows..."
+        options: ["Network requests", "Which components rendered in each commit and how long they took", "CSS", "Console logs"]
+        answer: 1
+        explain: "Flame and ranked charts."
+      - q: "Grey components in the flame chart..."
+        options: ["Errored", "Didn't render in that commit", "Were slow", "Are memoised"]
+        answer: 1
+        explain: "Skipped."
+      - q: "Why profile a production-like build?"
+        options: ["Dev mode adds overhead and StrictMode double rendering", "It's required", "SEO", "No reason"]
+        answer: 0
+        explain: "More realistic numbers."
+      - q: "<Profiler onRender> receives..."
+        options: ["Props", "id, phase, actualDuration…", "State", "DOM nodes"]
+        answer: 1
+        explain: "Programmatic measurement."
+      - q: "'Record why each component rendered' tells you..."
+        options: ["Bundle size", "Which props/state/context/parent caused the render", "Memory", "Errors"]
+        answer: 1
+        explain: "Root cause."
+      - q: "The Components tab lets you..."
+        options: ["Edit props/state live", "Deploy", "Lint", "Profile network"]
+        answer: 0
+        explain: "Inspect & tweak."
+      - q: "Long commits with thousands of DOM nodes suggest..."
+        options: ["More memo", "Virtualization or pagination", "Bigger CPU", "Inline styles"]
+        answer: 1
+        explain: "Fewer nodes."
+      - q: "Which tool shows bundle/network/layout bottlenecks?"
+        options: ["React Profiler", "Browser Performance panel / Lighthouse", "Redux DevTools", "ESLint"]
+        answer: 1
+        explain: "Outside React."
+      - q: "Correct order: measure, fix, …"
+        options: ["Ship", "Re-measure", "Guess", "Memoise all"]
+        answer: 1
+        explain: "Verify the fix."
+      - q: "A context provider's value object recreated every render causes..."
+        options: ["Nothing", "All consumers to re-render", "Errors", "Memory leaks"]
+        answer: 1
+        explain: "Memoise or split."
+
+  - slug: code-splitting
+    title: Code Splitting with lazy & Suspense
+    summary: Bundles and chunks, lazy(), Suspense fallbacks, route-level splitting, preloading, and handling chunk load errors.
+    minutes: 18
+    content: |
+      # Code splitting with lazy & Suspense ✂️
+
+      ```definition
+      By default your whole app ships as one JavaScript bundle. **Code splitting** moves rarely-needed code
+      (other routes, a chart library, a rich-text editor) into separate **chunks** loaded on demand.
+      **`lazy(() => import('./Heavy'))`** creates a component whose code loads the first time it renders;
+      **`<Suspense fallback>`** shows a placeholder while it loads.
+      ```
+
+      ```jsx-run
+      import { lazy, Suspense, useState } from 'react';
+
+      // In a real app: const Chart = lazy(() => import('./Chart.jsx'));
+      // Here we simulate a slow network import that resolves to { default: Component }.
+      const Chart = lazy(() => new Promise((resolve) => setTimeout(() => resolve({
+        default: function Chart() {
+          const data = [3, 7, 4, 9, 6];
+          return <div style={{ display: 'flex', alignItems: 'flex-end', gap: 4, height: 80 }}>{data.map((v, i) => <div key={i} style={{ width: 24, height: v * 8, background: '#7c5cff', borderRadius: 4 }} />)}</div>;
+        },
+      }), 800)));
+
+      export default function App() {
+        const [show, setShow] = useState(false);
+        return (
+          <div>
+            <button onClick={() => setShow(true)} onMouseEnter={() => { /* preload: import('./Chart.jsx') */ }}>Show analytics</button>
+            {show && (
+              <Suspense fallback={<p role="status">Loading chart…</p>}>
+                <Chart />
+              </Suspense>
+            )}
+          </div>
+        );
+      }
+      ```
+
+      ## Route-level splitting (biggest win)
+
+      ```jsx
+      const Dashboard = lazy(() => import('./pages/Dashboard.jsx'));
+      const Settings = lazy(() => import('./pages/Settings.jsx'));
+
+      <Suspense fallback={<PageSpinner />}>
+        <Routes>
+          <Route path="/dashboard" element={<Dashboard />} />
+          <Route path="/settings" element={<Settings />} />
+        </Routes>
+      </Suspense>
+      ```
+
+      | Tip | Why |
+      |---|---|
+      | split by **route** first | users only download the page they visit |
+      | lazy-load heavy, rarely used widgets | charts, editors, maps, PDF viewers |
+      | **preload** on hover/focus: `onMouseEnter={() => import('./X')}` | the chunk is ready by the click |
+      | wrap lazy components in an **error boundary** | chunk downloads can fail (deploys, offline) |
+      | don't split tiny components | each chunk costs a request |
+
+      ```warning
+      `lazy` must be called at **module level**, not inside a component — otherwise every render creates a new
+      lazy component and it reloads/remounts forever.
+      ```
+
+      ```check
+      Q: What does Suspense show while a lazy component's code is downloading?
+      - Nothing
+      * Its fallback
+      - An error
+      - The previous page always
+      > fallback={<Spinner />}.
+      ```
+
+    quiz:
+      - q: "Code splitting reduces..."
+        options: ["Runtime memory only", "The initial JavaScript users must download", "CSS", "API calls"]
+        answer: 1
+        explain: "Faster first load."
+      - q: "`lazy()` takes..."
+        options: ["A component", "A function returning a dynamic import promise", "A URL", "A string"]
+        answer: 1
+        explain: "() => import('./X')."
+      - q: "The lazily imported module must provide..."
+        options: ["A named export Lazy", "A default export component", "JSON", "Nothing"]
+        answer: 1
+        explain: "{ default: Component }."
+      - q: "Where should lazy() be called?"
+        options: ["Inside render", "At module top level", "In useEffect", "In a loop"]
+        answer: 1
+        explain: "Stable component type."
+      - q: "Best first candidates for splitting..."
+        options: ["Buttons", "Routes/pages", "Icons", "Context providers"]
+        answer: 1
+        explain: "Biggest savings."
+      - q: "Preloading a chunk on hover..."
+        options: ["Wastes bandwidth always", "Starts the download early so the click feels instant", "Breaks lazy", "Is impossible"]
+        answer: 1
+        explain: "Call the import early."
+      - q: "A chunk fails to load after a deploy. Handle it with..."
+        options: ["Nothing", "An error boundary (offer reload)", "useEffect", "CSS"]
+        answer: 1
+        explain: "Graceful failure."
+      - q: "Suspense fallback is..."
+        options: ["An error message", "UI shown while children are loading", "A CSS class", "A redirect"]
+        answer: 1
+        explain: "Placeholder."
+      - q: "Splitting a 1 KB component into its own chunk..."
+        options: ["Always helps", "Usually hurts — extra request overhead", "Is required", "Has no effect"]
+        answer: 1
+        explain: "Split big things."
+      - q: "Vite creates separate chunks for..."
+        options: ["Every file", "Dynamic import() boundaries (and configured manualChunks)", "CSS only", "Nothing"]
+        answer: 1
+        explain: "Automatic."
+
+  - slug: virtualization-images
+    title: List Virtualization & Images
+    summary: Windowing long lists (react-window style), the visible-range math, and image optimisation — sizes, formats, lazy loading, layout shift.
+    minutes: 22
+    content: |
+      # List virtualization & images 🖼️
+
+      ```definition
+      **Virtualization** (windowing) renders only the rows **visible** in a scroll container (plus a few extra,
+      the **overscan**), positioning them inside a spacer as tall as the full list. 10,000 rows cost the same as
+      20. Libraries: `react-window`, `@tanstack/react-virtual`. **Image optimisation** means serving the right
+      **size** and **format** (WebP/AVIF), **lazy-loading** off-screen images, and reserving space
+      (`width`/`height`) to avoid layout shift.
+      ```
+
+      ## The windowing math
+
+      ```text
+      first = floor(scrollTop / rowHeight)            last = ceil((scrollTop + viewportHeight) / rowHeight)
+      start = max(0, first − overscan)                end = min(count, last + overscan)
+      render rows start … end−1, each at top = index × rowHeight, inside a spacer of height count × rowHeight
+      ```
+
+      ```jsx-run
+      import { useState } from 'react';
+
+      const ROWS = Array.from({ length: 10000 }, (_, i) => ({ id: i, label: `Row ${i + 1}` }));
+
+      function VirtualList({ items, itemHeight, height, overscan = 3 }) {
+        const [scrollTop, setScrollTop] = useState(0);
+        const start = Math.max(0, Math.floor(scrollTop / itemHeight) - overscan);
+        const end = Math.min(items.length, Math.ceil((scrollTop + height) / itemHeight) + overscan);
+        const visible = items.slice(start, end);
+        return (
+          <div style={{ height, overflow: 'auto', border: '1px solid #8885', borderRadius: 8 }} onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}>
+            <div style={{ height: items.length * itemHeight, position: 'relative' }}>
+              {visible.map((item, i) => (
+                <div key={item.id} style={{ position: 'absolute', top: (start + i) * itemHeight, height: itemHeight, left: 0, right: 0, padding: '0 8px', borderBottom: '1px solid #8882' }}>
+                  {item.label}
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      }
+
+      export default function App() {
+        return (
+          <div>
+            <p>10,000 rows, but only ~{Math.ceil(200 / 28) + 6} DOM rows exist at any time:</p>
+            <VirtualList items={ROWS} itemHeight={28} height={200} />
+          </div>
+        );
+      }
+      ```
+
+      ## Images that load fast and don't jump
+
+      ```jsx
+      <img
+        src="/img/hero-800.webp"
+        srcSet="/img/hero-400.webp 400w, /img/hero-800.webp 800w, /img/hero-1600.webp 1600w"
+        sizes="(max-width: 600px) 100vw, 800px"
+        width="800" height="450"            // reserves space → no layout shift (CLS)
+        loading="lazy" decoding="async"     // off-screen images load later
+        alt="Team working at a whiteboard"
+      />
+      ```
+
+      | Technique | Effect |
+      |---|---|
+      | `srcSet` + `sizes` | the browser downloads the smallest adequate image |
+      | WebP / AVIF | 25–50 % smaller than JPEG/PNG |
+      | `loading="lazy"` | below-the-fold images wait until needed |
+      | explicit `width`/`height` (or `aspect-ratio`) | no layout shift |
+      | `fetchpriority="high"` on the hero image | faster Largest Contentful Paint |
+      | fallback on `onError` | broken links show a placeholder |
+
+      ```check
+      Q: A virtualized list of 5,000 rows (30 px each) in a 300 px viewport with overscan 2 renders about how many rows?
+      - 5,000
+      * 14
+      - 300
+      - 1
+      > 300/30 = 10 visible + 2 × 2 overscan.
+      ```
+
+    quiz:
+      - q: "Virtualization renders..."
+        options: ["All rows", "Only rows in (or near) the viewport", "Every other row", "Rows on demand from the server only"]
+        answer: 1
+        explain: "Constant DOM size."
+      - q: "Overscan means..."
+        options: ["Extra rows rendered beyond the viewport to avoid blank flashes", "Scrolling faster", "Bigger rows", "Server pagination"]
+        answer: 0
+        explain: "Smoother scrolling."
+      - q: "First visible index formula..."
+        options: ["scrollTop * rowHeight", "floor(scrollTop / rowHeight)", "height / scrollTop", "count - scrollTop"]
+        answer: 1
+        explain: "Windowing math."
+      - q: "Why a tall inner spacer element?"
+        options: ["Decoration", "So the scrollbar reflects the full list height", "Accessibility", "SEO"]
+        answer: 1
+        explain: "count × rowHeight."
+      - q: "Popular virtualization libraries..."
+        options: ["react-window, @tanstack/react-virtual", "zod, yup", "vite, esbuild", "jest, vitest"]
+        answer: 0
+        explain: "Both widely used."
+      - q: "Prevent layout shift from images..."
+        options: ["loading=lazy", "Set width and height (or aspect-ratio)", "Use PNG", "Hide them"]
+        answer: 1
+        explain: "Reserve space."
+      - q: "srcSet + sizes let the browser..."
+        options: ["Compress images", "Pick an appropriately sized file", "Lazy load", "Cache forever"]
+        answer: 1
+        explain: "Responsive images."
+      - q: "Should the hero (above the fold) image be lazy-loaded?"
+        options: ["Yes", "No — load it eagerly, possibly with fetchpriority=high", "Only on mobile", "Only WebP"]
+        answer: 1
+        explain: "It's needed immediately."
+      - q: "Modern efficient image formats..."
+        options: ["BMP, TIFF", "WebP, AVIF", "GIF only", "SVG for photos"]
+        answer: 1
+        explain: "Smaller files."
+      - q: "A virtualized list's rows are positioned with..."
+        options: ["Floats", "Absolute positioning (top = index × height) or transforms", "Tables", "Grid areas only"]
+        answer: 1
+        explain: "Inside the spacer."
+
+  - slug: testing
+    title: "Testing: Vitest, React Testing Library & Playwright"
+    summary: The testing trophy, Vitest setup, RTL queries by role, user-event, mocking fetch, testing hooks, and Playwright end-to-end tests.
+    minutes: 28
+    content: |
+      # Testing: Vitest, React Testing Library & Playwright 🧪
+
+      ```definition
+      **Vitest** is a fast, Vite-native test runner (Jest-compatible API). **React Testing Library (RTL)**
+      renders components in a simulated DOM (jsdom) and queries them **the way users find things** — by role,
+      label and text, not by class names or component internals. **user-event** simulates real typing and
+      clicking. **Playwright** drives real browsers for **end-to-end** tests of whole flows.
+      ```
+
+      ```bash
+      npm i -D vitest jsdom @testing-library/react @testing-library/user-event @testing-library/jest-dom
+      ```
+
+      ```js
+      // vite.config.js
+      export default defineConfig({ test: { environment: 'jsdom', globals: true, setupFiles: './src/test/setup.js' } });
+      // src/test/setup.js
+      import '@testing-library/jest-dom/vitest';
+      ```
+
+      ## A component test, user-style
+
+      ```jsx
+      import { render, screen } from '@testing-library/react';
+      import userEvent from '@testing-library/user-event';
+      import LoginForm from './LoginForm';
+
+      test('shows an error for a wrong password', async () => {
+        const user = userEvent.setup();
+        vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 401 })));   // mock the network
+        render(<LoginForm />);
+
+        await user.type(screen.getByLabelText('Email'), 'ada@example.com');
+        await user.type(screen.getByLabelText('Password'), 'wrong');
+        await user.click(screen.getByRole('button', { name: /sign in/i }));
+
+        expect(await screen.findByRole('alert')).toHaveTextContent('Invalid email or password');
+      });
+      ```
+
+      ## Query priority
+
+      | Prefer | Example | Why |
+      |---|---|---|
+      | 1. `getByRole` | `getByRole('button', { name: 'Save' })` | how assistive tech sees the page |
+      | 2. `getByLabelText` | `getByLabelText('Email')` | how users find form fields |
+      | 3. `getByText` | `getByText('No results')` | visible content |
+      | last resort `getByTestId` | `getByTestId('chart')` | nothing user-visible to query |
+
+      | Variant | When the element… |
+      |---|---|
+      | `getBy…` | must be there now (throws otherwise) |
+      | `queryBy…` | might not exist (returns null) — for "not shown" assertions |
+      | `findBy…` | will appear later (async, waits) |
+
+      ## Hooks and end-to-end
+
+      ```js
+      const { result } = renderHook(() => useCounter());       // hooks in isolation
+      act(() => result.current.increment());
+      ```
+
+      ```js
+      // e2e/login.spec.ts — Playwright runs a real browser against your running app
+      import { test, expect } from '@playwright/test';
+      test('user can log in', async ({ page }) => {
+        await page.goto('http://localhost:5173/login');
+        await page.getByLabel('Email').fill('ada@example.com');
+        await page.getByLabel('Password').fill('secret');
+        await page.getByRole('button', { name: 'Sign in' }).click();
+        await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
+      });
+      ```
+
+      ```diagram
+      flowchart TB
+        E2E["End-to-end (Playwright)<br/>few, slow, highest confidence"] --- I["Integration (RTL)<br/>most tests: components + hooks + mocked network"]
+        I --- U["Unit (Vitest)<br/>pure functions, reducers, utils"]
+        U --- S["Static (TypeScript, ESLint)<br/>catches typos for free"]
+      ```
+
+      ```tip
+      Test **behaviour, not implementation**: assert what the user sees and what gets sent to the network, not
+      internal state or which hook was called. Such tests survive refactors.
+      ```
+
+      ```check
+      Q: Which query best finds a "Delete" button?
+      - container.querySelector('.btn-danger')
+      - getByTestId('delete')
+      * getByRole('button', { name: 'Delete' })
+      - getByClassName
+      > Role + accessible name mirrors real usage (and checks accessibility).
+      ```
+
+    quiz:
+      - q: "React Testing Library encourages testing..."
+        options: ["Implementation details", "What users see and do", "Private state", "CSS classes"]
+        answer: 1
+        explain: "Behaviour."
+      - q: "Highest-priority query..."
+        options: ["getByTestId", "getByRole", "getByClassName", "querySelector"]
+        answer: 1
+        explain: "Accessible role."
+      - q: "Assert an element is NOT present..."
+        options: ["getByText(...) throws", "expect(queryByText(...)).toBeNull()", "findByText", "getAllByText"]
+        answer: 1
+        explain: "queryBy returns null."
+      - q: "Wait for something that appears after a fetch..."
+        options: ["getBy", "await findBy…", "queryBy", "setTimeout"]
+        answer: 1
+        explain: "Retries until timeout."
+      - q: "user-event vs fireEvent..."
+        options: ["Same", "user-event simulates full interactions (focus, keystrokes)", "fireEvent is newer", "user-event is sync"]
+        answer: 1
+        explain: "More realistic."
+      - q: "Mock fetch in Vitest..."
+        options: ["vi.stubGlobal('fetch', vi.fn(...))", "fetch = null", "jest.mock only", "Impossible"]
+        answer: 0
+        explain: "Or MSW for a fake server."
+      - q: "Playwright is for..."
+        options: ["Unit tests", "End-to-end tests in real browsers", "Linting", "Bundling"]
+        answer: 1
+        explain: "Whole user flows."
+      - q: "Test a custom hook directly..."
+        options: ["render()", "renderHook()", "mount()", "useHook()"]
+        answer: 1
+        explain: "From RTL."
+      - q: "jest-dom provides matchers like..."
+        options: ["toBeInTheDocument, toHaveTextContent", "toMatchSnapshot only", "toBeTruthy only", "toRender"]
+        answer: 0
+        explain: "DOM assertions."
+      - q: "Most of your tests should be..."
+        options: ["E2E", "Integration tests of components with mocked network", "Snapshots", "Manual"]
+        answer: 1
+        explain: "Best confidence per cost."
+
+  - slug: accessibility
+    title: Accessibility (a11y)
+    summary: Semantic HTML first, labels and accessible names, keyboard navigation and focus management, ARIA roles/states, and testing a11y.
+    minutes: 24
+    content: |
+      # Accessibility (a11y) ♿
+
+      ```definition
+      **Accessibility** means everyone — including people using screen readers, keyboards only, voice control
+      or zoom — can use your app. The foundations: **semantic HTML** (real `<button>`, `<a>`, `<label>`,
+      headings, landmarks), an **accessible name** for every control, full **keyboard** operability with a
+      visible **focus**, sensible **focus management** (dialogs, route changes), and **ARIA** only to fill gaps
+      HTML can't express. First rule of ARIA: don't use ARIA if a native element does the job.
+      ```
+
+      ```jsx-run
+      import { useRef, useState } from 'react';
+
+      // An accessible Tabs widget: roles, aria-selected, aria-controls, roving tabindex, arrow keys.
+      const TABS = [
+        { id: 'overview', label: 'Overview', content: 'Project overview…' },
+        { id: 'activity', label: 'Activity', content: 'Recent activity…' },
+        { id: 'settings', label: 'Settings', content: 'Settings…' },
+      ];
+
+      export default function App() {
+        const [active, setActive] = useState(0);
+        const refs = useRef([]);
+        const focusTab = (i) => { const n = (i + TABS.length) % TABS.length; setActive(n); refs.current[n]?.focus(); };
+        const onKeyDown = (e) => {
+          const map = { ArrowRight: active + 1, ArrowLeft: active - 1, Home: 0, End: TABS.length - 1 };
+          if (e.key in map) { e.preventDefault(); focusTab(map[e.key]); }
+        };
+        return (
+          <div>
+            <div role="tablist" aria-label="Project sections" onKeyDown={onKeyDown} style={{ display: 'flex', gap: 4 }}>
+              {TABS.map((t, i) => (
+                <button key={t.id} ref={(el) => (refs.current[i] = el)} role="tab" id={`tab-${t.id}`}
+                  aria-selected={i === active} aria-controls={`panel-${t.id}`} tabIndex={i === active ? 0 : -1}
+                  onClick={() => setActive(i)} style={{ fontWeight: i === active ? 700 : 400 }}>{t.label}</button>
+              ))}
+            </div>
+            {TABS.map((t, i) => (
+              <div key={t.id} role="tabpanel" id={`panel-${t.id}`} aria-labelledby={`tab-${t.id}`} hidden={i !== active} tabIndex={0} style={{ padding: 8 }}>
+                {t.content}
+              </div>
+            ))}
+            <p style={{ opacity: 0.7 }}>Click a tab, then use ← → Home End.</p>
+          </div>
+        );
+      }
+      ```
+
+      ## Checklist
+
+      | Area | Do |
+      |---|---|
+      | structure | one `<h1>`, headings in order, landmarks `<header> <nav> <main> <footer>` |
+      | controls | native `<button>`/`<a href>`; icon buttons get `aria-label` |
+      | forms | every input has a `<label>`; errors linked with `aria-describedby`, `aria-invalid` |
+      | keyboard | everything reachable with Tab, operable with Enter/Space/arrows; visible `:focus-visible` |
+      | dialogs | move focus in, trap it, `Escape` closes, return focus on close |
+      | dynamic updates | `role="status"` (polite) / `role="alert"` (assertive) live regions |
+      | images | meaningful `alt`; decorative images `alt=""` |
+      | colour | 4.5:1 text contrast; never colour alone to convey meaning |
+      | motion | respect `prefers-reduced-motion` |
+
+      ```tip
+      Test with your **keyboard** (unplug the mouse for 5 minutes), a **screen reader** (VoiceOver, NVDA),
+      browser **Lighthouse/axe** audits, `eslint-plugin-jsx-a11y`, and RTL's role queries (if `getByRole`
+      can't find it, a screen reader user can't either).
+      ```
+
+      ```check
+      Q: An icon-only "×" close button has no text. What gives it an accessible name?
+      - title only
+      * aria-label="Close dialog"
+      - role="button"
+      - A tooltip on hover
+      > Screen readers announce the aria-label.
+      ```
+
+    quiz:
+      - q: "First rule of ARIA..."
+        options: ["Use ARIA everywhere", "Prefer native HTML elements when they exist", "Never use HTML", "Only use roles"]
+        answer: 1
+        explain: "Native semantics are free."
+      - q: "An input's accessible name usually comes from..."
+        options: ["placeholder", "An associated <label>", "Its id", "CSS"]
+        answer: 1
+        explain: "Placeholders aren't labels."
+      - q: "Roving tabindex means..."
+        options: ["Random focus", "Only the active item in a group has tabIndex=0; others -1, arrows move focus", "All items tabbable", "No focus"]
+        answer: 1
+        explain: "Tab enters the group once."
+      - q: "Announce 'Saved!' politely to screen readers..."
+        options: ["alert()", "A role=\"status\" live region", "console.log", "title attribute"]
+        answer: 1
+        explain: "aria-live polite."
+      - q: "When a modal dialog opens, focus should..."
+        options: ["Stay on the page behind", "Move into the dialog and be trapped there until it closes", "Go to the URL bar", "Disappear"]
+        answer: 1
+        explain: "Then return on close."
+      - q: "Decorative images should have..."
+        options: ["No alt attribute", "alt=\"\"", "alt=\"image\"", "aria-label"]
+        answer: 1
+        explain: "Screen readers skip them."
+      - q: "Minimum contrast for normal text (WCAG AA)..."
+        options: ["2:1", "3:1", "4.5:1", "10:1"]
+        answer: 2
+        explain: "3:1 for large text."
+      - q: "A clickable <div onClick> lacks..."
+        options: ["Nothing", "Keyboard focus/activation and a role", "Styles", "Events"]
+        answer: 1
+        explain: "Use <button>."
+      - q: "Which lint plugin catches common React a11y bugs?"
+        options: ["eslint-plugin-jsx-a11y", "prettier", "eslint-plugin-import", "stylelint"]
+        answer: 0
+        explain: "Static checks."
+      - q: "aria-selected on tabs communicates..."
+        options: ["Hover state", "Which tab is currently selected", "Disabled", "Focus"]
+        answer: 1
+        explain: "State for AT."
+
+  - slug: tooling-scale
+    title: ESLint, Prettier & Structure at Scale
+    summary: Lint rules that matter for React, Prettier formatting, editor and pre-commit integration, import aliases, and feature-based folders.
+    minutes: 16
+    content: |
+      # ESLint, Prettier & structure at scale 🧹
+
+      ```definition
+      **ESLint** finds **bugs and bad patterns** (unused variables, missing hook dependencies, a11y issues);
+      **Prettier** **formats** code so style debates disappear. Run both in the editor, in a **pre-commit hook**
+      (husky + lint-staged), and in **CI**. As the app grows, a **feature-based structure**, **import aliases**
+      and clear module boundaries keep it navigable.
+      ```
+
+      ```js
+      // eslint.config.js (flat config)
+      import js from '@eslint/js';
+      import react from 'eslint-plugin-react';
+      import reactHooks from 'eslint-plugin-react-hooks';
+      import jsxA11y from 'eslint-plugin-jsx-a11y';
+
+      export default [
+        js.configs.recommended,
+        react.configs.flat.recommended,
+        jsxA11y.flatConfigs.recommended,
+        { plugins: { 'react-hooks': reactHooks }, rules: { ...reactHooks.configs.recommended.rules } },
+        { settings: { react: { version: 'detect' } }, rules: { 'react/react-in-jsx-scope': 'off' } },
+      ];
+      ```
+
+      | Rule | Catches |
+      |---|---|
+      | `react-hooks/rules-of-hooks` | hooks in conditions/loops |
+      | `react-hooks/exhaustive-deps` | missing effect/memo dependencies (stale values) |
+      | `react/jsx-key` | missing keys in lists |
+      | `jsx-a11y/*` | missing alt, click handlers on divs, unlabeled inputs |
+      | `no-unused-vars` | dead code and typos |
+
+      ```json
+      // package.json
+      {
+        "scripts": { "lint": "eslint .", "format": "prettier --write .", "typecheck": "tsc --noEmit" },
+        "lint-staged": { "*.{js,jsx,ts,tsx}": ["eslint --fix", "prettier --write"] }
+      }
+      ```
+
+      ## A structure that scales
+
+      ```text
+      src/
+      ├── app/               # providers, router, global styles
+      ├── features/
+      │   ├── auth/          # components, hooks, api, types, tests for ONE feature
+      │   ├── projects/
+      │   └── billing/
+      ├── shared/
+      │   ├── ui/            # design-system components (Button, Modal…)
+      │   ├── lib/           # api client, utils
+      │   └── hooks/
+      └── pages/             # route components that compose features
+      ```
+
+      ```js
+      // vite.config.js — import aliases: import { Button } from '@/shared/ui/Button'
+      resolve: { alias: { '@': path.resolve(__dirname, 'src') } }
+      ```
+
+      ```tip
+      Let features import from `shared/`, never from each other's internals — expose a small public `index.js`
+      per feature. That keeps dependencies one-directional and features deletable.
+      ```
+
+      ```check
+      Q: Which tool should decide indentation and quote style?
+      - ESLint stylistic rules
+      * Prettier
+      - TypeScript
+      - Code review comments
+      > Let a formatter own formatting; ESLint finds bugs.
+      ```
+
+    quiz:
+      - q: "ESLint mainly..."
+        options: ["Formats code", "Finds bugs and problematic patterns", "Bundles", "Tests"]
+        answer: 1
+        explain: "Prettier formats."
+      - q: "react-hooks/exhaustive-deps warns about..."
+        options: ["Unused imports", "Missing dependencies in effects/memos", "Missing keys", "CSS"]
+        answer: 1
+        explain: "Stale closures."
+      - q: "Run lint and format only on staged files before commit..."
+        options: ["husky + lint-staged", "Prettier alone", "Vite", "npm audit"]
+        answer: 0
+        explain: "Fast pre-commit hooks."
+      - q: "Feature-based folders group..."
+        options: ["All components together", "Everything for one feature (UI, hooks, API, tests)", "Files by extension", "By author"]
+        answer: 1
+        explain: "Cohesion."
+      - q: "Import aliases like @/shared help..."
+        options: ["Performance", "Avoid ../../../ chains and make moves easier", "Security", "SEO"]
+        answer: 1
+        explain: "Readable imports."
+      - q: "Where should lint and type checks also run?"
+        options: ["Nowhere else", "In CI on every pull request", "Only locally", "In production"]
+        answer: 1
+        explain: "Can't be skipped."
+      - q: "Prettier and ESLint conflicts are avoided by..."
+        options: ["Disabling Prettier", "Turning off ESLint formatting rules (eslint-config-prettier)", "Running ESLint twice", "Ignoring"]
+        answer: 1
+        explain: "Separate concerns."
+      - q: "Features importing each other's internals leads to..."
+        options: ["Faster builds", "Tangled dependencies that are hard to change", "Better tests", "Nothing"]
+        answer: 1
+        explain: "Use public entry points."
+      - q: "`npm run typecheck` running `tsc --noEmit` catches..."
+        options: ["Formatting", "Type errors across the project", "Runtime bugs only", "Lint issues"]
+        answer: 1
+        explain: "Static types."
+      - q: "eslint-plugin-jsx-a11y helps with..."
+        options: ["Performance", "Accessibility mistakes", "Routing", "State"]
+        answer: 1
+        explain: "Static a11y checks."
+
+project:
+  title: Fast, Accessible & Tested Components
+  summary: A virtualized list with its windowing math, a lazy-loading panel, an accessible keyboard-driven Tabs widget, an optimised image component — plus your own tests.
+  deliverable: "Upload a .zip containing `components.jsx` and your test file `components.test.jsx`."
+  entrypoint: components.jsx
+  pass_mark: 70
+  starter: |
+    // Phase 7 — Fast, Accessible & Tested Components. Export everything below.
+    // Also write components.test.jsx (Vitest + React Testing Library) with at least 3 passing tests,
+    // and upload both files together in a .zip.
+    import { lazy, Suspense, useMemo, useRef, useState } from 'react';
+
+    // getVisibleRange(scrollTop, viewportHeight, itemHeight, count, overscan = 3) -> { start, end }
+    //   start = max(0, floor(scrollTop / itemHeight) - overscan)
+    //   end   = min(count, ceil((scrollTop + viewportHeight) / itemHeight) + overscan)   (end is exclusive)
+    export function getVisibleRange(scrollTop, viewportHeight, itemHeight, count, overscan = 3) {
+      return { start: 0, end: count };
+    }
+
+    // <VirtualList items itemHeight height overscan=3 renderItem={(item, index) => …} />
+    //   Scroll container: element with role="list", style height/overflow:auto, onScroll updates scrollTop.
+    //   Inner spacer with height items.length * itemHeight; only rows in getVisibleRange are rendered,
+    //   each as an element with role="listitem", absolutely positioned at top = index * itemHeight.
+    export function VirtualList({ items, itemHeight, height, overscan = 3, renderItem }) {
+      return null;
+    }
+
+    // <LazyPanel loader={() => import('./Heavy.jsx')} fallback={<p>Loading…</p>} {...props} />
+    //   Lazily loads the component returned by loader() (a promise of { default: Component }) the first time it
+    //   renders, shows `fallback` meanwhile (default <p role="status">Loading…</p>), passes remaining props on.
+    //   Create the lazy component once per loader (not on every render).
+    export function LazyPanel({ loader, fallback, ...props }) {
+      return null;
+    }
+
+    // <Tabs tabs={[{ id, label, content }]} defaultIndex=0 label="…" />  — accessible tabs:
+    //   role="tablist" (aria-label={label}), each tab role="tab" with aria-selected, aria-controls, roving tabIndex
+    //   (0 on the selected tab, -1 on others); ArrowRight/ArrowLeft (wrapping), Home and End move selection AND
+    //   focus; one role="tabpanel" per tab, aria-labelledby its tab, only the selected one visible (hidden attr).
+    export function Tabs({ tabs, defaultIndex = 0, label }) {
+      return null;
+    }
+
+    // <SmartImage src alt width height fallbackSrc />
+    //   <img> with alt, width, height, loading="lazy", decoding="async"; if it fails to load (onError),
+    //   switch to fallbackSrc (only once — don't loop if the fallback fails too).
+    export function SmartImage({ src, alt, width, height, fallbackSrc }) {
+      return null;
+    }
+  brief: |
+    ## 🚀 The mission
+
+    Build four components that are **fast**, **accessible** and **tested**:
+
+    | Component | Shows you can… |
+    |---|---|
+    | `VirtualList` + `getVisibleRange` | render 10,000 rows while keeping only a few dozen in the DOM |
+    | `LazyPanel` | code-split with `lazy` + `Suspense` |
+    | `Tabs` | build an accessible, keyboard-operable widget (roles, ARIA, roving tabindex) |
+    | `SmartImage` | load images efficiently with a graceful fallback |
+
+    Then prove it with **your own tests** in `components.test.jsx` (Vitest + React Testing Library, at
+    least 3 tests, using role-based queries). The grader runs your tests alongside its hidden ones.
+
+    Upload a **.zip** containing both files:
+
+    ```text
+    my-submission.zip
+    ├── components.jsx
+    └── components.test.jsx      ← import { Tabs } from './components.jsx'
+    ```
+
+    Pass mark **70**.
+  criteria:
+    - id: range
+      title: "getVisibleRange math"
+      type: vitest
+      category: Virtualization
+      points: 10
+      tests: |
+        import { getVisibleRange } from '@submission/components.jsx';
+        test('range', () => {
+          expect(getVisibleRange(0, 200, 20, 10000, 3)).toEqual({ start: 0, end: 13 });
+          expect(getVisibleRange(2000, 200, 20, 10000, 3)).toEqual({ start: 97, end: 113 });
+          expect(getVisibleRange(2010, 200, 20, 10000, 0)).toEqual({ start: 100, end: 111 });
+          expect(getVisibleRange(199900, 200, 20, 10000, 3)).toEqual({ start: 9992, end: 10000 });
+          expect(getVisibleRange(0, 200, 20, 5, 3)).toEqual({ start: 0, end: 5 });
+        });
+    - id: virtual-dom
+      title: "VirtualList keeps the DOM small"
+      type: vitest
+      category: Virtualization
+      points: 15
+      tests: |
+        import { render, screen } from '@testing-library/react';
+        import { VirtualList } from '@submission/components.jsx';
+        test('few rows, tall spacer', () => {
+          const items = Array.from({ length: 10000 }, (_, i) => ({ id: i, label: `Row ${i}` }));
+          render(<VirtualList items={items} itemHeight={20} height={200} renderItem={(it) => it.label} />);
+          const rows = screen.getAllByRole('listitem');
+          expect(rows.length).toBeGreaterThanOrEqual(10);
+          expect(rows.length).toBeLessThanOrEqual(20);
+          expect(rows[0]).toHaveTextContent('Row 0');
+          expect(screen.queryByText('Row 500')).toBeNull();
+          const list = screen.getByRole('list');
+          const spacer = list.firstElementChild;
+          expect(spacer.style.height).toBe('200000px');
+        });
+    - id: virtual-scroll
+      title: "VirtualList updates on scroll"
+      type: vitest
+      category: Virtualization
+      points: 10
+      tests: |
+        import { render, screen, fireEvent } from '@testing-library/react';
+        import { VirtualList } from '@submission/components.jsx';
+        test('scroll', () => {
+          const items = Array.from({ length: 10000 }, (_, i) => ({ id: i, label: `Row ${i}` }));
+          render(<VirtualList items={items} itemHeight={20} height={200} overscan={2} renderItem={(it) => it.label} />);
+          const list = screen.getByRole('list');
+          list.scrollTop = 4000;
+          fireEvent.scroll(list);
+          expect(screen.getByText('Row 200')).toBeInTheDocument();
+          expect(screen.getByText('Row 198')).toBeInTheDocument();
+          expect(screen.queryByText('Row 150')).toBeNull();
+          const row = screen.getByText('Row 205').closest('[role="listitem"]');
+          expect(row.style.top).toBe('4100px');
+        });
+    - id: lazy
+      title: "LazyPanel with Suspense"
+      type: vitest
+      category: Code splitting
+      points: 15
+      tests: |
+        import { render, screen } from '@testing-library/react';
+        import { useState } from 'react';
+        import { LazyPanel } from '@submission/components.jsx';
+        test('fallback then content, loads once', async () => {
+          let calls = 0;
+          const loader = () => { calls += 1; return new Promise((r) => setTimeout(() => r({ default: ({ who }) => <h2>Hello {who}</h2> }), 30)); };
+          function Host() { const [n, setN] = useState(0); return <><button onClick={() => setN(n + 1)}>rerender {n}</button><LazyPanel loader={loader} who="lazy world" /></>; }
+          render(<Host />);
+          expect(screen.getByRole('status')).toHaveTextContent('Loading…');
+          expect(await screen.findByRole('heading', { name: 'Hello lazy world' })).toBeInTheDocument();
+          screen.getByRole('button').click();
+          await screen.findByText('rerender 1');
+          expect(screen.getByRole('heading', { name: 'Hello lazy world' })).toBeInTheDocument();
+          expect(calls).toBe(1);
+        });
+        test('custom fallback', () => {
+          render(<LazyPanel loader={() => new Promise(() => {})} fallback={<p>Please wait</p>} />);
+          expect(screen.getByText('Please wait')).toBeInTheDocument();
+        });
+    - id: tabs-aria
+      title: "Tabs roles and ARIA"
+      type: vitest
+      category: Accessibility
+      points: 15
+      tests: |
+        import { render, screen } from '@testing-library/react';
+        import userEvent from '@testing-library/user-event';
+        import { Tabs } from '@submission/components.jsx';
+        const tabs = [{ id: 'a', label: 'Alpha', content: 'Alpha panel' }, { id: 'b', label: 'Beta', content: 'Beta panel' }, { id: 'c', label: 'Gamma', content: 'Gamma panel' }];
+        test('aria wiring', async () => {
+          render(<Tabs tabs={tabs} label="Greek" />);
+          expect(screen.getByRole('tablist', { name: 'Greek' })).toBeInTheDocument();
+          const [a, b] = screen.getAllByRole('tab');
+          expect(a).toHaveAttribute('aria-selected', 'true');
+          expect(b).toHaveAttribute('aria-selected', 'false');
+          expect(a).toHaveAttribute('tabindex', '0');
+          expect(b).toHaveAttribute('tabindex', '-1');
+          const panel = screen.getByRole('tabpanel');
+          expect(panel).toHaveTextContent('Alpha panel');
+          expect(panel).toHaveAttribute('id', a.getAttribute('aria-controls'));
+          expect(panel).toHaveAttribute('aria-labelledby', a.id);
+          await userEvent.click(b);
+          expect(screen.getByRole('tabpanel')).toHaveTextContent('Beta panel');
+          expect(b).toHaveAttribute('aria-selected', 'true');
+          expect(b).toHaveAttribute('tabindex', '0');
+        });
+    - id: tabs-keyboard
+      title: "Tabs keyboard navigation"
+      type: vitest
+      category: Accessibility
+      points: 15
+      tests: |
+        import { render, screen } from '@testing-library/react';
+        import userEvent from '@testing-library/user-event';
+        import { Tabs } from '@submission/components.jsx';
+        const tabs = [{ id: 'a', label: 'Alpha', content: 'A' }, { id: 'b', label: 'Beta', content: 'B' }, { id: 'c', label: 'Gamma', content: 'C' }];
+        test('arrows, home, end with wrap', async () => {
+          const user = userEvent.setup();
+          render(<Tabs tabs={tabs} label="t" />);
+          await user.tab();
+          expect(screen.getByRole('tab', { name: 'Alpha' })).toHaveFocus();
+          await user.keyboard('{ArrowRight}');
+          expect(screen.getByRole('tab', { name: 'Beta' })).toHaveFocus();
+          expect(screen.getByRole('tab', { name: 'Beta' })).toHaveAttribute('aria-selected', 'true');
+          await user.keyboard('{End}');
+          expect(screen.getByRole('tab', { name: 'Gamma' })).toHaveFocus();
+          await user.keyboard('{ArrowRight}');
+          expect(screen.getByRole('tab', { name: 'Alpha' })).toHaveFocus();
+          await user.keyboard('{ArrowLeft}');
+          expect(screen.getByRole('tab', { name: 'Gamma' })).toHaveFocus();
+          await user.keyboard('{Home}');
+          expect(screen.getByRole('tab', { name: 'Alpha' })).toHaveAttribute('aria-selected', 'true');
+          expect(screen.getByRole('tabpanel')).toHaveTextContent('A');
+        });
+    - id: image
+      title: "SmartImage attributes and fallback"
+      type: vitest
+      category: Images
+      points: 10
+      tests: |
+        import { render, screen, fireEvent } from '@testing-library/react';
+        import { SmartImage } from '@submission/components.jsx';
+        test('image', () => {
+          render(<SmartImage src="/a.webp" alt="A cat" width={320} height={200} fallbackSrc="/fallback.png" />);
+          const img = screen.getByRole('img', { name: 'A cat' });
+          expect(img).toHaveAttribute('loading', 'lazy');
+          expect(img).toHaveAttribute('decoding', 'async');
+          expect(img).toHaveAttribute('width', '320');
+          expect(img).toHaveAttribute('height', '200');
+          fireEvent.error(img);
+          expect(img.getAttribute('src')).toBe('/fallback.png');
+          fireEvent.error(img);
+          expect(img.getAttribute('src')).toBe('/fallback.png');
+        });
+    - id: own-tests
+      title: "Your own tests pass (≥ 3, role-based)"
+      type: vitest
+      category: Testing
+      points: 10
+      tests: |
+        import source from '@submission/components.test.jsx?raw';
+        import '@submission/components.test.jsx';
+        test('test file quality', () => {
+          const count = (source.match(/\b(it|test)\s*\(/g) || []).length;
+          expect(count).toBeGreaterThanOrEqual(3);
+          expect(source).toMatch(/getByRole|findByRole|getAllByRole/);
+        });

@@ -1,0 +1,1204 @@
+slug: performance
+title: Performance & Scaling
+subtitle: Lifespan, pagination, Redis caching, Celery queues & rate limiting
+icon: gauge
+color: "#ff6b3d"
+description: >
+  Make your API fast and resilient under load. Manage shared resources with lifespan events,
+  paginate large collections, cache hot data in Redis, offload heavy work to Celery workers and
+  protect endpoints with rate limiting.
+outcomes:
+  - Create and dispose shared resources with lifespan and app.state
+  - Implement offset and cursor (keyset) pagination with response envelopes
+  - Apply the cache-aside pattern with Redis, TTLs and invalidation
+  - Offload work to Celery workers with retries and job status endpoints
+  - Implement and configure rate limiting with correct 429 responses
+
+sections:
+  - slug: lifespan-events
+    title: Lifespan Events
+    summary: Startup and shutdown done right — shared clients, pools, models and app.state.
+    minutes: 18
+    content: |
+      # Lifespan events 🌅🌙
+
+      Some resources are expensive to create and should live for the **whole life of the
+      process**: database engines, Redis connection pools, HTTP clients, ML models, caches loaded
+      from disk. Creating them per request is slow; creating them at import time is untestable and
+      can't be cleaned up. **Lifespan** is the answer.
+
+      ```python
+      from contextlib import asynccontextmanager
+      import httpx
+      from fastapi import FastAPI, Request
+
+      @asynccontextmanager
+      async def lifespan(app: FastAPI):
+          # ---------- startup: runs once, before the first request ----------
+          app.state.http = httpx.AsyncClient(timeout=5)
+          app.state.products = load_catalog_from_disk()
+          yield
+          # ---------- shutdown: runs once, when the server stops ----------
+          await app.state.http.aclose()
+
+      app = FastAPI(lifespan=lifespan)
+
+      @app.get("/products/count")
+      def count(request: Request):
+          return {"count": len(request.app.state.products)}
+      ```
+
+      ```steps
+      ## Server starts
+      Uvicorn imports the app and enters the lifespan context.
+      ## Startup code runs
+      Everything before `yield`. If it raises, the server **refuses to start** — fail fast.
+      ## Requests are served
+      Handlers reach shared objects via `request.app.state`.
+      ## Shutdown
+      On SIGTERM (deploy, scale-down) the code after `yield` runs: close pools, flush buffers.
+      ```
+
+      ## Lifespan state (typed alternative)
+
+      You can **yield a dict**; its keys become attributes on `request.state` for every request:
+
+      ```python
+      @asynccontextmanager
+      async def lifespan(app):
+          async with httpx.AsyncClient() as client:
+              yield {"http": client}            # auto-closed by the `async with`
+
+      @app.get("/weather")
+      async def weather(request: Request):
+          r = await request.state.http.get("https://example.com/weather")
+          return r.json()
+      ```
+
+      ## Expose resources through dependencies
+
+      Handlers shouldn't dig into `app.state` everywhere — wrap it:
+
+      ```python
+      def get_http(request: Request) -> httpx.AsyncClient:
+          return request.app.state.http
+
+      Http = Annotated[httpx.AsyncClient, Depends(get_http)]
+      ```
+
+      Now tests can override `get_http` with a fake client.
+
+      ## Typical lifespan jobs
+
+      | Startup | Shutdown |
+      |---|---|
+      | create DB engine / check connectivity | `await engine.dispose()` |
+      | Redis pool `redis.asyncio.from_url(...)` | `await redis.aclose()` |
+      | shared `httpx.AsyncClient` | `await client.aclose()` |
+      | load ML model / lookup tables into memory | — |
+      | warm caches, seed reference data | flush metrics / logs |
+
+      ```playground
+      GET /health
+      ---
+      import time
+      from contextlib import asynccontextmanager
+      from fastapi import FastAPI, Request
+
+      EVENTS: list[str] = []
+
+      @asynccontextmanager
+      async def lifespan(app: FastAPI):
+          t0 = time.perf_counter()
+          app.state.products = [{"id": i, "name": f"Product {i}"} for i in range(1, 51)]
+          app.state.started_at = time.time()
+          EVENTS.append(f"startup: loaded {len(app.state.products)} products in {(time.perf_counter()-t0)*1000:.2f}ms")
+          yield
+          EVENTS.append("shutdown: resources released")
+
+      app = FastAPI(lifespan=lifespan)
+
+      @app.get("/health")
+      def health(request: Request):
+          return {"status": "ok", "products_loaded": len(request.app.state.products),
+                  "uptime_seconds": round(time.time() - request.app.state.started_at, 3), "events": EVENTS}
+      ```
+
+      ```warning
+      `@app.on_event("startup")` / `("shutdown")` still work but are **deprecated**. Don't mix them
+      with `lifespan` — when a lifespan is set, the on_event handlers are ignored.
+      ```
+
+      ```info
+      Each worker process (module 10) runs its **own** lifespan. Four workers = four copies of the
+      model in memory and four connection pools — size pools accordingly.
+      ```
+
+      ```check
+      Q: Your tests fail with AttributeError: 'State' object has no attribute 'products'. The app sets it in lifespan. Why?
+      - app.state doesn't work in tests
+      * The TestClient wasn't used as a context manager, so lifespan never ran
+      - Lifespan only runs in production
+      - You must use on_event instead
+      > `with TestClient(app) as client:` runs startup and shutdown.
+      ```
+
+      ```flashcards
+      lifespan :: Async context manager: startup before yield, shutdown after
+      app.state :: Store process-wide shared objects
+      request.app.state :: Access app state inside a request
+      yield {"key": obj} :: Lifespan state exposed as request.state.key
+      Fail fast :: An exception during startup stops the server from starting
+      on_event :: Deprecated startup/shutdown hooks — use lifespan
+      ```
+
+    quiz:
+      - q: "When does code before `yield` in a lifespan function run?"
+        options: ["On every request", "Once at startup, before serving requests", "At shutdown", "Never"]
+        answer: 1
+        explain: "Startup code."
+      - q: "When does code after `yield` run?"
+        options: ["Before startup", "On shutdown", "After each request", "On errors only"]
+        answer: 1
+        explain: "Clean up resources there."
+      - q: "What happens if startup code raises an exception?"
+        options: ["Ignored", "The server fails to start — fail fast", "Requests return 500", "It retries forever"]
+        answer: 1
+        explain: "Better than failing at the first request."
+      - q: "How do handlers access objects stored in app.state?"
+        options: ["global app", "request.app.state", "os.environ", "Depends(app)"]
+        answer: 1
+        explain: "Usually wrapped in a dependency."
+      - q: "If lifespan yields {'http': client}, how do handlers get it?"
+        options: ["app.http", "request.state.http", "settings.http", "They can't"]
+        answer: 1
+        explain: "Lifespan state appears on request.state."
+      - q: "Why not create an httpx.AsyncClient per request?"
+        options: ["It's forbidden", "It discards connection pooling and is slower", "It leaks secrets", "It breaks JSON"]
+        answer: 1
+        explain: "Share one client."
+      - q: "What's the status of @app.on_event('startup')?"
+        options: ["Recommended", "Deprecated in favour of lifespan", "Required", "Removed in Python"]
+        answer: 1
+        explain: "Use lifespan."
+      - q: "With 4 worker processes, how many times does lifespan startup run?"
+        options: ["Once", "4 — once per worker process", "Per request", "Zero"]
+        answer: 1
+        explain: "Each process has its own app."
+      - q: "Why expose app.state resources through a dependency?"
+        options: ["It's faster", "Handlers stay clean and tests can override it", "Required by FastAPI", "Security"]
+        answer: 1
+        explain: "DI makes resources swappable."
+      - q: "Which is a good shutdown task?"
+        options: ["Load the ML model", "await engine.dispose() / close Redis and HTTP clients", "Create tables", "Seed data"]
+        answer: 1
+        explain: "Release pooled connections cleanly."
+
+  - slug: pagination
+    title: Pagination
+    summary: Offset vs cursor (keyset) pagination, envelopes, totals, Link headers and stable ordering.
+    minutes: 20
+    content: |
+      # Pagination 📄
+
+      Never return an unbounded list. A table that has 50 rows today has 5 million next year —
+      and one `GET /orders` would then load them all into memory and over the network.
+
+      ## 1. Offset / limit pagination
+
+      ```python
+      class Page(BaseModel, Generic[T]):
+          items: list[T]
+          total: int
+          limit: int
+          offset: int
+
+      @app.get("/products", response_model=Page[ProductOut])
+      def list_products(
+          db: DbSession,
+          limit: Annotated[int, Query(ge=1, le=100)] = 20,
+          offset: Annotated[int, Query(ge=0)] = 0,
+          category: str | None = None,
+      ):
+          base = select(Product)
+          if category:
+              base = base.where(Product.category == category)
+          total = db.scalar(select(func.count()).select_from(base.subquery()))
+          items = db.scalars(base.order_by(Product.id).offset(offset).limit(limit)).all()
+          return {"items": items, "total": total, "limit": limit, "offset": offset}
+      ```
+
+      ```steps
+      ## Cap the page size
+      `le=100` — clients can't ask for a million rows.
+      ## Count with the same filters
+      `total` must reflect the filtered set, not the whole table.
+      ## Order before slicing
+      Without `ORDER BY`, the database may return rows in any order and pages overlap.
+      ## Return an envelope
+      `{items, total, limit, offset}` lets UIs render "Page 3 of 12".
+      ```
+
+      Offset pagination is simple and supports "jump to page 7" — but has two weaknesses:
+
+      | Problem | Why |
+      |---|---|
+      | **Slow deep pages** | `OFFSET 1000000` makes the DB read and discard a million rows |
+      | **Shifting results** | a row inserted on page 1 while you read page 2 pushes an item onto page 2 twice |
+
+      ## 2. Cursor (keyset) pagination
+
+      Instead of "skip N rows", say "give me rows **after** the last one I saw":
+
+      ```sql
+      SELECT * FROM products WHERE id > :last_id ORDER BY id LIMIT 20
+      ```
+
+      With an index on `id`, this is just as fast for page 50 000 as for page 1.
+
+      ```python
+      import base64, json
+
+      def encode_cursor(last_id: int) -> str:
+          return base64.urlsafe_b64encode(json.dumps({"id": last_id}).encode()).decode()
+
+      def decode_cursor(cursor: str) -> int:
+          try:
+              return json.loads(base64.urlsafe_b64decode(cursor))["id"]
+          except Exception:
+              raise HTTPException(400, "Invalid cursor")
+
+      @app.get("/products/cursor")
+      def by_cursor(db: DbSession, limit: Annotated[int, Query(ge=1, le=100)] = 20, cursor: str | None = None):
+          stmt = select(Product).order_by(Product.id).limit(limit + 1)       # fetch one extra
+          if cursor:
+              stmt = stmt.where(Product.id > decode_cursor(cursor))
+          rows = db.scalars(stmt).all()
+          has_more = len(rows) > limit
+          items = rows[:limit]
+          return {"items": items, "next_cursor": encode_cursor(items[-1].id) if has_more else None}
+      ```
+
+      The **limit + 1 trick** tells you whether another page exists without a COUNT query.
+      Cursors are **opaque** (base64) so clients don't build them by hand and you can change the
+      format later.
+
+      ```playground
+      GET /products/cursor?limit=3
+      ---
+      import base64, json
+      from typing import Annotated
+      from fastapi import FastAPI, HTTPException, Query
+
+      PRODUCTS = [{"id": i, "name": f"Product {i}"} for i in range(1, 11)]
+      app = FastAPI()
+
+      def enc(i: int) -> str:
+          return base64.urlsafe_b64encode(json.dumps({"id": i}).encode()).decode()
+
+      def dec(c: str) -> int:
+          try:
+              return json.loads(base64.urlsafe_b64decode(c))["id"]
+          except Exception:
+              raise HTTPException(400, "Invalid cursor")
+
+      @app.get("/products/cursor")
+      def by_cursor(limit: Annotated[int, Query(ge=1, le=100)] = 3, cursor: str | None = None):
+          after = dec(cursor) if cursor else 0
+          rows = [p for p in PRODUCTS if p["id"] > after][: limit + 1]
+          has_more = len(rows) > limit
+          items = rows[:limit]
+          return {"items": items, "next_cursor": enc(items[-1]["id"]) if has_more else None}
+      ```
+
+      ```tip
+      Copy the `next_cursor` from the response into the path:
+      `/products/cursor?limit=3&cursor=...` — keep going until `next_cursor` is `null`.
+      ```
+
+      ## Choosing
+
+      | | Offset | Cursor / keyset |
+      |---|---|---|
+      | Jump to page N | ✅ | ❌ |
+      | Total pages | ✅ (COUNT) | usually not |
+      | Deep pages fast | ❌ | ✅ |
+      | Stable with concurrent inserts | ❌ | ✅ |
+      | Best for | admin tables, small sets | feeds, infinite scroll, exports, sync APIs |
+
+      ## Link headers
+
+      Some APIs (GitHub) put navigation in the `Link` header so the body stays a plain list:
+
+      ```text
+      Link: <https://api.example.com/products?cursor=eyJpZCI6IDQwfQ>; rel="next"
+      ```
+
+      ```warning
+      Sorting by a non-unique column (e.g. `created_at`) breaks keyset pagination when values tie.
+      Add a tiebreaker: `ORDER BY created_at, id` and use both in the cursor.
+      ```
+
+      ```check
+      Q: An infinite-scroll feed reads page 40 000. Which pagination keeps it fast?
+      - Offset with a larger limit
+      * Cursor / keyset pagination using WHERE id > :last_id with an index
+      - Fetch everything and slice in Python
+      - Random sampling
+      > Keyset seeks straight to the position via the index.
+      ```
+
+      ```flashcards
+      Offset pagination :: LIMIT n OFFSET m — simple, slow on deep pages
+      Keyset pagination :: WHERE id > :last_id ORDER BY id LIMIT n — fast at any depth
+      Opaque cursor :: Encoded position token clients pass back unchanged
+      limit + 1 trick :: Fetch one extra row to know if there's a next page
+      Envelope :: {items, total, limit, offset} wrapper around a page
+      Tiebreaker :: Extra unique sort column to make ordering deterministic
+      ```
+
+    quiz:
+      - q: "Why cap `limit` with `le=100`?"
+        options: ["Prettier docs", "Prevent clients from requesting huge pages that overload the DB", "SQL requires it", "To enable caching"]
+        answer: 1
+        explain: "Unbounded pages are a resource-consumption risk."
+      - q: "Why must you ORDER BY before OFFSET/LIMIT?"
+        options: ["Speed", "Without ordering, pages can overlap or skip rows", "It's required syntax", "To count rows"]
+        answer: 1
+        explain: "SQL guarantees no order otherwise."
+      - q: "What's the weakness of OFFSET 1000000?"
+        options: ["It's invalid", "The DB still reads and discards a million rows", "It returns nothing", "It locks the table"]
+        answer: 1
+        explain: "Deep offsets get slower and slower."
+      - q: "Keyset pagination uses..."
+        options: ["OFFSET", "WHERE id > :last_id ORDER BY id LIMIT n", "Random()", "COUNT(*)"]
+        answer: 1
+        explain: "It seeks via an index."
+      - q: "What does fetching `limit + 1` rows tell you?"
+        options: ["The total count", "Whether a next page exists", "The page number", "Nothing"]
+        answer: 1
+        explain: "No COUNT query needed."
+      - q: "Why make cursors opaque (e.g. base64)?"
+        options: ["Encryption", "Clients pass them back unchanged and you can change the format later", "Required by HTTP", "Smaller responses"]
+        answer: 1
+        explain: "They're an implementation detail."
+      - q: "What should `total` count in a filtered list?"
+        options: ["All rows in the table", "Rows matching the same filters", "Rows on this page", "Nothing"]
+        answer: 1
+        explain: "Otherwise page counts are wrong."
+      - q: "What's a downside of keyset pagination?"
+        options: ["Slow deep pages", "No direct 'jump to page N'", "Overlapping pages", "Needs OFFSET"]
+        answer: 1
+        explain: "You can only go next (or previous)."
+      - q: "Keyset ordering by created_at alone can break because..."
+        options: ["Dates are strings", "Ties between equal timestamps make the position ambiguous — add id as tiebreaker", "It's too fast", "Indexes don't work on dates"]
+        answer: 1
+        explain: "Use (created_at, id)."
+      - q: "Which header can carry pagination links?"
+        options: ["Location", "Link", "Accept", "X-Page"]
+        answer: 1
+        explain: "Link: <...>; rel=\"next\"."
+
+  - slug: caching-redis
+    title: Caching with Redis
+    summary: Cache-aside, TTLs, invalidation, key design, stampedes, HTTP caching and testing with fakeredis.
+    minutes: 24
+    content: |
+      # Caching with Redis ⚡🧠
+
+      *"There are only two hard things in computer science: cache invalidation and naming things."*
+      A cache stores the result of expensive work so the next request is nearly free. Done well it
+      turns a 120 ms database query into a 0.5 ms lookup and protects your database under load.
+
+      ## Where can you cache?
+
+      | Layer | Example | Controlled by |
+      |---|---|---|
+      | Client / browser / CDN | `Cache-Control: max-age=60`, `ETag` | response headers |
+      | Application cache | Redis, in-process dict / LRU | your code |
+      | Database | buffer pool, materialized views | the DB |
+
+      ## Redis in 60 seconds
+
+      **Redis** is an in-memory key-value store: microsecond reads, keys with expiry (**TTL**),
+      plus lists, sets, hashes, counters and pub/sub. Perfect for caches, rate limits, sessions and
+      queues.
+
+      ```bash
+      docker run -d -p 6379:6379 redis:7-alpine
+      pip install redis
+      ```
+
+      ```python
+      import redis.asyncio as redis
+
+      r = redis.from_url("redis://localhost:6379/0", decode_responses=True)
+      await r.set("product:7", '{"id": 7, "price": 10.5}', ex=300)   # ex = TTL in seconds
+      await r.get("product:7")          # '{"id": 7, "price": 10.5}'  (None when missing/expired)
+      await r.ttl("product:7")          # seconds left
+      await r.delete("product:7")
+      await r.incr("page_views")        # atomic counter
+      ```
+
+      ## The cache-aside pattern
+
+      ```steps
+      ## 1. Look in the cache
+      `cached = await r.get(key)` — on a **hit**, return it immediately.
+      ## 2. On a miss, load from the source of truth
+      Query the database (slow).
+      ## 3. Store it with a TTL
+      `await r.set(key, json.dumps(data), ex=300)` so the next request hits.
+      ## 4. Invalidate on writes
+      When the product changes, `await r.delete(key)` so nobody reads stale data.
+      ```
+
+      ```python
+      CACHE_TTL = 300
+
+      @app.get("/products/{product_id}")
+      async def get_product(product_id: int, response: Response, cache: Redis, db: DbSession):
+          key = f"product:{product_id}"
+          if (cached := await cache.get(key)) is not None:
+              response.headers["X-Cache"] = "HIT"
+              return json.loads(cached)
+
+          product = await load_product(db, product_id)        # slow path
+          if product is None:
+              raise HTTPException(404, "Product not found")
+          data = ProductOut.model_validate(product).model_dump(mode="json")
+          await cache.set(key, json.dumps(data), ex=CACHE_TTL)
+          response.headers["X-Cache"] = "MISS"
+          return data
+
+      @app.put("/products/{product_id}")
+      async def update_product(product_id: int, body: ProductUpdate, cache: Redis, db: DbSession):
+          product = await save_changes(db, product_id, body)
+          await cache.delete(f"product:{product_id}")        # invalidate!
+          return product
+      ```
+
+      ## Try it — with fakeredis
+
+      `fakeredis` implements the Redis API in memory, so it runs anywhere (and is perfect for tests):
+
+      ```playground
+      GET /demo
+      ---
+      import json, time
+      import fakeredis
+      from fastapi import FastAPI, HTTPException, Response
+
+      app = FastAPI()
+      cache = fakeredis.FakeRedis(decode_responses=True)
+      DB = {7: {"id": 7, "name": "Keyboard", "price": 49.9}}
+
+      def slow_db_lookup(pid: int):
+          time.sleep(0.15)                    # pretend this is an expensive query
+          return DB.get(pid)
+
+      @app.get("/products/{pid}")
+      def get_product(pid: int, response: Response):
+          key = f"product:{pid}"
+          if (hit := cache.get(key)) is not None:
+              response.headers["X-Cache"] = "HIT"
+              return json.loads(hit)
+          product = slow_db_lookup(pid)
+          if product is None:
+              raise HTTPException(404, "Not found")
+          cache.set(key, json.dumps(product), ex=300)
+          response.headers["X-Cache"] = "MISS"
+          return product
+
+      @app.get("/demo")
+      def demo():
+          from fastapi.testclient import TestClient
+          c, out = TestClient(app), []
+          for _ in range(3):
+              t = time.perf_counter()
+              r = c.get("/products/7")
+              out.append({"x_cache": r.headers["x-cache"], "ms": round((time.perf_counter() - t) * 1000, 1)})
+          out.append({"ttl_seconds_left": cache.ttl("product:7")})
+          return out
+      ```
+
+      ## Key design
+
+      - Namespace keys: `product:7`, `user:42:cart`, `search:v2:<hash of params>`.
+      - Include a **version** prefix (`v2`) so a deploy that changes the cached shape doesn't read old
+        entries — bump the version instead of flushing everything.
+      - Cache **list/search** results keyed by a hash of the query parameters.
+
+      ## Invalidation strategies
+
+      | Strategy | How | Trade-off |
+      |---|---|---|
+      | **TTL only** | entries expire after N seconds | simple; stale for up to N seconds |
+      | **Delete on write** | `delete(key)` when data changes | fresh; must find every affected key |
+      | **Write-through** | update cache and DB together | fresh reads; more write work |
+      | **Versioned keys** | bump `catalog:version` → all old keys unused | great for lists; old keys expire naturally |
+
+      Most systems combine **delete-on-write + a TTL safety net**.
+
+      ## Cache stampede 🐘🐘🐘
+
+      A popular key expires and 500 concurrent requests all miss and hit the database at once.
+      Mitigations: a short **lock** so only one request recomputes (`SET key:lock 1 NX EX 5`),
+      **jittered TTLs** so keys don't expire together, or **stale-while-revalidate**.
+
+      ## HTTP caching (free performance)
+
+      ```python
+      @app.get("/categories")
+      def categories(response: Response):
+          response.headers["Cache-Control"] = "public, max-age=300"
+          return CATEGORIES
+      ```
+
+      Browsers and CDNs then don't even call you. Use `ETag` + `If-None-Match` → `304 Not Modified`
+      for larger resources.
+
+      ```warning
+      Never cache personalised data under a shared key (e.g. `/me` as `me`) — user A would see user
+      B's data. Include the user id in the key, and mark responses `Cache-Control: private`.
+      ```
+
+      ```check
+      Q: A product's price is updated, but GET /products/7 keeps returning the old price for 5 minutes. What's missing?
+      - A bigger TTL
+      * Invalidation — delete (or update) the product:7 key when the product is written
+      - A second Redis
+      - Async endpoints
+      > Cache-aside needs explicit invalidation on writes; the TTL is only a safety net.
+      ```
+
+      ```flashcards
+      Cache-aside :: Read cache → on miss load from DB → store with TTL
+      TTL :: Time-to-live: the key expires automatically
+      Invalidation :: Removing/updating cache entries when data changes
+      X-Cache: HIT/MISS :: Debug header showing whether the cache answered
+      Cache stampede :: Many requests recomputing the same expired key at once
+      fakeredis :: In-memory Redis implementation for tests and demos
+      Cache-Control :: HTTP header letting browsers/CDNs cache responses
+      ```
+
+    quiz:
+      - q: "In cache-aside, what happens on a cache miss?"
+        options: ["Return 404", "Load from the database, store in the cache with a TTL, return it", "Retry the cache", "Clear the cache"]
+        answer: 1
+        explain: "The next request will be a hit."
+      - q: "What does `set(key, value, ex=300)` do in Redis?"
+        options: ["Stores for 300 requests", "Stores the value with a 300-second TTL", "Stores 300 copies", "Encrypts it"]
+        answer: 1
+        explain: "ex is the expiry in seconds."
+      - q: "What should happen to `product:7` in the cache when product 7 is updated?"
+        options: ["Nothing", "Delete or update it (invalidate)", "Double its TTL", "Restart Redis"]
+        answer: 1
+        explain: "Otherwise readers see stale data."
+      - q: "What is a cache stampede?"
+        options: ["Redis running out of memory", "Many requests missing the same expired key and hitting the DB simultaneously", "A slow network", "Too many keys"]
+        answer: 1
+        explain: "Use locks, jittered TTLs or stale-while-revalidate."
+      - q: "Why add a version like `v2` to cache keys?"
+        options: ["Security", "So a change in cached data shape doesn't read old entries", "Redis requires it", "Shorter keys"]
+        answer: 1
+        explain: "Bump the version instead of flushing."
+      - q: "What's dangerous about caching GET /me under the key `me`?"
+        options: ["Nothing", "Users would see each other's personal data", "It's too slow", "Keys can't be short"]
+        answer: 1
+        explain: "Include the user id; mark responses private."
+      - q: "Which header lets browsers/CDNs cache a response for 5 minutes?"
+        options: ["X-Cache: 300", "Cache-Control: public, max-age=300", "Expires: never", "ETag: 300"]
+        answer: 1
+        explain: "max-age is in seconds."
+      - q: "Why use fakeredis in tests?"
+        options: ["It's faster than Python", "It implements the Redis API in memory — no server needed", "It's required by redis-py", "It encrypts data"]
+        answer: 1
+        explain: "Deterministic tests without infrastructure."
+      - q: "Which Redis command makes an atomic counter?"
+        options: ["SET", "INCR", "GET", "APPEND"]
+        answer: 1
+        explain: "INCR is atomic — great for rate limits too."
+      - q: "A typical robust invalidation approach is..."
+        options: ["Never expire anything", "Delete on write plus a TTL as a safety net", "Flush everything every second", "Cache only errors"]
+        answer: 1
+        explain: "Fresh on writes, self-healing if you miss a key."
+
+  - slug: task-queues-celery
+    title: Task Queues with Celery
+    summary: Brokers, workers, tasks, retries, idempotency, job status endpoints and scheduling.
+    minutes: 24
+    content: |
+      # Task queues with Celery 🏭
+
+      `BackgroundTasks` runs work inside the web process — fine for tiny jobs, but lost on a crash,
+      no retries, and it competes with requests for CPU. Real systems push heavy work (reports,
+      emails, video, ML batch jobs, webhooks) to a **task queue** processed by separate **workers**.
+
+      ```text
+      ┌─────────┐  task message   ┌──────────────┐   pull   ┌──────────────┐
+      │ FastAPI │ ───────────────▶│    Broker    │◀────────▶│  Worker(s)   │
+      │   API   │                 │ Redis/Rabbit │          │ celery worker│
+      └────┬────┘                 └──────────────┘          └──────┬───────┘
+           │        read status/result                             │ store result
+           └───────────────────────────▶ Result backend ◀──────────┘
+                                          (Redis / DB)
+      ```
+
+      | Piece | Role |
+      |---|---|
+      | **Producer** | your API: `task.delay(...)` sends a message |
+      | **Broker** | queue that holds messages (Redis, RabbitMQ, SQS) |
+      | **Worker** | separate process(es) that execute tasks; scale them independently |
+      | **Result backend** | stores status and return values so the API can report progress |
+
+      ## Defining tasks
+
+      ```python
+      # app/worker.py
+      from celery import Celery
+
+      celery_app = Celery(
+          "catalog",
+          broker="redis://redis:6379/0",
+          backend="redis://redis:6379/1",
+      )
+      celery_app.conf.update(task_acks_late=True, task_time_limit=300)
+
+      @celery_app.task(bind=True, autoretry_for=(ConnectionError,), retry_backoff=True, max_retries=5)
+      def build_report(self, category: str) -> dict:
+          rows = run_heavy_query(category)               # minutes of work
+          return {"category": category, "rows": len(rows)}
+      ```
+
+      ```bash
+      celery -A app.worker worker --loglevel=info --concurrency=4
+      ```
+
+      ## Calling tasks from FastAPI — the 202 pattern
+
+      ```python
+      from celery.result import AsyncResult
+      from app.worker import build_report, celery_app
+
+      @app.post("/reports", status_code=202)
+      def create_report(category: str):
+          task = build_report.delay(category)            # returns immediately
+          return {"job_id": task.id, "status_url": f"/jobs/{task.id}"}
+
+      @app.get("/jobs/{job_id}")
+      def job_status(job_id: str):
+          res = AsyncResult(job_id, app=celery_app)
+          body = {"job_id": job_id, "status": res.status}          # PENDING / STARTED / SUCCESS / FAILURE / RETRY
+          if res.successful():
+              body["result"] = res.result
+          elif res.failed():
+              body["error"] = str(res.result)
+          return body
+      ```
+
+      ```steps
+      ## Client POSTs
+      Gets **202** + a job id in milliseconds.
+      ## Worker picks it up
+      Possibly on another machine; the API stays responsive.
+      ## Client polls
+      `GET /jobs/{id}` until `SUCCESS` (or receives a webhook / WebSocket push).
+      ```
+
+      ## Try Celery (eager mode)
+
+      In **eager mode** Celery executes tasks inline instead of sending them to a broker — handy for
+      demos and unit tests (never in production):
+
+      ```playground
+      POST /reports
+      ---
+      from celery import Celery
+      from fastapi import FastAPI
+
+      celery_app = Celery("demo")
+      celery_app.conf.update(task_always_eager=True, task_store_eager_result=True,
+                             result_backend="cache+memory://")
+
+      @celery_app.task(bind=True, max_retries=3)
+      def build_report(self, category: str) -> dict:
+          products = [p for p in range(1, 51) if p % 3 == 0] if category == "books" else list(range(1, 51))
+          return {"category": category, "products": len(products)}
+
+      app = FastAPI()
+
+      @app.post("/reports", status_code=202)
+      def create_report(category: str = "books"):
+          task = build_report.delay(category)
+          return {"job_id": task.id, "status": task.status, "result": task.result}
+      ```
+
+      ## Production rules for tasks
+
+      | Rule | Why |
+      |---|---|
+      | **Pass ids, not objects** — `send_invoice.delay(invoice_id)` | messages must be JSON-serialisable; data may change before the task runs |
+      | **Make tasks idempotent** | with retries and `acks_late`, a task can run twice — running twice must be harmless |
+      | **Retry with backoff** on transient errors | `autoretry_for`, `retry_backoff=True` |
+      | **Set time limits** | a stuck task shouldn't hold a worker forever |
+      | **Separate queues** for slow vs fast work | `@task(queue="reports")`, run dedicated workers |
+      | **Monitor** with Flower / metrics | know queue length and failure rates |
+
+      ## Scheduled jobs with Celery Beat
+
+      ```python
+      celery_app.conf.beat_schedule = {
+          "nightly-cleanup": {"task": "app.worker.cleanup_expired", "schedule": crontab(hour=3, minute=0)},
+      }
+      ```
+
+      ```bash
+      celery -A app.worker beat --loglevel=info
+      ```
+
+      ## Alternatives
+
+      | Library | Notes |
+      |---|---|
+      | **RQ** | Redis-only, very simple |
+      | **ARQ** / **Taskiq** | async-native, pair nicely with async FastAPI |
+      | **Dramatiq** | simpler API than Celery, RabbitMQ/Redis |
+      | Cloud queues | SQS + Lambda, Cloud Tasks, Azure Service Bus |
+
+      ```warning
+      Don't wait for a task's result inside the request (`task.get()`) — that blocks the request and
+      defeats the purpose. Return 202 and let the client poll.
+      ```
+
+      ```check
+      Q: A 'charge customer' task is retried after a network timeout and the customer is charged twice. Which principle was violated?
+      - Eager mode
+      * Idempotency — the task must detect the charge already happened (e.g. idempotency key)
+      - Result backend
+      - Celery Beat
+      > Retries mean at-least-once execution; make repeated runs harmless.
+      ```
+
+      ```flashcards
+      Broker :: Queue holding task messages (Redis, RabbitMQ)
+      Worker :: Separate process executing tasks
+      task.delay(args) :: Enqueue a task and return immediately
+      AsyncResult(id) :: Check a task's status and result
+      Idempotent task :: Running it twice has the same effect as once
+      retry_backoff :: Exponentially increasing delays between retries
+      Celery Beat :: Scheduler that enqueues periodic tasks
+      ```
+
+    quiz:
+      - q: "What does the broker do in Celery?"
+        options: ["Runs the tasks", "Holds task messages until workers take them", "Serves HTTP", "Stores the code"]
+        answer: 1
+        explain: "Redis or RabbitMQ typically."
+      - q: "What does `task.delay(x)` return?"
+        options: ["The task's result", "An AsyncResult with an id, immediately", "None", "An HTTP response"]
+        answer: 1
+        explain: "The work happens later on a worker."
+      - q: "Which status code should POST /reports return when queuing a job?"
+        options: ["200", "201", "202", "204"]
+        answer: 2
+        explain: "202 Accepted."
+      - q: "Why pass ids rather than ORM objects to tasks?"
+        options: ["Speed", "Messages must be serialisable and data may change before the task runs", "Celery forbids strings", "Security only"]
+        answer: 1
+        explain: "Load fresh data inside the task."
+      - q: "Why must tasks be idempotent?"
+        options: ["For speed", "Retries mean a task may run more than once", "Celery requires return values", "For logging"]
+        answer: 1
+        explain: "At-least-once delivery."
+      - q: "What is Celery's eager mode for?"
+        options: ["Production speed", "Running tasks inline in tests/demos without a broker", "Priority queues", "Scheduling"]
+        answer: 1
+        explain: "Never use it in production."
+      - q: "Which component schedules periodic tasks?"
+        options: ["Flower", "Celery Beat", "Uvicorn", "Alembic"]
+        answer: 1
+        explain: "Beat enqueues tasks on a schedule."
+      - q: "Why is calling task.get() inside an endpoint a bad idea?"
+        options: ["It's not allowed", "It blocks the request until the task finishes", "It deletes the task", "It loses the result"]
+        answer: 1
+        explain: "Return 202 and poll instead."
+      - q: "How do you handle transient failures in a task?"
+        options: ["Ignore them", "autoretry_for with retry_backoff and max_retries", "Restart the server", "Use BackgroundTasks"]
+        answer: 1
+        explain: "Exponential backoff avoids hammering a failing dependency."
+      - q: "Which is an async-native alternative to Celery?"
+        options: ["ARQ or Taskiq", "Gunicorn", "Alembic", "Pydantic"]
+        answer: 0
+        explain: "They integrate well with async code."
+
+  - slug: rate-limiting
+    title: Rate Limiting
+    summary: Fixed window, sliding window and token bucket; 429 + Retry-After; Redis-backed limits and slowapi.
+    minutes: 20
+    content: |
+      # Rate limiting 🚦
+
+      Rate limiting caps how many requests a client can make in a time window. It protects you
+      from brute-force logins, scrapers, buggy clients stuck in loops, cost explosions on expensive
+      endpoints (LLM calls!) and plain overload.
+
+      ## Who are you limiting?
+
+      | Key | Use for |
+      |---|---|
+      | client IP | anonymous endpoints, login |
+      | user id | authenticated APIs ("1 000 req/hour per user") |
+      | API key / plan | paid tiers: free 60/min, pro 600/min |
+      | username being logged into | stop credential stuffing against one account |
+
+      ## Algorithms
+
+      ```steps
+      ## Fixed window
+      Count requests per key in the current minute (`key:2025-06-01T10:15`). Simple; allows bursts at window edges (60 at 10:15:59 + 60 at 10:16:00).
+      ## Sliding window
+      Count requests in the *last* 60 seconds (store timestamps, or blend two fixed windows). Smoother, a bit more work.
+      ## Token bucket
+      A bucket holds up to N tokens, refilled at R per second; each request takes one. Allows short bursts but enforces an average rate. Used by most cloud APIs.
+      ```
+
+      ## The right response: 429
+
+      ```http
+      GET /search?q=keyboard
+      ---
+      429 Too Many Requests
+      Retry-After: 42
+      RateLimit-Limit: 5
+      RateLimit-Remaining: 0
+
+      {"detail": "Rate limit exceeded. Try again in 42 seconds."}
+      ```
+
+      `Retry-After` tells well-behaved clients exactly how long to back off.
+
+      ## An in-memory sliding-window limiter as a dependency
+
+      ```python
+      import time
+      from collections import defaultdict, deque
+
+      class RateLimiter:
+          def __init__(self, limit: int, window_seconds: int):
+              self.limit, self.window = limit, window_seconds
+              self.hits: dict[str, deque[float]] = defaultdict(deque)
+
+          def __call__(self, request: Request):
+              key = request.client.host if request.client else "anonymous"
+              now = time.monotonic()
+              q = self.hits[key]
+              while q and q[0] <= now - self.window:     # drop requests outside the window
+                  q.popleft()
+              if len(q) >= self.limit:
+                  retry = int(self.window - (now - q[0])) + 1
+                  raise HTTPException(429, "Rate limit exceeded", headers={"Retry-After": str(retry)})
+              q.append(now)
+
+      search_limit = RateLimiter(limit=5, window_seconds=60)
+
+      @app.get("/search", dependencies=[Depends(search_limit)])
+      def search(q: str): ...
+      ```
+
+      ```playground
+      GET /demo
+      ---
+      import time
+      from collections import defaultdict, deque
+      from fastapi import Depends, FastAPI, HTTPException, Request
+
+      class RateLimiter:
+          def __init__(self, limit: int, window_seconds: int):
+              self.limit, self.window = limit, window_seconds
+              self.hits = defaultdict(deque)
+          def __call__(self, request: Request):
+              key = request.client.host if request.client else "anon"
+              now = time.monotonic()
+              q = self.hits[key]
+              while q and q[0] <= now - self.window:
+                  q.popleft()
+              if len(q) >= self.limit:
+                  retry = int(self.window - (now - q[0])) + 1
+                  raise HTTPException(429, "Rate limit exceeded", headers={"Retry-After": str(retry)})
+              q.append(now)
+
+      app = FastAPI()
+
+      @app.get("/search", dependencies=[Depends(RateLimiter(limit=5, window_seconds=60))])
+      def search(q: str = "x"):
+          return {"results": [q]}
+
+      @app.get("/demo")
+      def demo():
+          from fastapi.testclient import TestClient
+          c = TestClient(app)
+          return [{"request": i, "status": (r := c.get("/search")).status_code,
+                   "retry_after": r.headers.get("retry-after")} for i in range(1, 8)]
+      ```
+
+      ## Multiple workers? Use Redis
+
+      In-memory counters are **per process** — with 4 workers a client effectively gets 4× the limit.
+      Share the counters in Redis with an atomic increment:
+
+      ```python
+      async def fixed_window_limit(request: Request, redis: Redis, limit=100, window=60):
+          window_id = int(time.time() // window)
+          key = f"rl:{request.client.host}:{window_id}"
+          count = await redis.incr(key)                 # atomic across all workers
+          if count == 1:
+              await redis.expire(key, window)           # clean up automatically
+          if count > limit:
+              raise HTTPException(429, "Rate limit exceeded",
+                                  headers={"Retry-After": str(window - int(time.time()) % window)})
+      ```
+
+      ## Or use a library: slowapi
+
+      ```python
+      from slowapi import Limiter, _rate_limit_exceeded_handler
+      from slowapi.errors import RateLimitExceeded
+      from slowapi.util import get_remote_address
+
+      limiter = Limiter(key_func=get_remote_address, storage_uri="redis://redis:6379")
+      app.state.limiter = limiter
+      app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+      @app.get("/search")
+      @limiter.limit("5/minute")
+      def search(request: Request, q: str): ...
+      ```
+
+      ## Behind a proxy
+
+      Behind Nginx or a load balancer every request seems to come from the proxy's IP — everyone
+      shares one limit! Run Uvicorn with `--proxy-headers --forwarded-allow-ips=<proxy ip>` so
+      `request.client.host` is the real client (from `X-Forwarded-For`). Coarse limits can also live
+      in the proxy itself (`limit_req` in Nginx, API gateways, Cloudflare).
+
+      ```warning
+      Never trust `X-Forwarded-For` from arbitrary clients — anyone can set it. Only trust it when
+      it's added by your own proxy.
+      ```
+
+      ```check
+      Q: You run 4 Uvicorn workers with an in-memory limiter of 5 requests/minute. What limit does a client really get?
+      - Exactly 5
+      * Up to about 20 — each worker counts separately; use Redis for a shared counter
+      - 1
+      - Unlimited
+      > Process-local state isn't shared between workers.
+      ```
+
+      ```flashcards
+      429 Too Many Requests :: Status for exceeded rate limits
+      Retry-After :: Header telling clients how many seconds to wait
+      Fixed window :: Count per calendar window — simple, bursty at edges
+      Sliding window :: Count in the trailing N seconds — smoother
+      Token bucket :: Tokens refill at a rate; allows bursts up to capacity
+      INCR + EXPIRE :: Atomic Redis counter for distributed limits
+      slowapi :: Rate-limiting library for FastAPI/Starlette
+      ```
+
+    quiz:
+      - q: "Which status code means 'rate limit exceeded'?"
+        options: ["403", "409", "429", "503"]
+        answer: 2
+        explain: "429 Too Many Requests."
+      - q: "What does the Retry-After header communicate?"
+        options: ["The request id", "How long the client should wait before retrying", "The cache TTL", "The server version"]
+        answer: 1
+        explain: "Seconds (or an HTTP date)."
+      - q: "What's a weakness of fixed-window limiting?"
+        options: ["Too slow", "Bursts at window boundaries can allow ~2x the limit briefly", "Needs ML", "Can't use Redis"]
+        answer: 1
+        explain: "Sliding windows/token buckets smooth this."
+      - q: "Which algorithm allows short bursts while enforcing an average rate?"
+        options: ["Fixed window", "Token bucket", "Round robin", "LRU"]
+        answer: 1
+        explain: "Tokens refill steadily up to a capacity."
+      - q: "Why use Redis for rate limits with multiple workers?"
+        options: ["Faster than RAM", "Counters must be shared across processes", "Redis is required by FastAPI", "Encryption"]
+        answer: 1
+        explain: "Each worker has its own memory."
+      - q: "Which Redis commands implement a fixed-window counter atomically?"
+        options: ["GET and SET", "INCR and EXPIRE", "LPUSH and LPOP", "PUBLISH"]
+        answer: 1
+        explain: "INCR is atomic; EXPIRE cleans up."
+      - q: "Behind a load balancer, all clients share one limit. Why?"
+        options: ["Redis bug", "request.client.host is the proxy's IP — enable proxy headers for the real IP", "Too many workers", "CORS"]
+        answer: 1
+        explain: "Trust X-Forwarded-For only from your proxy."
+      - q: "What's a good key to stop brute force against one account?"
+        options: ["The endpoint name only", "The username being logged into (plus IP)", "The user agent", "The time"]
+        answer: 1
+        explain: "Limits failed attempts per target account."
+      - q: "Which library provides decorators like @limiter.limit('5/minute')?"
+        options: ["slowapi", "celery", "alembic", "httpx"]
+        answer: 0
+        explain: "slowapi is built on the limits library."
+      - q: "Should you trust X-Forwarded-For from any client?"
+        options: ["Yes", "No — only when your own proxy sets it", "Only on HTTPS", "Only for GET"]
+        answer: 1
+        explain: "Clients can spoof it."
+
+project:
+  title: High-Performance Catalog API
+  summary: A product catalog with lifespan loading, offset & cursor pagination, a cache with invalidation, rate limiting and an async job queue.
+  deliverable: Upload a single `main.py` file.
+  entrypoint: main.py
+  pass_mark: 70
+  brief: |
+    ## 🚀 The mission
+
+    Your catalog API is about to be featured on a big shopping site. Make it **fast and
+    resilient**: load data once, paginate everything, cache hot products, keep abusive clients
+    out and move heavy reports off the request path.
+
+    The grader has **no Redis server**: use Redis when `REDIS_URL` is set and fall back to an
+    in-memory implementation (or `fakeredis`, which is installed) otherwise. Celery is installed
+    but there's no broker — implement the job queue with `BackgroundTasks` (or Celery eager mode)
+    behind the same `POST /reports` → `GET /jobs/{id}` interface.
+
+    ## 1. Lifespan
+    In a **`lifespan`** handler, load **50 products** into `app.state`:
+    `{"id": i, "name": f"Product {i}", "price": round(i * 1.5, 2), "category": ["books", "games", "music"][(i - 1) % 3]}`
+    for `i = 1..50`.
+
+    `GET /health` → `{"status": "ok", "products_loaded": 50}`.
+
+    ## 2. Offset pagination — `GET /products`
+    Query: `limit` (**1–100**, default 20; otherwise 422), `offset` (≥ 0, default 0), optional `category`.
+    Response envelope: `{"items": [...], "total": <matching rows>, "limit": n, "offset": n}`, ordered by id.
+
+    ## 3. Cursor pagination — `GET /products/cursor`
+    Query: `limit` (1–100, default 20), optional opaque `cursor`.
+    Response: `{"items": [...], "next_cursor": "<opaque string>" | null}` (null on the last page).
+    Ordered by id; the next page starts right after the last item.
+
+    ## 4. Caching — `GET /products/{id}` and `PUT /products/{id}`
+    - `GET` returns the product (404 if unknown) with header **`X-Cache: MISS`** the first time and
+      **`X-Cache: HIT`** when served from the cache (TTL 300 s).
+    - `PUT /products/{id}` with `{"price": float > 0}` updates the price, returns the product and
+      **invalidates** the cache entry — the next `GET` is a `MISS` showing the new price.
+
+    ## 5. Rate limiting — `GET /search?q=...`
+    Returns products whose name contains `q` (case-insensitive). Limit: **5 requests per 60 seconds per
+    client**. The 6th → **429** with a **`Retry-After`** header.
+
+    ## 6. Job queue — reports
+    - `POST /reports` → **202** `{"job_id": "..."}` and schedules the work.
+    - `GET /jobs/{job_id}` → `{"job_id", "status", "result"}`; once finished `status` is `"done"` and
+      `result` is `{"total_products": 50, "by_category": {"books": 17, "games": 17, "music": 16}}`.
+    - Unknown job → 404.
+
+    ## 🏁 Grading
+    9 criteria, pass mark **70**.
+  criteria:
+    - id: lifespan
+      title: "Data loaded in a lifespan handler into app.state"
+      type: static
+      category: Lifespan
+      points: 10
+      patterns: ['lifespan', 'app\.state']
+    - id: health
+      title: "GET /health reports 50 products loaded"
+      type: http
+      category: Lifespan
+      points: 5
+      steps:
+        - path: /health
+          expect: {status: 200, json: {status: ok, products_loaded: 50}}
+    - id: offset
+      title: "Offset pagination envelope with validated limit"
+      type: http
+      category: Pagination
+      points: 15
+      steps:
+        - path: /products?limit=10&offset=20
+          expect: {status: 200, keys: [items, total, limit, offset], json: {total: 50, limit: 10, offset: 20}, paths: {"items.0.id": 21, "items.9.id": 30}}
+        - path: /products
+          expect: {status: 200, json: {limit: 20}, paths: {"items.19.id": 20}}
+        - path: /products?limit=101
+          expect: {status: 422}
+        - path: /products?limit=0
+          expect: {status: 422}
+    - id: filter-total
+      title: "total reflects the category filter"
+      type: http
+      category: Pagination
+      points: 10
+      steps:
+        - path: /products?category=books&limit=5
+          expect: {status: 200, json: {total: 17}, paths: {"items.0.id": 1, "items.1.id": 4}}
+    - id: cursor
+      title: "Cursor pagination walks all pages and ends with null"
+      type: http
+      category: Pagination
+      points: 15
+      steps:
+        - path: /products/cursor?limit=20
+          expect: {status: 200, keys: [items, next_cursor], len: 2, paths: {"items.0.id": 1, "items.19.id": 20}}
+          save: {c1: next_cursor}
+        - path: /products/cursor?limit=20&cursor={{c1}}
+          expect: {status: 200, paths: {"items.0.id": 21, "items.19.id": 40}}
+          save: {c2: next_cursor}
+        - path: /products/cursor?limit=20&cursor={{c2}}
+          expect: {status: 200, json: {next_cursor: null}, paths: {"items.0.id": 41, "items.9.id": 50}}
+    - id: cache
+      title: "GET /products/{id} is cached (MISS then HIT)"
+      type: http
+      category: Caching
+      points: 10
+      steps:
+        - path: /products/7
+          expect: {status: 200, json: {id: 7}, header_equals: {x-cache: MISS}}
+        - path: /products/7
+          expect: {status: 200, json: {id: 7}, header_equals: {x-cache: HIT}}
+        - path: /products/9999
+          expect: {status: 404}
+    - id: invalidate
+      title: "PUT invalidates the cache entry"
+      type: http
+      category: Caching
+      points: 10
+      steps:
+        - method: PUT
+          path: /products/7
+          json: {price: 99.5}
+          expect: {status: 200, json: {price: 99.5}}
+        - path: /products/7
+          expect: {status: 200, json: {price: 99.5}, header_equals: {x-cache: MISS}}
+        - path: /products/7
+          expect: {header_equals: {x-cache: HIT}}
+    - id: rate-limit
+      title: "GET /search: 5 per minute, then 429 with Retry-After"
+      type: http
+      category: Rate limiting
+      points: 15
+      steps:
+        - path: /search?q=product 1
+          repeat: 5
+          expect: {status: 200, type: list}
+        - path: /search?q=product 1
+          expect: {status: 429, headers: [retry-after]}
+    - id: jobs
+      title: "POST /reports → 202 job; GET /jobs/{id} → done with result"
+      type: http
+      category: Task queue
+      points: 10
+      steps:
+        - method: POST
+          path: /reports
+          expect: {status: 202, keys: [job_id]}
+          save: {job: job_id}
+        - path: /jobs/{{job}}
+          expect: {status: 200, json: {status: done, result: {total_products: 50, by_category: {books: 17, games: 17, music: 16}}}}
+        - path: /jobs/does-not-exist
+          expect: {status: 404}

@@ -1,0 +1,818 @@
+slug: permissions
+title: Users, Groups & Permissions
+subtitle: Who can do what — accounts, rwx permissions, chmod, ownership, umask, special bits, ACLs and sudo
+icon: lock
+color: "#ff8a3d"
+description: >
+  Linux is a multi-user system and every file has an owner, a group and a set of permissions. Learn
+  how users and groups are stored, how to read and change permissions in symbolic and octal form,
+  how ownership and umask work, what setuid, setgid and the sticky bit do, when ACLs help, and how to
+  use root and sudo safely.
+outcomes:
+  - Read /etc/passwd and /etc/group and inspect identities with id and whoami
+  - Read and set permissions with chmod in symbolic and octal notation
+  - Explain what r, w and x mean for files versus directories
+  - Calculate default permissions from a umask and change ownership
+  - Use setuid, setgid, the sticky bit, ACLs and sudo appropriately
+
+sections:
+  - slug: users-groups
+    title: Users & Groups
+    summary: UIDs and GIDs, /etc/passwd, /etc/shadow, /etc/group, id, whoami and managing accounts.
+    minutes: 18
+    content: |
+      # Users & groups 👥
+
+      ```definition
+      Every process runs as a **user**, identified by a numeric **UID**, and belongs to a **primary
+      group** plus optional **supplementary groups** (numeric **GIDs**). Names are just labels the system
+      looks up. **UID 0 is root**, the superuser who bypasses permission checks. Service accounts
+      (www-data, postgres) are users too — usually without a login shell.
+      ```
+
+      ```bash-run
+      whoami
+      id
+      echo "My groups: $(id -Gn)"
+      echo "--- first lines of /etc/passwd"
+      head -n 4 /etc/passwd
+      ```
+
+      ## /etc/passwd — one line per account
+
+      ```text
+      ana:x:1001:1001:Ana Lopez,,,:/home/ana:/bin/bash
+       │  │  │    │       │           │          └ login shell
+       │  │  │    │       │           └ home directory
+       │  │  │    │       └ comment / full name (GECOS)
+       │  │  │    └ primary GID
+       │  │  └ UID
+       │  └ password placeholder (real hash lives in /etc/shadow)
+       └ user name
+      ```
+
+      - `/etc/shadow` holds password **hashes** and expiry info — readable only by root.
+      - `/etc/group` lines look like `devs:x:1002:ana,ben` — group name, GID, members.
+      - Accounts with shell `/usr/sbin/nologin` or `/bin/false` can't log in interactively.
+
+      ```bash-run
+      cut -d: -f1,3,7 /etc/passwd | head -n 6          # name, UID, shell
+      echo "--- accounts that can log in with bash:"
+      grep ':/bin/bash$' /etc/passwd | cut -d: -f1
+      echo "--- getent reads the same data (also from LDAP etc.):"
+      getent passwd root
+      getent group root
+      ```
+
+      ## Managing accounts (needs root)
+
+      | Command | Does |
+      |---|---|
+      | `useradd -m -s /bin/bash ana` | create user with home dir and shell (`adduser` is the friendly Debian wrapper) |
+      | `passwd ana` | set a password |
+      | `usermod -aG docker ana` | **append** ana to the docker group (forgetting `-a` replaces all groups!) |
+      | `groupadd devs` | create a group |
+      | `userdel -r ana` | delete user and home |
+      | `su - ana` | switch user (login shell) |
+
+      ```warning
+      Group changes take effect at the next login: after `usermod -aG docker ana`, ana must log out and
+      back in (or run `newgrp docker`) before `id` shows the new group.
+      ```
+
+      ```check
+      Q: Which UID has unrestricted access?
+      - 1
+      * 0
+      - 1000
+      - 65534
+      > UID 0 is root.
+      ```
+
+    quiz:
+      - q: "Which file maps user names to UIDs, homes and shells?"
+        options: ["/etc/shadow", "/etc/passwd", "/etc/group", "/etc/users"]
+        answer: 1
+        explain: "Readable by everyone."
+      - q: "Where are password hashes stored?"
+        options: ["/etc/passwd", "/etc/shadow", "/home/user/.password", "/var/passwd"]
+        answer: 1
+        explain: "Root-only."
+      - q: "The root user's UID is..."
+        options: ["1", "0", "1000", "-1"]
+        answer: 1
+        explain: "Superuser."
+      - q: "Which command shows your UID, GID and groups?"
+        options: ["who", "id", "users", "groups -u"]
+        answer: 1
+        explain: "id."
+      - q: "The 7th field of an /etc/passwd line is..."
+        options: ["Home directory", "Login shell", "UID", "Comment"]
+        answer: 1
+        explain: "Home is the 6th."
+      - q: "Add ana to the docker group WITHOUT removing her other groups..."
+        options: ["usermod -G docker ana", "usermod -aG docker ana", "groupadd ana docker", "addgroup -r docker"]
+        answer: 1
+        explain: "-a = append."
+      - q: "A shell of /usr/sbin/nologin means..."
+        options: ["Root only", "The account can't log in interactively", "No password", "Guest account"]
+        answer: 1
+        explain: "Typical for services."
+      - q: "After being added to a group, the change applies..."
+        options: ["Immediately in every shell", "After logging in again (or newgrp)", "After reboot only", "Never"]
+        answer: 1
+        explain: "Groups are fixed at login."
+      - q: "`getent passwd ana` differs from grepping /etc/passwd because..."
+        options: ["It's slower", "It also consults other sources like LDAP via NSS", "It shows hashes", "It needs root"]
+        answer: 1
+        explain: "Name service switch."
+      - q: "A group line `devs:x:1002:ana,ben` lists..."
+        options: ["Admins", "Name, GID and members", "Passwords", "Shells"]
+        answer: 1
+        explain: "Supplementary members."
+
+  - slug: file-permissions
+    title: Reading & Setting Permissions
+    summary: The rwx model for user/group/other, files vs directories, and chmod in symbolic and octal form.
+    minutes: 24
+    content: |
+      # Reading & setting permissions 🔐
+
+      ```definition
+      Each file has three permission sets — for its **user** (owner), its **group**, and **others** —
+      each a combination of **r**ead, **w**rite and e**x**ecute. When you access a file, Linux picks
+      exactly **one** set: owner if you own it, else group if you're in its group, else others.
+      ```
+
+      ```text
+      -rwxr-x---  1 ana devs  2048  deploy.sh
+       └┬┘└┬┘└┬┘
+        │  │  └ others: ---  nothing
+        │  └ group:   r-x  read + execute
+        └ user:      rwx  read + write + execute
+      ```
+
+      ## Files vs directories — the meaning changes!
+
+      | Bit | On a file | On a directory |
+      |---|---|---|
+      | `r` | read the content | **list** the names inside (`ls`) |
+      | `w` | modify the content | **create, delete, rename** entries inside |
+      | `x` | run it as a program | **enter / traverse** it (`cd`, access files by path) |
+
+      ```definition
+      Deleting a file needs **write permission on the directory**, not on the file — the file's name
+      lives in the directory. And `x` on every directory along a path is required to reach a file.
+      ```
+
+      ## Octal notation
+
+      Each set is a 3-bit number: **r = 4, w = 2, x = 1**, added together.
+
+      | Octal | Symbolic | Typical use |
+      |---|---|---|
+      | `755` | `rwxr-xr-x` | programs, directories |
+      | `644` | `rw-r--r--` | normal files |
+      | `600` | `rw-------` | private files (SSH keys!) |
+      | `700` | `rwx------` | private directories |
+      | `750` | `rwxr-x---` | team-shared, others locked out |
+      | `777` | `rwxrwxrwx` | almost never correct |
+
+      ## chmod — two syntaxes
+
+      ```bash-run
+      touch script.sh notes.txt secret.key
+      chmod 755 script.sh            # octal: set all bits exactly
+      chmod u=rw,go= secret.key      # symbolic: set user to rw, clear group/other
+      chmod g+w,o-r notes.txt        # symbolic: add / remove relative to current
+      chmod a+r notes.txt            # a = all (u, g and o)
+      ls -l
+      stat -c '%a %A %n' *
+      ```
+
+      | Symbolic part | Meaning |
+      |---|---|
+      | `u` `g` `o` `a` | user, group, others, all |
+      | `+` `-` `=` | add, remove, set exactly |
+      | `r` `w` `x` `X` | `X` = execute only for directories (and files already executable by someone) |
+
+      `chmod -R` applies recursively — combine with `X` to make directories traversable without making
+      every file executable: `chmod -R u=rwX,go=rX project/`.
+
+      ```bash-run
+      mkdir locked && echo hi > locked/file
+      chmod 600 locked                # r and w, but no x on the directory
+      ls locked 2>&1 || true          # names visible? (r is present, but no x → can't stat entries)
+      cat locked/file 2>&1 || true    # can't traverse without x
+      chmod 700 locked && cat locked/file
+      ```
+
+      ```check
+      Q: What is rw-r----- in octal?
+      - 644
+      * 640
+      - 604
+      - 460
+      > rw- = 6, r-- = 4, --- = 0.
+      ```
+
+    quiz:
+      - q: "r, w and x have octal values..."
+        options: ["1, 2, 4", "4, 2, 1", "7, 5, 1", "3, 2, 1"]
+        answer: 1
+        explain: "Add them per set."
+      - q: "755 means..."
+        options: ["rwxr-xr-x", "rw-r--r--", "rwxrwxrwx", "rwx------"]
+        answer: 0
+        explain: "7=rwx, 5=r-x."
+      - q: "x on a directory allows..."
+        options: ["Running it", "Entering/traversing it", "Listing names only", "Deleting it"]
+        answer: 1
+        explain: "cd and path access."
+      - q: "To delete a file you need write permission on..."
+        options: ["The file", "The directory containing it", "Both always", "Neither"]
+        answer: 1
+        explain: "Unless the sticky bit applies."
+      - q: "`chmod go-w file` does what?"
+        options: ["Gives group and others write", "Removes write from group and others", "Sets only write", "Nothing"]
+        answer: 1
+        explain: "- removes."
+      - q: "Correct permissions for a private SSH key?"
+        options: ["644", "600", "755", "777"]
+        answer: 1
+        explain: "ssh refuses keys readable by others."
+      - q: "Which set is checked if you own the file?"
+        options: ["All three combined", "Only the user (owner) set", "Group first", "Others"]
+        answer: 1
+        explain: "Exactly one set applies."
+      - q: "`chmod -R u=rwX,go=rX dir` gives execute..."
+        options: ["To every file", "To directories (and already-executable files) only", "To nothing", "To others only"]
+        answer: 1
+        explain: "Capital X."
+      - q: "`chmod u=rw file` vs `chmod u+rw file`..."
+        options: ["Identical", "= sets exactly (removes x if present); + only adds", "+ removes", "= is invalid"]
+        answer: 1
+        explain: "Set vs add."
+      - q: "Why is 777 almost always wrong?"
+        options: ["It's slow", "Everyone can modify (and run) it", "It hides the file", "It's invalid"]
+        answer: 1
+        explain: "Security risk."
+
+  - slug: ownership-umask
+    title: Ownership & umask
+    summary: chown and chgrp, who may change ownership, and how umask decides permissions of new files.
+    minutes: 18
+    content: |
+      # Ownership & umask 🏷️
+
+      ```definition
+      Every file has an **owner** (user) and a **group**. `chown user:group file` changes both (root
+      only for the user part); `chgrp group file` changes the group (owner can pick any group they
+      belong to). New files get permissions from the program's request **minus the bits in the umask**:
+      files usually request `666`, directories `777`.
+      ```
+
+      ```text
+      sudo chown ana file          # owner only
+      sudo chown ana:devs file     # owner and group
+      sudo chown :devs file        # group only (same as chgrp devs file)
+      sudo chown -R www-data:www-data /var/www/site
+      ```
+
+      ## umask — the permissions you take away
+
+      ```definition
+      The **umask** is a mask of bits to **remove** from new files and directories:
+      `permissions = requested & ~umask`. With the common umask `022`, new files are `666 & ~022 = 644`
+      and new directories `777 & ~022 = 755`. Execute is never added to regular files by default.
+      ```
+
+      | umask | New file | New directory | Meaning |
+      |---|---|---|---|
+      | `022` | 644 | 755 | default on most systems |
+      | `002` | 664 | 775 | collaborative groups |
+      | `027` | 640 | 750 | others get nothing |
+      | `077` | 600 | 700 | fully private |
+
+      ```bash-run
+      umask
+      umask 022; touch a; mkdir da
+      umask 077; touch b; mkdir db
+      umask 027; touch c; mkdir dc
+      stat -c '%a %n' a da b db c dc
+      printf 'computed: %03o\n' $(( 0666 & ~0027 ))     # the same arithmetic
+      ```
+
+      ```diagram
+      flowchart LR
+        R["requested 666<br/>rw-rw-rw-"] --> M{"AND NOT umask 022<br/>----w--w-"}
+        M --> F["result 644<br/>rw-r--r--"]
+      ```
+
+      ```tip
+      `umask` set in a shell affects only that shell and its children. Put it in `~/.bashrc` or a
+      systemd unit (`UMask=0027`) to make it stick.
+      ```
+
+      ```check
+      Q: With umask 027, what permissions does a newly created directory get?
+      - 755
+      * 750
+      - 640
+      - 700
+      > 777 & ~027 = 750.
+      ```
+
+    quiz:
+      - q: "Change owner to ana and group to devs..."
+        options: ["chown devs:ana f", "chown ana:devs f", "chgrp ana:devs f", "chmod ana:devs f"]
+        answer: 1
+        explain: "user:group."
+      - q: "Who can give a file to another user (change its owner)?"
+        options: ["The owner", "Only root", "Anyone in the group", "Anyone"]
+        answer: 1
+        explain: "Prevents quota and blame tricks."
+      - q: "The umask specifies..."
+        options: ["Permissions to add", "Permission bits to remove from new files", "The owner", "Allowed users"]
+        answer: 1
+        explain: "A mask."
+      - q: "With umask 022, a new file gets..."
+        options: ["755", "644", "666", "600"]
+        answer: 1
+        explain: "666 & ~022."
+      - q: "With umask 077, a new directory gets..."
+        options: ["700", "600", "755", "770"]
+        answer: 0
+        explain: "777 & ~077."
+      - q: "Why don't new regular files get execute permission?"
+        options: ["umask removes it", "Programs request 666 for files, not 777", "Kernel forbids it", "They do"]
+        answer: 1
+        explain: "Add x explicitly with chmod."
+      - q: "`chown :devs file` changes..."
+        options: ["The owner", "Only the group", "Both", "Nothing"]
+        answer: 1
+        explain: "Like chgrp."
+      - q: "Recursively give /var/www to www-data..."
+        options: ["chown www-data /var/www", "chown -R www-data:www-data /var/www", "chmod -R www-data /var/www", "chgrp -o www-data"]
+        answer: 1
+        explain: "-R recursive."
+      - q: "A umask set in one terminal affects..."
+        options: ["All users", "That shell and its child processes", "The whole system", "Only root"]
+        answer: 1
+        explain: "Per-process attribute."
+      - q: "umask 002 is useful for..."
+        options: ["Private files", "Group collaboration (group can write)", "Web servers only", "Nothing"]
+        answer: 1
+        explain: "Files 664, dirs 775."
+
+  - slug: special-bits-acl
+    title: setuid, setgid, Sticky Bit & ACLs
+    summary: The fourth octal digit, shared group directories, /tmp's sticky bit and fine-grained ACLs.
+    minutes: 20
+    content: |
+      # setuid, setgid, sticky bit & ACLs ⭐
+
+      ```definition
+      Three special bits form a fourth (leading) octal digit:
+      - **setuid (4)** on an executable: it runs with the **file owner's** privileges (`/usr/bin/passwd` is
+        owned by root and setuid so users can update `/etc/shadow`).
+      - **setgid (2)** on an executable: runs with the file's group; on a **directory**: new files
+        **inherit the directory's group** — perfect for shared team folders.
+      - **sticky (1)** on a directory: only a file's owner (or root) can delete/rename it, even if others
+        can write to the directory — that's how `/tmp` works.
+      ```
+
+      ```bash-run
+      ls -l /usr/bin/passwd 2>/dev/null || ls -l /bin/su    # look for the s in the user execute slot
+      ls -ld /tmp                                           # t at the end = sticky
+      echo "--- setgid directory demo"
+      mkdir shared && chmod 2775 shared
+      ls -ld shared                                         # s in the group execute slot
+      touch shared/report && stat -c '%G %n' shared shared/report
+      echo "--- set and read the 4th digit"
+      touch tool && chmod 4755 tool && stat -c '%a %A' tool
+      chmod 1777 shared && stat -c '%a %A' shared
+      ```
+
+      | Shown as | Meaning |
+      |---|---|
+      | `rws` in user | setuid + user execute (`rwS` = setuid **without** execute — usually a mistake) |
+      | `rws` in group | setgid + group execute |
+      | `rwt` in others | sticky + others execute |
+
+      ```warning
+      setuid-root programs are a classic privilege-escalation target. Audit them with
+      `find / -perm -4000 -type f 2>/dev/null` and never make your own scripts setuid (Linux ignores
+      setuid on scripts anyway, for good reason).
+      ```
+
+      ## ACLs — beyond owner/group/other
+
+      ```definition
+      **Access Control Lists** grant permissions to *additional* specific users or groups on one file
+      without changing its owner or group. A `+` at the end of the `ls -l` permission string means an
+      ACL is present.
+      ```
+
+      ```text
+      setfacl -m u:ben:rw report.txt        # give ben read/write
+      setfacl -m g:auditors:r report.txt    # give a group read
+      setfacl -d -m g:devs:rwX shared/      # DEFAULT ACL: applies to new files in shared/
+      getfacl report.txt                    # show the ACL
+      setfacl -x u:ben report.txt           # remove ben's entry
+      ```
+
+      ```check
+      Q: Which bit lets everyone create files in /tmp but only delete their own?
+      - setuid
+      - setgid
+      * sticky
+      - ACL
+      > Sticky bit on a world-writable directory.
+      ```
+
+    quiz:
+      - q: "setuid on an executable makes it run as..."
+        options: ["The caller", "The file's owner", "root always", "nobody"]
+        answer: 1
+        explain: "Owner's privileges."
+      - q: "setgid on a directory causes..."
+        options: ["Files to be executable", "New files to inherit the directory's group", "Only root to write", "Nothing"]
+        answer: 1
+        explain: "Team folders."
+      - q: "The sticky bit on /tmp means..."
+        options: ["Files never expire", "Users can delete only their own files", "Only root can write", "Files are hidden"]
+        answer: 1
+        explain: "Restricted deletion."
+      - q: "Octal 4755 includes..."
+        options: ["sticky", "setgid", "setuid", "nothing special"]
+        answer: 2
+        explain: "4 = setuid."
+      - q: "`ls -ld /tmp` ends in t. That is..."
+        options: ["Temporary", "The sticky bit (with others execute)", "A typo", "A symlink"]
+        answer: 1
+        explain: "drwxrwxrwt."
+      - q: "A capital S in the user execute position means..."
+        options: ["setuid and executable", "setuid set but NOT executable", "sticky", "Socket"]
+        answer: 1
+        explain: "Usually a mistake."
+      - q: "Find all setuid files on the system..."
+        options: ["find / -perm -4000 -type f", "ls -suid /", "chmod -l 4000", "stat -s /"]
+        answer: 0
+        explain: "Audit regularly."
+      - q: "Give user ben read access to one file without changing its group..."
+        options: ["chmod o+r", "setfacl -m u:ben:r file", "chown ben", "usermod -aG"]
+        answer: 1
+        explain: "ACL entry."
+      - q: "A + after the permission string in ls -l indicates..."
+        options: ["Extra links", "An ACL is set", "setuid", "Compressed file"]
+        answer: 1
+        explain: "Check with getfacl."
+      - q: "Does Linux honour setuid on shell scripts?"
+        options: ["Yes", "No — it's ignored for scripts", "Only for bash", "Only as root"]
+        answer: 1
+        explain: "Too easy to exploit."
+
+  - slug: sudo-root
+    title: root, sudo & Least Privilege
+    summary: Why not to log in as root, how sudo and sudoers work, su vs sudo, and auditing privilege use.
+    minutes: 16
+    content: |
+      # root, sudo & least privilege 🛡️
+
+      ```definition
+      **root** can do anything — including destroying the system with one typo. The **principle of
+      least privilege** says work as a normal user and elevate only the single command that needs it.
+      **`sudo cmd`** runs one command as root (or another user) after checking the **sudoers** policy and
+      asking for **your own** password; every use is logged.
+      ```
+
+      | | `sudo cmd` | `su -` |
+      |---|---|---|
+      | Password asked | **yours** | the **target's** (root's) |
+      | Scope | one command (cached ~15 min) | a whole root shell |
+      | Logged per command | ✅ | ❌ |
+      | Fine-grained rules | ✅ via sudoers | ❌ |
+
+      ```text
+      sudo apt update                 # run one command as root
+      sudo -u postgres psql           # run as another user
+      sudo -i                         # root login shell (use sparingly)
+      sudo -l                         # what am I allowed to run?
+      sudo !!                         # repeat the last command with sudo
+      sudoedit /etc/hosts             # edit a root file with your own editor safely
+      ```
+
+      ## sudoers
+
+      Edit **only** with `visudo` (it syntax-checks before saving — a broken sudoers file can lock you out).
+      Prefer drop-in files in `/etc/sudoers.d/`.
+
+      ```text
+      # who    where=(as whom)   what
+      %sudo    ALL=(ALL:ALL)     ALL                       # members of group sudo: everything
+      deploy   ALL=(root)        NOPASSWD: /usr/bin/systemctl restart myapp
+      ```
+
+      ```warning
+      Classic traps: `sudo echo x > /etc/file` fails because the **redirection runs in your shell**, not
+      as root — use `echo x | sudo tee /etc/file`. And granting `NOPASSWD: /usr/bin/vim` effectively
+      grants a root shell (`:!bash`).
+      ```
+
+      ```bash-run
+      echo "Running as: $(id -un) (uid $(id -u))"
+      if [ "$(id -u)" -eq 0 ]; then echo "I am root — careful!"; else echo "Normal user: least privilege ✓"; fi
+      echo "content" | tee note.txt >/dev/null   # tee pattern used with sudo for root-owned files
+      cat note.txt
+      ```
+
+      ```check
+      Q: Why does `sudo echo 1 > /proc/sys/net/ipv4/ip_forward` fail with permission denied?
+      * The > redirection is performed by your unprivileged shell, not by sudo
+      - echo can't run as root
+      - /proc is read-only for root
+      - sudo needs -i
+      > Use: echo 1 | sudo tee /proc/sys/net/ipv4/ip_forward
+      ```
+
+    quiz:
+      - q: "The principle of least privilege means..."
+        options: ["Always use root", "Use only the privileges needed, only when needed", "Never use sudo", "Share passwords"]
+        answer: 1
+        explain: "Limit blast radius."
+      - q: "sudo asks for..."
+        options: ["root's password", "Your own password", "No password ever", "The admin's PIN"]
+        answer: 1
+        explain: "Unless NOPASSWD."
+      - q: "Safely edit the sudoers file with..."
+        options: ["nano /etc/sudoers", "visudo", "sudo vi /etc/passwd", "echo >> /etc/sudoers"]
+        answer: 1
+        explain: "Syntax-checks before saving."
+      - q: "List what you may run with sudo..."
+        options: ["sudo -l", "sudo -v", "sudo --list-all-users", "id -s"]
+        answer: 0
+        explain: "Shows your rules."
+      - q: "Run psql as the postgres user..."
+        options: ["sudo psql postgres", "sudo -u postgres psql", "su postgres psql -c", "chown postgres psql"]
+        answer: 1
+        explain: "-u = target user."
+      - q: "Write to a root-owned file from a pipeline..."
+        options: ["sudo echo x > f", "echo x | sudo tee f", "echo x > sudo f", "sudo > f echo x"]
+        answer: 1
+        explain: "tee runs as root."
+      - q: "An advantage of sudo over su?"
+        options: ["Faster", "Per-command logging and fine-grained rules", "No passwords", "Works without sudoers"]
+        answer: 1
+        explain: "Auditability."
+      - q: "Why is NOPASSWD for vim dangerous?"
+        options: ["vim is slow", "vim can spawn a root shell", "It isn't", "It breaks sudo"]
+        answer: 1
+        explain: "Shell escapes."
+      - q: "Where should custom sudo rules go?"
+        options: ["/etc/passwd", "/etc/sudoers.d/ drop-in files", "~/.sudo", "/tmp"]
+        answer: 1
+        explain: "Edit with visudo -f."
+      - q: "`sudo !!` does what?"
+        options: ["Nothing", "Re-runs the previous command with sudo", "Opens a root shell", "Lists history"]
+        answer: 1
+        explain: "History expansion."
+
+project:
+  title: Permission Auditor
+  summary: Set and convert permissions, compute umask results, audit risky files and read account databases.
+  deliverable: Upload `perms.sh`.
+  entrypoint: perms.sh
+  pass_mark: 70
+  starter: |
+    #!/usr/bin/env bash
+    # Module 3 — Permission Auditor. Replace each `:` with the command(s) that do the job.
+
+    # 1. Make file $1 readable and writable by its owner only (nobody else has any access).
+    make_private() {
+      :
+    }
+
+    # 2. Add execute permission for the OWNER of $1, leaving every other bit unchanged.
+    make_executable() {
+      :
+    }
+
+    # 3. Print the octal permissions of $1, e.g. 644 or 4755 (no leading zero).
+    octal_perms() {
+      :
+    }
+
+    # 4. Convert a 9-character symbolic string ($1, e.g. rwxr-x---) to octal (e.g. 750).
+    symbolic_to_octal() {
+      :
+    }
+
+    # 5. Convert a 3-digit octal mode ($1, e.g. 754) to symbolic (e.g. rwxr-xr--).
+    octal_to_symbolic() {
+      :
+    }
+
+    # 6. Print the permissions (3 octal digits) a NEW REGULAR FILE gets with umask $1 (e.g. 027 -> 640).
+    default_file_perms() {
+      :
+    }
+
+    # 7. Print paths of regular files under $1 that are writable by OTHERS.
+    world_writable() {
+      :
+    }
+
+    # 8. Print paths of regular files under $1 that have the setuid bit.
+    find_suid() {
+      :
+    }
+
+    # 9. Print the user names in passwd-format file $1 whose login shell is exactly $2, one per line.
+    users_with_shell() {
+      :
+    }
+
+    # 10. Print the members of group $2 from group-format file $1, one per line (nothing if none).
+    group_members() {
+      :
+    }
+  brief: |
+    ## 🔐 The mission
+
+    Build a small permission toolkit. The grader creates files with specific modes, plus
+    `passwd`/`group`-format fixture files, and checks what your functions print and change.
+
+    ```bash
+    source perms.sh
+    octal_perms /usr/bin/passwd          # 4755
+    symbolic_to_octal rwxr-x---          # 750
+    default_file_perms 027               # 640
+    users_with_shell /etc/passwd /bin/bash
+    ```
+
+    Hints:
+    - `stat -c` has format codes for octal and symbolic permissions.
+    - `tr 'rwx-' '1110'` turns a symbolic string into binary; bash understands base-2 numbers with
+      `$((2#101))`. Or chmod a temporary file and ask `stat`.
+    - Shell arithmetic can do the umask calculation: `$(( 0666 & ~0027 ))`, printed with `printf '%o'`.
+    - `cut -d: -f1` splits passwd-style lines; anchor `grep` patterns with `^` and `$`.
+
+    Pass mark **70**.
+  criteria:
+    - id: private
+      title: "make_private sets 600"
+      type: unit
+      category: chmod
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "perms.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        def test_private(tmp_path):
+            f = tmp_path / "secret key"; f.write_text("x"); f.chmod(0o755)
+            sh("make_private", str(f))
+            assert (f.stat().st_mode & 0o7777) == 0o600
+    - id: exec
+      title: "make_executable only adds u+x"
+      type: unit
+      category: chmod
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "perms.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        def test_exec(tmp_path):
+            for mode in (0o640, 0o604, 0o600):
+                f = tmp_path / f"s{mode:o}.sh"; f.write_text("x"); f.chmod(mode)
+                sh("make_executable", str(f))
+                assert (f.stat().st_mode & 0o7777) == mode | 0o100
+    - id: octal
+      title: "octal_perms incl. special bits"
+      type: unit
+      category: Reading
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "perms.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        def test_octal(tmp_path):
+            for mode, want in [(0o644, "644"), (0o750, "750"), (0o4755, "4755"), (0o600, "600")]:
+                f = tmp_path / "f"; f.write_text("x"); f.chmod(mode)
+                assert sh("octal_perms", str(f)).stdout.strip() == want
+    - id: sym2oct
+      title: "symbolic_to_octal"
+      type: unit
+      category: Conversion
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "perms.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        def test_sym(tmp_path):
+            for s, want in [("rwxr-x---", "750"), ("rw-r--r--", "644"), ("rwxrwxrwx", "777"), ("---------", "000"), ("r-x---r--", "504")]:
+                assert sh("symbolic_to_octal", s).stdout.strip() == want, s
+    - id: oct2sym
+      title: "octal_to_symbolic"
+      type: unit
+      category: Conversion
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "perms.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        def test_oct(tmp_path):
+            for o, want in [("754", "rwxr-xr--"), ("640", "rw-r-----"), ("000", "---------"), ("777", "rwxrwxrwx")]:
+                assert sh("octal_to_symbolic", o, cwd=tmp_path).stdout.strip() == want, o
+    - id: umask
+      title: "default_file_perms from a umask"
+      type: unit
+      category: umask
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "perms.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        def test_umask(tmp_path):
+            for m, want in [("022", "644"), ("077", "600"), ("027", "640"), ("002", "664"), ("000", "666"), ("777", "000")]:
+                assert sh("default_file_perms", m, cwd=tmp_path).stdout.strip() == want, m
+    - id: world
+      title: "world_writable audit"
+      type: unit
+      category: Audit
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "perms.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        def test_world(tmp_path):
+            (tmp_path / "sub").mkdir()
+            spec = {"ok.txt": 0o644, "bad.txt": 0o666, "sub/worse file": 0o777, "sub/group.txt": 0o664}
+            for n, m in spec.items():
+                p = tmp_path / n; p.write_text("x"); p.chmod(m)
+            (tmp_path / "opendir").mkdir(); (tmp_path / "opendir").chmod(0o777)
+            out = sorted(sh("world_writable", str(tmp_path)).stdout.splitlines())
+            assert out == sorted([str(tmp_path / "bad.txt"), str(tmp_path / "sub/worse file")])
+    - id: suid
+      title: "find_suid audit"
+      type: unit
+      category: Audit
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "perms.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        def test_suid(tmp_path):
+            spec = {"normal": 0o755, "suid": 0o4755, "sgid": 0o2755, "both": 0o6755}
+            for n, m in spec.items():
+                p = tmp_path / n; p.write_text("x"); p.chmod(m)
+            out = sorted(pathlib.Path(x).name for x in sh("find_suid", str(tmp_path)).stdout.splitlines())
+            assert out == ["both", "suid"]
+    - id: shells
+      title: "users_with_shell from a passwd file"
+      type: unit
+      category: Accounts
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "perms.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        PASSWD = "\n".join([
+            "root:x:0:0:root:/root:/bin/bash",
+            "daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin",
+            "ana:x:1001:1001:Ana,,,:/home/ana:/bin/bash",
+            "bash:x:1002:1002::/home/bash:/bin/zsh",
+            "ben:x:1003:1003::/home/ben:/bin/bash-old",
+            "cara:x:1004:1004::/home/cara:/bin/bash",
+        ]) + "\n"
+        def test_shells(tmp_path):
+            f = tmp_path / "passwd"; f.write_text(PASSWD)
+            assert sh("users_with_shell", str(f), "/bin/bash").stdout.split() == ["root", "ana", "cara"]
+            assert sh("users_with_shell", str(f), "/usr/sbin/nologin").stdout.split() == ["daemon"]
+            assert sh("users_with_shell", str(f), "/bin/fish").stdout.split() == []
+    - id: groups
+      title: "group_members from a group file"
+      type: unit
+      category: Accounts
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "perms.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        GROUP = "root:x:0:\nsudo:x:27:ana,ben\ndevs:x:1002:ana,cara,dev\ndevsecops:x:1003:zed\nempty:x:1004:\n"
+        def test_groups(tmp_path):
+            f = tmp_path / "group"; f.write_text(GROUP)
+            assert sh("group_members", str(f), "devs").stdout.split() == ["ana", "cara", "dev"]
+            assert sh("group_members", str(f), "sudo").stdout.split() == ["ana", "ben"]
+            assert sh("group_members", str(f), "empty").stdout.split() == []
+            assert sh("group_members", str(f), "nope").stdout.split() == []

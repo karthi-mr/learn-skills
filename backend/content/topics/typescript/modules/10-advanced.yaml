@@ -1,0 +1,719 @@
+slug: advanced
+title: "Advanced TypeScript"
+subtitle: Async iterators and concurrency, Promise.allSettled, TS 5 standard decorators, variance and assignability, type-level performance, typed fluent builders, and explicit resource management
+icon: rocket
+color: "#7c3aed"
+description: >
+  The patterns behind serious TypeScript libraries. Type async generators and concurrency limits, use the
+  standard decorators NestJS-style frameworks are moving to, understand variance (and the places TypeScript is
+  deliberately unsound), keep huge type-level code fast, build fluent APIs whose types evolve with each call like
+  Kysely and Drizzle, and manage resources with `using`.
+outcomes:
+  - Type async generators, pagination and concurrency-limited work
+  - Write and apply TS 5 standard decorators (and know legacy experimentalDecorators)
+  - Explain covariance, contravariance and TypeScript's unsound corners
+  - Diagnose and fix slow types in large codebases
+  - Build fluent/builder APIs whose types accumulate across calls
+
+sections:
+  - slug: async-patterns
+    title: "Async Iterators, Concurrency & allSettled"
+    summary: AsyncGenerator<T> for paginated APIs, concurrency-limited mapping, Promise.allSettled result types, and cancellation with AbortSignal.
+    minutes: 22
+    content: |
+      # Async iterators, concurrency & `allSettled` 🔄
+
+      ```definition
+      An **async generator** (`async function*`) returns `AsyncGenerator<T>` and is consumed with `for await … of` —
+      perfect for **paginated APIs** that fetch the next page only when needed. **`Promise.allSettled`** returns
+      `PromiseSettledResult<T>[]` — each item is `{ status: "fulfilled"; value }` or `{ status: "rejected"; reason }` (a
+      discriminated union!). Limiting **concurrency** avoids hammering APIs with thousands of simultaneous requests.
+      ```
+
+      ```ts-run
+      type Page<T> = { items: T[]; next: string | null };
+
+      async function* paginate<T>(fetchPage: (cursor: string | null) => Promise<Page<T>>): AsyncGenerator<T> {
+        let cursor: string | null = null;
+        do {
+          const page: Page<T> = await fetchPage(cursor);
+          yield* page.items;
+          cursor = page.next;
+        } while (cursor);
+      }
+
+      const pages: Record<string, Page<number>> = { start: { items: [1, 2], next: "p2" }, p2: { items: [3], next: null } };
+      for await (const n of paginate((c) => Promise.resolve(pages[c ?? "start"]!))) console.log("item", n);
+
+      async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+        const results: R[] = new Array(items.length);
+        let next = 0, active = 0, peak = 0;
+        async function worker() {
+          while (next < items.length) {
+            const i = next++;
+            active++; peak = Math.max(peak, active);
+            results[i] = await fn(items[i]!);
+            active--;
+          }
+        }
+        await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+        console.log("peak concurrency:", peak);
+        return results;
+      }
+      const lengths = await mapLimit(["a", "bb", "ccc", "dddd", "eeeee"], 2, async (s) => { await new Promise((r) => setTimeout(r, 10)); return s.length; });
+      console.log(lengths);
+
+      const settled = await Promise.allSettled([Promise.resolve(1), Promise.reject(new Error("boom")), Promise.resolve(3)]);
+      const ok = settled.filter((r): r is PromiseFulfilledResult<number> => r.status === "fulfilled").map((r) => r.value);
+      console.log("fulfilled:", ok, "rejected:", settled.length - ok.length);
+      ```
+
+      ```example
+      **SDK pagination and bulk jobs.** Stripe's Node SDK supports `for await (const customer of stripe.customers.list())`
+      to walk every page; AWS SDK v3 exposes `paginateListObjectsV2` async iterators. Libraries like `p-limit` /
+      `p-map` implement the concurrency limiter above, used for bulk image processing, migrations and crawlers so you
+      don't trip rate limits.
+      ```
+
+      ```check
+      Q: What type does `Promise.allSettled([p1, p2])` resolve to (for p1, p2: Promise<number>)?
+      - number[]
+      * PromiseSettledResult<number>[] — a union of fulfilled and rejected results
+      - Promise<number>[]
+      - (number | Error)[]
+      > Each element is tagged by status.
+      ```
+
+    quiz:
+      - q: "An `async function*` returns..."
+        options: ["Promise<T[]>", "AsyncGenerator<T>", "Generator<Promise<T>>", "Iterable<T>"]
+        answer: 1
+        explain: "Async generator."
+      - q: "You consume an async generator with..."
+        options: ["for...in", "for await...of", "forEach", "map"]
+        answer: 1
+        explain: "Async iteration."
+      - q: "`yield* page.items` ..."
+        options: ["Yields the array", "Yields each item of the array", "Returns", "Throws"]
+        answer: 1
+        explain: "Delegation."
+      - q: "PromiseSettledResult<T> discriminates on..."
+        options: ["ok", "status", "type", "kind"]
+        answer: 1
+        explain: "'fulfilled' | 'rejected'."
+      - q: "Why limit concurrency?"
+        options: ["TypeScript requires it", "To avoid overwhelming APIs/resources and rate limits", "Faster always", "Memory leaks"]
+        answer: 1
+        explain: "Be a good client."
+      - q: "allSettled vs all..."
+        options: ["Same", "allSettled waits for every promise and never rejects; all rejects on the first failure", "all never rejects", "allSettled is faster"]
+        answer: 1
+        explain: "Collect all outcomes."
+      - q: "Stripe's SDK lets you iterate all customers with..."
+        options: ["A while loop only", "for await over the list result", "Webhooks", "GraphQL"]
+        answer: 1
+        explain: "Auto-pagination."
+      - q: "p-limit / p-map are libraries for..."
+        options: ["Parsing", "Concurrency-limited async work", "Logging", "Typing"]
+        answer: 1
+        explain: "Limiters."
+      - q: "Lazy pagination with generators means..."
+        options: ["All pages load first", "The next page is fetched only when the consumer needs more items", "No network", "Parallel pages"]
+        answer: 1
+        explain: "Pull-based."
+      - q: "Cancelling fetches uses..."
+        options: ["clearTimeout", "AbortController / AbortSignal", "Promise.cancel", "throw"]
+        answer: 1
+        explain: "Standard cancellation."
+
+  - slug: decorators
+    title: "Decorators (TS 5 Standard & Legacy)"
+    summary: What decorators are, writing typed method and class decorators with the TC39 standard, and how Angular/NestJS-style experimentalDecorators differ.
+    minutes: 22
+    content: |
+      # Decorators 🎀
+
+      ```definition
+      A **decorator** is a function applied with `@` to a class or class member to **wrap or modify** it. TypeScript 5
+      implements the **TC39 standard decorators**: a method decorator receives the original method and a typed
+      `context` (`ClassMethodDecoratorContext`) and can return a replacement. Frameworks like Angular and NestJS were
+      built on the older **`experimentalDecorators`** flag (plus `emitDecoratorMetadata`), which has a different API.
+      ```
+
+      ```ts-run
+      function logged<This, Args extends unknown[], R>(
+        target: (this: This, ...args: Args) => R,
+        context: ClassMethodDecoratorContext<This, (this: This, ...args: Args) => R>,
+      ) {
+        const name = String(context.name);
+        return function (this: This, ...args: Args): R {
+          console.log(`→ ${name}(${args.map((a) => JSON.stringify(a)).join(", ")})`);
+          const result = target.call(this, ...args);
+          console.log(`← ${name} = ${JSON.stringify(result)}`);
+          return result;
+        };
+      }
+
+      function timesCalled<This, Args extends unknown[], R>(target: (this: This, ...args: Args) => R, _ctx: ClassMethodDecoratorContext) {
+        let n = 0;
+        return function (this: This, ...args: Args): R { n += 1; console.log(`   call #${n}`); return target.apply(this, args); };
+      }
+
+      class PriceService {
+        constructor(private readonly taxRate: number) {}
+        @logged
+        @timesCalled
+        withTax(cents: number): number { return Math.round(cents * (1 + this.taxRate)); }
+      }
+
+      const svc = new PriceService(0.18);
+      svc.withTax(1000);
+      svc.withTax(250);
+      ```
+
+      ```example
+      **Where you'll meet decorators.** NestJS (`@Controller("users")`, `@Get(":id")`, `@Injectable()`), Angular
+      (`@Component`, `@Input()`), TypeORM (`@Entity`, `@Column`), class-validator (`@IsEmail()`), MobX (`@observable`) and
+      Lit (`@customElement`). Many still use `experimentalDecorators`; newer releases of Lit and MobX support the standard
+      ones. Check a framework's docs before mixing the two models — they're not interchangeable.
+      ```
+
+      ```warning
+      Decorators are runtime code (non-erasable syntax): they need a compiler/bundler that transforms them and aren't
+      allowed under `--erasableSyntaxOnly`. Prefer plain higher-order functions when you're not inside a
+      decorator-based framework.
+      ```
+
+      ```check
+      Q: In a TS 5 standard method decorator, what can the decorator return?
+      - Nothing — it can only log
+      * A replacement function that wraps the original method
+      - A new class
+      - A promise
+      > Returning a function replaces the method.
+      ```
+
+    quiz:
+      - q: "A decorator is applied with..."
+        options: ["#", "@", "$", "&"]
+        answer: 1
+        explain: "@decorator."
+      - q: "TS 5 implements..."
+        options: ["Only legacy decorators", "The TC39 standard decorators (legacy still available via a flag)", "No decorators", "Python decorators"]
+        answer: 1
+        explain: "Standard by default."
+      - q: "ClassMethodDecoratorContext provides..."
+        options: ["The DOM", "Metadata like the member name and kind", "HTTP context", "Nothing"]
+        answer: 1
+        explain: "Typed context."
+      - q: "NestJS and Angular historically use..."
+        options: ["Standard decorators", "experimentalDecorators (+ emitDecoratorMetadata)", "No decorators", "Babel only"]
+        answer: 1
+        explain: "Legacy model."
+      - q: "Multiple decorators on one method are applied..."
+        options: ["Top to bottom", "Bottom (closest) first, then outward", "Randomly", "Only the first"]
+        answer: 1
+        explain: "Closest wraps first."
+      - q: "Decorators exist at runtime?"
+        options: ["No, they're erased", "Yes — they're real code transformations", "Only in Angular", "Only types"]
+        answer: 1
+        explain: "Non-erasable."
+      - q: "A common decorator use in NestJS..."
+        options: ["@Get(':id') on controller methods", "@Type", "@Interface", "@Enum"]
+        answer: 0
+        explain: "Routing."
+      - q: "class-validator's @IsEmail() ..."
+        options: ["Sends emails", "Declares validation rules on class properties", "Types emails", "Is a TS built-in"]
+        answer: 1
+        explain: "Validation metadata."
+      - q: "Outside decorator-based frameworks, a simpler alternative is..."
+        options: ["Classes", "Higher-order functions", "Enums", "Namespaces"]
+        answer: 1
+        explain: "wrap(fn)."
+      - q: "Standard and legacy decorators are..."
+        options: ["Interchangeable", "Different APIs that shouldn't be mixed blindly", "The same", "Both deprecated"]
+        answer: 1
+        explain: "Check framework docs."
+
+  - slug: variance
+    title: "Variance, Assignability & Unsound Corners"
+    summary: Covariance and contravariance explained with arrays and callbacks, method bivariance, array covariance unsoundness, and in/out annotations.
+    minutes: 20
+    content: |
+      # Variance & assignability ↔️
+
+      ```definition
+      **Variance** describes how subtyping of parts affects the whole. Readonly containers and return types are
+      **covariant** (a `Dog[]` can be used where `Animal[]` is read). Function **parameters** are **contravariant** (a
+      handler for any `Animal` can be used where a `Dog` handler is needed — not the reverse). TypeScript is
+      deliberately **unsound** in a few places for convenience: mutable arrays are treated covariantly, and **method**
+      parameters are bivariant.
+      ```
+
+      ```ts-run
+      type Animal = { name: string };
+      type Dog = Animal & { bark(): string };
+
+      const dogs: Dog[] = [{ name: "Rex", bark: () => "woof" }];
+      const animals: Animal[] = dogs;                   // allowed (arrays are treated covariantly)…
+      animals.push({ name: "Tom the cat" });            // …so a cat sneaks into the dog array!
+      try { console.log(dogs.map((d) => d.bark())); } catch (e) { console.log("💥 unsound:", (e as Error).message); }
+
+      const safeAnimals: readonly Animal[] = dogs;      // readonly arrays: covariance is safe — no push possible
+
+      type Handler<T> = (value: T) => void;
+      const handleAnimal: Handler<Animal> = (a) => console.log("animal", a.name);
+      const handleDog: Handler<Dog> = handleAnimal;     // ✅ contravariant parameters: an Animal handler handles Dogs
+      handleDog(dogs[0]!);
+      const handlesOnlyDogs: Handler<Dog> = (d) => console.log(d.bark());
+      const wrong: Handler<Animal> = handlesOnlyDogs;   // ❌ Error: a Dog handler can't handle every Animal (strictFunctionTypes)
+      console.log(safeAnimals.length);
+      ```
+
+      ```example
+      **Why it matters in real code.** Event-handler and callback props are function parameters — `strictFunctionTypes`
+      catches passing a handler that expects a richer object than the caller provides. The array covariance hole is a
+      known trade-off the TypeScript team chose for usability; immutable data (`readonly T[]`) is the practical fix and
+      another reason React/Redux state is typed readonly.
+      ```
+
+      ```tip
+      TS 4.7+ lets library authors annotate type parameters with `in`/`out` (`interface Producer<out T>`,
+      `interface Consumer<in T>`) to state variance explicitly — it documents intent and can speed up checking.
+      ```
+
+      ```check
+      Q: Can a `(a: Animal) => void` be used where `(d: Dog) => void` is expected?
+      * Yes — it can handle any Dog because every Dog is an Animal
+      - No — parameter types must match exactly
+      - Only with a cast
+      - Only for methods
+      > Parameters are contravariant.
+      ```
+
+    quiz:
+      - q: "Return types are..."
+        options: ["Contravariant", "Covariant", "Invariant", "Bivariant"]
+        answer: 1
+        explain: "Can return a subtype."
+      - q: "Function parameters (with strictFunctionTypes) are..."
+        options: ["Covariant", "Contravariant", "Ignored", "Always bivariant"]
+        answer: 1
+        explain: "Accept a supertype."
+      - q: "Mutable arrays in TypeScript are..."
+        options: ["Soundly invariant", "Treated covariantly (unsound for writes)", "Contravariant", "Not checked"]
+        answer: 1
+        explain: "Known hole."
+      - q: "Readonly arrays fix the covariance hole because..."
+        options: ["They're faster", "You can't write a wrong element into them", "They're invariant", "They're tuples"]
+        answer: 1
+        explain: "No writes."
+      - q: "Method parameters (method syntax in interfaces) are..."
+        options: ["Contravariant", "Bivariant (for compatibility)", "Invariant", "Covariant only"]
+        answer: 1
+        explain: "Unsound corner."
+      - q: "strictFunctionTypes applies to..."
+        options: ["Methods", "Function-typed properties and parameters", "Classes only", "Generics only"]
+        answer: 1
+        explain: "Not method syntax."
+      - q: "`interface Producer<out T>` declares T as..."
+        options: ["Contravariant", "Covariant", "Invariant", "Optional"]
+        answer: 1
+        explain: "out = produced."
+      - q: "Assigning a Dog-only handler to an Animal handler slot..."
+        options: ["Is fine", "Is an error — it can't handle cats", "Converts types", "Only warns"]
+        answer: 1
+        explain: "Unsafe."
+      - q: "Why did TypeScript accept some unsoundness?"
+        options: ["Bugs", "Pragmatism and compatibility with JavaScript patterns", "Performance only", "It didn't"]
+        answer: 1
+        explain: "Deliberate trade-offs."
+      - q: "A Dog[] passed to a function reading Animal[] (no writes) is..."
+        options: ["Unsafe", "Safe in practice — reading is covariant", "Invalid", "Requires as"]
+        answer: 1
+        explain: "Reads are fine."
+
+  - slug: type-performance
+    title: "Type Performance & Debugging Types"
+    summary: Why huge unions and deep recursion slow the compiler, interfaces vs intersections, --extendedDiagnostics and --generateTrace, and techniques to keep types fast.
+    minutes: 16
+    content: |
+      # Type performance & debugging 🐢➡️🐇
+
+      ```definition
+      The type checker is a program too. Large codebases slow down from **huge unions** (thousands of members, often
+      from template literal cross-products), **deep recursive types**, **big intersections** recomputed everywhere,
+      and **inference across very generic APIs**. `tsc --extendedDiagnostics` shows time and memory per phase;
+      `tsc --generateTrace dir` produces a trace you can inspect to find the expensive types.
+      ```
+
+      ```bash
+      npx tsc --noEmit --extendedDiagnostics     # Check time, memory, number of types/instantiations
+      npx tsc --noEmit --generateTrace trace     # open trace/trace.json in a performance viewer
+      npx tsc -b --verbose                       # which projects rebuild in a monorepo
+      ```
+
+      | Slow pattern | Faster alternative |
+      |---|---|
+      | `A & B & C` intersections reused everywhere | `interface X extends A, B, C {}` (cached by name) |
+      | giant template-literal cross products | narrower unions, or plain `string` with validation |
+      | deep recursive conditional types | iterative/tail-recursive forms, depth limits |
+      | inferring huge return types repeatedly | explicit return type annotations on exported functions |
+      | checking `node_modules` .d.ts | `skipLibCheck: true` |
+      | one giant project | project references + incremental builds |
+
+      ```example
+      **Learning from the TypeScript team.** The TypeScript wiki's "Performance" page recommends preferring interfaces
+      over intersections, annotating return types, and using project references — guidance distilled from helping teams
+      with multi-million-line codebases. Microsoft's native Go port of the compiler targets roughly 10× faster checking
+      for exactly these large projects.
+      ```
+
+      ```check
+      Q: Editor type-checking in a big monorepo became very slow after adding many `A & B & C` types. A good first change?
+      - Disable strict mode
+      * Replace repeated intersections with named interfaces that extend the parts, and measure with --extendedDiagnostics
+      - Delete tests
+      - Switch to JavaScript
+      > Named interfaces are cached and cheaper to compare.
+      ```
+
+    quiz:
+      - q: "`--extendedDiagnostics` reports..."
+        options: ["Lint errors", "Compiler time, memory and type counts", "Test coverage", "Bundle size"]
+        answer: 1
+        explain: "Profiling."
+      - q: "`--generateTrace` helps..."
+        options: ["Minify", "Find which types/files are expensive to check", "Run tests", "Publish"]
+        answer: 1
+        explain: "Trace viewer."
+      - q: "Why can interfaces be faster than intersections?"
+        options: ["They're shorter", "Named interfaces are cached; intersections may be recomputed", "They're runtime", "No difference"]
+        answer: 1
+        explain: "Caching."
+      - q: "Huge template literal unions can..."
+        options: ["Speed up checking", "Explode into thousands of members and slow the checker", "Be free", "Be required"]
+        answer: 1
+        explain: "Combinatorial."
+      - q: "Annotating return types on exported functions helps performance by..."
+        options: ["Nothing", "Avoiding repeated inference of complex types", "Minifying", "Skipping checks"]
+        answer: 1
+        explain: "Fixed types."
+      - q: "skipLibCheck: true skips..."
+        options: ["Your code", "Type-checking .d.ts files from dependencies", "All checks", "Tests"]
+        answer: 1
+        explain: "Faster builds."
+      - q: "Project references speed up monorepos by..."
+        options: ["Merging packages", "Incremental builds of only changed projects", "Removing types", "Caching npm"]
+        answer: 1
+        explain: "tsc -b."
+      - q: "Deep recursive conditional types can hit..."
+        options: ["Runtime errors", "Instantiation depth limits and slowness", "Lint rules", "Nothing"]
+        answer: 1
+        explain: "Depth limits."
+      - q: "The TypeScript team documents performance tips in..."
+        options: ["A tweet", "The TypeScript wiki Performance page", "MDN", "npm"]
+        answer: 1
+        explain: "Official guidance."
+      - q: "The announced native compiler mainly targets..."
+        options: ["New syntax", "Much faster type-checking for large projects", "Browser support", "Decorators"]
+        answer: 1
+        explain: "Speed."
+
+  - slug: typed-builders
+    title: "Typed Builders & Fluent APIs"
+    summary: Builders whose types evolve with each call, this-returning methods, accumulating generics like Kysely/Drizzle query builders, and explicit resource management with using.
+    minutes: 22
+    content: |
+      # Typed builders & fluent APIs 🏗️
+
+      ```definition
+      A **typed builder** returns a *new* type from each method, accumulating information in its type parameters:
+      after `.select("id", "name")` the result type only has `id` and `name`; after `.where(…)` you can no longer call
+      something invalid. This is how **Kysely** and **Drizzle** give fully typed SQL query results, and how validation
+      libraries build up object schemas.
+      ```
+
+      ```ts-run
+      class Pipeline<In, Out> {
+        private constructor(private readonly steps: ReadonlyArray<(x: unknown) => unknown>) {}
+        static start<T>(): Pipeline<T, T> { return new Pipeline<T, T>([]); }
+        pipe<Next>(fn: (value: Out) => Next): Pipeline<In, Next> {
+          return new Pipeline<In, Next>([...this.steps, fn as (x: unknown) => unknown]);
+        }
+        run(input: In): Out { return this.steps.reduce((acc, step) => step(acc), input as unknown) as Out; }
+      }
+
+      const slugify = Pipeline.start<string>()
+        .pipe((s) => s.trim().toLowerCase())              // string
+        .pipe((s) => s.split(/\s+/))                       // string[]
+        .pipe((words) => words.join("-"));                 // string
+      const wordCount = Pipeline.start<string>().pipe((s) => s.split(/\s+/)).pipe((w) => w.length);   // number
+
+      type Row = { id: number; name: string; email: string; createdAt: Date };
+      function select<T, K extends keyof T>(rows: readonly T[], ...keys: K[]): Pick<T, K>[] {
+        return rows.map((r) => Object.fromEntries(keys.map((k) => [k, r[k]])) as Pick<T, K>);
+      }
+      const rows: Row[] = [{ id: 1, name: "Ada", email: "ada@x.io", createdAt: new Date(0) }];
+      const picked = select(rows, "id", "name");           // { id: number; name: string }[]
+
+      console.log(slugify.run("  Hello TypeScript World "), wordCount.run("a b c"), picked);
+      const bad = () => slugify.run(42);                    // ❌ Error: input must be a string
+      console.log(picked[0]?.email);                        // ❌ Error: email wasn't selected
+      ```
+
+      ```example
+      **Kysely, Drizzle and Zod.** `db.selectFrom("users").select(["id", "email"]).where("id", "=", 1)` in Kysely infers the
+      result row as `{ id: number; email: string }` from your database schema — select a column that doesn't exist and
+      the build fails. Drizzle does the same from table definitions; Zod's `z.object({...}).extend({...}).pick({...})`
+      evolves the schema type with each call.
+      ```
+
+      ```tip
+      **Explicit resource management (TS 5.2):** `using conn = await pool.connect()` calls `conn[Symbol.dispose]()`
+      automatically when the scope ends — even on exceptions — like Python's `with` or C#'s `using`. Typed via the
+      `Disposable` / `AsyncDisposable` interfaces (needs the `esnext.disposable` lib and a runtime/polyfill).
+      ```
+
+      ```check
+      Q: After `select(rows, "id", "name")`, why is `picked[0].email` a compile error?
+      * The result type is Pick<Row, "id" | "name">, which has no email
+      - Because rows are readonly
+      - Because email is optional
+      - Because select returns any
+      > The selected keys flow into the result type.
+      ```
+
+    quiz:
+      - q: "A typed builder's methods typically return..."
+        options: ["void", "A new type reflecting the accumulated state", "any", "The same type always"]
+        answer: 1
+        explain: "Evolving types."
+      - q: "Kysely infers query result types from..."
+        options: ["Runtime rows", "Your database schema types and the selected columns", "Comments", "SQL strings at runtime"]
+        answer: 1
+        explain: "Typed SQL."
+      - q: "`Pick<T, K>` with K from a rest parameter `...keys: K[]` gives..."
+        options: ["All of T", "Only the selected keys", "never", "any"]
+        answer: 1
+        explain: "Selected columns."
+      - q: "Pipeline<In, Out>.pipe<Next> returns..."
+        options: ["Pipeline<In, Out>", "Pipeline<In, Next>", "Next", "void"]
+        answer: 1
+        explain: "Out evolves."
+      - q: "Static factory `Pipeline.start<T>()` returns..."
+        options: ["Pipeline<T, T>", "T", "Pipeline<unknown, unknown>", "never"]
+        answer: 0
+        explain: "Identity pipeline."
+      - q: "`using` declarations (TS 5.2) ..."
+        options: ["Import modules", "Dispose a resource automatically at the end of scope", "Declare globals", "Create decorators"]
+        answer: 1
+        explain: "Explicit resource management."
+      - q: "A disposable object implements..."
+        options: ["close()", "[Symbol.dispose]()", "destroy()", "finalize()"]
+        answer: 1
+        explain: "Well-known symbol."
+      - q: "Drizzle derives types from..."
+        options: ["JSON files", "Table definitions written in TypeScript", "SQL comments", "Nothing"]
+        answer: 1
+        explain: "Schema in TS."
+      - q: "Builders often keep internal state as unknown and cast at the edges because..."
+        options: ["Laziness", "The type parameters carry the precise types for callers", "Required", "Performance"]
+        answer: 1
+        explain: "Safe facade."
+      - q: "Zod's .pick() / .extend() ..."
+        options: ["Mutate the schema", "Return new schemas whose inferred types change accordingly", "Are runtime only", "Remove validation"]
+        answer: 1
+        explain: "Typed evolution."
+
+project:
+  title: "Advanced Patterns Lab"
+  summary: Build a concurrency-limited async mapper, a lazy paginating async generator, a settled-results partitioner, a standard method decorator for memoisation, a typed pipeline builder and precise object-entry helpers.
+  deliverable: Upload `advanced.ts`.
+  entrypoint: advanced.ts
+  pass_mark: 70
+  starter: |
+    // advanced.ts — implement each export with precise types.
+
+    // mapLimit(items, limit, fn) → results in input order; never more than `limit` fn calls in flight.
+    // RangeError if limit < 1. If any fn rejects, the returned promise rejects with that error.
+    export async function mapLimit(items, limit, fn) { throw new Error("TODO"); }
+
+    // paginate(fetchPage) — async generator yielding every item across pages, fetching each page lazily:
+    // fetchPage(null) first, then fetchPage(next) while next !== null.
+    export async function* paginate(fetchPage) { throw new Error("TODO"); }
+
+    // partitionSettled(results: PromiseSettledResult<T>[]) → { fulfilled: T[]; rejected: unknown[] } (order kept)
+    export function partitionSettled(results) { throw new Error("TODO"); }
+
+    // memoize — a TS 5 standard method decorator. Caches results per instance, keyed by JSON.stringify(args).
+    export function memoize(target, context) { throw new Error("TODO"); }
+
+    // class Pipeline<In, Out>: static start<T>(): Pipeline<T, T>; pipe(fn) → Pipeline<In, Next>; run(input: In): Out.
+    // Pipelines are immutable (pipe returns a new pipeline).
+    export class Pipeline {}
+
+    // typedEntries(obj) → [key, value] pairs typed with the object's own keys and value types.
+    // typedKeys(obj) → the object's keys typed as (keyof T)[].
+    export function typedEntries(obj) { throw new Error("TODO"); }
+    export function typedKeys(obj) { throw new Error("TODO"); }
+  brief: |
+    ## 🚀 The mission
+
+    Implement patterns you'll find inside serious TypeScript libraries:
+
+    ```ts
+    await mapLimit(urls, 4, (u) => fetchJson(u))                  // ≤ 4 in flight, results in order
+    for await (const customer of paginate((cursor) => api.customers.list({ cursor }))) { … }
+    partitionSettled(await Promise.allSettled(jobs))              // { fulfilled, rejected }
+    class Prices { @memoize quote(sku: string) { … } }            // standard decorator
+    Pipeline.start<string>().pipe((s) => s.length).run("hello")   // 5 — typed as number
+    typedEntries({ a: 1, b: "x" })                                // Array<["a" | "b", number | string]>
+    ```
+
+    **Type-level tests** check that `mapLimit` returns the callback's result type, `paginate` yields `T`,
+    `memoize` keeps the method's signature, pipelines reject the wrong input type and produce the right output type,
+    and `typedKeys`/`typedEntries` use the object's real keys. Pass mark **70**.
+  criteria:
+    - id: types
+      title: "Precise generic and decorator types"
+      type: tsc
+      category: Types
+      points: 25
+      files: [advanced.ts]
+      tests: |
+        import { mapLimit, paginate, partitionSettled, memoize, Pipeline, typedEntries, typedKeys } from "@submission/advanced";
+        async function demo() {
+          const lens: number[] = await mapLimit(["a", "bb"], 2, async (s) => s.length);
+          // @ts-expect-error — fn receives strings
+          await mapLimit(["a"], 1, async (n: number) => n);
+          for await (const item of paginate(async (cursor: string | null) => ({ items: [{ id: 1 }], next: cursor ? null : "x" }))) {
+            const id: number = item.id;
+          }
+          const parts = partitionSettled(await Promise.allSettled([Promise.resolve("x")]));
+          const values: string[] = parts.fulfilled;
+          const reasons: unknown[] = parts.rejected;
+          return [lens, values, reasons];
+        }
+        class Quotes {
+          calls = 0;
+          @memoize
+          quote(sku: string, qty: number): number { this.calls++; return sku.length * qty; }
+        }
+        const q: number = new Quotes().quote("abc", 2);
+        // @ts-expect-error — memoize keeps the signature
+        new Quotes().quote(1, 2);
+        const p = Pipeline.start<string>().pipe((s) => s.length).pipe((n) => n > 3);
+        const ok: boolean = p.run("hello");
+        // @ts-expect-error — input must be a string
+        p.run(5);
+        const original: Pipeline<string, string> = Pipeline.start<string>();
+        const keys: ("a" | "b")[] = typedKeys({ a: 1, b: "x" });
+        const entries: Array<["a" | "b", number | string]> = typedEntries({ a: 1, b: "x" });
+        // @ts-expect-error — keys are precise
+        const wrongKeys: ("a" | "c")[] = typedKeys({ a: 1, b: "x" });
+        export { demo, q, ok, original, keys, entries, wrongKeys };
+    - id: no-any
+      title: "No `any` left"
+      type: static
+      category: Types
+      file: advanced.ts
+      points: 5
+      not_patterns: ['(?<![\w$])any(?![\w$])']
+      patterns: ['ClassMethodDecoratorContext']
+    - id: map-limit
+      title: "mapLimit"
+      type: vitest
+      lang: ts
+      category: Async
+      points: 20
+      tests: |
+        import { mapLimit } from "@submission/advanced";
+        test("order and concurrency", async () => {
+          let active = 0, peak = 0;
+          const out = await mapLimit([30, 10, 20, 5, 15], 2, async (ms, ) => {
+            active++; peak = Math.max(peak, active);
+            await new Promise((r) => setTimeout(r, ms));
+            active--;
+            return ms * 2;
+          });
+          expect(out).toEqual([60, 20, 40, 10, 30]);
+          expect(peak).toBe(2);
+          expect(await mapLimit([], 3, async (x: number) => x)).toEqual([]);
+        });
+        test("errors", async () => {
+          await expect(mapLimit([1, 2, 3], 2, async (x) => { if (x === 2) throw new Error("nope"); return x; })).rejects.toThrow("nope");
+          await expect(mapLimit([1], 0, async (x) => x)).rejects.toThrow(RangeError);
+        });
+    - id: iterators
+      title: "paginate and partitionSettled"
+      type: vitest
+      lang: ts
+      category: Async
+      points: 15
+      tests: |
+        import { paginate, partitionSettled } from "@submission/advanced";
+        test("paginate is lazy", async () => {
+          const pages: Record<string, { items: string[]; next: string | null }> = { start: { items: ["a", "b"], next: "p2" }, p2: { items: [], next: "p3" }, p3: { items: ["c"], next: null } };
+          const calls: (string | null)[] = [];
+          const fetchPage = async (cursor: string | null) => { calls.push(cursor); return pages[cursor ?? "start"]!; };
+          const it = paginate(fetchPage);
+          expect((await it.next()).value).toBe("a");
+          expect(calls).toEqual([null]);
+          const rest: string[] = [];
+          for await (const x of it) rest.push(x);
+          expect(rest).toEqual(["b", "c"]);
+          expect(calls).toEqual([null, "p2", "p3"]);
+        });
+        test("partitionSettled", async () => {
+          const r = await Promise.allSettled([Promise.resolve(1), Promise.reject("x"), Promise.resolve(3), Promise.reject(new Error("y"))]);
+          const p = partitionSettled(r);
+          expect(p.fulfilled).toEqual([1, 3]);
+          expect(p.rejected[0]).toBe("x");
+          expect((p.rejected[1] as Error).message).toBe("y");
+        });
+    - id: decorator
+      title: "memoize decorator"
+      type: vitest
+      lang: ts
+      category: Decorators
+      points: 20
+      tests: |
+        import { memoize } from "@submission/advanced";
+        class Pricing {
+          calls = 0;
+          constructor(private readonly rate: number) {}
+          @memoize
+          quote(sku: string, qty: number): number { this.calls++; return Math.round(sku.length * qty * this.rate); }
+        }
+        test("caches per instance and per arguments", () => {
+          const a = new Pricing(1.5), b = new Pricing(2);
+          expect(a.quote("abc", 2)).toBe(9);
+          expect(a.quote("abc", 2)).toBe(9);
+          expect(a.calls).toBe(1);
+          expect(a.quote("abc", 3)).toBe(14);
+          expect(a.calls).toBe(2);
+          expect(b.quote("abc", 2)).toBe(12);
+          expect(b.calls).toBe(1);
+        });
+    - id: pipeline-entries
+      title: "Pipeline and typed entries"
+      type: vitest
+      lang: ts
+      category: Builders
+      points: 15
+      tests: |
+        import { Pipeline, typedEntries, typedKeys } from "@submission/advanced";
+        test("pipeline", () => {
+          const base = Pipeline.start<string>();
+          const len = base.pipe((s) => s.trim()).pipe((s) => s.length);
+          expect(len.run("  hello ")).toBe(5);
+          expect(base.run("same")).toBe("same");
+          const slug = base.pipe((s) => s.toLowerCase().split(" ")).pipe((w) => w.join("-"));
+          expect(slug.run("Hello Big World")).toBe("hello-big-world");
+          expect(len.run("abc")).toBe(3);
+        });
+        test("entries", () => {
+          expect(typedKeys({ a: 1, b: "x" })).toEqual(["a", "b"]);
+          expect(typedEntries({ a: 1, b: "x" })).toEqual([["a", 1], ["b", "x"]]);
+        });

@@ -1,0 +1,1130 @@
+slug: production
+title: "Phase 9 · Production React"
+subtitle: Build optimisation, deployment, CI/CD, monitoring, SEO, security and internationalisation (≈2 weeks)
+icon: rocket
+color: "#22d38a"
+description: >
+  Ship it and keep it healthy. Analyse and shrink your bundle, deploy to Vercel, Netlify or Firebase
+  (or a container), automate checks with GitHub Actions, catch errors with Sentry-style monitoring and
+  privacy-friendly analytics, make pages discoverable with SEO metadata, defend against XSS and token
+  theft, and translate your UI with proper plurals and locale-aware formatting.
+outcomes:
+  - Analyse bundles and apply code splitting, chunking and asset optimisation
+  - Deploy SPAs and SSR apps with correct env vars, caching headers and SPA fallbacks
+  - Write a CI pipeline that lints, type-checks, tests and builds on every pull request
+  - Report errors with context (release, user, breadcrumbs) and scrub personal data
+  - Add SEO metadata, Open Graph tags, sitemaps and structured data
+  - Prevent XSS, store tokens safely, and set security headers
+  - Internationalise text, plurals, numbers and dates
+
+sections:
+  - slug: build-optimization
+    title: Build Optimisation & Bundle Analysis
+    summary: What `vite build` produces, analysing bundles, code splitting, manual chunks, tree shaking, compression, images and Core Web Vitals.
+    minutes: 22
+    content: |
+      # Build optimisation & bundle analysis 📦
+
+      ```definition
+      `vite build` bundles your app with **Rollup**: it **tree-shakes** unused exports, **minifies**, splits
+      code at dynamic `import()` points into **chunks**, and adds **content hashes** to filenames
+      (`index-3f9a1c.js`) so they can be cached forever. A **bundle analyser** (e.g.
+      `rollup-plugin-visualizer`) shows which dependencies take the space so you know what to split or replace.
+      ```
+
+      ```js
+      // vite.config.js
+      import { defineConfig } from 'vite';
+      import react from '@vitejs/plugin-react';
+      import { visualizer } from 'rollup-plugin-visualizer';
+
+      export default defineConfig({
+        plugins: [react(), visualizer({ filename: 'stats.html', gzipSize: true })],
+        build: {
+          sourcemap: 'hidden',                         // upload to Sentry, don't serve publicly
+          target: 'es2020',
+          chunkSizeWarningLimit: 600,
+          rollupOptions: {
+            output: {
+              manualChunks: {
+                react: ['react', 'react-dom', 'react-router-dom'],   // rarely changes → long-lived cache
+                charts: ['recharts'],
+              },
+            },
+          },
+        },
+      });
+      ```
+
+      ```recognize
+      A bundle is too big when: the largest JS chunk on first load is over ~150–200 KB gzipped, Lighthouse
+      flags "Reduce unused JavaScript", or a whole library (moment, lodash, an icon set) shows up as a big
+      block in the analyser.
+      ```
+
+      ## Checklist
+
+      | Technique | Example |
+      |---|---|
+      | route-level splitting | `const Reports = lazy(() => import('./Reports'))` |
+      | import only what you use | `import debounce from 'lodash/debounce'` or `lodash-es` |
+      | replace heavy libs | `date-fns`/`Intl` instead of moment; native `fetch` instead of axios when enough |
+      | vendor chunk | `manualChunks` for stable deps (better caching between deploys) |
+      | images | modern formats (WebP/AVIF), `width`/`height`, `loading="lazy"`, responsive `srcset` |
+      | fonts | `font-display: swap`, subset, preload the critical one |
+      | compression | brotli/gzip at the CDN or server |
+
+      ```jsx-run
+      import { useMemo, useState } from 'react';
+
+      // Toy "analyser": find what dominates the bundle
+      const modules = [
+        { name: 'react-dom', kb: 42 }, { name: 'moment (all locales)', kb: 72 }, { name: 'app code', kb: 38 },
+        { name: 'lodash (full)', kb: 25 }, { name: 'recharts', kb: 95 }, { name: 'react-router', kb: 14 },
+      ];
+
+      export default function App() {
+        const [lazyCharts, setLazyCharts] = useState(false);
+        const [swapMoment, setSwapMoment] = useState(false);
+        const initial = useMemo(() => modules
+          .filter((m) => !(lazyCharts && m.name === 'recharts'))
+          .map((m) => (swapMoment && m.name.startsWith('moment') ? { name: 'date-fns (2 fns)', kb: 3 } : m)), [lazyCharts, swapMoment]);
+        const total = initial.reduce((s, m) => s + m.kb, 0);
+        return (
+          <div>
+            <label><input type="checkbox" checked={lazyCharts} onChange={(e) => setLazyCharts(e.target.checked)} /> lazy-load charts route</label><br />
+            <label><input type="checkbox" checked={swapMoment} onChange={(e) => setSwapMoment(e.target.checked)} /> replace moment with date-fns</label>
+            <p><b>Initial JS: {total} KB gzipped</b> {total > 200 ? '⚠️ heavy' : '✅ good'}</p>
+            {initial.sort((a, b) => b.kb - a.kb).map((m) => (
+              <div key={m.name} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <span style={{ width: 150 }}>{m.name}</span>
+                <span style={{ height: 10, width: m.kb * 2, background: '#7c5cff', borderRadius: 4 }} /> {m.kb}
+              </div>
+            ))}
+          </div>
+        );
+      }
+      ```
+
+      ```tip
+      Measure **Core Web Vitals** — **LCP** (largest paint < 2.5 s), **INP** (interaction latency < 200 ms) and
+      **CLS** (layout shift < 0.1) — with Lighthouse locally and the `web-vitals` package in production.
+      ```
+
+      ```check
+      Q: Why put react and react-dom in their own manual chunk?
+      - It makes them smaller
+      * They change rarely, so browsers keep that chunk cached across your deploys
+      - Rollup requires it
+      - To enable SSR
+      > Your app code changes every deploy; vendor code doesn't.
+      ```
+
+    quiz:
+      - q: "Tree shaking removes..."
+        options: ["Comments only", "Exports that are never imported", "CSS", "Tests"]
+        answer: 1
+        explain: "Needs ES modules."
+      - q: "Content hashes in filenames allow..."
+        options: ["Smaller files", "Caching assets forever, since a change produces a new filename", "SEO", "Source maps"]
+        answer: 1
+        explain: "Cache busting."
+      - q: "A bundle analyser shows..."
+        options: ["Runtime errors", "Which modules take up the bundle size", "Test coverage", "Lint warnings"]
+        answer: 1
+        explain: "Treemap of sizes."
+      - q: "Dynamic import() creates..."
+        options: ["A global", "A separate chunk loaded on demand", "A web worker", "A CSS file"]
+        answer: 1
+        explain: "Code splitting point."
+      - q: "`sourcemap: 'hidden'` means..."
+        options: ["No sourcemaps", "Maps are generated but not referenced from the JS (upload them to your error tracker)", "Inline maps", "Faster builds"]
+        answer: 1
+        explain: "Readable stack traces without exposing source."
+      - q: "LCP measures..."
+        options: ["JS size", "When the largest content element is painted", "Layout shifts", "Input delay"]
+        answer: 1
+        explain: "Loading performance."
+      - q: "CLS is reduced by..."
+        options: ["Minifying", "Reserving space (width/height) for images and embeds", "More JS", "Using classes"]
+        answer: 1
+        explain: "Avoid layout shifts."
+      - q: "Importing `import _ from 'lodash'` typically..."
+        options: ["Imports one function", "Pulls in the whole library", "Fails", "Is tree-shaken perfectly"]
+        answer: 1
+        explain: "Use per-method or lodash-es."
+      - q: "Brotli/gzip compression is best done..."
+        options: ["In React", "By the server/CDN when serving assets", "In the database", "By the browser"]
+        answer: 1
+        explain: "Transfer size."
+      - q: "INP replaced FID as the metric for..."
+        options: ["Loading", "Responsiveness to interactions", "Visual stability", "SEO"]
+        answer: 1
+        explain: "Interaction to Next Paint."
+
+  - slug: deployment
+    title: "Deployment: Vercel, Netlify, Firebase & Containers"
+    summary: Static vs SSR hosting, environment variables, SPA fallbacks, cache headers, preview deploys and rollbacks.
+    minutes: 20
+    content: |
+      # Deployment 🚀
+
+      ```definition
+      A Vite SPA builds to **static files** (`dist/`) that any CDN can serve; the only special rule is the
+      **SPA fallback** — unknown paths must serve `index.html` so client-side routes like `/reports/42` work
+      on refresh. SSR frameworks (Next.js) need a platform that runs server code (Vercel, Netlify functions,
+      a Node container). **Build-time env vars** (`import.meta.env.VITE_*`) are baked into the JS and are
+      therefore **public**.
+      ```
+
+      | Platform | Good for | SPA fallback | Notes |
+      |---|---|---|---|
+      | **Vercel** | Next.js, any SPA | automatic for frameworks; `rewrites` in `vercel.json` | preview deploy per PR, edge functions |
+      | **Netlify** | SPAs, Jamstack | `_redirects`: `/* /index.html 200` | forms, functions, split testing |
+      | **Firebase Hosting** | SPAs with Firebase backend | `"rewrites": [{ "source": "**", "destination": "/index.html" }]` | CDN, easy auth/DB integration |
+      | **Container (nginx)** | self-hosting, Kubernetes | `try_files $uri /index.html;` | full control |
+
+      ```nginx
+      # nginx for a Vite SPA
+      location /assets/ { add_header Cache-Control "public, max-age=31536000, immutable"; }
+      location / {
+        try_files $uri /index.html;
+        add_header Cache-Control "no-cache";          # index.html must always be revalidated
+      }
+      ```
+
+      ```json
+      // vercel.json (SPA)
+      { "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }] }
+      ```
+
+      ## Environment variables
+
+      ```js
+      // Only VITE_-prefixed vars are exposed to the client — and they are PUBLIC
+      const api = import.meta.env.VITE_API_URL;          // ✅ fine: a URL
+      const key = import.meta.env.VITE_STRIPE_SECRET;    // ❌ never: anyone can read the bundle
+      ```
+
+      ```warning
+      Anything in the client bundle is public. Secrets (DB passwords, private API keys) belong on the server —
+      call them through your backend or a serverless function.
+      ```
+
+      ```steps
+      1. Build in CI with the production env vars for that environment
+      2. Deploy a **preview** per pull request and review it
+      3. Promote to production on merge to `main`
+      4. Keep the previous build to **roll back** instantly if monitoring shows errors
+      ```
+
+      ```check
+      Q: After deploying, refreshing /settings returns 404 but navigating there in-app works. Fix?
+      - Use HashRouter forever
+      * Configure the SPA fallback so unknown paths serve index.html
+      - Add a 404.jsx component
+      - Disable caching
+      > The server has no /settings file; the router lives in index.html.
+      ```
+
+    quiz:
+      - q: "A Vite SPA build output is..."
+        options: ["A Node server", "Static files in dist/", "A Docker image", "A database"]
+        answer: 1
+        explain: "Host on any CDN."
+      - q: "The SPA fallback serves..."
+        options: ["404.html", "index.html for unknown paths", "robots.txt", "Nothing"]
+        answer: 1
+        explain: "So client routes work on refresh."
+      - q: "`VITE_` env vars are..."
+        options: ["Server-only secrets", "Embedded in the client bundle and public", "Encrypted", "Runtime-only"]
+        answer: 1
+        explain: "Never put secrets there."
+      - q: "Hashed assets should be cached..."
+        options: ["Never", "Long-term (immutable)", "One minute", "Only in dev"]
+        answer: 1
+        explain: "Filename changes on content change."
+      - q: "index.html should be cached..."
+        options: ["Immutable for a year", "With revalidation (no-cache) so new deploys are picked up", "Never served", "In localStorage"]
+        answer: 1
+        explain: "It points to the new hashes."
+      - q: "Next.js with SSR requires..."
+        options: ["Only a static CDN", "A platform that runs server code", "Firebase only", "No hosting"]
+        answer: 1
+        explain: "Server rendering."
+      - q: "Preview deployments are..."
+        options: ["Production", "Per-PR deploys to review changes before merging", "Local builds", "Backups"]
+        answer: 1
+        explain: "Vercel/Netlify feature."
+      - q: "Netlify SPA fallback is configured with..."
+        options: ["vercel.json", "_redirects: /* /index.html 200", "firebase.json", "nginx.conf"]
+        answer: 1
+        explain: "200 rewrite."
+      - q: "A fast rollback strategy is..."
+        options: ["Fix forward only", "Keep previous immutable builds and re-point production to one", "Delete the CDN", "Restart the browser"]
+        answer: 1
+        explain: "Instant rollback."
+      - q: "Where should a private API key used by the UI live?"
+        options: ["VITE_ env var", "On a server/function the UI calls", "localStorage", "In index.html"]
+        answer: 1
+        explain: "Proxy it."
+
+  - slug: cicd
+    title: CI/CD with GitHub Actions
+    summary: Workflow anatomy, a lint/typecheck/test/build pipeline, caching, matrix builds, artifacts, and deploy jobs with secrets.
+    minutes: 20
+    content: |
+      # CI/CD with GitHub Actions ⚙️
+
+      ```definition
+      **Continuous Integration** runs automated checks on every push and pull request; **Continuous
+      Delivery/Deployment** ships passing builds automatically. In **GitHub Actions**, a **workflow** YAML in
+      `.github/workflows/` declares **triggers** (`on:`), **jobs** (run in parallel unless they `needs:` each
+      other) and **steps** (shell commands or reusable **actions** like `actions/checkout`).
+      ```
+
+      ```yaml
+      # .github/workflows/ci.yml
+      name: CI
+      on:
+        push: { branches: [main] }
+        pull_request:
+      concurrency: { group: ci-${{ github.ref }}, cancel-in-progress: true }
+
+      jobs:
+        check:
+          runs-on: ubuntu-latest
+          steps:
+            - uses: actions/checkout@v4
+            - uses: actions/setup-node@v4
+              with: { node-version: 20, cache: npm }
+            - run: npm ci                      # reproducible install from the lockfile
+            - run: npm run lint
+            - run: npx tsc --noEmit
+            - run: npm test -- --run --coverage
+            - run: npm run build
+            - uses: actions/upload-artifact@v4
+              with: { name: dist, path: dist }
+
+        deploy:
+          needs: check
+          if: github.ref == 'refs/heads/main'
+          runs-on: ubuntu-latest
+          environment: production
+          steps:
+            - uses: actions/download-artifact@v4
+              with: { name: dist, path: dist }
+            - run: npx netlify-cli deploy --dir=dist --prod
+              env:
+                NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+                NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
+      ```
+
+      ```diagram
+      flowchart LR
+        PR["push / pull_request"] --> C["check job<br/>install → lint → tsc → test → build"]
+        C -->|"artifact: dist"| D{"main branch?"}
+        D -- yes --> P["deploy job<br/>(secrets, environment)"]
+        D -- no --> R["status check on PR"]
+      ```
+
+      | Practice | Why |
+      |---|---|
+      | `npm ci` not `npm install` | exact lockfile versions, fails on mismatch |
+      | `cache: npm` | faster installs |
+      | branch protection: require CI | nothing merges red |
+      | secrets in `secrets.*` | never in the YAML or logs |
+      | `concurrency` cancel-in-progress | don't waste runners on outdated commits |
+      | matrix | test several Node versions/OSes |
+
+      ```check
+      Q: Which command installs dependencies reproducibly in CI?
+      - npm install
+      * npm ci
+      - npm update
+      - npx install
+      > Uses package-lock.json exactly and errors if it's out of sync.
+      ```
+
+    quiz:
+      - q: "Workflows live in..."
+        options: ["/ci", ".github/workflows/", "package.json", "/actions"]
+        answer: 1
+        explain: "YAML files."
+      - q: "`on: pull_request` triggers..."
+        options: ["Only on merge", "On PR open/update", "Nightly", "Never"]
+        answer: 1
+        explain: "Checks before merge."
+      - q: "Jobs run..."
+        options: ["Always sequentially", "In parallel unless linked with needs:", "On your laptop", "Only once"]
+        answer: 1
+        explain: "needs: creates order."
+      - q: "`uses: actions/checkout@v4` is..."
+        options: ["A shell command", "A reusable action that checks out the repo", "A secret", "A runner"]
+        answer: 1
+        explain: "Marketplace action."
+      - q: "Secrets should be referenced as..."
+        options: ["Plain text in YAML", "${{ secrets.NAME }}", "env files committed", "echo"]
+        answer: 1
+        explain: "Masked in logs."
+      - q: "Artifacts let jobs..."
+        options: ["Share files like the built dist/", "Share secrets", "Run faster", "Skip tests"]
+        answer: 0
+        explain: "upload/download-artifact."
+      - q: "A matrix strategy..."
+        options: ["Runs the job for each combination (e.g. Node 18/20/22)", "Encrypts data", "Deploys", "Caches"]
+        answer: 0
+        explain: "Coverage across versions."
+      - q: "Branch protection with required checks ensures..."
+        options: ["Faster CI", "PRs can't merge unless CI passes", "Free runners", "Auto deploy"]
+        answer: 1
+        explain: "Quality gate."
+      - q: "`cache: npm` in setup-node..."
+        options: ["Caches node_modules forever", "Caches the npm download cache keyed by the lockfile", "Skips install", "Publishes packages"]
+        answer: 1
+        explain: "Faster installs."
+      - q: "A typical frontend CI order is..."
+        options: ["build → install → test", "install → lint → typecheck → test → build", "deploy → test", "test → install"]
+        answer: 1
+        explain: "Fail fast on cheap checks."
+
+  - slug: monitoring
+    title: Error Monitoring & Analytics
+    summary: Error boundaries that report, Sentry concepts (releases, source maps, breadcrumbs, sampling), scrubbing PII, Web Vitals, and privacy-friendly analytics.
+    minutes: 20
+    content: |
+      # Monitoring & analytics 📈
+
+      ```definition
+      **Error monitoring** (e.g. **Sentry**) captures exceptions from users' browsers with context: the
+      **release** (to find the bad deploy), **breadcrumbs** (recent clicks/requests), the user/session and a
+      stack trace de-minified with **source maps**. **Analytics** records product events (`signup`,
+      `export_clicked`) to understand usage. Both must respect **privacy**: scrub personal data and honour
+      consent.
+      ```
+
+      ```jsx-run
+      import { Component, useState } from 'react';
+
+      // A tiny reporter: same shape as Sentry.captureException(error, { extra })
+      const sent = [];
+      const reporter = {
+        release: 'web@1.4.2',
+        captureException(error, context) {
+          const scrub = (s) => String(s).replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, '[email]');
+          sent.push({ message: scrub(error.message), release: this.release, ...context });
+        },
+      };
+
+      class ErrorReporter extends Component {
+        state = { error: null };
+        static getDerivedStateFromError(error) { return { error }; }
+        componentDidCatch(error, info) { reporter.captureException(error, { componentStack: info.componentStack?.trim().split('\n')[0] }); }
+        render() {
+          if (this.state.error) return <div role="alert">Something went wrong. <button onClick={() => this.setState({ error: null })}>Try again</button></div>;
+          return this.props.children;
+        }
+      }
+
+      function Profile({ email }) {
+        const [boom, setBoom] = useState(false);
+        if (boom) throw new Error(`Failed to load profile for ${email}`);
+        return <button onClick={() => setBoom(true)}>Load profile (throws)</button>;
+      }
+
+      export default function App() {
+        const [, force] = useState(0);
+        return (
+          <div>
+            <ErrorReporter><Profile email="ada@example.com" /></ErrorReporter>
+            <button onClick={() => force((n) => n + 1)}>Show reports</button>
+            <pre style={{ whiteSpace: 'pre-wrap' }}>{JSON.stringify(sent, null, 2)}</pre>
+          </div>
+        );
+      }
+      ```
+
+      ```js
+      // Real Sentry setup (main.jsx)
+      import * as Sentry from '@sentry/react';
+      Sentry.init({
+        dsn: import.meta.env.VITE_SENTRY_DSN,          // a DSN is public by design
+        release: import.meta.env.VITE_RELEASE,
+        tracesSampleRate: 0.1,                          // 10% of transactions for performance
+        sendDefaultPii: false,
+        beforeSend(event) { delete event.user?.email; return event; },
+      });
+      ```
+
+      | Tool type | Examples | Records |
+      |---|---|---|
+      | error tracking | Sentry, Bugsnag, Rollbar | exceptions, stack traces, releases |
+      | product analytics | PostHog, Amplitude, GA4 | events, funnels, retention |
+      | privacy-first analytics | Plausible, Fathom | page views, no cookies |
+      | RUM / vitals | `web-vitals`, Vercel Analytics | LCP, INP, CLS from real users |
+
+      ```warning
+      Don't send emails, tokens, or form contents to third parties. Scrub them in `beforeSend`, and only load
+      non-essential analytics after the user consents (GDPR/ePrivacy).
+      ```
+
+      ```check
+      Q: Your error tracker shows minified stack traces like `a.b is not a function at index-3f9a.js:1:4821`. What's missing?
+      - More logging
+      * Uploaded source maps for that release
+      - A larger sample rate
+      - An error boundary
+      > Source maps map minified code back to your sources.
+      ```
+
+    quiz:
+      - q: "Error boundaries report errors in..."
+        options: ["render", "componentDidCatch", "constructor", "useEffect"]
+        answer: 1
+        explain: "Side effects belong there."
+      - q: "Tagging events with a release helps..."
+        options: ["SEO", "Identify which deploy introduced an error", "Speed", "Analytics only"]
+        answer: 1
+        explain: "Regressions."
+      - q: "Breadcrumbs are..."
+        options: ["Navigation UI", "A trail of recent events before the error", "Cookies", "Logs on the server"]
+        answer: 1
+        explain: "Context."
+      - q: "Source maps in monitoring are used to..."
+        options: ["Speed up", "De-minify stack traces", "Translate text", "Track users"]
+        answer: 1
+        explain: "Readable traces."
+      - q: "tracesSampleRate 0.1 means..."
+        options: ["10% of errors", "About 10% of performance transactions are sent", "10 seconds", "10 users"]
+        answer: 1
+        explain: "Cost control."
+      - q: "Before sending events you should..."
+        options: ["Add passwords", "Scrub personal data like emails and tokens", "Encrypt with base64", "Nothing"]
+        answer: 1
+        explain: "Privacy."
+      - q: "Error boundaries do NOT catch errors in..."
+        options: ["Child render", "Event handlers and async code", "Lifecycle methods", "Constructors"]
+        answer: 1
+        explain: "Report those manually."
+      - q: "Non-essential analytics should load..."
+        options: ["Always", "After consent where required", "Never", "Only in dev"]
+        answer: 1
+        explain: "GDPR."
+      - q: "web-vitals in production measures..."
+        options: ["Bundle size", "Real-user LCP/INP/CLS", "Test coverage", "API latency only"]
+        answer: 1
+        explain: "Field data."
+      - q: "A Sentry DSN in client code is..."
+        options: ["A secret to hide", "Public by design (it only allows sending events)", "A password", "Illegal"]
+        answer: 1
+        explain: "Rate limits protect it."
+
+  - slug: seo
+    title: SEO & Social Metadata
+    summary: Why SPAs struggle with SEO, titles and descriptions, canonical URLs, Open Graph, robots and sitemaps, structured data, and SSR/SSG.
+    minutes: 16
+    content: |
+      # SEO & social metadata 🔎
+
+      ```definition
+      **SEO** makes pages discoverable and well-presented in search and social shares. Key parts: a unique
+      **`<title>`** and **meta description** per page, a **canonical** URL, **Open Graph/Twitter** tags for link
+      previews, **`robots.txt`** and a **sitemap**, **structured data** (JSON-LD), and fast, accessible pages.
+      Client-only SPAs ship an empty HTML shell, so prefer **SSR/SSG** for content that must rank.
+      ```
+
+      ```jsx-run
+      import { useState } from 'react';
+
+      // React 19 hoists <title> and <meta> rendered anywhere into <head>
+      function Seo({ title, description, canonical }) {
+        return (
+          <>
+            <title>{title}</title>
+            <meta name="description" content={description} />
+            <link rel="canonical" href={canonical} />
+            <meta property="og:title" content={title} />
+            <meta property="og:description" content={description} />
+          </>
+        );
+      }
+
+      const pages = {
+        home: { title: 'Acme — Analytics for small teams', description: 'Dashboards in minutes.', canonical: 'https://acme.dev/' },
+        pricing: { title: 'Pricing — Acme', description: 'Simple plans from $9/month.', canonical: 'https://acme.dev/pricing' },
+      };
+
+      export default function App() {
+        const [page, setPage] = useState('home');
+        const [head, setHead] = useState('');
+        return (
+          <div>
+            {Object.keys(pages).map((p) => <button key={p} onClick={() => setPage(p)}>{p}</button>)}
+            <Seo {...pages[page]} />
+            <button onClick={() => setHead(`document.title = ${document.title}\n` + [...document.head.querySelectorAll('meta[name="description"],link[rel="canonical"],meta[property^="og:"]')].map((el) => el.outerHTML).join('\n'))}>Inspect &lt;head&gt;</button>
+            <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12 }}>{head}</pre>
+          </div>
+        );
+      }
+      ```
+
+      ```html
+      <!-- structured data for a product -->
+      <script type="application/ld+json">
+      { "@context": "https://schema.org", "@type": "Product", "name": "Acme Pro",
+        "offers": { "@type": "Offer", "price": "9.00", "priceCurrency": "USD" } }
+      </script>
+      ```
+
+      | File | Purpose |
+      |---|---|
+      | `robots.txt` | which paths crawlers may visit; link to the sitemap |
+      | `sitemap.xml` | list of canonical URLs to index |
+      | `og:image` | 1200×630 preview image for shares |
+      | `<html lang>` | language for search and screen readers |
+
+      ```check
+      Q: Two URLs (/shoes?ref=ad and /shoes) show the same page. How do you tell search engines which to index?
+      - robots.txt Disallow
+      * A canonical link pointing at https://site/shoes
+      - Different titles
+      - noscript
+      > Canonical consolidates duplicates.
+      ```
+
+    quiz:
+      - q: "Why can client-only SPAs hurt SEO?"
+        options: ["They're slow to build", "The initial HTML is an empty shell until JS runs", "No CSS", "No URLs"]
+        answer: 1
+        explain: "Prefer SSR/SSG for content."
+      - q: "A canonical URL..."
+        options: ["Redirects users", "Tells search engines the preferred URL for duplicate content", "Is the homepage", "Is required by React"]
+        answer: 1
+        explain: "rel=canonical."
+      - q: "Open Graph tags control..."
+        options: ["Search ranking", "Link previews on social media and chat apps", "Fonts", "Analytics"]
+        answer: 1
+        explain: "og:title, og:image."
+      - q: "robots.txt..."
+        options: ["Secures pages", "Tells crawlers which paths to crawl", "Lists users", "Sets headers"]
+        answer: 1
+        explain: "Not a security control."
+      - q: "A sitemap..."
+        options: ["Lists URLs for crawlers to index", "Maps components", "Is a router", "Is CSS"]
+        answer: 0
+        explain: "sitemap.xml."
+      - q: "Structured data (JSON-LD) enables..."
+        options: ["Faster JS", "Rich results like ratings and prices in search", "Translations", "Caching"]
+        answer: 1
+        explain: "schema.org."
+      - q: "In React 19, <title> rendered in a component..."
+        options: ["Breaks", "Is hoisted into <head>", "Renders as text", "Needs Helmet"]
+        answer: 1
+        explain: "Native metadata."
+      - q: "Each page should have..."
+        options: ["The same title", "A unique, descriptive title and description", "No description", "Only keywords"]
+        answer: 1
+        explain: "Click-through."
+      - q: "Does page speed affect search ranking?"
+        options: ["No", "Yes — Core Web Vitals are a ranking signal", "Only for ads", "Only on mobile apps"]
+        answer: 1
+        explain: "Page experience."
+      - q: "`<html lang=\"en\">` helps..."
+        options: ["Only styling", "Search engines and screen readers know the language", "Routing", "Nothing"]
+        answer: 1
+        explain: "Accessibility too."
+
+  - slug: security
+    title: "Frontend Security: XSS, Tokens & Headers"
+    summary: How React escapes, dangerouslySetInnerHTML and sanitising, URL injection, token storage trade-offs, CSRF, CSP and dependency hygiene.
+    minutes: 22
+    content: |
+      # Frontend security 🔐
+
+      ```definition
+      **XSS (cross-site scripting)** is attacker-controlled script running in your page — it can read
+      anything the page can (tokens in `localStorage`, data on screen) and act as the user. React **escapes**
+      text in `{}` automatically, so the main risks are **`dangerouslySetInnerHTML`** with unsanitised HTML,
+      **`javascript:` URLs** in `href`/`src`, and injecting into `<script>`/`style`. Defence in depth adds a
+      **Content Security Policy (CSP)**.
+      ```
+
+      ```jsx-run
+      import { useState } from 'react';
+
+      const ALLOWED = new Set(['B', 'I', 'EM', 'STRONG', 'A', 'P', 'UL', 'OL', 'LI', 'BR', 'CODE']);
+      function isSafeUrl(url) {
+        try { return ['http:', 'https:', 'mailto:'].includes(new URL(url, location.href).protocol); } catch { return false; }
+      }
+      function sanitizeHtml(dirty) {
+        const doc = new DOMParser().parseFromString(`<div>${dirty}</div>`, 'text/html');
+        const walk = (node) => {
+          for (const child of [...node.children]) {
+            if (!ALLOWED.has(child.tagName)) { child.replaceWith(...(['SCRIPT', 'STYLE', 'IFRAME'].includes(child.tagName) ? [] : child.childNodes)); continue; }
+            for (const attr of [...child.attributes]) {
+              const keep = child.tagName === 'A' && attr.name === 'href' && isSafeUrl(attr.value);
+              if (!keep) child.removeAttribute(attr.name);
+            }
+            if (child.tagName === 'A') child.setAttribute('rel', 'noopener noreferrer');
+            walk(child);
+          }
+        };
+        const root = doc.body.firstChild;
+        walk(root);
+        return root.innerHTML;
+      }
+
+      export default function App() {
+        const [input, setInput] = useState('<b>Hi</b> <img src=x onerror="alert(1)"> <a href="javascript:alert(1)">click</a> <a href="https://react.dev" onclick="x()">docs</a><script>steal()</script>');
+        const clean = sanitizeHtml(input);
+        return (
+          <div>
+            <textarea rows={3} style={{ width: '100%' }} value={input} onChange={(e) => setInput(e.target.value)} />
+            <p><b>React text (escaped):</b> {input.slice(0, 40)}…</p>
+            <p><b>Sanitised HTML:</b> <code>{clean}</code></p>
+            <div dangerouslySetInnerHTML={{ __html: clean }} />
+          </div>
+        );
+      }
+      ```
+
+      ```tip
+      In real apps use **DOMPurify** (`DOMPurify.sanitize(html)`) rather than a hand-written sanitiser — it
+      handles many browser parsing quirks.
+      ```
+
+      ## Where to keep tokens?
+
+      | Option | XSS can steal it? | CSRF risk? | Notes |
+      |---|---|---|---|
+      | `localStorage` | ✅ yes | no | simple; any XSS = account takeover |
+      | memory (JS variable) | only while the page runs | no | lost on refresh → pair with refresh cookie |
+      | **`HttpOnly; Secure; SameSite` cookie** | ❌ no (JS can't read it) | mitigated by SameSite + CSRF token | **recommended** for sessions/refresh tokens |
+
+      ## Security headers & hygiene
+
+      ```text
+      Content-Security-Policy: default-src 'self'; script-src 'self'; object-src 'none'; frame-ancestors 'none'
+      X-Content-Type-Options: nosniff
+      Referrer-Policy: strict-origin-when-cross-origin
+      Strict-Transport-Security: max-age=31536000; includeSubDomains
+      ```
+
+      ```warning
+      Run `npm audit` / Dependabot, pin dependencies with a lockfile, review new packages before installing,
+      and never trust client-side checks alone — the server must re-validate and authorise everything.
+      ```
+
+      ```check
+      Q: A user's bio is rendered with {user.bio}. Is it vulnerable to XSS?
+      * No — React escapes text in JSX expressions
+      - Yes — always
+      - Only in production
+      - Only if it contains quotes
+      > The risk is dangerouslySetInnerHTML or unsafe URLs, not plain text.
+      ```
+
+    quiz:
+      - q: "React's JSX `{value}`..."
+        options: ["Executes HTML", "Escapes text, preventing injection", "Sanitises dangerouslySetInnerHTML", "Encrypts"]
+        answer: 1
+        explain: "Safe by default."
+      - q: "dangerouslySetInnerHTML with user input requires..."
+        options: ["Nothing", "Sanitising (e.g. DOMPurify) first", "Base64", "JSON.stringify"]
+        answer: 1
+        explain: "Or avoid it."
+      - q: "`<a href={userUrl}>` is risky because..."
+        options: ["Long URLs", "javascript: URLs can run script", "Slow", "SEO"]
+        answer: 1
+        explain: "Validate protocol."
+      - q: "Tokens in localStorage..."
+        options: ["Are safe from XSS", "Can be stolen by any XSS", "Are HttpOnly", "Expire automatically"]
+        answer: 1
+        explain: "JS-readable."
+      - q: "HttpOnly cookies..."
+        options: ["Can be read by JS", "Can't be read by JS", "Are sent cross-site always", "Are deprecated"]
+        answer: 1
+        explain: "XSS can't exfiltrate them."
+      - q: "SameSite=Lax/Strict cookies help prevent..."
+        options: ["XSS", "CSRF", "SQL injection", "DDoS"]
+        answer: 1
+        explain: "Not sent on cross-site requests."
+      - q: "A CSP with script-src 'self'..."
+        options: ["Blocks inline and third-party scripts not explicitly allowed", "Speeds up JS", "Enables CORS", "Sets cookies"]
+        answer: 0
+        explain: "Defence in depth."
+      - q: "Client-side validation is..."
+        options: ["Sufficient security", "UX only — the server must validate too", "Not needed", "Illegal"]
+        answer: 1
+        explain: "Never trust the client."
+      - q: "`target=\"_blank\"` links to untrusted sites should include..."
+        options: ["rel=\"noopener noreferrer\"", "id", "class", "nothing"]
+        answer: 0
+        explain: "Prevents window.opener access (modern browsers default to noopener)."
+      - q: "Keeping dependencies safe involves..."
+        options: ["Never updating", "Lockfiles, npm audit/Dependabot and reviewing new packages", "Deleting package.json", "Using CDNs only"]
+        answer: 1
+        explain: "Supply-chain hygiene."
+
+  - slug: i18n
+    title: Internationalisation (i18n)
+    summary: Message catalogues, interpolation, plural rules, Intl number/date/relative-time formatting, locale detection, RTL, and libraries (react-i18next, FormatJS).
+    minutes: 20
+    content: |
+      # Internationalisation (i18n) 🌍
+
+      ```definition
+      **i18n** prepares an app for many languages and regions: user-visible strings live in **message
+      catalogues** keyed by ID, values are inserted with **interpolation** (`"Hello, {name}"`), **plurals**
+      follow each language's rules (English has one/other; Arabic has six forms) via **`Intl.PluralRules`**,
+      and numbers, currencies and dates are formatted with **`Intl.NumberFormat`/`DateTimeFormat`** for the
+      user's **locale**. **l10n** (localisation) is the work of translating for a specific locale.
+      ```
+
+      ```jsx-run
+      import { createContext, use, useState } from 'react';
+
+      const messages = {
+        en: { greeting: 'Hello, {name}!', 'inbox.one': 'You have {count} message', 'inbox.other': 'You have {count} messages', total: 'Total' },
+        fr: { greeting: 'Bonjour, {name} !', 'inbox.one': 'Vous avez {count} message', 'inbox.other': 'Vous avez {count} messages', total: 'Total' },
+        ar: { greeting: 'مرحبا، {name}!', 'inbox.zero': 'لا توجد رسائل', 'inbox.one': 'رسالة واحدة', 'inbox.two': 'رسالتان', 'inbox.few': '{count} رسائل', 'inbox.many': '{count} رسالة', 'inbox.other': '{count} رسالة', total: 'المجموع' },
+      };
+      const I18n = createContext(null);
+
+      function useT() {
+        const { locale } = use(I18n);
+        const plural = new Intl.PluralRules(locale);
+        const fill = (s, vars) => s.replace(/\{(\w+)\}/g, (_, k) => (k in vars ? String(vars[k]) : `{${k}}`));
+        return (key, vars = {}) => {
+          const table = messages[locale];
+          const k = 'count' in vars ? `${key}.${plural.select(vars.count)}` : key;
+          return fill(table[k] ?? table[`${key}.other`] ?? messages.en[k] ?? key, vars);
+        };
+      }
+
+      function Demo() {
+        const t = useT();
+        const { locale } = use(I18n);
+        const [count, setCount] = useState(1);
+        return (
+          <div dir={locale === 'ar' ? 'rtl' : 'ltr'}>
+            <p>{t('greeting', { name: 'Ada' })}</p>
+            <p>{t('inbox', { count })} <button onClick={() => setCount((c) => (c + 1) % 12)}>+1</button></p>
+            <p>{t('total')}: {new Intl.NumberFormat(locale, { style: 'currency', currency: 'EUR' }).format(1234.5)} · {new Intl.DateTimeFormat(locale, { dateStyle: 'long' }).format(new Date(2026, 0, 15))} · {new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(-1, 'day')}</p>
+          </div>
+        );
+      }
+
+      export default function App() {
+        const [locale, setLocale] = useState('en');
+        return (
+          <I18n value={{ locale }}>
+            {Object.keys(messages).map((l) => <button key={l} onClick={() => setLocale(l)} style={{ fontWeight: l === locale ? 700 : 400 }}>{l}</button>)}
+            <Demo />
+          </I18n>
+        );
+      }
+      ```
+
+      ```js
+      // react-i18next in a real app
+      i18n.use(initReactI18next).init({ resources, lng: navigator.language, fallbackLng: 'en', interpolation: { escapeValue: false } });
+      const { t } = useTranslation();
+      t('inbox', { count: 3 });                        // picks inbox_one / inbox_other
+      ```
+
+      | Do | Don't |
+      |---|---|
+      | whole sentences as messages | concatenate fragments (`t('you have') + n + t('messages')`) |
+      | ICU/plural keys | `count === 1 ? '' : 's'` |
+      | `Intl` formatters | hand-formatting `1,234.50` |
+      | logical CSS (`margin-inline-start`) for RTL | `margin-left` everywhere |
+      | lazy-load catalogues per locale | ship every language in the main bundle |
+
+      ```check
+      Q: Why not write `${n} message${n === 1 ? '' : 's'}` for every language?
+      - It's slow
+      * Plural rules differ by language (e.g. Arabic, Polish, Russian have several forms)
+      - Template literals aren't allowed in React
+      - It breaks SSR
+      > Use Intl.PluralRules or your i18n library's plural support.
+      ```
+
+    quiz:
+      - q: "i18n vs l10n..."
+        options: ["Same thing", "i18n prepares the app; l10n adapts it for a specific locale", "l10n is a library", "i18n is only dates"]
+        answer: 1
+        explain: "Internationalisation vs localisation."
+      - q: "`Intl.PluralRules('en').select(1)` returns..."
+        options: ["'singular'", "'one'", "1", "'other'"]
+        answer: 1
+        explain: "Categories: zero/one/two/few/many/other."
+      - q: "Format a price for a locale with..."
+        options: ["toFixed(2)", "Intl.NumberFormat with style currency", "String concat", "Math.round"]
+        answer: 1
+        explain: "Separators and symbols vary."
+      - q: "Concatenating translated fragments is bad because..."
+        options: ["Slow", "Word order differs between languages", "Uses memory", "Breaks hooks"]
+        answer: 1
+        explain: "Translate whole sentences."
+      - q: "For right-to-left languages you should..."
+        options: ["Mirror images manually", "Set dir=\"rtl\" and use logical CSS properties", "Reverse strings", "Nothing"]
+        answer: 1
+        explain: "margin-inline-start etc."
+      - q: "A fallback locale is used when..."
+        options: ["The network fails", "A key is missing in the current locale", "On the server", "Always"]
+        answer: 1
+        explain: "fallbackLng: 'en'."
+      - q: "Interpolation means..."
+        options: ["Animating text", "Inserting variables into messages like {name}", "Translating", "Encoding"]
+        answer: 1
+        explain: "Placeholders."
+      - q: "Loading all translations in the main bundle..."
+        options: ["Is best", "Increases bundle size — lazy-load per locale", "Is required", "Improves SEO"]
+        answer: 1
+        explain: "Code split catalogues."
+      - q: "`Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(-1, 'day')` gives..."
+        options: ["'-1 day'", "'yesterday'", "'1 day ago'", "'tomorrow'"]
+        answer: 1
+        explain: "numeric auto."
+      - q: "Detecting the user's language in the browser..."
+        options: ["navigator.language / Accept-Language", "document.cookie only", "IP address only", "Impossible"]
+        answer: 0
+        explain: "Then let them override."
+
+project:
+  title: Production Readiness Kit
+  summary: A sanitiser and URL guard, an i18n provider with plurals and fallbacks, an error-reporting boundary with PII scrubbing, SEO metadata, a CI workflow and an optimised Vite config.
+  deliverable: "Upload a .zip containing `security.js`, `i18n.jsx`, `monitoring.jsx`, `seo.jsx`, `ci.yml` and `vite.config.js`."
+  entrypoint: security.js
+  pass_mark: 70
+  starter: |
+    // Phase 9 — Production Readiness Kit. Upload a .zip with six files:
+    //   security.js, i18n.jsx, monitoring.jsx, seo.jsx, ci.yml (GitHub Actions) and vite.config.js.
+    //
+    // ── security.js ───────────────────────────────────────────────────────────────────────────────
+    // isSafeUrl(url) -> true only for http:, https: and mailto: URLs (relative URLs count as safe);
+    //   false for javascript:, data:, vbscript: (any case / leading whitespace) or unparsable input.
+    // escapeHtml(text) -> replaces & < > " ' with &amp; &lt; &gt; &quot; &#39;
+    // sanitizeHtml(html, { allowedTags = ['b','i','em','strong','a','p','ul','ol','li','br','code'] } = {})
+    //   -> HTML string keeping only allowed tags (others are unwrapped: their text stays), removing
+    //      <script>, <style> and <iframe> completely (with content), removing every attribute except a safe href
+    //      on <a> (isSafeUrl); every kept <a> gets rel="noopener noreferrer". Use DOMParser.
+    export function isSafeUrl(url) { return true; }
+    export function escapeHtml(text) { return text; }
+    export function sanitizeHtml(html, options = {}) { return html; }
+
+    // ── i18n.jsx ──────────────────────────────────────────────────────────────────────────────────
+    // <I18nProvider messages={{ en: {...}, fr: {...} }} locale="fr" fallbackLocale="en">children</I18nProvider>
+    // useI18n() -> { locale, setLocale, t, formatNumber, formatDate }
+    //   t(key, vars) : interpolates {name} placeholders (unknown placeholders stay as-is);
+    //                  when vars.count is a number, looks up `${key}.${Intl.PluralRules(locale).select(count)}`,
+    //                  then `${key}.other`; falls back to fallbackLocale, then returns the key itself.
+    //   formatNumber(n, options) -> Intl.NumberFormat(locale, options).format(n)
+    //   formatDate(date, options) -> Intl.DateTimeFormat(locale, options).format(date)
+    //   setLocale(l) switches language and re-renders consumers.
+    //
+    // ── monitoring.jsx ────────────────────────────────────────────────────────────────────────────
+    // scrubPII(text) -> replaces email addresses with "[email]" and "Bearer <token>" with "Bearer [token]".
+    // <ErrorReporter reporter={{ captureException(error, context) }} release="web@1.0.0" fallback={<p>…</p>}>
+    //   An error boundary: on error calls reporter.captureException(error, { release, message, componentStack })
+    //   where message = scrubPII(error.message); renders `fallback` (default: role="alert" "Something went wrong")
+    //   plus a "Try again" button that resets the boundary.
+    //
+    // ── seo.jsx ───────────────────────────────────────────────────────────────────────────────────
+    // <Seo title description canonical image /> -> renders <title>, <meta name="description">,
+    //   <link rel="canonical">, <meta property="og:title">, <meta property="og:description"> and, when image
+    //   is given, <meta property="og:image">. (React 19 hoists them into <head>.)
+    //
+    // ── ci.yml ────────────────────────────────────────────────────────────────────────────────────
+    // Runs on push and pull_request; uses actions/checkout and actions/setup-node (with npm cache);
+    //   runs npm ci, lint, a type check (tsc --noEmit), tests and the build.
+    //
+    // ── vite.config.js ────────────────────────────────────────────────────────────────────────────
+    // Uses @vitejs/plugin-react, sets build.sourcemap to 'hidden', and splits vendor code with manualChunks.
+  brief: |
+    ## 🚢 The mission
+
+    Prepare an app for production. You'll ship six small files that together cover the security, i18n,
+    monitoring, SEO and pipeline topics from this phase:
+
+    | File | What's checked |
+    |---|---|
+    | `security.js` | `isSafeUrl`, `escapeHtml`, `sanitizeHtml` against real XSS payloads |
+    | `i18n.jsx` | interpolation, plural categories, fallback locale, `Intl` formatting, switching locale |
+    | `monitoring.jsx` | `scrubPII` and an `ErrorReporter` boundary that reports scrubbed errors and can reset |
+    | `seo.jsx` | `<Seo>` puts title/description/canonical/Open Graph tags into `<head>` |
+    | `ci.yml` | a GitHub Actions workflow with install, lint, typecheck, test and build steps |
+    | `vite.config.js` | react plugin, hidden source maps, vendor `manualChunks` |
+
+    ```jsx
+    <I18nProvider messages={messages} locale="fr" fallbackLocale="en">
+      <ErrorReporter reporter={Sentry} release="web@1.2.0"><App /></ErrorReporter>
+    </I18nProvider>
+    ```
+
+    Upload all six files in one **.zip** (no folders needed). Hidden tests use Vitest + React Testing Library
+    in jsdom; `ci.yml` and `vite.config.js` are checked statically.
+
+    Pass mark **70**.
+  criteria:
+    - id: safe-url
+      title: "isSafeUrl and escapeHtml"
+      type: vitest
+      category: Security
+      points: 10
+      tests: |
+        import { isSafeUrl, escapeHtml } from '@submission/security.js';
+        test('urls', () => {
+          for (const ok of ['https://react.dev', 'http://x.io/a?b=1', 'mailto:a@b.co', '/relative/path', 'page.html']) expect(isSafeUrl(ok), ok).toBe(true);
+          for (const bad of ['javascript:alert(1)', 'JavaScript:alert(1)', '  javascript:alert(1)', 'java\tscript:alert(1)', 'data:text/html,<script>x</script>', 'vbscript:msgbox(1)']) expect(isSafeUrl(bad), bad).toBe(false);
+        });
+        test('escape', () => {
+          expect(escapeHtml(`<a href="x">Tom & Jerry's</a>`)).toBe('&lt;a href=&quot;x&quot;&gt;Tom &amp; Jerry&#39;s&lt;/a&gt;');
+        });
+    - id: sanitize
+      title: "sanitizeHtml blocks XSS payloads"
+      type: vitest
+      category: Security
+      points: 15
+      tests: |
+        import { sanitizeHtml } from '@submission/security.js';
+        test('payloads', () => {
+          const out = sanitizeHtml('<p onclick="x()">Hi <b>there</b></p><img src=x onerror="alert(1)"><script>steal()</script><style>*{}</style><iframe src="//evil"></iframe>');
+          expect(out).toBe('<p>Hi <b>there</b></p>');
+        });
+        test('links', () => {
+          const out = sanitizeHtml('<a href="javascript:alert(1)" title="t">bad</a> <a href="https://react.dev" onmouseover="x()">good</a>');
+          const div = document.createElement('div');
+          div.innerHTML = out;
+          const [bad, good] = div.querySelectorAll('a');
+          expect(bad.hasAttribute('href')).toBe(false);
+          expect(bad.hasAttribute('title')).toBe(false);
+          expect(good.getAttribute('href')).toBe('https://react.dev');
+          expect(good.getAttribute('rel')).toBe('noopener noreferrer');
+          expect(good.hasAttribute('onmouseover')).toBe(false);
+        });
+        test('unwrap + options', () => {
+          expect(sanitizeHtml('<div><span>keep <em>me</em></span></div>')).toBe('keep <em>me</em>');
+          expect(sanitizeHtml('<b>x</b><i>y</i>', { allowedTags: ['i'] })).toBe('x<i>y</i>');
+        });
+    - id: i18n
+      title: "i18n: interpolation, plurals, fallback, formatting, switching"
+      type: vitest
+      category: i18n
+      points: 25
+      tests: |
+        import { render, screen, act } from '@testing-library/react';
+        import { I18nProvider, useI18n } from '@submission/i18n.jsx';
+        const messages = {
+          en: { hi: 'Hello, {name}!', 'items.one': '{count} item', 'items.other': '{count} items', onlyEn: 'English only', raw: 'Keep {missing}' },
+          fr: { hi: 'Bonjour, {name} !', 'items.one': '{count} article', 'items.other': '{count} articles' },
+          ar: { 'items.zero': 'لا عناصر', 'items.two': 'عنصران', 'items.other': '{count} عنصر' },
+        };
+        let api;
+        function Probe() { api = useI18n(); return <p data-testid="out">{api.t('hi', { name: 'Ada' })}</p>; }
+        test('t', () => {
+          render(<I18nProvider messages={messages} locale="en" fallbackLocale="en"><Probe /></I18nProvider>);
+          expect(screen.getByTestId('out')).toHaveTextContent('Hello, Ada!');
+          expect(api.t('items', { count: 1 })).toBe('1 item');
+          expect(api.t('items', { count: 5 })).toBe('5 items');
+          expect(api.t('raw')).toBe('Keep {missing}');
+          expect(api.t('nope.key')).toBe('nope.key');
+        });
+        test('fallback + plural categories', () => {
+          render(<I18nProvider messages={messages} locale="ar" fallbackLocale="en"><Probe /></I18nProvider>);
+          expect(api.t('items', { count: 0 })).toBe('لا عناصر');
+          expect(api.t('items', { count: 2 })).toBe('عنصران');
+          expect(api.t('items', { count: 3 })).toBe('3 عنصر');
+          expect(api.t('onlyEn')).toBe('English only');
+        });
+        test('switch + format', () => {
+          render(<I18nProvider messages={messages} locale="en" fallbackLocale="en"><Probe /></I18nProvider>);
+          expect(api.formatNumber(1234.5, { style: 'currency', currency: 'USD' })).toBe(new Intl.NumberFormat('en', { style: 'currency', currency: 'USD' }).format(1234.5));
+          act(() => api.setLocale('fr'));
+          expect(api.locale).toBe('fr');
+          expect(screen.getByTestId('out')).toHaveTextContent('Bonjour, Ada !');
+          expect(api.t('items', { count: 1 })).toBe('1 article');
+          const d = new Date(Date.UTC(2026, 0, 15, 12));
+          expect(api.formatDate(d, { dateStyle: 'long', timeZone: 'UTC' })).toBe(new Intl.DateTimeFormat('fr', { dateStyle: 'long', timeZone: 'UTC' }).format(d));
+        });
+    - id: monitoring
+      title: "ErrorReporter reports scrubbed errors and resets"
+      type: vitest
+      category: Monitoring
+      points: 20
+      tests: |
+        import { render, screen } from '@testing-library/react';
+        import userEvent from '@testing-library/user-event';
+        import { useState } from 'react';
+        import { ErrorReporter, scrubPII } from '@submission/monitoring.jsx';
+        test('scrub', () => {
+          expect(scrubPII('user ada.l+1@example.co.uk failed with Bearer abc.DEF-123_x')).toBe('user [email] failed with Bearer [token]');
+        });
+        let shouldThrow = true;
+        function Flaky() { if (shouldThrow) throw new Error('Profile load failed for ada@example.com'); return <p>Profile ok</p>; }
+        test('report + reset', async () => {
+          vi.spyOn(console, 'error').mockImplementation(() => {});
+          const reporter = { captureException: vi.fn() };
+          render(<ErrorReporter reporter={reporter} release="web@2.0.0"><Flaky /></ErrorReporter>);
+          expect(screen.getByRole('alert')).toHaveTextContent('Something went wrong');
+          expect(reporter.captureException).toHaveBeenCalledTimes(1);
+          const [error, ctx] = reporter.captureException.mock.calls[0];
+          expect(error).toBeInstanceOf(Error);
+          expect(ctx.release).toBe('web@2.0.0');
+          expect(ctx.message).toBe('Profile load failed for [email]');
+          expect(typeof ctx.componentStack).toBe('string');
+          shouldThrow = false;
+          await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+          expect(screen.getByText('Profile ok')).toBeInTheDocument();
+        });
+        test('custom fallback', () => {
+          vi.spyOn(console, 'error').mockImplementation(() => {});
+          shouldThrow = true;
+          render(<ErrorReporter reporter={{ captureException() {} }} release="r" fallback={<p>Custom oops</p>}><Flaky /></ErrorReporter>);
+          expect(screen.getByText('Custom oops')).toBeInTheDocument();
+        });
+    - id: seo
+      title: "Seo writes metadata into <head>"
+      type: vitest
+      category: SEO
+      points: 10
+      tests: |
+        import { render } from '@testing-library/react';
+        import { Seo } from '@submission/seo.jsx';
+        test('head tags', async () => {
+          const { rerender } = render(<Seo title="Pricing — Acme" description="Simple plans" canonical="https://acme.dev/pricing" />);
+          await new Promise((r) => setTimeout(r, 0));
+          expect(document.title).toBe('Pricing — Acme');
+          const q = (s) => document.head.querySelector(s);
+          expect(q('meta[name="description"]').getAttribute('content')).toBe('Simple plans');
+          expect(q('link[rel="canonical"]').getAttribute('href')).toBe('https://acme.dev/pricing');
+          expect(q('meta[property="og:title"]').getAttribute('content')).toBe('Pricing — Acme');
+          expect(q('meta[property="og:description"]').getAttribute('content')).toBe('Simple plans');
+          expect(q('meta[property="og:image"]')).toBeNull();
+          rerender(<Seo title="Home" description="d" canonical="https://acme.dev/" image="https://acme.dev/og.png" />);
+          await new Promise((r) => setTimeout(r, 0));
+          expect(document.title).toBe('Home');
+          expect(q('meta[property="og:image"]').getAttribute('content')).toBe('https://acme.dev/og.png');
+        });
+    - id: ci-triggers
+      title: "ci.yml: triggers, checkout and setup-node with cache"
+      type: static
+      category: CI/CD
+      file: ci.yml
+      points: 8
+      patterns: ['(?m)^on\s*:', '\bpush\b', '\bpull_request\b', 'actions/checkout@', 'actions/setup-node@', 'cache\s*:\s*[''"]?npm']
+    - id: ci-steps
+      title: "ci.yml: npm ci, lint, typecheck, test and build"
+      type: static
+      category: CI/CD
+      file: ci.yml
+      points: 7
+      patterns: ['\bnpm ci\b', 'npm run lint|npx eslint', 'tsc\b[^\n]*--noEmit|npm run (typecheck|type-check)', 'npm (run )?test|npx vitest', 'npm run build|npx vite build']
+    - id: vite-config
+      title: "vite.config.js: react plugin, hidden sourcemaps, manualChunks"
+      type: static
+      category: Build
+      file: vite.config.js
+      points: 5
+      patterns: ['@vitejs/plugin-react', 'react\(\s*\)', 'sourcemap\s*:\s*[''"]hidden[''"]', 'manualChunks']

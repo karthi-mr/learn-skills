@@ -1,0 +1,96 @@
+const TOKEN_KEY = 'skillforge_token'
+
+export const tokenStore = {
+  get: () => { try { return localStorage.getItem(TOKEN_KEY) } catch { return null } },
+  set: (t) => { try { localStorage.setItem(TOKEN_KEY, t) } catch { /* ignore */ } },
+  clear: () => { try { localStorage.removeItem(TOKEN_KEY) } catch { /* ignore */ } },
+}
+
+export class ApiError extends Error {
+  constructor(status, message, body) {
+    super(message)
+    this.status = status
+    this.body = body
+  }
+}
+
+async function request(path, { method = 'GET', body, form } = {}) {
+  const headers = {}
+  const token = tokenStore.get()
+  if (token) headers.Authorization = `Bearer ${token}`
+  let payload
+  if (form) payload = form
+  else if (body !== undefined) {
+    headers['Content-Type'] = 'application/json'
+    payload = JSON.stringify(body)
+  }
+  const res = await fetch(`/api${path}`, { method, headers, body: payload })
+  const text = await res.text()
+  let data = null
+  try { data = text ? JSON.parse(text) : null } catch { data = text }
+  if (!res.ok) {
+    if (res.status === 401 && token) {
+      tokenStore.clear()
+      window.dispatchEvent(new Event('skillforge:logout'))
+    }
+    const detail = data?.detail
+    const msg = typeof detail === 'string' ? detail
+      : Array.isArray(detail) ? detail.map((d) => d.msg).join(', ')
+      : `Request failed (${res.status})`
+    throw new ApiError(res.status, msg, data)
+  }
+  return data
+}
+
+const base = (t, m) => `/topics/${t}/modules/${m}`
+
+export const api = {
+  register: (name, email, password) => request('/auth/register', { method: 'POST', body: { name, email, password } }),
+  login: (email, password) => request('/auth/login', { method: 'POST', body: { email, password } }),
+  me: () => request('/auth/me'),
+  stats: () => request('/me/stats'),
+  topics: () => request('/topics'),
+  setTopicPin: (slug, pinned) => request(`/topics/${slug}/pin`, { method: 'PUT', body: { pinned } }),
+  topic: (t) => request(`/topics/${t}`),
+  module: (t, m) => request(base(t, m)),
+  section: (t, m, s) => request(`${base(t, m)}/sections/${s}`),
+  quiz: (t, m, s) => request(`${base(t, m)}/sections/${s}/quiz`),
+  submitQuiz: (t, m, s, answers, attempt) => request(`${base(t, m)}/sections/${s}/quiz`, { method: 'POST', body: { answers, attempt } }),
+  project: (t, m) => request(`${base(t, m)}/project`),
+  submitProject: (t, m, file) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return request(`${base(t, m)}/project/submit`, { method: 'POST', form: fd })
+  },
+  moduleTest: (t, m) => request(`${base(t, m)}/test`),
+  submitModuleTest: (t, m, answers, attempt) => request(`${base(t, m)}/test`, { method: 'POST', body: { answers, attempt } }),
+  exam: (t) => request(`/topics/${t}/exam`),
+  submitExam: (t, answers, attempt) => request(`/topics/${t}/exam`, { method: 'POST', body: { answers, attempt } }),
+  claimCertificate: (t) => request(`/topics/${t}/certificate`, { method: 'POST' }),
+  certificates: () => request('/me/certificates'),
+  publicCertificate: (code) => request(`/certificates/${encodeURIComponent(code)}`),
+  updateProfile: (name) => request('/auth/me', { method: 'PATCH', body: { name } }),
+  changePassword: (current_password, new_password) => request('/auth/password', { method: 'POST', body: { current_password, new_password } }),
+  forgotPassword: (email) => request('/auth/forgot', { method: 'POST', body: { email } }),
+  resetPassword: (token, new_password) => request('/auth/reset', { method: 'POST', body: { token, new_password } }),
+  exportData: () => request('/auth/export'),
+  deleteAccount: (password) => request('/auth/me', { method: 'DELETE', body: { password, confirm: 'DELETE' } }),
+  note: (t, m, s) => request(`${base(t, m)}/sections/${s}/note`),
+  saveNote: (t, m, s, body) => request(`${base(t, m)}/sections/${s}/note`, { method: 'PUT', body }),
+  notebook: () => request('/me/notebook'),
+  glossary: () => request('/glossary'),
+  skipProject: (t, m) => request(`${base(t, m)}/project/skip`, { method: 'POST' }),
+  playground: (payload) => request('/playground/run', { method: 'POST', body: payload }),
+  problemProgress: () => request('/problems/progress'),
+  setProblem: (slug, done) => request(`/problems/${encodeURIComponent(slug)}`, { method: 'PUT', body: { done } }),
+  runPython: (code, stdin = '') => request('/playground/python', { method: 'POST', body: { code, stdin } }),
+  runTypeScript: (code) => request('/playground/typescript', { method: 'POST', body: { code } }),
+  runShell: (code, stdin = '') => request('/playground/shell', { method: 'POST', body: { code, stdin } }),
+  runReact: (code, lang = 'jsx') => request('/playground/react', { method: 'POST', body: { code, lang } }),
+  dashboard: () => request(`/me/dashboard?tz_offset=${-new Date().getTimezoneOffset()}`),
+  insights: () => request(`/me/insights?tz_offset=${-new Date().getTimezoneOffset()}`),
+  summary: () => request(`/me/summary?tz_offset=${-new Date().getTimezoneOffset()}`),
+  dailyReview: (n = 0) => request(`/me/review?tz_offset=${-new Date().getTimezoneOffset()}&n=${n}`),
+  answerReview: (body) => request('/me/review', { method: 'POST', body }),
+  search: (q, topic) => request(`/search?${new URLSearchParams({ q, ...(topic ? { topic } : {}) })}`),
+}

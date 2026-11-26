@@ -1,0 +1,1025 @@
+slug: ml-serving
+title: Serving ML & Data APIs
+subtitle: Model-serving endpoints, batch inference & data-pipeline APIs
+icon: brain
+color: "#b05cff"
+description: >
+  Turn models and data workflows into reliable APIs. Load models once, validate features with
+  Pydantic, serve real-time and batch predictions, build CSV/JSON data-pipeline endpoints with
+  streaming, and run models in production with versioning and monitoring.
+outcomes:
+  - Load a model at startup and serve validated real-time predictions
+  - Serve batch inference efficiently with vectorised predictions and size limits
+  - Keep CPU-heavy inference from blocking the event loop
+  - Build upload → validate → transform → export data-pipeline endpoints
+  - Version, monitor and safely roll out models in production
+
+sections:
+  - slug: model-serving
+    title: Model-Serving Endpoints
+    summary: Load once in lifespan, validate features with Pydantic, return predictions with probabilities and versions.
+    minutes: 24
+    content: |
+      # Model-serving endpoints 🤖
+
+      You trained a model in a notebook. To make it useful, other systems must be able to call it:
+      a web app, a mobile app, a data pipeline. **FastAPI is one of the most popular ways to serve
+      ML models** — Pydantic validation and automatic docs are exactly what a prediction API needs.
+
+      ```steps
+      ## 1. Train & save (offline)
+      In a notebook or training pipeline: `joblib.dump(model, "model.joblib")`.
+      ## 2. Load once (startup)
+      In `lifespan`, load the artifact into `app.state.model`. Loading per request would take seconds.
+      ## 3. Validate input (Pydantic)
+      A schema describes every feature, its type and valid range.
+      ## 4. Predict
+      Convert the validated input to the exact feature order/shape the model expects.
+      ## 5. Respond
+      Prediction + probabilities + model version, in a documented response model.
+      ```
+
+      ## Loading the model in lifespan
+
+      ```python
+      from contextlib import asynccontextmanager
+      import joblib
+
+      MODEL_PATH = "artifacts/iris-1.0.0.joblib"
+
+      @asynccontextmanager
+      async def lifespan(app: FastAPI):
+          app.state.model = joblib.load(MODEL_PATH)     # fail fast if missing
+          app.state.model_version = "1.0.0"
+          yield
+
+      app = FastAPI(title="Iris Prediction Service", lifespan=lifespan)
+
+      def get_model(request: Request):
+          return request.app.state.model
+      ```
+
+      ## Input & output schemas
+
+      Feature validation is your first line of defence against **garbage in, garbage out**:
+
+      ```python
+      from pydantic import BaseModel, Field
+
+      class IrisFeatures(BaseModel):
+          sepal_length: float = Field(gt=0, le=10, description="cm", examples=[5.1])
+          sepal_width:  float = Field(gt=0, le=10, examples=[3.5])
+          petal_length: float = Field(gt=0, le=10, examples=[1.4])
+          petal_width:  float = Field(gt=0, le=10, examples=[0.2])
+
+          def to_row(self) -> list[float]:
+              # ORDER MATTERS — must match the training column order
+              return [self.sepal_length, self.sepal_width, self.petal_length, self.petal_width]
+
+      class Prediction(BaseModel):
+          prediction: str
+          probabilities: dict[str, float]
+          model_version: str
+      ```
+
+      ## The predict endpoint
+
+      ```python
+      CLASSES = ["setosa", "versicolor", "virginica"]
+
+      @app.post("/predict", response_model=Prediction)
+      def predict(features: IrisFeatures, request: Request):
+          model = request.app.state.model
+          X = np.array([features.to_row()])               # shape (1, 4)
+          proba = model.predict_proba(X)[0]
+          best = int(proba.argmax())
+          return Prediction(
+              prediction=CLASSES[best],
+              probabilities={c: round(float(p), 4) for c, p in zip(CLASSES, proba)},
+              model_version=request.app.state.model_version,
+          )
+      ```
+
+      Note `def` (not `async def`): `predict_proba` is CPU work in a sync library, so FastAPI runs it
+      in the thread pool and the event loop stays free.
+
+      ## Try it — a real scikit-learn model
+
+      This playground trains a small logistic-regression model on the classic Iris dataset at
+      startup (a real service would load a saved artifact):
+
+      ```playground
+      POST /predict
+      {"sepal_length": 6.7, "sepal_width": 3.0, "petal_length": 5.2, "petal_width": 2.3}
+      ---
+      from contextlib import asynccontextmanager
+      import numpy as np
+      from fastapi import FastAPI, Request
+      from pydantic import BaseModel, Field
+      from sklearn.datasets import load_iris
+      from sklearn.linear_model import LogisticRegression
+
+      CLASSES = ["setosa", "versicolor", "virginica"]
+
+      @asynccontextmanager
+      async def lifespan(app: FastAPI):
+          X, y = load_iris(return_X_y=True)
+          app.state.model = LogisticRegression(max_iter=1000).fit(X, y)
+          app.state.version = "1.0.0"
+          yield
+
+      app = FastAPI(lifespan=lifespan)
+
+      class IrisFeatures(BaseModel):
+          sepal_length: float = Field(gt=0, le=10)
+          sepal_width: float = Field(gt=0, le=10)
+          petal_length: float = Field(gt=0, le=10)
+          petal_width: float = Field(gt=0, le=10)
+
+      @app.post("/predict")
+      def predict(f: IrisFeatures, request: Request):
+          X = np.array([[f.sepal_length, f.sepal_width, f.petal_length, f.petal_width]])
+          proba = request.app.state.model.predict_proba(X)[0]
+          return {"prediction": CLASSES[int(proba.argmax())],
+                  "probabilities": {c: round(float(p), 4) for c, p in zip(CLASSES, proba)},
+                  "model_version": request.app.state.version}
+      ```
+
+      ```tip
+      Try `{"sepal_length": 5.1, "sepal_width": 3.5, "petal_length": 1.4, "petal_width": 0.2}` (setosa)
+      and a negative petal width (→ 422 before the model ever runs).
+      ```
+
+      ## Model metadata endpoint
+
+      Clients and monitoring need to know **what** is serving:
+
+      ```python
+      @app.get("/model/info")
+      def model_info(request: Request):
+          return {
+              "name": "iris-classifier",
+              "version": request.app.state.model_version,
+              "features": ["sepal_length", "sepal_width", "petal_length", "petal_width"],
+              "classes": CLASSES,
+              "trained_at": "2025-05-30",
+          }
+      ```
+
+      ## Health vs readiness for ML services
+
+      Loading a large model can take a minute. `/health` (liveness) answers immediately;
+      `/ready` (readiness) returns 503 until the model is loaded, so the load balancer doesn't send
+      traffic too early.
+
+      ## Heavy models and async
+
+      | Situation | Approach |
+      |---|---|
+      | sklearn / XGBoost, ms per prediction | `def` endpoint (thread pool) — simple and fine |
+      | Large CPU model (100 ms+) in an `async def` app | `await run_in_threadpool(model.predict, X)` |
+      | Very heavy / GPU models | dedicated model server (Triton, TorchServe, Ray Serve, BentoML) behind FastAPI, or a process pool |
+      | LLM calls to an external API | `async def` + `httpx.AsyncClient` (I/O bound) |
+
+      ```warning
+      **Training/serving skew**: if your API orders, scales or encodes features differently from
+      training, predictions are silently wrong. Save the whole preprocessing **Pipeline**
+      (`sklearn.pipeline.Pipeline`) with the model, and keep feature order in one place.
+      ```
+
+      ```check
+      Q: Your 2 GB model is loaded inside the /predict function. Requests take 8 seconds. Fix?
+      - Use async def
+      * Load the model once in lifespan and reuse it from app.state
+      - Add more RAM
+      - Cache the responses
+      > Loading is the expensive part — do it once per process.
+      ```
+
+      ```flashcards
+      joblib.dump / load :: Save and load scikit-learn models
+      lifespan model loading :: Load once per process, store on app.state
+      Feature schema :: Pydantic model validating types and ranges of inputs
+      predict_proba :: Class probabilities from a classifier
+      Training/serving skew :: Mismatch between training and serving preprocessing
+      /model/info :: Endpoint exposing model name, version and features
+      ```
+
+    quiz:
+      - q: "Where should a model be loaded in a FastAPI service?"
+        options: ["Inside each request", "Once at startup in lifespan, stored on app.state", "In the client", "In a middleware per request"]
+        answer: 1
+        explain: "Loading is slow; do it once per process."
+      - q: "Why validate features with a Pydantic model?"
+        options: ["For speed", "Reject invalid inputs (types, ranges) before they reach the model", "Required by sklearn", "To log them"]
+        answer: 1
+        explain: "Garbage in, garbage out."
+      - q: "What does predict_proba return for one sample?"
+        options: ["A class label", "Probabilities for each class", "The loss", "Feature importances"]
+        answer: 1
+        explain: "One probability per class."
+      - q: "Why include model_version in prediction responses?"
+        options: ["Decoration", "Traceability — you can tell which model produced each prediction", "Required by HTTP", "Caching"]
+        answer: 1
+        explain: "Essential for debugging and monitoring."
+      - q: "Why is a `def` endpoint fine for a fast sklearn model?"
+        options: ["It isn't", "FastAPI runs it in a thread pool, so the event loop isn't blocked", "sklearn is async", "It runs on the GPU"]
+        answer: 1
+        explain: "Sync endpoints run in worker threads."
+      - q: "What is training/serving skew?"
+        options: ["Slow training", "Serving preprocesses features differently than training did", "A GPU error", "Imbalanced classes"]
+        answer: 1
+        explain: "Save preprocessing with the model (Pipeline)."
+      - q: "What should /ready return while a large model is still loading?"
+        options: ["200", "503 so the load balancer waits", "404", "301"]
+        answer: 1
+        explain: "Readiness gates traffic."
+      - q: "In an async def endpoint, how do you call a slow CPU-bound predict?"
+        options: ["Directly", "await run_in_threadpool(model.predict, X)", "asyncio.sleep first", "time.sleep"]
+        answer: 1
+        explain: "Keeps the event loop responsive."
+      - q: "Why does feature order matter when building the input array?"
+        options: ["It doesn't", "Models are trained on columns in a specific order", "JSON requires it", "For sorting"]
+        answer: 1
+        explain: "Swapped columns give wrong predictions."
+      - q: "Which tools serve very heavy/GPU models?"
+        options: ["Alembic", "Triton, TorchServe, Ray Serve or BentoML", "Celery Beat", "Pydantic"]
+        answer: 1
+        explain: "FastAPI can front them."
+
+  - slug: batch-inference
+    title: Batch Inference
+    summary: Batch endpoints, vectorised predictions, size limits, CSV scoring and async batch jobs.
+    minutes: 20
+    content: |
+      # Batch inference 📦🤖
+
+      Calling `/predict` 10 000 times means 10 000 HTTP round-trips, 10 000 validations and 10 000
+      tiny model calls. Models are much faster on **arrays**: one vectorised `predict_proba` over
+      10 000 rows can be 100× faster than a loop.
+
+      ## A batch endpoint
+
+      ```python
+      class BatchRequest(BaseModel):
+          items: list[IrisFeatures] = Field(min_length=1, max_length=100)
+
+      class BatchResponse(BaseModel):
+          predictions: list[Prediction]
+          count: int
+
+      @app.post("/predict/batch", response_model=BatchResponse)
+      def predict_batch(body: BatchRequest, request: Request):
+          X = np.array([item.to_row() for item in body.items])     # shape (n, 4)
+          probas = request.app.state.model.predict_proba(X)          # ONE vectorised call
+          preds = [
+              Prediction(prediction=CLASSES[int(p.argmax())],
+                         probabilities={c: round(float(v), 4) for c, v in zip(CLASSES, p)},
+                         model_version=request.app.state.model_version)
+              for p in probas
+          ]
+          return {"predictions": preds, "count": len(preds)}
+      ```
+
+      ```steps
+      ## Validate every item
+      Pydantic validates each row; one bad row → 422 with its index in `loc` (`["body", "items", 3, "petal_width"]`).
+      ## Cap the batch size
+      `max_length=100` protects memory and latency. Larger workloads go to async jobs.
+      ## Vectorise
+      Build one `(n, features)` array and call the model once.
+      ## Preserve order
+      Response item *i* corresponds to request item *i*.
+      ```
+
+      ```playground
+      GET /benchmark
+      ---
+      import time
+      from contextlib import asynccontextmanager
+      import numpy as np
+      from fastapi import FastAPI, Request
+      from sklearn.datasets import load_iris
+      from sklearn.linear_model import LogisticRegression
+
+      @asynccontextmanager
+      async def lifespan(app):
+          X, y = load_iris(return_X_y=True)
+          app.state.model = LogisticRegression(max_iter=1000).fit(X, y)
+          yield
+
+      app = FastAPI(lifespan=lifespan)
+
+      @app.get("/benchmark")
+      def benchmark(request: Request, n: int = 2000):
+          model = request.app.state.model
+          rows = np.random.default_rng(0).uniform(0.5, 7, size=(n, 4))
+          t = time.perf_counter()
+          for r in rows:
+              model.predict_proba(r.reshape(1, -1))     # one call per row
+          loop_ms = (time.perf_counter() - t) * 1000
+          t = time.perf_counter()
+          model.predict_proba(rows)                     # one vectorised call
+          vec_ms = (time.perf_counter() - t) * 1000
+          return {"rows": n, "loop_ms": round(loop_ms, 1), "vectorised_ms": round(vec_ms, 2),
+                  "speedup": round(loop_ms / max(vec_ms, 0.001))}
+      ```
+
+      ## Scoring uploaded CSV files
+
+      Analysts often have a spreadsheet, not JSON. Accept a CSV, validate columns, score every row
+      and stream back a CSV with a `prediction` column:
+
+      ```python
+      import io
+      import pandas as pd
+      from fastapi.responses import StreamingResponse
+
+      FEATURES = ["sepal_length", "sepal_width", "petal_length", "petal_width"]
+
+      @app.post("/datasets/score")
+      async def score_csv(file: UploadFile, request: Request):
+          raw = await file.read(5 * 1024 * 1024 + 1)
+          if len(raw) > 5 * 1024 * 1024:
+              raise HTTPException(413, "CSV too large (5 MB max)")
+          try:
+              df = pd.read_csv(io.BytesIO(raw))
+          except Exception:
+              raise HTTPException(400, "Could not parse CSV")
+          missing = [c for c in FEATURES if c not in df.columns]
+          if missing:
+              raise HTTPException(400, f"Missing columns: {missing}")
+
+          proba = await run_in_threadpool(request.app.state.model.predict_proba, df[FEATURES].to_numpy())
+          df["prediction"] = [CLASSES[int(p.argmax())] for p in proba]
+
+          buf = io.StringIO()
+          df.to_csv(buf, index=False)
+          buf.seek(0)
+          return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv",
+                                   headers={"Content-Disposition": "attachment; filename=scored.csv"})
+      ```
+
+      ## When the batch is huge: async jobs
+
+      A 2 GB file or 10 million rows doesn't belong in a request/response cycle:
+
+      ```steps
+      ## Upload to object storage
+      Client uploads to S3 (presigned URL) and calls `POST /batch-jobs {"input": "s3://..."}`.
+      ## Queue the job
+      API returns **202** with a job id; a Celery worker (module 8) processes the file in chunks.
+      ## Write results
+      Worker writes `s3://.../output.parquet` and marks the job `done`.
+      ## Notify
+      Client polls `GET /batch-jobs/{id}` or receives a webhook.
+      ```
+
+      | Batch size | Approach |
+      |---|---|
+      | 1 – 100 rows | synchronous `/predict/batch` |
+      | 100 – ~100k rows | CSV upload endpoint (streamed response) or a background job |
+      | millions of rows | async job + object storage + worker (or Spark/Dask jobs) |
+
+      ```check
+      Q: A client sends 5 000 rows to /predict/batch, whose limit is 100. What should happen?
+      - Silently score the first 100
+      * Reject with 422 (validation) and point them to the async batch-job API
+      - Return 500
+      - Score them all synchronously
+      > Explicit limits protect latency and memory; big jobs go async.
+      ```
+
+      ```flashcards
+      Vectorised inference :: One model call over an (n, features) array
+      max_length on list :: Caps batch size with automatic 422
+      Order preservation :: Output i corresponds to input i
+      CSV scoring :: Upload CSV, validate columns, return CSV with predictions
+      Async batch job :: 202 + job id + worker for very large inputs
+      ```
+
+    quiz:
+      - q: "Why is batch inference faster than many single predictions?"
+        options: ["Smaller JSON", "One vectorised model call over an array avoids per-call overhead", "Batches skip validation", "It uses GPUs only"]
+        answer: 1
+        explain: "Numpy/sklearn are optimised for arrays."
+      - q: "How do you cap the batch size with Pydantic?"
+        options: ["items: list[X] = Field(min_length=1, max_length=100)", "A middleware", "Check in the client", "It's impossible"]
+        answer: 0
+        explain: "Violations produce 422 automatically."
+      - q: "Row 3 of a batch has a negative feature. What does the 422 `loc` look like?"
+        options: ["['body']", "['body', 'items', 3, 'petal_width']", "['query', 3]", "No location"]
+        answer: 1
+        explain: "Pydantic reports the exact index and field."
+      - q: "What must a batch response guarantee about ordering?"
+        options: ["Sorted by class", "Output i corresponds to input i", "Random order", "Alphabetical"]
+        answer: 1
+        explain: "Clients match results by position."
+      - q: "A CSV upload is missing a required feature column. Best response?"
+        options: ["500", "400 with the missing column names", "200 with nulls", "404"]
+        answer: 1
+        explain: "Tell the client exactly what's wrong."
+      - q: "Which response type returns a generated CSV file?"
+        options: ["JSONResponse", "StreamingResponse with media_type text/csv", "RedirectResponse", "HTMLResponse"]
+        answer: 1
+        explain: "Add Content-Disposition for a download."
+      - q: "How should 10 million rows be scored?"
+        options: ["One HTTP request", "An async batch job with a worker and object storage", "The /predict endpoint in a loop", "In the browser"]
+        answer: 1
+        explain: "Don't hold an HTTP request for hours."
+      - q: "Why use run_in_threadpool for pandas/sklearn work in an async endpoint?"
+        options: ["Required syntax", "So CPU work doesn't block the event loop", "To enable GPUs", "Faster imports"]
+        answer: 1
+        explain: "Offload blocking work."
+      - q: "What protects a CSV endpoint from huge uploads?"
+        options: ["Nothing", "Reading at most a size limit (and limits at the proxy) → 413", "Using JSON", "Gzip"]
+        answer: 1
+        explain: "Enforce size limits."
+      - q: "Which shape does a model expect for n samples with 4 features?"
+        options: ["(4,)", "(n, 4)", "(4, n)", "(1,)"]
+        answer: 1
+        explain: "Rows are samples, columns are features."
+
+  - slug: data-pipeline-apis
+    title: Data-Pipeline APIs
+    summary: Ingest, validate, transform, aggregate and export data — with row-level errors and streaming.
+    minutes: 22
+    content: |
+      # Data-pipeline APIs 🔄📊
+
+      Data teams increasingly expose pipelines as APIs: "upload this file and get a cleaned dataset",
+      "give me daily aggregates", "trigger the nightly feature build". FastAPI + Pydantic + pandas is
+      a natural fit.
+
+      ```steps
+      ## Ingest
+      Accept data: JSON records, CSV/Excel/Parquet uploads, or a pointer to object storage.
+      ## Validate
+      Check schema and every row; report **which** rows failed and **why**.
+      ## Transform
+      Clean, enrich, aggregate (pandas / polars / SQL).
+      ## Persist or export
+      Save to a database/warehouse, or stream the result back (CSV, JSON lines, Parquet).
+      ## Observe
+      Return a summary: rows in, rows out, rejected rows, duration.
+      ```
+
+      ## Row-level validation with Pydantic
+
+      ```python
+      from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+
+      class SaleRow(BaseModel):
+          date: dt.date
+          store_id: int = Field(gt=0)
+          product: str = Field(min_length=1)
+          quantity: int = Field(ge=0)
+          unit_price: float = Field(ge=0)
+
+      @app.post("/sales/ingest")
+      def ingest(rows: list[dict]):
+          good, errors = [], []
+          for i, raw in enumerate(rows):
+              try:
+                  good.append(SaleRow.model_validate(raw))
+              except ValidationError as e:
+                  errors.append({"row": i, "errors": e.errors(include_url=False)})
+          save_rows(good)
+          return {"accepted": len(good), "rejected": len(errors), "errors": errors[:50]}
+      ```
+
+      Accepting the good rows and reporting the bad ones (instead of failing everything) is often
+      what data users want — but make it explicit, e.g. `?mode=strict|lenient`.
+
+      ## Summaries and profiling a CSV
+
+      ```python
+      @app.post("/datasets/summary")
+      async def summary(file: UploadFile):
+          df = pd.read_csv(io.BytesIO(await file.read()))
+          numeric = df.select_dtypes("number")
+          return {
+              "rows": int(len(df)),
+              "columns": list(df.columns),
+              "missing": {c: int(n) for c, n in df.isna().sum().items()},
+              "means": {c: round(float(v), 4) for c, v in numeric.mean().items()},
+          }
+      ```
+
+      ```warning
+      numpy/pandas types (`np.int64`, `np.float64`, `NaN`) are **not JSON-serialisable** as-is.
+      Convert with `int()` / `float()`, and replace NaN with `None`.
+      ```
+
+      ```playground
+      POST /sales/ingest
+      [{"date": "2025-06-01", "store_id": 1, "product": "tea", "quantity": 3, "unit_price": 2.5},
+       {"date": "2025-06-01", "store_id": 2, "product": "coffee", "quantity": 2, "unit_price": 3.0},
+       {"date": "not-a-date", "store_id": 1, "product": "tea", "quantity": 1, "unit_price": 2.5},
+       {"date": "2025-06-02", "store_id": 1, "product": "cake", "quantity": -4, "unit_price": 4.0},
+       {"date": "2025-06-02", "store_id": 1, "product": "tea", "quantity": 5, "unit_price": 2.5}]
+      ---
+      import datetime as dt
+      import pandas as pd
+      from fastapi import FastAPI
+      from pydantic import BaseModel, Field, ValidationError
+
+      class SaleRow(BaseModel):
+          date: dt.date
+          store_id: int = Field(gt=0)
+          product: str = Field(min_length=1)
+          quantity: int = Field(ge=0)
+          unit_price: float = Field(ge=0)
+
+      app = FastAPI()
+
+      @app.post("/sales/ingest")
+      def ingest(rows: list[dict]):
+          good, errors = [], []
+          for i, raw in enumerate(rows):
+              try:
+                  good.append(SaleRow.model_validate(raw).model_dump())
+              except ValidationError as e:
+                  errors.append({"row": i, "problems": [f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors()]})
+          df = pd.DataFrame(good)
+          df["revenue"] = df["quantity"] * df["unit_price"]
+          by_product = df.groupby("product")["revenue"].sum().round(2)
+          return {"accepted": len(good), "rejected": len(errors), "errors": errors,
+                  "revenue_by_product": {k: float(v) for k, v in by_product.items()}}
+      ```
+
+      ## Aggregation endpoints
+
+      ```python
+      @app.get("/sales/daily")
+      def daily(start: dt.date, end: dt.date, store_id: int | None = None, db: DbSession = ...):
+          if end < start:
+              raise HTTPException(422, "end must be after start")
+          if (end - start).days > 366:
+              raise HTTPException(422, "max range is one year")
+          stmt = (select(Sale.date, func.sum(Sale.quantity * Sale.unit_price).label("revenue"))
+                  .where(Sale.date.between(start, end))
+                  .group_by(Sale.date).order_by(Sale.date))
+          ...
+      ```
+
+      Push aggregation **into the database** (`GROUP BY`) instead of loading millions of rows into
+      pandas — the DB is built for it.
+
+      ## Streaming large exports
+
+      ```python
+      @app.get("/sales/export.jsonl")
+      def export_jsonl(db: DbSession):
+          def gen():
+              for row in db.execute(select(Sale).execution_options(yield_per=1000)).scalars():
+                  yield SaleOut.model_validate(row).model_dump_json() + "\n"
+          return StreamingResponse(gen(), media_type="application/x-ndjson")
+      ```
+
+      `yield_per` fetches rows in chunks, so memory stays flat even for huge tables. **JSON Lines**
+      (one JSON object per line) is easy to stream and to consume line by line.
+
+      ## Triggering pipelines
+
+      | Need | Pattern |
+      |---|---|
+      | quick transform (< few s) | synchronous endpoint |
+      | longer pipeline run | `POST /pipelines/{name}/runs` → 202 + run id → worker/orchestrator |
+      | scheduled | Celery Beat, cron, or an orchestrator (Airflow, Prefect, Dagster) calling your API |
+      | idempotent re-runs | accept a `run_date` / idempotency key so retries don't duplicate data |
+
+      ```check
+      Q: 3 of 10 000 uploaded rows are invalid. What's usually the most helpful API behaviour (in lenient mode)?
+      - Reject the whole file with a generic 400
+      * Accept the valid rows and report each rejected row index with its validation errors
+      - Silently drop the invalid rows
+      - Return 500
+      > Row-level errors make data problems fixable.
+      ```
+
+      ```flashcards
+      Row-level validation :: Validate each record and collect per-row errors
+      Lenient vs strict mode :: Accept good rows vs reject the whole batch
+      numpy types :: Convert np.int64/np.float64/NaN before returning JSON
+      GROUP BY in the DB :: Aggregate where the data lives
+      JSON Lines :: One JSON object per line — great for streaming
+      yield_per :: Stream ORM rows in chunks with constant memory
+      ```
+
+    quiz:
+      - q: "Why collect per-row validation errors in an ingest API?"
+        options: ["Speed", "So users can fix exactly the rows that failed", "Pydantic requires it", "To hide errors"]
+        answer: 1
+        explain: "Actionable feedback."
+      - q: "What's a common problem when returning pandas results as JSON?"
+        options: ["Too fast", "numpy types and NaN aren't JSON-serialisable", "Columns are sorted", "Strings are escaped"]
+        answer: 1
+        explain: "Convert with int()/float() and NaN → None."
+      - q: "Where should heavy aggregations over millions of rows run?"
+        options: ["In the browser", "In the database with GROUP BY", "In a Python loop", "In middleware"]
+        answer: 1
+        explain: "Move computation to the data."
+      - q: "What format is ideal for streaming many records?"
+        options: ["One giant JSON array built in memory", "JSON Lines (NDJSON)", "XML", "YAML"]
+        answer: 1
+        explain: "Producers and consumers can work line by line."
+      - q: "What does `execution_options(yield_per=1000)` do?"
+        options: ["Limits results to 1000", "Fetches rows in chunks of 1000 to keep memory flat", "Caches results", "Retries 1000 times"]
+        answer: 1
+        explain: "Streaming from the DB."
+      - q: "A pipeline run takes 20 minutes. API design?"
+        options: ["Synchronous endpoint", "202 + run id; work done by a worker/orchestrator", "WebSocket only", "Return 504"]
+        answer: 1
+        explain: "Never hold a request that long."
+      - q: "Why accept a run_date or idempotency key when triggering pipelines?"
+        options: ["Logging", "Retries don't create duplicate data", "Speed", "Required by FastAPI"]
+        answer: 1
+        explain: "Safe re-runs."
+      - q: "Which tools commonly orchestrate scheduled data pipelines?"
+        options: ["Airflow, Prefect, Dagster", "Uvicorn, Gunicorn", "Pydantic, attrs", "pytest, coverage"]
+        answer: 0
+        explain: "They can call your API endpoints."
+      - q: "An aggregation endpoint accepts any date range. What risk?"
+        options: ["None", "Unbounded ranges can overload the database — cap them", "Dates can't be validated", "CORS"]
+        answer: 1
+        explain: "Validate and limit ranges."
+      - q: "Which Pydantic call validates a raw dict row?"
+        options: ["SaleRow(raw).check()", "SaleRow.model_validate(raw)", "SaleRow.parse(raw)", "validate(raw)"]
+        answer: 1
+        explain: "Raises ValidationError on bad data."
+
+  - slug: ml-in-production
+    title: ML in Production
+    summary: Model versioning, registries, safe rollouts, prediction logging, drift detection and monitoring.
+    minutes: 20
+    content: |
+      # ML in production 🧭
+
+      A model API that works on day 1 can be quietly wrong on day 90. Production ML adds three
+      concerns on top of normal API engineering: **versioning**, **safe rollout** and
+      **monitoring the data and predictions**.
+
+      ## 1. Versioning models
+
+      ```text
+      artifacts/
+      ├── iris/1.0.0/model.joblib   + metadata.json (features, metrics, training data hash, date)
+      ├── iris/1.1.0/model.joblib
+      └── iris/2.0.0/model.joblib   # breaking: new feature added
+      ```
+
+      - Use **semantic versions**: patch = retrain on fresh data, minor = better model same inputs,
+        major = input/output contract changes (→ new API version `/v2/predict`).
+      - Store artifacts in a **model registry** (MLflow, SageMaker, Vertex AI, W&B) or object
+        storage; the API loads `MODEL_VERSION` from settings.
+      - Return `model_version` in every response and log it with every prediction.
+
+      ## 2. Safe rollouts
+
+      ```steps
+      ## Shadow deployment
+      New model receives a copy of live traffic; its predictions are logged but never returned. Compare offline.
+      ## Canary
+      Send 5% of real traffic to the new model; watch error rates, latency and business metrics.
+      ## A/B test
+      Split users between models to measure impact on outcomes (conversions, accuracy vs labels).
+      ## Rollback
+      Keep the previous version loadable; switching back is a config change, not a redeploy.
+      ```
+
+      ```python
+      @asynccontextmanager
+      async def lifespan(app):
+          app.state.models = {
+              "1.0.0": joblib.load("artifacts/iris/1.0.0/model.joblib"),
+              "1.1.0": joblib.load("artifacts/iris/1.1.0/model.joblib"),
+          }
+          yield
+
+      def choose_version(user_id: str) -> str:
+          # deterministic canary: the same user always gets the same model
+          return "1.1.0" if int(hashlib.sha256(user_id.encode()).hexdigest(), 16) % 100 < 5 else "1.0.0"
+      ```
+
+      ## 3. Log predictions
+
+      You can't monitor what you don't record. Log inputs, outputs, version, latency and a request
+      id — ideally asynchronously (background task or queue) to a table/warehouse:
+
+      ```python
+      @app.post("/predict")
+      def predict(f: IrisFeatures, request: Request, background: BackgroundTasks):
+          t = time.perf_counter()
+          result = run_model(request.app.state.model, f)
+          background.add_task(log_prediction, {
+              "request_id": request.state.request_id, "features": f.model_dump(),
+              "prediction": result.prediction, "version": result.model_version,
+              "latency_ms": (time.perf_counter() - t) * 1000,
+          })
+          return result
+      ```
+
+      When ground-truth labels arrive later (did the customer churn?), join them with the logs to
+      measure real accuracy.
+
+      ## 4. Monitoring
+
+      | Signal | What it catches | How |
+      |---|---|---|
+      | latency, error rate, throughput | system problems | Prometheus metrics (module 10) |
+      | **prediction distribution** | model suddenly predicts 90% "virginica" | counters per class |
+      | **data drift** | inputs no longer look like training data | compare feature distributions (PSI, KS test) |
+      | **concept drift** | relationship input→label changed | accuracy on fresh labels |
+      | input validation failures | upstream schema changes | count 422s per field |
+
+      ```playground
+      GET /drift
+      ---
+      import numpy as np
+      from fastapi import FastAPI
+
+      app = FastAPI()
+      rng = np.random.default_rng(42)
+      TRAINING_PETAL_LENGTH = rng.normal(3.8, 1.7, 5000)          # what the model saw
+      LIVE_TODAY = rng.normal(5.4, 1.2, 800)                       # what production sends now
+
+      def psi(expected, actual, bins=10):
+          """Population Stability Index: <0.1 stable, 0.1-0.25 moderate, >0.25 significant drift."""
+          edges = np.quantile(expected, np.linspace(0, 1, bins + 1))
+          edges[0], edges[-1] = -np.inf, np.inf
+          e = np.histogram(expected, edges)[0] / len(expected)
+          a = np.histogram(actual, edges)[0] / len(actual)
+          e, a = np.clip(e, 1e-6, None), np.clip(a, 1e-6, None)
+          return float(np.sum((a - e) * np.log(a / e)))
+
+      @app.get("/drift")
+      def drift():
+          score = psi(TRAINING_PETAL_LENGTH, LIVE_TODAY)
+          level = "stable" if score < 0.1 else "moderate" if score < 0.25 else "significant"
+          return {"feature": "petal_length", "psi": round(score, 3), "drift": level,
+                  "training_mean": round(float(TRAINING_PETAL_LENGTH.mean()), 2),
+                  "live_mean": round(float(LIVE_TODAY.mean()), 2)}
+      ```
+
+      ```tip
+      Change the live mean `5.4` to `3.8` and run again — the PSI drops and drift becomes "stable".
+      ```
+
+      A simple first step: expose counters (`total_predictions`, `predictions_by_class`) from the API
+      and alert when the distribution moves far from its usual shape.
+
+      ## 5. Reproducibility checklist
+
+      - Pin library versions (`scikit-learn==1.5.x`) — pickles can break across versions.
+      - Store training data snapshot hash, code commit and metrics next to the artifact.
+      - Load artifacts by explicit version from config; never "latest" in production.
+      - Smoke-test the model at startup (predict on a known sample; fail fast if wrong).
+
+      ```check
+      Q: Accuracy on labelled data drops slowly over months although no code changed. What is this most likely?
+      - A memory leak
+      * Data or concept drift — the world changed; monitor inputs/predictions and retrain
+      - A CORS issue
+      - Too many workers
+      > Models decay as the data distribution moves away from training.
+      ```
+
+      ```flashcards
+      Model registry :: Central store of versioned model artifacts and metadata
+      Shadow deployment :: New model sees live traffic but its output isn't used
+      Canary :: Small % of real traffic goes to the new model
+      Data drift :: Input feature distribution changes vs training
+      Concept drift :: The input → label relationship changes
+      PSI :: Population Stability Index, a drift score
+      Prediction logging :: Record inputs/outputs/version for monitoring and evaluation
+      ```
+
+    quiz:
+      - q: "Why return model_version in every prediction?"
+        options: ["Decoration", "Traceability and debugging across rollouts", "HTTP requires it", "Caching"]
+        answer: 1
+        explain: "You must know which model produced which output."
+      - q: "What's a shadow deployment?"
+        options: ["Deploying at night", "The new model gets live traffic copies but its predictions aren't returned to users", "A hidden endpoint", "A backup database"]
+        answer: 1
+        explain: "Zero-risk comparison."
+      - q: "What's a canary release?"
+        options: ["100% switch", "A small percentage of real traffic goes to the new model first", "A test suite", "A logging tool"]
+        answer: 1
+        explain: "Limit blast radius."
+      - q: "What is data drift?"
+        options: ["Model weights changing", "Live input distributions moving away from training data", "Clock skew", "Network latency"]
+        answer: 1
+        explain: "Compare distributions (PSI, KS)."
+      - q: "What is concept drift?"
+        options: ["Renamed features", "The relationship between inputs and the target changes", "A slower model", "A new Python version"]
+        answer: 1
+        explain: "Detected via accuracy on fresh labels."
+      - q: "A PSI of 0.4 indicates..."
+        options: ["No drift", "Significant drift", "Perfect model", "An error"]
+        answer: 1
+        explain: ">0.25 is generally considered significant."
+      - q: "Why should prediction logging happen asynchronously?"
+        options: ["It's required", "So logging doesn't add latency to the response", "To lose logs", "For security"]
+        answer: 1
+        explain: "Background task or queue."
+      - q: "Why pin scikit-learn versions in production?"
+        options: ["Licensing", "Pickled models can break or behave differently across versions", "Speed", "Smaller images"]
+        answer: 1
+        explain: "Reproducibility."
+      - q: "A new model requires an extra input feature. Versioning?"
+        options: ["Patch version", "Major version — and a new API version like /v2/predict", "No change", "Minor version"]
+        answer: 1
+        explain: "The contract changed."
+      - q: "What makes rollback easy?"
+        options: ["Deleting old models", "Keeping previous versions loadable and selected via config", "Retraining", "Restarting Redis"]
+        answer: 1
+        explain: "Rollback should be a config change."
+
+project:
+  title: Iris Prediction Service
+  summary: A production-style ML API — model loaded at startup, validated real-time and batch predictions, CSV data endpoints and prediction metrics.
+  deliverable: Upload a single `main.py` file.
+  entrypoint: main.py
+  pass_mark: 70
+  brief: |
+    ## 🌸 The mission
+
+    Your data-science team has an Iris classifier. Ship it as a **prediction service** other teams
+    can rely on. Libraries available in the grader: `scikit-learn`, `numpy`, `pandas`, `joblib`.
+
+    Train a model at startup with `sklearn.datasets.load_iris` (e.g. `LogisticRegression(max_iter=1000)`)
+    — in real life you'd `joblib.load` an artifact instead.
+
+    Feature names (in this order): `sepal_length`, `sepal_width`, `petal_length`, `petal_width`.
+    Classes: `["setosa", "versicolor", "virginica"]`. Model version: **`"1.0.0"`**.
+
+    ## 1. Startup
+    Load/train the model in a **`lifespan`** handler and keep it on **`app.state`**.
+
+    ## 2. `GET /model/info`
+    `{"name": "iris-classifier", "version": "1.0.0", "features": [...4 names...], "classes": [...3...]}`
+
+    ## 3. `POST /predict`
+    Body: the 4 features, each a float **> 0 and ≤ 10** (missing/invalid → **422**).
+    Response: `{"prediction": "<class>", "probabilities": {"setosa": p, "versicolor": p, "virginica": p}, "model_version": "1.0.0"}`
+
+    ## 4. `POST /predict/batch`
+    Body: `{"items": [<features>, ...]}` with **1–100** items (else **422**).
+    Response: `{"predictions": [<prediction objects in input order>], "count": n}`. Use one vectorised model call.
+
+    ## 5. `POST /datasets/summary` (multipart field `file`)
+    A CSV with at least the 4 feature columns → `{"rows": n, "columns": [...], "means": {"<feature>": mean, ...}}`
+    (means of the 4 feature columns). Missing feature columns or unparsable file → **400**.
+
+    ## 6. `POST /datasets/score` (multipart field `file`)
+    Same CSV input → returns a **CSV** (`text/csv`) with all original columns plus a `prediction` column.
+    (Scoring CSVs does **not** count towards prediction metrics.)
+
+    ## 7. `GET /metrics/predictions`
+    `{"total_predictions": n, "by_class": {"setosa": n, "versicolor": n, "virginica": n}}` — counting every
+    successful prediction from `/predict` and `/predict/batch`.
+
+    ## 🏁 Grading
+    The grader sends clearly separable flowers (a textbook setosa, versicolor and virginica). Pass mark **70**.
+  criteria:
+    - id: startup
+      title: "Model loaded in lifespan onto app.state"
+      type: static
+      category: Serving
+      points: 10
+      patterns: ['lifespan', 'app\.state']
+      any: ['sklearn', 'joblib']
+    - id: info
+      title: "GET /model/info describes the model"
+      type: http
+      category: Serving
+      points: 5
+      steps:
+        - path: /model/info
+          expect: {status: 200, json: {name: iris-classifier, version: "1.0.0", classes: [setosa, versicolor, virginica], features: [sepal_length, sepal_width, petal_length, petal_width]}}
+    - id: predict-setosa
+      title: "POST /predict returns class, probabilities and version"
+      type: http
+      category: Real-time inference
+      points: 15
+      steps:
+        - method: POST
+          path: /predict
+          json: {sepal_length: 5.1, sepal_width: 3.5, petal_length: 1.4, petal_width: 0.2}
+          expect: {status: 200, keys: [prediction, probabilities, model_version], json: {prediction: setosa, model_version: "1.0.0"}}
+    - id: predict-others
+      title: "Correct predictions for versicolor and virginica"
+      type: http
+      category: Real-time inference
+      points: 10
+      steps:
+        - method: POST
+          path: /predict
+          json: {sepal_length: 5.9, sepal_width: 3.0, petal_length: 4.2, petal_width: 1.5}
+          expect: {status: 200, json: {prediction: versicolor}}
+        - method: POST
+          path: /predict
+          json: {sepal_length: 6.7, sepal_width: 3.0, petal_length: 5.2, petal_width: 2.3}
+          expect: {status: 200, json: {prediction: virginica}}
+    - id: validation
+      title: "Invalid features → 422"
+      type: http
+      category: Validation
+      points: 10
+      steps:
+        - method: POST
+          path: /predict
+          json: {sepal_length: 5.1, sepal_width: 3.5, petal_length: 1.4, petal_width: -0.2}
+          expect: {status: 422}
+        - method: POST
+          path: /predict
+          json: {sepal_length: 5.1, sepal_width: 3.5}
+          expect: {status: 422}
+        - method: POST
+          path: /predict
+          json: {sepal_length: 50, sepal_width: 3.5, petal_length: 1.4, petal_width: 0.2}
+          expect: {status: 422}
+    - id: batch
+      title: "Batch predictions in order, with 1–100 item limits"
+      type: http
+      category: Batch inference
+      points: 15
+      steps:
+        - method: POST
+          path: /predict/batch
+          json:
+            items:
+              - {sepal_length: 5.1, sepal_width: 3.5, petal_length: 1.4, petal_width: 0.2}
+              - {sepal_length: 6.7, sepal_width: 3.0, petal_length: 5.2, petal_width: 2.3}
+              - {sepal_length: 5.0, sepal_width: 3.4, petal_length: 1.5, petal_width: 0.2}
+          expect: {status: 200, json: {count: 3}, paths: {"predictions.0.prediction": setosa, "predictions.1.prediction": virginica, "predictions.2.prediction": setosa}}
+        - method: POST
+          path: /predict/batch
+          json: {items: []}
+          expect: {status: 422}
+        - method: POST
+          path: /predict/batch
+          json: {items: [{sepal_length: 5.1, sepal_width: 3.5, petal_length: 1.4, petal_width: 0.2}]}
+          expand: {items: 101}
+          expect: {status: 422}
+    - id: summary
+      title: "POST /datasets/summary profiles an uploaded CSV"
+      type: http
+      category: Data pipelines
+      points: 10
+      steps:
+        - method: POST
+          path: /datasets/summary
+          files:
+            file:
+              filename: flowers.csv
+              content_type: text/csv
+              content: |
+                sepal_length,sepal_width,petal_length,petal_width,species
+                5.1,3.5,1.4,0.2,setosa
+                6.7,3.0,5.2,2.3,virginica
+                5.9,3.0,4.2,1.5,versicolor
+          expect: {status: 200, json: {rows: 3, means: {petal_length: 3.6, sepal_width: 3.1666666667}}}
+    - id: bad-csv
+      title: "CSV missing feature columns → 400"
+      type: http
+      category: Data pipelines
+      points: 5
+      steps:
+        - method: POST
+          path: /datasets/summary
+          files:
+            file:
+              filename: bad.csv
+              content_type: text/csv
+              content: |
+                height,weight
+                1,2
+          expect: {status: 400}
+    - id: score
+      title: "POST /datasets/score returns a CSV with predictions"
+      type: http
+      category: Data pipelines
+      points: 10
+      steps:
+        - method: POST
+          path: /datasets/score
+          files:
+            file:
+              filename: flowers.csv
+              content_type: text/csv
+              content: |
+                sepal_length,sepal_width,petal_length,petal_width
+                5.1,3.5,1.4,0.2
+                6.7,3.0,5.2,2.3
+          expect: {status: 200, header_equals: {content-type: text/csv}, contains: prediction}
+    - id: metrics
+      title: "Prediction metrics count every prediction by class"
+      type: http
+      category: Monitoring
+      points: 10
+      steps:
+        - path: /metrics/predictions
+          expect: {status: 200, json: {total_predictions: 6, by_class: {setosa: 3, versicolor: 1, virginica: 2}}}

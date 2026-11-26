@@ -1,0 +1,1017 @@
+slug: administration
+title: Linux Administration Essentials
+subtitle: Shell environment, storage and filesystems, troubleshooting, performance monitoring, security hardening and how containers use Linux
+icon: shield-check
+color: "#22d38a"
+description: >
+  Pull everything together as a Linux administrator. Configure the shell environment and startup
+  files, manage disks, filesystems, mounts and swap, troubleshoot methodically with logs, measure
+  performance with the USE method, harden a server, and understand the kernel features — namespaces
+  and cgroups — that make containers work.
+outcomes:
+  - Configure PATH, startup files, aliases and environment for users and services
+  - Inspect disks, create and mount filesystems, and edit fstab safely
+  - Troubleshoot boot, service, disk, network and permission problems methodically
+  - Diagnose CPU, memory, disk and network bottlenecks with the USE method
+  - Apply a practical server hardening checklist
+  - Explain namespaces and cgroups and inspect them from the shell
+
+sections:
+  - slug: shell-environment
+    title: Shell Environment & Startup Files
+    summary: PATH, login vs interactive shells, .bashrc/.profile, aliases, prompts, and environment for services.
+    minutes: 20
+    content: |
+      # Shell environment & startup files 🏠
+
+      ```definition
+      When bash starts, it reads **startup files** that set variables, aliases and functions. Which
+      files depend on the shell type: a **login shell** (SSH login, `bash -l`) reads `/etc/profile` then
+      the first of `~/.bash_profile`, `~/.bash_login`, `~/.profile`; an **interactive non-login shell**
+      (a new terminal tab) reads `~/.bashrc`. Scripts (non-interactive) read **neither**.
+      ```
+
+      ```diagram
+      flowchart TD
+        S[bash starts] --> L{login shell?}
+        L -->|yes| P["/etc/profile → ~/.bash_profile (or ~/.profile)"]
+        P --> R["usually sources ~/.bashrc"]
+        L -->|no| I{interactive?}
+        I -->|yes| B["~/.bashrc"]
+        I -->|no: script| N["nothing (only BASH_ENV if set)"]
+      ```
+
+      | File | Put here |
+      |---|---|
+      | `~/.profile` / `~/.bash_profile` | environment variables (`PATH`, `EDITOR`), run once per login |
+      | `~/.bashrc` | aliases, functions, prompt, shell options — every interactive shell |
+      | `/etc/profile.d/*.sh` | system-wide additions for all users |
+      | `/etc/environment` | simple `KEY=value` pairs (no shell syntax) |
+
+      ## PATH
+
+      ```definition
+      `PATH` is a colon-separated list of directories searched, **in order**, for commands. Prepend to
+      take priority (`PATH="$HOME/.local/bin:$PATH"`), append for fallback. `hash -r` clears bash's
+      cache of command locations after you move things around.
+      ```
+
+      ```bash-run
+      echo "$PATH" | tr ':' '\n' | nl
+      mkdir -p "$HOME/bin"
+      printf '#!/bin/sh\necho "my own tool"\n' > "$HOME/bin/mytool"; chmod +x "$HOME/bin/mytool"
+      mytool 2>/dev/null || echo "not found yet"
+      export PATH="$HOME/bin:$PATH"
+      mytool; type mytool
+      ```
+
+      ## Aliases, functions and the prompt
+
+      ```bash
+      # ~/.bashrc
+      alias ll='ls -alh'
+      alias gs='git status'
+      alias rm='rm -I'                     # safer
+      mkcd() { mkdir -p "$1" && cd "$1"; }
+      export EDITOR=vim
+      HISTSIZE=10000; HISTCONTROL=ignoredups:erasedups
+      shopt -s histappend globstar
+      PS1='\u@\h:\w\$ '                     # user@host:cwd$
+      ```
+
+      After editing, apply with `source ~/.bashrc` (or open a new terminal).
+
+      ## Environment for services
+
+      Services don't read your dotfiles. Give them environment explicitly: `Environment=` /
+      `EnvironmentFile=` in systemd units, variables at the top of crontabs, or a wrapper script.
+
+      ```bash-run
+      env -i HOME=/tmp PATH=/usr/bin:/bin bash -c 'echo "clean env has $(env | wc -l) variables"'
+      env | wc -l | xargs echo "this shell has variables:"
+      printenv HOME SHELL
+      ```
+
+      ```check
+      Q: An alias you added to ~/.profile isn't available in new terminal tabs. Why?
+      - Aliases must be in /etc
+      * New tabs are usually interactive NON-login shells, which read ~/.bashrc
+      - You need to reboot
+      - Aliases only work in scripts
+      > Put aliases in ~/.bashrc.
+      ```
+
+    quiz:
+      - q: "A new terminal tab typically starts..."
+        options: ["A login shell", "An interactive non-login shell reading ~/.bashrc", "A script", "No shell"]
+        answer: 1
+        explain: "Desktop terminals usually."
+      - q: "Aliases and the prompt belong in..."
+        options: ["~/.profile", "~/.bashrc", "/etc/environment", "/etc/hosts"]
+        answer: 1
+        explain: "Interactive settings."
+      - q: "Do scripts read ~/.bashrc?"
+        options: ["Yes", "No (non-interactive)", "Only as root", "Only with a shebang"]
+        answer: 1
+        explain: "Don't rely on your aliases in scripts."
+      - q: "Give ~/bin priority over system commands..."
+        options: ["PATH=\"$PATH:$HOME/bin\"", "PATH=\"$HOME/bin:$PATH\"", "export ~/bin", "alias PATH"]
+        answer: 1
+        explain: "Searched left to right."
+      - q: "Apply .bashrc changes to the current shell..."
+        options: ["bash .bashrc", "source ~/.bashrc", "chmod +x .bashrc", "reboot"]
+        answer: 1
+        explain: "Runs it in this shell."
+      - q: "/etc/profile.d/*.sh is for..."
+        options: ["One user's aliases", "System-wide login environment additions", "Services", "Cron"]
+        answer: 1
+        explain: "Read by /etc/profile."
+      - q: "Give a systemd service an environment variable..."
+        options: ["Add to ~/.bashrc", "Environment= or EnvironmentFile= in the unit", "export before reboot", "/etc/hosts"]
+        answer: 1
+        explain: "Services ignore dotfiles."
+      - q: "`env -i cmd` runs cmd with..."
+        options: ["Interactive mode", "An empty environment", "Inherited environment", "Root privileges"]
+        answer: 1
+        explain: "Useful to reproduce cron issues."
+      - q: "\\w in PS1 shows..."
+        options: ["Weekday", "The current working directory", "The user", "Warnings"]
+        answer: 1
+        explain: "\\u user, \\h host."
+      - q: "After moving a program, bash still runs the old path. Fix..."
+        options: ["reboot", "hash -r", "unset PATH", "source /etc"]
+        answer: 1
+        explain: "Clears the command cache."
+
+  - slug: storage
+    title: Disks, Filesystems & Mounts
+    summary: Block devices and partitions, lsblk/blkid, mkfs, mount and fstab, LVM concepts, swap and disk health.
+    minutes: 24
+    content: |
+      # Disks, filesystems & mounts 💽
+
+      ```definition
+      A **block device** (`/dev/sda`, `/dev/nvme0n1`) is split into **partitions** (`/dev/sda1`). A
+      **filesystem** (ext4, xfs, btrfs) is created on a partition (or LVM volume) with `mkfs`, then
+      **mounted** at a directory to appear in the tree. `/etc/fstab` lists mounts to restore at boot,
+      ideally by **UUID** because device names can change.
+      ```
+
+      ```diagram
+      graph LR
+        D["disk /dev/sdb"] --> P1["partition sdb1"]
+        D --> P2["partition sdb2"]
+        P1 --> F1["ext4 filesystem"] --> M1["mounted at /data"]
+        P2 --> PV["LVM physical volume"] --> VG["volume group vg0"] --> LV["logical volume vg0/logs"] --> F2["xfs"] --> M2["/var/log"]
+      ```
+
+      ```bash-run
+      lsblk 2>/dev/null || echo "(lsblk needs /sys/block — limited in this sandbox)"
+      echo "--- mounted filesystems (type and options):"
+      findmnt -no TARGET,FSTYPE,OPTIONS / 2>/dev/null || grep ' / ' /proc/mounts
+      echo "--- usage:"
+      df -hT / | tail -n 1
+      ```
+
+      ## Adding a new disk — the workflow
+
+      ```steps
+      ## 1. Identify it
+      `lsblk`, `sudo fdisk -l` — find the new, empty device (e.g. `/dev/sdb`). Triple-check the name!
+      ## 2. Partition
+      `sudo parted /dev/sdb --script mklabel gpt mkpart data ext4 0% 100%`
+      ## 3. Create a filesystem
+      `sudo mkfs.ext4 -L data /dev/sdb1`
+      ## 4. Mount it
+      `sudo mkdir -p /data && sudo mount /dev/sdb1 /data`
+      ## 5. Make it permanent
+      Get the UUID with `sudo blkid /dev/sdb1` and add to /etc/fstab, then test with `sudo mount -a`.
+      ```
+
+      ## /etc/fstab
+
+      ```text
+      # <device>                                 <mount>  <type>  <options>          <dump> <pass>
+      UUID=3f2a1c9e-5b7d-4e21-9a0c-1f2e3d4c5b6a  /data    ext4    defaults,noatime   0      2
+      /swapfile                                  none     swap    sw                 0      0
+      ```
+
+      ```warning
+      A wrong fstab line can stop the machine from booting. After editing, always run
+      `sudo mount -a` (and `findmnt --verify`) **before** rebooting; add `nofail` for non-critical disks.
+      ```
+
+      ## Practice: parse fstab and mount tables
+
+      ```bash-run
+      cat > fstab.test <<'EOF'
+      # static file system information
+      UUID=1111-aaaa  /         ext4  errors=remount-ro  0 1
+      UUID=2222-bbbb  /data     xfs   defaults,noatime   0 2
+      /swapfile       none      swap  sw                 0 0
+      EOF
+      awk '!/^#/ && NF >= 4 && $3 != "swap" { printf "%-6s on %-6s (%s)\n", $3, $2, $4 }' fstab.test
+      echo "--- real mounts of type tmpfs here:"
+      awk '$3 == "tmpfs" { print $2 }' /proc/mounts | head -n 3
+      ```
+
+      ## LVM, swap and health
+
+      | Topic | Commands |
+      |---|---|
+      | LVM: grow a volume online | `lvextend -r -L +20G vg0/logs` (`-r` resizes the filesystem too) |
+      | swap file | `fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile` |
+      | inspect swap | `swapon --show`, `free -h` |
+      | disk health | `sudo smartctl -a /dev/sda` |
+      | filesystem check | `fsck` on **unmounted** filesystems only |
+      | who's using a mount | `lsof +f -- /data`, `fuser -vm /data` |
+
+      ```check
+      Q: Why reference disks by UUID in /etc/fstab instead of /dev/sdb1?
+      - UUIDs are shorter
+      * Device names can change between boots (e.g. when disks are added); UUIDs don't
+      - fstab requires UUIDs
+      - UUIDs mount faster
+      > blkid shows a filesystem's UUID.
+      ```
+
+    quiz:
+      - q: "List block devices and partitions as a tree..."
+        options: ["ls /dev", "lsblk", "df -b", "mount -l"]
+        answer: 1
+        explain: "Shows mount points too."
+      - q: "Create an ext4 filesystem on /dev/sdb1..."
+        options: ["mount -t ext4 /dev/sdb1", "mkfs.ext4 /dev/sdb1", "fdisk ext4", "fsck.ext4 -c"]
+        answer: 1
+        explain: "Destroys existing data!"
+      - q: "Which file defines mounts restored at boot?"
+        options: ["/etc/mtab", "/etc/fstab", "/proc/mounts", "/etc/mounts.conf"]
+        answer: 1
+        explain: "Static table."
+      - q: "Test new fstab entries without rebooting..."
+        options: ["reboot", "sudo mount -a", "fsck -A", "systemctl fstab"]
+        answer: 1
+        explain: "Mounts everything listed."
+      - q: "Show a filesystem's UUID..."
+        options: ["blkid", "uuidgen", "lsof", "df -u"]
+        answer: 0
+        explain: "Or lsblk -f."
+      - q: "The 'nofail' mount option..."
+        options: ["Prevents errors on writes", "Lets boot continue if the device is missing", "Disables journaling", "Mounts read-only"]
+        answer: 1
+        explain: "For optional disks."
+      - q: "Grow an LVM logical volume and its filesystem together..."
+        options: ["lvextend -r -L +10G vg/lv", "mkfs -grow", "resize2fs only", "fdisk +10G"]
+        answer: 0
+        explain: "-r resizes the fs."
+      - q: "Run fsck on..."
+        options: ["Mounted filesystems", "Unmounted filesystems", "Swap", "/proc"]
+        answer: 1
+        explain: "Avoid corruption."
+      - q: "`umount /data` says 'target is busy'. Find the culprit..."
+        options: ["lsof +f -- /data or fuser -vm /data", "df -h", "kill -9 1", "rm -rf /data"]
+        answer: 0
+        explain: "Processes with open files."
+      - q: "Permissions for a swap file should be..."
+        options: ["644", "600", "777", "755"]
+        answer: 1
+        explain: "Memory contents may land there."
+
+  - slug: troubleshooting
+    title: Logs & Troubleshooting Methodology
+    summary: A repeatable method, the logs to read, dmesg, and playbooks for disk, service, network and permission problems.
+    minutes: 22
+    content: |
+      # Logs & troubleshooting methodology 🔧
+
+      ```definition
+      Effective troubleshooting is a **loop**: define the symptom precisely, gather evidence (logs,
+      metrics, recent changes), form a **hypothesis**, test it with the smallest safe experiment, fix,
+      verify, and write down what happened. Change one thing at a time.
+      ```
+
+      ```diagram
+      flowchart LR
+        A[Symptom: what exactly fails? since when?] --> B[Evidence: logs, metrics, recent changes]
+        B --> C[Hypothesis]
+        C --> D[Test: smallest safe experiment]
+        D -->|wrong| C
+        D -->|confirmed| E[Fix]
+        E --> F[Verify + document]
+      ```
+
+      ## Where to look
+
+      | Question | Command |
+      |---|---|
+      | what does the service say? | `systemctl status app`, `journalctl -u app -n 100 --no-pager` |
+      | what happened recently system-wide? | `journalctl --since "30 min ago" -p warning` |
+      | kernel messages (OOM killer, disk errors) | `dmesg -T \| tail`, `journalctl -k` |
+      | who logged in / sudo use | `last`, `journalctl _COMM=sudo`, `/var/log/auth.log` |
+      | what changed? | package logs (`/var/log/apt/history.log`), `git log` of config repos |
+
+      ## Playbooks
+
+      | Symptom | Check in this order |
+      |---|---|
+      | "No space left on device" | `df -h` → `df -i` (inodes) → `du -xh --max-depth=1 / \| sort -h` → deleted-but-open files `lsof +L1` |
+      | service won't start | `systemctl status` → `journalctl -u` → run the ExecStart command by hand as the service user → config syntax check (`nginx -t`) → permissions/ports |
+      | can't connect to a service | is it running? → `ss -tlnp` (bound to 127.0.0.1?) → firewall → DNS → `curl -v` from the same host, then remotely |
+      | "Permission denied" | `ls -l` on the file **and every parent directory** → owner/group of the process (`ps -o user`) → SELinux/AppArmor (`dmesg`, `ausearch`) |
+      | machine is slow | `uptime` (load) → `top` (CPU, memory) → `vmstat 1` (swap, iowait) → `iostat -x 1` (disk) |
+      | process killed randomly | `dmesg -T \| grep -i 'killed process'` — the **OOM killer** |
+
+      ```bash-run
+      cat > app.log <<'EOF'
+      2024-05-01T10:00:00Z INFO  starting worker pid=311
+      2024-05-01T10:05:12Z WARN  queue depth 950/1000
+      2024-05-01T10:06:40Z ERROR failed to write /var/lib/app/state: No space left on device
+      2024-05-01T10:06:41Z ERROR failed to write /var/lib/app/state: No space left on device
+      2024-05-01T10:07:02Z ERROR db timeout after 5000ms
+      2024-05-01T10:08:00Z INFO  shutting down (SIGTERM)
+      EOF
+      echo "--- error summary (message with timestamps/numbers normalised):"
+      grep ERROR app.log | cut -d' ' -f3- | sed -E 's/[0-9]+/N/g' | sort | uniq -c | sort -rn
+      echo "--- first error and what preceded it:"
+      grep -m1 -B1 ERROR app.log
+      ```
+
+      ```tip
+      When you find the root cause, ask **"how would we have noticed sooner?"** — then add a monitor,
+      an alert or a log line. Good troubleshooting improves the system, not just today's incident.
+      ```
+
+      ```check
+      Q: A process is killed and dmesg shows "Out of memory: Killed process 4242". What happened?
+      - The disk is full
+      * The kernel's OOM killer terminated it because RAM (and swap) ran out
+      - A user ran kill -9
+      - systemd restarted it
+      > Look at memory usage and limits (cgroups, container limits).
+      ```
+
+    quiz:
+      - q: "First step when troubleshooting..."
+        options: ["Reboot", "Define the symptom precisely (what, where, since when)", "Reinstall", "Change configs randomly"]
+        answer: 1
+        explain: "Then gather evidence."
+      - q: "Why change one thing at a time?"
+        options: ["Faster", "So you know which change had which effect", "Required by Linux", "Less typing"]
+        answer: 1
+        explain: "Controlled experiments."
+      - q: "Kernel messages such as OOM kills appear in..."
+        options: ["dmesg / journalctl -k", "~/.bashrc", "/etc/fstab", "crontab"]
+        answer: 0
+        explain: "Kernel ring buffer."
+      - q: "Disk full but du finds nothing big. Check..."
+        options: ["lsof +L1 for deleted-but-open files", "free -h", "uptime", "ping"]
+        answer: 0
+        explain: "Space freed only on close."
+      - q: "'Permission denied' opening /srv/app/data/file — also check..."
+        options: ["Only the file's mode", "Execute permission on every parent directory", "The CPU", "DNS"]
+        answer: 1
+        explain: "Path traversal needs x."
+      - q: "A service works on the server via curl localhost but not remotely. Likely..."
+        options: ["Disk", "Bound to 127.0.0.1 or blocked by a firewall", "DNS on the server", "Swap"]
+        answer: 1
+        explain: "ss -tlnp, firewall."
+      - q: "Show warnings and worse from the last 30 minutes..."
+        options: ["journalctl --since '30 min ago' -p warning", "dmesg -30", "tail -30 /var/log", "systemctl --warn"]
+        answer: 0
+        explain: "-p priority filter."
+      - q: "A good next step after fixing an incident..."
+        options: ["Delete the logs", "Document it and add monitoring so it's detected sooner", "Reboot weekly", "Nothing"]
+        answer: 1
+        explain: "Learn from it."
+      - q: "Check nginx configuration syntax before restarting..."
+        options: ["nginx -t", "nginx --dry", "systemctl test nginx", "cat nginx.conf"]
+        answer: 0
+        explain: "Many daemons have a test flag."
+      - q: "See recent logins..."
+        options: ["last", "who -r", "logins", "id -l"]
+        answer: 0
+        explain: "From wtmp."
+
+  - slug: performance
+    title: Performance Monitoring (USE Method)
+    summary: Utilisation, saturation and errors for CPU, memory, disk and network with top, vmstat, iostat, ss and /proc.
+    minutes: 22
+    content: |
+      # Performance monitoring — the USE method 📊
+
+      ```definition
+      The **USE method** (Brendan Gregg): for every **resource** — CPU, memory, disk, network — check
+      **U**tilisation (how busy), **S**aturation (how much work is queued/waiting) and **E**rrors. It turns
+      "the server is slow" into a short checklist that finds the bottleneck quickly.
+      ```
+
+      | Resource | Utilisation | Saturation | Errors |
+      |---|---|---|---|
+      | CPU | `top`/`mpstat`: %us+%sy | load average > cores, `vmstat` r column | — |
+      | Memory | `free -h`: used vs available | swapping: `vmstat` si/so, OOM kills | `dmesg` |
+      | Disk | `iostat -x`: %util | `iostat` aqu-sz / await, `vmstat` b, %wa | `dmesg`, `smartctl` |
+      | Network | `sar -n DEV`, `ip -s link` | `ss -s`, retransmits (`nstat`) | `ip -s link` errors/drops |
+
+      ## vmstat — one-line-per-second overview
+
+      ```bash-run
+      vmstat 1 3
+      ```
+
+      ```text
+      procs -----------memory---------- ---swap-- -----io---- -system-- ------cpu-----
+       r  b   swpd   free   buff  cache   si   so    bi    bo   in   cs us sy id wa st
+       r = runnable (CPU queue)   b = blocked on I/O   si/so = swap in/out
+       us/sy = user/system CPU   id = idle   wa = waiting for I/O   st = stolen by hypervisor
+      ```
+
+      ```chart
+      {"type": "line", "title": "Disk-bound incident: CPU looks idle but iowait explodes", "x": ["10:00", "10:01", "10:02", "10:03", "10:04", "10:05"], "yLabel": "% of CPU time", "series": [{"name": "user+system", "data": [35, 30, 12, 10, 11, 33]}, {"name": "iowait", "data": [2, 8, 61, 74, 70, 4]}, {"name": "idle", "data": [63, 62, 27, 16, 19, 63]}], "note": "High wa + low us/sy → the bottleneck is storage, not CPU."}
+      ```
+
+      ## Reading the numbers from /proc yourself
+
+      ```bash-run
+      read -r cpu user nice system idle iowait rest < /proc/stat
+      echo "since boot: user=$user system=$system idle=$idle iowait=$iowait (jiffies)"
+      sample() { awk '/^cpu / { print $2+$3+$4, $5+$6 }' /proc/stat; }
+      read -r b1 i1 < <(sample); sleep 1; read -r b2 i2 < <(sample)
+      awk -v b=$((b2 - b1)) -v i=$((i2 - i1)) 'BEGIN { if (b + i) printf "CPU busy over 1 s: %.0f%%\n", 100 * b / (b + i) }'
+      echo "top memory users:"; ps -eo pid,comm,rss --sort=-rss | head -n 4
+      ```
+
+      ## Quick reference
+
+      | Tool | Use |
+      |---|---|
+      | `top` / `htop` | live CPU and memory per process (`1` per-CPU view in top) |
+      | `pidstat 1` | per-process CPU over time |
+      | `iostat -xz 1` | per-disk utilisation and latency |
+      | `iotop` | which process does the I/O |
+      | `ss -s`, `ss -tan` | socket summary and states |
+      | `sar` | historical metrics (sysstat) |
+      | `perf top` | where CPU time goes in code |
+
+      ```tip
+      Measure before tuning and compare to a **baseline** from a healthy period. Long-term, export
+      metrics (node_exporter → Prometheus/Grafana) so you can see trends instead of snapshots.
+      ```
+
+      ```check
+      Q: Load average is high, CPU shows 10% user, 5% system and 70% wa. What's the likely bottleneck?
+      - CPU
+      * Disk I/O
+      - Network
+      - Nothing
+      > Processes are waiting on I/O (they count toward load on Linux).
+      ```
+
+    quiz:
+      - q: "USE stands for..."
+        options: ["Users, Systems, Errors", "Utilisation, Saturation, Errors", "Uptime, Speed, Efficiency", "Use, Share, Expire"]
+        answer: 1
+        explain: "Per resource."
+      - q: "In vmstat, high si/so indicates..."
+        options: ["CPU saturation", "Swapping — memory pressure", "Network errors", "Idle"]
+        answer: 1
+        explain: "Swap in/out."
+      - q: "vmstat's 'wa' column is..."
+        options: ["Writes", "CPU time waiting for I/O", "Warnings", "Wall time"]
+        answer: 1
+        explain: "iowait."
+      - q: "Per-disk utilisation and latency..."
+        options: ["iostat -x", "free", "uptime", "ss -s"]
+        answer: 0
+        explain: "%util, await."
+      - q: "vmstat 'r' much larger than the core count means..."
+        options: ["Idle CPUs", "CPU saturation (run queue)", "Disk errors", "Memory leak"]
+        answer: 1
+        explain: "Runnable processes waiting."
+      - q: "'st' (steal) time is..."
+        options: ["Stolen files", "CPU time taken by the hypervisor for other VMs", "Swap time", "Startup time"]
+        answer: 1
+        explain: "Noisy neighbours."
+      - q: "Which process is doing the most disk I/O?"
+        options: ["iotop", "free", "uptime", "lsblk"]
+        answer: 0
+        explain: "Or pidstat -d."
+      - q: "Network interface errors and drops..."
+        options: ["ip -s link", "df -h", "vmstat", "lsof"]
+        answer: 0
+        explain: "Counters per interface."
+      - q: "Why compare to a baseline?"
+        options: ["It's required", "To know what 'normal' looks like for this system", "To save disk", "Speed"]
+        answer: 1
+        explain: "Context for numbers."
+      - q: "Sort processes by memory usage with ps..."
+        options: ["ps aux --sort=-rss", "ps -m", "ps --mem", "top -s"]
+        answer: 0
+        explain: "Descending RSS."
+
+  - slug: security-hardening
+    title: Security Hardening Checklist
+    summary: Updates, SSH hardening, least privilege, firewalls, fail2ban, auditing files and users, and secrets hygiene.
+    minutes: 20
+    content: |
+      # Security hardening checklist 🛡️
+
+      ```definition
+      **Hardening** reduces a system's attack surface: fewer services, fewer privileges, fewer ways
+      in — and better visibility when something happens. It's layered (**defence in depth**): no single
+      control is perfect, so you stack several.
+      ```
+
+      ## The checklist
+
+      | Area | Action |
+      |---|---|
+      | Updates | enable automatic security updates (`unattended-upgrades`, `dnf-automatic`); reboot for kernel updates |
+      | SSH | keys only (`PasswordAuthentication no`), `PermitRootLogin no`, limit users (`AllowGroups ssh-users`), consider a non-default port + `fail2ban` |
+      | Users | individual accounts, `sudo` with logging, remove unused accounts, lock service accounts (`nologin`) |
+      | Network | default-deny firewall, bind internal services to `127.0.0.1`/private IPs, close unused ports (`ss -tlnp`) |
+      | Files | no world-writable files outside /tmp, audit setuid binaries, correct ownership of configs and keys |
+      | Secrets | never in scripts or git; use files with `600`, environment from a secrets manager |
+      | Services | disable what you don't use (`systemctl disable --now`), run apps as unprivileged users, systemd sandboxing (`ProtectSystem=strict`, `NoNewPrivileges=yes`) |
+      | Visibility | central logs, alerts on auth failures, file integrity monitoring (AIDE), backups that are tested |
+
+      ```text
+      # /etc/ssh/sshd_config.d/hardening.conf
+      PasswordAuthentication no
+      PermitRootLogin no
+      KbdInteractiveAuthentication no
+      AllowGroups ssh-users
+      MaxAuthTries 3
+      # then: sudo sshd -t && sudo systemctl reload ssh   (keep your current session open!)
+      ```
+
+      ## Audit quickly from the shell
+
+      ```bash-run
+      echo "--- accounts with a login shell:"
+      grep -vE '(nologin|false)$' /etc/passwd | cut -d: -f1,7
+      echo "--- UID 0 accounts (should be only root):"
+      awk -F: '$3 == 0 { print $1 }' /etc/passwd
+      echo "--- setuid binaries:"
+      find /usr/bin /bin -perm -4000 -type f 2>/dev/null | head -n 5
+      echo "--- world-writable files under /etc (should be none):"
+      find /etc -xdev -type f -perm -o+w 2>/dev/null | head -n 5; echo "(end)"
+      echo "--- listening sockets:"
+      ss -tln | tail -n +2 | awk '{ print $4 }' | head -n 5; echo "(end)"
+      ```
+
+      ## fail2ban in one paragraph
+
+      fail2ban watches logs (e.g. sshd auth failures) and temporarily bans offending IPs in the firewall.
+      Configure jails in `/etc/fail2ban/jail.local`, check with `sudo fail2ban-client status sshd`.
+
+      ```warning
+      Hardening SSH over SSH: validate the config (`sshd -t`), keep an existing session open, and test a
+      **new** login before closing it. Locking yourself out of a cloud VM is a classic.
+      ```
+
+      ```check
+      Q: Which sshd setting stops password guessing attacks entirely (given keys are set up)?
+      - PermitRootLogin yes
+      * PasswordAuthentication no
+      - Port 22
+      - X11Forwarding yes
+      > With passwords disabled, only key holders can authenticate.
+      ```
+
+    quiz:
+      - q: "Defence in depth means..."
+        options: ["One strong firewall", "Layering multiple independent controls", "Deep packet inspection only", "Encrypting disks only"]
+        answer: 1
+        explain: "No single point of failure."
+      - q: "Disable SSH password logins with..."
+        options: ["PermitRootLogin no", "PasswordAuthentication no", "UsePAM no", "Port 2222"]
+        answer: 1
+        explain: "Keys only."
+      - q: "Before reloading sshd after config changes run..."
+        options: ["sshd -t", "ssh -v", "systemctl test", "nothing"]
+        answer: 0
+        explain: "Syntax test."
+      - q: "Accounts with UID 0 besides root are..."
+        options: ["Normal", "A red flag — full root privileges", "Required", "Service accounts"]
+        answer: 1
+        explain: "Audit them."
+      - q: "fail2ban does what?"
+        options: ["Encrypts logs", "Bans IPs that show malicious patterns in logs", "Updates packages", "Backs up"]
+        answer: 1
+        explain: "Log-driven bans."
+      - q: "Where should secrets NOT be stored?"
+        options: ["A 600-permission file", "A secrets manager", "Committed in git or hard-coded in scripts", "An env file read by systemd"]
+        answer: 2
+        explain: "Leaks are permanent."
+      - q: "Automatic security updates on Ubuntu..."
+        options: ["unattended-upgrades", "apt-cron", "auto-dnf", "snap refresh only"]
+        answer: 0
+        explain: "Configure and monitor."
+      - q: "systemd option preventing privilege escalation via setuid..."
+        options: ["NoNewPrivileges=yes", "User=root", "Restart=always", "PrivateTmp=no"]
+        answer: 0
+        explain: "Sandboxing."
+      - q: "Internal-only services (like Redis) should bind to..."
+        options: ["0.0.0.0", "127.0.0.1 or a private interface", "A public IP", "Any"]
+        answer: 1
+        explain: "Reduce exposure."
+      - q: "Backups are only useful if..."
+        options: ["They're large", "Restores are tested regularly", "They're on the same disk", "They're daily"]
+        answer: 1
+        explain: "Untested backups are hopes."
+
+  - slug: containers-linux
+    title: How Containers Use Linux
+    summary: Namespaces, cgroups, layered filesystems and capabilities — what a container really is, inspected from the shell.
+    minutes: 20
+    content: |
+      # How containers use Linux 📦🐧
+
+      ```definition
+      A **container** is not a virtual machine: it's a normal Linux **process** started with
+      **namespaces** (giving it its own view of PIDs, network, mounts, hostname, users), **cgroups**
+      (limiting and accounting CPU, memory, I/O), a **layered filesystem** image (overlayfs) as its root,
+      and a reduced set of **capabilities**. All containers share the host's kernel.
+      ```
+
+      ```diagram
+      graph TD
+        K["Host Linux kernel"] --> N1["Container A process<br/>own PID/net/mount/UTS namespaces<br/>cgroup: 512 MiB, 1 CPU"]
+        K --> N2["Container B process<br/>own namespaces<br/>cgroup: 2 GiB"]
+        K --> H["Host processes"]
+        I["image layers (overlayfs):<br/>base OS → packages → app"] --> N1
+      ```
+
+      | Namespace | Isolates |
+      |---|---|
+      | `pid` | process IDs (the container's main process is PID 1) |
+      | `net` | interfaces, IPs, ports, routing |
+      | `mnt` | the mount table / root filesystem |
+      | `uts` | hostname |
+      | `ipc` | shared memory, semaphores |
+      | `user` | UID mapping (root inside ≠ root outside) |
+      | `cgroup` | view of the cgroup tree |
+
+      ```bash-run
+      echo "my namespaces:"
+      ls -l /proc/self/ns | awk 'NR > 1 { print "  " $9, $11 }'
+      echo "--- my cgroup:"
+      cat /proc/self/cgroup
+      echo "--- memory limit seen by this container (cgroup v2):"
+      cat /sys/fs/cgroup/memory.max 2>/dev/null || echo "(not available)"
+      echo "--- PID 1 inside this container is:"
+      ps -o pid,comm -p 1
+      echo "--- root filesystem type:"
+      findmnt -no FSTYPE / 2>/dev/null || awk '$2 == "/" { print $3 }' /proc/mounts
+      ```
+
+      ## Docker commands mapped to Linux concepts
+
+      | Docker | Linux underneath |
+      |---|---|
+      | `docker run --memory 512m --cpus 1` | cgroup limits |
+      | `docker run -p 8080:80` | net namespace + NAT rules |
+      | `docker exec -it app bash` | `nsenter` into the container's namespaces |
+      | `docker run -v /data:/data` | bind mount into the mount namespace |
+      | `docker top app` / `ps` on the host | containers are just processes |
+      | `--cap-drop ALL --cap-add NET_BIND_SERVICE` | Linux capabilities |
+      | `--read-only`, `--user 1000` | mount flags, UID |
+
+      ```tip
+      Everything in this course applies inside containers — they're Linux. Debugging a container is
+      Linux debugging: `docker logs` (stdout/stderr), `docker exec` to get a shell, and the host's
+      `ps`, `ss`, `journalctl` and cgroup files to see limits and usage.
+      ```
+
+      ```check
+      Q: Your container keeps getting killed when it uses 600 MiB, and the host has 32 GiB free. Why?
+      - The kernel is out of memory
+      * Its cgroup memory limit (e.g. --memory 512m) was exceeded, so the OOM killer acted inside the cgroup
+      - Containers can't use more than 512 MiB
+      - Swap is disabled on the host
+      > Limits are per cgroup, not host-wide.
+      ```
+
+    quiz:
+      - q: "Containers share..."
+        options: ["Nothing with the host", "The host's kernel", "A hypervisor", "Their own kernels"]
+        answer: 1
+        explain: "Unlike VMs."
+      - q: "Which kernel feature gives a container its own PID numbering?"
+        options: ["cgroups", "PID namespace", "capabilities", "overlayfs"]
+        answer: 1
+        explain: "PID 1 inside."
+      - q: "cgroups are used to..."
+        options: ["Isolate hostnames", "Limit and account CPU, memory and I/O", "Encrypt files", "Route packets"]
+        answer: 1
+        explain: "Resource control."
+      - q: "Container images are usually mounted with..."
+        options: ["ext4 only", "A layered filesystem such as overlayfs", "NFS", "tmpfs only"]
+        answer: 1
+        explain: "Read-only layers + writable layer."
+      - q: "`docker exec` works by..."
+        options: ["SSH", "Entering the container's namespaces (like nsenter)", "Restarting it", "Copying files"]
+        answer: 1
+        explain: "Same namespaces."
+      - q: "Root inside a container with a user namespace..."
+        options: ["Is host root", "Can map to an unprivileged host UID", "Has no permissions", "Is impossible"]
+        answer: 1
+        explain: "UID mapping."
+      - q: "`-p 8080:80` relies on..."
+        options: ["cgroups", "A network namespace plus NAT/forwarding rules", "overlayfs", "capabilities"]
+        answer: 1
+        explain: "Port publishing."
+      - q: "Where can you see a process's namespaces?"
+        options: ["/proc/PID/ns", "/etc/ns", "/sys/ns", "~/.ns"]
+        answer: 0
+        explain: "Symlinks with inode ids."
+      - q: "A container is OOM-killed despite free host RAM. Likely..."
+        options: ["Kernel bug", "Its cgroup memory limit", "Disk full", "DNS"]
+        answer: 1
+        explain: "Per-cgroup OOM."
+      - q: "Dropping capabilities (--cap-drop ALL) improves..."
+        options: ["Performance", "Security by removing privileged operations", "Networking", "Logging"]
+        answer: 1
+        explain: "Least privilege."
+
+project:
+  title: Server Health Check
+  summary: A monitoring-plugin-style script checking memory, load and disk with thresholds, text and JSON output and Nagios exit codes.
+  deliverable: Upload `healthcheck.sh`.
+  entrypoint: healthcheck.sh
+  pass_mark: 70
+  starter: |
+    #!/usr/bin/env bash
+    # Module 10 — Server Health Check (Nagios/Icinga plugin style)
+    #
+    # Usage: healthcheck.sh [-h] [-w WARN] [-c CRIT] [-r ROOT] [-d DF_FILE] [-j]
+    #   -w WARN     warning threshold in percent (default 80)
+    #   -c CRIT     critical threshold in percent (default 90); must be greater than WARN
+    #   -r ROOT     read ROOT/proc/meminfo, ROOT/proc/loadavg and ROOT/proc/cpuinfo (default /)
+    #   -d DF_FILE  read `df -P` output from DF_FILE instead of running `df -P`
+    #   -j          print JSON instead of text
+    #   -h          help on stdout, exit 0
+    #
+    # Checks (each value is an integer percentage, rounded down):
+    #   MEMORY  (MemTotal - MemAvailable) * 100 / MemTotal
+    #   LOAD    1-minute load * 100 / number of "processor" lines in cpuinfo
+    #   DISK    the highest Use% of all filesystems in the df output (report its mount point)
+    # A check is CRITICAL if value >= CRIT, WARNING if value >= WARN, else OK.
+    #
+    # Text output, one line per check, then the overall status:
+    #   MEMORY OK - 42% used
+    #   LOAD WARNING - 85% of 4 cores
+    #   DISK CRITICAL - 95% used on /data
+    #   OVERALL CRITICAL
+    # JSON output (-j):
+    #   {"status":"CRITICAL","checks":{"memory":{"status":"OK","value":42},
+    #    "load":{"status":"WARNING","value":85,"cores":4},"disk":{"status":"CRITICAL","value":95,"mount":"/data"}}}
+    #
+    # Exit codes: 0 OK, 1 WARNING, 2 CRITICAL, 3 UNKNOWN (missing/unreadable input, usage errors —
+    # print a message to stderr and "UNKNOWN" in the output).
+    set -euo pipefail
+
+    main() {
+      echo "OVERALL UNKNOWN"
+      exit 3
+    }
+
+    main "$@"
+  brief: |
+    ## 🩺 The mission
+
+    Write a health-check script in the style of a **Nagios/Icinga monitoring plugin**: monitoring
+    systems run it every minute and alert based on its **exit code**. The grader runs it against
+    fixture `/proc` trees and `df` outputs (with `-r` and `-d`) and also on the real container.
+
+    ```bash
+    $ ./healthcheck.sh -r /tmp/fixture -d /tmp/fixture/df.txt
+    MEMORY OK - 42% used
+    LOAD WARNING - 85% of 4 cores
+    DISK CRITICAL - 95% used on /data
+    OVERALL CRITICAL
+    $ echo $?
+    2
+    $ ./healthcheck.sh -j -w 50 -c 99 -r /tmp/fixture -d /tmp/fixture/df.txt | jq .status
+    "WARNING"
+    ```
+
+    Requirements: `getopts`; validate thresholds (integers 1–100, WARN < CRIT) → exit 3; missing input
+    files → exit 3 with a message on stderr; the overall status is the worst individual status;
+    `set -euo pipefail`; **ShellCheck clean**. `awk` is perfect for the parsing and arithmetic.
+
+    Pass mark **70**.
+  criteria:
+    - id: memory
+      title: "MEMORY check"
+      type: unit
+      category: Checks
+      points: 10
+      tests: |
+        import json, os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "healthcheck.sh"
+        def fixture(root, total=1000000, avail=580000, load="3.40", cores=4, df=(("/", 45), ("/data", 95))):
+            (root / "proc").mkdir(parents=True, exist_ok=True)
+            (root / "proc" / "meminfo").write_text(f"MemTotal:       {total} kB\nMemFree:          1000 kB\nMemAvailable:   {avail} kB\nCached:           5000 kB\n")
+            (root / "proc" / "loadavg").write_text(f"{load} 1.00 0.50 2/300 4242\n")
+            (root / "proc" / "cpuinfo").write_text("".join(f"processor\t: {i}\nmodel name\t: Test CPU\n\n" for i in range(cores)))
+            lines = ["Filesystem     1024-blocks      Used Available Capacity Mounted on"]
+            lines += [f"/dev/sd{chr(97 + i)}1   1000000   {p * 10000}   {1000000 - p * 10000}   {p}% {m}" for i, (m, p) in enumerate(df)]
+            (root / "df.txt").write_text("\n".join(lines) + "\n")
+            return ["-r", str(root), "-d", str(root / "df.txt")]
+        def run(*a):
+            return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=60)
+        def test_memory(tmp_path):
+            out = run(*fixture(tmp_path)).stdout.splitlines()
+            assert out[0].startswith("MEMORY OK") and "42%" in out[0]
+            out = run(*fixture(tmp_path, avail=50000)).stdout.splitlines()
+            assert out[0].startswith("MEMORY CRITICAL") and "95%" in out[0]
+    - id: load
+      title: "LOAD per core"
+      type: unit
+      category: Checks
+      points: 10
+      tests: |
+        import json, os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "healthcheck.sh"
+        def fixture(root, total=1000000, avail=580000, load="3.40", cores=4, df=(("/", 45), ("/data", 95))):
+            (root / "proc").mkdir(parents=True, exist_ok=True)
+            (root / "proc" / "meminfo").write_text(f"MemTotal:       {total} kB\nMemFree:          1000 kB\nMemAvailable:   {avail} kB\nCached:           5000 kB\n")
+            (root / "proc" / "loadavg").write_text(f"{load} 1.00 0.50 2/300 4242\n")
+            (root / "proc" / "cpuinfo").write_text("".join(f"processor\t: {i}\nmodel name\t: Test CPU\n\n" for i in range(cores)))
+            lines = ["Filesystem     1024-blocks      Used Available Capacity Mounted on"]
+            lines += [f"/dev/sd{chr(97 + i)}1   1000000   {p * 10000}   {1000000 - p * 10000}   {p}% {m}" for i, (m, p) in enumerate(df)]
+            (root / "df.txt").write_text("\n".join(lines) + "\n")
+            return ["-r", str(root), "-d", str(root / "df.txt")]
+        def run(*a):
+            return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=60)
+        def test_load(tmp_path):
+            out = run(*fixture(tmp_path)).stdout.splitlines()
+            assert out[1].startswith("LOAD WARNING") and "85%" in out[1] and "4 cores" in out[1]
+            out = run(*fixture(tmp_path, load="1.20", cores=8)).stdout.splitlines()
+            assert out[1].startswith("LOAD OK") and "15%" in out[1] and "8 cores" in out[1]
+            out = run(*fixture(tmp_path, load="2.50", cores=2)).stdout.splitlines()
+            assert out[1].startswith("LOAD CRITICAL") and "125%" in out[1]
+    - id: disk
+      title: "DISK reports the fullest mount"
+      type: unit
+      category: Checks
+      points: 10
+      tests: |
+        import json, os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "healthcheck.sh"
+        def fixture(root, total=1000000, avail=580000, load="3.40", cores=4, df=(("/", 45), ("/data", 95))):
+            (root / "proc").mkdir(parents=True, exist_ok=True)
+            (root / "proc" / "meminfo").write_text(f"MemTotal:       {total} kB\nMemFree:          1000 kB\nMemAvailable:   {avail} kB\nCached:           5000 kB\n")
+            (root / "proc" / "loadavg").write_text(f"{load} 1.00 0.50 2/300 4242\n")
+            (root / "proc" / "cpuinfo").write_text("".join(f"processor\t: {i}\nmodel name\t: Test CPU\n\n" for i in range(cores)))
+            lines = ["Filesystem     1024-blocks      Used Available Capacity Mounted on"]
+            lines += [f"/dev/sd{chr(97 + i)}1   1000000   {p * 10000}   {1000000 - p * 10000}   {p}% {m}" for i, (m, p) in enumerate(df)]
+            (root / "df.txt").write_text("\n".join(lines) + "\n")
+            return ["-r", str(root), "-d", str(root / "df.txt")]
+        def run(*a):
+            return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=60)
+        def test_disk(tmp_path):
+            out = run(*fixture(tmp_path)).stdout.splitlines()
+            assert out[2].startswith("DISK CRITICAL") and "95%" in out[2] and out[2].endswith("/data")
+            out = run(*fixture(tmp_path, df=(("/", 12), ("/var/lib/docker", 83), ("/boot", 40)))).stdout.splitlines()
+            assert out[2].startswith("DISK WARNING") and "83%" in out[2] and out[2].endswith("/var/lib/docker")
+    - id: overall
+      title: "OVERALL status and exit codes"
+      type: unit
+      category: Exit codes
+      points: 10
+      tests: |
+        import json, os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "healthcheck.sh"
+        def fixture(root, total=1000000, avail=580000, load="3.40", cores=4, df=(("/", 45), ("/data", 95))):
+            (root / "proc").mkdir(parents=True, exist_ok=True)
+            (root / "proc" / "meminfo").write_text(f"MemTotal:       {total} kB\nMemFree:          1000 kB\nMemAvailable:   {avail} kB\nCached:           5000 kB\n")
+            (root / "proc" / "loadavg").write_text(f"{load} 1.00 0.50 2/300 4242\n")
+            (root / "proc" / "cpuinfo").write_text("".join(f"processor\t: {i}\nmodel name\t: Test CPU\n\n" for i in range(cores)))
+            lines = ["Filesystem     1024-blocks      Used Available Capacity Mounted on"]
+            lines += [f"/dev/sd{chr(97 + i)}1   1000000   {p * 10000}   {1000000 - p * 10000}   {p}% {m}" for i, (m, p) in enumerate(df)]
+            (root / "df.txt").write_text("\n".join(lines) + "\n")
+            return ["-r", str(root), "-d", str(root / "df.txt")]
+        def run(*a):
+            return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=60)
+        def test_overall(tmp_path):
+            r = run(*fixture(tmp_path))
+            assert r.returncode == 2 and r.stdout.splitlines()[-1].strip() == "OVERALL CRITICAL"
+            r = run(*fixture(tmp_path, df=(("/", 45),)))
+            assert r.returncode == 1 and r.stdout.splitlines()[-1].strip() == "OVERALL WARNING"
+            r = run(*fixture(tmp_path, load="0.40", df=(("/", 45),)))
+            assert r.returncode == 0 and r.stdout.splitlines()[-1].strip() == "OVERALL OK" and len(r.stdout.splitlines()) == 4
+    - id: thresholds
+      title: "custom -w/-c thresholds"
+      type: unit
+      category: Options
+      points: 10
+      tests: |
+        import json, os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "healthcheck.sh"
+        def fixture(root, total=1000000, avail=580000, load="3.40", cores=4, df=(("/", 45), ("/data", 95))):
+            (root / "proc").mkdir(parents=True, exist_ok=True)
+            (root / "proc" / "meminfo").write_text(f"MemTotal:       {total} kB\nMemFree:          1000 kB\nMemAvailable:   {avail} kB\nCached:           5000 kB\n")
+            (root / "proc" / "loadavg").write_text(f"{load} 1.00 0.50 2/300 4242\n")
+            (root / "proc" / "cpuinfo").write_text("".join(f"processor\t: {i}\nmodel name\t: Test CPU\n\n" for i in range(cores)))
+            lines = ["Filesystem     1024-blocks      Used Available Capacity Mounted on"]
+            lines += [f"/dev/sd{chr(97 + i)}1   1000000   {p * 10000}   {1000000 - p * 10000}   {p}% {m}" for i, (m, p) in enumerate(df)]
+            (root / "df.txt").write_text("\n".join(lines) + "\n")
+            return ["-r", str(root), "-d", str(root / "df.txt")]
+        def run(*a):
+            return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=60)
+        def test_thresholds(tmp_path):
+            r = run("-w", "40", "-c", "50", *fixture(tmp_path, df=(("/", 45),)))
+            lines = r.stdout.splitlines()
+            assert lines[0].startswith("MEMORY WARNING") and lines[1].startswith("LOAD CRITICAL") and lines[2].startswith("DISK WARNING")
+            assert r.returncode == 2
+            r = run("-w", "96", "-c", "99", *fixture(tmp_path))
+            assert r.returncode == 0 and r.stdout.splitlines()[-1].strip() == "OVERALL OK"
+    - id: json
+      title: "-j JSON output"
+      type: unit
+      category: Output
+      points: 10
+      tests: |
+        import json, os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "healthcheck.sh"
+        def fixture(root, total=1000000, avail=580000, load="3.40", cores=4, df=(("/", 45), ("/data", 95))):
+            (root / "proc").mkdir(parents=True, exist_ok=True)
+            (root / "proc" / "meminfo").write_text(f"MemTotal:       {total} kB\nMemFree:          1000 kB\nMemAvailable:   {avail} kB\nCached:           5000 kB\n")
+            (root / "proc" / "loadavg").write_text(f"{load} 1.00 0.50 2/300 4242\n")
+            (root / "proc" / "cpuinfo").write_text("".join(f"processor\t: {i}\nmodel name\t: Test CPU\n\n" for i in range(cores)))
+            lines = ["Filesystem     1024-blocks      Used Available Capacity Mounted on"]
+            lines += [f"/dev/sd{chr(97 + i)}1   1000000   {p * 10000}   {1000000 - p * 10000}   {p}% {m}" for i, (m, p) in enumerate(df)]
+            (root / "df.txt").write_text("\n".join(lines) + "\n")
+            return ["-r", str(root), "-d", str(root / "df.txt")]
+        def run(*a):
+            return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=60)
+        def test_json(tmp_path):
+            r = run("-j", *fixture(tmp_path))
+            data = json.loads(r.stdout)
+            assert r.returncode == 2 and data["status"] == "CRITICAL"
+            c = data["checks"]
+            assert c["memory"] == {"status": "OK", "value": 42}
+            assert c["load"] == {"status": "WARNING", "value": 85, "cores": 4}
+            assert c["disk"] == {"status": "CRITICAL", "value": 95, "mount": "/data"}
+    - id: unknown
+      title: "missing input → UNKNOWN (3)"
+      type: unit
+      category: Exit codes
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "healthcheck.sh"
+        def run(*a):
+            return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=60)
+        def test_unknown(tmp_path):
+            (tmp_path / "proc").mkdir()
+            (tmp_path / "df.txt").write_text("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100 50 50 50% /\n")
+            r = run("-r", str(tmp_path), "-d", str(tmp_path / "df.txt"))
+            assert r.returncode == 3 and r.stderr.strip() != "" and "UNKNOWN" in r.stdout
+    - id: usage
+      title: "option validation → exit 3"
+      type: unit
+      category: Options
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "healthcheck.sh"
+        def run(*a):
+            return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=60)
+        def test_usage():
+            h = run("-h")
+            assert h.returncode == 0 and "usage" in h.stdout.lower()
+            for args in [("-w", "abc"), ("-w", "90", "-c", "80"), ("-c", "0"), ("-q",), ("-w", "101")]:
+                r = run(*args)
+                assert r.returncode == 3 and r.stderr.strip() != "", args
+    - id: live
+      title: "works on the real system"
+      type: unit
+      category: Checks
+      points: 10
+      tests: |
+        import json, os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "healthcheck.sh"
+        def test_live():
+            r = subprocess.run(["bash", str(SCRIPT)], capture_output=True, text=True, timeout=60)
+            lines = r.stdout.splitlines()
+            assert r.returncode in (0, 1, 2), (r.returncode, r.stderr)
+            assert [l.split()[0] for l in lines] == ["MEMORY", "LOAD", "DISK", "OVERALL"]
+            j = subprocess.run(["bash", str(SCRIPT), "-j", "-w", "98", "-c", "99"], capture_output=True, text=True, timeout=60)
+            data = json.loads(j.stdout)
+            assert set(data["checks"]) == {"memory", "load", "disk"} and isinstance(data["checks"]["load"]["cores"], int)
+    - id: quality
+      title: "strict mode and ShellCheck clean"
+      type: unit
+      category: Quality
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "healthcheck.sh"
+        def test_quality():
+            src = SCRIPT.read_text()
+            assert "set -euo pipefail" in src and "getopts" in src
+            r = subprocess.run(["shellcheck", "-S", "warning", "-s", "bash", str(SCRIPT)], capture_output=True, text=True, timeout=60)
+            assert r.returncode == 0, r.stdout[-1500:]

@@ -1,0 +1,1137 @@
+slug: internals
+title: Python Internals & Advanced
+subtitle: Memory model, the data model, descriptors, metaprogramming, bytecode and packaging
+icon: brain
+color: "#b05cff"
+description: >
+  Go under the hood. Understand names, references and mutability precisely, how attribute access
+  really works (descriptors, __slots__, __getattr__), how classes are created (type,
+  __init_subclass__, metaclasses), how CPython executes your code, and how to package and publish
+  your own libraries.
+outcomes:
+  - Reason precisely about references, identity, mutability, copying and garbage collection
+  - Explain attribute lookup and write descriptors, __slots__ and __getattr__ hooks
+  - Create classes dynamically and use __init_subclass__, class decorators and metaclasses
+  - Inspect bytecode with dis and explain how CPython runs and imports code
+  - Package a project with pyproject.toml, build wheels and publish to PyPI
+
+sections:
+  - slug: memory-model
+    title: Names, Objects & Memory
+    summary: References, identity vs equality, mutability, argument passing, copy vs deepcopy and garbage collection.
+    minutes: 22
+    content: |
+      # Names, objects & memory 🧠
+
+      Python variables are **names bound to objects**, not boxes containing values. Assignment never
+      copies — it binds another name to the same object.
+
+      ```python-run
+      a = [1, 2, 3]
+      b = a                       # two names, ONE list object
+      print(id(a) == id(b), a is b)
+      b.append(4)
+      print(a)
+
+      x = 10
+      y = x
+      y += 1                      # ints are immutable: += rebinds y to a NEW object
+      print(x, y, x is y)
+      ```
+
+      ```steps
+      ## Every object has an identity, a type and a value
+      `id(obj)` (in CPython, its memory address), `type(obj)`, and its contents.
+      ## Names point at objects
+      Several names (and container slots) can point at the same object.
+      ## Mutable objects can change in place
+      list, dict, set, most user classes. Everyone holding a reference sees the change.
+      ## Immutable objects never change
+      int, float, str, tuple, frozenset, bytes. "Modifying" them creates a new object.
+      ```
+
+      ## `is` vs `==`
+
+      ```python-run
+      a = [1, 2]
+      b = [1, 2]
+      print(a == b, a is b)          # equal values, different objects
+
+      s1 = "hello"
+      s2 = "".join(["hel", "lo"])
+      print(s1 == s2, s1 is s2)      # never rely on `is` for strings or numbers!
+
+      x = None
+      print(x is None)               # `is` is for singletons: None, True, False, sentinels
+      ```
+
+      ## How arguments are passed: "call by object sharing"
+
+      ```python-run
+      def add_item(cart, item):
+          cart.append(item)          # mutates the caller's list
+      def reset(cart):
+          cart = []                  # rebinds the LOCAL name only
+
+      my_cart = ["apple"]
+      add_item(my_cart, "pear")
+      reset(my_cart)
+      print(my_cart)
+      ```
+
+      The function receives a reference to the same object. Mutating it is visible to the caller;
+      rebinding the parameter isn't.
+
+      ## Shallow vs deep copies
+
+      ```python-run
+      import copy
+
+      config = {"db": {"host": "localhost", "ports": [5432]}, "debug": False}
+      shallow = copy.copy(config)            # new outer dict, SAME inner objects
+      deep = copy.deepcopy(config)           # everything copied recursively
+
+      shallow["db"]["host"] = "prod-db"
+      deep["db"]["ports"].append(6543)
+      print(config["db"]["host"], config["db"]["ports"])
+      print(shallow["db"] is config["db"], deep["db"] is config["db"])
+      ```
+
+      | Copy | New outer object | Nested objects |
+      |---|---|---|
+      | `b = a` | ❌ | shared |
+      | `a.copy()`, `list(a)`, `dict(a)`, `copy.copy(a)` | ✅ | **shared** |
+      | `copy.deepcopy(a)` | ✅ | copied recursively |
+
+      ## A tuple of lists is "immutable"…
+
+      ```python-run
+      t = ([1], [2])
+      t[0].append(99)        # allowed: the tuple still holds the same two list objects
+      print(t)
+      try:
+          hash(t)
+      except TypeError as e:
+          print("TypeError:", e)   # not hashable because it contains mutable lists
+      ```
+
+      ## Garbage collection
+
+      CPython frees an object when its **reference count** drops to zero. A cyclic **garbage
+      collector** additionally finds groups of objects that only reference each other.
+
+      ```python-run
+      import sys, gc, weakref
+
+      data = [1, 2, 3]
+      print("refcount:", sys.getrefcount(data))   # +1 for the temporary argument
+
+      class Node:
+          pass
+      a, b = Node(), Node()
+      a.other, b.other = b, a                     # a reference cycle
+      watcher = weakref.ref(a)                    # a weak reference doesn't keep it alive
+      del a, b
+      print("alive before collect:", watcher() is not None)
+      gc.collect()
+      print("alive after collect:", watcher() is not None)
+      ```
+
+      ## Interning and small-int caching (curiosities)
+
+      ```python-run
+      a = 256; b = 256
+      print(a is b)                    # True: CPython caches small ints -5..256
+      a = int("1000"); b = int("1000")
+      print(a is b)                    # False: different objects — another reason to use ==
+      ```
+
+      ```check
+      Q: After `def f(xs): xs = xs + [1]` and `f(my_list)`, is my_list changed?
+      - Yes, 1 is appended
+      * No — xs + [1] creates a new list and rebinds the local name
+      - It raises an error
+      - Only if my_list is empty
+      > `+` builds a new list; `xs.append(1)` or `xs += [1]` would mutate in place.
+      ```
+
+      ```flashcards
+      Name binding :: Assignment binds a name to an object; it never copies
+      id(obj) :: Identity of an object
+      is vs == :: Identity vs equality
+      Mutable :: Can change in place (list, dict, set)
+      Call by object sharing :: Functions get references; mutation is visible, rebinding isn't
+      copy.copy vs deepcopy :: Shallow (shares nested) vs recursive copy
+      Reference counting :: Objects are freed when no references remain; gc handles cycles
+      ```
+
+    quiz:
+      - q: "What does `b = a` do when a is a list?"
+        options: ["Copies the list", "Binds b to the same list object", "Creates an empty list", "Freezes a"]
+        answer: 1
+        explain: "Assignment never copies."
+      - q: "When should you use `is`?"
+        options: ["Comparing numbers", "Comparing strings", "Checking identity, e.g. `x is None`", "Always instead of =="]
+        answer: 2
+        explain: "Singletons and identity checks."
+      - q: "Which type is immutable?"
+        options: ["list", "dict", "tuple", "set"]
+        answer: 2
+        explain: "Also str, int, frozenset, bytes."
+      - q: "A function appends to a list parameter. Does the caller see it?"
+        options: ["No", "Yes — both names refer to the same list", "Only for globals", "Only with return"]
+        answer: 1
+        explain: "Mutation is shared."
+      - q: "What does `copy.copy(d)` share with d?"
+        options: ["Nothing", "The nested (inner) objects", "Only the keys", "The identity"]
+        answer: 1
+        explain: "It's shallow."
+      - q: "Which makes a fully independent copy of nested data?"
+        options: ["d.copy()", "dict(d)", "copy.deepcopy(d)", "d[:]"]
+        answer: 2
+        explain: "Recursive copy."
+      - q: "Is `([1], [2])` hashable?"
+        options: ["Yes, tuples are always hashable", "No — it contains mutable lists", "Only if empty", "Only in Python 2"]
+        answer: 1
+        explain: "Hashability requires hashable contents."
+      - q: "When does CPython free an object?"
+        options: ["At program exit only", "When its reference count reaches zero (cycles via the GC)", "Every second", "Never"]
+        answer: 1
+        explain: "Plus the cyclic collector."
+      - q: "What is a weak reference for?"
+        options: ["Faster access", "Referring to an object without keeping it alive", "Encryption", "Thread safety"]
+        answer: 1
+        explain: "Caches and observers."
+      - q: "Why is `a is b` unreliable for comparing large ints?"
+        options: ["It raises", "Equal ints may be different objects; only small ints are cached", "ints are mutable", "It compares types"]
+        answer: 1
+        explain: "Use == for values."
+
+  - slug: data-model
+    title: Attribute Access & Descriptors
+    summary: The lookup chain, __getattr__/__getattribute__, __slots__, descriptors and how property works.
+    minutes: 24
+    content: |
+      # Attribute access & descriptors 🔬
+
+      `obj.attr` looks simple, but Python follows a precise algorithm. Understanding it explains
+      properties, methods, `classmethod`, `__slots__`, ORMs (SQLAlchemy columns) and Pydantic fields.
+
+      ## The lookup chain (simplified)
+
+      ```steps
+      ## 1. Data descriptors on the class
+      If `type(obj)` (or a base) defines `attr` as an object with `__get__` **and** `__set__` (e.g. a property), use it.
+      ## 2. The instance __dict__
+      `obj.__dict__["attr"]` if present.
+      ## 3. Non-data descriptors and plain class attributes
+      e.g. functions (which become bound methods via `__get__`), class constants.
+      ## 4. __getattr__
+      If everything else failed and the class defines `__getattr__`, call it.
+      ## 5. AttributeError
+      ```
+
+      ```python-run
+      class Demo:
+          kind = "class attribute"
+          def method(self): return "hi"
+
+      d = Demo()
+      d.__dict__["kind"] = "instance attribute"
+      print(d.kind)                        # instance dict wins over a plain class attribute
+      print(Demo.__dict__["method"])       # a plain function stored on the class…
+      print(d.method)                      # …becomes a bound method via the descriptor protocol
+      print(Demo.__dict__["method"].__get__(d, Demo)())
+      ```
+
+      ## __getattr__ — a fallback for missing attributes
+
+      ```python-run
+      class AttrDict(dict):
+          """A dict whose keys can also be read/written as attributes."""
+          def __getattr__(self, name):          # only called when normal lookup FAILS
+              try:
+                  return self[name]
+              except KeyError:
+                  raise AttributeError(name) from None
+          def __setattr__(self, name, value):
+              self[name] = value
+
+      cfg = AttrDict(host="localhost")
+      cfg.port = 5432
+      print(cfg.host, cfg.port, cfg)
+      try:
+          cfg.missing
+      except AttributeError as e:
+          print("AttributeError:", e)
+      ```
+
+      `__getattribute__` intercepts **every** attribute access — powerful but easy to make slow or
+      recursive. Prefer `__getattr__`.
+
+      ## __slots__ — fixed attributes, less memory
+
+      ```python-run
+      class Point:
+          __slots__ = ("x", "y")             # no per-instance __dict__
+          def __init__(self, x, y):
+              self.x, self.y = x, y
+
+      p = Point(1, 2)
+      try:
+          p.z = 3
+      except AttributeError as e:
+          print("AttributeError:", e)
+      print(hasattr(p, "__dict__"))
+      ```
+
+      Slots save memory for millions of small objects and prevent typos like `p.xx = 1` silently
+      creating new attributes.
+
+      ## Descriptors — reusable attribute logic
+
+      A **descriptor** is an object defining `__get__` (and optionally `__set__` / `__delete__`),
+      stored as a **class** attribute. It controls access to that attribute on every instance.
+
+      ```python-run
+      class Typed:
+          def __init__(self, expected_type, *, positive=False):
+              self.expected_type = expected_type
+              self.positive = positive
+
+          def __set_name__(self, owner, name):       # called when the class is created
+              self.name = name
+              self.storage = "_" + name
+
+          def __get__(self, obj, objtype=None):
+              if obj is None:                        # accessed on the class itself
+                  return self
+              return getattr(obj, self.storage)
+
+          def __set__(self, obj, value):
+              if not isinstance(value, self.expected_type):
+                  raise TypeError(f"{self.name} must be {self.expected_type.__name__}, got {type(value).__name__}")
+              if self.positive and value <= 0:
+                  raise ValueError(f"{self.name} must be positive")
+              setattr(obj, self.storage, value)
+
+      class Product:
+          name = Typed(str)
+          price = Typed(float, positive=True)
+          quantity = Typed(int)
+
+          def __init__(self, name, price, quantity):
+              self.name, self.price, self.quantity = name, price, quantity
+
+      p = Product("Keyboard", 49.9, 3)
+      print(p.name, p.price, p.quantity, vars(p))
+      for bad in [("price", "cheap"), ("price", -1.0), ("quantity", 2.5)]:
+          try:
+              setattr(p, *bad)
+          except (TypeError, ValueError) as e:
+              print(type(e).__name__, e)
+      ```
+
+      Three attributes, one reusable validation rule. This is exactly how ORM columns and model
+      fields are built.
+
+      ## property is a descriptor
+
+      ```python-run
+      class Celsius:
+          def __init__(self, v): self._v = v
+          @property
+          def value(self): return self._v
+      print(type(Celsius.__dict__["value"]), hasattr(property, "__get__"), hasattr(property, "__set__"))
+      ```
+
+      `@property` creates a data descriptor; `@classmethod` and `@staticmethod` are non-data
+      descriptors that change what `__get__` returns.
+
+      ```check
+      Q: When is __getattr__ called?
+      - On every attribute access
+      * Only when normal attribute lookup fails
+      - Only when setting attributes
+      - Only for private attributes
+      > __getattribute__ is the one called for every access.
+      ```
+
+      ```flashcards
+      Data descriptor :: Defines __get__ and __set__ — beats the instance __dict__
+      __set_name__ :: Tells a descriptor which attribute name it was assigned to
+      __getattr__ :: Fallback for missing attributes
+      __getattribute__ :: Intercepts every attribute access (use sparingly)
+      __slots__ :: Fixed attribute set, no __dict__, less memory
+      Bound method :: A function turned into a method via the descriptor protocol
+      ```
+
+    quiz:
+      - q: "Which has priority: a data descriptor on the class or the instance __dict__?"
+        options: ["The instance __dict__", "The data descriptor", "Whichever was defined last", "Neither"]
+        answer: 1
+        explain: "That's why properties can't be shadowed by instance attributes."
+      - q: "What methods make an object a descriptor?"
+        options: ["__iter__/__next__", "__get__ (and optionally __set__/__delete__)", "__enter__/__exit__", "__call__"]
+        answer: 1
+        explain: "Stored as a class attribute."
+      - q: "What does `__set_name__` receive?"
+        options: ["The value", "The owner class and the attribute name", "The instance", "Nothing"]
+        answer: 1
+        explain: "Called at class creation."
+      - q: "What does `__slots__ = ('x', 'y')` prevent?"
+        options: ["Reading x", "Creating attributes other than x and y (no __dict__)", "Inheritance", "Pickling"]
+        answer: 1
+        explain: "And it saves memory."
+      - q: "Why prefer __getattr__ over __getattribute__?"
+        options: ["It's newer", "It's only called on misses, so it's safer and faster", "It supports setters", "No difference"]
+        answer: 1
+        explain: "__getattribute__ runs on every access."
+      - q: "How do functions become bound methods?"
+        options: ["Magic in the compiler", "Functions are descriptors; __get__ binds them to the instance", "Via __init__", "Via metaclasses"]
+        answer: 1
+        explain: "The descriptor protocol."
+      - q: "Is `property` a data descriptor?"
+        options: ["No", "Yes — it defines __get__, __set__ and __delete__", "Only with a setter", "Only for classes"]
+        answer: 1
+        explain: "Even without a setter (which then raises)."
+      - q: "In `__get__(self, obj, objtype)`, what is obj when accessed via the class?"
+        options: ["The class", "None", "The descriptor", "An error"]
+        answer: 1
+        explain: "Return self in that case."
+      - q: "Which real-world tools rely on descriptors?"
+        options: ["print and input", "ORM columns, properties, methods, model fields", "Only C extensions", "None"]
+        answer: 1
+        explain: "They're everywhere."
+      - q: "What should __getattr__ raise for unknown names?"
+        options: ["KeyError", "AttributeError", "ValueError", "Return None"]
+        answer: 1
+        explain: "So hasattr/getattr defaults work."
+
+  - slug: metaprogramming
+    title: Metaprogramming
+    summary: Classes are objects, type(), class decorators, __init_subclass__ registries and metaclasses.
+    minutes: 20
+    content: |
+      # Metaprogramming 🪄
+
+      **Metaprogramming** is code that creates or modifies code — usually classes. In Python,
+      classes are objects too, created at runtime.
+
+      ## Classes are objects, made by type
+
+      ```python-run
+      class Greeter:
+          greeting = "hi"
+          def greet(self, name): return f"{self.greeting} {name}"
+
+      print(type(Greeter), type(type))        # the class of a class is `type`
+
+      def greet(self, name): return f"{self.greeting} {name}"
+      Dynamic = type("Dynamic", (object,), {"greeting": "hello", "greet": greet})
+      print(Dynamic().greet("Ada"), Dynamic.__name__)
+      ```
+
+      A `class` statement is essentially `type(name, bases, namespace)`.
+
+      ## Building classes from data
+
+      ```python-run
+      def make_record(name: str, fields: list[str]):
+          def __init__(self, **kwargs):
+              missing = set(fields) - set(kwargs)
+              if missing:
+                  raise TypeError(f"missing fields: {sorted(missing)}")
+              for f in fields:
+                  setattr(self, f, kwargs[f])
+          def __repr__(self):
+              args = ", ".join(f"{f}={getattr(self, f)!r}" for f in fields)
+              return f"{name}({args})"
+          return type(name, (), {"__init__": __init__, "__repr__": __repr__, "fields": tuple(fields)})
+
+      Point = make_record("Point", ["x", "y"])
+      print(Point(x=1, y=2), Point.fields)
+      ```
+
+      ## Class decorators
+
+      A function that receives a class and returns it (modified) — `@dataclass` is one.
+
+      ```python-run
+      def add_repr(cls):
+          def __repr__(self):
+              attrs = ", ".join(f"{k}={v!r}" for k, v in vars(self).items())
+              return f"{cls.__name__}({attrs})"
+          cls.__repr__ = __repr__
+          return cls
+
+      @add_repr
+      class User:
+          def __init__(self, name, admin=False):
+              self.name, self.admin = name, admin
+
+      print(User("ada", admin=True))
+      ```
+
+      ## __init_subclass__ — hooks for subclasses (plugin registries)
+
+      ```python-run
+      class Exporter:
+          registry: dict[str, type] = {}
+
+          def __init_subclass__(cls, *, format: str, **kwargs):
+              super().__init_subclass__(**kwargs)
+              if format in Exporter.registry:
+                  raise TypeError(f"duplicate exporter for {format!r}")
+              cls.format = format
+              Exporter.registry[format] = cls          # register automatically
+
+          def export(self, rows): raise NotImplementedError
+
+      class CsvExporter(Exporter, format="csv"):
+          def export(self, rows): return "\n".join(",".join(map(str, r)) for r in rows)
+
+      class JsonExporter(Exporter, format="json"):
+          def export(self, rows):
+              import json; return json.dumps(rows)
+
+      rows = [[1, "a"], [2, "b"]]
+      for fmt, cls in Exporter.registry.items():
+          print(fmt, "→", cls().export(rows))
+      ```
+
+      Just defining a subclass registers it — no manual list to maintain. Frameworks use this for
+      plugins, commands and model registration.
+
+      ## Metaclasses — the class of a class
+
+      ```python-run
+      class UpperAttrs(type):
+          def __new__(mcls, name, bases, namespace):
+              renamed = {k if k.startswith("__") else k.upper(): v for k, v in namespace.items()}
+              return super().__new__(mcls, name, bases, renamed)
+
+      class Config(metaclass=UpperAttrs):
+          host = "localhost"
+          port = 5432
+
+      print(Config.HOST, Config.PORT, hasattr(Config, "host"))
+      ```
+
+      A metaclass customises **class creation itself**. Django models and SQLAlchemy's declarative
+      base historically used them.
+
+      ```warning
+      "Metaclasses are deeper magic than 99% of users should ever worry about" — Tim Peters.
+      Reach for, in order: a function → a decorator → `__init_subclass__` / `__set_name__` → a metaclass.
+      ```
+
+      ```check
+      Q: What does `type("A", (), {"x": 1})` return?
+      - An instance of A
+      * A new class named A with class attribute x = 1
+      - The string 'A'
+      - An error
+      > The three-argument form of type creates a class.
+      ```
+
+      ```flashcards
+      type(obj) :: Returns the type of obj
+      type(name, bases, ns) :: Creates a class dynamically
+      Class decorator :: Function that receives and returns a class
+      __init_subclass__ :: Hook called whenever a subclass is defined
+      Metaclass :: The class of a class — customises class creation
+      Plugin registry :: Subclasses register themselves on definition
+      ```
+
+    quiz:
+      - q: "What is `type(int)`?"
+        options: ["int", "type", "object", "class"]
+        answer: 1
+        explain: "Classes are instances of type."
+      - q: "What does the 3-argument `type(name, bases, dict)` do?"
+        options: ["Checks types", "Creates a new class", "Casts a value", "Imports a module"]
+        answer: 1
+        explain: "Dynamic class creation."
+      - q: "What does a class decorator receive?"
+        options: ["An instance", "The class object", "The module", "The metaclass"]
+        answer: 1
+        explain: "And usually returns it."
+      - q: "When is `__init_subclass__` called?"
+        options: ["When an instance is created", "When a subclass of the class is defined", "At import of the module only", "Never automatically"]
+        answer: 1
+        explain: "Great for registries."
+      - q: "How do you pass options like format='csv' to __init_subclass__?"
+        options: ["Decorator", "As keyword arguments in the class statement: class X(Base, format='csv')", "Via __init__", "Not possible"]
+        answer: 1
+        explain: "Class keyword arguments."
+      - q: "What is a metaclass?"
+        options: ["An abstract class", "The class whose instances are classes", "A class decorator", "A mixin"]
+        answer: 1
+        explain: "type is the default metaclass."
+      - q: "What should you try before writing a metaclass?"
+        options: ["Nothing", "Functions, decorators, __init_subclass__ or __set_name__", "C extensions", "eval"]
+        answer: 1
+        explain: "Simpler tools cover most needs."
+      - q: "Which standard-library feature is a class decorator?"
+        options: ["@property", "@dataclass", "@staticmethod", "@lru_cache"]
+        answer: 1
+        explain: "It rewrites the class."
+      - q: "What does the metaclass __new__ receive?"
+        options: ["The instance", "metaclass, class name, bases and namespace", "Only the name", "The module"]
+        answer: 1
+        explain: "It builds the class object."
+      - q: "Why do frameworks use subclass registries?"
+        options: ["Speed", "Defining a subclass automatically registers it (plugins, commands)", "Security", "Memory"]
+        answer: 1
+        explain: "No manual bookkeeping."
+
+  - slug: how-python-runs
+    title: How Python Runs Your Code
+    summary: Source to bytecode, the dis module, .pyc caching, the import system, CPython vs other implementations.
+    minutes: 18
+    content: |
+      # How Python runs your code ⚙️
+
+      ```steps
+      ## Source
+      Your `.py` text.
+      ## Parse → AST
+      The parser builds an **abstract syntax tree** (`ast` module).
+      ## Compile → bytecode
+      The compiler turns the AST into **bytecode** instructions for a stack-based virtual machine.
+      ## Cache
+      Imported modules' bytecode is cached in `__pycache__/*.pyc` so the next import skips compiling.
+      ## Execute
+      The CPython interpreter loop runs the bytecode, one instruction at a time (3.11+ specialises hot instructions adaptively for speed).
+      ```
+
+      ## Peeking at the AST
+
+      ```python-run
+      import ast
+      tree = ast.parse("total = price * qty + tax")
+      print(ast.dump(tree.body[0], indent=2)[:400])
+      ```
+
+      ## Disassembling bytecode with dis
+
+      ```python-run
+      import dis
+
+      def add_tax(price, rate=0.2):
+          return price * (1 + rate)
+
+      dis.dis(add_tax)
+      print([ins.opname for ins in dis.get_instructions(add_tax)][:8])
+      print(add_tax.__code__.co_varnames, add_tax.__code__.co_consts)
+      ```
+
+      Each line is an instruction: load values onto a stack, apply an operation (`BINARY_OP`),
+      return. Comparing bytecode explains many "why is this faster?" questions.
+
+      ## Why local variables are faster
+
+      ```python-run
+      import dis
+      x = 10
+      def use_global(): return x
+      def use_local(): y = 10; return y
+      print([i.opname for i in dis.get_instructions(use_global) if "LOAD" in i.opname])
+      print([i.opname for i in dis.get_instructions(use_local) if "LOAD" in i.opname])
+      ```
+
+      `LOAD_FAST` reads a slot in an array; `LOAD_GLOBAL` performs dictionary lookups.
+
+      ## The import system
+
+      ```python-run
+      import sys, importlib
+
+      import json
+      print("json" in sys.modules)              # imported modules are cached here
+      import json as again
+      print(again is sys.modules["json"])       # second import = dictionary lookup, no re-execution
+      print(sys.path[:2])                       # where Python searches for modules
+      mod = importlib.import_module("statistics")   # import by name at runtime (plugins!)
+      print(mod.mean([1, 2, 3]))
+      ```
+
+      A module's top-level code runs **once**, on first import. That's why module-level work (opening
+      connections, heavy computations) runs at import time — and why it should be kept light.
+
+      ## Implementations of Python
+
+      | Implementation | Notes |
+      |---|---|
+      | **CPython** | the reference implementation in C — what you almost certainly use |
+      | **PyPy** | JIT-compiled, often much faster for pure-Python loops |
+      | **MicroPython** | for microcontrollers |
+      | **Pyodide** | CPython compiled to WebAssembly — Python in the browser |
+      | Cython / mypyc | compile Python (with types) to C extensions |
+
+      ## Where CPython is heading
+
+      - **3.11–3.13**: big speed-ups from the adaptive, specialising interpreter.
+      - **3.13+**: an experimental **JIT** and an optional **free-threaded** (no-GIL) build.
+
+      ```check
+      Q: What does `__pycache__/module.cpython-312.pyc` contain?
+      - Your source code compressed
+      * Cached bytecode so the module needn't be recompiled on the next import
+      - Machine code
+      - Test results
+      > It's invalidated when the source changes.
+      ```
+
+      ```flashcards
+      AST :: Tree representation of source code (ast module)
+      Bytecode :: Instructions for CPython's virtual machine
+      dis :: Disassembles functions into bytecode
+      .pyc :: Cached bytecode in __pycache__
+      sys.modules :: Cache of already-imported modules
+      LOAD_FAST vs LOAD_GLOBAL :: Locals are faster than globals
+      PyPy :: Alternative Python implementation with a JIT
+      ```
+
+    quiz:
+      - q: "What does CPython execute?"
+        options: ["Source text directly", "Bytecode compiled from your source", "Machine code only", "Java bytecode"]
+        answer: 1
+        explain: "A stack-based virtual machine runs it."
+      - q: "What does the dis module show?"
+        options: ["Disk usage", "Bytecode instructions of a function", "Distributions", "Dependencies"]
+        answer: 1
+        explain: "dis.dis(func)."
+      - q: "What is stored in __pycache__?"
+        options: ["Downloaded packages", "Compiled bytecode (.pyc) of imported modules", "Logs", "Virtual environments"]
+        answer: 1
+        explain: "Speeds up subsequent imports."
+      - q: "What happens on a second `import json` in the same process?"
+        options: ["The module re-executes", "It's returned from sys.modules without re-running", "ImportError", "A copy is made"]
+        answer: 1
+        explain: "Modules are cached."
+      - q: "Why are local variables faster than globals?"
+        options: ["They aren't", "LOAD_FAST indexes an array; globals need dict lookups", "Globals are compressed", "Locals are compiled to C"]
+        answer: 1
+        explain: "Visible in the bytecode."
+      - q: "Which module parses source code into a tree?"
+        options: ["dis", "ast", "inspect", "tokenize only"]
+        answer: 1
+        explain: "ast.parse."
+      - q: "What is PyPy?"
+        options: ["A package index", "An alternative Python implementation with a JIT compiler", "A linter", "A web framework"]
+        answer: 1
+        explain: "Often faster for pure-Python loops."
+      - q: "How do you import a module whose name is only known at runtime?"
+        options: ["eval('import x')", "importlib.import_module(name)", "__import__ is forbidden", "sys.load(name)"]
+        answer: 1
+        explain: "Used by plugin systems."
+      - q: "When does a module's top-level code run?"
+        options: ["Every time it's imported", "Once, on first import in a process", "Only when run as a script", "Never"]
+        answer: 1
+        explain: "Keep import-time work light."
+      - q: "What did Python 3.13 introduce experimentally?"
+        options: ["Static typing enforcement", "A free-threaded (no-GIL) build and a JIT", "Python 4 syntax", "Removal of the stdlib"]
+        answer: 1
+        explain: "The performance roadmap."
+
+  - slug: packaging
+    title: Packaging & Publishing
+    summary: pyproject.toml, build backends, wheels vs sdists, versioning, entry points, editable installs and PyPI.
+    minutes: 18
+    content: |
+      # Packaging & publishing 📦
+
+      Packaging turns your code into something others can `pip install`.
+
+      ## Project layout
+
+      ```text
+      textkit/
+      ├── pyproject.toml
+      ├── README.md
+      ├── LICENSE
+      ├── src/
+      │   └── textkit/
+      │       ├── __init__.py
+      │       ├── core.py
+      │       └── cli.py
+      └── tests/
+          └── test_core.py
+      ```
+
+      ## pyproject.toml
+
+      ```toml
+      [build-system]
+      requires = ["hatchling"]          # the build backend (alternatives: setuptools, flit-core, pdm-backend)
+      build-backend = "hatchling.build"
+
+      [project]
+      name = "textkit-ada"              # must be unique on PyPI
+      version = "0.1.0"
+      description = "Handy text utilities"
+      readme = "README.md"
+      requires-python = ">=3.10"
+      license = "MIT"
+      authors = [{ name = "Ada Lovelace" }]
+      dependencies = ["rich>=13"]       # runtime dependencies (ranges, not pins)
+
+      [project.optional-dependencies]
+      dev = ["pytest", "mypy", "ruff"]
+
+      [project.scripts]
+      textkit = "textkit.cli:main"      # creates a `textkit` command on install
+      ```
+
+      ## Build and install
+
+      ```steps
+      ## Editable install while developing
+      `pip install -e ".[dev]"` — imports point at your source folder; edits take effect immediately.
+      ## Build distributions
+      `python -m build` produces `dist/textkit_ada-0.1.0-py3-none-any.whl` (wheel) and `dist/textkit_ada-0.1.0.tar.gz` (sdist).
+      ## Test the upload
+      `twine upload --repository testpypi dist/*` then `pip install -i https://test.pypi.org/simple/ textkit-ada`.
+      ## Publish
+      `twine upload dist/*` (or a GitHub Actions "trusted publishing" workflow).
+      ```
+
+      | Artifact | What it is |
+      |---|---|
+      | **wheel** (`.whl`) | a pre-built zip ready to install — fast, no build step for users |
+      | **sdist** (`.tar.gz`) | the source; pip builds it locally if no suitable wheel exists |
+
+      Pure-Python wheels are tagged `py3-none-any` (any OS). Packages with C extensions ship a wheel
+      per platform (`cp312-manylinux_x86_64`, `cp312-macosx_arm64`, …).
+
+      ## Entry points — making commands
+
+      ```python
+      # src/textkit/cli.py
+      import argparse
+      from textkit.core import word_count
+
+      def main() -> int:
+          parser = argparse.ArgumentParser(prog="textkit")
+          parser.add_argument("file")
+          args = parser.parse_args()
+          print(word_count(open(args.file, encoding="utf-8").read()))
+          return 0
+      ```
+
+      After installing, `textkit notes.txt` runs `main()`.
+
+      ## Versioning
+
+      **Semantic versioning** `MAJOR.MINOR.PATCH`:
+
+      | Bump | When |
+      |---|---|
+      | PATCH `0.1.1` | bug fixes |
+      | MINOR `0.2.0` | new backwards-compatible features |
+      | MAJOR `1.0.0` | breaking changes |
+
+      ```python-run
+      from importlib.metadata import version, PackageNotFoundError
+      for pkg in ["pip", "surely-not-installed-pkg"]:
+          try:
+              print(pkg, version(pkg))
+          except PackageNotFoundError:
+              print(pkg, "not installed")
+      ```
+
+      ## Libraries vs applications: dependency specs
+
+      | | Library (published on PyPI) | Application (deployed service) |
+      |---|---|---|
+      | `dependencies` | **ranges** (`rich>=13`) so users can resolve compatible versions | ranges in pyproject… |
+      | lock file | not published | **pinned lock file** (`uv.lock`, `poetry.lock`, `requirements.txt` with `==`) for reproducible deploys |
+
+      ## Exposing a clean public API
+
+      ```python
+      # src/textkit/__init__.py
+      from textkit.core import word_count, slugify
+
+      __all__ = ["word_count", "slugify"]
+      __version__ = "0.1.0"
+      ```
+
+      ```check
+      Q: You fixed a bug without changing the public API in version 1.4.2. What's the next version?
+      - 2.0.0
+      - 1.5.0
+      * 1.4.3
+      - 1.4.2-fix
+      > Bug fixes bump the PATCH number.
+      ```
+
+      ```flashcards
+      pyproject.toml :: Standard file for build system, metadata and tool config
+      Build backend :: hatchling / setuptools / flit — turns the project into distributions
+      Wheel :: Pre-built installable package (.whl)
+      sdist :: Source distribution (.tar.gz)
+      pip install -e . :: Editable install for development
+      [project.scripts] :: Console-script entry points
+      SemVer :: MAJOR.MINOR.PATCH
+      ```
+
+    quiz:
+      - q: "Which file declares a modern Python project's metadata and build system?"
+        options: ["setup.cfg only", "pyproject.toml", "requirements.txt", "MANIFEST.in"]
+        answer: 1
+        explain: "PEP 517/518/621."
+      - q: "What is a wheel?"
+        options: ["Source code archive", "A pre-built distribution that installs without a build step", "A virtual environment", "A test runner"]
+        answer: 1
+        explain: ".whl files."
+      - q: "What does `pip install -e .` do?"
+        options: ["Installs from PyPI", "Installs the project in editable mode pointing at your source", "Encrypts the package", "Exports dependencies"]
+        answer: 1
+        explain: "Changes take effect without reinstalling."
+      - q: "Which command builds wheels and sdists?"
+        options: ["pip build", "python -m build", "twine build", "setup.py run"]
+        answer: 1
+        explain: "Then upload with twine."
+      - q: "How do you create a CLI command on install?"
+        options: ["A bash script", "[project.scripts] name = 'pkg.module:function'", "__main__.py only", "Not possible"]
+        answer: 1
+        explain: "Console-script entry points."
+      - q: "A breaking API change in 2.3.1 should be released as..."
+        options: ["2.3.2", "2.4.0", "3.0.0", "2.3.1b"]
+        answer: 2
+        explain: "MAJOR bump."
+      - q: "Should a published library pin exact dependency versions (==)?"
+        options: ["Yes, always", "No — use ranges so users can resolve compatible versions", "Only for numpy", "Only in dev"]
+        answer: 1
+        explain: "Applications pin via lock files."
+      - q: "Where should you test publishing first?"
+        options: ["Production PyPI", "TestPyPI", "GitHub only", "Locally only"]
+        answer: 1
+        explain: "A separate index for rehearsals."
+      - q: "What does the wheel tag `py3-none-any` mean?"
+        options: ["Broken wheel", "Pure Python, any OS/architecture", "Windows only", "Python 3.0 only"]
+        answer: 1
+        explain: "No compiled extensions."
+      - q: "How can code read an installed package's version?"
+        options: ["pip show in code", "importlib.metadata.version('pkg')", "sys.version", "pkg.__file__"]
+        answer: 1
+        explain: "Standard library since 3.8."
+
+project:
+  title: Internals Lab
+  summary: Descriptors, __slots__, __getattr__, subclass registries, dynamic classes, copying semantics and bytecode inspection.
+  deliverable: Upload a single `solution.py` file.
+  entrypoint: solution.py
+  pass_mark: 70
+  starter: |
+    """Internals Lab — implement every item."""
+    import copy
+    import dis
+
+
+    class Typed:
+        """Descriptor: Typed(expected_type, positive=False). Raises TypeError for the wrong type
+        (note: bool must be rejected where int is expected) and ValueError if positive=True and value <= 0.
+        Uses __set_name__ to know its attribute name. Accessed on the class, returns the descriptor itself."""
+
+
+    class Product:
+        """Product(name: str, price: float (positive), quantity: int) using Typed descriptors."""
+
+
+    class Point:
+        """Uses __slots__ = ('x', 'y'): no __dict__, assigning other attributes raises AttributeError."""
+
+
+    class AttrDict(dict):
+        """dict whose keys are readable/writable as attributes; missing -> AttributeError."""
+
+
+    class Plugin:
+        """Subclasses register themselves: class CsvExporter(Plugin, name='csv') ->
+        Plugin.registry['csv'] is CsvExporter. A duplicate name raises TypeError."""
+        registry: dict = {}
+
+
+    def make_class(name: str, fields: list[str]) -> type:
+        """Create a class with type(): keyword-only __init__ requiring every field (TypeError if any is
+        missing) and __repr__ like 'Point(x=1, y=2)'."""
+        raise NotImplementedError
+
+
+    def deep_freeze(obj):
+        """Recursively convert lists/tuples -> tuples, sets -> frozensets, dicts -> tuple of sorted
+        (key, frozen value) pairs. Other values unchanged. The result must be hashable."""
+        raise NotImplementedError
+
+
+    def independent_copy(config: dict) -> dict:
+        """A copy whose nested lists/dicts can be mutated without affecting the original."""
+        raise NotImplementedError
+
+
+    def opnames(func) -> list[str]:
+        """The bytecode instruction names of func, in order (use dis)."""
+        raise NotImplementedError
+  brief: |
+    ## 🔬 The mission
+
+    Prove you understand what happens under the hood. Each item exercises one internals concept:
+
+    | Item | Concept |
+    |---|---|
+    | `Typed`, `Product` | the descriptor protocol (`__set_name__`, `__get__`, `__set__`) |
+    | `Point` | `__slots__` |
+    | `AttrDict` | `__getattr__` / `__setattr__` |
+    | `Plugin` | `__init_subclass__` with class keyword arguments |
+    | `make_class` | creating classes dynamically with `type()` |
+    | `deep_freeze`, `independent_copy` | mutability, hashability and copying |
+    | `opnames` | bytecode inspection with `dis` |
+
+    Read each docstring in the starter carefully — the hidden tests check edge cases (e.g. `True` is
+    an `int` subclass and must be rejected by `Typed(int)`).
+
+    ## 🏁 Grading
+    Pass mark **70**.
+  criteria:
+    - id: descriptor
+      title: "Typed descriptor validates Product fields"
+      type: unit
+      category: Descriptors
+      points: 20
+      tests: |
+        import pytest
+        from solution import Typed, Product
+        def test_valid():
+            p = Product("Keyboard", 49.9, 3)
+            assert (p.name, p.price, p.quantity) == ("Keyboard", 49.9, 3)
+            p.quantity = 7
+            assert p.quantity == 7
+        def test_invalid():
+            p = Product("Keyboard", 49.9, 3)
+            with pytest.raises(TypeError):
+                p.price = "cheap"
+            with pytest.raises(ValueError):
+                p.price = -1.0
+            with pytest.raises(TypeError):
+                p.quantity = 2.5
+            with pytest.raises(TypeError):
+                p.quantity = True
+            with pytest.raises(TypeError):
+                Product(123, 1.0, 1)
+        def test_descriptor():
+            assert isinstance(Product.__dict__["price"], Typed)
+            assert isinstance(Product.price, Typed)
+            a, b = Product("a", 1.0, 1), Product("b", 2.0, 2)
+            assert a.price == 1.0 and b.price == 2.0
+    - id: slots
+      title: "Point uses __slots__"
+      type: unit
+      category: __slots__
+      points: 10
+      tests: |
+        import pytest
+        from solution import Point
+        def test_slots():
+            p = Point(1, 2)
+            assert (p.x, p.y) == (1, 2)
+            assert not hasattr(p, "__dict__")
+            with pytest.raises(AttributeError):
+                p.z = 3
+    - id: attrdict
+      title: "AttrDict exposes keys as attributes"
+      type: unit
+      category: __getattr__
+      points: 10
+      tests: |
+        import pytest
+        from solution import AttrDict
+        def test_attrdict():
+            d = AttrDict(host="localhost")
+            d.port = 5432
+            assert d.host == "localhost" and d["port"] == 5432 and isinstance(d, dict)
+            with pytest.raises(AttributeError):
+                d.missing
+            assert getattr(d, "missing", "default") == "default"
+    - id: registry
+      title: "Plugin subclasses register themselves"
+      type: unit
+      category: __init_subclass__
+      points: 15
+      tests: |
+        import pytest
+        from solution import Plugin
+        def test_registry():
+            class CsvExporter(Plugin, name="csv"):
+                pass
+            class JsonExporter(Plugin, name="json"):
+                pass
+            assert Plugin.registry["csv"] is CsvExporter and Plugin.registry["json"] is JsonExporter
+            with pytest.raises(TypeError):
+                class Dup(Plugin, name="csv"):
+                    pass
+    - id: make-class
+      title: "make_class builds classes with type()"
+      type: unit
+      category: Metaprogramming
+      points: 10
+      tests: |
+        import pytest
+        from solution import make_class
+        def test_make_class():
+            Point3 = make_class("Point3", ["x", "y", "z"])
+            p = Point3(x=1, y=2, z=3)
+            assert isinstance(Point3, type) and Point3.__name__ == "Point3"
+            assert (p.x, p.y, p.z) == (1, 2, 3)
+            assert repr(p) == "Point3(x=1, y=2, z=3)"
+            with pytest.raises(TypeError):
+                Point3(x=1, y=2)
+    - id: freeze
+      title: "deep_freeze produces hashable structures"
+      type: unit
+      category: Mutability
+      points: 10
+      tests: |
+        from solution import deep_freeze
+        def test_freeze():
+            data = {"b": [1, {2, 3}], "a": {"k": [4]}}
+            frozen = deep_freeze(data)
+            hash(frozen)
+            assert frozen == (("a", (("k", (4,)),)), ("b", (1, frozenset({2, 3}))))
+            assert deep_freeze(5) == 5 and deep_freeze("x") == "x"
+    - id: copy
+      title: "independent_copy is fully independent"
+      type: unit
+      category: Copying
+      points: 5
+      tests: |
+        from solution import independent_copy
+        def test_copy():
+            original = {"db": {"ports": [5432]}, "tags": ["a"]}
+            c = independent_copy(original)
+            c["db"]["ports"].append(1); c["tags"].append("b")
+            assert original == {"db": {"ports": [5432]}, "tags": ["a"]}
+    - id: opnames
+      title: "opnames inspects bytecode with dis"
+      type: unit
+      category: Bytecode
+      points: 10
+      tests: |
+        import dis
+        from solution import opnames
+        def add(a, b):
+            return a + b
+        def test_opnames():
+            names = opnames(add)
+            assert names == [i.opname for i in dis.get_instructions(add)]
+            assert "BINARY_OP" in names or "BINARY_ADD" in names
+            assert any(n.startswith("RETURN") for n in names)
+    - id: style
+      title: "Uses __set_name__, __slots__, __init_subclass__ and type()"
+      type: static
+      category: Style
+      points: 10
+      patterns: ['def\s+__set_name__', '__slots__\s*=', 'def\s+__init_subclass__', '\btype\(\s*\w+\s*,']

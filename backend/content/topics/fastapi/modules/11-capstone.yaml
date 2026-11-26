@@ -1,0 +1,654 @@
+slug: capstone
+title: Capstone
+subtitle: One full production-grade API, scored out of 100
+icon: trophy
+color: "#ffd23d"
+description: >
+  Bring everything together. Design a production API from requirements, review it against a
+  production-readiness checklist, then build TaskFlow — a secure, database-backed, paginated,
+  tested and deployable team task manager — graded out of 100.
+outcomes:
+  - Turn requirements into resources, endpoints, schemas and an error contract
+  - Apply consistent conventions for status codes, pagination, filtering and versioning
+  - Combine auth, roles, persistence, background work and rate limiting in one service
+  - Review a service against a production-readiness checklist
+  - Ship a complete, tested, containerised FastAPI project
+
+sections:
+  - slug: api-design
+    title: Designing a Production API
+    summary: From requirements to resources, URLs, status codes, errors, pagination, versioning and idempotency.
+    minutes: 24
+    content: |
+      # Designing a production API 📐
+
+      Great APIs are **designed before they're coded**. A few hours of design saves weeks of
+      breaking changes. Let's design **TaskFlow**, the capstone project, step by step.
+
+      ## 1. Requirements → resources
+
+      > *"Teams create **projects**. Each project has **tasks** with a priority, due date and status.
+      > Members only see their own projects; admins see everything. Every change is recorded in an
+      > **activity** feed."*
+
+      Underline the nouns — they become **resources**: `users`, `projects`, `tasks`, `activity`.
+
+      ```text
+      User 1 ──── * Project 1 ──── * Task
+                         │
+                         └──── * ActivityEvent
+      ```
+
+      ## 2. URL design
+
+      | Rule | ✅ Good | ❌ Avoid |
+      |---|---|---|
+      | Nouns, plural | `/projects`, `/projects/42` | `/getProjects`, `/project` |
+      | HTTP method = verb | `DELETE /projects/42` | `POST /projects/42/delete` |
+      | Nest one level for ownership | `/projects/42/tasks` | `/users/1/projects/42/tasks/7/comments` |
+      | Top-level for direct access | `PATCH /tasks/7` | always forcing `/projects/42/tasks/7` |
+      | Filters in the query | `/projects/42/tasks?status=done&priority=high` | `/projects/42/done-high-tasks` |
+      | lowercase, hyphens/underscores consistently | `/password-resets` | `/PasswordResets` |
+
+      ## 3. Endpoints & status codes
+
+      | Operation | Endpoint | Success |
+      |---|---|---|
+      | Register | `POST /auth/register` | 201 |
+      | Log in | `POST /auth/token` (OAuth2 form) | 200 |
+      | Create project | `POST /projects` | 201 |
+      | List my projects | `GET /projects?limit&offset` | 200 (envelope) |
+      | Delete project | `DELETE /projects/{id}` | 204 |
+      | Create task | `POST /projects/{id}/tasks` | 201 |
+      | List tasks | `GET /projects/{id}/tasks?status&priority&limit&offset` | 200 (envelope) |
+      | Update task | `PATCH /tasks/{id}` | 200 |
+      | Activity feed | `GET /projects/{id}/activity` | 200 |
+
+      | Error | When |
+      |---|---|
+      | 400 | malformed request the schema can't express (bad cursor) |
+      | 401 | missing/invalid token |
+      | 403 / **404** | not allowed — prefer 404 for other users' private resources (no existence leak) |
+      | 409 | duplicates / state conflicts |
+      | 422 | validation failed |
+      | 429 | rate limited |
+
+      ## 4. One error contract
+
+      Clients should parse **every** error the same way:
+
+      ```json
+      {"error": "validation_error", "details": [{"loc": ["body", "priority"], "msg": "Input should be 'low', 'medium' or 'high'"}]}
+      ```
+
+      Implement once with exception handlers (module 2) — never ad-hoc per endpoint.
+
+      ## 5. Consistent collections
+
+      ```python
+      class Page(BaseModel, Generic[T]):
+          items: list[T]
+          total: int
+          limit: int
+          offset: int
+      ```
+
+      Every list endpoint returns `Page[...]`, accepts `limit` (1–100) and `offset`, and filters
+      via query parameters with **enums** for allowed values.
+
+      ```playground
+      GET /projects/1/tasks?priority=high&limit=2
+      ---
+      from enum import Enum
+      from typing import Annotated, Generic, TypeVar
+      from fastapi import FastAPI, Query
+      from pydantic import BaseModel
+
+      T = TypeVar("T")
+
+      class Page(BaseModel, Generic[T]):
+          items: list[T]
+          total: int
+          limit: int
+          offset: int
+
+      class Priority(str, Enum):
+          low = "low"; medium = "medium"; high = "high"
+
+      class TaskOut(BaseModel):
+          id: int
+          title: str
+          priority: Priority
+          status: str
+
+      TASKS = [TaskOut(id=i, title=f"Task {i}", priority=["low", "medium", "high"][i % 3], status="todo") for i in range(1, 10)]
+      app = FastAPI()
+
+      @app.get("/projects/{project_id}/tasks", response_model=Page[TaskOut])
+      def list_tasks(project_id: int, priority: Priority | None = None,
+                     limit: Annotated[int, Query(ge=1, le=100)] = 20, offset: Annotated[int, Query(ge=0)] = 0):
+          rows = [t for t in TASKS if priority is None or t.priority == priority]
+          return Page(items=rows[offset:offset + limit], total=len(rows), limit=limit, offset=offset)
+      ```
+
+      ## 6. Versioning & evolution
+
+      - Prefix routes: `/api/v1/...`. **Additive** changes (new optional fields, new endpoints) are
+        fine within a version; **breaking** changes (removing/renaming fields, changing types) need `/v2`.
+      - Deprecate with `deprecated=True` in the docs and a `Deprecation`/`Sunset` header, then remove.
+      - Clients must ignore unknown fields — so you can add fields safely.
+
+      ## 7. Idempotency
+
+      Network retries can send the same `POST` twice → two identical orders. Accept an
+      **`Idempotency-Key`** header, store the key with the result, and return the stored result on
+      repeats. `PUT`, `DELETE` and `GET` are idempotent by design; `POST` and `PATCH` are not.
+
+      ## 8. Security by design
+
+      ```steps
+      ## Authenticate everything except register/login/health
+      Use a `CurrentUser` dependency on routers.
+      ## Authorize every object access
+      Project owner or admin — one reusable helper, used by every project/task endpoint.
+      ## Validate every input
+      Enums, lengths, ranges; never accept arbitrary dicts.
+      ## Limit consumption
+      Page caps, rate limits on login.
+      ```
+
+      ```check
+      Q: A client needs to mark task 7 as done. Which design is best?
+      - POST /tasks/7/markDone
+      - GET /tasks/7?status=done
+      * PATCH /tasks/7 with {"status": "done"}
+      - DELETE /tasks/7
+      > Resources + HTTP methods; PATCH for partial updates.
+      ```
+
+      ```flashcards
+      Resource :: A noun exposed by the API (projects, tasks)
+      Nesting rule :: Nest at most one level to express ownership
+      Error contract :: One JSON error shape for every failure
+      Page[T] :: Generic paginated envelope reused by all list endpoints
+      Additive change :: Backward-compatible evolution (new optional fields)
+      Idempotency-Key :: Header letting servers deduplicate retried POSTs
+      ```
+
+    quiz:
+      - q: "Which URL best follows REST conventions?"
+        options: ["/getAllProjects", "/projects", "/project/list", "/ProjectsList"]
+        answer: 1
+        explain: "Plural nouns; the method expresses the action."
+      - q: "How should 'delete project 42' look?"
+        options: ["POST /projects/42/delete", "DELETE /projects/42", "GET /deleteProject?id=42", "PUT /projects/42?delete=true"]
+        answer: 1
+        explain: "Use the HTTP method."
+      - q: "How deep should resource nesting usually go?"
+        options: ["As deep as the data model", "About one level, e.g. /projects/{id}/tasks", "Never nest", "Three levels minimum"]
+        answer: 1
+        explain: "Deep nesting makes URLs brittle."
+      - q: "Where do filters belong?"
+        options: ["In the path", "In query parameters", "In headers", "In the body of a GET"]
+        answer: 1
+        explain: "e.g. ?status=done&priority=high."
+      - q: "Why define a single error contract?"
+        options: ["Smaller code", "Clients can handle all errors uniformly", "HTTP requires it", "Faster"]
+        answer: 1
+        explain: "Predictability for consumers."
+      - q: "Which change requires a new major API version?"
+        options: ["Adding an optional response field", "Adding a new endpoint", "Renaming or removing an existing field", "Adding a new enum filter"]
+        answer: 2
+        explain: "Breaking changes need /v2."
+      - q: "Which method is NOT idempotent by design?"
+        options: ["GET", "PUT", "DELETE", "POST"]
+        answer: 3
+        explain: "Use an Idempotency-Key for safe POST retries."
+      - q: "Another user requests your private project. Privacy-friendly response?"
+        options: ["200", "404 so existence isn't revealed", "500", "301"]
+        answer: 1
+        explain: "Avoid IDOR enumeration."
+      - q: "What does Page[T] give you?"
+        options: ["Faster DB", "A reusable, consistent pagination envelope for every list", "Caching", "Auth"]
+        answer: 1
+        explain: "Generic Pydantic models."
+      - q: "Why should clients ignore unknown response fields?"
+        options: ["Security", "So the server can add fields without breaking them", "Performance", "Required by JSON"]
+        answer: 1
+        explain: "Enables additive evolution."
+
+  - slug: production-review
+    title: Production Readiness Review
+    summary: A module-by-module checklist, a build plan for the capstone and how to debug failing criteria.
+    minutes: 18
+    content: |
+      # Production readiness review ✅
+
+      Before any service goes live, strong teams walk through a **production readiness review**.
+      Here is one that maps directly onto everything you learned — and onto the capstone rubric.
+
+      | Module | Question to ask | Capstone check |
+      |---|---|---|
+      | 1 Foundations | Are routes, methods and docs clear? | endpoints & route order |
+      | 2 Validation | Is every input validated; do errors share one shape? | 422 envelope, enums, lengths |
+      | 3 Structure & DI | Routers, settings, dependencies, layout? | `app/routers/*`, `BaseSettings` |
+      | 4 Databases | Persistent, relational, safe sessions? | SQLAlchemy models + FKs |
+      | 5 Security | Hashed passwords, JWT, ownership, roles? | 401/404 rules, admin |
+      | 6 Async & real-time | Background work off the request path? | activity feed via BackgroundTasks |
+      | 7 Testing | Would tests catch regressions? | ≥ 5 passing tests |
+      | 8 Performance | Paginated? Rate limited? | envelopes, login rate limit |
+      | 9 Data | Clean data contracts & aggregations? | filters & totals |
+      | 10 Deployment | Containerised, CI, observable? | Dockerfile, CI, health, request id |
+
+      ## A build plan that works
+
+      ```steps
+      ## 1. Skeleton (30 min)
+      `app/main.py` with `create_app()`, `config.py`, `models.py`, `security.py`, empty routers, `/health`. Run `fastapi dev app/main.py`.
+      ## 2. Auth (1 h)
+      User model, register, OAuth2 token endpoint, `get_current_user`, admin seeding in lifespan. Test in `/docs` with Authorize.
+      ## 3. Projects (1 h)
+      Model with `owner_id` FK, create/list (envelope)/get/delete, ownership helper returning 404.
+      ## 4. Tasks (1 h)
+      Model with `project_id` FK, enums for priority & status, create/list with filters + pagination, PATCH.
+      ## 5. Cross-cutting (1 h)
+      Validation error handler, activity BackgroundTasks, login rate limiting, request-id middleware.
+      ## 6. Tests, Docker, CI (1 h)
+      conftest with in-memory DB override, ≥ 5 tests, Dockerfile, `.github/workflows/ci.yml`. Zip and submit — then read the grader's messages and iterate.
+      ```
+
+      ## Reading grader feedback
+
+      Each failed criterion shows the **exact request** and what went wrong, e.g.:
+
+      ```text
+      GET /projects/3 → expected status 403 or 404, got 200. Body: {"id": 3, "name": "Alice's project", ...}
+      ```
+
+      That's an ownership bug: bob could read alice's project. Reproduce it locally with
+      `TestClient` in a test — then fix it — then keep the test forever.
+
+      ## Pitfalls that cost points
+
+      | Pitfall | Fix |
+      |---|---|
+      | `/projects/{id}` declared before a fixed path | declare fixed paths first |
+      | password hash in responses | response models (`UserOut`) everywhere |
+      | totals ignore filters | count with the same `where` clauses |
+      | admin seeded only in tests | seed in **lifespan** |
+      | SQLite file path relative to the wrong folder | use `sqlite:///./taskflow.db` and `create_all` at startup |
+      | rate limiter counting successful logins | count **failed** attempts per username |
+      | tests share state | fresh in-memory DB per test via `dependency_overrides[get_db]` |
+      | `from main import app` in tests | `from app.main import app` (package layout) |
+
+      ## Local smoke test before submitting
+
+      ```bash
+      fastapi dev app/main.py            # click through /docs
+      pytest -q                          # your suite
+      docker build -t taskflow . && docker run -p 8000:8000 taskflow
+      curl -s localhost:8000/health
+      ```
+
+      ```check
+      Q: The grader reports "GET /projects?priority=high → expected total 1, got 3". What's the likely bug?
+      - Pagination is off by one
+      * total is counted without applying the same filters as the items query
+      - The rate limiter blocked it
+      - The token expired
+      > Count with the same WHERE clauses as the page query.
+      ```
+
+      ```flashcards
+      Production readiness review :: Checklist walkthrough before a service goes live
+      Ownership helper :: One function returning the object or 404 for non-owners
+      Admin seeding :: Create the first admin in lifespan from settings
+      Failed-login rate limit :: Count failures per username in a time window
+      Smoke test :: Quick end-to-end check that the deployed app basically works
+      ```
+
+    quiz:
+      - q: "What is a production readiness review?"
+        options: ["A code formatter", "A checklist walkthrough of a service before it goes live", "A load test", "A security scanner"]
+        answer: 1
+        explain: "Covers reliability, security, observability and more."
+      - q: "Where should the first admin user be created in the capstone?"
+        options: ["In a test", "In lifespan, from settings", "Manually in SQL", "Through the register endpoint with role=admin"]
+        answer: 1
+        explain: "Never let clients choose their role."
+      - q: "The grader shows bob receiving 200 for alice's project. Which module's lesson applies?"
+        options: ["Pagination", "Security — ownership checks (IDOR)", "Docker", "Logging"]
+        answer: 1
+        explain: "Authorize every object access."
+      - q: "Why should the login rate limiter count failed attempts per username?"
+        options: ["To slow down all users", "To stop brute force against an account without blocking normal logins", "Required by OAuth2", "For caching"]
+        answer: 1
+        explain: "Targeted protection."
+      - q: "How should capstone tests import the app?"
+        options: ["from main import app", "from app.main import app", "import app", "exec(open('main.py'))"]
+        answer: 1
+        explain: "Package layout with the project root on PYTHONPATH."
+      - q: "What's the best first step in the build plan?"
+        options: ["Write the Dockerfile", "A runnable skeleton with routers, settings and /health", "All tests first", "CI pipeline"]
+        answer: 1
+        explain: "Get something running, then add features."
+      - q: "Why fresh in-memory databases per test?"
+        options: ["Speed only", "Isolation — tests don't depend on each other's data", "SQLite requirement", "Coverage"]
+        answer: 1
+        explain: "Avoid flaky order-dependent tests."
+      - q: "A failed grader check is best handled by..."
+        options: ["Resubmitting unchanged", "Reproducing it in a test, fixing, and keeping the test", "Ignoring it", "Disabling validation"]
+        answer: 1
+        explain: "Regression tests prevent it returning."
+      - q: "Which response model rule prevents leaking password hashes?"
+        options: ["extra='allow'", "Return UserOut models that don't include the hash", "Use dicts", "Disable docs"]
+        answer: 1
+        explain: "Output models filter fields."
+      - q: "What does a smoke test check?"
+        options: ["Every edge case", "That the deployed app basically works (e.g. /health responds)", "Performance under load", "Code style"]
+        answer: 1
+        explain: "Fast confidence after deploy."
+
+project:
+  title: TaskFlow — Production-Grade Team Task API
+  summary: The capstone — auth with roles, SQLAlchemy persistence, ownership, pagination & filters, background activity, rate limiting, observability, tests, Docker and CI.
+  deliverable: Upload a `.zip` of your project folder (must contain `app/main.py`).
+  entrypoint: app/main.py
+  pass_mark: 70
+  brief: |
+    ## 🏆 The capstone
+
+    Build **TaskFlow**, a team task-management API, as if it were going to production tomorrow.
+    It combines every module of the course. Take your time — plan with the build plan from the
+    previous lesson, test locally, then submit and iterate on the grader's feedback.
+
+    ## 📁 Required layout
+    ```text
+    taskflow/
+    ├── app/
+    │   ├── __init__.py
+    │   ├── main.py            # app factory, routers, handlers, middleware, lifespan
+    │   ├── config.py          # Settings(BaseSettings)
+    │   ├── database.py        # engine, SessionLocal, get_db
+    │   ├── models.py          # SQLAlchemy: User, Project, Task, Activity (with ForeignKeys)
+    │   ├── schemas.py
+    │   ├── security.py        # hashing, JWT, get_current_user
+    │   └── routers/
+    │       ├── __init__.py
+    │       ├── auth.py
+    │       ├── projects.py
+    │       └── tasks.py
+    ├── tests/                 # ≥ 5 passing tests
+    ├── requirements.txt
+    ├── Dockerfile
+    └── .github/workflows/ci.yml
+    ```
+
+    Use **SQLAlchemy** with SQLite by default (`sqlite:///./taskflow.db`, tables created at startup).
+    The grader runs your app in an empty folder.
+
+    ## 🔐 1. Auth
+    | Method | Path | Behaviour |
+    |---|---|---|
+    | POST | `/auth/register` | `{username (3–30), email, password (≥ 8)}` → **201** `{id, username, email, role}`, role is always `"member"`; duplicate username → **409** |
+    | POST | `/auth/token` | OAuth2 **form** → `{"access_token", "token_type": "bearer"}`; bad credentials → **401** |
+    | GET | `/users/me` | current user; no/invalid token → **401** |
+
+    - Passwords hashed (bcrypt or pwdlib); JWT via PyJWT; `OAuth2PasswordBearer(tokenUrl="auth/token")`.
+    - Seed an admin at startup: username **`admin`**, password **`admin-password-123`**, role **`admin`**.
+    - **Rate limit failed logins**: after **5 failed attempts for the same username within 60 s**, further attempts → **429** with `Retry-After`.
+
+    ## 📁 2. Projects (auth required)
+    | Method | Path | Behaviour |
+    |---|---|---|
+    | POST | `/projects` | `{name (1–100), description?}` → **201** `{id, name, description, owner}` (owner = username) |
+    | GET | `/projects` | envelope `{items, total, limit, offset}` — members see **their own** projects, admins see **all**. `limit` 1–100 (default 20), `offset` ≥ 0 |
+    | GET | `/projects/{id}` | owner or admin; otherwise **404** (or 403) |
+    | DELETE | `/projects/{id}` | owner or admin → **204** (deletes its tasks) |
+
+    ## ✅ 3. Tasks (auth required, project owner or admin)
+    | Method | Path | Behaviour |
+    |---|---|---|
+    | POST | `/projects/{id}/tasks` | `{title (1–200), priority: low\|medium\|high = medium, due_date?: date}` → **201** `{id, project_id, title, priority, status, due_date}` with `status = "todo"` |
+    | GET | `/projects/{id}/tasks` | envelope; filters `status`, `priority`; `limit` 1–100, `offset` |
+    | PATCH | `/tasks/{task_id}` | partial update of `title`, `priority`, `status` (`todo`\|`in_progress`\|`done`) → 200 |
+
+    Non-owners get **404** (or 403) for every project/task operation.
+
+    ## 📰 4. Activity feed
+    `GET /projects/{id}/activity` → list of `{"event": "task_created" | "task_updated", "task_id": n}` in
+    chronological order, written with **`BackgroundTasks`** when tasks are created or updated.
+
+    ## 🚨 5. Errors & observability
+    - Validation errors → **422** `{"error": "validation_error", "details": [...]}`.
+    - `GET /health` → `{"status": "ok"}`.
+    - Every response carries **`X-Request-ID`** (echo or generate).
+
+    ## 🧪🐳 6. Tests, Docker, CI
+    ≥ 5 passing pytest tests, a `Dockerfile` and `.github/workflows/ci.yml`.
+
+    ## 🏁 Grading
+    13 criteria, **100 points**, pass mark **70**. The grader registers users, logs in as them and as
+    the admin, and checks every rule — read its messages carefully if something fails.
+  criteria:
+    - id: layout
+      title: "Production project layout"
+      type: static
+      category: Structure
+      points: 5
+      files: [app/main.py, app/config.py, app/models.py, app/security.py, app/routers/auth.py, app/routers/projects.py, Dockerfile, .github/workflows/ci.yml]
+    - id: stack
+      title: "Routers, settings, SQLAlchemy relations, JWT, OAuth2 and hashing"
+      type: static
+      category: Structure
+      points: 5
+      patterns: ['APIRouter', 'BaseSettings', 'ForeignKey', 'jwt\.encode', 'OAuth2PasswordBearer']
+      any: ['bcrypt', 'pwdlib', 'argon2']
+    - id: auth
+      title: "Register (member role), duplicate 409, token login and /users/me"
+      type: http
+      category: Auth
+      points: 10
+      steps:
+        - method: POST
+          path: /auth/register
+          json: {username: "alice{{rand}}", email: "alice{{rand}}@example.com", password: "wonderland-123", role: admin}
+          expect: {status: 201, json: {role: member}, not_keys: [password, hashed_password, password_hash]}
+        - method: POST
+          path: /auth/register
+          json: {username: "alice{{rand}}", email: "alice2{{rand}}@example.com", password: "wonderland-123"}
+          expect: {status: 409}
+        - method: POST
+          path: /auth/token
+          data: {username: "alice{{rand}}", password: "wonderland-123"}
+          expect: {status: 200, json: {token_type: bearer}, keys: [access_token]}
+          save: {alice: access_token}
+        - path: /users/me
+          headers: {Authorization: "Bearer {{alice}}"}
+          expect: {status: 200, json: {username: "alice{{rand}}"}}
+        - path: /users/me
+          expect: {status: 401}
+    - id: projects
+      title: "Projects: create (201) and list own projects in an envelope"
+      type: http
+      category: Projects
+      points: 10
+      steps:
+        - method: POST
+          path: /projects
+          headers: {Authorization: "Bearer {{alice}}"}
+          json: {name: Launch, description: Q3 launch plan}
+          expect: {status: 201, keys: [id, name, owner], json: {owner: "alice{{rand}}"}}
+          save: {pid: id}
+        - path: /projects
+          headers: {Authorization: "Bearer {{alice}}"}
+          expect: {status: 200, keys: [items, total, limit, offset], json: {total: 1}}
+        - method: POST
+          path: /auth/register
+          json: {username: "bob{{rand}}", email: "bob{{rand}}@example.com", password: "builder-12345"}
+          expect: {status: 201}
+        - method: POST
+          path: /auth/token
+          data: {username: "bob{{rand}}", password: "builder-12345"}
+          save: {bob: access_token}
+        - path: /projects
+          headers: {Authorization: "Bearer {{bob}}"}
+          expect: {status: 200, json: {total: 0}}
+    - id: tasks
+      title: "Tasks: create with defaults; invalid input → 422 envelope"
+      type: http
+      category: Tasks
+      points: 10
+      steps:
+        - method: POST
+          path: /projects/{{pid}}/tasks
+          headers: {Authorization: "Bearer {{alice}}"}
+          json: {title: Write press release, priority: high, due_date: "2999-01-31"}
+          expect: {status: 201, json: {status: todo, priority: high, project_id: "{{pid}}"}}
+          save: {t1: id}
+        - method: POST
+          path: /projects/{{pid}}/tasks
+          headers: {Authorization: "Bearer {{alice}}"}
+          json: {title: Book venue}
+          expect: {status: 201, json: {priority: medium}}
+        - method: POST
+          path: /projects/{{pid}}/tasks
+          headers: {Authorization: "Bearer {{alice}}"}
+          json: {title: Order snacks, priority: low}
+          expect: {status: 201}
+        - method: POST
+          path: /projects/{{pid}}/tasks
+          headers: {Authorization: "Bearer {{alice}}"}
+          json: {title: Bad, priority: urgent}
+          expect: {status: 422, json: {error: validation_error}, keys: [details]}
+        - method: POST
+          path: /projects/{{pid}}/tasks
+          headers: {Authorization: "Bearer {{alice}}"}
+          json: {title: ""}
+          expect: {status: 422}
+    - id: filters
+      title: "Task list filters and paginates with correct totals"
+      type: http
+      category: Pagination
+      points: 10
+      steps:
+        - path: /projects/{{pid}}/tasks?priority=high
+          headers: {Authorization: "Bearer {{alice}}"}
+          expect: {status: 200, json: {total: 1}, paths: {"items.0.title": Write press release}}
+        - path: /projects/{{pid}}/tasks?limit=2
+          headers: {Authorization: "Bearer {{alice}}"}
+          expect: {status: 200, json: {total: 3, limit: 2}, paths: {"items.1.title": Book venue}}
+        - path: /projects/{{pid}}/tasks?limit=2&offset=2
+          headers: {Authorization: "Bearer {{alice}}"}
+          expect: {status: 200, paths: {"items.0.title": Order snacks}}
+        - path: /projects/{{pid}}/tasks?limit=0
+          headers: {Authorization: "Bearer {{alice}}"}
+          expect: {status: 422}
+    - id: status
+      title: "PATCH /tasks/{id} updates status; invalid status → 422"
+      type: http
+      category: Tasks
+      points: 5
+      steps:
+        - method: PATCH
+          path: /tasks/{{t1}}
+          headers: {Authorization: "Bearer {{alice}}"}
+          json: {status: done}
+          expect: {status: 200, json: {status: done, title: Write press release}}
+        - path: /projects/{{pid}}/tasks?status=done
+          headers: {Authorization: "Bearer {{alice}}"}
+          expect: {json: {total: 1}}
+        - method: PATCH
+          path: /tasks/{{t1}}
+          headers: {Authorization: "Bearer {{alice}}"}
+          json: {status: finished}
+          expect: {status: 422}
+    - id: ownership
+      title: "Other members can't read or change someone else's project/tasks"
+      type: http
+      category: Security
+      points: 10
+      steps:
+        - path: /projects/{{pid}}
+          headers: {Authorization: "Bearer {{bob}}"}
+          expect: {status: [403, 404]}
+        - path: /projects/{{pid}}/tasks
+          headers: {Authorization: "Bearer {{bob}}"}
+          expect: {status: [403, 404]}
+        - method: POST
+          path: /projects/{{pid}}/tasks
+          headers: {Authorization: "Bearer {{bob}}"}
+          json: {title: Sneaky}
+          expect: {status: [403, 404]}
+        - method: PATCH
+          path: /tasks/{{t1}}
+          headers: {Authorization: "Bearer {{bob}}"}
+          json: {status: todo}
+          expect: {status: [403, 404]}
+        - method: DELETE
+          path: /projects/{{pid}}
+          headers: {Authorization: "Bearer {{bob}}"}
+          expect: {status: [403, 404]}
+    - id: activity
+      title: "Activity feed written by background tasks"
+      type: http
+      category: Background tasks
+      points: 5
+      steps:
+        - path: /projects/{{pid}}/activity
+          headers: {Authorization: "Bearer {{alice}}"}
+          expect: {status: 200, type: list, len: 4, each_keys: [event, task_id], paths: {"0.event": task_created, "3.event": task_updated}}
+    - id: admin
+      title: "Admin sees all projects and can delete any project"
+      type: http
+      category: Roles
+      points: 10
+      steps:
+        - method: POST
+          path: /auth/token
+          data: {username: admin, password: admin-password-123}
+          expect: {status: 200}
+          save: {admin: access_token}
+        - path: /projects
+          headers: {Authorization: "Bearer {{admin}}"}
+          expect: {status: 200, json: {total: 1}, paths: {"items.0.owner": "alice{{rand}}"}}
+        - method: DELETE
+          path: /projects/{{pid}}
+          headers: {Authorization: "Bearer {{admin}}"}
+          expect: {status: 204}
+        - path: /projects/{{pid}}
+          headers: {Authorization: "Bearer {{alice}}"}
+          expect: {status: 404}
+    - id: rate-limit
+      title: "Failed logins are rate limited (429 + Retry-After)"
+      type: http
+      category: Rate limiting
+      points: 5
+      steps:
+        - method: POST
+          path: /auth/token
+          data: {username: "victim{{rand}}", password: wrong-password}
+          repeat: 5
+          expect: {status: 401}
+        - method: POST
+          path: /auth/token
+          data: {username: "victim{{rand}}", password: wrong-password}
+          expect: {status: 429, headers: [retry-after]}
+    - id: health
+      title: "GET /health and X-Request-ID on responses"
+      type: http
+      category: Observability
+      points: 5
+      steps:
+        - path: /health
+          headers: {X-Request-ID: capstone-1}
+          expect: {status: 200, json: {status: ok}, header_equals: {x-request-id: capstone-1}}
+        - path: /projects
+          headers: {Authorization: "Bearer {{alice}}"}
+          expect: {headers: [x-request-id]}
+    - id: tests
+      title: "Your pytest suite passes with ≥ 5 tests"
+      type: pytest
+      category: Testing
+      points: 10
+      min_tests: 5

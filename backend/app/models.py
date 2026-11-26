@@ -1,0 +1,127 @@
+from datetime import datetime, timezone
+
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from .db import Base
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    password_hash: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    quiz_attempts: Mapped[list["QuizAttempt"]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    submissions: Mapped[list["ProjectSubmission"]] = relationship(back_populates="user", cascade="all, delete-orphan")
+
+
+class QuizAttempt(Base):
+    __tablename__ = "quiz_attempts"
+    __table_args__ = (Index("ix_quiz_user_section", "user_id", "topic_slug", "module_slug", "section_slug"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    topic_slug: Mapped[str] = mapped_column(String(100))
+    module_slug: Mapped[str] = mapped_column(String(100))
+    section_slug: Mapped[str] = mapped_column(String(100))
+    score: Mapped[int] = mapped_column(Integer)
+    total: Mapped[int] = mapped_column(Integer)
+    answers: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    user: Mapped[User] = relationship(back_populates="quiz_attempts")
+
+
+class ProjectSubmission(Base):
+    __tablename__ = "project_submissions"
+    __table_args__ = (Index("ix_sub_user_module", "user_id", "topic_slug", "module_slug"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    topic_slug: Mapped[str] = mapped_column(String(100))
+    module_slug: Mapped[str] = mapped_column(String(100))
+    filename: Mapped[str] = mapped_column(String(255))
+    score: Mapped[int] = mapped_column(Integer)
+    results: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    user: Mapped[User] = relationship(back_populates="submissions")
+
+
+class ProblemProgress(Base):
+    """A practice problem (e.g. a LeetCode slug) the learner ticked as solved."""
+
+    __tablename__ = "problem_progress"
+    __table_args__ = (UniqueConstraint("user_id", "slug", name="uq_problem_user_slug"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    slug: Mapped[str] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class TopicPin(Base):
+    """A topic the learner pinned to the top of their dashboard."""
+
+    __tablename__ = "topic_pins"
+    __table_args__ = (UniqueConstraint("user_id", "topic_slug", name="uq_topic_pin_user_slug"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    topic_slug: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ProjectSkip(Base):
+    """A module project the learner chose to do later: the next module unlocks without it."""
+
+    __tablename__ = "project_skips"
+    __table_args__ = (UniqueConstraint("user_id", "topic_slug", "module_slug", name="uq_project_skip"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    topic_slug: Mapped[str] = mapped_column(String(100))
+    module_slug: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class LessonNote(Base):
+    """A learner's bookmark and/or personal note on one lesson section."""
+
+    __tablename__ = "lesson_notes"
+    __table_args__ = (UniqueConstraint("user_id", "topic_slug", "module_slug", "section_slug", name="uq_lesson_note"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    topic_slug: Mapped[str] = mapped_column(String(100))
+    module_slug: Mapped[str] = mapped_column(String(100))
+    section_slug: Mapped[str] = mapped_column(String(100))
+    bookmarked: Mapped[bool] = mapped_column(default=False)
+    note: Mapped[str] = mapped_column(String(10000), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class Certificate(Base):
+    """A topic completion certificate: every module completed and the final exam passed.
+    `code` is the unguessable id in its public, shareable URL."""
+
+    __tablename__ = "certificates"
+    __table_args__ = (UniqueConstraint("user_id", "topic_slug", name="uq_certificate_user_topic"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(32), unique=True, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    topic_slug: Mapped[str] = mapped_column(String(100))
+    name: Mapped[str] = mapped_column(String(120))              # the learner's name when it was issued
+    exam_score: Mapped[int] = mapped_column(Integer)
+    exam_total: Mapped[int] = mapped_column(Integer)
+    details: Mapped[dict] = mapped_column(JSON, default=dict)    # modules, project/test scores, hours
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

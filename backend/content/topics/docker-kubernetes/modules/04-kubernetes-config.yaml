@@ -1,0 +1,494 @@
+slug: kubernetes-config
+title: "Configuration, Storage, Health & Scaling"
+subtitle: ConfigMaps and Secrets, persistent storage with PVs, PVCs, StorageClasses and StatefulSets, resource requests and limits, liveness/readiness/startup probes, and autoscaling with HPA, cluster autoscaling and scheduling rules
+icon: gauge
+color: "#7c3aed"
+description: >
+  A Deployment that runs isn't the same as one that runs well. Inject configuration and secrets properly, give
+  stateful apps durable storage, tell Kubernetes how much CPU and memory each container needs, teach it how to
+  check health, and let it scale automatically with traffic.
+outcomes:
+  - Configure apps with ConfigMaps and Secrets (and know Secrets' limits)
+  - Persist data with PersistentVolumeClaims, StorageClasses and StatefulSets
+  - Set requests and limits and understand OOMKilled and CPU throttling
+  - Use liveness, readiness and startup probes, and autoscale with HPA
+
+sections:
+  - slug: config-secrets
+    title: "ConfigMaps & Secrets"
+    summary: Separating config from images, env vars vs mounted files, Secrets are base64 not encryption, updates and restarts, and external secret managers.
+    minutes: 15
+    content: |
+      # ConfigMaps & Secrets 🗝️
+
+      ```definition
+      A **ConfigMap** holds non-sensitive configuration; a **Secret** holds sensitive values (passwords, tokens,
+      TLS keys). Both can be injected as **environment variables** or **mounted as files**. Secret values are only
+      **base64-encoded** — not encrypted — so protect them with RBAC, encryption at rest for etcd, and ideally an
+      external secret manager (Vault, AWS/GCP Secret Manager via External Secrets Operator, Sealed Secrets for GitOps).
+      ```
+
+      ```yaml
+      apiVersion: v1
+      kind: ConfigMap
+      metadata: { name: api-config }
+      data: { LOG_LEVEL: info, FEATURE_NEW_CHECKOUT: "true" }
+      ---
+      apiVersion: v1
+      kind: Secret
+      metadata: { name: api-secrets }
+      type: Opaque
+      stringData: { db-password: "s3cr3t" }        # stored base64-encoded
+      ---
+      # in the Deployment's container spec:
+      envFrom: [{ configMapRef: { name: api-config } }]
+      env:
+        - name: DB_PASSWORD
+          valueFrom: { secretKeyRef: { name: api-secrets, key: db-password } }
+      ```
+
+      ```bash
+      kubectl create secret generic api-secrets --from-literal=db-password='s3cr3t'
+      kubectl get secret api-secrets -o jsonpath='{.data.db-password}' | base64 -d   # anyone with read access sees it
+      kubectl rollout restart deployment/api      # env vars are read at start → restart to pick up changes
+      ```
+
+      ```example
+      **Same image, every environment.** One image `api:1.5.0` runs in dev, staging and production; only the
+      ConfigMaps and Secrets differ (database URL, log level, feature flags). That's the "build once, deploy many"
+      principle — and it's why baking environment-specific config into images is considered an anti-pattern.
+      ```
+
+      ```check
+      Q: You update a ConfigMap used via envFrom. When do running Pods see the new values?
+      - Immediately
+      * After the Pods restart (e.g. kubectl rollout restart)
+      - Never
+      - After the node reboots
+      > Env vars are read when the container starts; mounted files update eventually.
+      ```
+
+    quiz:
+      - q: "A ConfigMap is for..."
+        options: ["Passwords", "Non-sensitive configuration", "Container images", "Logs"]
+        answer: 1
+        explain: "Plain config."
+      - q: "Kubernetes Secret values are by default..."
+        options: ["Encrypted with AES", "Base64-encoded (not encryption)", "Hashed", "Hidden from admins"]
+        answer: 1
+        explain: "Encoding ≠ encryption."
+      - q: "Config can be injected into containers as..."
+        options: ["Only images", "Environment variables or mounted files", "Only labels", "Only args"]
+        answer: 1
+        explain: "Two ways."
+      - q: "Env vars from a ConfigMap update in running Pods..."
+        options: ["Instantly", "Only after the container restarts", "Every minute", "Never possible"]
+        answer: 1
+        explain: "Read at start."
+      - q: "`kubectl rollout restart deployment/api` ..."
+        options: ["Deletes the Deployment", "Restarts its Pods gradually (rolling)", "Rolls back", "Scales to zero"]
+        answer: 1
+        explain: "Pick up config."
+      - q: "To keep secrets safe in a GitOps repo you can use..."
+        options: ["Plain Secret YAML", "Sealed Secrets or External Secrets Operator", "ConfigMaps", "Labels"]
+        answer: 1
+        explain: "Encrypted or referenced."
+      - q: "Why not bake environment config into the image?"
+        options: ["It's slower", "Build once, deploy many — the same image should run everywhere", "Images can't hold files", "Docker forbids it"]
+        answer: 1
+        explain: "Separation."
+      - q: "`secretKeyRef` in an env var..."
+        options: ["Creates a secret", "Reads one key from a Secret into the env var", "Encrypts the Pod", "Mounts a volume"]
+        answer: 1
+        explain: "Reference."
+      - q: "Who can read Secrets is controlled by..."
+        options: ["Labels", "RBAC permissions", "Image tags", "Node names"]
+        answer: 1
+        explain: "Access control."
+      - q: "`stringData` in a Secret lets you..."
+        options: ["Store binary only", "Write plain values that Kubernetes stores base64-encoded", "Encrypt with a key", "Skip RBAC"]
+        answer: 1
+        explain: "Convenience."
+
+  - slug: storage
+    title: "Persistent Storage & StatefulSets"
+    summary: Volumes vs PersistentVolumes, PVCs and StorageClasses with dynamic provisioning, access modes, StatefulSets for databases, and when to use managed databases instead.
+    minutes: 15
+    content: |
+      # Persistent storage & StatefulSets 🗄️
+
+      ```definition
+      A **PersistentVolumeClaim (PVC)** is a request for storage ("10 Gi, ReadWriteOnce"); a **StorageClass** tells the
+      cluster how to **dynamically provision** a matching **PersistentVolume** (e.g. an AWS EBS or GCE disk). Pods
+      mount the PVC. A **StatefulSet** runs Pods with **stable names** (`db-0`, `db-1`), ordered startup and **one PVC
+      per replica** — the pattern for databases, Kafka, Elasticsearch.
+      ```
+
+      | Access mode | Meaning |
+      |---|---|
+      | `ReadWriteOnce` (RWO) | read-write by **one node** at a time (typical block disk) |
+      | `ReadOnlyMany` (ROX) | read-only by many nodes |
+      | `ReadWriteMany` (RWX) | read-write by many nodes (NFS, EFS, Filestore) |
+
+      ```yaml
+      apiVersion: apps/v1
+      kind: StatefulSet
+      metadata: { name: db }
+      spec:
+        serviceName: db
+        replicas: 1
+        selector: { matchLabels: { app: db } }
+        template:
+          metadata: { labels: { app: db } }
+          spec:
+            containers:
+              - name: postgres
+                image: postgres:16
+                volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+        volumeClaimTemplates:
+          - metadata: { name: data }
+            spec: { accessModes: [ReadWriteOnce], storageClassName: standard, resources: { requests: { storage: 20Gi } } }
+      ```
+
+      ```example
+      **"Should we run Postgres on Kubernetes?"** Many teams keep stateless apps on Kubernetes but use a **managed
+      database** (Amazon RDS, Cloud SQL, Azure Database) for backups, failover and upgrades handled by the provider.
+      Others run databases with operators like CloudNativePG or Zalando's postgres-operator. Both are valid — the
+      operator route means *you* own backups and recovery drills.
+      ```
+
+      ```check
+      Q: A StatefulSet db has 3 replicas with a volumeClaimTemplate. How many PVCs are created?
+      - 1 shared
+      * 3 — one per Pod (data-db-0, data-db-1, data-db-2)
+      - 0
+      - 6
+      > Each replica gets its own volume.
+      ```
+
+    quiz:
+      - q: "A PVC is..."
+        options: ["A Pod", "A request for persistent storage", "A node disk always", "A Service"]
+        answer: 1
+        explain: "Claim."
+      - q: "A StorageClass enables..."
+        options: ["Image builds", "Dynamic provisioning of volumes of a certain type", "Autoscaling", "DNS"]
+        answer: 1
+        explain: "On-demand disks."
+      - q: "`ReadWriteOnce` means..."
+        options: ["Writable once", "Read-write by one node at a time", "Read-only everywhere", "Many writers"]
+        answer: 1
+        explain: "Single node."
+      - q: "StatefulSet Pods have..."
+        options: ["Random names", "Stable, ordered names like db-0, db-1", "No storage", "No network"]
+        answer: 1
+        explain: "Stable identity."
+      - q: "`volumeClaimTemplates` create..."
+        options: ["One shared PVC", "A PVC per replica", "ConfigMaps", "Secrets"]
+        answer: 1
+        explain: "Per-Pod volume."
+      - q: "When a StatefulSet Pod is rescheduled, its data..."
+        options: ["Is lost", "Follows it — the same PVC is reattached", "Is copied to all Pods", "Goes to etcd"]
+        answer: 1
+        explain: "Stable storage."
+      - q: "Data in a Pod's container filesystem (no volume)..."
+        options: ["Persists", "Is lost when the container restarts/reschedules", "Is in etcd", "Is backed up"]
+        answer: 1
+        explain: "Ephemeral."
+      - q: "A common alternative to running databases in-cluster is..."
+        options: ["Storing data in ConfigMaps", "A managed database service (RDS, Cloud SQL)", "Using emptyDir", "Using labels"]
+        answer: 1
+        explain: "Provider handles ops."
+      - q: "For many Pods writing the same shared files you need..."
+        options: ["ReadWriteOnce", "ReadWriteMany (e.g. NFS/EFS)", "No volume", "A Secret"]
+        answer: 1
+        explain: "RWX."
+      - q: "Database operators (e.g. CloudNativePG) help with..."
+        options: ["Image scanning", "Automating replication, failover and backups in Kubernetes", "Ingress", "DNS"]
+        answer: 1
+        explain: "Day-2 ops."
+
+  - slug: resources-probes
+    title: "Requests, Limits & Health Probes"
+    summary: CPU millicores and memory units, requests for scheduling, limits for enforcement, OOMKilled and throttling, QoS, and liveness/readiness/startup probes.
+    minutes: 17
+    content: |
+      # Requests, limits & probes 🩺
+
+      ```definition
+      **Requests** are what the scheduler reserves on a node (`cpu: 250m` = a quarter core, `memory: 256Mi`).
+      **Limits** are hard caps: exceeding the **memory** limit gets the container **OOMKilled** (exit 137);
+      exceeding the **CPU** limit gets it **throttled** (slowed, not killed). **Probes** tell Kubernetes about health:
+      - **readiness** — "can I take traffic?" Failing → removed from Service endpoints (not restarted);
+      - **liveness** — "am I stuck?" Failing → container **restarted**;
+      - **startup** — gives slow-starting apps time before liveness checks begin.
+      ```
+
+      ```yaml
+      resources:
+        requests: { cpu: 250m, memory: 256Mi }
+        limits:   { memory: 512Mi }            # many teams set memory limits but no CPU limit
+      readinessProbe:
+        httpGet: { path: /ready, port: 8000 }
+        periodSeconds: 5
+      livenessProbe:
+        httpGet: { path: /healthz, port: 8000 }
+        initialDelaySeconds: 10
+        periodSeconds: 10
+        failureThreshold: 3                    # ~30 s of failures → restart
+      ```
+
+      ```warning
+      Don't make the **liveness** probe check dependencies (database, other services). If the database blips, every
+      Pod fails liveness and Kubernetes restarts the whole fleet — turning a small outage into a big one. Put
+      dependency checks in **readiness**, keep liveness about "is this process alive?".
+      ```
+
+      ```example
+      **The noisy neighbour.** Without requests and limits, one Pod with a memory leak on a shared node can starve its
+      neighbours until the kernel OOM-kills random processes. With proper requests the scheduler spreads load
+      sensibly; with memory limits the leaking Pod alone is restarted — and `kubectl describe pod` shows
+      `Last State: Terminated, Reason: OOMKilled` so the team knows exactly where to look.
+      ```
+
+      ```check
+      Q: The database goes down for 30 seconds. Which probe should fail so Pods stop receiving traffic but aren't restarted?
+      * readiness
+      - liveness
+      - startup
+      - none
+      > Readiness controls endpoints; liveness restarts.
+      ```
+
+    quiz:
+      - q: "`cpu: 500m` means..."
+        options: ["500 cores", "Half a CPU core", "500 MB", "5 cores"]
+        answer: 1
+        explain: "Millicores."
+      - q: "The scheduler places Pods based on..."
+        options: ["Limits", "Requests", "Image size", "Labels only"]
+        answer: 1
+        explain: "Reserved capacity."
+      - q: "Exceeding the memory limit causes..."
+        options: ["Throttling", "OOMKilled (container killed, exit 137)", "Nothing", "Eviction of other Pods only"]
+        answer: 1
+        explain: "Hard cap."
+      - q: "Exceeding the CPU limit causes..."
+        options: ["OOMKilled", "Throttling (slowed down)", "Deletion", "Node reboot"]
+        answer: 1
+        explain: "Compressible resource."
+      - q: "A failing readiness probe..."
+        options: ["Restarts the container", "Removes the Pod from Service endpoints until it's ready", "Deletes the Pod", "Scales up"]
+        answer: 1
+        explain: "No traffic."
+      - q: "A failing liveness probe..."
+        options: ["Removes from endpoints only", "Restarts the container", "Pauses the node", "Nothing"]
+        answer: 1
+        explain: "Self-healing."
+      - q: "A startup probe is for..."
+        options: ["Fast apps", "Slow-starting apps, delaying liveness checks until started", "Databases only", "Cron jobs"]
+        answer: 1
+        explain: "Avoid premature restarts."
+      - q: "Why shouldn't liveness check the database?"
+        options: ["It's slow", "A DB blip would restart every Pod at once", "Databases have no endpoint", "It's not allowed"]
+        answer: 1
+        explain: "Cascading restarts."
+      - q: "`Last State: Terminated, Reason: OOMKilled` tells you..."
+        options: ["The image is missing", "The container exceeded its memory limit", "CPU is throttled", "The probe failed"]
+        answer: 1
+        explain: "Memory."
+      - q: "With periodSeconds 10 and failureThreshold 3, a hung app is restarted after about..."
+        options: ["3 s", "30 s", "10 s", "5 minutes"]
+        answer: 1
+        explain: "3 × 10 s."
+
+  - slug: autoscaling
+    title: "Autoscaling & Scheduling"
+    summary: Horizontal Pod Autoscaler and its formula, cluster autoscaling (Cluster Autoscaler, Karpenter), VPA and KEDA, affinity, taints/tolerations, topology spread and PodDisruptionBudgets.
+    minutes: 16
+    content: |
+      # Autoscaling & scheduling 📈
+
+      ```definition
+      The **Horizontal Pod Autoscaler (HPA)** changes a Deployment's replicas to keep a metric near a target:
+      `desired = ceil(current × currentValue / targetValue)`, bounded by `minReplicas`/`maxReplicas`. CPU utilisation
+      is measured **against requests**. When Pods can't fit, the **Cluster Autoscaler** or **Karpenter** adds nodes.
+      **VPA** adjusts requests; **KEDA** scales on queue length, events, or to zero.
+      ```
+
+      ```yaml
+      apiVersion: autoscaling/v2
+      kind: HorizontalPodAutoscaler
+      metadata: { name: api }
+      spec:
+        scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: api }
+        minReplicas: 3
+        maxReplicas: 10
+        metrics:
+          - type: Resource
+            resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
+      ```
+
+      | Scheduling tool | Use |
+      |---|---|
+      | `nodeSelector` / node affinity | "run on GPU nodes" / "prefer zone a" |
+      | pod anti-affinity / `topologySpreadConstraints` | spread replicas across nodes and zones |
+      | taints & tolerations | keep ordinary Pods off special nodes |
+      | **PodDisruptionBudget** | keep ≥ N Pods up during node drains and upgrades |
+
+      ```example
+      **Black Friday without 3 a.m. pages.** Retailers pre-set `minReplicas` higher before big sales and let HPA add Pods
+      as CPU climbs, while Karpenter or the Cluster Autoscaler adds nodes within a minute or two. Spreading replicas
+      across availability zones with `topologySpreadConstraints` means a zone outage removes a third of capacity, not
+      all of it.
+      ```
+
+      ```check
+      Q: An HPA targets 70% CPU. 4 replicas average 105%. How many replicas does it want?
+      - 5
+      * 6
+      - 7
+      - 8
+      > ceil(4 × 105 / 70) = ceil(6) = 6.
+      ```
+
+    quiz:
+      - q: "The HPA scales..."
+        options: ["Nodes", "The number of Pod replicas", "CPU limits", "Images"]
+        answer: 1
+        explain: "Horizontal."
+      - q: "HPA CPU utilisation is measured relative to..."
+        options: ["Limits", "Requests", "Node capacity", "Image size"]
+        answer: 1
+        explain: "Set requests or HPA can't work."
+      - q: "3 replicas at 140% with a 70% target → desired replicas..."
+        options: ["4", "6", "5", "3"]
+        answer: 1
+        explain: "ceil(3 × 140/70) = 6."
+      - q: "HPA never scales below..."
+        options: ["1", "minReplicas", "0 always", "The node count"]
+        answer: 1
+        explain: "Bounds."
+      - q: "When new Pods are Pending for lack of capacity, what adds nodes?"
+        options: ["HPA", "Cluster Autoscaler or Karpenter", "kubelet", "etcd"]
+        answer: 1
+        explain: "Node scaling."
+      - q: "KEDA is used to..."
+        options: ["Build images", "Scale on events/queues and even to zero", "Encrypt secrets", "Manage DNS"]
+        answer: 1
+        explain: "Event-driven autoscaling."
+      - q: "Taints and tolerations..."
+        options: ["Encrypt nodes", "Keep Pods off nodes unless they tolerate the taint", "Scale Pods", "Set labels"]
+        answer: 1
+        explain: "Dedicated nodes."
+      - q: "topologySpreadConstraints help..."
+        options: ["Pack Pods on one node", "Spread replicas across nodes/zones for resilience", "Delete Pods", "Lower costs only"]
+        answer: 1
+        explain: "Zone outages."
+      - q: "A PodDisruptionBudget protects against..."
+        options: ["Crashes", "Too many Pods being evicted at once during voluntary disruptions like node drains", "OOMKilled", "Image pulls"]
+        answer: 1
+        explain: "Upgrades/drains."
+      - q: "VPA adjusts..."
+        options: ["Replica count", "Containers' resource requests", "Nodes", "Ingress rules"]
+        answer: 1
+        explain: "Vertical."
+
+test:
+  title: "Module 5 test: Tuning the API for Production"
+  summary: 15 questions on a production container spec and its autoscaler — config, secrets, resources, probes and scaling maths.
+  pass_mark: 70
+  intro: |
+    The `api` Deployment's container and its HPA:
+
+    ```yaml
+    containers:
+      - name: api
+        image: ghcr.io/acme/api:1.5.0
+        envFrom: [{ configMapRef: { name: api-config } }]
+        env:
+          - name: DB_PASSWORD
+            valueFrom: { secretKeyRef: { name: api-secrets, key: db-password } }
+        resources:
+          requests: { cpu: 250m, memory: 256Mi }
+          limits:   { memory: 512Mi }
+        readinessProbe:
+          httpGet: { path: /ready, port: 8000 }      # checks the database connection
+          periodSeconds: 5
+        livenessProbe:
+          httpGet: { path: /healthz, port: 8000 }    # returns 200 while the process is alive
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          failureThreshold: 3
+    ---
+    apiVersion: autoscaling/v2
+    kind: HorizontalPodAutoscaler
+    spec:
+      scaleTargetRef: { kind: Deployment, name: api }
+      minReplicas: 3
+      maxReplicas: 10
+      metrics:
+        - type: Resource
+          resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
+    ```
+  questions:
+    - q: "How much CPU does the scheduler reserve for each api Pod?"
+      options: ["2.5 cores", "A quarter of a core", "250 cores", "Nothing — no CPU limit is set"]
+      answer: 1
+      explain: "Requests are reserved; 250m = 0.25 core."
+    - q: "A memory leak pushes one container to 600Mi. What happens?"
+      options: ["It's throttled", "It's OOMKilled (exit 137) and restarted", "Nothing", "The node reboots"]
+      answer: 1
+      explain: "Above the 512Mi memory limit."
+    - q: "There is no CPU limit. During a traffic spike, a Pod uses 1.5 cores. What happens?"
+      options: ["OOMKilled", "It can use spare CPU on the node (no throttling)", "It's evicted immediately", "The HPA deletes it"]
+      answer: 1
+      explain: "Requests guarantee a share; without a limit it can burst."
+    - q: "The database is unreachable for 60 seconds. What happens to the api Pods?"
+      options: ["They're all restarted", "They fail readiness and stop receiving traffic, but aren't restarted", "Nothing", "They're deleted"]
+      answer: 1
+      explain: "/ready fails; /healthz still returns 200."
+    - q: "The process hangs and /healthz stops answering. Roughly how long until Kubernetes restarts it?"
+      options: ["5 seconds", "About 30 seconds", "10 minutes", "Never"]
+      answer: 1
+      explain: "periodSeconds 10 × failureThreshold 3."
+    - q: "A colleague suggests making /healthz also check the database. Why is that a bad idea?"
+      options: ["It's slower", "A database blip would make every Pod fail liveness and restart at once", "Liveness can't use HTTP", "It leaks the password"]
+      answer: 1
+      explain: "Keep dependency checks in readiness."
+    - q: "`kubectl get secret api-secrets -o yaml` shows db-password as `czNjcjN0`. What is it?"
+      options: ["AES-encrypted", "Base64-encoded — anyone with read access can decode it", "A hash", "A placeholder"]
+      answer: 1
+      explain: "Encoding, not encryption — protect with RBAC and encryption at rest."
+    - q: "You change LOG_LEVEL in the api-config ConfigMap. When do running Pods use it?"
+      options: ["Immediately", "After the Pods restart, e.g. kubectl rollout restart deployment/api", "After an hour", "Never"]
+      answer: 1
+      explain: "envFrom is read at container start."
+    - q: "3 replicas average 140% CPU utilisation. How many replicas will the HPA ask for?"
+      options: ["4", "6", "5", "10"]
+      answer: 1
+      explain: "ceil(3 × 140 / 70) = 6."
+    - q: "8 replicas average 210% CPU utilisation. How many replicas will run?"
+      options: ["24", "10", "16", "8"]
+      answer: 1
+      explain: "ceil(8 × 210/70) = 24, capped at maxReplicas 10."
+    - q: "Traffic drops to almost nothing overnight. What's the lowest replica count?"
+      options: ["0", "1", "3", "10"]
+      answer: 2
+      explain: "minReplicas: 3."
+    - q: "What would break the HPA's CPU calculation entirely?"
+      options: ["Removing the memory limit", "Removing the CPU request", "Changing the image tag", "Adding a label"]
+      answer: 1
+      explain: "Utilisation is a percentage of the request."
+    - q: "New api Pods are stuck `Pending` with `0/4 nodes are available: insufficient cpu`. What usually fixes this automatically?"
+      options: ["The readiness probe", "Cluster Autoscaler / Karpenter adding nodes", "A ConfigMap change", "Deleting the HPA"]
+      answer: 1
+      explain: "Node-level scaling."
+    - q: "During a node upgrade you want at least 2 api Pods running at all times. Which object?"
+      options: ["HorizontalPodAutoscaler", "PodDisruptionBudget (minAvailable: 2)", "StorageClass", "Ingress"]
+      answer: 1
+      explain: "Limits voluntary evictions."
+    - q: "If the api ever needed its own disk per replica with stable names, which controller would you use instead of a Deployment?"
+      options: ["DaemonSet", "StatefulSet", "Job", "ReplicaSet"]
+      answer: 1
+      explain: "Stable identity + volumeClaimTemplates."

@@ -1,0 +1,898 @@
+slug: reliability
+title: "Reliability & Resilience"
+subtitle: How systems fail, timeouts and retries with jitter, circuit breakers and bulkheads, rate limiting algorithms, redundancy and disaster recovery, graceful degradation and chaos engineering
+icon: shield-check
+color: "#ff6b6b"
+description: >
+  Everything fails eventually — disks, networks, regions, deploys and humans. Learn the failure modes that
+  matter, how to stop one slow dependency from taking everything down (timeouts, retries with jitter, circuit
+  breakers, bulkheads), every major rate-limiting algorithm, how to design redundancy and disaster recovery,
+  and how teams degrade gracefully and practise failure on purpose — with lessons from AWS, Netflix, Stripe
+  and GitHub.
+outcomes:
+  - Classify failures (crash, slow, partial, gray) and limit blast radius
+  - Set timeouts and retries with exponential backoff, jitter and retry budgets
+  - Use circuit breakers and bulkheads to contain failures
+  - Implement token bucket, sliding window log and sliding window counter rate limiters
+  - Design multi-AZ/multi-region redundancy with clear RPO/RTO
+  - Plan graceful degradation, kill switches, chaos experiments and blameless postmortems
+
+sections:
+  - slug: failure-modes
+    title: "How Systems Fail"
+    summary: Faults vs failures, crash vs slow vs gray failures, cascading failures, correlated failures and blast radius.
+    minutes: 20
+    content: |
+      # How systems fail 💥
+
+      ```definition
+      A **fault** is one component misbehaving (a disk dies, a service slows down); a **failure** is when the
+      *system* stops providing its service. Resilience means faults don't become failures. The dangerous faults
+      are rarely clean crashes — they are **slow** responses, **partial** failures (some requests fail), and
+      **gray failures** (health checks pass but users suffer). A **cascading failure** happens when one fault
+      overloads the next component, and so on.
+      ```
+
+      ```diagram
+      flowchart LR
+        DB[("DB slows down")] --> A["App threads wait"] --> P["Thread pool exhausted"]
+        P --> LB["LB health checks time out"] --> R["Retries multiply traffic"] --> DB
+      ```
+
+      | Fault type | Example | Why it's tricky |
+      |---|---|---|
+      | crash | process killed, machine reboots | easy to detect, retry elsewhere |
+      | slow | GC pauses, overloaded DB, noisy neighbour | holds resources (threads, connections) while waiting |
+      | partial | 5% of requests fail, one shard down | averages look fine |
+      | gray | health check OK, real traffic failing | invisible to simple monitoring |
+      | correlated | bad deploy everywhere, region outage, leap second | redundancy doesn't help |
+
+      ```example
+      **The 2017 AWS S3 outage.** While debugging billing, an engineer ran a playbook command meant to remove a
+      small number of servers; a typo removed far more, including subsystems S3 needed to function. S3 in
+      us-east-1 was down for hours, and because so many services (including parts of AWS's own status page)
+      depended on it, a huge part of the internet degraded. AWS's fixes: tooling that removes capacity slowly
+      and refuses to go below minimums, and partitioning services into smaller **cells** to limit blast radius.
+      ```
+
+      ```recognize
+      Limit **blast radius**: cells/shards (one failure hits a fraction of users), staged rollouts (1% → 10% →
+      100%), per-tenant limits, and avoiding hidden shared dependencies (one config service, one DNS provider).
+      ```
+
+      ```check
+      Q: Health checks pass, error rates average 0.5%, but one large customer sees 60% failures. What kind of failure is this?
+      - A clean crash
+      * A partial/gray failure hidden by averages
+      - A network partition only
+      - Not a failure
+      > Slice metrics by customer, shard and endpoint to see it.
+      ```
+
+    quiz:
+      - q: "Fault vs failure..."
+        options: ["Same thing", "A fault is a component misbehaving; a failure is the system not delivering service", "A failure is smaller", "Faults are only hardware"]
+        answer: 1
+        explain: "Tolerate faults."
+      - q: "Why are slow dependencies more dangerous than crashed ones?"
+        options: ["They're not", "They hold threads and connections while waiting, spreading the problem", "They use less CPU", "They're easy to detect"]
+        answer: 1
+        explain: "Resource exhaustion."
+      - q: "A gray failure is..."
+        options: ["A full outage", "A failure that simple health checks don't detect", "A disk failure", "A planned maintenance"]
+        answer: 1
+        explain: "Hidden."
+      - q: "A cascading failure is..."
+        options: ["A single crash", "One overloaded component overloading the next in a chain", "A slow deploy", "A cache miss"]
+        answer: 1
+        explain: "Domino effect."
+      - q: "Correlated failures defeat redundancy because..."
+        options: ["Replicas are expensive", "All copies fail for the same reason at once", "They're random", "DNS"]
+        answer: 1
+        explain: "Shared cause."
+      - q: "Cell-based architecture limits..."
+        options: ["Latency", "Blast radius to a subset of users", "Cost", "Features"]
+        answer: 1
+        explain: "Isolation."
+      - q: "The 2017 S3 outage was triggered by..."
+        options: ["A DDoS", "A mistyped command removing too much capacity", "A fire", "A leap second"]
+        answer: 1
+        explain: "Human error amplified by tooling."
+      - q: "Staged rollouts (1% → 10% → 100%) reduce..."
+        options: ["Deploy speed", "The impact of a bad change", "Code quality", "Costs"]
+        answer: 1
+        explain: "Catch early."
+      - q: "Averages hide partial failures, so you should..."
+        options: ["Use only averages", "Slice metrics by customer, shard, endpoint and region", "Ignore errors", "Use logs only"]
+        answer: 1
+        explain: "Dimensions."
+      - q: "Retries during an overload can..."
+        options: ["Always help", "Multiply traffic and worsen the cascade", "Reduce load", "Fix the DB"]
+        answer: 1
+        explain: "Retry storms."
+
+  - slug: timeouts-retries
+    title: "Timeouts, Retries, Backoff & Jitter"
+    summary: Setting timeouts from latency percentiles, safe retries, exponential backoff with full jitter, retry budgets and deadline propagation.
+    minutes: 22
+    content: |
+      # Timeouts, retries, backoff & jitter 🔁
+
+      ```definition
+      A **timeout** bounds how long you'll wait — without one, a hung dependency holds your threads forever.
+      A **retry** recovers from transient faults, but only for **idempotent** operations and with **exponential
+      backoff** (wait longer each time) plus **jitter** (randomness so clients don't retry in sync). A **retry
+      budget** caps retries to a fraction of traffic so retries can't amplify an outage.
+      ```
+
+      ```python-run
+      import random
+      random.seed(2)
+      base, cap = 0.1, 5.0
+      def no_jitter(i): return min(cap, base * 2 ** i)
+      def full_jitter(i): return random.uniform(0, min(cap, base * 2 ** i))   # AWS "full jitter"
+
+      print("attempt  no-jitter  full-jitter")
+      for i in range(6):
+          print(f"{i + 1:>5}  {no_jitter(i):9.2f}  {full_jitter(i):11.2f}")
+
+      # 1,000 clients fail at the same moment: when do their 3rd retries land?
+      sync = [no_jitter(0) + no_jitter(1) + no_jitter(2) for _ in range(1000)]
+      jit = [sum(full_jitter(i) for i in range(3)) for _ in range(1000)]
+      def peak(times, bucket=0.05):
+          counts = {}
+          for t in times: counts[round(t / bucket)] = counts.get(round(t / bucket), 0) + 1
+          return max(counts.values())
+      print("max retries landing in the same 50 ms → no jitter:", peak(sync), "| full jitter:", peak(jit))
+      ```
+
+      | Rule | Why |
+      |---|---|
+      | timeout ≈ dependency's p99.9 + margin, not "30 s default" | wait long enough for real responses, not forever |
+      | propagate **deadlines** (remaining time) downstream | don't keep working on requests the client gave up on |
+      | retry only idempotent / safe operations (or use idempotency keys) | avoid double charges |
+      | retry at **one layer** | 3 layers × 3 retries = 27× load |
+      | retry budget (e.g. ≤ 10% extra requests) | prevents retry storms |
+
+      ```example
+      **AWS's Builders' Library** articles on "Timeouts, retries, and backoff with jitter" describe exactly these
+      rules from operating AWS: jittered backoff spreads synchronized retries, and retrying at only one layer of a
+      deep call stack avoids multiplicative amplification. **gRPC** propagates deadlines between services so a
+      downstream call knows how much time is left.
+      ```
+
+      ```check
+      Q: Service A → B → C → D, and each layer retries 3 times on failure. D slows down. Worst-case load multiplier on D?
+      - 3×
+      - 9×
+      * 81× (3⁴ attempts)
+      - 1×
+      > Retries multiply across layers — retry at one layer only.
+      ```
+
+    quiz:
+      - q: "Without timeouts, a hung dependency..."
+        options: ["Is retried automatically", "Can hold threads/connections indefinitely", "Is ignored", "Speeds up"]
+        answer: 1
+        explain: "Resource leak."
+      - q: "Exponential backoff means..."
+        options: ["Constant waits", "Waiting longer after each failed attempt", "Retrying immediately", "Shorter waits"]
+        answer: 1
+        explain: "1, 2, 4, 8…"
+      - q: "Jitter is added to..."
+        options: ["Encrypt retries", "Desynchronise clients' retries", "Reduce timeouts", "Sort requests"]
+        answer: 1
+        explain: "Spread load."
+      - q: "'Full jitter' picks a delay..."
+        options: ["Equal to the cap", "Uniformly between 0 and the exponential backoff value", "Fixed", "Negative"]
+        answer: 1
+        explain: "AWS recommendation."
+      - q: "Retries are safe for..."
+        options: ["Any operation", "Idempotent operations or with idempotency keys", "Payments without keys", "Emails"]
+        answer: 1
+        explain: "Avoid duplicates."
+      - q: "Retrying at many layers causes..."
+        options: ["Lower load", "Multiplicative amplification", "Faster recovery", "Nothing"]
+        answer: 1
+        explain: "3 × 3 × 3…"
+      - q: "A retry budget..."
+        options: ["Pays for retries", "Caps retries to a fraction of normal traffic", "Removes timeouts", "Doubles retries"]
+        answer: 1
+        explain: "Bounded extra load."
+      - q: "Deadline propagation..."
+        options: ["Extends deadlines", "Passes remaining time downstream so work stops when the caller gave up", "Is a DNS feature", "Removes timeouts"]
+        answer: 1
+        explain: "gRPC deadlines."
+      - q: "A sensible timeout is based on..."
+        options: ["30 seconds always", "The dependency's high-percentile latency plus margin", "1 ms", "Random"]
+        answer: 1
+        explain: "Measured latency."
+      - q: "Which should usually NOT be retried automatically?"
+        options: ["GET /profile", "POST /charge without an idempotency key", "Idempotent PUT", "DNS lookup"]
+        answer: 1
+        explain: "Double charge risk."
+
+  - slug: circuit-breakers
+    title: "Circuit Breakers & Bulkheads"
+    summary: Closed/open/half-open breakers, fallbacks, bulkheads that isolate resource pools, and load shedding at the edge.
+    minutes: 20
+    content: |
+      # Circuit breakers & bulkheads 🔌
+
+      ```definition
+      A **circuit breaker** wraps calls to a dependency. **Closed**: calls pass; failures are counted. After too
+      many failures it **opens**: calls fail **immediately** (or use a fallback) without touching the struggling
+      dependency. After a cool-down it goes **half-open** and lets a trial call through — success closes it,
+      failure opens it again. A **bulkhead** gives each dependency or tenant its **own limited pool** (threads,
+      connections) so one bad dependency can't consume everything — like watertight compartments in a ship.
+      ```
+
+      ```diagram
+      stateDiagram-v2
+        [*] --> Closed
+        Closed --> Open: failures ≥ threshold
+        Open --> HalfOpen: recovery timeout elapsed
+        HalfOpen --> Closed: trial call succeeds
+        HalfOpen --> Open: trial call fails
+      ```
+
+      ```python-run
+      import time
+      class Breaker:
+          def __init__(self, threshold=3, recovery=0.2):
+              self.state, self.failures, self.threshold, self.recovery, self.opened = "closed", 0, threshold, recovery, 0
+          def call(self, fn):
+              if self.state == "open":
+                  if time.monotonic() - self.opened < self.recovery:
+                      return "fallback (fast fail)"
+                  self.state = "half_open"
+              try:
+                  result = fn()
+              except Exception:
+                  self.failures += 1
+                  if self.state == "half_open" or self.failures >= self.threshold:
+                      self.state, self.opened = "open", time.monotonic()
+                  return "error"
+              self.state, self.failures = "closed", 0
+              return result
+
+      healthy = {"v": False}
+      def recommendations():
+          if not healthy["v"]: raise TimeoutError()
+          return "personalised rows"
+      b = Breaker()
+      for i in range(6): print(i, b.state, "→", b.call(recommendations))
+      time.sleep(0.25); healthy["v"] = True
+      print("after cool-down:", b.call(recommendations), "| state:", b.state)
+      ```
+
+      ```example
+      **Netflix Hystrix.** Netflix popularised circuit breakers and bulkheads with its **Hystrix** library: each
+      dependency call ran in its own small thread pool (bulkhead) with a timeout and a breaker, and had a
+      **fallback** — if the personalised recommendations service failed, the homepage showed generic popular
+      titles instead of an error. Hystrix is now in maintenance mode, and the same ideas live on in libraries
+      like **Resilience4j** and in service meshes (Envoy's outlier detection and circuit breaking).
+      ```
+
+      ```recognize
+      Good fallbacks: cached or default data, a simpler feature, hiding a non-essential widget, queueing the
+      action for later. Bad fallback: silently returning wrong data for money or permissions.
+      ```
+
+      ```check
+      Q: A slow third-party tax API makes your checkout threads pile up until checkout stops entirely. Which pair of patterns contains this?
+      - Bigger thread pool + longer timeouts
+      * A short timeout + circuit breaker, with a bulkhead (separate small pool) for the tax API
+      - More retries
+      - Disable monitoring
+      > Fail fast and isolate the resource pool.
+      ```
+
+    quiz:
+      - q: "When a circuit breaker is open, calls..."
+        options: ["Go through normally", "Fail fast without calling the dependency", "Are queued forever", "Are retried 10 times"]
+        answer: 1
+        explain: "Protects both sides."
+      - q: "The half-open state..."
+        options: ["Blocks all calls", "Allows a trial call to test recovery", "Is permanent", "Deletes data"]
+        answer: 1
+        explain: "Probe."
+      - q: "A failed trial call in half-open..."
+        options: ["Closes the breaker", "Re-opens the breaker", "Is ignored", "Resets counters to closed"]
+        answer: 1
+        explain: "Not recovered."
+      - q: "Bulkheads isolate..."
+        options: ["Data centers", "Resource pools per dependency or tenant", "DNS zones", "Git branches"]
+        answer: 1
+        explain: "Watertight compartments."
+      - q: "A good fallback for failed recommendations..."
+        options: ["Show an error page", "Show popular or cached titles", "Retry forever", "Return random data for payments"]
+        answer: 1
+        explain: "Degrade gracefully."
+      - q: "Hystrix was created by..."
+        options: ["Google", "Netflix", "Amazon", "Uber"]
+        answer: 1
+        explain: "Resilience library."
+      - q: "Circuit breakers help a struggling dependency by..."
+        options: ["Adding load", "Giving it breathing room to recover", "Restarting it", "Scaling it"]
+        answer: 1
+        explain: "Less traffic."
+      - q: "A bad fallback would be..."
+        options: ["Cached product data", "Granting access when the auth service is down", "Hiding a widget", "Queueing an email"]
+        answer: 1
+        explain: "Fail closed for security."
+      - q: "Envoy provides circuit breaking via..."
+        options: ["DNS", "Outlier detection and connection/request limits", "SQL", "CDN"]
+        answer: 1
+        explain: "Mesh-level."
+      - q: "Without bulkheads, one slow dependency can..."
+        options: ["Speed up others", "Exhaust a shared thread pool and stall all requests", "Reduce errors", "Nothing"]
+        answer: 1
+        explain: "Shared pool exhaustion."
+
+  - slug: rate-limiting
+    title: "Rate Limiting Algorithms"
+    summary: Token bucket, leaky bucket, fixed window, sliding window log and sliding window counter, distributed limits in Redis, and headers clients need.
+    minutes: 26
+    content: |
+      # Rate limiting algorithms 🚦
+
+      ```definition
+      A **rate limiter** caps how many requests a client (user, API key, IP) may make per time period, protecting
+      services from abuse, runaway scripts and noisy neighbours. Exceeding it returns **HTTP 429 Too Many
+      Requests** with `Retry-After`.
+      ```
+
+      | Algorithm | How | Pros | Cons |
+      |---|---|---|---|
+      | **token bucket** | bucket refills at r tokens/s up to capacity b; each request takes a token | allows bursts up to b, smooth average | two parameters to tune |
+      | **leaky bucket** | requests queue and drain at a fixed rate | perfectly smooth output | bursts wait or drop |
+      | **fixed window** | count per minute bucket (12:00–12:01) | trivial (`INCR` + `EXPIRE`) | 2× burst at window edges |
+      | **sliding window log** | store each request timestamp, count those in last W s | exact | memory per request |
+      | **sliding window counter** | current count + previous count × overlap fraction | close to exact, O(1) memory | approximation |
+
+      ```python-run
+      # Fixed window's edge problem: limit 10/minute
+      requests = [59.5] * 10 + [60.5] * 10            # 10 at the end of one minute, 10 at the start of the next
+      fixed = {}
+      allowed_fixed = 0
+      for t in requests:
+          w = int(t // 60)
+          if fixed.get(w, 0) < 10: fixed[w] = fixed.get(w, 0) + 1; allowed_fixed += 1
+      print("fixed window allowed", allowed_fixed, "requests within ~1 second")
+
+      log, allowed_sliding = [], 0
+      for t in requests:
+          log = [x for x in log if x > t - 60]
+          if len(log) < 10: log.append(t); allowed_sliding += 1
+      print("sliding window log allowed", allowed_sliding)
+
+      # Token bucket: capacity 5, refill 1 token/s
+      tokens, last, out = 5.0, 0.0, []
+      for t in [0, 0, 0, 0, 0, 0, 0.5, 1.0, 3.0, 3.0, 3.0]:
+          tokens = min(5, tokens + (t - last) * 1); last = t
+          ok = tokens >= 1
+          if ok: tokens -= 1
+          out.append("✓" if ok else "✗")
+      print("token bucket:", " ".join(out))
+      ```
+
+      ```example
+      **GitHub and Stripe.** GitHub's REST API allows authenticated users **5,000 requests per hour** and reports
+      `x-ratelimit-limit`, `x-ratelimit-remaining` and `x-ratelimit-reset` headers on every response. **Stripe**
+      described running several limiters at once: a per-user **request rate limiter** (token bucket in Redis), a
+      **concurrent requests limiter**, and **load shedders** that reserve capacity for critical traffic (like
+      charges) when the system is stressed.
+      ```
+
+      ```recognize
+      - Distributed limit across many API servers → a shared store (Redis) with atomic ops (`INCR`, Lua) or a
+        local limiter per server with limit ÷ N (approximate).
+      - Fail **open** (allow) if the limiter's Redis is down for non-critical limits; fail **closed** for abuse-critical ones.
+      - Limit by the right identity: API key or user, not just IP (NAT, mobile carriers share IPs).
+      ```
+
+      ```check
+      Q: An API should allow short bursts of up to 20 requests but an average of 5 requests/second per key. Which algorithm maps directly to that?
+      - Fixed window of 5 per second
+      * Token bucket with capacity 20 and refill 5 tokens/s
+      - Leaky bucket with no queue
+      - No limiter
+      > Capacity = burst, refill rate = average.
+      ```
+
+    quiz:
+      - q: "Rate-limited requests should receive..."
+        options: ["200", "404", "429 with Retry-After", "500"]
+        answer: 2
+        explain: "Too Many Requests."
+      - q: "Token bucket capacity controls..."
+        options: ["The average rate", "The maximum burst", "The timeout", "The key"]
+        answer: 1
+        explain: "Burst size."
+      - q: "Token bucket refill rate controls..."
+        options: ["Long-run average rate", "Burst", "Memory", "Latency"]
+        answer: 0
+        explain: "Sustained rate."
+      - q: "Fixed window's weakness..."
+        options: ["Memory heavy", "Allows up to 2× the limit around window boundaries", "Too exact", "Needs timestamps"]
+        answer: 1
+        explain: "Edge bursts."
+      - q: "Sliding window log is exact but costs..."
+        options: ["Nothing", "Memory proportional to requests in the window", "Accuracy", "Network"]
+        answer: 1
+        explain: "Stores timestamps."
+      - q: "Sliding window counter estimates using..."
+        options: ["Random sampling", "Current window count + previous count weighted by overlap", "Tokens", "Queues"]
+        answer: 1
+        explain: "O(1) approximation."
+      - q: "Leaky bucket produces..."
+        options: ["Bursty output", "A smooth, constant outflow rate", "No limits", "429 only"]
+        answer: 1
+        explain: "Traffic shaping."
+      - q: "For limits shared across 50 API servers you typically use..."
+        options: ["Local memory only", "A shared store like Redis with atomic operations", "DNS", "Cookies"]
+        answer: 1
+        explain: "Global counters."
+      - q: "Limiting only by IP can be unfair because..."
+        options: ["IPs are secret", "Many users can share one IP (NAT, carriers)", "IPs change every second", "It's too exact"]
+        answer: 1
+        explain: "Use keys/users."
+      - q: "GitHub reports remaining quota via..."
+        options: ["Email", "x-ratelimit-* response headers", "A dashboard only", "Webhooks"]
+        answer: 1
+        explain: "Headers."
+
+  - slug: redundancy-dr
+    title: "Redundancy & Disaster Recovery"
+    summary: Availability zones and regions, active-passive vs active-active multi-region, backups and restores, RPO/RTO tiers and failover drills.
+    minutes: 20
+    content: |
+      # Redundancy & disaster recovery 🌍
+
+      ```definition
+      **Redundancy** removes single points of failure by running extra copies. Cloud regions contain several
+      **availability zones (AZs)** — separate data centers with independent power and networking, a few
+      milliseconds apart. **Multi-AZ** survives a data-center failure; **multi-region** survives a regional
+      disaster (or regional dependency outage) at much higher cost and complexity. **Disaster recovery (DR)** is
+      the plan to restore service within an **RTO** while losing at most **RPO** of data.
+      ```
+
+      | DR strategy | RPO / RTO | Cost | How |
+      |---|---|---|---|
+      | backup & restore | hours / hours–days | 💲 | regular backups copied to another region |
+      | pilot light | minutes / tens of minutes | 💲💲 | data replicated; minimal core infra ready to scale |
+      | warm standby | seconds–minutes / minutes | 💲💲💲 | scaled-down full stack running in the second region |
+      | active-active multi-region | ~0 / ~0 | 💲💲💲💲 | both regions serve traffic; data replicated both ways |
+
+      ```example
+      **Netflix's regional evacuation.** After a 2012 Christmas Eve outage in AWS us-east-1 (an Elastic Load
+      Balancing problem), Netflix invested in **active-active multi-region**: they can shift all traffic away
+      from a failing region in minutes and practise it regularly in drills. Most companies settle for multi-AZ
+      plus cross-region backups — the right answer depends on what an hour of downtime costs.
+      ```
+
+      ```warning
+      **Untested backups are wishes.** Regularly restore backups into a scratch environment and time it. Many
+      real incidents (e.g. GitLab's 2017 database incident, where several backup mechanisms turned out not to be
+      working) show that you only learn your real RPO/RTO during a restore.
+      ```
+
+      ```interview
+      State the target first ("RPO 5 min, RTO 30 min"), then match: "Multi-AZ primary with synchronous standby,
+      async replica in a second region, hourly snapshots copied cross-region, and a quarterly failover drill."
+      ```
+
+      ```check
+      Q: The business says losing at most 1 minute of orders is acceptable, but being down 4 hours is fine. What do you need?
+      - Active-active multi-region
+      * Continuous replication/backups for RPO ≈ 1 min; a slower restore process is acceptable (RTO 4 h)
+      - Weekly backups
+      - Nothing
+      > RPO drives replication; RTO drives how much standby infrastructure you keep.
+      ```
+
+    quiz:
+      - q: "An availability zone is..."
+        options: ["A country", "An isolated data center (or group) within a region", "A CDN edge", "A VPC"]
+        answer: 1
+        explain: "Independent power/network."
+      - q: "Multi-AZ protects against..."
+        options: ["Regional disasters", "A single data center failure", "Bugs in code", "Bad deploys everywhere"]
+        answer: 1
+        explain: "Zone failure."
+      - q: "Active-active multi-region gives..."
+        options: ["Lowest cost", "Near-zero RTO/RPO at the highest cost and complexity", "Hours of downtime", "No replication"]
+        answer: 1
+        explain: "Top tier."
+      - q: "Pilot light means..."
+        options: ["Everything running at full scale", "Data replicated and minimal core infra ready to scale up", "No backups", "Manual rebuild"]
+        answer: 1
+        explain: "Small, ready."
+      - q: "RTO stands for..."
+        options: ["Recovery Time Objective", "Read Throughput Option", "Replica Transfer Order", "Request Timeout"]
+        answer: 0
+        explain: "How fast."
+      - q: "RPO answers..."
+        options: ["How fast we recover", "How much data we may lose", "How many replicas", "How many regions"]
+        answer: 1
+        explain: "Data loss window."
+      - q: "Why test restores regularly?"
+        options: ["Compliance only", "Backups that can't be restored are useless — and you learn real RTO", "To delete data", "Faster writes"]
+        answer: 1
+        explain: "Proof."
+      - q: "Netflix invested in multi-region after..."
+        options: ["A DDoS", "A Christmas Eve 2012 AWS regional outage", "A data breach", "A leap second"]
+        answer: 1
+        explain: "ELB outage."
+      - q: "Warm standby is..."
+        options: ["Nothing running", "A scaled-down copy of the full stack running in another region", "Backups only", "Active-active"]
+        answer: 1
+        explain: "Middle tier."
+      - q: "Choosing a DR strategy should start from..."
+        options: ["The fanciest option", "The business cost of downtime and data loss (RTO/RPO)", "Engineer preference", "Vendor marketing"]
+        answer: 1
+        explain: "Business-driven."
+
+  - slug: degradation-chaos
+    title: "Graceful Degradation, Chaos & Postmortems"
+    summary: Fallbacks and kill switches, feature flags, chaos engineering and game days, and blameless postmortems.
+    minutes: 18
+    content: |
+      # Graceful degradation, chaos & postmortems 🧯
+
+      ```definition
+      **Graceful degradation** keeps the core experience working when parts fail (show cached data, hide a
+      widget, disable a feature). **Kill switches** and **feature flags** let operators turn features off
+      instantly without a deploy. **Chaos engineering** deliberately injects failures in a controlled way to find
+      weaknesses before customers do. **Blameless postmortems** turn incidents into learning by focusing on
+      systems and processes, not individuals.
+      ```
+
+      | Situation | Degraded but working |
+      |---|---|
+      | recommendations down | show "popular now" |
+      | search index lagging | show slightly stale results with a notice |
+      | payment provider A failing | route to provider B |
+      | image service slow | serve low-res placeholders |
+      | overload | disable expensive features (exports, "related items") via flags |
+
+      ```example
+      **Netflix Chaos Monkey & the Simian Army, Amazon's "Correction of Errors".** Netflix runs **Chaos Monkey** to
+      terminate instances in production during business hours, and has run larger experiments (like failing whole
+      regions) to prove systems degrade gracefully. **Amazon** writes "Correction of Errors" postmortems asking
+      "five whys" and tracking action items; **Google SRE** popularised blameless postmortems, error budgets and
+      game days where teams practise incidents.
+      ```
+
+      ```steps
+      ## 1 · Define steady state
+      Pick a metric that shows the system is healthy (e.g. successful plays per second).
+      ## 2 · Hypothesise
+      "If one cache node dies, steady state is unaffected."
+      ## 3 · Inject the failure — small blast radius
+      Kill one node in one zone, during working hours, with a stop button ready.
+      ## 4 · Observe and learn
+      Did the metric hold? If not, you found a weakness before it found you. Fix, then expand the experiment.
+      ```
+
+      ```check
+      Q: After an outage caused by a manual config change, what makes a good postmortem?
+      - Identify and discipline the engineer
+      * Blameless analysis of why the system allowed the change, with concrete action items (validation, staged rollout)
+      - Skip it if the outage was short
+      - Only update the status page
+      > Fix the system so the next person can't make the same mistake.
+      ```
+
+    quiz:
+      - q: "Graceful degradation means..."
+        options: ["Failing completely", "Keeping core functionality working while non-critical parts fail", "Slowing down deploys", "Deleting features"]
+        answer: 1
+        explain: "Partial service."
+      - q: "A kill switch lets you..."
+        options: ["Shut down the company", "Disable a feature instantly without deploying", "Delete data", "Restart servers"]
+        answer: 1
+        explain: "Operational control."
+      - q: "Chaos engineering is..."
+        options: ["Random coding", "Controlled failure injection to find weaknesses", "Load testing only", "Penetration testing"]
+        answer: 1
+        explain: "Experiments."
+      - q: "Chaos experiments should start with..."
+        options: ["Whole-region failures in prod", "Small blast radius and a stop button", "No monitoring", "Weekend runs"]
+        answer: 1
+        explain: "Safety first."
+      - q: "A blameless postmortem focuses on..."
+        options: ["Who to blame", "System and process improvements", "Hiding the incident", "Firing"]
+        answer: 1
+        explain: "Learning culture."
+      - q: "Chaos Monkey..."
+        options: ["Writes code", "Randomly terminates production instances", "Monitors costs", "Runs tests"]
+        answer: 1
+        explain: "Netflix tool."
+      - q: "A game day is..."
+        options: ["A team outing", "A practice incident exercise", "A release day", "A holiday"]
+        answer: 1
+        explain: "Rehearsal."
+      - q: "If search is lagging, a graceful option is..."
+        options: ["Return 500", "Serve slightly stale results with a notice", "Disable login", "Delete the index"]
+        answer: 1
+        explain: "Degrade."
+      - q: "Feature flags also enable..."
+        options: ["Faster CPUs", "Gradual rollouts and quick rollback of features", "Data backups", "DNS changes"]
+        answer: 1
+        explain: "Decouple deploy from release."
+      - q: "Action items from postmortems should be..."
+        options: ["Vague", "Concrete, owned and tracked", "Optional", "Secret"]
+        answer: 1
+        explain: "Follow through."
+
+project:
+  title: Resilience Toolkit
+  summary: Implement token bucket, sliding window log and sliding window counter rate limiters, a circuit breaker state machine, retries with full-jitter backoff and a bulkhead.
+  deliverable: Upload `resilience.py`.
+  entrypoint: resilience.py
+  pass_mark: 70
+  starter: |
+    """Resilience Toolkit — implement every class/function. `clock` callables return seconds."""
+    import math
+    import random
+    import threading
+    import time
+    from collections import deque
+    from typing import Any, Callable
+
+
+    class TokenBucket:
+        """Starts full. Refills continuously at `rate` tokens/second up to `capacity`."""
+
+        def __init__(self, capacity: float, rate: float, clock: Callable[[], float] = time.monotonic):
+            """ValueError if capacity <= 0 or rate < 0."""
+            raise NotImplementedError
+
+        def allow(self, cost: float = 1) -> bool:
+            """Refill based on elapsed time, then take `cost` tokens if available (True) or take nothing (False)."""
+            raise NotImplementedError
+
+        @property
+        def tokens(self) -> float:
+            """Current tokens after refilling."""
+            raise NotImplementedError
+
+
+    class SlidingWindowLog:
+        """At most `limit` allowed requests in any window of `window` seconds: a request at time t counts allowed
+        requests with timestamp > t - window. Rejected requests are not recorded."""
+
+        def __init__(self, limit: int, window: float, clock: Callable[[], float] = time.monotonic):
+            raise NotImplementedError
+
+        def allow(self) -> bool: raise NotImplementedError
+
+
+    class SlidingWindowCounter:
+        """Windows are aligned: current window starts at floor(now / window) * window.
+        estimate = previous_window_count * (1 - elapsed_in_current / window) + current_window_count.
+        Allow (and count in the current window) when estimate + 1 <= limit. 'previous' means the window immediately
+        before the current one (0 if that window had no requests or is older)."""
+
+        def __init__(self, limit: int, window: float, clock: Callable[[], float] = time.monotonic):
+            raise NotImplementedError
+
+        def allow(self) -> bool: raise NotImplementedError
+
+
+    class CircuitOpenError(Exception):
+        pass
+
+
+    class CircuitBreaker:
+        """States 'closed', 'open', 'half_open'.
+        closed: call fn; a failure increments the consecutive-failure count (a success resets it); reaching
+                failure_threshold opens the breaker (remember when).
+        open: if recovery_timeout has not elapsed since opening, raise CircuitOpenError WITHOUT calling fn;
+              otherwise move to half_open and continue.
+        half_open: call fn once as a trial: success → closed (count reset); failure → open again (timer restarts).
+        Exceptions from fn are always re-raised to the caller."""
+
+        def __init__(self, failure_threshold: int = 5, recovery_timeout: float = 30.0,
+                     clock: Callable[[], float] = time.monotonic):
+            raise NotImplementedError
+
+        @property
+        def state(self) -> str:
+            """Report 'open' while cooling down, 'half_open' once recovery_timeout has elapsed (even before the next call)."""
+            raise NotImplementedError
+
+        def call(self, fn: Callable[[], Any]) -> Any: raise NotImplementedError
+
+
+    def retry(fn: Callable[[], Any], attempts: int = 3, base: float = 0.1, cap: float = 5.0,
+              retry_on: tuple[type[BaseException], ...] = (Exception,),
+              sleep: Callable[[float], None] = time.sleep, rng: random.Random | None = None) -> Any:
+        """Call fn up to `attempts` times. On an exception in retry_on (and attempts left), sleep for a full-jitter
+        delay rng.uniform(0, min(cap, base * 2 ** i)) where i is the 0-based index of the failed attempt, then retry.
+        Exceptions not in retry_on propagate immediately; after the last attempt re-raise the last exception.
+        ValueError if attempts < 1. rng defaults to the random module."""
+        raise NotImplementedError
+
+
+    class BulkheadFull(Exception):
+        pass
+
+
+    class Bulkhead:
+        """At most max_concurrent calls of run() at once (thread-safe); extra calls raise BulkheadFull immediately."""
+
+        def __init__(self, max_concurrent: int):
+            raise NotImplementedError
+
+        def run(self, fn: Callable[[], Any]) -> Any: raise NotImplementedError
+
+        @property
+        def active(self) -> int: raise NotImplementedError
+  brief: |
+    ## 🛡️ The mission
+
+    Build the resilience patterns used by Stripe's rate limiters, Netflix's Hystrix and AWS's retry guidance:
+
+    ```python
+    limiter = TokenBucket(capacity=20, rate=5)         # bursts of 20, 5 req/s on average
+    breaker = CircuitBreaker(failure_threshold=5, recovery_timeout=30)
+    breaker.call(lambda: tax_api.quote(cart))           # fails fast while the tax API is down
+    retry(lambda: fetch_profile(42), attempts=4)        # full-jitter exponential backoff
+    pool = Bulkhead(10); pool.run(call_slow_partner)    # at most 10 concurrent calls
+    ```
+
+    Tests use fake clocks, fake sleep and seeded randomness. Pass mark **70**.
+  criteria:
+    - id: token-bucket
+      title: "Token bucket: bursts, refill, cost"
+      type: unit
+      category: Rate limiting
+      points: 20
+      tests: |
+        import pytest
+        from resilience import TokenBucket
+        class Clock:
+            t = 0.0
+            def __call__(self): return self.t
+        def test_burst_refill():
+            clk = Clock(); b = TokenBucket(5, 1, clk)
+            assert [b.allow() for _ in range(6)] == [True] * 5 + [False]
+            clk.t = 0.5; assert b.allow() is False
+            clk.t = 1.0; assert b.allow() is True and b.allow() is False
+            clk.t = 100; assert b.tokens == pytest.approx(5)
+        def test_cost():
+            clk = Clock(); b = TokenBucket(10, 2, clk)
+            assert b.allow(8) and not b.allow(3) and b.tokens == pytest.approx(2)
+            clk.t = 0.5; assert b.allow(3) and b.tokens == pytest.approx(0)
+        def test_validation():
+            with pytest.raises(ValueError): TokenBucket(0, 1)
+            with pytest.raises(ValueError): TokenBucket(1, -1)
+    - id: sliding-log
+      title: "Sliding window log"
+      type: unit
+      category: Rate limiting
+      points: 10
+      tests: |
+        from resilience import SlidingWindowLog
+        class Clock:
+            t = 0.0
+            def __call__(self): return self.t
+        def test_log():
+            clk = Clock(); l = SlidingWindowLog(3, 10, clk)
+            for t in (0, 1, 2): clk.t = t; assert l.allow()
+            clk.t = 9.9; assert not l.allow()
+            clk.t = 10.0; assert l.allow()
+            clk.t = 10.5; assert not l.allow()
+            clk.t = 12.0; assert l.allow()
+    - id: sliding-counter
+      title: "Sliding window counter"
+      type: unit
+      category: Rate limiting
+      points: 15
+      tests: |
+        from resilience import SlidingWindowCounter
+        class Clock:
+            t = 0.0
+            def __call__(self): return self.t
+        def test_counter():
+            clk = Clock(); c = SlidingWindowCounter(10, 60, clk)
+            clk.t = 50
+            assert sum(c.allow() for _ in range(12)) == 10
+            clk.t = 75                      # previous window weighs 10 * 45/60 = 7.5
+            assert sum(c.allow() for _ in range(10)) == 2
+            clk.t = 115
+            assert sum(c.allow() for _ in range(10)) == 7
+            clk.t = 300
+            assert sum(c.allow() for _ in range(20)) == 10
+    - id: breaker
+      title: "Circuit breaker state machine"
+      type: unit
+      category: Circuit breaking
+      points: 25
+      tests: |
+        import pytest
+        from resilience import CircuitBreaker, CircuitOpenError
+        class Clock:
+            t = 0.0
+            def __call__(self): return self.t
+        def fail(): raise TimeoutError("down")
+        def test_breaker():
+            clk = Clock(); b = CircuitBreaker(3, 30, clk); calls = []
+            def tracked():
+                calls.append(1); raise TimeoutError()
+            for _ in range(2):
+                with pytest.raises(TimeoutError): b.call(tracked)
+            assert b.call(lambda: "ok") == "ok" and b.state == "closed"
+            for _ in range(3):
+                with pytest.raises(TimeoutError): b.call(tracked)
+            assert b.state == "open" and len(calls) == 5
+            with pytest.raises(CircuitOpenError): b.call(tracked)
+            assert len(calls) == 5
+            clk.t = 29.9; assert b.state == "open"
+            clk.t = 30.0; assert b.state == "half_open"
+            with pytest.raises(TimeoutError): b.call(tracked)
+            assert b.state == "open" and len(calls) == 6
+            clk.t = 59;
+            with pytest.raises(CircuitOpenError): b.call(lambda: "x")
+            clk.t = 60.5
+            assert b.call(lambda: "recovered") == "recovered" and b.state == "closed"
+            with pytest.raises(TimeoutError): b.call(fail)
+            assert b.state == "closed"
+    - id: retry
+      title: "Retry with full-jitter exponential backoff"
+      type: unit
+      category: Retries
+      points: 20
+      tests: |
+        import random, pytest
+        from resilience import retry
+        def test_retry_success():
+            sleeps, n = [], {"v": 0}
+            def flaky():
+                n["v"] += 1
+                if n["v"] < 3: raise ConnectionError("blip")
+                return "ok"
+            rng = random.Random(5)
+            assert retry(flaky, attempts=5, base=1, cap=10, sleep=sleeps.append, rng=rng) == "ok"
+            check = random.Random(5)
+            assert sleeps == [check.uniform(0, 1), check.uniform(0, 2)] and n["v"] == 3
+        def test_exhausted_and_cap():
+            sleeps = []
+            def always(): raise TimeoutError("still down")
+            with pytest.raises(TimeoutError): retry(always, attempts=4, base=1, cap=3, sleep=sleeps.append, rng=random.Random(1))
+            assert len(sleeps) == 3 and sleeps[2] <= 3
+        def test_non_retryable():
+            sleeps, n = [], {"v": 0}
+            def bad():
+                n["v"] += 1; raise ValueError("validation error")
+            with pytest.raises(ValueError): retry(bad, attempts=5, retry_on=(ConnectionError,), sleep=sleeps.append)
+            assert n["v"] == 1 and sleeps == []
+            with pytest.raises(ValueError): retry(lambda: 1, attempts=0)
+    - id: bulkhead
+      title: "Bulkhead limits concurrency"
+      type: unit
+      category: Isolation
+      points: 10
+      tests: |
+        import threading, time, pytest
+        from resilience import Bulkhead, BulkheadFull
+        def test_bulkhead():
+            b = Bulkhead(2); gate = threading.Event(); started = threading.Barrier(3)
+            def slow():
+                started.wait(); gate.wait(2); return "done"
+            results = []
+            ts = [threading.Thread(target=lambda: results.append(b.run(slow))) for _ in range(2)]
+            for t in ts: t.start()
+            started.wait()
+            assert b.active == 2
+            with pytest.raises(BulkheadFull): b.run(lambda: "extra")
+            gate.set()
+            for t in ts: t.join(2)
+            assert results == ["done", "done"] and b.active == 0 and b.run(lambda: 7) == 7
+        def test_release_on_error():
+            b = Bulkhead(1)
+            with pytest.raises(RuntimeError): b.run(lambda: (_ for _ in ()).throw(RuntimeError("x")))
+            assert b.active == 0 and b.run(lambda: "ok") == "ok"

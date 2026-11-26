@@ -1,0 +1,223 @@
+import { useEffect, useRef, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { AnimatePresence, motion } from 'framer-motion'
+import { ArrowLeft, ArrowRight, Award, CheckCircle2, ClipboardCheck, FlaskConical, GraduationCap, Loader2, RotateCcw, Send, Shuffle, Table2, Trophy, XCircle } from 'lucide-react'
+import { api } from '../api'
+import CodeBlock from '../components/CodeBlock'
+import Markdown from '../components/Markdown'
+import { Crumbs, ErrorState, Loader, Page, ProgressRing, celebrate } from '../components/ui'
+
+export default function QuizPage({ kind = 'quiz' }) {
+  const { topic, module, section } = useParams()
+  const isExam = kind === 'exam'
+  const isTest = kind === 'test' || isExam            // module test or topic final exam: percent pass mark
+  const navigate = useNavigate()
+  const [quiz, setQuiz] = useState(null)
+  const [error, setError] = useState(null)
+  const [answers, setAnswers] = useState([])
+  const [idx, setIdx] = useState(0)
+  const [dir, setDir] = useState(1)
+  const [result, setResult] = useState(null)
+  const [submitting, setSubmitting] = useState(false)
+  const idxRef = useRef(0)
+  useEffect(() => { idxRef.current = idx }, [idx])
+
+  const load = () => {
+    setQuiz(null); setResult(null); setIdx(0); idxRef.current = 0
+    const req = isExam ? api.exam(topic) : isTest ? api.moduleTest(topic, module) : api.quiz(topic, module, section)
+    req.then((q) => { setQuiz(q); setAnswers(Array(q.questions.length).fill(null)) }).catch(setError)
+  }
+  useEffect(load, [topic, module, section, kind])
+
+  useEffect(() => {
+    if (!quiz || result) return
+    const onKey = (e) => {
+      const n = parseInt(e.key, 10)
+      if (n >= 1 && n <= quiz.questions[idxRef.current].options.length) choose(n - 1)
+      if (e.key === 'ArrowRight') go(1)
+      if (e.key === 'ArrowLeft') go(-1)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
+
+  if (error) return <ErrorState error={error} back={`/learn/${topic}/${module}`} />
+  if (!quiz) return <Loader />
+
+  const base = isExam ? `/learn/${topic}` : `/learn/${topic}/${module}`
+  const lessonLink = isTest ? base : `${base}/${section}`
+  const what = isExam ? 'final exam' : isTest ? 'module test' : 'quiz'
+  const passText = isTest ? `${quiz.pass_mark}%` : `${quiz.pass_mark}/10`
+  const total = quiz.questions.length
+  const answered = answers.filter((a) => a !== null).length
+
+  function choose(i) {
+    const at = idxRef.current
+    setAnswers((a) => a.map((v, j) => (j === at ? i : v)))
+  }
+  function go(d) {
+    setDir(d)
+    const next = Math.max(0, Math.min(total - 1, idxRef.current + d))
+    idxRef.current = next
+    setIdx(next)
+  }
+
+  const submit = async () => {
+    setSubmitting(true)
+    try {
+      const r = isExam ? await api.submitExam(topic, answers, quiz.attempt)
+        : isTest ? await api.submitModuleTest(topic, module, answers, quiz.attempt)
+        : await api.submitQuiz(topic, module, section, answers, quiz.attempt)
+      setResult(r)
+      window.dispatchEvent(new Event('skillforge:progress'))
+      window.scrollTo(0, 0)
+      if (r.passed) celebrate(r.score === r.total || r.project_newly_unlocked || r.module_newly_completed || r.certificate_new)
+    } catch (e) {
+      setError(e)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  if (result) {
+    const pct = Math.round((result.score / result.total) * 100)
+    return (
+      <Page>
+        <Crumbs items={[{ label: isExam ? quiz.module.title : 'Module', to: base }, { label: quiz.section.title, to: lessonLink }, { label: 'Results' }]} />
+        <motion.section className={`result-hero card ${result.passed ? 'pass' : 'fail'}`} initial={{ scale: 0.96, opacity: 0 }} animate={{ scale: 1, opacity: 1 }}>
+          <ProgressRing percent={pct} size={160} stroke={14} color={result.passed ? 'var(--ok)' : 'var(--bad)'} label={`${result.score}/${result.total}`} sub="score" />
+          <div className="grow">
+            <h1 className="page-title">{result.score === result.total ? 'Perfect score! 🏆' : result.passed ? 'You passed! 🎉' : 'So close — try again 💪'}</h1>
+            <p className="lead">
+              {result.passed
+                ? isExam ? (result.certificate ? 'You passed the final exam — your certificate is ready!' : 'You passed the final exam! Finish your deferred projects to receive the certificate.')
+                  : isTest ? (result.topic_completed ? 'You completed the whole track. Incredible work!' : result.module_completed ? 'Module complete — the next module is unlocked!' : 'Nice work.')
+                  : result.next_section ? 'The next section is now unlocked.' : result.project_unlocked ? (result.final === 'test' ? 'All quizzes in this module are passed — the module test is unlocked!' : 'All quizzes in this module are passed — the project is unlocked!') : 'Nice work.'
+                : isTest ? `You need ${result.pass_mark}% (${Math.ceil(result.pass_mark * result.total / 100)}/${result.total}) to pass. Review the explanations below, then retake the ${isExam ? "exam" : "test"}.`
+                  : `You need ${result.pass_mark}/10 to pass. Review the explanations below, then retake the quiz.`}
+            </p>
+            <div className="row gap-sm wrap">
+              {result.passed && result.next_section && (
+                <Link className="btn btn-primary btn-lg" to={`${base}/${result.next_section}`}>Next section <ArrowRight size={18} /></Link>
+              )}
+              {!isTest && result.passed && !result.next_section && result.project_unlocked && (result.final === 'test' ? (
+                <Link className="btn btn-primary btn-lg" to={`${base}/test`}><ClipboardCheck size={18} /> Take the module test</Link>
+              ) : (
+                <Link className="btn btn-primary btn-lg" to={`${base}/project`}><FlaskConical size={18} /> Go to the project</Link>
+              ))}
+              {isExam && result.certificate && (
+                <Link className="btn btn-primary btn-lg" to={`/certificate/${result.certificate.code}`}><Award size={18} /> View your certificate</Link>
+              )}
+              {!isExam && isTest && result.passed && result.next_module && (
+                <Link className="btn btn-primary btn-lg" to={`/learn/${topic}/${result.next_module}`}>Next module <ArrowRight size={18} /></Link>
+              )}
+              {!isExam && isTest && result.passed && result.topic_completed && (
+                <Link className="btn btn-primary btn-lg" to={`/learn/${topic}`}><Trophy size={18} /> Back to the track</Link>
+              )}
+              <button className="btn btn-ghost btn-lg" onClick={load} title="A retake gets a freshly shuffled set of questions"><RotateCcw size={18} /> Retake (new questions)</button>
+              <Link className="btn btn-ghost btn-lg" to={lessonLink}>{isExam ? 'Back to the track' : isTest ? 'Back to the module' : 'Review lesson'}</Link>
+            </div>
+            <div className="muted small mt">Best score so far: {result.best_score}/{result.total} · Total XP: {result.xp.toLocaleString()}</div>
+          </div>
+        </motion.section>
+
+        <h2 className="section-title">Answer review</h2>
+        <div className="review-list">
+          {result.review.map((r, i) => (
+            <motion.div key={i} className={`review card ${r.correct ? 'ok' : 'bad'}`} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.04 }}>
+              <div className="review-head">
+                {r.correct ? <CheckCircle2 size={20} /> : <XCircle size={20} />}
+                <span className="muted small">Question {i + 1}</span>
+                {r.source && <span className="q-source">{r.source}</span>}
+              </div>
+              {r.context && result.contexts?.[r.context] && <ScenarioData md={result.contexts[r.context]} />}
+              <Markdown className="review-q">{r.q}</Markdown>
+              {r.code && <CodeBlock code={r.code} lang={r.code_lang || 'python'} compact />}
+              <div className="review-opts">
+                {r.options.map((o, j) => (
+                  <div key={j} className={`review-opt ${j === r.answer ? 'right' : j === r.chosen ? 'wrong' : ''}`}>
+                    <span className="opt-letter">{String.fromCharCode(65 + j)}</span><Markdown className="inline-md">{o}</Markdown>
+                    {j === r.answer && <span className="tagline">correct</span>}
+                    {j === r.chosen && j !== r.answer && <span className="tagline">your answer</span>}
+                  </div>
+                ))}
+                {r.chosen === null && <div className="muted small">You skipped this one.</div>}
+              </div>
+              {r.explain && <div className="review-explain">💡 <Markdown className="inline-md">{r.explain}</Markdown></div>}
+            </motion.div>
+          ))}
+        </div>
+      </Page>
+    )
+  }
+
+  const q = quiz.questions[idx]
+  return (
+    <Page className="quiz-page">
+      <Crumbs items={[{ label: quiz.module.title, to: base }, ...(isTest ? [] : [{ label: quiz.section.title, to: lessonLink }]), { label: isExam ? 'Final exam' : isTest ? 'Module test' : 'Quiz' }]} />
+      <div className="quiz-head">
+        <div>
+          <p className="eyebrow">{isExam ? <><GraduationCap size={14} /> Final exam · {total} questions · pass with {passText}</> : isTest ? `Module test · ${total} questions · pass with ${passText}` : `Section quiz · pass with ${passText}`}</p>
+          <h1 className="page-title">{quiz.section.title}</h1>
+        </div>
+        <div className="quiz-count"><strong>{answered}</strong>/{total} answered</div>
+      </div>
+      <div className="quiz-dots">
+        {quiz.questions.map((_, i) => (
+          <button key={i} className={`qdot ${i === idx ? 'cur' : ''} ${answers[i] !== null ? 'ans' : ''}`} onClick={() => { setDir(i > idx ? 1 : -1); setIdx(i) }} style={{ '--mc': quiz.module.color }}>{i + 1}</button>
+        ))}
+      </div>
+
+      {isTest && quiz.intro && (
+        <details className="test-intro card" open={idx === 0}>
+          <summary>{isExam ? <><GraduationCap size={16} /> About the final exam</> : <><Table2 size={16} /> Scenario &amp; data used by the questions</>}</summary>
+          <Markdown>{quiz.intro}</Markdown>
+        </details>
+      )}
+
+      <div className="quiz-stage">
+        <AnimatePresence mode="wait" custom={dir}>
+          <motion.div key={idx} className="question card" custom={dir}
+            initial={{ opacity: 0, x: 40 * dir }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -40 * dir }} transition={{ duration: 0.22 }}>
+            <div className="q-num" style={{ color: quiz.module.color }}>Question {idx + 1} of {total}{q.source && <span className="q-source">{q.source}</span>}</div>
+            {q.context && quiz.contexts?.[q.context] && <ScenarioData md={quiz.contexts[q.context]} key={q.context} />}
+            <Markdown className="q-text">{q.q}</Markdown>
+            {q.code && <CodeBlock code={q.code} lang={q.code_lang || 'python'} compact />}
+            <div className="q-options">
+              {q.options.map((o, i) => (
+                <button key={i} className={`q-opt ${answers[idx] === i ? 'sel' : ''}`} onClick={() => choose(i)} style={{ '--mc': quiz.module.color }}>
+                  <span className="opt-letter">{String.fromCharCode(65 + i)}</span>
+                  <Markdown className="inline-md">{o}</Markdown>
+                  <kbd>{i + 1}</kbd>
+                </button>
+              ))}
+            </div>
+          </motion.div>
+        </AnimatePresence>
+      </div>
+
+      <div className="quiz-foot">
+        <button className="btn btn-ghost" disabled={idx === 0} onClick={() => go(-1)}><ArrowLeft size={16} /> Back</button>
+        {idx < total - 1 ? (
+          <button className="btn btn-primary" onClick={() => go(1)}>{answers[idx] === null ? 'Skip' : 'Next'} <ArrowRight size={16} /></button>
+        ) : (
+          <button className="btn btn-primary btn-lg" onClick={submit} disabled={submitting}>
+            {submitting ? <Loader2 size={18} className="spin" /> : <Send size={18} />} Submit {answered < total ? `(${total - answered} unanswered)` : isExam ? 'exam' : isTest ? 'test' : 'quiz'}
+          </button>
+        )}
+      </div>
+      <p className="muted small center">Tip: press 1–4 to answer and ← → to navigate. <span className="nowrap"><Shuffle size={12} /> Every attempt gets a fresh {what === 'quiz' ? 'order' : 'mix of questions'}.</span></p>
+      <button className="link-btn center-block" onClick={() => navigate(lessonLink)}>← Back to the {isExam ? 'track' : isTest ? 'module' : 'lesson'}</button>
+    </Page>
+  )
+}
+
+// Exam questions taken from a module test refer to that module's dataset / scenario.
+function ScenarioData({ md }) {
+  return (
+    <details className="test-intro card q-context">
+      <summary><Table2 size={16} /> This question uses the module's scenario &amp; data — show it</summary>
+      <Markdown>{md}</Markdown>
+    </details>
+  )
+}

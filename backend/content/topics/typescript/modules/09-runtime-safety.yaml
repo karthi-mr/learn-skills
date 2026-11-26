@@ -1,0 +1,711 @@
+slug: runtime-safety
+title: "Runtime Safety: Validation, Brands & Errors"
+subtitle: Why types lie at the boundaries, schema validation with Zod, validated environment config, branded types for IDs and units, Result-based error handling, and a validated, typed API client
+icon: shield-check
+color: "#ef4444"
+description: >
+  TypeScript's guarantees end where untrusted data begins: HTTP bodies, API responses, env vars, localStorage,
+  form input. Learn to validate at the boundary with Zod and derive types from schemas, crash early on bad
+  configuration, use branded types so a UserId can't be passed as an OrderId and cents can't mix with dollars,
+  model errors as typed values instead of surprise exceptions, and build an API client that is typed *and* honest.
+outcomes:
+  - Validate untrusted data with Zod and derive TypeScript types from schemas
+  - Validate and coerce environment variables at startup
+  - Create branded (nominal) types for IDs, emails and units
+  - Model failures with Result types and discriminated error unions
+  - Build a typed API client that validates responses and reports typed errors
+
+sections:
+  - slug: validate-boundaries
+    title: "Validate at the Boundaries with Zod"
+    summary: Where types stop protecting you, schemas as the single source of truth, parse vs safeParse, z.infer, and real uses in forms and APIs.
+    minutes: 24
+    content: |
+      # Validate at the boundaries 🚧
+
+      ```definition
+      Types are erased, so data **entering** your program — request bodies, API responses, `JSON.parse`,
+      `localStorage`, env vars, form fields — is **unknown** until checked. A **schema library** like **Zod** describes
+      the expected shape once, **validates at runtime**, and **derives the TypeScript type** (`z.infer`) so the type and
+      the check can never drift apart.
+      ```
+
+      ```ts-run
+      import { z } from "zod";
+
+      const OrderSchema = z.object({
+        id: z.string().startsWith("ord_"),
+        email: z.string().email(),
+        items: z.array(z.object({ sku: z.string(), qty: z.number().int().positive() })).min(1),
+        coupon: z.string().optional(),
+        status: z.enum(["pending", "paid", "shipped"]).default("pending"),
+      });
+      type Order = z.infer<typeof OrderSchema>;            // derived — no separate interface to maintain
+
+      const good: unknown = JSON.parse('{"id":"ord_1","email":"ana@example.com","items":[{"sku":"KB","qty":2}]}');
+      const bad: unknown = JSON.parse('{"id":"1","email":"nope","items":[{"sku":"KB","qty":0}]}');
+
+      const order: Order = OrderSchema.parse(good);         // throws on invalid data
+      console.log(order.status, order.items[0]?.qty);
+
+      const result = OrderSchema.safeParse(bad);            // never throws: { success, data } | { success, error }
+      if (!result.success) {
+        for (const issue of result.error.issues) console.log(`✗ ${issue.path.join(".") || "(root)"}: ${issue.message}`);
+      }
+      const typo: Order = { ...order, stauts: "paid" };     // ❌ Error: the derived type still catches typos
+      ```
+
+      ```example
+      **Forms, APIs and full-stack frameworks.** React Hook Form + `zodResolver` validates forms with the same schema
+      your API uses; tRPC procedures declare `.input(z.object(...))` so the server rejects bad input and the client is
+      typed from it; Next.js server actions and Remix loaders commonly `safeParse` `FormData`. Zod, Valibot and ArkType
+      all follow the "schema → type" approach.
+      ```
+
+      ```recognize
+      Validate **once, at the edge** (controller, server action, API client, config loader), then pass the validated,
+      precisely typed value inward. Inner code shouldn't re-check — it can trust the type.
+      ```
+
+      ```check
+      Q: Why derive `type Order = z.infer<typeof OrderSchema>` instead of writing an interface separately?
+      - It runs faster
+      * The type and the runtime check come from one definition and can't drift
+      - Interfaces can't describe arrays
+      - Zod requires it
+      > Single source of truth.
+      ```
+
+    quiz:
+      - q: "Data from JSON.parse should be typed as..."
+        options: ["any", "unknown until validated", "The interface you expect", "never"]
+        answer: 1
+        explain: "Untrusted."
+      - q: "`schema.parse(x)` ..."
+        options: ["Never throws", "Returns typed data or throws on invalid input", "Only checks types at compile time", "Mutates x"]
+        answer: 1
+        explain: "Throwing variant."
+      - q: "`schema.safeParse(x)` returns..."
+        options: ["The data or undefined", "A discriminated result { success: true, data } | { success: false, error }", "A promise", "boolean"]
+        answer: 1
+        explain: "Non-throwing."
+      - q: "`z.infer<typeof Schema>` gives..."
+        options: ["A runtime value", "The TypeScript type of valid data", "The schema object", "Errors"]
+        answer: 1
+        explain: "Derived type."
+      - q: "`.default('pending')` makes the inferred output type..."
+        options: ["Optional", "Required (always present after parsing)", "any", "unknown"]
+        answer: 1
+        explain: "Filled in."
+      - q: "Where should validation happen?"
+        options: ["Everywhere", "At the boundaries where untrusted data enters", "Only in tests", "Nowhere"]
+        answer: 1
+        explain: "Edge validation."
+      - q: "tRPC uses Zod to..."
+        options: ["Style components", "Validate procedure input and type the client", "Bundle code", "Lint"]
+        answer: 1
+        explain: "End-to-end safety."
+      - q: "A ZodError's issues include..."
+        options: ["Only a message", "Path and message per problem", "Stack traces only", "HTTP codes"]
+        answer: 1
+        explain: "Structured issues."
+      - q: "Alternatives to Zod with the same idea include..."
+        options: ["Lodash", "Valibot and ArkType", "Express", "Jest"]
+        answer: 1
+        explain: "Schema libraries."
+      - q: "After validation at the edge, inner functions should..."
+        options: ["Re-validate everything", "Trust the precise type", "Use any", "Cast"]
+        answer: 1
+        explain: "Typed core."
+
+  - slug: env-config
+    title: "Validated Environment & Configuration"
+    summary: Parsing process.env once at startup, coercing strings to numbers/booleans/lists, defaults, failing fast, and exposing a typed config object.
+    minutes: 18
+    content: |
+      # Validated environment & configuration 🔧
+
+      ```definition
+      Environment variables are **always strings or undefined**. Parse them **once at startup** into a typed config
+      object: coerce types (`"3000"` → `3000`), apply defaults, validate formats (URLs), and **fail fast** with a clear
+      message if something's missing — instead of crashing at 2 a.m. when the first request touches the bad value.
+      ```
+
+      ```ts-run
+      import { z } from "zod";
+
+      const EnvSchema = z.object({
+        DATABASE_URL: z.string().url(),
+        PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+        NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
+        FEATURE_FLAGS: z.string().default("").transform((s) => s.split(",").map((f) => f.trim()).filter(Boolean)),
+      });
+      type Env = z.infer<typeof EnvSchema>;
+
+      function loadEnv(raw: Record<string, string | undefined>): Env {
+        const parsed = EnvSchema.safeParse(raw);
+        if (!parsed.success) {
+          const problems = parsed.error.issues.map((i) => `  - ${i.path.join(".")}: ${i.message}`).join("\n");
+          throw new Error(`Invalid environment:\n${problems}`);
+        }
+        return parsed.data;
+      }
+
+      const env = loadEnv({ DATABASE_URL: "postgres://localhost/app", PORT: "8080", FEATURE_FLAGS: "new-checkout, beta-search" });
+      console.log(env.PORT + 1, env.NODE_ENV, env.FEATURE_FLAGS);
+      try { loadEnv({ PORT: "abc" }); } catch (e) { console.log((e as Error).message); }
+      ```
+
+      ```example
+      **t3-env and twelve-factor apps.** The popular `@t3-oss/env-nextjs` package wraps exactly this pattern for
+      Next.js (and prevents server secrets from leaking into client bundles). Twelve-factor apps store config in the
+      environment; validating it on boot turns "undefined is not a function" at runtime into a deploy that refuses to
+      start with a precise message — which a rollout system can catch before traffic shifts.
+      ```
+
+      ```check
+      Q: `process.env.PORT` is typed `string | undefined`. What's the safest way to use it as a number?
+      - Number(process.env.PORT) wherever it's needed
+      * Parse and coerce it once at startup with validation and a default, then use the typed config
+      - Cast it: process.env.PORT as unknown as number
+      - Use parseInt in every request
+      > Validate once, fail fast, use a typed object.
+      ```
+
+    quiz:
+      - q: "Environment variables arrive as..."
+        options: ["Typed values", "Strings or undefined", "Numbers", "JSON"]
+        answer: 1
+        explain: "Always strings."
+      - q: "`z.coerce.number()` ..."
+        options: ["Rejects strings", "Converts input like '3000' to a number before validating", "Rounds", "Is deprecated"]
+        answer: 1
+        explain: "Coercion."
+      - q: "Why validate config at startup?"
+        options: ["Speed", "Fail fast with a clear message instead of crashing later", "Required by Node", "Security only"]
+        answer: 1
+        explain: "Early failure."
+      - q: "`.transform()` in Zod..."
+        options: ["Validates only", "Converts the validated value into another shape/type", "Throws", "Is async only"]
+        answer: 1
+        explain: "Post-processing."
+      - q: "t3-env adds protection against..."
+        options: ["SQL injection", "Server-only secrets leaking into client bundles", "XSS", "DDoS"]
+        answer: 1
+        explain: "Client/server split."
+      - q: "A comma-separated FEATURE_FLAGS env var should become..."
+        options: ["A string", "A string[] after split/trim/filter", "A number", "A boolean"]
+        answer: 1
+        explain: "Structured."
+      - q: "Defaults in the schema mean the output type..."
+        options: ["Is optional", "Is always present", "Is any", "Is a promise"]
+        answer: 1
+        explain: "Filled."
+      - q: "Casting `process.env.PORT as unknown as number` ..."
+        options: ["Converts it", "Lies — it's still a string at runtime", "Validates", "Is recommended"]
+        answer: 1
+        explain: "Casts don't convert."
+      - q: "Twelve-factor apps store config in..."
+        options: ["Code", "The environment", "Databases", "Cookies"]
+        answer: 1
+        explain: "Env vars."
+      - q: "Where should the typed config object be created?"
+        options: ["In every module", "Once, at startup, then imported", "In tests only", "In the client"]
+        answer: 1
+        explain: "Single load."
+
+  - slug: branded-types
+    title: "Branded Types: Nominal Safety for IDs & Units"
+    summary: Why structural typing lets IDs and units mix, brands with an intersection, smart constructors that validate, and Zod's .brand().
+    minutes: 20
+    content: |
+      # Branded types 🏷️
+
+      ```definition
+      Structural typing means `type UserId = string` and `type OrderId = string` are interchangeable. A **brand**
+      adds a phantom property that never exists at runtime — `type UserId = string & { readonly __brand: "UserId" }` —
+      so plain strings (and other brands) are rejected. Values are created only through **smart constructors** that
+      validate (or by trusted sources like your database layer).
+      ```
+
+      ```ts-run
+      type Brand<T, B extends string> = T & { readonly __brand: B };
+      type UserId = Brand<string, "UserId">;
+      type OrderId = Brand<string, "OrderId">;
+      type Cents = Brand<number, "Cents">;
+
+      const userId = (s: string): UserId => { if (!s.startsWith("usr_")) throw new Error("bad user id"); return s as UserId; };
+      const orderId = (s: string): OrderId => { if (!s.startsWith("ord_")) throw new Error("bad order id"); return s as OrderId; };
+      const cents = (n: number): Cents => { if (!Number.isInteger(n)) throw new Error("cents must be whole"); return n as Cents; };
+      const addCents = (a: Cents, b: Cents) => (a + b) as Cents;
+
+      function refund(order: OrderId, by: UserId, amount: Cents) {
+        return `refund ${amount}¢ on ${order} by ${by}`;
+      }
+
+      const u = userId("usr_42"), o = orderId("ord_9"), price = cents(1999);
+      console.log(refund(o, u, addCents(price, cents(1))));
+      refund(u, o, price);                         // ❌ Error: arguments swapped — UserId isn't OrderId
+      refund(o, u, 19.99);                         // ❌ Error: a plain number isn't Cents
+      ```
+
+      ```example
+      **Prefixed IDs and money.** Stripe's IDs carry prefixes (`cus_`, `ch_`, `pi_`) so a swapped argument is obvious to
+      humans; brands make it obvious to the compiler. Teams brand `Cents`, `Milliseconds`, `Email`, `Url` and
+      `SanitizedHtml` so that "already validated / already escaped / already in cents" is part of the type. Zod supports
+      this directly: `z.string().email().brand<"Email">()`.
+      ```
+
+      ```warning
+      Brands are a compile-time fiction created with `as`. Keep the `as` inside one small, validating constructor per
+      brand — if casts to branded types appear all over the codebase, the safety is gone.
+      ```
+
+      ```check
+      Q: Why can't you pass a plain string where `UserId = string & { __brand: "UserId" }` is expected?
+      - The string is converted at runtime
+      * A plain string lacks the (phantom) __brand property required by the type
+      - UserId is a class
+      - Strings are immutable
+      > The brand exists only in the type system.
+      ```
+
+    quiz:
+      - q: "Without brands, `UserId` and `OrderId` aliases of string are..."
+        options: ["Different", "Interchangeable", "Errors", "Numbers"]
+        answer: 1
+        explain: "Structural."
+      - q: "A brand property exists at runtime?"
+        options: ["Yes", "No — it's phantom, type-only", "Only in Node", "Only in classes"]
+        answer: 1
+        explain: "Never set."
+      - q: "Branded values are typically created by..."
+        options: ["Literals", "Smart constructors that validate then cast", "JSON", "Enums"]
+        answer: 1
+        explain: "Controlled creation."
+      - q: "Branding Cents prevents..."
+        options: ["Integers", "Accidentally mixing dollars and cents or other plain numbers", "Addition", "Formatting"]
+        answer: 1
+        explain: "Unit safety."
+      - q: "Zod's `.brand<'Email'>()` ..."
+        options: ["Removes validation", "Produces a branded type after validation", "Sends email", "Is runtime-only"]
+        answer: 1
+        explain: "Validated brand."
+      - q: "If `as UserId` casts appear everywhere..."
+        options: ["Safety improves", "The brand's guarantee is effectively lost", "Performance drops", "Nothing changes"]
+        answer: 1
+        explain: "Keep casts in one place."
+      - q: "Brands give TypeScript a form of..."
+        options: ["Runtime typing", "Nominal typing", "Duck typing", "Dynamic typing"]
+        answer: 1
+        explain: "Name-based compatibility."
+      - q: "A function `addCents(a: Cents, b: Cents)` called with (5, 6)..."
+        options: ["Works", "Type error — plain numbers aren't Cents", "Runtime error", "Rounds"]
+        answer: 1
+        explain: "Need constructors."
+      - q: "Stripe's ID prefixes like cus_ and ch_ help..."
+        options: ["Performance", "Humans spot swapped IDs; brands help the compiler too", "Encryption", "Sorting"]
+        answer: 1
+        explain: "Self-describing IDs."
+      - q: "A SanitizedHtml brand documents that..."
+        options: ["HTML is valid", "The string has already been escaped/sanitised", "It's JSON", "It's empty"]
+        answer: 1
+        explain: "State in the type."
+
+  - slug: result-errors
+    title: "Result Types & Typed Errors"
+    summary: Exceptions vs values, Result<T, E>, discriminated error unions, exhaustive error handling and when to still throw.
+    minutes: 20
+    content: |
+      # Result types & typed errors ⚠️
+
+      ```definition
+      In TypeScript, thrown errors are **invisible in signatures** — `function getUser(): User` might throw anything, and
+      `catch (e)` gives `unknown`. A **Result type** returns failures as values:
+      `Result<T, E> = { ok: true; value: T } | { ok: false; error: E }`. Make `E` a **discriminated union of expected
+      failures** so callers handle each kind exhaustively. Keep `throw` for truly unexpected bugs.
+      ```
+
+      ```ts-run
+      type Result<T, E> = { ok: true; value: T } | { ok: false; error: E };
+      type SignupError =
+        | { kind: "email-taken"; email: string }
+        | { kind: "weak-password"; reasons: string[] }
+        | { kind: "rate-limited"; retryAfterSeconds: number };
+
+      const taken = new Set(["ada@example.com"]);
+      function signup(email: string, password: string): Result<{ userId: string }, SignupError> {
+        if (taken.has(email)) return { ok: false, error: { kind: "email-taken", email } };
+        const reasons = [password.length < 12 && "at least 12 characters", !/\d/.test(password) && "a digit"].filter((r): r is string => Boolean(r));
+        if (reasons.length) return { ok: false, error: { kind: "weak-password", reasons } };
+        return { ok: true, value: { userId: `usr_${taken.size + 1}` } };
+      }
+
+      function message(e: SignupError): string {
+        switch (e.kind) {
+          case "email-taken": return `${e.email} already has an account — log in instead?`;
+          case "weak-password": return `Password needs ${e.reasons.join(" and ")}`;
+          case "rate-limited": return `Too many attempts — wait ${e.retryAfterSeconds}s`;
+        }
+      }
+
+      for (const [email, pw] of [["ada@example.com", "x"], ["bo@example.com", "short"], ["cy@example.com", "correct-horse-9"]] as const) {
+        const r = signup(email, pw);
+        console.log(r.ok ? `✅ ${r.value.userId}` : `❌ ${message(r.error)}`);
+      }
+      ```
+
+      | Use a Result when… | Throw when… |
+      |---|---|
+      | the failure is **expected** and the caller should decide (validation, not found, conflict) | it's a **bug** or broken invariant (should never happen) |
+      | you want the compiler to force handling | the failure can't be handled meaningfully nearby |
+      | errors cross many layers and need structure | a framework expects exceptions (e.g. HTTP error middleware) |
+
+      ```example
+      **Rust's influence and real libraries.** Rust's `Result<T, E>` inspired `neverthrow`, `ts-results` and Effect in
+      TypeScript. Even without a library, API layers often return `{ ok, value | error }` objects; `fetch` itself reports
+      HTTP errors as values (`response.ok === false`) rather than exceptions — only network failures reject.
+      ```
+
+      ```check
+      Q: A function can fail with "not-found" or "forbidden" and callers must handle both. Best signature?
+      - Return T and throw strings
+      - Return T | null
+      * Return Result<T, { kind: "not-found" } | { kind: "forbidden" }>
+      - Return any
+      > The error union is visible and exhaustively checkable.
+      ```
+
+    quiz:
+      - q: "Thrown errors in TypeScript are..."
+        options: ["Declared in signatures", "Invisible in function signatures", "Typed automatically", "Impossible"]
+        answer: 1
+        explain: "No checked exceptions."
+      - q: "A Result type returns failures..."
+        options: ["By throwing", "As ordinary values", "Via callbacks only", "Never"]
+        answer: 1
+        explain: "Errors as data."
+      - q: "Modelling E as a discriminated union lets callers..."
+        options: ["Ignore errors", "Handle each failure kind exhaustively", "Retry automatically", "Log only"]
+        answer: 1
+        explain: "switch + never."
+      - q: "Exceptions are still appropriate for..."
+        options: ["Expected validation failures", "Bugs and broken invariants", "Not-found results", "Every error"]
+        answer: 1
+        explain: "Unexpected."
+      - q: "fetch rejects its promise when..."
+        options: ["Status is 404", "A network failure happens (not for HTTP error statuses)", "JSON is invalid", "Always on errors"]
+        answer: 1
+        explain: "response.ok for HTTP."
+      - q: "neverthrow is inspired by..."
+        options: ["Java", "Rust's Result", "Python", "Go panics"]
+        answer: 1
+        explain: "Result type."
+      - q: "`Result<T, E>` narrows on..."
+        options: ["value", "ok", "error", "T"]
+        answer: 1
+        explain: "The tag."
+      - q: "Returning `T | null` for failures loses..."
+        options: ["Nothing", "Why it failed", "Performance", "Types"]
+        answer: 1
+        explain: "No reason."
+      - q: "A rate-limited error variant should carry..."
+        options: ["Nothing", "Useful data like retryAfterSeconds", "A stack trace only", "The password"]
+        answer: 1
+        explain: "Actionable data."
+      - q: "Mixing styles inside one layer (some throw, some return Results) is..."
+        options: ["Best practice", "Confusing — pick a convention per layer", "Required", "Faster"]
+        answer: 1
+        explain: "Consistency."
+
+  - slug: typed-api-client
+    title: "A Typed, Honest API Client"
+    summary: Wrapping fetch with timeouts, validating responses with schemas, mapping failures to a typed error union, and generated clients from OpenAPI.
+    minutes: 22
+    content: |
+      # A typed, honest API client 🔌
+
+      ```definition
+      An **honest** API client never claims a response type it hasn't checked. It: sends the request (with a timeout via
+      `AbortSignal.timeout`), maps **network failures**, **HTTP error statuses** and **invalid bodies** into a typed
+      **error union**, and validates successful bodies with a **schema** — so `Result<T, ApiError>` means exactly what it says.
+      ```
+
+      ```ts-run
+      import { z } from "zod";
+
+      type ApiError =
+        | { kind: "network"; message: string }
+        | { kind: "http"; status: number }
+        | { kind: "validation"; issues: string[] };
+      type Result<T> = { ok: true; value: T } | { ok: false; error: ApiError };
+      type Fetcher = (url: string) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
+
+      async function getJson<T>(fetcher: Fetcher, url: string, schema: z.ZodType<T>): Promise<Result<T>> {
+        let res;
+        try { res = await fetcher(url); } catch (e) { return { ok: false, error: { kind: "network", message: String(e) } }; }
+        if (!res.ok) return { ok: false, error: { kind: "http", status: res.status } };
+        const parsed = schema.safeParse(await res.json());
+        return parsed.success ? { ok: true, value: parsed.data }
+          : { ok: false, error: { kind: "validation", issues: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`) } };
+      }
+
+      const User = z.object({ id: z.number(), name: z.string() });
+      const fake: Fetcher = async (url) => {
+        if (url.endsWith("/1")) return { ok: true, status: 200, json: async () => ({ id: 1, name: "Ada" }) };
+        if (url.endsWith("/2")) return { ok: true, status: 200, json: async () => ({ id: "2", nmae: "typo" }) };
+        if (url.endsWith("/3")) return { ok: false, status: 404, json: async () => ({}) };
+        throw new TypeError("Failed to fetch");
+      };
+
+      for (const id of [1, 2, 3, 4]) {
+        const r = await getJson(fake, `/api/users/${id}`, User);
+        console.log(id, r.ok ? `✅ ${r.value.name}` : `❌ ${JSON.stringify(r.error)}`);
+      }
+      ```
+
+      ```example
+      **Generated clients.** `openapi-typescript` + `openapi-fetch` generate types from an OpenAPI spec so request
+      paths, params and bodies are checked; Orval and Kubb can also generate Zod validators. GraphQL Codegen does the same
+      for queries. Even with generated types, validating critical responses protects you when the backend changes
+      faster than the front-end redeploys.
+      ```
+
+      ```check
+      Q: The backend renamed `name` to `fullName`. With an "honest" client, what happens?
+      - The UI silently shows undefined
+      * The response fails schema validation and returns a typed validation error you can handle and report
+      - TypeScript fails to compile the backend
+      - fetch throws
+      > Runtime validation turns silent drift into a handled error.
+      ```
+
+    quiz:
+      - q: "An honest client never..."
+        options: ["Uses fetch", "Claims a response type without validating it", "Times out", "Retries"]
+        answer: 1
+        explain: "Check before trusting."
+      - q: "`AbortSignal.timeout(ms)` ..."
+        options: ["Retries", "Aborts the request after ms", "Delays the request", "Caches"]
+        answer: 1
+        explain: "Built-in timeout signal."
+      - q: "A typed ApiError union typically distinguishes..."
+        options: ["Colours", "Network, HTTP status and validation failures", "Only 500s", "Nothing"]
+        answer: 1
+        explain: "Different handling."
+      - q: "Injecting the fetcher function makes the client..."
+        options: ["Slower", "Easy to test without real network calls", "Untyped", "Global"]
+        answer: 1
+        explain: "Dependency injection."
+      - q: "`z.ZodType<T>` as a parameter type means..."
+        options: ["Any schema", "A schema that produces T", "A string", "An interface"]
+        answer: 1
+        explain: "Generic schema."
+      - q: "openapi-fetch infers types from..."
+        options: ["Runtime responses", "An OpenAPI specification", "Comments", "SQL"]
+        answer: 1
+        explain: "Spec-driven."
+      - q: "Validating responses protects against..."
+        options: ["Slow networks", "Backend changes deployed before the front-end", "XSS only", "Nothing"]
+        answer: 1
+        explain: "Contract drift."
+      - q: "HTTP 404 from fetch shows up as..."
+        options: ["A rejected promise", "A resolved response with ok === false", "undefined", "A TypeError"]
+        answer: 1
+        explain: "Check response.ok."
+      - q: "A generic `getJson<T>(…, schema: z.ZodType<T>)` returns data typed..."
+        options: ["any", "T, guaranteed by validation", "unknown", "never"]
+        answer: 1
+        explain: "Honest generic."
+      - q: "Mapping every failure to a value (not a throw) lets UI code..."
+        options: ["Skip error handling", "Render each error kind with a switch", "Crash", "Retry forever"]
+        answer: 1
+        explain: "Exhaustive UI."
+
+project:
+  title: "Safe Data Layer"
+  summary: Build a validated user schema with Result-based parsing, branded Email and Cents types, a validated env loader, and an honest generic fetchJson with a typed error union.
+  deliverable: Upload `safety.ts`.
+  entrypoint: safety.ts
+  pass_mark: 70
+  starter: |
+    // safety.ts — import { z } from "zod" (installed) and implement everything below.
+
+    // export type Result<T, E> = { ok: true; value: T } | { ok: false; error: E }
+    // export type Issue = { path: string; message: string }   // path = issue.path joined with "." ("" for root)
+    // export type ValidationError = { kind: "validation"; issues: Issue[] }
+
+    // export const UserSchema — object with:
+    //   id: string starting with "usr_"; email: valid email; name: non-empty string (trimmed);
+    //   age: integer >= 13, optional; role: "admin" | "member", default "member"
+    // export type User = z.infer<typeof UserSchema>
+
+    // parseUser(input: unknown): Result<User, ValidationError>
+    export function parseUser(input) { throw new Error("TODO"); }
+
+    // Brands: export type Brand<T, B extends string> = T & { readonly __brand: B }
+    // export type Email = Brand<string, "Email">; export type Cents = Brand<number, "Cents">
+    // toEmail(s): Email | null — trimmed + lowercased; valid if it matches /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+    // cents(n): Cents — throws RangeError unless n is a safe integer; addCents(a, b): Cents
+    export function toEmail(s) { throw new Error("TODO"); }
+    export function cents(n) { throw new Error("TODO"); }
+    export function addCents(a, b) { throw new Error("TODO"); }
+
+    // loadEnv(raw: Record<string, string | undefined>): Result<Env, ValidationError>
+    //   Env = { DATABASE_URL: string (must be a URL); PORT: number (coerced int 1–65535, default 3000);
+    //           NODE_ENV: "development" | "production" | "test" (default "development");
+    //           FEATURE_FLAGS: string[] (comma-separated, trimmed, empty entries removed; default []) }
+    export function loadEnv(raw) { throw new Error("TODO"); }
+
+    // export type AppError = ValidationError | { kind: "network"; message: string } | { kind: "http"; status: number }
+    // export type Fetcher = (url: string) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>
+    // fetchJson<T>(fetcher: Fetcher, url: string, schema: z.ZodType<T>): Promise<Result<T, AppError>>
+    //   fetcher throws → network error (message = the error's message, or String(thrown));
+    //   !ok → http error with status; body fails the schema → validation error; else ok with parsed data.
+    export async function fetchJson(fetcher, url, schema) { throw new Error("TODO"); }
+
+    // describeError(e: AppError): string — exhaustive switch:
+    //   "Network error: <message>" | "HTTP <status>" | "Invalid data: <n> issue(s)" ("1 issue", "2 issues")
+    export function describeError(e) { throw new Error("TODO"); }
+  brief: |
+    ## 🚧 The mission
+
+    Build the safe edge of an application:
+
+    ```ts
+    const r = parseUser(await req.json());     // Result<User, ValidationError>
+    toEmail("  Ana@Example.COM ")             // "ana@example.com" as Email
+    addCents(cents(1999), cents(1))           // 2000 as Cents
+    const env = loadEnv(process.env)          // typed, coerced, defaults applied
+    const res = await fetchJson(fetch, "/api/users/1", UserSchema)
+    if (!res.ok) toast(describeError(res.error))
+    ```
+
+    **Type-level tests** check that `User`'s role is always present after parsing, brands reject plain strings and
+    numbers, `loadEnv` gives `PORT: number`, and `fetchJson` returns the schema's type. Zod is available
+    (`import { z } from "zod"`). Pass mark **70**.
+  criteria:
+    - id: types
+      title: "Schema-derived types, brands and typed results"
+      type: tsc
+      category: Types
+      points: 25
+      files: [safety.ts]
+      tests: |
+        import { parseUser, toEmail, cents, addCents, loadEnv, fetchJson, describeError, UserSchema, type User, type Email, type Cents, type AppError, type Fetcher } from "@submission/safety";
+        const r = parseUser({});
+        if (r.ok) {
+          const role: "admin" | "member" = r.value.role;
+          const age: number | undefined = r.value.age;
+        } else {
+          const kind: "validation" = r.error.kind;
+          const path: string | undefined = r.error.issues[0]?.path;
+        }
+        const e = toEmail("a@b.co");
+        if (e) { const s: string = e; }
+        // @ts-expect-error — plain strings aren't Emails
+        const fake: Email = "a@b.co";
+        const c: Cents = addCents(cents(1), cents(2));
+        // @ts-expect-error — plain numbers aren't Cents
+        addCents(1, 2);
+        const env = loadEnv({});
+        if (env.ok) {
+          const port: number = env.value.PORT;
+          const flags: string[] = env.value.FEATURE_FLAGS;
+          const mode: "development" | "production" | "test" = env.value.NODE_ENV;
+        }
+        declare const f: Fetcher;
+        async function demo() {
+          const res = await fetchJson(f, "/u", UserSchema);
+          if (res.ok) { const u: User = res.value; return u.email; }
+          const msg: string = describeError(res.error);
+          return msg;
+        }
+        // @ts-expect-error — unknown error kind
+        describeError({ kind: "timeout" });
+        export { fake, c, demo };
+    - id: parse-user
+      title: "parseUser"
+      type: vitest
+      lang: ts
+      category: Validation
+      points: 20
+      tests: |
+        import { parseUser } from "@submission/safety";
+        test("valid", () => {
+          expect(parseUser({ id: "usr_1", email: "ana@example.com", name: "  Ana  " })).toEqual({ ok: true, value: { id: "usr_1", email: "ana@example.com", name: "Ana", role: "member" } });
+          expect(parseUser({ id: "usr_2", email: "b@x.io", name: "B", age: 30, role: "admin" })).toEqual({ ok: true, value: { id: "usr_2", email: "b@x.io", name: "B", age: 30, role: "admin" } });
+        });
+        test("invalid", () => {
+          const r = parseUser({ id: "1", email: "nope", name: "   ", age: 12.5, role: "owner" });
+          expect(r.ok).toBe(false);
+          if (!r.ok) {
+            expect(r.error.kind).toBe("validation");
+            expect([...new Set(r.error.issues.map((i) => i.path))].sort()).toEqual(["age", "email", "id", "name", "role"]);
+            expect(r.error.issues.every((i) => typeof i.message === "string" && i.message.length > 0)).toBe(true);
+          }
+          const root = parseUser("not an object");
+          expect(!root.ok && root.error.issues[0]?.path).toBe("");
+        });
+    - id: brands
+      title: "toEmail, cents and addCents"
+      type: vitest
+      lang: ts
+      category: Brands
+      points: 10
+      tests: |
+        import { toEmail, cents, addCents } from "@submission/safety";
+        test("brands", () => {
+          expect(toEmail("  Ana@Example.COM ")).toBe("ana@example.com");
+          for (const bad of ["", "ana", "ana@", "a b@c.de", "@x.io"]) expect(toEmail(bad)).toBeNull();
+          expect(addCents(cents(1999), cents(1))).toBe(2000);
+          for (const bad of [1.5, Number.NaN, 2 ** 60]) expect(() => cents(bad)).toThrow(RangeError);
+        });
+    - id: env
+      title: "loadEnv"
+      type: vitest
+      lang: ts
+      category: Configuration
+      points: 20
+      tests: |
+        import { loadEnv } from "@submission/safety";
+        test("defaults and coercion", () => {
+          expect(loadEnv({ DATABASE_URL: "postgres://localhost/app" })).toEqual({ ok: true, value: { DATABASE_URL: "postgres://localhost/app", PORT: 3000, NODE_ENV: "development", FEATURE_FLAGS: [] } });
+          expect(loadEnv({ DATABASE_URL: "postgres://db/x", PORT: "8080", NODE_ENV: "production", FEATURE_FLAGS: " a, ,b ,c" })).toEqual({ ok: true, value: { DATABASE_URL: "postgres://db/x", PORT: 8080, NODE_ENV: "production", FEATURE_FLAGS: ["a", "b", "c"] } });
+        });
+        test("errors", () => {
+          const r = loadEnv({ PORT: "abc", NODE_ENV: "staging" });
+          expect(r.ok).toBe(false);
+          if (!r.ok) expect([...new Set(r.error.issues.map((i) => i.path))].sort()).toEqual(["DATABASE_URL", "NODE_ENV", "PORT"]);
+          const r2 = loadEnv({ DATABASE_URL: "postgres://x", PORT: "70000" });
+          expect(!r2.ok && r2.error.issues.map((i) => i.path)).toEqual(["PORT"]);
+        });
+    - id: fetch
+      title: "fetchJson and describeError"
+      type: vitest
+      lang: ts
+      category: API client
+      points: 25
+      tests: |
+        import { fetchJson, describeError, UserSchema, type Fetcher } from "@submission/safety";
+        const fetcher: Fetcher = async (url) => {
+          if (url === "/ok") return { ok: true, status: 200, json: async () => ({ id: "usr_9", email: "z@z.io", name: "Zed" }) };
+          if (url === "/bad") return { ok: true, status: 200, json: async () => ({ id: 9, email: "z" }) };
+          if (url === "/404") return { ok: false, status: 404, json: async () => ({}) };
+          if (url === "/string") throw "socket hang up";
+          throw new TypeError("Failed to fetch");
+        };
+        test("results", async () => {
+          expect(await fetchJson(fetcher, "/ok", UserSchema)).toEqual({ ok: true, value: { id: "usr_9", email: "z@z.io", name: "Zed", role: "member" } });
+          const bad = await fetchJson(fetcher, "/bad", UserSchema);
+          expect(!bad.ok && bad.error.kind).toBe("validation");
+          expect(await fetchJson(fetcher, "/404", UserSchema)).toEqual({ ok: false, error: { kind: "http", status: 404 } });
+          expect(await fetchJson(fetcher, "/down", UserSchema)).toEqual({ ok: false, error: { kind: "network", message: "Failed to fetch" } });
+          expect(await fetchJson(fetcher, "/string", UserSchema)).toEqual({ ok: false, error: { kind: "network", message: "socket hang up" } });
+        });
+        test("describeError", () => {
+          expect(describeError({ kind: "network", message: "offline" })).toBe("Network error: offline");
+          expect(describeError({ kind: "http", status: 503 })).toBe("HTTP 503");
+          expect(describeError({ kind: "validation", issues: [{ path: "a", message: "x" }] })).toBe("Invalid data: 1 issue");
+          expect(describeError({ kind: "validation", issues: [{ path: "a", message: "x" }, { path: "b", message: "y" }] })).toBe("Invalid data: 2 issues");
+        });

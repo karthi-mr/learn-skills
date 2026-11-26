@@ -1,0 +1,588 @@
+slug: advanced
+title: "Power Tools: Bisect, Worktrees, Hooks & Large Repos"
+subtitle: Finding the commit that broke everything with git bisect, parallel checkouts with worktrees, client-side hooks and the pre-commit framework, code archaeology with blame and log -L, and large files with LFS, submodules and subtrees
+icon: zap
+color: "#ef4444"
+description: >
+  The tools that make senior engineers look like wizards. Binary-search history to find a regression in minutes,
+  work on two branches at once without stashing, stop secrets before they're ever committed, trace who wrote a line
+  and why, and handle big binaries and shared code with LFS, submodules and subtrees.
+outcomes:
+  - Automate regression hunting with git bisect run
+  - Use worktrees for parallel branches, reviews and hotfixes
+  - Write and share Git hooks that block secrets and junk
+  - Investigate code history with blame, log -L and -S
+  - Choose between LFS, submodules and subtrees
+
+sections:
+  - slug: bisect
+    title: "git bisect: Binary-Search for Bugs"
+    summary: Manual good/bad marking, automated bisect run with a test script, skip, and why small commits make it work.
+    minutes: 20
+    content: |
+      # git bisect 🎯
+
+      ```definition
+      `git bisect` binary-searches history for the **first bad commit**: mark one known-good and one known-bad commit,
+      and Git checks out the midpoint each step. With `git bisect run <cmd>` Git runs your test automatically
+      (exit **0 = good**, **1–124 = bad**, **125 = skip** — e.g. it doesn't build). 1,000 commits take only ~10 steps.
+      Always finish with `git bisect reset`.
+      ```
+
+      ```bash-run
+      git init -q shop && cd shop
+      for i in $(seq 1 40); do
+        if [ "$i" -eq 27 ]; then echo "TAX = 0.81  # oops, swapped digits" > tax.py; else echo "TAX = 0.18" > tax.py; fi
+        [ "$i" -gt 27 ] && echo "TAX = 0.81" > tax.py
+        echo "change $i" > "log$i.txt"; git add .; git commit -qm "commit $i"
+      done
+      git bisect start HEAD HEAD~39 >/dev/null              # bad = HEAD, good = 39 commits ago
+      git bisect run sh -c 'grep -q "0.18" tax.py' > bisect.out 2>&1 || true
+      grep -m1 "is the first bad commit" bisect.out
+      git log -1 --format='  → %h %s' refs/bisect/bad
+      echo "test runs needed: $(grep -c '^running' bisect.out) (instead of 40)"
+      git bisect reset >/dev/null
+      ```
+
+      ```example
+      **Bisecting the Linux kernel and Chromium.** Kernel developers routinely ask bug reporters to bisect — the
+      `Bisected-to:` trailer is common in fixes, and Google's syzbot fuzzer bisects crashes automatically across
+      thousands of commits. Chromium runs automated bisection to pin performance regressions to individual commits.
+      It only works well if every commit builds and is small — another reason for atomic commits.
+      ```
+
+      ```check
+      Q: In `git bisect run`, what should your script exit with when a commit can't be tested (e.g. doesn't compile)?
+      - 0
+      - 1
+      * 125
+      - 255
+      > 125 tells bisect to skip that commit.
+      ```
+
+    quiz:
+      - q: "`git bisect` finds..."
+        options: ["The newest commit", "The first commit where a bug appears", "Merge conflicts", "Large files"]
+        answer: 1
+        explain: "Regression hunt."
+      - q: "Bisecting 1,000 commits takes about..."
+        options: ["1,000 steps", "500 steps", "10 steps", "1 step"]
+        answer: 2
+        explain: "log2(1000) ≈ 10."
+      - q: "In `bisect run`, exit code 0 means..."
+        options: ["Bad", "Good", "Skip", "Abort"]
+        answer: 1
+        explain: "Passing test."
+      - q: "Exit code 125 means..."
+        options: ["Bad", "Good", "Skip this commit", "Stop"]
+        answer: 2
+        explain: "Untestable."
+      - q: "After bisecting you must run..."
+        options: ["git bisect reset", "git reset --hard", "git push", "Nothing"]
+        answer: 0
+        explain: "Return to your branch."
+      - q: "`git bisect start BAD GOOD` ..."
+        options: ["Marks both in one command", "Deletes commits", "Creates branches", "Merges"]
+        answer: 0
+        explain: "Shortcut."
+      - q: "Bisect works best when commits..."
+        options: ["Are huge", "Are small and each one builds", "Have no messages", "Are merges"]
+        answer: 1
+        explain: "Precise results."
+      - q: "`git bisect skip` ..."
+        options: ["Ends bisect", "Skips the current commit", "Marks good", "Marks bad"]
+        answer: 1
+        explain: "Can't test this one."
+      - q: "Exit code 1 from the test script means..."
+        options: ["Good", "Bad", "Skip", "Error in Git"]
+        answer: 1
+        explain: "1–124 = bad (except 125)."
+      - q: "`git bisect log` ..."
+        options: ["Shows the bisect decisions so far", "Shows git log", "Deletes logs", "Pushes"]
+        answer: 0
+        explain: "Replayable."
+
+  - slug: worktrees
+    title: "Worktrees: Many Branches, One Repository"
+    summary: git worktree add/list/remove, reviewing PRs and hotfixing without stashing, and how worktrees share objects.
+    minutes: 14
+    content: |
+      # Worktrees 🌲🌲
+
+      ```definition
+      `git worktree add ../hotfix -b hotfix/login main` creates a **second working directory** attached to the same
+      repository, checked out on another branch. All worktrees share one object database and refs (so commits are
+      instantly visible everywhere) but each has its own working tree, index and HEAD. A branch can be checked out in
+      only one worktree at a time.
+      ```
+
+      ```bash-run
+      git init -q app && cd app
+      echo v1 > app.txt && git add . && git commit -qm "init"
+      git switch -qc feature/redesign && echo "half done" >> app.txt          # uncommitted feature work
+      git worktree add -q ../app-hotfix -b hotfix/login main
+      (cd ../app-hotfix && echo "fix" > login.txt && git add . && git commit -qm "fix: login redirect")
+      git worktree list | awk '{print $1, $3}' | sed "s|$PWD/../|../|"
+      echo "feature work untouched: $(git status --short)"
+      echo "hotfix commit visible here too: $(git log -1 --format=%s hotfix/login)"
+      git worktree remove ../app-hotfix
+      ```
+
+      ```example
+      **Worktrees for reviews and AI agents.** Instead of stashing to review a colleague's PR, many engineers keep a
+      permanent `../review` worktree. Tools that run several coding agents in parallel (including Claude Code's
+      worktree isolation) give each agent its own worktree so they never trample each other's files — while still
+      sharing one repository's history.
+      ```
+
+      ```check
+      Q: What do two worktrees of the same repository share?
+      - Nothing
+      * The object database and refs (but not working files, index or HEAD)
+      - Only the working files
+      - Only HEAD
+      > One repository, many checkouts.
+      ```
+
+    quiz:
+      - q: "`git worktree add <path> <branch>` ..."
+        options: ["Clones the repo", "Creates another working directory for the same repo", "Merges", "Deletes"]
+        answer: 1
+        explain: "Extra checkout."
+      - q: "Worktrees share..."
+        options: ["Working files", "Objects and refs", "The index", "HEAD"]
+        answer: 1
+        explain: "One database."
+      - q: "Each worktree has its own..."
+        options: ["Object database", "Working tree, index and HEAD", "Remote", "Config"]
+        answer: 1
+        explain: "Independent checkout."
+      - q: "Can the same branch be checked out in two worktrees?"
+        options: ["Yes", "No (by default)", "Only main", "Only tags"]
+        answer: 1
+        explain: "Prevents confusion."
+      - q: "`git worktree list` ..."
+        options: ["Lists branches", "Lists worktrees and their checkouts", "Lists files", "Lists remotes"]
+        answer: 1
+        explain: "Overview."
+      - q: "`git worktree remove <path>` ..."
+        options: ["Deletes the branch", "Removes the worktree directory and its admin data", "Deletes commits", "Pushes"]
+        answer: 1
+        explain: "Cleanup."
+      - q: "A key advantage over `git clone` again..."
+        options: ["None", "No duplicate history download; commits instantly shared", "Separate remotes", "Smaller files"]
+        answer: 1
+        explain: "Cheap."
+      - q: "A key advantage over stash..."
+        options: ["Faster commits", "Keep both contexts open simultaneously without parking work", "Less disk", "Signing"]
+        answer: 1
+        explain: "Parallel."
+      - q: "`git worktree prune` ..."
+        options: ["Deletes branches", "Cleans up admin data for worktrees whose directories were deleted", "Packs objects", "Prunes remotes"]
+        answer: 1
+        explain: "Housekeeping."
+      - q: "Why do parallel coding agents use worktrees?"
+        options: ["Speed", "Isolated working files per agent with shared history", "Security only", "Required by Git"]
+        answer: 1
+        explain: "No collisions."
+
+  - slug: hooks
+    title: "Git Hooks & the pre-commit Framework"
+    summary: Client-side hooks (pre-commit, commit-msg, pre-push), core.hooksPath to share them, the pre-commit framework, Husky, and server-side enforcement.
+    minutes: 20
+    content: |
+      # Git hooks 🪝
+
+      ```definition
+      **Hooks** are scripts Git runs at key moments: `pre-commit` (before the commit is created — lint, scan for
+      secrets), `commit-msg` (validate the message), `pre-push` (run tests), and server-side `pre-receive`. A non-zero
+      exit **aborts** the operation. Hooks in `.git/hooks` aren't committed, so teams share them via a committed
+      folder plus `git config core.hooksPath .githooks`, or frameworks like **pre-commit** (Python) and **Husky**
+      (JavaScript). Client hooks can be skipped with `--no-verify`, so CI and server rules must enforce too.
+      ```
+
+      ```bash-run
+      git init -q repo && cd repo
+      mkdir .githooks && git config core.hooksPath .githooks
+      cat > .githooks/pre-commit <<'EOF'
+      #!/usr/bin/env bash
+      # Block AWS access keys in staged content
+      if git diff --cached -U0 | grep -E '^\+' | grep -qE 'AKIA[0-9A-Z]{16}'; then
+        echo "✋ pre-commit: AWS access key found in staged changes — commit blocked" >&2
+        exit 1
+      fi
+      EOF
+      chmod +x .githooks/pre-commit
+      echo 'key = "AKIAIOSFODNN7EXAMPLE"' > settings.py && git add settings.py
+      git commit -qm "add settings" || echo "(commit was blocked, as intended)"
+      echo 'key = os.environ["AWS_KEY"]' > settings.py && git add settings.py && git commit -qm "feat: read key from env" && git log --oneline
+      ```
+
+      ```example
+      **pre-commit at scale.** The `pre-commit` framework (`.pre-commit-config.yaml`) is used by projects like
+      Django, pandas and countless companies to run formatters (Black, Prettier), linters (Ruff, ESLint) and secret
+      scanners (gitleaks, detect-secrets) on every commit — and the same config runs in CI. GitHub's server-side push
+      protection is the backstop for anyone who skipped hooks.
+      ```
+
+      ```check
+      Q: Why can't client-side hooks be your only line of defence?
+      - They're slow
+      * Developers can skip them (--no-verify) or never install them; enforce in CI / on the server too
+      - They only run on Windows
+      - They can't read staged files
+      > Defence in depth.
+      ```
+
+    quiz:
+      - q: "A pre-commit hook runs..."
+        options: ["After push", "Before the commit is created", "On the server", "After merge"]
+        answer: 1
+        explain: "Gate commits."
+      - q: "A hook exiting non-zero..."
+        options: ["Is ignored", "Aborts the operation", "Retries", "Pushes"]
+        answer: 1
+        explain: "Blocks."
+      - q: "commit-msg hooks typically..."
+        options: ["Run tests", "Validate the commit message", "Push", "Sign"]
+        answer: 1
+        explain: "Message rules."
+      - q: "Are files in .git/hooks committed?"
+        options: ["Yes", "No", "Only executable ones", "Only on main"]
+        answer: 1
+        explain: "Local only."
+      - q: "`core.hooksPath` ..."
+        options: ["Deletes hooks", "Points Git at a (committed) hooks directory", "Disables hooks", "Sets the editor"]
+        answer: 1
+        explain: "Share hooks."
+      - q: "`git commit --no-verify` ..."
+        options: ["Verifies signatures", "Skips pre-commit and commit-msg hooks", "Fails", "Pushes"]
+        answer: 1
+        explain: "Bypass."
+      - q: "Husky is popular in..."
+        options: ["Python", "JavaScript projects", "Go", "Rust"]
+        answer: 1
+        explain: "npm."
+      - q: "gitleaks and detect-secrets are..."
+        options: ["Formatters", "Secret scanners", "Test runners", "Git hosts"]
+        answer: 1
+        explain: "Catch credentials."
+      - q: "A server-side hook that can reject pushes..."
+        options: ["pre-commit", "pre-receive", "post-checkout", "commit-msg"]
+        answer: 1
+        explain: "Server enforcement."
+      - q: "`git diff --cached` in a hook shows..."
+        options: ["Unstaged changes", "Staged changes about to be committed", "History", "Remote changes"]
+        answer: 1
+        explain: "What's being committed."
+
+  - slug: archaeology
+    title: "Code Archaeology: blame, log -L, -S"
+    summary: Who changed a line and why, ignoring formatting commits, following a function through history, and following renames.
+    minutes: 14
+    content: |
+      # Code archaeology 🏺
+
+      ```definition
+      `git blame file` annotates each line with the last commit that changed it (`-w` ignores whitespace, `-C` detects
+      moved/copied code, `--ignore-revs-file .git-blame-ignore-revs` skips mass reformat commits).
+      `git log -L :func:file` shows the history of one function; `git log --follow file` follows renames;
+      `git log -S`/`-G` find when code appeared or disappeared. The goal isn't *blame* — it's finding **context**:
+      the PR, ticket and reasoning behind a line.
+      ```
+
+      ```bash-run
+      git init -q a && cd a
+      w() { git add .; GIT_AUTHOR_NAME="$1" git commit -qm "$2"; }
+      printf 'def total(items):\n    return sum(items)\n\ndef tax(x):\n    return x * 0.18\n' > cart.py; w Ada "feat: cart"
+      sed -i 's/0.18/0.20/' cart.py; w Grace "fix: tax 20% (FIN-88)"
+      sed -i 's/sum(items)/round(sum(items), 2)/' cart.py; w Linus "fix: round totals"
+      echo "--- blame ---"; git blame --date=short cart.py
+      echo "--- lines per author ---"; git blame --line-porcelain cart.py | sed -n 's/^author //p' | sort | uniq -c | sort -rn
+      echo "--- history of the tax() function ---"; git log -L :tax:cart.py --format='%h %an %s' -s
+      ```
+
+      ```example
+      **`.git-blame-ignore-revs` at big projects.** When a codebase is reformatted (Black for Python, Prettier for JS),
+      one commit touches every line and blame becomes useless. Projects like CPython, Django and Node list such commits
+      in `.git-blame-ignore-revs`; GitHub's blame view honours that file automatically.
+      ```
+
+      ```check
+      Q: A formatting commit touched every line, hiding the real authors in blame. Best fix?
+      - Revert the formatting
+      * Add the commit to .git-blame-ignore-revs
+      - Delete the history
+      - Use git log instead
+      > Blame skips listed revisions.
+      ```
+
+    quiz:
+      - q: "`git blame file` shows..."
+        options: ["File size", "The last commit that changed each line", "Who deleted the file", "Branches"]
+        answer: 1
+        explain: "Line annotation."
+      - q: "`git blame -w` ..."
+        options: ["Writes the file", "Ignores whitespace changes", "Shows warnings", "Watches"]
+        answer: 1
+        explain: "Whitespace."
+      - q: "`.git-blame-ignore-revs` is for..."
+        options: ["Ignored files", "Commits blame should skip (e.g. mass reformatting)", "Hooks", "Tags"]
+        answer: 1
+        explain: "Clean blame."
+      - q: "`git log -L :func:file` ..."
+        options: ["Lists files", "Shows the history of one function", "Shows line counts", "Locks a file"]
+        answer: 1
+        explain: "Function history."
+      - q: "`git log --follow file` ..."
+        options: ["Follows remotes", "Follows a file's history across renames", "Follows tags", "Follows merges only"]
+        answer: 1
+        explain: "Renames."
+      - q: "`git blame --line-porcelain` is useful for..."
+        options: ["Humans", "Scripts — repeated full metadata per line", "Pushing", "Merging"]
+        answer: 1
+        explain: "Machine-readable."
+      - q: "`-C` in blame detects..."
+        options: ["Colours", "Lines moved or copied from other files", "Conflicts", "Commits"]
+        answer: 1
+        explain: "Code movement."
+      - q: "The real purpose of blame is..."
+        options: ["Punishment", "Finding context: the commit, PR and reasoning behind a line", "Counting lines", "Security"]
+        answer: 1
+        explain: "Context."
+      - q: "`git log -G regex` ..."
+        options: ["Searches messages", "Finds commits whose diff lines match the regex", "Greps files", "Lists tags"]
+        answer: 1
+        explain: "Like -S with regex."
+      - q: "GitHub's blame view honours..."
+        options: [".gitignore", ".git-blame-ignore-revs", "CODEOWNERS", "LICENSE"]
+        answer: 1
+        explain: "Automatically."
+
+  - slug: large-repos
+    title: "Large Files, Submodules & Subtrees"
+    summary: Git LFS pointers, when to use submodules vs subtrees vs packages, shallow/partial clones, and sparse checkout.
+    minutes: 18
+    content: |
+      # Large files, submodules & subtrees 🐘
+
+      ```definition
+      - **Git LFS** stores big binaries (videos, models, PSDs) on a separate server; the repo only holds small
+        **pointer files**. Configure with `git lfs track "*.psd"` (writes `.gitattributes`).
+      - **Submodule**: a pointer to a specific commit of **another repository** inside yours (`.gitmodules`). Precise
+        but easy to forget to update/init (`git clone --recurse-submodules`).
+      - **Subtree**: copies another repo's files **into** yours (with optional history); simpler for consumers.
+      - Often the best answer is a **package** (npm, PyPI, Maven) instead of either.
+      - **Shallow** (`--depth 1`), **partial** (`--filter=blob:none`) clones and **sparse checkout** keep huge repos fast.
+      ```
+
+      ```bash-run
+      git init -q lib && (cd lib && echo "v1" > lib.txt && git add . && git commit -qm "lib v1")
+      git init -q app && cd app && echo app > app.txt && git add . && git commit -qm "app"
+      git -c protocol.file.allow=always submodule add -q ../lib vendor/lib
+      git commit -qm "chore: add lib as submodule"
+      echo "--- .gitmodules ---"; cat .gitmodules
+      echo "--- the submodule is a commit pointer (mode 160000) ---"; git ls-tree HEAD vendor/lib
+      echo "--- sparse checkout of a big monorepo-style tree ---"
+      cd .. && git init -q mono && cd mono && mkdir -p services/{api,web,ml} && for s in api web ml; do echo "$s" > services/$s/main; done
+      git add . && git commit -qm "mono" && git sparse-checkout set services/api && find services -type f
+      ```
+
+      ```example
+      **Game studios and ML teams.** Game repos contain gigabytes of textures and audio — studios use Git LFS (or
+      Perforce). ML teams version datasets and model weights with LFS, DVC or Hugging Face Hub (which is built on Git +
+      LFS). And CI pipelines clone with `--depth 1` or `--filter=blob:none` to cut checkout time from minutes to
+      seconds on big repos.
+      ```
+
+      ```check
+      Q: Your repo contains 2 GB of training images that change often. What's the right approach?
+      - Commit them normally
+      * Use Git LFS (or a dataset tool like DVC) so Git stores only pointers
+      - Use a submodule
+      - Zip them first
+      > Keep binaries out of core history.
+      ```
+
+    quiz:
+      - q: "Git LFS stores large files..."
+        options: ["In .git/objects", "On a separate server, with pointer files in the repo", "In branches", "Nowhere"]
+        answer: 1
+        explain: "Pointers."
+      - q: "`git lfs track '*.psd'` writes to..."
+        options: [".gitignore", ".gitattributes", ".gitmodules", "config"]
+        answer: 1
+        explain: "filter=lfs."
+      - q: "A submodule records..."
+        options: ["A copy of files", "A specific commit of another repository", "A branch name only", "A tag"]
+        answer: 1
+        explain: "Gitlink (mode 160000)."
+      - q: "Cloning a repo with submodules fully requires..."
+        options: ["Nothing", "--recurse-submodules (or submodule update --init)", "--depth 1", "--bare"]
+        answer: 1
+        explain: "Otherwise empty dirs."
+      - q: "A subtree..."
+        options: ["Points to a commit", "Copies another repo's files into yours", "Is a branch", "Is LFS"]
+        answer: 1
+        explain: "Vendored content."
+      - q: "Often better than submodules for shared libraries..."
+        options: ["Copy-paste", "Publishing a versioned package", "Email", "Forks"]
+        answer: 1
+        explain: "Package managers."
+      - q: "`git clone --depth 1` ..."
+        options: ["Clones only the latest commit (shallow)", "Clones one file", "Clones one branch only", "Clones nothing"]
+        answer: 0
+        explain: "Shallow."
+      - q: "`--filter=blob:none` creates..."
+        options: ["A shallow clone", "A partial clone that fetches file contents on demand", "A bare repo", "A mirror"]
+        answer: 1
+        explain: "Blobless."
+      - q: "Sparse checkout ..."
+        options: ["Deletes history", "Populates only selected directories in the working tree", "Compresses files", "Shallow clones"]
+        answer: 1
+        explain: "Monorepo friendly."
+      - q: "Hugging Face Hub is built on..."
+        options: ["Perforce", "Git + LFS", "SVN", "FTP"]
+        answer: 1
+        explain: "Model versioning."
+
+project:
+  title: "Power Tools"
+  summary: Write advanced.sh — automated bisect, worktree creation, a secret-blocking pre-commit hook installer and per-author blame stats.
+  deliverable: Upload `advanced.sh`.
+  entrypoint: advanced.sh
+  pass_mark: 70
+  starter: |
+    #!/usr/bin/env bash
+    # advanced.sh — power tools. Usage: advanced.sh <command> <dir> [args]
+    #
+    #   bisect <dir> <good> <bad> <test-command>
+    #        Find the first bad commit between <good> and <bad>. <test-command> is a string run with `bash -c`
+    #        inside the repository (exit 0 = good). Print "first bad commit: <7-char sha> <subject>" and leave the
+    #        repository on the branch it started on (no bisect in progress).
+    #   worktree <dir> <branch> <path>
+    #        Add a worktree at <path> checked out on <branch> (create the branch from HEAD if it doesn't exist).
+    #        Print "worktree <path> on <branch>".
+    #   install-hook <dir>
+    #        Install an executable pre-commit hook in the repository's hooks directory that REJECTS (exit 1, reason
+    #        on stderr) commits whose staged files contain an AWS access key id (AKIA + 16 uppercase letters/digits),
+    #        a private key header ("-----BEGIN ... PRIVATE KEY-----"), or any staged file larger than 1 MiB.
+    #        Print "installed pre-commit hook".
+    #   blame-author <dir> <file>
+    #        Lines of <file> (at HEAD) per author: "<count> <author>", most lines first, ties by name A→Z.
+    set -euo pipefail
+
+    echo "TODO" >&2
+    exit 1
+  brief: |
+    ## 🧰 The mission
+
+    ```bash
+    ./advanced.sh bisect . v1.0 main "pytest -q tests/test_tax.py"   # first bad commit: 8c1e2aa fix: refactor tax
+    ./advanced.sh worktree . hotfix/login ../hotfix                  # worktree ../hotfix on hotfix/login
+    ./advanced.sh install-hook .                                     # installed pre-commit hook
+    ./advanced.sh blame-author . src/cart.py                         # 42 Ada Lovelace / 7 Grace Hopper
+    ```
+
+    The hidden tests try to commit AWS keys, private keys and a 2 MiB file through your hook. Pass mark **70**.
+  criteria:
+    - id: bisect
+      title: "bisect — automated regression hunt"
+      type: unit
+      category: Debugging
+      points: 30
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "advanced.sh"
+        def run(*a): return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=60)
+        def git(repo, *a): return subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()
+        def test_bisect(tmp_path):
+            repo = tmp_path / "r"; repo.mkdir(); git(repo, "init", "-q", "-b", "main")
+            for i in range(1, 33):
+                (repo / "tax.py").write_text("TAX = 0.81\n" if i >= 21 else "TAX = 0.18\n")
+                (repo / f"f{i}").write_text(str(i)); git(repo, "add", "."); git(repo, "commit", "-qm", f"change {i}")
+                if i == 21: bad = git(repo, "rev-parse", "HEAD")
+            good = git(repo, "rev-list", "--max-parents=0", "HEAD")
+            r = run("bisect", str(repo), good, "main", "grep -q 0.18 tax.py")
+            assert r.returncode == 0, r.stderr
+            assert r.stdout.strip().splitlines()[-1] == f"first bad commit: {bad[:7]} change 21"
+            assert git(repo, "branch", "--show-current") == "main"
+            assert subprocess.run(["git", "-C", str(repo), "bisect", "log"], capture_output=True).returncode != 0
+    - id: worktree
+      title: "worktree — parallel checkout"
+      type: unit
+      category: Worktrees
+      points: 20
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "advanced.sh"
+        def run(*a): return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=30)
+        def git(repo, *a): return subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()
+        def test_worktree(tmp_path):
+            repo = tmp_path / "r"; repo.mkdir(); git(repo, "init", "-q", "-b", "main")
+            (repo / "a").write_text("1"); git(repo, "add", "."); git(repo, "commit", "-qm", "init")
+            git(repo, "branch", "existing")
+            wt = tmp_path / "hotfix"
+            r = run("worktree", str(repo), "hotfix/login", str(wt))
+            assert r.returncode == 0, r.stderr
+            assert r.stdout.strip() == f"worktree {wt} on hotfix/login"
+            assert git(wt, "branch", "--show-current") == "hotfix/login" and (wt / "a").exists()
+            assert git(repo, "branch", "--show-current") == "main"
+            wt2 = tmp_path / "ex"
+            assert run("worktree", str(repo), "existing", str(wt2)).returncode == 0
+            assert git(wt2, "branch", "--show-current") == "existing"
+            assert len(git(repo, "worktree", "list").splitlines()) == 3
+    - id: hook
+      title: "install-hook — block secrets and big files"
+      type: unit
+      category: Hooks
+      points: 35
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "advanced.sh"
+        def run(*a): return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=30)
+        def git(repo, *a, check=True): return subprocess.run(["git", "-C", str(repo), *a], check=check, capture_output=True, text=True)
+        def attempt(repo, name, data):
+            p = repo / name; p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(data) if isinstance(data, bytes) else p.write_text(data)
+            git(repo, "add", name)
+            r = git(repo, "commit", "-qm", f"add {name}", check=False)
+            if r.returncode != 0: git(repo, "reset", "-q", "--", name); p.unlink()
+            return r
+        def test_hook(tmp_path):
+            repo = tmp_path / "r"; repo.mkdir(); git(repo, "init", "-q", "-b", "main")
+            (repo / "README.md").write_text("r"); git(repo, "add", "."); git(repo, "commit", "-qm", "init")
+            r = run("install-hook", str(repo))
+            assert r.returncode == 0 and r.stdout.strip() == "installed pre-commit hook", r.stderr
+            assert os.access(repo / ".git/hooks/pre-commit", os.X_OK)
+            assert attempt(repo, "settings.py", 'KEY = "AKIAIOSFODNN7EXAMPLE"\n').returncode != 0
+            assert attempt(repo, "deploy/id_rsa", "-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----\n").returncode != 0
+            assert attempt(repo, "k.pem", "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n").returncode != 0
+            assert attempt(repo, "model.bin", os.urandom(2 * 1024 * 1024)).returncode != 0
+            assert git(repo, "rev-list", "--count", "HEAD").stdout.strip() == "1"
+            ok = attempt(repo, "app.py", 'KEY = os.environ["AWS_KEY"]  # AKIA-style ids are never hard-coded\n')
+            assert ok.returncode == 0, ok.stderr
+            assert attempt(repo, "small.bin", os.urandom(500 * 1024)).returncode == 0
+            assert attempt(repo, "docs/keys.md", "Never commit a PRIVATE KEY file.\n").returncode == 0
+            assert git(repo, "rev-list", "--count", "HEAD").stdout.strip() == "4"
+    - id: blame
+      title: "blame-author — lines per author"
+      type: unit
+      category: Archaeology
+      points: 15
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "advanced.sh"
+        def run(*a): return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=30)
+        def git(repo, *a, env=None): subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, env=env)
+        def commit(repo, author, text):
+            (repo / "cart.py").write_text(text); git(repo, "add", ".")
+            git(repo, "commit", "-qm", "c", env={**os.environ, "GIT_AUTHOR_NAME": author, "GIT_AUTHOR_EMAIL": "x@example.com"})
+        def test_blame(tmp_path):
+            repo = tmp_path / "r"; repo.mkdir(); git(repo, "init", "-q", "-b", "main")
+            commit(repo, "Ada Lovelace", "a\nb\nc\nd\ne\nf\n")
+            commit(repo, "Grace Hopper", "a\nB\nc\nD\ne\nf\ng\n")
+            commit(repo, "Barbara Liskov", "a\nB\nC\nD\ne\nF\ng\n")
+            r = run("blame-author", str(repo), "cart.py")
+            assert r.returncode == 0, r.stderr
+            assert [l.strip() for l in r.stdout.strip().splitlines()] == ["3 Grace Hopper", "2 Ada Lovelace", "2 Barbara Liskov"]

@@ -1,0 +1,101 @@
+"""Topic final exam (30 questions across every module) and the shareable certificate."""
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from app.attempts import EXAM_QUESTIONS, TEST_SLUG
+from app.config import get_settings
+from app.content.loader import registry
+from app.db import Base
+from app.models import ProjectSkip, ProjectSubmission, QuizAttempt, User
+from app.progress import topic_progress
+from app.routers.learn import (QuizSubmission, claim_certificate, get_exam, my_certificates, my_stats,
+                               public_certificate, submit_exam)
+from quizkit import key, refs
+
+
+@pytest.fixture()
+def db():
+    registry.load(get_settings().content_dir)
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        yield session
+
+
+@pytest.fixture()
+def user(db):
+    u = User(email="exam@example.com", name="Ada Learner", password_hash="x")
+    db.add(u); db.commit(); return u
+
+
+def _clear_topic(db, u, slug, defer_last_project=False):
+    topic = registry.topic(slug)
+    for i, m in enumerate(topic.modules):
+        for s in m.sections:
+            db.add(QuizAttempt(user_id=u.id, topic_slug=slug, module_slug=m.slug, section_slug=s.slug, score=10, total=10, answers={}))
+        if m.test is not None:
+            db.add(QuizAttempt(user_id=u.id, topic_slug=slug, module_slug=m.slug, section_slug=TEST_SLUG, score=15, total=15, answers={}))
+        elif defer_last_project and i == len(topic.modules) - 1:
+            db.add(ProjectSkip(user_id=u.id, topic_slug=slug, module_slug=m.slug))
+        else:
+            db.add(ProjectSubmission(user_id=u.id, topic_slug=slug, module_slug=m.slug, filename="x", score=95, results={}))
+    db.commit()
+    return topic
+
+
+def test_exam_locked_until_every_module_is_cleared(db, user):
+    with pytest.raises(HTTPException) as e:
+        get_exam("spreadsheets", db, user)
+    assert e.value.status_code == 403
+    assert not topic_progress(db, user, registry.topic("spreadsheets"))["exam"]["unlocked"]
+
+
+def test_exam_spreads_over_modules_and_issues_a_certificate(db, user):
+    topic = _clear_topic(db, user, "spreadsheets")
+    for _ in range(20):                      # (almost always the first draw) one that includes module-test questions
+        out = get_exam(topic.slug, db, user)
+        served = refs(out["attempt"])
+        if any(r.src == TEST_SLUG for r in served):
+            break
+    assert len(out["questions"]) == EXAM_QUESTIONS == len({(r.module, r.src, r.index) for r in served})
+    per_module = [sum(1 for r in served if r.module == m.slug) for m in topic.modules]
+    assert max(per_module) - min(per_module) <= 1                       # an even spread over the 6 modules
+    assert all(q["source"] for q in out["questions"])
+    # module-test questions bring their module's scenario data along (they refer to it)
+    with_ctx = [q for q, r in zip(out["questions"], served) if r.src == TEST_SLUG]
+    assert with_ctx and all(out["contexts"][q["context"]].strip() for q in with_ctx)
+    assert all("context" not in q for q, r in zip(out["questions"], served) if r.src != TEST_SLUG)
+
+    right = key(out["attempt"], topic.slug)
+    r = submit_exam(topic.slug, QuizSubmission(answers=right[:20] + [None] * 10, attempt=out["attempt"]), db, user)
+    assert r["score"] == 20 and not r["passed"] and r["certificate"] is None   # 67% < 70%
+
+    out = get_exam(topic.slug, db, user)
+    r = submit_exam(topic.slug, QuizSubmission(answers=key(out["attempt"], topic.slug), attempt=out["attempt"]), db, user)
+    assert r["passed"] and r["certificate_new"]
+    cert = r["certificate"]
+    assert cert["name"] == "Ada Learner" and cert["exam_score"] == 30 and len(cert["modules"]) == 6
+    assert "email" not in str(public_certificate(cert["code"], db)).lower()    # the public page never shows the email
+    assert public_certificate(cert["code"], db)["topic"]["title"] == topic.title
+    assert [c["code"] for c in my_certificates(db, user)] == [cert["code"]]
+    assert claim_certificate(topic.slug, db, user)["code"] == cert["code"]      # idempotent
+    assert topic_progress(db, user, topic)["exam"]["certificate"]["code"] == cert["code"]
+    assert any("final exam" in a["label"] for a in my_stats(db, user)["activity"])
+    with pytest.raises(HTTPException):
+        public_certificate("nope", db)
+
+
+def test_certificate_waits_for_deferred_projects(db, user):
+    topic = _clear_topic(db, user, "python", defer_last_project=True)
+    out = get_exam(topic.slug, db, user)                                 # deferred project still clears the module
+    r = submit_exam(topic.slug, QuizSubmission(answers=key(out["attempt"], topic.slug), attempt=out["attempt"]), db, user)
+    assert r["passed"] and r["certificate"] is None
+    with pytest.raises(HTTPException) as e:
+        claim_certificate(topic.slug, db, user)
+    assert e.value.status_code == 403
+    db.add(ProjectSubmission(user_id=user.id, topic_slug=topic.slug, module_slug=topic.modules[-1].slug, filename="x", score=80, results={}))
+    db.commit()
+    assert topic_progress(db, user, topic)["exam"]["certificate_ready"]
+    assert claim_certificate(topic.slug, db, user)["exam_score"] == EXAM_QUESTIONS

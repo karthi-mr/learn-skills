@@ -1,0 +1,1395 @@
+slug: async-realtime
+title: Async & Real-time
+subtitle: async/await, background tasks, middleware, CORS, uploads & WebSockets
+icon: zap
+color: "#ffc43d"
+description: >
+  Use async/await properly, run work after the response with background tasks, wrap every
+  request with middleware, configure CORS for browser clients, handle file uploads and
+  downloads, and build real-time features with WebSockets.
+outcomes:
+  - Explain the event loop and choose correctly between def and async def
+  - Run I/O concurrently with gather/TaskGroup, with timeouts and limits
+  - Schedule background tasks and design 202-Accepted job endpoints
+  - Write HTTP middleware and configure CORS correctly
+  - Accept, validate, stream and serve files safely
+  - Build WebSocket endpoints with connection managers, rooms and auth
+
+sections:
+  - slug: async-await
+    title: async/await Properly
+    summary: The event loop, def vs async def, concurrency with gather, timeouts and the blocking trap.
+    minutes: 24
+    content: |
+      # async/await, properly ⚡
+
+      **Concurrency** = juggling many tasks by switching while some *wait*.
+      **Parallelism** = literally running at the same time on multiple CPU cores.
+      `async`/`await` gives you **concurrency** on a single thread — perfect for web APIs, which
+      spend most of their time *waiting* on databases, caches and other services.
+
+      ## The event loop
+
+      ```steps
+      ## A coroutine starts
+      `async def handler()` runs until it hits `await something_slow()`.
+      ## It yields control
+      At the `await`, the coroutine pauses and hands control back to the **event loop**.
+      ## The loop runs other work
+      Other requests' coroutines run while the first one waits for its network reply.
+      ## It resumes
+      When the reply arrives, the loop resumes the coroutine right after the `await`.
+      ```
+
+      The key insight: **only `await` points let others run.** Code between awaits runs without
+      interruption — and if it's slow, *everyone* waits.
+
+      ## `def` vs `async def` in FastAPI
+
+      | You write | FastAPI runs it | Good for |
+      |---|---|---|
+      | `async def` | directly on the event loop | `await`-able libraries: `httpx.AsyncClient`, `asyncpg`, `AsyncSession`, `redis.asyncio` |
+      | `def` | in a **thread pool** (default 40 threads) | blocking libraries: `requests`, sync SQLAlchemy, file I/O, most SDKs |
+
+      Both are fine. The only real mistake is **blocking inside `async def`**:
+
+      ```python
+      @app.get("/bad")
+      async def bad():
+          time.sleep(2)                 # ❌ freezes the event loop: every request waits 2s
+          requests.get("https://...")   # ❌ same problem
+          return {}
+
+      @app.get("/good")
+      async def good():
+          await asyncio.sleep(2)        # ✅ yields to the loop while waiting
+          async with httpx.AsyncClient() as c:
+              await c.get("https://...")  # ✅ async HTTP client
+          return {}
+
+      @app.get("/also-good")
+      def also_good():                  # ✅ plain def → runs in a worker thread
+          time.sleep(2)
+          return {}
+      ```
+
+      ## Running things concurrently
+
+      Sequential awaits are still sequential:
+
+      ```python
+      a = await fetch("users")      # 0.5 s
+      b = await fetch("orders")     # +0.5 s
+      c = await fetch("stock")      # +0.5 s  → 1.5 s total
+      ```
+
+      Start them together with `asyncio.gather` (or a `TaskGroup` in Python 3.11+):
+
+      ```python
+      a, b, c = await asyncio.gather(fetch("users"), fetch("orders"), fetch("stock"))   # ≈0.5 s
+
+      async with asyncio.TaskGroup() as tg:          # cancels the others if one fails
+          t1 = tg.create_task(fetch("users"))
+          t2 = tg.create_task(fetch("orders"))
+      users, orders = t1.result(), t2.result()
+      ```
+
+      ```playground
+      GET /compare
+      ---
+      import asyncio
+      import time
+      from fastapi import FastAPI
+
+      app = FastAPI()
+
+      async def fetch(source: str, delay: float = 0.3) -> str:
+          await asyncio.sleep(delay)          # pretend network call
+          return f"{source}: ok"
+
+      @app.get("/compare")
+      async def compare():
+          t0 = time.perf_counter()
+          seq = [await fetch("users"), await fetch("orders"), await fetch("stock")]
+          t1 = time.perf_counter()
+          par = await asyncio.gather(fetch("users"), fetch("orders"), fetch("stock"))
+          t2 = time.perf_counter()
+          return {"sequential_seconds": round(t1 - t0, 2), "gather_seconds": round(t2 - t1, 2), "results": par}
+      ```
+
+      ## Timeouts and limits
+
+      Never wait forever on something outside your control:
+
+      ```python
+      try:
+          async with asyncio.timeout(2):                       # Python 3.11+
+              data = await fetch_slow_partner_api()
+      except TimeoutError:
+          raise HTTPException(504, "Upstream timed out")
+      ```
+
+      Don't hammer a partner API with 1 000 simultaneous calls — bound concurrency with a semaphore:
+
+      ```python
+      limit = asyncio.Semaphore(10)
+
+      async def polite_fetch(url):
+          async with limit:                 # at most 10 in flight
+              return await client.get(url)
+
+      results = await asyncio.gather(*(polite_fetch(u) for u in urls))
+      ```
+
+      ## Share clients, don't recreate them
+
+      Creating an `httpx.AsyncClient` per request throws away its connection pool. Create one at
+      startup (lifespan, module 8) and reuse it:
+
+      ```python
+      @asynccontextmanager
+      async def lifespan(app):
+          app.state.http = httpx.AsyncClient(timeout=5)
+          yield
+          await app.state.http.aclose()
+      ```
+
+      ## Escape hatches
+
+      ```python
+      from starlette.concurrency import run_in_threadpool
+
+      @app.post("/resize")
+      async def resize(file: UploadFile):
+          data = await file.read()
+          thumb = await run_in_threadpool(make_thumbnail, data)   # blocking lib → thread
+          return Response(thumb, media_type="image/png")
+      ```
+
+      For **CPU-heavy** work (image processing, ML inference on big inputs) threads don't help
+      much because of the GIL — use a `ProcessPoolExecutor`, more worker processes, or a task queue.
+
+      ```check
+      Q: An async endpoint calls three independent APIs, each taking 1s, one after another with await. How long does it take, and how do you fix it?
+      - 1s, nothing to fix
+      * About 3s — use asyncio.gather (or a TaskGroup) to run them concurrently
+      - 0s
+      - It fails
+      > Sequential awaits add up. gather overlaps the waiting.
+      ```
+
+      ```flashcards
+      Event loop :: Scheduler that runs coroutines and switches at await points
+      await :: Pause this coroutine and let the loop run others
+      asyncio.gather :: Run awaitables concurrently and collect results
+      TaskGroup :: Structured concurrency (3.11+) that cancels siblings on failure
+      asyncio.timeout :: Cancel an operation that takes too long
+      Semaphore :: Limit how many coroutines run a section at once
+      run_in_threadpool :: Call blocking code from async code safely
+      ```
+
+    quiz:
+      - q: "What does `await` do?"
+        options: ["Blocks the whole process", "Pauses this coroutine so the event loop can run others", "Starts a new thread", "Makes code parallel on all cores"]
+        answer: 1
+        explain: "Cooperative multitasking happens at await points."
+      - q: "How does FastAPI run a plain `def` path operation?"
+        options: ["On the event loop", "In a thread pool", "In a new process", "It can't"]
+        answer: 1
+        explain: "So blocking code doesn't freeze the loop."
+      - q: "Which call is a bug inside an `async def` endpoint?"
+        options: ["await asyncio.sleep(1)", "time.sleep(1)", "await client.get(url)", "await db.commit()"]
+        answer: 1
+        explain: "time.sleep blocks the event loop for everyone."
+      - q: "Three awaits of 0.5s each in sequence take about..."
+        options: ["0.5s", "1.5s", "0s", "0.17s"]
+        answer: 1
+        explain: "Sequential awaits add up."
+      - q: "What does `asyncio.gather(a(), b(), c())` do?"
+        options: ["Runs them one after another", "Runs them concurrently and returns all results", "Runs only the first", "Creates processes"]
+        answer: 1
+        explain: "The waits overlap."
+      - q: "How do you limit an upstream call to 2 seconds (Python 3.11+)?"
+        options: ["time.limit(2)", "async with asyncio.timeout(2):", "await sleep(2)", "requests timeout"]
+        answer: 1
+        explain: "Raises TimeoutError when exceeded."
+      - q: "What is an asyncio.Semaphore used for here?"
+        options: ["Encryption", "Limiting how many concurrent calls are in flight", "Logging", "Timeouts"]
+        answer: 1
+        explain: "Be polite to partner APIs and protect resources."
+      - q: "Why create one httpx.AsyncClient at startup instead of per request?"
+        options: ["It's required", "To reuse its connection pool", "To avoid async", "For security"]
+        answer: 1
+        explain: "Connection reuse saves TCP/TLS handshakes."
+      - q: "Async helps most with which workload?"
+        options: ["CPU-bound number crunching", "I/O-bound waiting on networks and databases", "Disk compression", "Video encoding"]
+        answer: 1
+        explain: "CPU-bound work needs processes."
+      - q: "How do you call a blocking library from an async endpoint?"
+        options: ["Call it directly", "await run_in_threadpool(fn, *args)", "asyncio.run(fn)", "Wrap it in try/except"]
+        answer: 1
+        explain: "Moves the blocking call to a worker thread."
+
+  - slug: background-tasks
+    title: Background Tasks
+    summary: Run work after the response, the 202 Accepted job pattern, and the limits of in-process tasks.
+    minutes: 18
+    content: |
+      # Background tasks ⏱️
+
+      Some work doesn't need to delay the response: sending a welcome email, writing an audit log,
+      resizing an uploaded image, warming a cache. FastAPI's **`BackgroundTasks`** runs functions
+      **after the response has been sent**.
+
+      ```python
+      from fastapi import BackgroundTasks
+
+      def send_welcome_email(email: str, name: str) -> None:
+          ...  # talk to an email provider (slow)
+
+      @app.post("/users", status_code=201)
+      def register(user: UserIn, background: BackgroundTasks):
+          new_user = save_user(user)
+          background.add_task(send_welcome_email, new_user.email, name=new_user.name)
+          return new_user          # client gets this immediately
+      ```
+
+      ```steps
+      ## Endpoint runs
+      Saves the user and *schedules* the email with `add_task(fn, *args, **kwargs)`.
+      ## Response sent
+      The client receives `201` right away.
+      ## Tasks run in order
+      Each scheduled task runs after the response, in the order added. Sync functions run in the thread pool; `async def` tasks run on the loop.
+      ```
+
+      ## Scheduling from dependencies
+
+      `BackgroundTasks` can be injected into dependencies too — all tasks from the endpoint and its
+      dependencies are merged:
+
+      ```python
+      def audit(request: Request, background: BackgroundTasks):
+          background.add_task(write_audit_log, request.method, request.url.path)
+
+      @app.delete("/posts/{id}", dependencies=[Depends(audit)])
+      def delete_post(id: int): ...
+      ```
+
+      ## The 202 Accepted job pattern
+
+      For work that takes seconds or minutes, don't keep the client waiting — accept the job, return
+      an id, and let the client poll:
+
+      ```playground
+      POST /reports
+      ---
+      import uuid, time
+      from fastapi import BackgroundTasks, FastAPI, HTTPException
+
+      app = FastAPI()
+      JOBS: dict[str, dict] = {}
+
+      def build_report(job_id: str):
+          JOBS[job_id]["status"] = "running"
+          time.sleep(0.2)                      # pretend this is slow
+          JOBS[job_id].update(status="done", result={"rows": 1234, "total_revenue": 98765.4})
+
+      @app.post("/reports", status_code=202)
+      def create_report(background: BackgroundTasks):
+          job_id = uuid.uuid4().hex[:8]
+          JOBS[job_id] = {"id": job_id, "status": "pending"}
+          background.add_task(build_report, job_id)
+          return {"job_id": job_id, "status_url": f"/jobs/{job_id}"}
+
+      @app.get("/jobs/{job_id}")
+      def job_status(job_id: str):
+          if job_id not in JOBS:
+              raise HTTPException(404, "Unknown job")
+          return JOBS[job_id]
+
+      @app.get("/demo")
+      def demo():
+          from fastapi.testclient import TestClient
+          c = TestClient(app)
+          job = c.post("/reports").json()
+          return {"created": job, "later": c.get(job["status_url"]).json()}
+      ```
+
+      ```tip
+      `POST /reports` returns **202** immediately. Switch to `GET /demo` to see a job being created
+      and then polled after the background task finished.
+      ```
+
+      ## Errors in background tasks
+
+      The response is already gone, so an exception can't change the status code — the client
+      never hears about it. **Catch and log** inside the task:
+
+      ```python
+      def send_welcome_email(email: str, name: str):
+          try:
+              email_client.send(...)
+          except Exception:
+              logger.exception("welcome email failed for %s", email)
+      ```
+
+      ## Know the limits
+
+      | BackgroundTasks | A real task queue (Celery, RQ, ARQ, Dramatiq — module 8) |
+      |---|---|
+      | runs inside the web process | separate worker processes / machines |
+      | lost if the process restarts or crashes | jobs persisted in a broker (Redis/RabbitMQ) |
+      | no retries, no scheduling | retries, backoff, schedules, priorities |
+      | shares CPU with request handling | scales independently |
+      | zero setup | needs a broker + workers |
+
+      Use BackgroundTasks for **small, quick, losable** follow-ups. Move heavy or must-not-lose work
+      to a queue.
+
+      ```warning
+      Don't pass a request-scoped DB session into a background task — the `yield` dependency closes
+      it when the request finishes. Open a fresh session inside the task.
+      ```
+
+      ```check
+      Q: A background task raises an exception. What does the client see?
+      - A 500 error
+      * Nothing — the response was already sent; you must log the error yourself
+      - The request is retried
+      - A 202
+      > Background tasks run after the response.
+      ```
+
+      ```flashcards
+      BackgroundTasks :: Inject to schedule functions that run after the response
+      add_task(fn, *args, **kw) :: Schedule a function with its arguments
+      202 Accepted :: The request was accepted for processing that hasn't finished
+      Job polling :: Return a job id; client polls GET /jobs/{id}
+      Task queue :: Durable, retrying, separately-scaled job system (Celery etc.)
+      ```
+
+    quiz:
+      - q: "When does a function added with background.add_task run?"
+        options: ["Before the endpoint", "After the response has been sent", "At shutdown", "In another server"]
+        answer: 1
+        explain: "That's the point — it doesn't delay the response."
+      - q: "How do you pass arguments to a background task?"
+        options: ["Globals", "add_task(fn, *args, **kwargs)", "Through headers", "You can't"]
+        answer: 1
+        explain: "Arguments are stored and passed when the task runs."
+      - q: "Which status code fits 'job accepted, still processing'?"
+        options: ["200", "201", "202", "204"]
+        answer: 2
+        explain: "202 Accepted."
+      - q: "What happens to pending BackgroundTasks if the server process crashes?"
+        options: ["They're retried", "They are lost", "They move to Redis", "They run on another server"]
+        answer: 1
+        explain: "They live only in process memory."
+      - q: "Can a dependency schedule background tasks?"
+        options: ["No", "Yes — BackgroundTasks can be injected into dependencies and is shared with the endpoint", "Only async ones", "Only with Celery"]
+        answer: 1
+        explain: "All tasks are merged and run after the response."
+      - q: "Why not pass the request's DB session into a background task?"
+        options: ["Sessions are immutable", "The yield dependency closes it when the request ends", "It's too slow", "SQLAlchemy forbids threads"]
+        answer: 1
+        explain: "Open a fresh session inside the task."
+      - q: "How should errors inside a background task be handled?"
+        options: ["Ignore them", "Catch and log them inside the task", "Return 500", "Raise HTTPException"]
+        answer: 1
+        explain: "Nobody else will see them."
+      - q: "When should you prefer a task queue like Celery?"
+        options: ["For a tiny audit log write", "For heavy, long or must-not-be-lost work needing retries", "Never", "Only on Windows"]
+        answer: 1
+        explain: "Queues add durability and scalability."
+      - q: "In what order do multiple background tasks run?"
+        options: ["Random", "The order they were added", "Alphabetical", "In parallel always"]
+        answer: 1
+        explain: "Sequentially in insertion order."
+      - q: "A sync (def) background function runs..."
+        options: ["On the event loop, blocking it", "In the thread pool", "In a new process", "Not at all"]
+        answer: 1
+        explain: "Like sync endpoints."
+
+  - slug: middleware-cors
+    title: Middleware & CORS
+    summary: Wrap every request, the middleware stack order, built-in middlewares and CORS in depth.
+    minutes: 20
+    content: |
+      # Middleware & CORS 🧅
+
+      ## Middleware wraps every request
+
+      Middleware is code that runs **around** every request — before your route sees it and after
+      the response is produced. Think onion layers:
+
+      ```text
+      request  →  [ CORS  →  [ GZip  →  [ Timing  →  route handler  ] ] ]
+      response ←  [ CORS  ←  [ GZip  ←  [ Timing  ←                  ] ] ]
+      ```
+
+      ```python
+      import time, uuid, logging
+      from fastapi import Request
+
+      logger = logging.getLogger("api")
+
+      @app.middleware("http")
+      async def timing_and_request_id(request: Request, call_next):
+          request_id = request.headers.get("X-Request-ID", uuid.uuid4().hex)
+          request.state.request_id = request_id        # available to routes & dependencies
+          start = time.perf_counter()
+
+          response = await call_next(request)          # ← everything inside the onion
+
+          duration = time.perf_counter() - start
+          response.headers["X-Process-Time"] = f"{duration:.4f}"
+          response.headers["X-Request-ID"] = request_id
+          logger.info("%s %s → %s in %.1fms", request.method, request.url.path, response.status_code, duration * 1000)
+          return response
+      ```
+
+      | Use middleware for | Use dependencies for |
+      |---|---|
+      | things that apply to **every** request (timing, logging, request ids, security headers, compression) | logic specific to some routes (auth, DB sessions, pagination) |
+      | raw request/response manipulation | values your endpoint needs as parameters |
+
+      ## Order matters
+
+      Each `add_middleware` / `@app.middleware` wraps the existing stack, so **the last one added
+      is the outermost** — it sees the request first and the response last.
+
+      ```python
+      app.add_middleware(GZipMiddleware, minimum_size=1000)   # inner
+      app.add_middleware(CORSMiddleware, ...)                 # outer: added last
+      ```
+
+      Put CORS outermost so even error responses get CORS headers.
+
+      ## Built-in middlewares
+
+      | Middleware | Purpose |
+      |---|---|
+      | `CORSMiddleware` | Cross-origin browser access (below) |
+      | `GZipMiddleware` | Compress large responses |
+      | `TrustedHostMiddleware` | Reject unexpected `Host` headers |
+      | `HTTPSRedirectMiddleware` | Redirect http → https |
+
+      ```info
+      `@app.middleware("http")` is built on Starlette's `BaseHTTPMiddleware`. For maximum
+      performance or streaming-heavy apps, libraries write **pure ASGI middleware** (a class with
+      `async def __call__(self, scope, receive, send)`), which avoids some overhead.
+      ```
+
+      ## CORS — why the browser blocks you
+
+      Browsers enforce the **same-origin policy**: JavaScript on `https://app.example.com` may not
+      read responses from `https://api.example.com` (different origin = scheme + host + port)
+      unless the API **opts in** with `Access-Control-*` headers. That opt-in protocol is **CORS**.
+
+      ```steps
+      ## Simple requests
+      A `GET` (or simple `POST`) is sent directly; the browser checks the response's `Access-Control-Allow-Origin` before letting JS read it.
+      ## Preflight requests
+      For `PUT/PATCH/DELETE`, JSON bodies or custom headers like `Authorization`, the browser first sends `OPTIONS` with `Origin`, `Access-Control-Request-Method` and `Access-Control-Request-Headers`.
+      ## The API answers the preflight
+      With the allowed origin, methods and headers (and `Access-Control-Max-Age` to cache the answer).
+      ## Real request
+      Only if the preflight passed does the browser send the real request.
+      ```
+
+      ```python
+      from fastapi.middleware.cors import CORSMiddleware
+
+      app.add_middleware(
+          CORSMiddleware,
+          allow_origins=["http://localhost:3000", "https://app.example.com"],
+          allow_origin_regex=r"https://.*\.preview\.example\.com",  # e.g. preview deploys
+          allow_credentials=True,          # cookies / Authorization header
+          allow_methods=["*"],
+          allow_headers=["*"],
+          expose_headers=["X-Request-ID"], # let JS read custom response headers
+          max_age=600,                     # cache preflights for 10 minutes
+      )
+      ```
+
+      ```playground
+      OPTIONS /notes
+      Origin: http://localhost:3000
+      Access-Control-Request-Method: POST
+      Access-Control-Request-Headers: content-type
+      ---
+      from fastapi import FastAPI
+      from fastapi.middleware.cors import CORSMiddleware
+
+      app = FastAPI()
+      app.add_middleware(
+          CORSMiddleware,
+          allow_origins=["http://localhost:3000"],
+          allow_methods=["*"],
+          allow_headers=["*"],
+          max_age=600,
+      )
+
+      @app.post("/notes")
+      def create_note():
+          return {"ok": True}
+      ```
+
+      ```tip
+      Look at the **Headers** tab: `access-control-allow-origin`, `access-control-allow-methods`,
+      `access-control-max-age`. Change the `Origin` line to `https://evil.example` and run again —
+      the preflight is rejected with 400.
+      ```
+
+      ## Debugging CORS errors
+
+      | Browser console says | Usual cause |
+      |---|---|
+      | "No 'Access-Control-Allow-Origin' header" | origin not in `allow_origins` (check scheme & port!) |
+      | "...wildcard '*' when credentials mode is 'include'" | `allow_origins=["*"]` + `allow_credentials=True` |
+      | Preflight fails with 405 | something else intercepts OPTIONS before CORSMiddleware |
+      | Works in curl, fails in browser | CORS is enforced only by browsers — curl ignores it |
+
+      ```warning
+      CORS is a **browser** protection, not API security. Scripts and servers can still call your API
+      directly — you still need authentication.
+      ```
+
+      ```check
+      Q: Your React app at http://localhost:5173 gets a CORS error calling your API, but `allow_origins=["http://localhost:3000"]`. Fix?
+      - Disable CORS in the browser
+      * Add "http://localhost:5173" to allow_origins — the port is part of the origin
+      - Use allow_origins=["*"] with allow_credentials=True
+      - Switch to PUT requests
+      > An origin is scheme + host + port; every one must be listed.
+      ```
+
+      ```flashcards
+      call_next(request) :: Pass the request deeper into the stack and get the response
+      request.state :: Per-request storage set by middleware, read by routes
+      Last added = outermost :: Middleware order rule
+      Same-origin policy :: Browsers block reading cross-origin responses by default
+      Preflight :: OPTIONS request a browser sends before non-simple cross-origin requests
+      expose_headers :: Response headers JavaScript is allowed to read
+      ```
+
+    quiz:
+      - q: "What's the signature of a FastAPI HTTP middleware function?"
+        options: ["(request)", "(request, call_next)", "(app, scope)", "(response)"]
+        answer: 1
+        explain: "await call_next(request) returns the response."
+      - q: "Which middleware is outermost?"
+        options: ["The first added", "The last added", "Alphabetical order", "GZip always"]
+        answer: 1
+        explain: "Each addition wraps the current stack."
+      - q: "Where should auth for a subset of routes live?"
+        options: ["Global middleware", "A dependency on those routes/routers", "CORS settings", "GZip"]
+        answer: 1
+        explain: "Middleware is for every request; dependencies are targeted."
+      - q: "What makes up an 'origin'?"
+        options: ["Only the domain", "Scheme + host + port", "The full URL path", "The IP address"]
+        answer: 1
+        explain: "http://localhost:3000 and :5173 are different origins."
+      - q: "When does a browser send a preflight OPTIONS request?"
+        options: ["Never", "For non-simple requests, e.g. JSON bodies, Authorization headers, PUT/DELETE", "Only for GET", "Only for images"]
+        answer: 1
+        explain: "Simple GETs skip the preflight."
+      - q: "Which configuration is rejected by browsers?"
+        options: ["Explicit origins with credentials", "allow_origins=['*'] with allow_credentials=True", "max_age=600", "allow_methods=['GET']"]
+        answer: 1
+        explain: "Wildcard and credentials can't be combined."
+      - q: "Why does a request work with curl but fail in the browser?"
+        options: ["curl is faster", "CORS is enforced only by browsers", "curl uses HTTP/3", "The API is down"]
+        answer: 1
+        explain: "Non-browser clients ignore CORS."
+      - q: "What does `expose_headers=['X-Request-ID']` allow?"
+        options: ["Clients to send it", "Browser JavaScript to read that response header", "Logging it", "Caching it"]
+        answer: 1
+        explain: "By default JS sees only a few safe headers."
+      - q: "What is request.state useful for?"
+        options: ["Storing per-request values (like a request id) set by middleware", "Global config", "Database rows", "Cookies"]
+        answer: 0
+        explain: "Routes and dependencies can read it."
+      - q: "Is CORS a replacement for authentication?"
+        options: ["Yes", "No — it only constrains browsers", "Only with credentials", "Only for POST"]
+        answer: 1
+        explain: "Anyone can still call the API directly."
+
+  - slug: forms-files-headers
+    title: Uploads, Forms, Headers & Cookies
+    summary: Reading non-JSON request data and uploads.
+    minutes: 16
+    content: |
+      # Headers, cookies, forms & files 📎
+
+      JSON isn't the only way data arrives. FastAPI has a dedicated function for each source:
+
+      | Source | Function | Example |
+      |---|---|---|
+      | URL path | `Path()` | `/items/{id}` |
+      | Query string | `Query()` | `?q=x` |
+      | JSON body | `Body()` / BaseModel | `{"a": 1}` |
+      | Headers | `Header()` | `User-Agent: ...` |
+      | Cookies | `Cookie()` | `session=abc` |
+      | Form fields | `Form()` | HTML `<form>` |
+      | Files | `File()` / `UploadFile` | multipart uploads |
+
+      ## Headers & cookies
+
+      ```python
+      from fastapi import Cookie, Header
+
+      @app.get("/whoami")
+      def whoami(
+          user_agent: Annotated[str | None, Header()] = None,
+          session_id: Annotated[str | None, Cookie()] = None,
+      ):
+          return {"ua": user_agent, "session": session_id}
+      ```
+
+      ```playground
+      GET /whoami
+      User-Agent: SkillForge-Playground/1.0
+      X-Tenant: acme
+      ---
+      from typing import Annotated
+      from fastapi import FastAPI, Header
+
+      app = FastAPI()
+
+      @app.get("/whoami")
+      def whoami(
+          user_agent: Annotated[str | None, Header()] = None,
+          x_tenant: Annotated[str | None, Header()] = None,
+      ):
+          return {"user_agent": user_agent, "tenant": x_tenant}
+      ```
+
+      ## Setting headers & cookies on the response
+
+      ```python
+      from fastapi import Response
+
+      @app.post("/login")
+      def login(response: Response):
+          response.set_cookie("session_id", "abc123", httponly=True)
+          response.headers["X-Welcome"] = "hi"
+          return {"ok": True}
+      ```
+
+      ## Forms
+
+      HTML forms send `application/x-www-form-urlencoded` data, not JSON. Requires the
+      `python-multipart` package (included in `fastapi[standard]`).
+
+      ```python
+      from fastapi import Form
+
+      @app.post("/login")
+      def login(username: Annotated[str, Form()], password: Annotated[str, Form()]):
+          return {"username": username}
+      ```
+
+      ```warning
+      You can't mix a JSON body and Form fields in one endpoint — HTTP sends a single body
+      with a single content type.
+      ```
+
+      ## File uploads
+
+      ```python
+      from fastapi import File, UploadFile
+
+      @app.post("/upload")
+      async def upload(file: UploadFile):
+          content = await file.read()
+          return {
+              "filename": file.filename,
+              "content_type": file.content_type,
+              "size": len(content),
+          }
+      ```
+
+      `UploadFile` is preferred over `bytes = File()`:
+
+      ```steps
+      ## Spooled to disk
+      Large files don't fill up RAM — they spill to a temporary file.
+      ## Metadata included
+      `filename`, `content_type`, `size`, `headers`.
+      ## File-like API
+      `await file.read()`, `await file.seek(0)`, `file.file` (the raw Python file).
+      ```
+
+      Multiple files: `files: list[UploadFile]`. Files + form fields together are fine
+      (both are multipart).
+
+      ```python
+      @app.post("/notes/{note_id}/attachments", status_code=201)
+      async def attach(note_id: int, file: UploadFile, caption: Annotated[str, Form()] = ""):
+          data = await file.read()
+          return {"note_id": note_id, "filename": file.filename, "size": len(data), "caption": caption}
+      ```
+
+      ```check
+      Q: Why is UploadFile usually preferred over `bytes = File()`?
+      - It is the only option that works
+      * It streams/spools large files instead of holding them all in memory, and exposes metadata
+      - It is synchronous
+      - It skips validation
+      > bytes loads the whole file into memory; UploadFile is a spooled file with filename & type.
+      ```
+
+      ```flashcards
+      Header() :: Read an HTTP request header
+      Cookie() :: Read a cookie value
+      Form() :: Read an urlencoded/multipart form field
+      UploadFile :: Spooled uploaded file with filename, content_type, read()
+      response.set_cookie() :: Set a cookie on the outgoing response
+      ```
+
+    quiz:
+      - q: "Which function reads a request header?"
+        options: ["Query()", "Header()", "Body()", "Meta()"]
+        answer: 1
+        explain: "Header() reads headers."
+      - q: "Which package is required to handle Form() and File()?"
+        options: ["requests", "python-multipart", "aiofiles", "pillow"]
+        answer: 1
+        explain: "python-multipart parses form/multipart bodies."
+      - q: "Can one endpoint accept both a JSON body model and Form fields?"
+        options: ["Yes, always", "No, a request has one body with one content type", "Only with async", "Only with PUT"]
+        answer: 1
+        explain: "You must choose JSON or form encoding."
+      - q: "How do you read the bytes of an `UploadFile` in an async endpoint?"
+        options: ["file.bytes", "await file.read()", "file.load()", "open(file)"]
+        answer: 1
+        explain: "UploadFile exposes async read/seek/close."
+      - q: "Which attribute gives the uploaded file's original name?"
+        options: ["file.name", "file.filename", "file.path", "file.title"]
+        answer: 1
+        explain: "filename holds the client-provided name."
+      - q: "How do you accept multiple files?"
+        options: ["files: UploadFile*", "files: list[UploadFile]", "files: UploadFiles", "Only one file is supported"]
+        answer: 1
+        explain: "Use list[UploadFile]."
+      - q: "How do you set a cookie on the response?"
+        options: ["return {'cookie': ...}", "response.set_cookie(key, value)", "Cookie(set=True)", "request.cookies[key] = value"]
+        answer: 1
+        explain: "Inject Response and call set_cookie."
+      - q: "Parameter `user_agent: Annotated[str | None, Header()]` reads which header?"
+        options: ["user_agent", "User-Agent", "UA", "Agent"]
+        answer: 1
+        explain: "Underscores become hyphens."
+      - q: "Which content type do HTML forms send by default?"
+        options: ["application/json", "application/x-www-form-urlencoded", "text/plain", "application/xml"]
+        answer: 1
+        explain: "Classic forms use urlencoded; with files they use multipart/form-data."
+      - q: "Why is httponly=True useful on a session cookie?"
+        options: ["It speeds up requests", "JavaScript cannot read it, reducing XSS token theft", "It encrypts the cookie", "It makes it permanent"]
+        answer: 1
+        explain: "httponly cookies are inaccessible to document.cookie."
+
+  - slug: file-handling
+    title: File Handling in Depth
+    summary: Validate type and size, store uploads safely, stream large files and serve downloads.
+    minutes: 18
+    content: |
+      # File handling in depth 📁
+
+      Accepting a file is one line. Accepting it **safely** takes a few more.
+
+      ## 1. Validate before you trust
+
+      ```python
+      ALLOWED_TYPES = {"image/png", "image/jpeg", "text/plain", "application/pdf"}
+      MAX_BYTES = 1 * 1024 * 1024          # 1 MB
+
+      @app.post("/notes/{note_id}/attachments", status_code=201)
+      async def upload(note_id: int, file: UploadFile):
+          if file.content_type not in ALLOWED_TYPES:
+              raise HTTPException(415, f"Unsupported file type: {file.content_type}")
+          data = await file.read(MAX_BYTES + 1)          # read at most limit + 1 bytes
+          if len(data) > MAX_BYTES:
+              raise HTTPException(413, "File too large (1 MB max)")
+          ...
+      ```
+
+      | Status | Meaning |
+      |---|---|
+      | **413** Content Too Large | the upload exceeds your limit |
+      | **415** Unsupported Media Type | the type isn't accepted |
+      | **422** | missing/invalid form field |
+
+      ```warning
+      `content_type` and `filename` come **from the client** and can lie. For anything risky,
+      check the file's magic bytes (e.g. PNG starts with `\x89PNG`) or use a library like
+      `python-magic`, and enforce size limits at the proxy too (`client_max_body_size`).
+      ```
+
+      ## 2. Store safely
+
+      ```python
+      import uuid
+      from pathlib import Path
+
+      UPLOAD_DIR = Path("uploads")
+
+      def safe_name(original: str) -> str:
+          ext = Path(original).suffix.lower()[:10]   # keep extension only
+          return f"{uuid.uuid4().hex}{ext}"           # never trust the client's name
+      ```
+
+      Using the raw filename invites **path traversal** (`../../etc/passwd`) and collisions.
+      Store the original name in the database as metadata if you need to show it.
+
+      ## 3. Stream large uploads to disk
+
+      `await file.read()` loads everything into memory. For big files, copy in chunks:
+
+      ```python
+      async def save_streaming(file: UploadFile, dest: Path, max_bytes: int):
+          size = 0
+          with dest.open("wb") as out:
+              while chunk := await file.read(1024 * 1024):     # 1 MB at a time
+                  size += len(chunk)
+                  if size > max_bytes:
+                      out.close(); dest.unlink()
+                      raise HTTPException(413, "File too large")
+                  out.write(chunk)
+          return size
+      ```
+
+      ## 4. Serving files back
+
+      ```python
+      from fastapi.responses import FileResponse, StreamingResponse
+
+      @app.get("/files/{file_id}")
+      def download(file_id: str):
+          path = lookup_path(file_id)                      # from the DB, not from the URL!
+          return FileResponse(path, media_type="application/pdf", filename="report.pdf")
+
+      @app.get("/export.csv")
+      def export_csv():
+          def rows():
+              yield "id,title\n"
+              for note in iterate_notes():                 # generator: constant memory
+                  yield f"{note.id},{note.title}\n"
+          return StreamingResponse(rows(), media_type="text/csv",
+                                   headers={"Content-Disposition": "attachment; filename=notes.csv"})
+      ```
+
+      ```playground
+      GET /export.csv
+      ---
+      from fastapi import FastAPI
+      from fastapi.responses import StreamingResponse
+
+      app = FastAPI()
+      NOTES = [{"id": i, "title": f"Note {i}"} for i in range(1, 6)]
+
+      @app.get("/export.csv")
+      def export_csv():
+          def rows():
+              yield "id,title\n"
+              for n in NOTES:
+                  yield f"{n['id']},{n['title']}\n"
+          return StreamingResponse(rows(), media_type="text/csv",
+                                   headers={"Content-Disposition": "attachment; filename=notes.csv"})
+      ```
+
+      ## 5. Object storage in production
+
+      Containers are ephemeral — files written to local disk disappear on redeploy. In production
+      store files in **S3 / GCS / Azure Blob**. A scalable pattern is **presigned URLs**:
+
+      ```steps
+      ## Client asks for an upload URL
+      `POST /uploads` → your API checks permissions and returns a short-lived presigned S3 URL.
+      ## Client uploads directly to S3
+      The big bytes never pass through your API servers.
+      ## Client confirms
+      `POST /uploads/{id}/complete` → your API records metadata in the DB.
+      ```
+
+      ```check
+      Q: Why store uploads under a generated UUID name instead of file.filename?
+      - UUIDs compress better
+      * The client controls filename — it can collide or contain path traversal like ../
+      - Filenames are always empty
+      - FastAPI requires it
+      > Never build filesystem paths from untrusted input.
+      ```
+
+      ```flashcards
+      413 :: Content Too Large — upload exceeds the size limit
+      415 :: Unsupported Media Type — file type not accepted
+      file.read(n) :: Read at most n bytes — use it to enforce limits
+      FileResponse :: Efficiently send a file from disk
+      StreamingResponse :: Send a response generated chunk by chunk
+      Presigned URL :: Short-lived URL letting clients upload/download directly to object storage
+      ```
+
+    quiz:
+      - q: "Which status code signals an upload is too large?"
+        options: ["400", "413", "415", "422"]
+        answer: 1
+        explain: "413 Content Too Large."
+      - q: "Which status code signals an unaccepted file type?"
+        options: ["406", "413", "415", "418"]
+        answer: 2
+        explain: "415 Unsupported Media Type."
+      - q: "Can you fully trust UploadFile.content_type?"
+        options: ["Yes", "No — it's supplied by the client; check magic bytes for risky cases", "Only for images", "Only over HTTPS"]
+        answer: 1
+        explain: "Clients can send anything."
+      - q: "How do you enforce a size limit without loading a huge file fully?"
+        options: ["await file.read()", "Read at most limit+1 bytes, or stream in chunks counting bytes", "Check file.filename length", "Trust Content-Length only"]
+        answer: 1
+        explain: "Stop reading once over the limit."
+      - q: "What's the risk of saving files using the client's filename?"
+        options: ["Slower writes", "Path traversal and collisions", "Bigger files", "None"]
+        answer: 1
+        explain: "Generate your own names."
+      - q: "Which response efficiently serves a file from disk?"
+        options: ["JSONResponse", "FileResponse", "HTMLResponse", "RedirectResponse"]
+        answer: 1
+        explain: "FileResponse streams the file with proper headers."
+      - q: "What's StreamingResponse good for?"
+        options: ["Small JSON", "Large or generated content sent in chunks with constant memory", "Redirects", "WebSockets"]
+        answer: 1
+        explain: "e.g. CSV exports from a generator."
+      - q: "Which header makes the browser download a response as a file?"
+        options: ["Content-Type", "Content-Disposition: attachment; filename=...", "Cache-Control", "Accept"]
+        answer: 1
+        explain: "attachment triggers a download."
+      - q: "Why use object storage (S3) instead of the container's disk in production?"
+        options: ["It's free", "Container disks are ephemeral and not shared between replicas", "Python can't write files", "Disks are slow"]
+        answer: 1
+        explain: "Files would vanish on redeploy."
+      - q: "What does a presigned upload URL allow?"
+        options: ["Anyone to read the bucket", "A client to upload directly to storage for a short time", "Bypassing auth forever", "Server-side rendering"]
+        answer: 1
+        explain: "Bytes skip your API servers."
+
+  - slug: websockets
+    title: WebSockets & Real-time
+    summary: Two-way connections, connection managers, rooms, auth, scaling and Server-Sent Events.
+    minutes: 22
+    content: |
+      # WebSockets & real-time 🔌
+
+      HTTP is **request → response**: the server can only answer. Real-time features — chat, live
+      dashboards, collaborative editing, notifications — need the server to **push** data any time.
+      A **WebSocket** is a long-lived, two-way connection that starts as an HTTP request and then
+      "upgrades".
+
+      ```steps
+      ## Handshake
+      The client sends `GET /ws` with `Upgrade: websocket`. The server answers `101 Switching Protocols`.
+      ## Open connection
+      Now both sides can send **messages** (text, JSON or bytes) at any time.
+      ## Close
+      Either side closes with a code (1000 normal, 1008 policy violation, …).
+      ```
+
+      ## Your first WebSocket endpoint
+
+      ```python
+      from fastapi import WebSocket, WebSocketDisconnect
+
+      @app.websocket("/ws/echo")
+      async def echo(ws: WebSocket):
+          await ws.accept()                       # complete the handshake
+          try:
+              while True:
+                  text = await ws.receive_text()  # waits for the next message
+                  await ws.send_text(f"echo: {text}")
+          except WebSocketDisconnect:
+              pass                                # client went away — clean up here
+      ```
+
+      | Receive | Send |
+      |---|---|
+      | `receive_text()` | `send_text(str)` |
+      | `receive_json()` | `send_json(obj)` |
+      | `receive_bytes()` | `send_bytes(b)` |
+
+      Path parameters, query parameters, headers, cookies and `Depends` all work in WebSocket
+      endpoints, just like HTTP ones.
+
+      ## JSON protocols & validation
+
+      Treat every message like a request body — validate it:
+
+      ```python
+      class NoteMessage(BaseModel):
+          title: str = Field(min_length=1)
+          content: str = ""
+
+      @app.websocket("/ws/notes")
+      async def notes_ws(ws: WebSocket):
+          await ws.accept()
+          try:
+              while True:
+                  raw = await ws.receive_json()
+                  try:
+                      msg = NoteMessage.model_validate(raw)
+                  except ValidationError as e:
+                      await ws.send_json({"event": "error", "detail": e.errors(include_url=False)})
+                      continue
+                  note = create_note(msg)
+                  await ws.send_json({"event": "created", "note": note})
+          except WebSocketDisconnect:
+              pass
+      ```
+
+      ## Broadcasting with a connection manager
+
+      ```python
+      class ConnectionManager:
+          def __init__(self):
+              self.rooms: dict[str, set[WebSocket]] = defaultdict(set)
+
+          async def connect(self, room: str, ws: WebSocket):
+              await ws.accept()
+              self.rooms[room].add(ws)
+
+          def disconnect(self, room: str, ws: WebSocket):
+              self.rooms[room].discard(ws)
+
+          async def broadcast(self, room: str, message: dict):
+              for ws in list(self.rooms[room]):
+                  try:
+                      await ws.send_json(message)
+                  except Exception:
+                      self.disconnect(room, ws)       # drop dead connections
+
+      manager = ConnectionManager()
+
+      @app.websocket("/ws/rooms/{room}")
+      async def chat(ws: WebSocket, room: str, username: str = "anon"):
+          await manager.connect(room, ws)
+          await manager.broadcast(room, {"event": "joined", "user": username})
+          try:
+              while True:
+                  text = await ws.receive_text()
+                  await manager.broadcast(room, {"event": "message", "user": username, "text": text})
+          except WebSocketDisconnect:
+              manager.disconnect(room, ws)
+              await manager.broadcast(room, {"event": "left", "user": username})
+      ```
+
+      HTTP endpoints can push too: after `POST /notes`, call `await manager.broadcast("notes", ...)`
+      so every open dashboard updates instantly.
+
+      ## Try a WebSocket conversation
+
+      The playground speaks HTTP, so this endpoint opens a WebSocket *to itself* with TestClient and
+      shows you the transcript:
+
+      ```playground
+      GET /transcript
+      ---
+      from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+      from pydantic import BaseModel, Field, ValidationError
+
+      app = FastAPI()
+
+      class NoteMessage(BaseModel):
+          title: str = Field(min_length=1)
+
+      @app.websocket("/ws/notes")
+      async def notes_ws(ws: WebSocket):
+          await ws.accept()
+          try:
+              while True:
+                  raw = await ws.receive_json()
+                  try:
+                      msg = NoteMessage.model_validate(raw)
+                  except ValidationError:
+                      await ws.send_json({"event": "error", "detail": "title is required"})
+                      continue
+                  await ws.send_json({"event": "created", "note": {"id": 1, "title": msg.title}})
+          except WebSocketDisconnect:
+              pass
+
+      @app.get("/transcript")
+      def transcript():
+          from fastapi.testclient import TestClient
+          log = []
+          with TestClient(app).websocket_connect("/ws/notes") as ws:
+              for outgoing in [{"title": "Hello realtime"}, {"oops": True}]:
+                  ws.send_json(outgoing)
+                  log.append({"sent": outgoing, "received": ws.receive_json()})
+          return log
+      ```
+
+      ## Authenticating WebSockets
+
+      Browsers can't set an `Authorization` header on WebSocket connections. Common options:
+      a token in the **query string** (`/ws?token=...`, short-lived!), a **cookie**, or the first
+      message. Reject before accepting:
+
+      ```python
+      @app.websocket("/ws/private")
+      async def private(ws: WebSocket, token: str | None = None):
+          user = verify_token(token) if token else None
+          if user is None:
+              await ws.close(code=status.WS_1008_POLICY_VIOLATION)
+              return
+          await ws.accept()
+          ...
+      ```
+
+      ## Scaling out
+
+      A `ConnectionManager` lives in **one process**. With 4 workers or 3 containers, a message
+      broadcast in worker A never reaches clients connected to worker B. Fix it with a shared
+      **pub/sub** broker: each worker subscribes to a Redis channel and forwards messages to its
+      local sockets.
+
+      ## Server-Sent Events: the simpler alternative
+
+      If only the **server** needs to push (notifications, progress bars, LLM token streaming),
+      **SSE** is plain HTTP and auto-reconnects in the browser:
+
+      ```python
+      @app.get("/events")
+      async def events():
+          async def stream():
+              for i in range(5):
+                  yield f"data: tick {i}\n\n"
+                  await asyncio.sleep(1)
+          return StreamingResponse(stream(), media_type="text/event-stream")
+      ```
+
+      ## Testing
+
+      ```python
+      def test_echo():
+          with client.websocket_connect("/ws/echo") as ws:
+              ws.send_text("hi")
+              assert ws.receive_text() == "echo: hi"
+      ```
+
+      ```check
+      Q: Your app runs 4 Uvicorn workers. A user connected to worker 1 posts a chat message, but users on worker 3 never see it. Why?
+      - WebSockets don't support multiple users
+      * Each worker has its own in-memory connection manager — use Redis pub/sub to share messages
+      - The message was too long
+      - CORS blocked it
+      > In-process state doesn't span processes.
+      ```
+
+      ```flashcards
+      101 Switching Protocols :: The HTTP response that upgrades a connection to WebSocket
+      await ws.accept() :: Complete the handshake before sending/receiving
+      WebSocketDisconnect :: Raised when the client closes — clean up connections
+      ConnectionManager :: Tracks open sockets per room and broadcasts
+      WS 1008 :: Policy-violation close code, e.g. bad auth
+      Server-Sent Events :: One-way server push over plain HTTP (text/event-stream)
+      ```
+
+    quiz:
+      - q: "What must a WebSocket endpoint do before exchanging messages?"
+        options: ["Return 200", "await ws.accept()", "Send a header", "Nothing"]
+        answer: 1
+        explain: "Accept completes the handshake."
+      - q: "Which HTTP status code upgrades a connection to WebSocket?"
+        options: ["200", "101", "204", "302"]
+        answer: 1
+        explain: "101 Switching Protocols."
+      - q: "Which exception signals the client disconnected?"
+        options: ["ConnectionError", "WebSocketDisconnect", "HTTPException", "StopIteration"]
+        answer: 1
+        explain: "Catch it to clean up."
+      - q: "How should you treat incoming WebSocket JSON?"
+        options: ["Trust it", "Validate it like a request body, e.g. with Pydantic", "Convert to string", "Ignore it"]
+        answer: 1
+        explain: "Messages are untrusted input."
+      - q: "Why can't you usually send an Authorization header from browser WebSockets?"
+        options: ["Browsers' WebSocket API doesn't allow custom headers", "HTTPS forbids it", "FastAPI blocks it", "Tokens are too long"]
+        answer: 0
+        explain: "Use a short-lived query token, cookie or first-message auth."
+      - q: "How do you reject an unauthenticated WebSocket?"
+        options: ["raise HTTPException(401)", "await ws.close(code=1008) before accepting", "Return None", "send_text('no')"]
+        answer: 1
+        explain: "Policy violation close code."
+      - q: "What does a ConnectionManager typically store?"
+        options: ["Database rows", "Open WebSocket connections, often grouped by room", "JWT secrets", "Middleware"]
+        answer: 1
+        explain: "So it can broadcast messages."
+      - q: "How do you broadcast across multiple worker processes?"
+        options: ["A global list", "A shared pub/sub broker like Redis", "Sticky sessions only", "It's impossible"]
+        answer: 1
+        explain: "Each worker relays messages from the broker."
+      - q: "When are Server-Sent Events a better fit than WebSockets?"
+        options: ["Two-way chat", "One-way server push like notifications or progress", "File uploads", "Never"]
+        answer: 1
+        explain: "SSE is plain HTTP with auto-reconnect."
+      - q: "How do you test a WebSocket endpoint?"
+        options: ["You can't", "with client.websocket_connect('/ws') as ws: ws.send_text(...); ws.receive_text()", "With curl", "Only manually"]
+        answer: 1
+        explain: "TestClient supports WebSockets."
+
+project:
+  title: Live Notes API
+  summary: An async notes service with concurrent aggregation, background audit logs, middleware, CORS, validated uploads and a WebSocket channel.
+  deliverable: Upload a single `main.py` file.
+  entrypoint: main.py
+  pass_mark: 70
+  brief: |
+    ## ⚡ The mission
+
+    Build the backend of a **live notes** app used by a browser frontend at
+    `http://localhost:3000`. It must be fast (async), observable (middleware), safe with files,
+    and real-time (WebSockets). Store everything in memory.
+
+    A note: `{"id": int, "title": str (1–200), "content": str (default "")}`.
+
+    ## 1. Async endpoints & concurrency
+    - Use `async def` for your endpoints.
+    - `GET /dashboard` aggregates three "sources". Implement them as
+      `async def fetch_source(name: str)` that does `await asyncio.sleep(0.5)` and returns
+      `{"name": name, "ok": True}` for `"notes"`, `"users"` and `"stats"`.
+      Return `{"sources": [...3 results...]}` — it must answer in **under 1.3 seconds**, so the
+      three calls must run **concurrently** (`asyncio.gather` or a `TaskGroup`).
+
+    ## 2. Notes + background audit
+    | Method | Path | Behaviour |
+    |---|---|---|
+    | POST | `/notes` | JSON `{title, content?}` → **201** note |
+    | GET | `/notes` | list notes |
+    | GET | `/audit` | list of audit events |
+
+    Every time a note is created (HTTP **or** WebSocket), append `{"action": "created", "note_id": id}`
+    to the audit list using **`BackgroundTasks`** for the HTTP route.
+
+    ## 3. Validated uploads
+    `POST /notes/{note_id}/attachments` with multipart field **`file`**:
+    - only `text/plain` and `image/png` → otherwise **415**
+    - max **1 MB** (1 048 576 bytes) → otherwise **413**
+    - unknown note → **404**
+    - success → **201** `{"note_id", "filename", "size", "content_type"}`
+
+    ## 4. Middleware & CORS
+    - HTTP middleware adds **`X-Process-Time`** to every response.
+    - `CORSMiddleware` allows origin **`http://localhost:3000`** (all methods & headers).
+
+    ## 5. WebSocket `/ws/notes`
+    - The client sends JSON `{"title": "...", "content": "..."}`; the server creates the note and replies
+      `{"event": "created", "note": {...}}`.
+    - An invalid message (e.g. no `title`) gets `{"event": "error", "detail": ...}` and the connection stays open.
+
+    ## 🏁 Grading
+    10 criteria, pass mark **70**.
+  criteria:
+    - id: async-structure
+      title: "Uses async def, concurrent awaits and BackgroundTasks"
+      type: static
+      category: Async
+      points: 10
+      patterns: ['async\s+def', 'BackgroundTasks']
+      any: ['asyncio\.gather', 'TaskGroup']
+      hint: "Use async def endpoints, asyncio.gather (or TaskGroup) and BackgroundTasks."
+    - id: create
+      title: "POST /notes creates a note (201)"
+      type: http
+      category: Endpoints
+      points: 5
+      steps:
+        - method: POST
+          path: /notes
+          json: {title: First note, content: hello}
+          expect: {status: 201, keys: [id, title, content], json: {title: First note}}
+          save: {nid: id}
+    - id: dashboard
+      title: "GET /dashboard runs the three sources concurrently (< 1.3s)"
+      type: http
+      category: Async
+      points: 15
+      steps:
+        - path: /dashboard
+          expect: {status: 200, keys: [sources], paths: {"sources.0.ok": true, "sources.2.ok": true}, max_seconds: 1.3}
+    - id: audit
+      title: "Background task records audit events"
+      type: http
+      category: Background tasks
+      points: 10
+      steps:
+        - path: /audit
+          expect: {status: 200, type: list, min_len: 1, each_keys: [action, note_id], paths: {"0.action": created}}
+    - id: upload-ok
+      title: "Valid upload returns 201 with size and type"
+      type: http
+      category: File uploads
+      points: 10
+      steps:
+        - method: POST
+          path: /notes/{{nid}}/attachments
+          files: {file: {filename: hello.txt, content: "hello world", content_type: text/plain}}
+          expect: {status: 201, json: {filename: hello.txt, size: 11, content_type: text/plain}}
+    - id: upload-reject
+      title: "Uploads: wrong type → 415, too large → 413, unknown note → 404"
+      type: http
+      category: File uploads
+      points: 10
+      steps:
+        - method: POST
+          path: /notes/{{nid}}/attachments
+          files: {file: {filename: evil.exe, content: "MZ", content_type: application/octet-stream}}
+          expect: {status: 415}
+        - method: POST
+          path: /notes/{{nid}}/attachments
+          files: {file: {filename: big.txt, content: "0123456789abcdef", repeat: 70000, content_type: text/plain}}
+          expect: {status: 413}
+        - method: POST
+          path: /notes/987654/attachments
+          files: {file: {filename: a.txt, content: "x", content_type: text/plain}}
+          expect: {status: 404}
+    - id: process-time
+      title: "Middleware adds X-Process-Time"
+      type: http
+      category: Middleware
+      points: 10
+      steps:
+        - path: /notes
+          expect: {status: 200, headers: [x-process-time]}
+    - id: cors
+      title: "CORS preflight allows http://localhost:3000"
+      type: http
+      category: CORS
+      points: 10
+      steps:
+        - method: OPTIONS
+          path: /notes
+          headers: {Origin: "http://localhost:3000", Access-Control-Request-Method: POST}
+          expect: {status: 200, header_equals: {access-control-allow-origin: "http://localhost:3000"}}
+    - id: ws-create
+      title: "WebSocket /ws/notes creates notes in real time"
+      type: http
+      category: WebSockets
+      points: 15
+      steps:
+        - websocket: /ws/notes
+          messages:
+            - send_json: {title: From the socket, content: live}
+            - receive_json: {event: created, note: {title: From the socket}}
+          save: {ws_id: note.id}
+        - path: /notes
+          expect: {status: 200, min_len: 2}
+    - id: ws-invalid
+      title: "Invalid WebSocket messages get an error event (connection stays open)"
+      type: http
+      category: WebSockets
+      points: 5
+      steps:
+        - websocket: /ws/notes
+          messages:
+            - send_json: {content: no title here}
+            - receive_json: {event: error}
+            - send_json: {title: Still connected}
+            - receive_json: {event: created}

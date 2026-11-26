@@ -1,0 +1,65 @@
+import { useEffect, useState } from 'react'
+import { Link, NavLink, useLocation } from 'react-router-dom'
+import { BarChart3, ClipboardList, Flame, LayoutDashboard, LogOut, Search, Sparkles, Library, NotebookPen } from 'lucide-react'
+import { useAuth } from '../auth'
+import { api } from '../api'
+import ThemeSwitch from './ThemeSwitch'
+import SearchBox from './SearchBox'
+import { APP_VERSION } from '../version'
+
+export default function Layout({ children }) {
+  const { user, logout } = useAuth()
+  const [stats, setStats] = useState(null)
+  const location = useLocation()
+
+  useEffect(() => {
+    const refresh = () => api.stats().then(setStats).catch(() => {})
+    refresh()
+    window.addEventListener('skillforge:progress', refresh)
+    return () => window.removeEventListener('skillforge:progress', refresh)
+  }, [location.pathname])
+
+  return (
+    <div className="app-shell">
+      <div className="bg-blobs" aria-hidden>
+        <span className="blob b1" /><span className="blob b2" /><span className="blob b3" />
+      </div>
+      <header className="topbar">
+        <Link to="/" className="brand">
+          <span className="brand-mark">⚡</span>
+          <span>Skill<span className="grad-text">Forge</span></span>
+        </Link>
+        <nav className="topnav">
+          <NavLink to="/" end title="Dashboard" aria-label="Dashboard"><LayoutDashboard size={15} /><span className="nav-label">Dashboard</span></NavLink>
+          <NavLink to="/topics" title="Topics" aria-label="Topics"><Library size={15} /><span className="nav-label">Topics</span></NavLink>
+          <NavLink to="/notebook" title="Notebook" aria-label="Notebook"><NotebookPen size={15} /><span className="nav-label">Notebook</span></NavLink>
+          <NavLink to="/insights" title="Insights" aria-label="Insights"><BarChart3 size={15} /><span className="nav-label">Insights</span></NavLink>
+          <NavLink to="/summary" title="Summary" aria-label="Summary"><ClipboardList size={15} /><span className="nav-label">Summary</span></NavLink>
+        </nav>
+        <SearchBox />
+        <Link to="/search" className="icon-btn search-mobile" title="Search lessons" aria-label="Search lessons"><Search size={18} /></Link>
+        <div className="topbar-right">
+          {stats && (
+            <>
+              <div className="chip chip-xp" title="Experience points"><Sparkles size={15} /> {stats.xp.toLocaleString()} XP</div>
+              <div className="chip chip-level" title="Level"><Flame size={15} /> Lv {stats.level}</div>
+            </>
+          )}
+          <ThemeSwitch />
+          <Link to="/account" className="avatar" title={`${user?.email} · Account settings`} aria-label="Account settings">{user?.name?.[0]?.toUpperCase() || '?'}</Link>
+          <button className="icon-btn" onClick={logout} title="Log out"><LogOut size={18} /></button>
+          <span className="version-badge" title={`SkillForge version ${APP_VERSION}`}>v{APP_VERSION}</span>
+        </div>
+      </header>
+      <nav className="mobile-tabs" aria-label="Sections">
+        <NavLink to="/" end><LayoutDashboard size={15} /> Dashboard</NavLink>
+        <NavLink to="/topics"><Library size={15} /> Topics</NavLink>
+        <NavLink to="/notebook"><NotebookPen size={15} /> Notebook</NavLink>
+        <NavLink to="/insights"><BarChart3 size={15} /> Insights</NavLink>
+        <NavLink to="/summary"><ClipboardList size={15} /> Summary</NavLink>
+      </nav>
+      <main className="main">{children}</main>
+      <footer className="footer">Built with FastAPI · React · PostgreSQL — learn by doing ⚡</footer>
+    </div>
+  )
+}

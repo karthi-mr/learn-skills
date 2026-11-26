@@ -1,0 +1,566 @@
+slug: production
+title: "Production Kubernetes: Packaging, Security & Troubleshooting"
+subtitle: Helm, Kustomize and GitOps; RBAC, NetworkPolicies, Pod Security and supply-chain checks; debugging CrashLoopBackOff, ImagePullBackOff, Pending and OOMKilled with observability; managed Kubernetes, cost and when not to use it — plus interview prep
+icon: shield-check
+color: "#0f766e"
+description: >
+  Running Kubernetes for real means packaging apps for many environments, locking the cluster down, fixing
+  failures quickly at 3 a.m., and knowing when Kubernetes is the wrong tool. Learn the tools and habits platform
+  teams rely on, illustrated by real incidents.
+outcomes:
+  - Package and deploy apps with Helm and Kustomize, and run GitOps with Argo CD or Flux
+  - Secure clusters with RBAC, NetworkPolicies, Pod Security Standards and image policies
+  - Diagnose common Pod failures with kubectl, events, logs and metrics
+  - Choose managed Kubernetes vs simpler platforms and control cost
+
+sections:
+  - slug: helm-gitops
+    title: "Helm, Kustomize & GitOps"
+    summary: Helm charts, values and releases with upgrade/rollback; Kustomize bases and overlays; GitOps with Argo CD/Flux and drift correction.
+    minutes: 16
+    content: |
+      # Helm, Kustomize & GitOps 📦
+
+      | Tool | Idea | Example |
+      |---|---|---|
+      | **Helm** | templated "charts" + `values.yaml`; installs a **release** with history | `helm install shop ./chart -f values-prod.yaml` |
+      | **Kustomize** (built into kubectl) | plain YAML **base** + per-environment **overlays/patches** | `kubectl apply -k overlays/prod` |
+      | **GitOps** (Argo CD, Flux) | Git is the source of truth; an in-cluster agent syncs it and **reverts drift** | merge a PR → production changes |
+
+      ```bash
+      helm repo add bitnami https://charts.bitnami.com/bitnami
+      helm install cache bitnami/redis --set auth.enabled=true     # third-party software in one command
+      helm upgrade shop ./chart -f values-prod.yaml --set image.tag=1.6.0
+      helm history shop
+      helm rollback shop 3                                            # back to revision 3
+      ```
+
+      ```text
+      k8s/
+        base/                 deployment.yaml, service.yaml, kustomization.yaml
+        overlays/
+          staging/            kustomization.yaml → replicas: 2, image tag 1.6.0-rc1
+          prod/               kustomization.yaml → replicas: 6, resources bigger, HPA
+      ```
+
+      ```example
+      **Drift you can't see is drift you can't fix.** Before GitOps, an engineer would `kubectl edit` production at
+      midnight to fix an incident, and nobody knew the cluster no longer matched the YAML in Git. With Argo CD (created at
+      Intuit and now a CNCF graduated project) the manual change shows as *OutOfSync* and is reverted unless it goes
+      through a pull request — giving reviews, an audit trail and one-click rollback via `git revert`.
+      ```
+
+      ```check
+      Q: Someone runs kubectl scale deployment/api --replicas=1 in a cluster managed by Argo CD with self-heal on. What happens?
+      - It stays at 1
+      * Argo CD detects drift from Git and restores the replica count from Git
+      - Git is updated automatically
+      - The cluster is deleted
+      > Git is the source of truth.
+      ```
+
+    quiz:
+      - q: "A Helm chart is..."
+        options: ["A monitoring graph", "A package of templated Kubernetes manifests with configurable values", "A container image", "A node"]
+        answer: 1
+        explain: "Package manager for K8s."
+      - q: "`helm rollback shop 3` ..."
+        options: ["Deletes revision 3", "Returns release shop to revision 3", "Scales to 3", "Upgrades Helm"]
+        answer: 1
+        explain: "Release history."
+      - q: "Helm values files are used to..."
+        options: ["Store images", "Customise a chart per environment", "Encrypt secrets", "Build Docker images"]
+        answer: 1
+        explain: "Configuration."
+      - q: "Kustomize works with..."
+        options: ["Templates with loops", "Plain YAML bases plus overlays/patches", "Only Helm", "Dockerfiles"]
+        answer: 1
+        explain: "Template-free."
+      - q: "`kubectl apply -k overlays/prod` ..."
+        options: ["Kills Pods", "Applies the Kustomize prod overlay", "Installs Helm", "Shows logs"]
+        answer: 1
+        explain: "-k = kustomize."
+      - q: "GitOps means..."
+        options: ["Using GitHub", "Git is the source of truth and an agent syncs the cluster to it", "Running Git in Pods", "CI only"]
+        answer: 1
+        explain: "Pull-based deployment."
+      - q: "Argo CD and Flux are..."
+        options: ["Registries", "GitOps controllers", "Service meshes", "Databases"]
+        answer: 1
+        explain: "CNCF projects."
+      - q: "A rollback in GitOps is typically..."
+        options: ["SSH into nodes", "git revert of the change", "Deleting the cluster", "helm uninstall"]
+        answer: 1
+        explain: "History in Git."
+      - q: "A benefit of GitOps over manual kubectl in production..."
+        options: ["Faster typing", "Reviews, audit trail and automatic drift correction", "No YAML", "No RBAC needed"]
+        answer: 1
+        explain: "Governance."
+      - q: "Third-party software like Redis or Prometheus is often installed with..."
+        options: ["Docker Compose", "A Helm chart", "Kustomize only", "kubectl exec"]
+        answer: 1
+        explain: "Community charts."
+
+  - slug: security
+    title: "Kubernetes Security"
+    summary: RBAC with least privilege, service accounts, NetworkPolicies, Pod Security Standards (restricted), securityContext, secrets management, image signing/admission policies, and real breaches.
+    minutes: 17
+    content: |
+      # Kubernetes security 🔐
+
+      | Layer | Control |
+      |---|---|
+      | who can do what | **RBAC**: Role/ClusterRole + RoleBinding; least privilege per namespace |
+      | Pod identity | a dedicated **ServiceAccount** per app; no token mounted if unused |
+      | network | **NetworkPolicies**: default-deny, then allow only needed flows (needs a CNI like Calico/Cilium) |
+      | Pod hardening | **Pod Security Standards** `restricted`: non-root, no privilege escalation, read-only root FS, drop capabilities |
+      | images | scan, sign (cosign), admission policies (Kyverno, OPA Gatekeeper) to allow only trusted registries |
+      | secrets | encryption at rest, external secret managers, never in Git as plain YAML |
+      | API exposure | private control plane, no public dashboards, audit logs |
+
+      ```yaml
+      # Only the frontend may call the API on port 8000
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata: { name: api-allow-frontend, namespace: shop }
+      spec:
+        podSelector: { matchLabels: { app: api } }
+        policyTypes: [Ingress]
+        ingress:
+          - from: [{ podSelector: { matchLabels: { app: frontend } } }]
+            ports: [{ port: 8000 }]
+      ---
+      securityContext:            # in the container spec
+        runAsNonRoot: true
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: { drop: [ALL] }
+      ```
+
+      ```example
+      **Tesla's cryptojacked cluster (2018).** Security firm RedLock found a Tesla Kubernetes dashboard exposed to the
+      internet **without a password**. Attackers used it to read cloud credentials stored in Pods and ran
+      cryptocurrency miners, hiding their traffic behind a CDN and throttling CPU to avoid detection. Lessons: never
+      expose admin UIs, apply least-privilege RBAC, keep secrets out of plain env where possible, and alert on
+      unusual workloads.
+      ```
+
+      ```check
+      Q: A CI pipeline needs to deploy only to namespace shop. Which RBAC setup?
+      - Bind it to cluster-admin
+      * A Role in shop with the needed verbs, bound with a RoleBinding to the CI ServiceAccount
+      - No RBAC needed
+      - A ClusterRoleBinding to view
+      > Least privilege, namespace-scoped.
+      ```
+
+    quiz:
+      - q: "RBAC controls..."
+        options: ["Network traffic", "Who (users/service accounts) can perform which actions on which resources", "Image builds", "Disk size"]
+        answer: 1
+        explain: "Authorisation."
+      - q: "A Role vs ClusterRole:"
+        options: ["Same", "Role is namespace-scoped; ClusterRole is cluster-wide", "Role is for nodes", "ClusterRole is deprecated"]
+        answer: 1
+        explain: "Scope."
+      - q: "By default (no NetworkPolicies), Pods can..."
+        options: ["Talk to nothing", "Talk to any other Pod in the cluster", "Only use DNS", "Only reach the internet"]
+        answer: 1
+        explain: "Flat network — add default-deny."
+      - q: "NetworkPolicies need..."
+        options: ["Helm", "A CNI plugin that enforces them (e.g. Calico, Cilium)", "A LoadBalancer", "etcd encryption"]
+        answer: 1
+        explain: "Enforcement."
+      - q: "The Pod Security Standard `restricted` forbids..."
+        options: ["Labels", "Running as root, privilege escalation and other risky settings", "Services", "Probes"]
+        answer: 1
+        explain: "Hardened profile."
+      - q: "`readOnlyRootFilesystem: true` helps by..."
+        options: ["Speeding up", "Preventing attackers from writing tools into the container's filesystem", "Saving logs", "Encrypting data"]
+        answer: 1
+        explain: "Immutable container."
+      - q: "Kyverno / OPA Gatekeeper are..."
+        options: ["CNIs", "Admission policy engines that can reject non-compliant workloads", "Registries", "Monitoring tools"]
+        answer: 1
+        explain: "Policy as code."
+      - q: "The 2018 Tesla incident involved..."
+        options: ["A DDoS", "An unprotected Kubernetes dashboard used for cryptomining", "A Git leak", "A DNS outage"]
+        answer: 1
+        explain: "Exposed admin UI."
+      - q: "Each app should run with..."
+        options: ["The default ServiceAccount with admin rights", "Its own minimal ServiceAccount", "No identity ever", "cluster-admin"]
+        answer: 1
+        explain: "Least privilege."
+      - q: "`capabilities: {drop: [ALL]}` ..."
+        options: ["Removes all Linux capabilities from the container", "Deletes the Pod", "Drops network packets", "Removes volumes"]
+        answer: 0
+        explain: "Minimal privileges."
+
+  - slug: troubleshooting
+    title: "Troubleshooting & Observability"
+    summary: A debugging workflow; CrashLoopBackOff, ImagePullBackOff, Pending, OOMKilled, no endpoints; kubectl describe/logs --previous/events/top; metrics, logs and traces with Prometheus, Grafana and OpenTelemetry.
+    minutes: 18
+    content: |
+      # Troubleshooting & observability 🔎
+
+      | Symptom | Usual cause | First commands |
+      |---|---|---|
+      | `ImagePullBackOff` / `ErrImagePull` | wrong image name/tag, private registry without `imagePullSecrets` | `kubectl describe pod` → Events |
+      | `CrashLoopBackOff` | the app exits on start (bad config, missing env, crash) | `kubectl logs pod --previous` |
+      | `Pending` | not enough CPU/memory, unsatisfiable affinity, unbound PVC | `kubectl describe pod` → "0/3 nodes are available…" |
+      | `OOMKilled` (exit 137) | memory limit too low or a leak | `describe` → Last State; `kubectl top pod` |
+      | `Running` but no traffic | Service selector ≠ Pod labels, readiness failing | `kubectl get endpoints svc` |
+      | `CreateContainerConfigError` | referenced ConfigMap/Secret/key missing | `describe` → Events |
+
+      ```bash
+      kubectl get pods -n shop                       # what's wrong?
+      kubectl describe pod api-xyz -n shop            # Events at the bottom tell the story
+      kubectl logs api-xyz -n shop --previous         # logs from the crashed previous container
+      kubectl get events -n shop --sort-by=.lastTimestamp
+      kubectl top pods -n shop                        # CPU/memory (needs metrics-server)
+      kubectl get endpoints api -n shop               # does the Service have Pods behind it?
+      kubectl debug -it api-xyz --image=busybox --target=api   # ephemeral debug container
+      ```
+
+      ```definition
+      **Observability** = **metrics** (Prometheus + Grafana dashboards and alerts), **logs** (collected from stdout by
+      Fluent Bit/Loki/Elastic) and **traces** (OpenTelemetry → Jaeger/Tempo) — so you can see *that* something is
+      wrong, *where*, and *why*, without SSH-ing into nodes.
+      ```
+
+      ```example
+      **Reddit's Pi-Day outage (2023).** A Kubernetes upgrade from 1.23 to 1.24 took Reddit down for over five hours.
+      The root cause, from their public postmortem: a node label renamed in 1.24 (`master` → `control-plane`) no longer
+      matched what their Calico network configuration expected, so routing broke. Rollback was hard, so they restored
+      the cluster from backup. Lessons: read upgrade notes, test upgrades in a production-like cluster, and practise
+      restores.
+      ```
+
+      ```check
+      Q: A Pod shows CrashLoopBackOff and kubectl logs shows nothing. What do you run next?
+      - kubectl delete namespace
+      * kubectl logs <pod> --previous (and kubectl describe pod for events/exit code)
+      - docker ps
+      - helm uninstall
+      > The current container may have just restarted; the previous one has the crash output.
+      ```
+
+    quiz:
+      - q: "`ImagePullBackOff` usually means..."
+        options: ["The app crashed", "The image name/tag is wrong or registry credentials are missing", "Out of memory", "No nodes"]
+        answer: 1
+        explain: "Can't pull."
+      - q: "`CrashLoopBackOff` means..."
+        options: ["The image can't be pulled", "The container keeps exiting and Kubernetes backs off restarting it", "The Pod is Pending", "The node is down"]
+        answer: 1
+        explain: "Crash, restart, crash."
+      - q: "`kubectl logs pod --previous` shows..."
+        options: ["Future logs", "Logs of the previous (crashed) container instance", "Node logs", "Events"]
+        answer: 1
+        explain: "Crash output."
+      - q: "A Pod stuck `Pending` with 'insufficient memory' needs..."
+        options: ["A new image", "More node capacity or smaller requests", "A liveness probe", "A Service"]
+        answer: 1
+        explain: "Scheduling."
+      - q: "`kubectl get endpoints api` returning no addresses means..."
+        options: ["All good", "No ready Pods match the Service selector", "DNS is broken", "The Service is LoadBalancer"]
+        answer: 1
+        explain: "Selector/readiness."
+      - q: "The Events section of `kubectl describe pod` shows..."
+        options: ["App logs", "Scheduling, image pull, probe failures and kill events", "Metrics", "Git history"]
+        answer: 1
+        explain: "Lifecycle story."
+      - q: "`CreateContainerConfigError` often means..."
+        options: ["Out of CPU", "A referenced ConfigMap/Secret or key doesn't exist", "Image missing", "Network policy"]
+        answer: 1
+        explain: "Missing config."
+      - q: "Prometheus is mainly used for..."
+        options: ["Logs", "Metrics collection and alerting", "Tracing only", "Image builds"]
+        answer: 1
+        explain: "Metrics."
+      - q: "OpenTelemetry provides..."
+        options: ["A registry", "Vendor-neutral instrumentation for traces, metrics and logs", "RBAC", "Storage"]
+        answer: 1
+        explain: "Observability standard."
+      - q: "A lesson from Reddit's 2023 Kubernetes upgrade outage is..."
+        options: ["Never upgrade", "Read upgrade notes and test upgrades/restores in a production-like environment", "Use more replicas", "Disable networking"]
+        answer: 1
+        explain: "Upgrade discipline."
+
+  - slug: managed-cost
+    title: "Managed Kubernetes, Cost & When Not to Use It"
+    summary: EKS, GKE and AKS (and Autopilot), what you still own, right-sizing and spot nodes, and simpler alternatives like Cloud Run, ECS/Fargate and App Runner.
+    minutes: 14
+    content: |
+      # Managed Kubernetes, cost & alternatives 💸
+
+      ```definition
+      **Managed Kubernetes** (Amazon **EKS**, Google **GKE**, Azure **AKS**) runs the control plane for you;
+      **GKE Autopilot** and **EKS Fargate** go further and manage nodes too. You still own your workloads, upgrades
+      cadence, security config, observability and cost. **Serverless containers** — Google **Cloud Run**, AWS
+      **App Runner/ECS Fargate**, Azure **Container Apps** — run an image with autoscaling and HTTPS and no cluster to
+      operate at all.
+      ```
+
+      | Situation | Good fit |
+      |---|---|
+      | 1–5 services, small team, HTTP APIs | Cloud Run / App Runner / Container Apps / a VM with Compose |
+      | dozens of services, platform team, complex networking, many environments | Kubernetes (managed) |
+      | batch/ML jobs, GPUs, custom scheduling | Kubernetes (+ Karpenter/KEDA, Kueue) |
+      | strict on-prem or multi-cloud needs | Kubernetes |
+
+      | Cost lever | Typical saving |
+      |---|---|
+      | right-size requests (VPA recommendations, Goldilocks) | idle reserved CPU is the #1 waste |
+      | spot/preemptible nodes for stateless workloads | large discounts vs on-demand |
+      | scale to zero for dev environments (KEDA, schedules) | nights and weekends |
+      | cost visibility per namespace/team (OpenCost, Kubecost) | accountability |
+
+      ```example
+      **"Do we really need Kubernetes?"** Several companies have publicly moved *off* Kubernetes or never adopted it —
+      choosing simpler platforms because the operational overhead outweighed the benefits for a small team. Others,
+      like Spotify and Airbnb, moved *to* Kubernetes because hundreds of engineering teams needed a common deployment
+      platform. The right answer depends on scale and team size, not hype.
+      ```
+
+      ```check
+      Q: A 3-person startup runs two stateless HTTP services with spiky traffic. What's usually the simplest good choice?
+      - Self-managed Kubernetes on bare metal
+      * A serverless container platform such as Cloud Run or App Runner
+      - A 20-node EKS cluster
+      - Docker Swarm on laptops
+      > Minimal operations, scales to zero.
+      ```
+
+    quiz:
+      - q: "Managed Kubernetes (EKS/GKE/AKS) primarily manages..."
+        options: ["Your application code", "The control plane", "Your Dockerfiles", "Your Git repos"]
+        answer: 1
+        explain: "You still own workloads."
+      - q: "GKE Autopilot additionally manages..."
+        options: ["Nothing", "The worker nodes (you pay per Pod resources)", "Your database schema", "DNS registrars"]
+        answer: 1
+        explain: "Node operations."
+      - q: "Cloud Run, App Runner and Container Apps are..."
+        options: ["Kubernetes distributions you operate", "Serverless platforms that run container images without a cluster to manage", "Registries", "CI tools"]
+        answer: 1
+        explain: "Simpler alternative."
+      - q: "The biggest common Kubernetes waste is..."
+        options: ["Too many labels", "Over-requested CPU/memory that sits idle", "Small images", "Too few namespaces"]
+        answer: 1
+        explain: "Right-size."
+      - q: "Spot/preemptible nodes suit..."
+        options: ["Single-replica databases", "Stateless, fault-tolerant workloads", "etcd", "Nothing"]
+        answer: 1
+        explain: "Can be reclaimed."
+      - q: "OpenCost/Kubecost help with..."
+        options: ["Security scanning", "Cost visibility per namespace, team or workload", "Image builds", "DNS"]
+        answer: 1
+        explain: "FinOps."
+      - q: "Kubernetes is usually a good fit when..."
+        options: ["You have one small app", "Many teams and services need a common, flexible platform", "You have no ops skills", "Traffic is tiny"]
+        answer: 1
+        explain: "Scale and complexity."
+      - q: "Even on managed Kubernetes, you still own..."
+        options: ["Nothing", "Workload config, upgrades cadence, security, observability and cost", "The etcd servers", "The hypervisor"]
+        answer: 1
+        explain: "Shared responsibility."
+      - q: "Scaling dev environments to zero at night saves money using..."
+        options: ["Liveness probes", "KEDA or scheduled scaling", "NetworkPolicies", "RBAC"]
+        answer: 1
+        explain: "Off-hours."
+      - q: "Choosing between Kubernetes and simpler platforms should depend on..."
+        options: ["Hype", "Scale, team size and operational needs", "Logo colours", "Container count only"]
+        answer: 1
+        explain: "Fit for purpose."
+
+  - slug: interview-prep
+    title: "Interview Prep & What Next"
+    summary: The Docker and Kubernetes questions interviewers ask, with model answers, plus a learning path (CKA/CKAD, service meshes, platform engineering).
+    minutes: 12
+    content: |
+      # Interview prep 🎤
+
+      ```interview
+      **"Container vs VM?"** — "A container is an isolated process sharing the host kernel, using namespaces for
+      isolation and cgroups for limits, so it starts in milliseconds and is megabytes in size. A VM boots its own
+      kernel on a hypervisor — stronger isolation but heavier. We run containers *on* VMs in the cloud for both."
+      ```
+
+      ```interview
+      **"How do you make a Docker build fast and the image small and safe?"** — "Copy dependency manifests and install
+      them before copying source so the layer cache works, add a .dockerignore, use a multi-stage build onto a slim or
+      distroless base, run as non-root, pin versions, use BuildKit secrets, and scan with Trivy in CI."
+      ```
+
+      ```interview
+      **"A Pod is in CrashLoopBackOff — walk me through it."** — "`kubectl describe pod` for events and the last exit
+      code — 137 means OOMKilled, 1 an app error — then `kubectl logs --previous` for the crash output. Common causes are
+      missing env/secrets, bad config, a failing dependency at startup, or a too-aggressive liveness probe."
+      ```
+
+      ```interview
+      **"Readiness vs liveness?"** — "Readiness decides whether a Pod receives traffic; liveness decides whether it's
+      restarted. Dependency checks go in readiness so a database blip drains traffic instead of restarting every Pod."
+      ```
+
+      | Also expect | Key points |
+      |---|---|
+      | Deployment vs StatefulSet vs DaemonSet | stateless replicas / stable identity + storage / one Pod per node |
+      | Service types | ClusterIP internal, NodePort, LoadBalancer, Ingress/Gateway for HTTP |
+      | requests vs limits | scheduling vs enforcement; OOMKilled vs throttling |
+      | zero-downtime deploys | rolling updates + readiness probes + PDBs; canaries with Argo Rollouts |
+      | secrets | base64 ≠ encryption; RBAC, encryption at rest, external managers |
+
+      ```steps
+      ## Practise locally
+      Use kind, minikube or k3d to run a cluster on your laptop; deploy the app from this course.
+      ## Certify (optional)
+      CKAD (developer) and CKA (administrator) are hands-on exams from the CNCF/Linux Foundation.
+      ## Go deeper
+      Service meshes (Istio, Linkerd), Gateway API, operators and CRDs, eBPF networking with Cilium.
+      ## Platform engineering
+      Internal developer platforms (Backstage), golden paths and GitOps — the Git & CI/CD course connects here.
+      ```
+
+      ```check
+      Q: Which controller runs exactly one Pod on every node (e.g. a log collector)?
+      - Deployment
+      - StatefulSet
+      * DaemonSet
+      - Job
+      > One per node.
+      ```
+
+    quiz:
+      - q: "A DaemonSet runs..."
+        options: ["One Pod total", "One Pod on each (matching) node", "Pods with stable storage", "Cron jobs"]
+        answer: 1
+        explain: "Node agents."
+      - q: "A Job/CronJob is for..."
+        options: ["Long-running servers", "Run-to-completion and scheduled tasks", "Ingress", "Secrets"]
+        answer: 1
+        explain: "Batch work."
+      - q: "Exit code 137 in an interview question signals..."
+        options: ["Success", "SIGKILL — usually OOMKilled", "Missing image", "DNS error"]
+        answer: 1
+        explain: "128 + 9."
+      - q: "Readiness vs liveness in one line..."
+        options: ["Same thing", "Readiness gates traffic; liveness triggers restarts", "Liveness gates traffic", "Both delete Pods"]
+        answer: 1
+        explain: "Key distinction."
+      - q: "kind, minikube and k3d are..."
+        options: ["Cloud providers", "Ways to run Kubernetes locally", "Registries", "Service meshes"]
+        answer: 1
+        explain: "Local clusters."
+      - q: "CKAD focuses on..."
+        options: ["Cluster administration", "Building and running applications on Kubernetes", "Docker only", "Networking hardware"]
+        answer: 1
+        explain: "Developer exam."
+      - q: "Istio and Linkerd are..."
+        options: ["CNIs only", "Service meshes (mTLS, traffic splitting, telemetry)", "Registries", "Databases"]
+        answer: 1
+        explain: "Mesh."
+      - q: "A strong answer about zero-downtime deploys mentions..."
+        options: ["Restarting the cluster", "Rolling updates, readiness probes and PodDisruptionBudgets", "Deleting old Pods first", "Using latest tags"]
+        answer: 1
+        explain: "Safe rollout."
+      - q: "Secrets in Kubernetes: the key interview point is..."
+        options: ["They're encrypted by default", "Base64 isn't encryption — use RBAC, encryption at rest and external managers", "They can't be read", "They're stored in images"]
+        answer: 1
+        explain: "Common misconception."
+      - q: "CRDs and operators let you..."
+        options: ["Build images", "Extend Kubernetes with custom resources and automated controllers", "Replace etcd", "Remove RBAC"]
+        answer: 1
+        explain: "Extensibility."
+
+test:
+  title: "Module 6 test: On-Call Night"
+  summary: 15 questions from a night on call — read kubectl output, find the root cause and choose the right fix, release tool or security control.
+  pass_mark: 70
+  intro: |
+    You're on call for namespace `shop`. Around 2 a.m. you run:
+
+    ```text
+    $ kubectl get pods -n shop
+    NAME                        READY   STATUS             RESTARTS      AGE
+    api-6c9d7f8b9-k2l4m         0/1     CrashLoopBackOff   7 (40s ago)   12m
+    web-5f6b8c7d4-p9q8r         0/1     ImagePullBackOff   0             9m
+    worker-7b8c9d6e5-x7y6z      1/1     Running            4 (3m ago)    2h
+    report-58d7c6b5a-a1b2c      0/1     Pending            0             15m
+
+    $ kubectl describe pod worker-7b8c9d6e5-x7y6z -n shop | grep -A3 "Last State"
+        Last State:   Terminated
+          Reason:     OOMKilled
+          Exit Code:  137
+
+    $ kubectl describe pod report-58d7c6b5a-a1b2c -n shop | tail -2
+      Warning  FailedScheduling  0/3 nodes are available: 3 Insufficient memory.
+
+    $ kubectl get endpoints search -n shop
+    NAME     ENDPOINTS   AGE
+    search   <none>      30d
+    ```
+
+    The cluster is managed with **Helm** (release `shop`) and **Argo CD** (self-heal on).
+  questions:
+    - q: "`web` is in ImagePullBackOff. What's the most likely cause?"
+      options: ["The app crashes on start", "A wrong image name/tag or missing registry credentials", "Out of memory", "A failing readiness probe"]
+      answer: 1
+      explain: "The image can't be pulled — check Events in describe."
+    - q: "`kubectl logs api-6c9d7f8b9-k2l4m -n shop` prints nothing. What do you run to see why it crashed?"
+      options: ["kubectl logs … --previous", "kubectl delete pod …", "helm uninstall shop", "kubectl get nodes"]
+      answer: 0
+      explain: "Logs from the previous crashed container."
+    - q: "The previous logs show `KeyError: 'PAYMENT_API_KEY'`. What's the fix?"
+      options: ["Add more replicas", "Provide the missing value via the Secret/ConfigMap the Deployment uses", "Increase memory", "Delete the Service"]
+      answer: 1
+      explain: "A missing environment variable makes the app exit at startup."
+    - q: "Why does `worker` keep restarting?"
+      options: ["Liveness probe", "It exceeds its memory limit and is OOMKilled", "Bad image tag", "Node failure"]
+      answer: 1
+      explain: "Reason: OOMKilled, exit 137."
+    - q: "What's the right fix for `worker`?"
+      options: ["Remove the readiness probe", "Investigate the memory usage (leak?) and raise the memory limit/request if it's legitimate", "Change the Service type", "Add a NodePort"]
+      answer: 1
+      explain: "Fix the leak or size it correctly."
+    - q: "Why is `report` Pending?"
+      options: ["Image missing", "No node has enough free memory for its request", "CrashLoop", "RBAC denies it"]
+      answer: 1
+      explain: "FailedScheduling: Insufficient memory."
+    - q: "Which two changes could get `report` scheduled?"
+      options: ["Add a liveness probe and a Service", "Lower its memory request (if over-sized) or add node capacity (cluster autoscaler)", "Change the namespace", "Rename the Pod"]
+      answer: 1
+      explain: "Scheduling needs capacity ≥ requests."
+    - q: "The `search` Service has no endpoints although search Pods are Running. Most likely cause?"
+      options: ["DNS is down", "The Service selector doesn't match the Pods' labels, or the Pods aren't Ready", "The image is wrong", "Too many replicas"]
+      answer: 1
+      explain: "Endpoints = ready Pods matching the selector."
+    - q: "Last night's `helm upgrade shop` (now revision 8) started all this. How do you return to the previous release?"
+      options: ["helm rollback shop 7", "kubectl delete ns shop", "helm install shop", "docker rollback"]
+      answer: 0
+      explain: "Helm keeps release history."
+    - q: "To patch quickly, you run `kubectl scale deployment/worker --replicas=0`. What will Argo CD do?"
+      options: ["Nothing", "Detect drift from Git and restore the replica count from Git", "Delete the Deployment", "Update Git for you"]
+      answer: 1
+      explain: "Self-heal reverts manual changes — change Git instead (or pause sync)."
+    - q: "Which command shows recent cluster events for the namespace in time order?"
+      options: ["kubectl get events -n shop --sort-by=.lastTimestamp", "kubectl logs events", "helm history", "kubectl top events"]
+      answer: 0
+      explain: "Events tell the story."
+    - q: "During the incident you see the `api` Pods can reach the internal `billing` database directly. Which control should restrict that?"
+      options: ["A HorizontalPodAutoscaler", "A NetworkPolicy allowing only the billing service to reach the database", "A ConfigMap", "An Ingress"]
+      answer: 1
+      explain: "Default-allow networking is risky."
+    - q: "The CI system deploys with the `cluster-admin` role. What's the least-privilege fix?"
+      options: ["Keep it", "A Role scoped to namespace shop with only the needed verbs, bound via RoleBinding to the CI ServiceAccount", "Give it ClusterRole view", "Disable RBAC"]
+      answer: 1
+      explain: "Namespace-scoped permissions."
+    - q: "You find a Kubernetes dashboard exposed on a public IP with no login. Why is that urgent?"
+      options: ["It's slow", "Attackers can run workloads and read secrets — as in the 2018 Tesla cryptojacking incident", "It costs bandwidth", "It's ugly"]
+      answer: 1
+      explain: "Never expose admin UIs."
+    - q: "To catch OOMKills before customers do, what would you set up?"
+      options: ["More Ingress rules", "Prometheus metrics with alerts on restarts and memory usage near limits (Grafana dashboards)", "A bigger image", "kubectl exec into every Pod"]
+      answer: 1
+      explain: "Observability and alerting."

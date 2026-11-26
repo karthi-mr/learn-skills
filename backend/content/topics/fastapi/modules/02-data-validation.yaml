@@ -1,0 +1,1280 @@
+slug: data-validation
+title: Validation & Data Modelling
+subtitle: Pydantic v2 in depth, response models, status codes & errors
+icon: shield-check
+color: "#7c5cff"
+description: >
+  Master Pydantic v2: constrain every input, build rich nested models, write custom
+  validators, control serialization and aliases, shape responses with response models and
+  status codes, and give your API a consistent custom error format.
+outcomes:
+  - Constrain query/path parameters with Annotated, Query and Path
+  - Build nested models with Field constraints and custom validators
+  - Control serialization, aliases, computed fields, strict mode and unions in Pydantic v2
+  - Shape output with response_model, Create/Update/Out models and correct status codes
+  - Raise HTTPException, define custom exceptions and override validation error responses
+
+sections:
+  - slug: validating-params
+    title: Validating Parameters
+    summary: Annotated with Query, Path and constraints like min_length, ge and pattern.
+    minutes: 16
+    content: |
+      # Validating parameters 🛡️
+
+      Types are the first line of defence. **Constraints** are the second: *this string must be
+      3–50 chars*, *this number must be ≥ 1*.
+
+      ## `Annotated` + `Query`
+
+      ```python
+      from typing import Annotated
+      from fastapi import FastAPI, Query
+
+      app = FastAPI()
+
+      @app.get("/items")
+      def read_items(q: Annotated[str | None, Query(min_length=3, max_length=50)] = None):
+          return {"q": q}
+      ```
+
+      `Annotated[type, metadata]` attaches extra information to a type without changing it.
+      FastAPI reads the `Query(...)` metadata and enforces it. This is the **recommended style**
+      in modern FastAPI.
+
+      ```playground
+      GET /items?q=hi
+      ---
+      from typing import Annotated
+      from fastapi import FastAPI, Query
+
+      app = FastAPI()
+
+      @app.get("/items")
+      def read_items(
+          q: Annotated[str | None, Query(min_length=3, max_length=50)] = None,
+          limit: Annotated[int, Query(ge=1, le=100)] = 10,
+      ):
+          return {"q": q, "limit": limit}
+      ```
+
+      ```tip
+      `hi` is too short → 422 `string_too_short`. Try `?q=hello&limit=500` to trigger `less_than_equal`.
+      ```
+
+      ## The constraint cheat-sheet
+
+      | For | Constraint | Meaning |
+      |---|---|---|
+      | strings | `min_length`, `max_length` | length bounds |
+      | strings | `pattern=r"^[a-z]+$"` | must match a regex |
+      | numbers | `gt`, `ge` | greater than / greater or equal |
+      | numbers | `lt`, `le` | less than / less or equal |
+      | any | `alias="item-query"` | the name used in the URL |
+      | any | `title`, `description`, `examples` | documentation |
+      | any | `deprecated=True` | flagged in docs |
+
+      ## Path parameters get the same treatment with `Path`
+
+      ```python
+      from fastapi import Path
+
+      @app.get("/items/{item_id}")
+      def read_item(item_id: Annotated[int, Path(title="The item ID", ge=1, le=1000)]):
+          return {"item_id": item_id}
+      ```
+
+      ```check
+      Q: `item_id: Annotated[int, Path(gt=0)]` — what does GET /items/0 return?
+      - 200 with item_id 0
+      - 404
+      * 422 because 0 is not greater than 0
+      - 400
+      > gt means strictly greater than. Use ge=0 to allow zero.
+      ```
+
+      ## Lists in query parameters
+
+      To accept `?tag=a&tag=b`, declare a list **with `Query()`** (otherwise FastAPI would expect a body):
+
+      ```python
+      @app.get("/search")
+      def search(tag: Annotated[list[str], Query()] = []):
+          return {"tags": tag}
+      # GET /search?tag=python&tag=api → {"tags": ["python", "api"]}
+      ```
+
+      ## Required with constraints
+
+      ```python
+      def read(q: Annotated[str, Query(min_length=3)]):   # no default → required
+          ...
+      ```
+
+      ## Query parameter models (FastAPI ≥ 0.115)
+
+      Group related query parameters into one Pydantic model:
+
+      ```python
+      from pydantic import BaseModel, Field
+
+      class FilterParams(BaseModel):
+          limit: int = Field(10, gt=0, le=100)
+          offset: int = Field(0, ge=0)
+          order_by: str = "created_at"
+
+      @app.get("/items")
+      def items(filters: Annotated[FilterParams, Query()]):
+          return filters
+      ```
+
+      ```warning
+      Older tutorials write `q: str = Query(None, min_length=3)`. It still works, but
+      `Annotated` is preferred: the default stays a normal Python default and the function is
+      reusable outside FastAPI.
+      ```
+
+      ```flashcards
+      Annotated[T, meta] :: Attach metadata (like Query or Path) to a type
+      ge / le :: greater-or-equal / less-or-equal numeric bounds
+      gt / lt :: strictly greater / strictly less
+      pattern :: Regex a string parameter must match
+      list[str] + Query() :: Accept repeated query params ?tag=a&tag=b
+      ```
+
+    quiz:
+      - q: "What is the recommended modern way to add validation to a query parameter?"
+        options: ["q: str = Query(None)", "q: Annotated[str | None, Query(max_length=50)] = None", "@validate(q)", "q: str(max=50)"]
+        answer: 1
+        explain: "Annotated with Query is the modern, preferred style."
+      - q: "Which constraint means 'greater than or equal'?"
+        options: ["gt", "ge", "gte", "min"]
+        answer: 1
+        explain: "ge = greater or equal; gt = strictly greater."
+      - q: "How do you restrict a string to lowercase letters only?"
+        options: ["Query(lower=True)", "Query(pattern='^[a-z]+$')", "Query(case='lower')", "Query(regex_only=True)"]
+        answer: 1
+        explain: "pattern takes a regular expression."
+      - q: "Which function adds constraints to path parameters?"
+        options: ["Query", "Path", "Param", "Url"]
+        answer: 1
+        explain: "Path() is the counterpart of Query() for path params."
+      - q: "With `limit: Annotated[int, Query(ge=1, le=100)] = 10`, what does `?limit=0` return?"
+        options: ["Uses 10", "Uses 1", "422 error", "200 with limit 0"]
+        answer: 2
+        explain: "0 violates ge=1."
+      - q: "How do you accept `?tag=a&tag=b` as a list?"
+        options: ["tag: list[str] = []", "tag: Annotated[list[str], Query()] = []", "tag: str = 'a,b'", "tag: tuple"]
+        answer: 1
+        explain: "Without Query(), a list type would be interpreted as a body."
+      - q: "What does `alias='item-query'` allow?"
+        options: ["Renaming the function", "Using a URL parameter name that is not a valid Python identifier", "Caching the result", "Making the parameter required"]
+        answer: 1
+        explain: "Aliases let the external name differ from the Python name."
+      - q: "A parameter `q: Annotated[str, Query(min_length=3)]` without default is..."
+        options: ["Optional", "Required", "Deprecated", "A path parameter"]
+        answer: 1
+        explain: "No default means required."
+      - q: "What does `deprecated=True` in Query do?"
+        options: ["Removes the parameter", "Marks it as deprecated in the docs while still working", "Raises an error when used", "Hides it from docs"]
+        answer: 1
+        explain: "It's documentation only — the parameter still works."
+      - q: "What does `Annotated` change about the Python type at runtime?"
+        options: ["It converts it to a string", "Nothing — it only attaches metadata", "It makes it optional", "It makes it a list"]
+        answer: 1
+        explain: "Annotated[int, ...] is still an int for type checkers."
+
+  - slug: advanced-models
+    title: Nested Models & Custom Validators
+    summary: Field constraints, nested models, enums, dates and custom validators.
+    minutes: 22
+    content: |
+      # Advanced Pydantic models 🧬
+
+      ## `Field` — constraints inside a model
+
+      ```python
+      from pydantic import BaseModel, Field
+
+      class Product(BaseModel):
+          name: str = Field(min_length=2, max_length=80, examples=["Mechanical keyboard"])
+          price: float = Field(gt=0, description="Price in USD")
+          stock: int = Field(default=0, ge=0)
+          sku: str = Field(pattern=r"^[A-Z]{3}-\d{4}$")
+      ```
+
+      `Field` accepts the same constraints as `Query`/`Path` — it's all Pydantic underneath.
+
+      ## Nested models
+
+      Models can contain other models and lists of models — validation is recursive:
+
+      ```python
+      class Image(BaseModel):
+          url: HttpUrl
+          name: str
+
+      class Product(BaseModel):
+          name: str
+          tags: set[str] = set()          # duplicates removed automatically
+          images: list[Image] = []        # each element validated
+      ```
+
+      ```json
+      {
+        "name": "Laptop",
+        "tags": ["tech", "tech", "sale"],
+        "images": [{"url": "https://img.example.com/1.png", "name": "front"}]
+      }
+      ```
+
+      ## Rich types for free
+
+      | Type | Accepts | Example |
+      |---|---|---|
+      | `datetime`, `date` | ISO strings | `"2025-01-31"` |
+      | `UUID` | UUID strings | `"6f1c..."` |
+      | `EmailStr` | valid emails (needs email-validator) | `"me@site.com"` |
+      | `HttpUrl` | http(s) URLs | `"https://x.dev"` |
+      | `Enum` | declared values | `"high"` |
+      | `Literal["a","b"]` | exact literals | `"a"` |
+
+      ## Custom validators ✨
+
+      When built-in constraints aren't enough, write a **field validator**:
+
+      ```python
+      from pydantic import BaseModel, field_validator
+
+      class Signup(BaseModel):
+          username: str
+          tags: list[str] = []
+
+          @field_validator("username")
+          @classmethod
+          def no_spaces(cls, v: str) -> str:
+              v = v.strip()
+              if " " in v:
+                  raise ValueError("username must not contain spaces")
+              return v.lower()          # you can also TRANSFORM the value
+
+          @field_validator("tags")
+          @classmethod
+          def normalise_tags(cls, v: list[str]) -> list[str]:
+              seen = []
+              for t in (x.strip().lower() for x in v):
+                  if t and t not in seen:
+                      seen.append(t)
+              return seen
+      ```
+
+      Raising `ValueError` produces a normal 422 response with your message.
+
+      ```playground
+      POST /signup
+      {"username": "  Ada  ", "password": "secret123", "password_confirm": "secret123", "tags": ["AI", "ai", " Math "]}
+      ---
+      from fastapi import FastAPI
+      from pydantic import BaseModel, field_validator, model_validator
+
+      class Signup(BaseModel):
+          username: str
+          password: str
+          password_confirm: str
+          tags: list[str] = []
+
+          @field_validator("username")
+          @classmethod
+          def clean_username(cls, v: str) -> str:
+              v = v.strip()
+              if " " in v:
+                  raise ValueError("username must not contain spaces")
+              return v.lower()
+
+          @field_validator("tags")
+          @classmethod
+          def normalise_tags(cls, v):
+              out = []
+              for t in (x.strip().lower() for x in v):
+                  if t and t not in out:
+                      out.append(t)
+              return out
+
+          @model_validator(mode="after")
+          def passwords_match(self):
+              if self.password != self.password_confirm:
+                  raise ValueError("passwords do not match")
+              return self
+
+      app = FastAPI()
+
+      @app.post("/signup")
+      def signup(body: Signup):
+          return {"username": body.username, "tags": body.tags}
+      ```
+
+      ```tip
+      Change `password_confirm` to something else → the **model validator** rejects it.
+      Model validators (`mode="after"`) see the whole, already-validated object, perfect for
+      cross-field rules.
+      ```
+
+      ```check
+      Q: You need to ensure `end_date` is after `start_date`. Which tool fits best?
+      - A Query constraint
+      - field_validator on start_date
+      * model_validator(mode="after")
+      - A path converter
+      > Cross-field rules need the whole model, which a model validator receives.
+      ```
+
+      ## Dates in the past? Reject them
+
+      ```python
+      from datetime import date
+
+      class Task(BaseModel):
+          title: str
+          due_date: date | None = None
+
+          @field_validator("due_date")
+          @classmethod
+          def not_in_past(cls, v: date | None):
+              if v and v < date.today():
+                  raise ValueError("due_date cannot be in the past")
+              return v
+      ```
+
+      ## Model configuration & examples
+
+      ```python
+      from pydantic import ConfigDict
+
+      class Item(BaseModel):
+          model_config = ConfigDict(
+              str_strip_whitespace=True,   # trim every str field
+              extra="forbid",              # unknown fields → 422
+              json_schema_extra={"examples": [{"name": "Pen", "price": 1.5}]},
+          )
+          name: str
+          price: float
+      ```
+
+      ```flashcards
+      Field() :: Add constraints, defaults and docs to model fields
+      field_validator :: Custom validation/transformation for one field (a classmethod)
+      model_validator(mode="after") :: Validate rules across multiple fields
+      set[str] :: Automatically de-duplicates values
+      extra="forbid" :: Reject unknown fields in the payload
+      ```
+
+    quiz:
+      - q: "Which Pydantic helper adds constraints like `gt=0` to a model field?"
+        options: ["Query", "Field", "Constraint", "Validator"]
+        answer: 1
+        explain: "Field() is used inside models."
+      - q: "What happens to duplicates in a field declared as `set[str]`?"
+        options: ["422 error", "They are removed", "They are kept", "Only the first is kept and others raise"]
+        answer: 1
+        explain: "A set naturally de-duplicates values."
+      - q: "How should a field validator signal an invalid value?"
+        options: ["Return None", "raise ValueError('message')", "print an error", "return False"]
+        answer: 1
+        explain: "ValueError becomes part of a 422 validation response."
+      - q: "Field validators in Pydantic v2 are decorated with..."
+        options: ["@validator", "@field_validator plus @classmethod", "@check", "@root_validator"]
+        answer: 1
+        explain: "@field_validator('name') with @classmethod is the v2 API."
+      - q: "Can a validator change (transform) the value?"
+        options: ["No, it can only accept or reject", "Yes, whatever it returns becomes the field value", "Only for strings", "Only in model validators"]
+        answer: 1
+        explain: "The returned value is stored, enabling normalisation."
+      - q: "Which validator is best for checking that two password fields match?"
+        options: ["field_validator('password')", "model_validator(mode='after')", "Query(pattern=...)", "A Path constraint"]
+        answer: 1
+        explain: "Cross-field validation belongs in a model validator."
+      - q: "What does `model_config = ConfigDict(extra='forbid')` do?"
+        options: ["Ignores unknown fields", "Rejects payloads that contain unknown fields", "Deletes extra fields from the DB", "Makes all fields optional"]
+        answer: 1
+        explain: "Unknown keys cause a validation error."
+      - q: "Which type validates an email address?"
+        options: ["Email", "EmailStr", "str(email=True)", "MailField"]
+        answer: 1
+        explain: "pydantic.EmailStr (requires the email-validator package)."
+      - q: "How does Pydantic validate `images: list[Image]`?"
+        options: ["Only checks it is a list", "Validates every element as an Image model", "Validates the first element only", "It cannot nest models"]
+        answer: 1
+        explain: "Validation is recursive for nested models."
+      - q: "Which input is valid for a `date` field?"
+        options: ["'31/01/2025'", "'2025-01-31'", "'January 31st'", "'yesterday'"]
+        answer: 1
+        explain: "ISO 8601 date strings are accepted."
+
+  - slug: pydantic-v2-in-depth
+    title: Pydantic v2 in Depth
+    summary: Serialization, aliases, computed fields, strict mode, discriminated unions and TypeAdapter.
+    minutes: 24
+    content: |
+      # Pydantic v2 in depth 🧪
+
+      Pydantic v2 was rewritten with a **Rust core (`pydantic-core`)** — validation is 5–50× faster
+      than v1. More importantly for you, it gives precise control over *both directions*:
+
+      ```steps
+      ## Validation (input → model)
+      JSON / dict / object → checked, coerced, transformed → a typed model instance.
+      ## Your code works with real Python objects
+      `datetime`, `Decimal`, `Enum`, nested models — not raw strings.
+      ## Serialization (model → output)
+      Model → dict / JSON, with aliases, exclusions and custom formats.
+      ```
+
+      ## 1. Serialization control with `model_dump`
+
+      ```python
+      from datetime import datetime
+      from pydantic import BaseModel
+
+      class Event(BaseModel):
+          name: str
+          starts_at: datetime
+          notes: str | None = None
+
+      e = Event(name="Launch", starts_at="2025-06-01T09:00:00")
+      e.model_dump()                    # {'name': 'Launch', 'starts_at': datetime(...), 'notes': None}
+      e.model_dump(mode="json")         # {'name': 'Launch', 'starts_at': '2025-06-01T09:00:00', 'notes': None}
+      e.model_dump(exclude_none=True)   # drops notes
+      e.model_dump(include={"name"})    # {'name': 'Launch'}
+      e.model_dump_json(indent=2)       # a JSON string
+      ```
+
+      | Option | Effect |
+      |---|---|
+      | `mode="json"` | only JSON-safe types (datetimes → ISO strings, UUID → str…) |
+      | `exclude_none=True` | drop fields whose value is `None` |
+      | `exclude_unset=True` | drop fields the input never provided |
+      | `exclude_defaults=True` | drop fields still equal to their default |
+      | `include={...}` / `exclude={...}` | pick fields (nested dicts allowed) |
+      | `by_alias=True` | use aliases as keys |
+
+      ## 2. Aliases — Python names vs JSON names
+
+      JavaScript clients love `camelCase`; Python loves `snake_case`. Aliases bridge them:
+
+      ```python
+      from pydantic import BaseModel, ConfigDict, Field
+      from pydantic.alias_generators import to_camel
+
+      class UserProfile(BaseModel):
+          model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+          first_name: str
+          last_name: str
+          is_active: bool = True
+
+      p = UserProfile.model_validate({"firstName": "Ada", "lastName": "Lovelace"})
+      p.first_name                    # 'Ada'  ← Python side stays snake_case
+      p.model_dump(by_alias=True)     # {'firstName': 'Ada', 'lastName': 'Lovelace', 'isActive': True}
+      ```
+
+      For a single field: `Field(alias="userId")`, or split directions with
+      `validation_alias=` (input name) and `serialization_alias=` (output name).
+      FastAPI responses use aliases by default (`response_model_by_alias=True`).
+
+      ## 3. Computed fields & custom serializers
+
+      ```python
+      from pydantic import computed_field, field_serializer
+      from decimal import Decimal
+
+      class CartItem(BaseModel):
+          name: str
+          unit_price: Decimal
+          quantity: int
+
+          @computed_field
+          @property
+          def total(self) -> Decimal:            # included in model_dump() and in the API response
+              return self.unit_price * self.quantity
+
+          @field_serializer("unit_price", "total")
+          def money(self, v: Decimal) -> str:    # control the OUTPUT format
+              return f"{v:.2f}"
+      ```
+
+      ## 4. Lax vs strict mode
+
+      By default Pydantic is **lax**: it coerces sensible inputs.
+
+      | Field type | Input | Lax (default) | Strict |
+      |---|---|---|---|
+      | `int` | `"42"` | ✅ `42` | ❌ error |
+      | `int` | `42.0` | ✅ `42` | ❌ error |
+      | `int` | `42.5` | ❌ error | ❌ error |
+      | `bool` | `"yes"` | ✅ `True` | ❌ error |
+      | `str` | `123` | ❌ error | ❌ error |
+
+      ```python
+      from pydantic import StrictInt
+
+      class Payment(BaseModel):
+          model_config = ConfigDict(strict=True)   # whole model strict
+          amount_cents: int
+
+      class Mixed(BaseModel):
+          quantity: StrictInt                      # just one field strict
+          price: float = Field(strict=True)
+      ```
+
+      Use strict mode for money, IDs and anywhere silent coercion could hide a client bug.
+
+      ```check
+      Q: A field is declared `count: int` (default lax mode). What happens with the JSON value "7"?
+      * It is coerced to the integer 7
+      - It stays the string "7"
+      - Validation fails
+      - It becomes 7.0
+      > Lax mode coerces numeric strings to int. Strict mode would reject it.
+      ```
+
+      ## 5. Unions and discriminated unions
+
+      ```python
+      from typing import Annotated, Literal, Union
+
+      class CardPayment(BaseModel):
+          method: Literal["card"]
+          card_last4: str = Field(pattern=r"^\d{4}$")
+
+      class BankPayment(BaseModel):
+          method: Literal["bank"]
+          iban: str
+
+      Payment = Annotated[Union[CardPayment, BankPayment], Field(discriminator="method")]
+
+      class Order(BaseModel):
+          order_id: int
+          payment: Payment
+      ```
+
+      The **discriminator** tells Pydantic to look at `method` first and validate against exactly
+      one model — faster, and with clear error messages (instead of "didn't match any of 2 types").
+
+      ```playground
+      POST /orders
+      {"order_id": 1, "payment": {"method": "card", "card_last4": "4242"}}
+      ---
+      from typing import Annotated, Literal, Union
+      from fastapi import FastAPI
+      from pydantic import BaseModel, ConfigDict, Field, computed_field
+      from pydantic.alias_generators import to_camel
+
+      class CardPayment(BaseModel):
+          method: Literal["card"]
+          card_last4: str = Field(pattern=r"^\d{4}$")
+
+      class BankPayment(BaseModel):
+          method: Literal["bank"]
+          iban: str = Field(min_length=15)
+
+      Payment = Annotated[Union[CardPayment, BankPayment], Field(discriminator="method")]
+
+      class Order(BaseModel):
+          model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+          order_id: int
+          payment: Payment
+          quantity: int = 1
+          unit_price: float = 9.99
+
+          @computed_field
+          @property
+          def total_price(self) -> float:
+              return round(self.quantity * self.unit_price, 2)
+
+      app = FastAPI()
+
+      @app.post("/orders", response_model=Order)
+      def create(order: Order):
+          return order
+      ```
+
+      ```tip
+      Try `"method": "bank"` with `"iban": "short"`, then `"method": "crypto"`. Notice the
+      response keys are camelCase (`orderId`, `totalPrice`) because of the alias generator,
+      and `totalPrice` is a computed field.
+      ```
+
+      ## 6. Reusable validated types with `Annotated`
+
+      ```python
+      from pydantic import AfterValidator, BeforeValidator, StringConstraints
+
+      def no_profanity(v: str) -> str:
+          if "darn" in v.lower():
+              raise ValueError("keep it clean")
+          return v
+
+      CleanStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1), AfterValidator(no_profanity)]
+      CommaList = Annotated[list[str], BeforeValidator(lambda v: v.split(",") if isinstance(v, str) else v)]
+
+      class Post(BaseModel):
+          title: CleanStr
+          tags: CommaList = []          # accepts "a,b,c" or ["a", "b", "c"]
+      ```
+
+      **Before** validators run on the raw input; **After** validators run on the already-typed value.
+      Define the type once, reuse it across every model.
+
+      ## 7. Validating things that aren't models: `TypeAdapter`
+
+      ```python
+      from pydantic import TypeAdapter
+
+      ids = TypeAdapter(list[int]).validate_python(["1", "2", 3])   # [1, 2, 3]
+      TypeAdapter(list[Order]).validate_json(raw_bytes)              # straight from JSON bytes
+      ```
+
+      ```flashcards
+      model_dump(mode="json") :: Dump to JSON-safe primitives (dates become strings)
+      alias_generator=to_camel :: Expose camelCase keys while keeping snake_case in Python
+      populate_by_name=True :: Accept both the alias and the field name on input
+      computed_field :: A property included in serialization output
+      strict=True :: Disable coercion — types must match exactly
+      discriminator :: Field that tells Pydantic which union member to validate against
+      TypeAdapter :: Validate/serialize arbitrary types like list[int]
+      ```
+
+    quiz:
+      - q: "What does `model_dump(mode='json')` do to a datetime field?"
+        options: ["Leaves it as a datetime object", "Converts it to an ISO 8601 string", "Removes it", "Converts it to a Unix timestamp int"]
+        answer: 1
+        explain: "JSON mode returns only JSON-compatible primitives."
+      - q: "Which config exposes camelCase keys while keeping snake_case attributes in Python?"
+        options: ["ConfigDict(case='camel')", "ConfigDict(alias_generator=to_camel)", "Field(camel=True)", "model_dump(camel=True)"]
+        answer: 1
+        explain: "alias_generator applies an alias to every field."
+      - q: "With an alias generator, what lets clients send either `first_name` or `firstName`?"
+        options: ["extra='allow'", "populate_by_name=True", "strict=False", "by_alias=False"]
+        answer: 1
+        explain: "populate_by_name accepts the field name in addition to the alias."
+      - q: "What is `@computed_field` for?"
+        options: ["Validating input", "Including a derived property in the serialized output", "Caching DB queries", "Making a field required"]
+        answer: 1
+        explain: "Computed fields appear in model_dump() and API responses."
+      - q: "In strict mode, what happens to the input string '42' for an int field?"
+        options: ["Coerced to 42", "Validation error", "Stored as '42'", "Converted to 42.0"]
+        answer: 1
+        explain: "Strict mode disables type coercion."
+      - q: "What is the benefit of a discriminated union?"
+        options: ["Smaller JSON", "Pydantic picks the right model from a tag field — faster with clearer errors", "It allows any type", "It disables validation"]
+        answer: 1
+        explain: "The discriminator selects exactly one model to validate against."
+      - q: "Which validator type runs on the raw input before type coercion?"
+        options: ["AfterValidator", "BeforeValidator", "model_validator(mode='after')", "field_serializer"]
+        answer: 1
+        explain: "BeforeValidator sees the original input value."
+      - q: "What does `field_serializer` control?"
+        options: ["How a field's value is validated", "How a field's value is rendered in output", "The field's alias", "Whether the field is required"]
+        answer: 1
+        explain: "Serializers shape output only."
+      - q: "How do you validate a plain `list[int]` without defining a model?"
+        options: ["int.validate(list)", "TypeAdapter(list[int]).validate_python(data)", "BaseModel(list[int])", "It's not possible"]
+        answer: 1
+        explain: "TypeAdapter validates arbitrary types."
+      - q: "Why is Pydantic v2 much faster than v1?"
+        options: ["It skips validation", "Its core is written in Rust (pydantic-core)", "It uses multiprocessing", "It caches all inputs"]
+        answer: 1
+        explain: "pydantic-core is a Rust implementation of the validation logic."
+
+  - slug: response-models
+    title: Response Models & Status Codes
+    summary: response_model, In/Out models, filtering and correct HTTP status codes.
+    minutes: 18
+    content: |
+      # Response models & status codes 🎯
+
+      Validating input is half the story. You must also control **what leaves** your API —
+      never leak a password hash or an internal field!
+
+      ## `response_model`
+
+      ```python
+      class UserIn(BaseModel):
+          username: str
+          email: EmailStr
+          password: str
+
+      class UserOut(BaseModel):
+          username: str
+          email: EmailStr
+
+      @app.post("/users", response_model=UserOut)
+      def create_user(user: UserIn):
+          return user          # password is filtered OUT by response_model
+      ```
+
+      FastAPI validates the return value against `UserOut` and **drops** every field not in it.
+      You can also use the return annotation: `def create_user(user: UserIn) -> UserOut:`.
+
+      ```playground
+      POST /users
+      {"username": "ada", "email": "ada@example.com", "password": "hunter2!"}
+      ---
+      from fastapi import FastAPI
+      from pydantic import BaseModel
+
+      class UserIn(BaseModel):
+          username: str
+          email: str
+          password: str
+
+      class UserOut(BaseModel):
+          username: str
+          email: str
+
+      app = FastAPI()
+
+      @app.post("/users", response_model=UserOut, status_code=201)
+      def create_user(user: UserIn):
+          # pretend we saved it...
+          return user
+      ```
+
+      ## The Create / Update / Out pattern 🏗️
+
+      Real apps usually have several models per resource:
+
+      ```python
+      class TaskBase(BaseModel):
+          title: str = Field(min_length=3)
+          description: str | None = None
+
+      class TaskCreate(TaskBase):            # what clients SEND to create
+          pass
+
+      class TaskUpdate(BaseModel):           # PATCH: everything optional
+          title: str | None = Field(default=None, min_length=3)
+          description: str | None = None
+          completed: bool | None = None
+
+      class Task(TaskBase):                  # what the API RETURNS
+          id: int
+          completed: bool = False
+          created_at: datetime
+      ```
+
+      ## Partial updates with PATCH
+
+      ```python
+      @app.patch("/tasks/{task_id}", response_model=Task)
+      def update_task(task_id: int, patch: TaskUpdate):
+          stored = TASKS[task_id]                       # a Task
+          changes = patch.model_dump(exclude_unset=True)
+          updated = stored.model_copy(update=changes)
+          TASKS[task_id] = updated
+          return updated
+      ```
+
+      `exclude_unset=True` is the key: if the client only sent `{"completed": true}`, only that
+      field changes.
+
+      ```check
+      Q: A client PATCHes `{"completed": true}`. Without exclude_unset, what risk do you run?
+      - None at all
+      * Overwriting other fields with their defaults (None)
+      - A 422 error
+      - The task gets deleted
+      > model_dump() includes defaults for every unset field, which would erase stored values.
+      ```
+
+      ## Status codes
+
+      ```python
+      from fastapi import status
+
+      @app.post("/tasks", status_code=status.HTTP_201_CREATED)
+      def create(...): ...
+
+      @app.delete("/tasks/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
+      def delete(task_id: int):
+          TASKS.pop(task_id)
+          # return nothing for 204
+      ```
+
+      | Code | Name | Use it when |
+      |---|---|---|
+      | 200 | OK | successful read / update |
+      | 201 | Created | a POST created something |
+      | 204 | No Content | success with no body (DELETE) |
+      | 400 | Bad Request | the request makes no sense |
+      | 401 | Unauthorized | not authenticated |
+      | 403 | Forbidden | authenticated but not allowed |
+      | 404 | Not Found | resource doesn't exist |
+      | 409 | Conflict | duplicates / state conflicts |
+      | 422 | Unprocessable Entity | validation failed |
+
+      ## Fine-tuning output
+
+      ```python
+      @app.get("/items/{id}", response_model=Item, response_model_exclude_unset=True)
+      @app.get("/items/{id}/public", response_model=Item, response_model_exclude={"tax"})
+      @app.get("/items", response_model=list[Item])     # lists work too
+      ```
+
+      ## Route order & summary endpoints
+
+      An endpoint like `GET /tasks/summary` must be declared **before** `GET /tasks/{task_id}`
+      — the same route-order rule from module 1!
+
+      ```python
+      class Summary(BaseModel):
+          total: int
+          completed: int
+          pending: int
+          by_priority: dict[str, int]
+
+      @app.get("/tasks/summary", response_model=Summary)
+      def summary(): ...
+      ```
+
+      ```flashcards
+      response_model :: Validates and filters what the endpoint returns
+      UserIn / UserOut :: Separate models so secrets never leave the API
+      status_code=201 :: Signal that a resource was created
+      204 No Content :: Success without a response body
+      model_copy(update=...) :: Create an updated copy of a model (great for PATCH)
+      ```
+
+    quiz:
+      - q: "What does `response_model=UserOut` do with fields not declared in UserOut?"
+        options: ["Raises an error", "Filters them out of the response", "Adds them to the docs", "Keeps them"]
+        answer: 1
+        explain: "Only declared fields are serialised."
+      - q: "Which status code fits a successful creation?"
+        options: ["200", "201", "204", "302"]
+        answer: 1
+        explain: "201 Created."
+      - q: "A DELETE that returns no body should use..."
+        options: ["200", "201", "204", "404"]
+        answer: 2
+        explain: "204 No Content."
+      - q: "Why use separate In and Out models for a user?"
+        options: ["It's faster", "So sensitive fields like passwords are never returned", "FastAPI requires two models", "To support XML"]
+        answer: 1
+        explain: "Output models protect secrets and internal fields."
+      - q: "Which is the right way to apply only the fields a client sent in a PATCH?"
+        options: ["patch.model_dump()", "patch.model_dump(exclude_unset=True)", "patch.model_dump(exclude_none=False)", "dict(patch)"]
+        answer: 1
+        explain: "exclude_unset ignores fields the client didn't send."
+      - q: "Which status code is used when a resource already exists (duplicate)?"
+        options: ["400", "404", "409", "418"]
+        answer: 2
+        explain: "409 Conflict signals a state conflict like a duplicate."
+      - q: "How do you return a list of items with a response model?"
+        options: ["response_model=Item[]", "response_model=list[Item]", "response_model=Items", "It's not supported"]
+        answer: 1
+        explain: "Standard typing generics work."
+      - q: "Besides response_model=, how else can you declare the response type?"
+        options: ["With a return type annotation -> UserOut", "With @app.returns", "With a docstring", "It's not possible"]
+        answer: 0
+        explain: "FastAPI uses the return annotation as the response model."
+      - q: "Where must `GET /tasks/summary` be declared relative to `GET /tasks/{task_id}`?"
+        options: ["After it", "Before it", "Anywhere", "In a different app"]
+        answer: 1
+        explain: "Otherwise 'summary' is parsed as task_id and fails validation."
+      - q: "Which status means 'authenticated but not allowed'?"
+        options: ["401", "403", "404", "422"]
+        answer: 1
+        explain: "403 Forbidden; 401 means not authenticated."
+
+  - slug: error-handling
+    title: Custom Error Handling
+    summary: HTTPException, custom exceptions and global handlers.
+    minutes: 16
+    content: |
+      # Error handling 🚨
+
+      Good APIs fail **predictably**. Clients should always get a JSON error with a sensible
+      status code — never a stack trace.
+
+      ## `HTTPException`
+
+      ```python
+      from fastapi import FastAPI, HTTPException
+
+      @app.get("/items/{item_id}")
+      def read_item(item_id: int):
+          if item_id not in ITEMS:
+              raise HTTPException(
+                  status_code=404,
+                  detail="Item not found",
+                  headers={"X-Error": "missing-item"},   # optional
+              )
+          return ITEMS[item_id]
+      ```
+
+      We `raise` it (not `return`), so it works from anywhere — even deep inside a helper
+      function or a dependency. `detail` can be any JSON-serialisable value, e.g. a dict.
+
+      ## Custom exceptions + handlers
+
+      For domain errors, define your own exception class and teach FastAPI how to render it:
+
+      ```python
+      from fastapi import Request
+      from fastapi.responses import JSONResponse
+
+      class NoteNotFound(Exception):
+          def __init__(self, note_id: int):
+              self.note_id = note_id
+
+      @app.exception_handler(NoteNotFound)
+      async def note_not_found_handler(request: Request, exc: NoteNotFound):
+          return JSONResponse(
+              status_code=404,
+              content={"error": "note_not_found", "note_id": exc.note_id},
+          )
+
+      @app.get("/notes/{note_id}")
+      def get_note(note_id: int):
+          if note_id not in NOTES:
+              raise NoteNotFound(note_id)
+          return NOTES[note_id]
+      ```
+
+      ```playground
+      GET /notes/42
+      ---
+      from fastapi import FastAPI, Request
+      from fastapi.responses import JSONResponse
+
+      app = FastAPI()
+      NOTES = {1: {"id": 1, "title": "Hello"}}
+
+      class NoteNotFound(Exception):
+          def __init__(self, note_id: int):
+              self.note_id = note_id
+
+      @app.exception_handler(NoteNotFound)
+      async def handler(request: Request, exc: NoteNotFound):
+          return JSONResponse(status_code=404, content={"error": "note_not_found", "note_id": exc.note_id})
+
+      @app.get("/notes/{note_id}")
+      def get_note(note_id: int):
+          if note_id not in NOTES:
+              raise NoteNotFound(note_id)
+          return NOTES[note_id]
+      ```
+
+      ## Customising validation errors
+
+      FastAPI raises `RequestValidationError` for invalid input. Override its handler to give
+      your API a consistent error envelope:
+
+      ```python
+      from fastapi.exceptions import RequestValidationError
+
+      @app.exception_handler(RequestValidationError)
+      async def validation_handler(request: Request, exc: RequestValidationError):
+          return JSONResponse(
+              status_code=422,
+              content={"error": "validation_error", "details": exc.errors()},
+          )
+      ```
+
+      ```warning
+      `exc.errors()` may contain non-JSON values (like exception objects in `ctx`). Wrap it
+      with `fastapi.encoders.jsonable_encoder(exc.errors())` to be safe.
+      ```
+
+      ## Overriding HTTPException rendering
+
+      ```python
+      from starlette.exceptions import HTTPException as StarletteHTTPException
+
+      @app.exception_handler(StarletteHTTPException)
+      async def http_handler(request, exc):
+          return JSONResponse(status_code=exc.status_code, content={"error": exc.detail})
+      ```
+
+      Registering for Starlette's base class also catches the 404s FastAPI raises for unknown routes.
+
+      ```check
+      Q: Why raise HTTPException instead of returning it?
+      - Returning is not allowed in Python
+      * Raising aborts the request from anywhere, even inside helper functions or dependencies
+      - Raising is faster
+      - Returning would produce a 500
+      > Exceptions unwind the call stack, so a helper can stop the whole request.
+      ```
+
+      ```flashcards
+      HTTPException :: Raise to return an HTTP error with status_code and detail
+      @app.exception_handler(Exc) :: Register a function that turns Exc into a response
+      RequestValidationError :: Raised by FastAPI when request data is invalid
+      JSONResponse :: Return a custom JSON body and status code
+      jsonable_encoder :: Convert arbitrary objects into JSON-compatible data
+      ```
+
+    quiz:
+      - q: "How do you return a 404 from deep inside a helper function?"
+        options: ["return 404", "raise HTTPException(status_code=404)", "sys.exit(404)", "print('404')"]
+        answer: 1
+        explain: "Raising propagates up and FastAPI turns it into a response."
+      - q: "What decorator registers a custom exception handler?"
+        options: ["@app.on_error", "@app.exception_handler(MyError)", "@app.catch", "@app.middleware('error')"]
+        answer: 1
+        explain: "@app.exception_handler(ExceptionClass)."
+      - q: "What must an exception handler return?"
+        options: ["A dict", "A Response, such as JSONResponse", "None", "The exception"]
+        answer: 1
+        explain: "Handlers return Response objects."
+      - q: "Which exception does FastAPI raise when request validation fails?"
+        options: ["ValueError", "ValidationError", "RequestValidationError", "HTTPException(400)"]
+        answer: 2
+        explain: "fastapi.exceptions.RequestValidationError."
+      - q: "What does `exc.errors()` return in a RequestValidationError handler?"
+        options: ["A string", "A list of error dicts (loc, msg, type, ...)", "The request body", "Nothing"]
+        answer: 1
+        explain: "It's the structured list of problems."
+      - q: "Which value can `detail` in HTTPException hold?"
+        options: ["Only strings", "Any JSON-serialisable value", "Only integers", "Only None"]
+        answer: 1
+        explain: "dicts and lists are fine too."
+      - q: "To also customise the 404 for unknown routes, register a handler for..."
+        options: ["fastapi.HTTPException only", "starlette.exceptions.HTTPException", "KeyError", "NotFoundError"]
+        answer: 1
+        explain: "Routing 404s are raised as Starlette's HTTPException."
+      - q: "Which helper converts objects into JSON-compatible data?"
+        options: ["json.dumps", "jsonable_encoder", "model_validate", "to_json"]
+        answer: 1
+        explain: "fastapi.encoders.jsonable_encoder."
+      - q: "Can HTTPException add response headers?"
+        options: ["No", "Yes, via headers={...}", "Only for 401", "Only with middleware"]
+        answer: 1
+        explain: "headers= is supported, e.g. WWW-Authenticate for 401."
+      - q: "What does a client receive if your code raises an unhandled ZeroDivisionError?"
+        options: ["422", "400", "500 Internal Server Error", "404"]
+        answer: 2
+        explain: "Unhandled exceptions become 500 errors."
+
+
+project:
+  title: Task Manager API
+  summary: A validated task API with Create/Update/Out models, custom validators, status codes and a custom error format.
+  deliverable: Upload a single `main.py` file.
+  entrypoint: main.py
+  pass_mark: 70
+  starter: |
+    from datetime import date, datetime
+    from enum import Enum
+    from typing import Annotated
+
+    from fastapi import FastAPI, HTTPException, Path, Query, Request, status
+    from fastapi.exceptions import RequestValidationError
+    from fastapi.responses import JSONResponse
+    from pydantic import BaseModel, Field, field_validator
+
+    app = FastAPI(title="Task Manager API")
+
+    TASKS: dict[int, dict] = {}
+
+    # TODO: Priority enum, TaskCreate, TaskUpdate, Task, Summary models
+    # TODO: TaskNotFound exception + handlers
+    # TODO: endpoints described in the brief
+  brief: |
+    ## 🗂️ The mission
+
+    Build a **Task Manager API** that is impossible to feed garbage and that always answers
+    with predictable, well-shaped responses — including errors. Store tasks in memory.
+
+    ## 🧱 Models
+
+    **`Priority`** — `str` Enum with values `low`, `medium`, `high`.
+
+    **`TaskCreate`** (request body for POST)
+    | Field | Type | Rules |
+    |---|---|---|
+    | `title` | `str` | 3–100 chars after stripping whitespace; blank → 422 |
+    | `description` | `str \| None` | max 500 chars, default `None` |
+    | `priority` | `Priority` | default `medium` |
+    | `due_date` | `date \| None` | must **not be in the past** → 422 |
+    | `tags` | `list[str]` | max 5 items; normalised: stripped, **lowercased**, **duplicates removed** (keep order) |
+
+    **`TaskUpdate`** (PATCH body) — every field optional: `title`, `description`, `priority`,
+    `due_date`, `tags`, `completed`.
+
+    **`Task`** (response) — all TaskCreate fields plus `id: int`, `completed: bool` (default
+    `false`) and `created_at: datetime`.
+
+    ## 🔌 Endpoints
+
+    | Method | Path | Behaviour |
+    |---|---|---|
+    | POST | `/tasks` | create → **201** + Task |
+    | GET | `/tasks` | list; optional query `completed: bool`, `priority: Priority`; `limit` int **1–100** (default 20) |
+    | GET | `/tasks/summary` | `{"total", "completed", "pending", "by_priority": {"low": n, "medium": n, "high": n}}` |
+    | GET | `/tasks/{task_id}` | `task_id` must be **> 0** (else 422); unknown → 404 |
+    | PATCH | `/tasks/{task_id}` | partial update — only fields sent change |
+    | DELETE | `/tasks/{task_id}` | **204** no content; unknown → 404 |
+
+    ## 🚨 Custom error handling
+    - Define a **`TaskNotFound`** exception and an `@app.exception_handler` returning **404**
+      `{"error": "task_not_found", "task_id": <id>}` — used by every endpoint that looks a task up.
+    - Override `RequestValidationError` to return **422** `{"error": "validation_error", "details": [...]}`.
+
+    ## 💡 Hints
+    - `@field_validator("title")` can strip and reject blank strings.
+    - `Annotated[int, Path(gt=0)]`, `Annotated[int, Query(ge=1, le=100)]`.
+    - `/tasks/summary` before `/tasks/{task_id}`.
+    - `jsonable_encoder(exc.errors())` keeps the validation details JSON-safe.
+
+    ## 🏁 Grading
+    11 criteria, pass mark **70**.
+  criteria:
+    - id: models
+      title: "Uses Pydantic models with Field constraints"
+      type: static
+      category: Structure
+      points: 5
+      patterns: ['class\s+\w+\s*\(\s*\w*BaseModel\s*\)', 'Field\s*\(']
+      hint: "Declare your models with BaseModel and constrain fields with Field(...)."
+    - id: create
+      title: "POST /tasks creates a task (201) with defaults"
+      type: http
+      category: Endpoints
+      points: 10
+      steps:
+        - method: POST
+          path: /tasks
+          json: {title: Write the docs}
+          expect: {status: 201, keys: [id, title, priority, completed, created_at, tags], json: {priority: medium, completed: false}}
+    - id: invalid
+      title: "Invalid bodies are rejected with 422"
+      type: http
+      category: Validation
+      points: 10
+      steps:
+        - method: POST
+          path: /tasks
+          json: {title: ab}
+          expect: {status: 422}
+        - method: POST
+          path: /tasks
+          json: {description: no title}
+          expect: {status: 422}
+        - method: POST
+          path: /tasks
+          json: {title: Valid title, priority: urgent}
+          expect: {status: 422}
+    - id: validators
+      title: "Custom validators: blank title and past due_date → 422"
+      type: http
+      category: Validation
+      points: 10
+      steps:
+        - method: POST
+          path: /tasks
+          json: {title: "      "}
+          expect: {status: 422}
+        - method: POST
+          path: /tasks
+          json: {title: Time travel, due_date: "2000-01-01"}
+          expect: {status: 422}
+        - method: POST
+          path: /tasks
+          json: {title: "   Padded title   ", due_date: "2999-12-31"}
+          expect: {status: 201, json: {title: Padded title}}
+    - id: tags
+      title: "Tags are lowercased and de-duplicated"
+      type: http
+      category: Validation
+      points: 5
+      steps:
+        - method: POST
+          path: /tasks
+          json: {title: Tag test, tags: [Work, work, " URGENT "]}
+          expect: {status: 201, json: {tags: [work, urgent]}}
+    - id: get-one
+      title: "GET /tasks/{id}: found, 0 → 422, unknown → 404"
+      type: http
+      category: Endpoints
+      points: 10
+      steps:
+        - method: POST
+          path: /tasks
+          json: {title: Fetch me}
+          save: {tid: id}
+        - path: /tasks/{{tid}}
+          expect: {status: 200, json: {title: Fetch me}}
+        - path: /tasks/0
+          expect: {status: 422}
+        - path: /tasks/99999
+          expect: {status: 404}
+    - id: list-filter
+      title: "GET /tasks filters by priority and validates limit"
+      type: http
+      category: Query parameters
+      points: 10
+      steps:
+        - method: POST
+          path: /tasks
+          json: {title: Important one, priority: high}
+          expect: {status: 201}
+        - path: /tasks?priority=high
+          expect: {status: 200, type: list, min_len: 1, paths: {"0.priority": high}}
+        - path: /tasks?limit=1
+          expect: {status: 200, len: 1}
+        - path: /tasks?limit=0
+          expect: {status: 422}
+        - path: /tasks?limit=101
+          expect: {status: 422}
+    - id: patch
+      title: "PATCH only changes the fields that were sent"
+      type: http
+      category: Response models
+      points: 10
+      steps:
+        - method: POST
+          path: /tasks
+          json: {title: Patch me, description: keep this, priority: low}
+          save: {pid: id}
+        - method: PATCH
+          path: /tasks/{{pid}}
+          json: {completed: true}
+          expect: {status: 200, json: {completed: true, description: keep this, title: Patch me, priority: low}}
+    - id: delete
+      title: "DELETE returns 204, then the task is gone"
+      type: http
+      category: Status codes
+      points: 10
+      steps:
+        - method: POST
+          path: /tasks
+          json: {title: Delete me}
+          save: {did: id}
+        - method: DELETE
+          path: /tasks/{{did}}
+          expect: {status: 204}
+        - path: /tasks/{{did}}
+          expect: {status: 404}
+    - id: summary
+      title: "GET /tasks/summary returns the summary model"
+      type: http
+      category: Response models
+      points: 10
+      steps:
+        - path: /tasks/summary
+          expect: {status: 200, keys: [total, completed, pending, by_priority], paths: {"by_priority.high": 1}}
+    - id: errors
+      title: "Custom error envelopes for 404 and 422"
+      type: http
+      category: Error handling
+      points: 10
+      steps:
+        - path: /tasks/99999
+          expect: {status: 404, json: {error: task_not_found, task_id: 99999}}
+        - method: POST
+          path: /tasks
+          json: {}
+          expect: {status: 422, json: {error: validation_error}, keys: [details]}

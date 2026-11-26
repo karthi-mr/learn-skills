@@ -1,0 +1,225 @@
+from datetime import datetime, timezone
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
+from fastapi.security import OAuth2PasswordRequestForm
+from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
+
+from .. import mailer
+from ..config import get_settings
+from ..db import get_db
+from ..ratelimit import client_ip, limiter
+from ..models import (Certificate, LessonNote, ProblemProgress, ProjectSkip, ProjectSubmission, QuizAttempt, TopicPin,
+                      User)
+from ..security import (create_access_token, create_reset_token, get_current_user, hash_password, user_from_reset_token,
+                        verify_password)
+
+router = APIRouter(prefix="/api/auth", tags=["auth"])
+settings = get_settings()
+LOGIN_WINDOW = 15 * 60
+
+
+def _check_login_rate(request: Request, email: str) -> None:
+    ip = client_ip(request)
+    limiter.hit(f"login-ip:{ip}", settings.login_attempts_per_ip, LOGIN_WINDOW)
+    limiter.hit(f"login-acct:{email}", settings.login_attempts_per_account, LOGIN_WINDOW)
+
+
+class RegisterIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    email: EmailStr
+    password: str = Field(min_length=6, max_length=128)
+
+
+class LoginIn(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class UserOut(BaseModel):
+    id: int
+    name: str
+    email: str
+
+
+class TokenOut(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserOut
+
+
+def _token_for(user: User) -> TokenOut:
+    return TokenOut(access_token=create_access_token(user), user=UserOut(id=user.id, name=user.name, email=user.email))
+
+
+@router.post("/register", response_model=TokenOut, status_code=status.HTTP_201_CREATED)
+def register(body: RegisterIn, request: Request, db: Annotated[Session, Depends(get_db)]):
+    limiter.hit(f"register-ip:{client_ip(request)}", settings.registrations_per_ip, 3600)
+    email = body.email.lower()
+    if db.scalar(select(User).where(User.email == email)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "An account with this email already exists")
+    user = User(name=body.name.strip(), email=email, password_hash=hash_password(body.password))
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return _token_for(user)
+
+
+@router.post("/login", response_model=TokenOut)
+def login(body: LoginIn, request: Request, db: Annotated[Session, Depends(get_db)]):
+    email = body.email.lower()
+    _check_login_rate(request, email)
+    user = db.scalar(select(User).where(User.email == email))
+    if not user or not verify_password(body.password, user.password_hash):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Incorrect email or password")
+    limiter.reset(f"login-acct:{email}")  # a successful login clears that account's failures
+    return _token_for(user)
+
+
+@router.post("/token", include_in_schema=True)
+def token(form: Annotated[OAuth2PasswordRequestForm, Depends()], request: Request, db: Annotated[Session, Depends(get_db)]):
+    """OAuth2 form login — lets you use the Authorize button in /docs."""
+    _check_login_rate(request, form.username.lower())
+    user = db.scalar(select(User).where(User.email == form.username.lower()))
+    if not user or not verify_password(form.password, user.password_hash):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Incorrect email or password")
+    return {"access_token": create_access_token(user), "token_type": "bearer"}
+
+
+@router.get("/me", response_model=UserOut)
+def me(user: Annotated[User, Depends(get_current_user)]):
+    return user
+
+
+# ---------------------------------------------------------------- account self-service
+CurrentUser = Annotated[User, Depends(get_current_user)]
+DB = Annotated[Session, Depends(get_db)]
+PASSWORD = Field(min_length=6, max_length=128)
+
+
+class ProfileIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
+@router.patch("/me", response_model=UserOut)
+def update_profile(body: ProfileIn, user: CurrentUser, db: DB):
+    user.name = body.name.strip() or user.name
+    db.commit()
+    return user
+
+
+class PasswordChangeIn(BaseModel):
+    current_password: str = Field(max_length=128)
+    new_password: str = PASSWORD
+
+
+@router.post("/password", response_model=TokenOut)
+def change_password(body: PasswordChangeIn, request: Request, user: CurrentUser, db: DB):
+    """Change the password. Every other signed-in session is signed out; this one gets a fresh token."""
+    limiter.hit(f"password-change:{user.id}", settings.login_attempts_per_account, LOGIN_WINDOW)
+    if not verify_password(body.current_password, user.password_hash):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Your current password is incorrect")
+    if body.new_password == body.current_password:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Choose a password different from the current one")
+    user.password_hash = hash_password(body.new_password)
+    db.commit()
+    limiter.reset(f"password-change:{user.id}")
+    return _token_for(user)
+
+
+class ForgotIn(BaseModel):
+    email: EmailStr
+
+
+FORGOT_REPLY = {"detail": "If an account uses that email, a reset link is on its way. It works once, for "
+                          f"{settings.reset_token_minutes} minutes."}
+
+
+def _reset_email(user: User) -> tuple[str, str]:
+    link = f"{settings.public_url.rstrip('/')}/reset-password#token={create_reset_token(user)}"
+    body = (f"Hi {user.name},\n\nSomeone (hopefully you) asked to reset your SkillForge password. "
+            f"Open this link within {settings.reset_token_minutes} minutes to choose a new one:\n\n{link}\n\n"
+            "The link works once. If you didn't ask for this, ignore this email — your password stays the same.\n")
+    return "Reset your SkillForge password", body
+
+
+@router.post("/forgot", status_code=status.HTTP_202_ACCEPTED)
+def forgot_password(body: ForgotIn, request: Request, background: BackgroundTasks, db: DB):
+    """Email a single-use reset link. Always gives the same answer, so it can't reveal who has an account."""
+    email = body.email.lower()
+    limiter.hit(f"forgot-ip:{client_ip(request)}", settings.password_resets_per_ip, 3600)
+    try:
+        limiter.hit(f"forgot-acct:{email}", settings.password_resets_per_account, 3600)
+    except HTTPException:
+        return FORGOT_REPLY                           # quietly stop mail-bombing one address
+    user = db.scalar(select(User).where(User.email == email))
+    if user is not None:
+        subject, text = _reset_email(user)
+        background.add_task(mailer.send, user.email, subject, text, user.id)
+    return FORGOT_REPLY
+
+
+class ResetIn(BaseModel):
+    token: str = Field(max_length=2000)
+    new_password: str = PASSWORD
+
+
+@router.post("/reset", response_model=TokenOut)
+def reset_password(body: ResetIn, request: Request, db: DB):
+    limiter.hit(f"reset-ip:{client_ip(request)}", settings.login_attempts_per_ip, LOGIN_WINDOW)
+    user = user_from_reset_token(body.token, db)
+    if user is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "This reset link is invalid, expired or already used. Ask for a new one.")
+    user.password_hash = hash_password(body.new_password)
+    db.commit()
+    limiter.reset(f"login-acct:{user.email}")
+    return _token_for(user)
+
+
+USER_TABLES = (QuizAttempt, ProjectSubmission, ProblemProgress, TopicPin, ProjectSkip, LessonNote, Certificate)
+
+
+def _row(obj: Any, skip: tuple[str, ...] = ("id", "user_id")) -> dict[str, Any]:
+    out = {}
+    for col in obj.__table__.columns:
+        if col.name in skip:
+            continue
+        value = getattr(obj, col.name)
+        out[col.name] = value.isoformat() if isinstance(value, datetime) else value
+    return out
+
+
+@router.get("/export")
+def export_data(user: CurrentUser, db: DB):
+    """Everything stored about you, as one JSON file (a GDPR-style data export)."""
+    data: dict[str, Any] = {
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "app": settings.app_name,
+        "profile": {"name": user.name, "email": user.email, "created_at": user.created_at.isoformat()},
+    }
+    for model in USER_TABLES:
+        rows = db.scalars(select(model).where(model.user_id == user.id).order_by(model.id)).all()
+        data[model.__tablename__] = [_row(r) for r in rows]
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
+    return JSONResponse(data, headers={"Content-Disposition": f'attachment; filename="skillforge-export-{stamp}.json"'})
+
+
+class DeleteIn(BaseModel):
+    password: str = Field(max_length=128)
+    confirm: Literal["DELETE"]
+
+
+@router.delete("/me", status_code=status.HTTP_204_NO_CONTENT)
+def delete_account(body: DeleteIn, user: CurrentUser, db: DB):
+    """Permanently delete the account and everything linked to it (progress, notes, certificates)."""
+    limiter.hit(f"password-change:{user.id}", settings.login_attempts_per_account, LOGIN_WINDOW)
+    if not verify_password(body.password, user.password_hash):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Your password is incorrect")
+    for model in USER_TABLES:
+        db.execute(delete(model).where(model.user_id == user.id))
+    db.delete(user)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

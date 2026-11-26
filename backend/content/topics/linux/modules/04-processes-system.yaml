@@ -1,0 +1,1023 @@
+slug: processes-system
+title: Processes, Services & System
+subtitle: Processes and signals, job control, system resources, systemd services and logs, scheduling and packages
+icon: gauge
+color: "#c084fc"
+description: >
+  Understand what is running on a machine and control it: processes, PIDs and states; signals and
+  job control; CPU, memory, disk and load; systemd services and the journal; scheduled jobs with cron
+  and timers; and installing software with package managers.
+outcomes:
+  - Inspect processes with ps, top, pgrep and /proc and explain process states
+  - Send the right signal and manage foreground/background jobs
+  - Read load average, memory and disk usage correctly
+  - Manage services with systemctl and read logs with journalctl
+  - Schedule jobs with cron syntax and systemd timers; manage packages with apt/dnf
+
+sections:
+  - slug: processes
+    title: Processes & PIDs
+    summary: What a process is, fork/exec, PIDs and PPIDs, process states, ps, top, pgrep and /proc.
+    minutes: 22
+    content: |
+      # Processes & PIDs ⚙️
+
+      ```definition
+      A **process** is a running instance of a program, with its own memory, open files, environment
+      and a unique **PID**. New processes are created when an existing one **forks** (copies itself)
+      and the child **execs** a new program — so every process has a parent (**PPID**), all the way up
+      to **PID 1** (`systemd` or `init`), the ancestor of everything.
+      ```
+
+      ```diagram
+      graph TD
+        I["PID 1 systemd"] --> S["sshd"]
+        S --> B["bash (your login)"]
+        B --> P["python app.py"]
+        B --> G["grep ERROR (pipeline)"]
+        I --> N["nginx master"] --> W1["nginx worker"]
+        N --> W2["nginx worker"]
+      ```
+
+      ```bash-run
+      echo "this shell: PID $$, parent $PPID"
+      sleep 30 &                       # start a background child
+      echo "child sleep: PID $!"
+      ps -o pid,ppid,stat,etime,cmd -p $$,$!
+      echo "--- all processes (BSD style):"
+      ps aux | head -n 5
+      kill $!
+      ```
+
+      ## ps cheat-sheet
+
+      | Command | Shows |
+      |---|---|
+      | `ps aux` | every process, BSD style: USER PID %CPU %MEM VSZ RSS TTY STAT START TIME COMMAND |
+      | `ps -ef` | every process, UNIX style with PPID |
+      | `ps -eo pid,ppid,user,%cpu,%mem,cmd --sort=-%cpu` | custom columns, sorted |
+      | `ps -p 1234 -o etime=` | how long PID 1234 has been running |
+      | `pgrep -a nginx` / `pgrep -x name` | PIDs by name (`-x` exact) |
+      | `pstree -p` | the tree with PIDs |
+      | `top` / `htop` | live view (`P` sort CPU, `M` memory, `k` kill, `q` quit) |
+
+      ## Process states (the STAT column)
+
+      | Code | State |
+      |---|---|
+      | `R` | running or runnable |
+      | `S` | sleeping (waiting for an event) — most processes |
+      | `D` | uninterruptible sleep (usually disk/NFS I/O) |
+      | `T` | stopped (Ctrl+Z or SIGSTOP) |
+      | `Z` | **zombie**: finished, but the parent hasn't collected its exit status |
+      | `+` `s` `<` `N` | foreground group, session leader, high/low priority |
+
+      ## /proc — the kernel's view
+
+      ```bash-run
+      sleep 60 & pid=$!
+      echo "cmdline: $(tr '\0' ' ' < /proc/$pid/cmdline)"
+      grep -E '^(Name|State|PPid|VmRSS)' /proc/$pid/status
+      ls -l /proc/$pid/cwd
+      kill $pid
+      ```
+
+      ## Priorities
+
+      `nice -n 10 cmd` starts a command with lower priority (niceness −20 = highest … 19 = lowest);
+      `renice -n 5 -p PID` changes a running one. Only root can raise priority.
+
+      ```check
+      Q: A process shows state Z in ps. What does that mean?
+      - It's using too much CPU
+      * It has exited but its parent hasn't read its exit status yet
+      - It's stopped with Ctrl+Z
+      - It's waiting on disk I/O
+      > Zombies hold only a process-table entry; fix the parent.
+      ```
+
+    quiz:
+      - q: "PID 1 on a modern Linux system is usually..."
+        options: ["bash", "systemd (or init)", "the kernel", "sshd"]
+        answer: 1
+        explain: "Ancestor of all processes."
+      - q: "New processes are created by..."
+        options: ["fork then exec", "copy and paste", "the shell only", "cron"]
+        answer: 0
+        explain: "Fork copies, exec replaces the program."
+      - q: "`$!` in bash holds..."
+        options: ["The last exit status", "The PID of the last background job", "The shell's PID", "The parent's PID"]
+        answer: 1
+        explain: "$$ is the shell's PID."
+      - q: "Which ps invocation shows the PPID column?"
+        options: ["ps aux", "ps -ef", "ps -x", "ps -a"]
+        answer: 1
+        explain: "UNIX style."
+      - q: "STAT S means..."
+        options: ["Stopped", "Sleeping", "Swapped", "Zombie"]
+        answer: 1
+        explain: "Waiting for an event."
+      - q: "STAT T means..."
+        options: ["Terminated", "Stopped (e.g. Ctrl+Z)", "Thread", "Timer"]
+        answer: 1
+        explain: "Resume with fg/bg or SIGCONT."
+      - q: "Find PIDs of processes named exactly nginx..."
+        options: ["pgrep -x nginx", "ps nginx", "pidof -a", "grep nginx /proc"]
+        answer: 0
+        explain: "-x exact name."
+      - q: "Start a CPU-heavy job with lower priority..."
+        options: ["nice -n 10 job", "renice job", "sudo job", "low job"]
+        answer: 0
+        explain: "Positive niceness = lower priority."
+      - q: "In top, which key sorts by memory?"
+        options: ["P", "M", "T", "S"]
+        answer: 1
+        explain: "P = CPU."
+      - q: "/proc/<pid>/status contains..."
+        options: ["The program's source", "Name, state, PPid, memory usage and more", "Log files", "Nothing"]
+        answer: 1
+        explain: "Live kernel data."
+
+  - slug: signals-jobs
+    title: Signals & Job Control
+    summary: SIGTERM vs SIGKILL, kill/pkill/killall, Ctrl+C/Ctrl+Z, &, jobs, fg, bg, nohup and disown.
+    minutes: 20
+    content: |
+      # Signals & job control 📶
+
+      ```definition
+      A **signal** is a small asynchronous notification sent to a process. The process can **catch**
+      most signals and react (clean up, reload config) — except **SIGKILL (9)** and **SIGSTOP**, which the
+      kernel enforces immediately. `kill` sends signals (despite its name, not always to kill).
+      ```
+
+      | Signal | Number | Default | Typical use |
+      |---|---|---|---|
+      | `SIGTERM` | 15 | terminate | **polite** stop request — the default for `kill` |
+      | `SIGINT` | 2 | terminate | Ctrl+C |
+      | `SIGHUP` | 1 | terminate | terminal closed; daemons often **reload config** |
+      | `SIGKILL` | 9 | kill (uncatchable) | last resort — no cleanup happens |
+      | `SIGSTOP` / `SIGTSTP` | 19 / 20 | stop | pause (Ctrl+Z sends TSTP) |
+      | `SIGCONT` | 18 | continue | resume |
+      | `SIGUSR1/2` | 10 / 12 | terminate | app-defined (e.g. reopen logs) |
+
+      ```bash-run
+      sleep 100 & pid=$!
+      kill -0 $pid && echo "kill -0: process $pid exists"      # signal 0 = just check
+      kill -STOP $pid; ps -o pid,stat,cmd -p $pid
+      kill -CONT $pid; ps -o pid,stat,cmd -p $pid
+      kill $pid                                                 # SIGTERM
+      wait $pid; echo "exit status $? = 128 + 15 (killed by SIGTERM)"
+      kill -l | head -n 3
+      ```
+
+      ```steps
+      ## 1. Ask nicely
+      `kill PID` (SIGTERM) lets the program save state and close connections.
+      ## 2. Wait a few seconds
+      Check with `kill -0 PID` or `ps -p PID`.
+      ## 3. Force only if needed
+      `kill -9 PID` — no cleanup, may leave temp files, locks or corrupt data.
+      ```
+
+      ## Killing by name
+
+      | Command | Does |
+      |---|---|
+      | `pkill -x name` | signal processes with that exact name |
+      | `pkill -f 'python app.py'` | match the full command line |
+      | `killall name` | signal all processes with that name |
+      | `pkill -HUP nginx` | reload nginx |
+
+      ## Job control in your shell
+
+      ```text
+      $ long_task             # running in the foreground
+      ^Z                      # Ctrl+Z → stopped
+      [1]+  Stopped   long_task
+      $ bg                    # continue it in the background
+      $ jobs                  # list jobs
+      [1]+  Running   long_task &
+      $ fg %1                 # bring job 1 back to the foreground
+      ```
+
+      ```bash-run
+      sleep 3 & sleep 4 &
+      jobs -l
+      wait                     # wait for all background jobs
+      echo "all jobs finished"
+      ```
+
+      ## Surviving logout
+
+      Background jobs receive **SIGHUP** when the terminal closes. Use `nohup cmd > out.log 2>&1 &`,
+      `disown` an already running job, or — better for anything long-lived — run it under `tmux`/`screen`
+      or as a **systemd service**.
+
+      ```check
+      Q: Which signal should you try FIRST to stop a misbehaving service?
+      * SIGTERM (kill PID)
+      - SIGKILL (kill -9 PID)
+      - SIGSTOP
+      - SIGCONT
+      > Give it a chance to clean up; SIGKILL is the last resort.
+      ```
+
+    quiz:
+      - q: "The default signal sent by `kill PID` is..."
+        options: ["SIGKILL", "SIGTERM", "SIGHUP", "SIGINT"]
+        answer: 1
+        explain: "15."
+      - q: "Which signal cannot be caught or ignored?"
+        options: ["SIGTERM", "SIGKILL", "SIGHUP", "SIGINT"]
+        answer: 1
+        explain: "Also SIGSTOP."
+      - q: "Ctrl+C sends..."
+        options: ["SIGTERM", "SIGINT", "SIGKILL", "SIGTSTP"]
+        answer: 1
+        explain: "Interrupt."
+      - q: "Many daemons reload their configuration on..."
+        options: ["SIGHUP", "SIGKILL", "SIGSTOP", "SIGCHLD"]
+        answer: 0
+        explain: "e.g. pkill -HUP nginx."
+      - q: "`kill -0 PID` does what?"
+        options: ["Kills it", "Checks whether the process exists (sends nothing)", "Pauses it", "Restarts it"]
+        answer: 1
+        explain: "Useful in scripts."
+      - q: "Resume a stopped job in the background..."
+        options: ["fg", "bg", "jobs", "nohup"]
+        answer: 1
+        explain: "fg brings it to the foreground."
+      - q: "A process killed by SIGTERM reports exit status..."
+        options: ["15", "143 (128 + 15)", "0", "1"]
+        answer: 1
+        explain: "128 + signal number."
+      - q: "Match processes by their full command line..."
+        options: ["pkill -x", "pkill -f", "killall -c", "kill -n"]
+        answer: 1
+        explain: "-f = full."
+      - q: "Keep a command running after logging out..."
+        options: ["cmd &", "nohup cmd &", "fg cmd", "kill -0 cmd"]
+        answer: 1
+        explain: "Ignores SIGHUP (or use tmux/systemd)."
+      - q: "Why avoid kill -9 as a first choice?"
+        options: ["It's slow", "The program gets no chance to clean up", "It needs root", "It doesn't work"]
+        answer: 1
+        explain: "Possible corruption, stale locks."
+
+  - slug: system-resources
+    title: CPU, Memory, Disk & Load
+    summary: uname, uptime and load average, free and available memory, df vs du, lscpu and nproc.
+    minutes: 22
+    content: |
+      # CPU, memory, disk & load 📈
+
+      ```definition
+      **Load average** is the average number of processes that are running **or waiting** to run (and in
+      Linux, also in uninterruptible I/O wait) over the last **1, 5 and 15 minutes**. Compare it to the
+      number of CPU cores: load ≈ cores means fully busy; consistently above means work is queueing.
+      ```
+
+      ```bash-run
+      uname -a
+      echo "cores: $(nproc)"
+      echo "uptime/load: $(cat /proc/loadavg)"
+      free -h
+      df -h / | tail -n 1
+      ```
+
+      ```chart
+      {"type": "line", "title": "Load average on a 4-core server during a traffic spike", "x": ["09:00", "09:05", "09:10", "09:15", "09:20", "09:25", "09:30"], "yLabel": "load", "series": [{"name": "1-min", "data": [1.2, 3.8, 7.5, 6.9, 3.1, 1.5, 1.1]}, {"name": "15-min", "data": [1.0, 1.4, 2.6, 3.7, 3.9, 3.5, 2.9]}, {"name": "cores", "data": [4, 4, 4, 4, 4, 4, 4]}], "note": "1-min reacts quickly; 15-min shows the trend. Above the cores line = queueing."}
+      ```
+
+      ## Memory: "free" isn't what you think
+
+      ```definition
+      Linux uses spare RAM as **page cache** for files, so `free` is often small — that's good. The
+      number that matters is **available**: memory that can be given to programs without swapping
+      (free + reclaimable cache). Heavy **swap** activity (see `vmstat 1`, columns si/so) means real
+      memory pressure.
+      ```
+
+      ```bash-run
+      grep -E '^(MemTotal|MemFree|MemAvailable|Cached|SwapTotal):' /proc/meminfo
+      awk '/MemTotal/ {t=$2} /MemAvailable/ {a=$2} END { printf "used: %.0f%%\n", (t-a)*100/t }' /proc/meminfo
+      ```
+
+      ## Disk: df vs du
+
+      | Command | Answers |
+      |---|---|
+      | `df -h` | how full is each **filesystem**? |
+      | `df -i` | how many **inodes** are used (millions of tiny files can fill these first) |
+      | `du -sh dir` | how much space does this **directory tree** use? |
+      | `du -h --max-depth=1 / \| sort -h` | which top-level dirs are biggest |
+      | `ncdu` | interactive du (if installed) |
+
+      ```bash-run
+      mkdir -p data/{logs,cache,img}
+      head -c 300000 /dev/zero > data/logs/app.log
+      head -c 50000 /dev/zero > data/cache/c.bin
+      head -c 120000 /dev/zero > data/img/a.png
+      du -sh data
+      du -sk data/* | sort -rn
+      df -P . | awk 'NR==2 {print "this filesystem is", $5, "full"}'
+      ```
+
+      ```tip
+      If `df` says the disk is full but `du` can't find the space, a process probably still holds a
+      **deleted** file open (often a log). `lsof +L1` lists them; restarting that process frees the space.
+      ```
+
+      ```check
+      Q: An 8-core server has load average 2.1 1.9 2.0. Is the CPU saturated?
+      - Yes, load is above 1
+      * No — it's well below the 8 cores available
+      - Only the 1-minute value matters
+      - Load can't be compared to cores
+      > Compare load to the number of cores.
+      ```
+
+    quiz:
+      - q: "Load average counts processes that are..."
+        options: ["Sleeping", "Running or waiting to run (incl. uninterruptible I/O)", "Zombies only", "Stopped"]
+        answer: 1
+        explain: "Runnable + D state on Linux."
+      - q: "The three load numbers are averages over..."
+        options: ["1, 5, 15 seconds", "1, 5, 15 minutes", "1, 10, 60 minutes", "Hours"]
+        answer: 1
+        explain: "Short, medium, long trend."
+      - q: "A load of 4.0 on a 4-core machine means..."
+        options: ["Idle", "Roughly fully utilised", "Badly overloaded", "Broken"]
+        answer: 1
+        explain: "Compare to cores."
+      - q: "Which memory figure best tells you how much RAM programs can still use?"
+        options: ["free", "available", "cached", "total"]
+        answer: 1
+        explain: "Includes reclaimable cache."
+      - q: "Why is 'free' memory often low on a healthy Linux box?"
+        options: ["Memory leak", "Spare RAM is used as page cache", "Swap is broken", "Kernel bug"]
+        answer: 1
+        explain: "Unused RAM is wasted RAM."
+      - q: "df answers..."
+        options: ["Size of a directory", "How full each filesystem is", "Memory usage", "Inode of a file"]
+        answer: 1
+        explain: "du measures directories."
+      - q: "A disk has free space but you can't create files. Check..."
+        options: ["df -i (inodes)", "free -h", "uptime", "nproc"]
+        answer: 0
+        explain: "Inodes can run out."
+      - q: "Number of CPU cores..."
+        options: ["nproc", "ncpu", "cores", "top -c"]
+        answer: 0
+        explain: "Also lscpu."
+      - q: "Find the biggest subdirectories of /var..."
+        options: ["df -h /var", "du -sh /var/* | sort -h", "ls -S /var", "free /var"]
+        answer: 1
+        explain: "du + sort -h."
+      - q: "df shows full but du can't find the space. Likely cause?"
+        options: ["Bad disk", "A deleted file still held open by a process", "Too many inodes", "Swap"]
+        answer: 1
+        explain: "lsof +L1."
+
+  - slug: services-systemd
+    title: Services, systemd & Logs
+    summary: systemctl, unit files, enabling at boot, restart policies, journalctl filters and classic log files.
+    minutes: 24
+    content: |
+      # Services, systemd & logs 🛠️
+
+      ```definition
+      **systemd** is the init system (PID 1) on most distros. It starts and supervises **units**:
+      `.service` (daemons), `.timer` (schedules), `.socket`, `.mount`, `.target` (groups of units).
+      **`systemctl`** controls units; **`journalctl`** reads the **journal**, systemd's central log of
+      everything units print to stdout/stderr.
+      ```
+
+      | Command | Does |
+      |---|---|
+      | `systemctl status nginx` | state, PID, memory, last log lines |
+      | `systemctl start / stop / restart nginx` | control now |
+      | `systemctl reload nginx` | reload config without dropping connections |
+      | `systemctl enable --now nginx` | start at boot **and** now |
+      | `systemctl disable nginx` | don't start at boot |
+      | `systemctl is-active / is-enabled nginx` | script-friendly checks |
+      | `systemctl list-units --type=service --failed` | what's broken |
+      | `systemctl daemon-reload` | re-read unit files after editing them |
+      | `systemctl edit nginx` | create an override drop-in |
+
+      ## A unit file for your own app
+
+      ```ini
+      # /etc/systemd/system/myapp.service
+      [Unit]
+      Description=My web app
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      User=myapp
+      WorkingDirectory=/opt/myapp
+      EnvironmentFile=/etc/myapp/env
+      ExecStart=/opt/myapp/venv/bin/gunicorn app:app --bind 0.0.0.0:8000
+      Restart=on-failure
+      RestartSec=5
+
+      [Install]
+      WantedBy=multi-user.target
+      ```
+
+      ```steps
+      ## 1. Write the unit
+      Put it in `/etc/systemd/system/myapp.service`.
+      ## 2. Reload systemd
+      `sudo systemctl daemon-reload`
+      ## 3. Start and enable
+      `sudo systemctl enable --now myapp`
+      ## 4. Verify
+      `systemctl status myapp` and `journalctl -u myapp -f`
+      ```
+
+      ## journalctl filters
+
+      ```text
+      journalctl -u nginx                 # one unit
+      journalctl -u nginx -f              # follow (like tail -f)
+      journalctl -u nginx --since "1 hour ago"
+      journalctl -p err -b                # errors and worse since the last boot
+      journalctl -n 50 --no-pager         # last 50 lines, no pager (scripts)
+      journalctl -o json-pretty -n 1      # structured output
+      ```
+
+      ## Classic log files
+
+      | File | Contents |
+      |---|---|
+      | `/var/log/syslog` or `/var/log/messages` | general system log |
+      | `/var/log/auth.log` or `/var/log/secure` | logins, sudo, ssh |
+      | `/var/log/kern.log`, `dmesg` | kernel messages |
+      | `/var/log/<app>/` | app logs (nginx, postgres…) |
+
+      `logrotate` (configured in `/etc/logrotate.d/`) rotates, compresses and deletes old logs.
+
+      ```bash-run
+      # This sandbox doesn't run systemd, but here is how you'd parse a unit file with standard tools:
+      cat > myapp.service <<'EOF'
+      [Service]
+      ExecStart=/opt/myapp/bin/server --port 8000
+      Restart=on-failure
+      EOF
+      awk -F= '/^ExecStart=/ { print "will run:", $2 }' myapp.service
+      grep -q '^Restart=' myapp.service && echo "restart policy is set ✓"
+      ```
+
+      ```check
+      Q: You edited /etc/systemd/system/myapp.service. What must you run before restarting it?
+      - systemctl enable myapp
+      * systemctl daemon-reload
+      - journalctl -u myapp
+      - systemctl reload-all
+      > systemd caches unit files until you reload them.
+      ```
+
+    quiz:
+      - q: "Start nginx now AND at every boot..."
+        options: ["systemctl start nginx", "systemctl enable --now nginx", "systemctl boot nginx", "service nginx on"]
+        answer: 1
+        explain: "enable + --now."
+      - q: "Follow the logs of the myapp unit..."
+        options: ["tail -f myapp", "journalctl -u myapp -f", "systemctl logs myapp", "dmesg -u myapp"]
+        answer: 1
+        explain: "-u unit, -f follow."
+      - q: "After editing a unit file you must run..."
+        options: ["systemctl daemon-reload", "reboot", "journalctl --flush", "nothing"]
+        answer: 0
+        explain: "Re-read unit files."
+      - q: "Restart=on-failure means..."
+        options: ["Never restart", "Restart when the process exits with an error or is killed", "Restart every minute", "Restart on boot only"]
+        answer: 1
+        explain: "Self-healing."
+      - q: "`systemctl reload` differs from restart by..."
+        options: ["Nothing", "Asking the service to re-read config without a full stop", "Rebooting", "Being slower"]
+        answer: 1
+        explain: "If the service supports it."
+      - q: "Show only errors since the last boot..."
+        options: ["journalctl -p err -b", "journalctl -e", "dmesg -err", "systemctl --errors"]
+        answer: 0
+        explain: "-p priority, -b boot."
+      - q: "WantedBy=multi-user.target in [Install] controls..."
+        options: ["Which user runs it", "Which target pulls it in when enabled", "The log level", "Dependencies on network"]
+        answer: 1
+        explain: "Boot integration."
+      - q: "Login attempts and sudo usage are logged in..."
+        options: ["/var/log/auth.log (or secure)", "/var/log/kern.log", "/etc/passwd", "/tmp/log"]
+        answer: 0
+        explain: "Auth log."
+      - q: "Which tool rotates and compresses old log files?"
+        options: ["logrotate", "journald only", "gzip -r", "cron"]
+        answer: 0
+        explain: "/etc/logrotate.d."
+      - q: "List failed units..."
+        options: ["systemctl --failed", "journalctl --failed", "ps --failed", "systemctl errors"]
+        answer: 0
+        explain: "list-units --failed."
+
+  - slug: scheduling
+    title: "Scheduling: cron, at & timers"
+    summary: The five cron fields, crontab, environment gotchas, one-off jobs with at, and systemd timers.
+    minutes: 22
+    content: |
+      # Scheduling: cron, at & systemd timers ⏰
+
+      ```definition
+      **cron** runs commands on a schedule. Each user has a **crontab** (edit with `crontab -e`, list with
+      `crontab -l`); system jobs live in `/etc/crontab` and `/etc/cron.d/`. A crontab line is **five
+      time fields** followed by the command: `minute hour day-of-month month day-of-week command`.
+      ```
+
+      ```text
+      ┌───────────── minute        0-59
+      │ ┌─────────── hour          0-23
+      │ │ ┌───────── day of month  1-31
+      │ │ │ ┌─────── month         1-12 (or jan-dec)
+      │ │ │ │ ┌───── day of week   0-7  (0 and 7 = Sunday, or sun-sat)
+      │ │ │ │ │
+      * * * * *  command to run
+      ```
+
+      | Schedule | Meaning |
+      |---|---|
+      | `*/5 * * * *` | every 5 minutes |
+      | `0 * * * *` | at minute 0 of every hour |
+      | `30 2 * * *` | daily at 02:30 |
+      | `0 9 * * 1-5` | 09:00 Monday–Friday |
+      | `0 0 1 * *` | midnight on the 1st of each month |
+      | `15 14 1,15 * *` | 14:15 on the 1st and 15th |
+      | `@reboot` / `@daily` / `@hourly` | shortcuts |
+
+      ```bash-run
+      line='30 2 * * 1-5 /usr/local/bin/backup.sh >> /var/log/backup.log 2>&1'
+      read -r min hour dom mon dow cmd <<< "$line"
+      echo "minute=$min hour=$hour day-of-month=$dom month=$mon day-of-week=$dow"
+      echo "command=$cmd"
+      echo "--- validate a crontab: every line needs 5 time fields + a command"
+      printf '%s\n' "$line" "*/10 * * * * /usr/bin/true" "0 3 * *" | awk 'NF < 6 { print "INVALID:", $0; next } { print "ok:", $1, $2, $3, $4, $5 }'
+      ```
+
+      ## Cron gotchas
+
+      ```warning
+      Cron runs with a **minimal environment**: a short `PATH`, no `~/.bashrc`, `sh` as the shell, and
+      the home directory as the working directory. Use **absolute paths**, set `PATH=` / `SHELL=/bin/bash`
+      at the top of the crontab, and **redirect output** to a log (`>> file 2>&1`) — otherwise output is
+      mailed or lost. In crontabs, `%` must be escaped as `\%` (e.g. inside `date +\%F`).
+      ```
+
+      ## One-off jobs with at
+
+      ```text
+      echo "/usr/local/bin/report.sh" | at 23:00
+      at now + 2 hours < job.sh
+      atq                         # list pending jobs
+      atrm 3                      # remove job 3
+      ```
+
+      ## systemd timers — the modern alternative
+
+      ```ini
+      # /etc/systemd/system/backup.timer   (runs backup.service)
+      [Timer]
+      OnCalendar=*-*-* 02:30:00
+      Persistent=true          # run missed jobs after downtime
+      RandomizedDelaySec=300
+
+      [Install]
+      WantedBy=timers.target
+      ```
+
+      | | cron | systemd timer |
+      |---|---|---|
+      | Setup | one line | service + timer files |
+      | Logs | you redirect them | automatic in the journal |
+      | Missed runs (machine off) | skipped | `Persistent=true` catches up |
+      | Dependencies, resource limits | ❌ | ✅ |
+      | List next runs | ❌ | `systemctl list-timers` |
+
+      ```check
+      Q: Which cron line runs a job every Monday at 07:15?
+      - 7 15 * * 1
+      * 15 7 * * 1
+      - 15 7 1 * *
+      - * 7 15 * 1
+      > Minute first, then hour; day-of-week 1 = Monday.
+      ```
+
+    quiz:
+      - q: "The first cron field is..."
+        options: ["Hour", "Minute", "Day of week", "Month"]
+        answer: 1
+        explain: "minute hour dom month dow."
+      - q: "`*/15 * * * *` runs..."
+        options: ["At minute 15 only", "Every 15 minutes", "15 times a day", "Every 15 hours"]
+        answer: 1
+        explain: "Step values."
+      - q: "Edit your own crontab..."
+        options: ["vi /etc/crontab", "crontab -e", "cron --edit", "at -e"]
+        answer: 1
+        explain: "crontab -l lists."
+      - q: "`0 9 * * 1-5` runs..."
+        options: ["Every 9 minutes", "09:00 on weekdays", "9th of every month", "Every hour"]
+        answer: 1
+        explain: "dow 1-5."
+      - q: "Why do scripts that work in your terminal fail under cron?"
+        options: ["cron is buggy", "Minimal environment: different PATH, no .bashrc, different cwd", "cron can't run bash", "Permissions always"]
+        answer: 1
+        explain: "Use absolute paths."
+      - q: "In a crontab, a literal % must be written as..."
+        options: ["%%", "\\%", "%%%", "'%'"]
+        answer: 1
+        explain: "% means newline in crontab."
+      - q: "Run a job once at 23:00 today..."
+        options: ["cron", "at 23:00", "sleep 23", "systemctl 23:00"]
+        answer: 1
+        explain: "at."
+      - q: "An advantage of systemd timers over cron?"
+        options: ["Fewer files", "Logging in the journal and catching up missed runs", "Works without systemd", "Shorter syntax"]
+        answer: 1
+        explain: "Persistent=true."
+      - q: "Day-of-week values 0 and 7 both mean..."
+        options: ["Monday", "Sunday", "Saturday", "Invalid"]
+        answer: 1
+        explain: "Either works."
+      - q: "List upcoming systemd timer runs..."
+        options: ["systemctl list-timers", "crontab -l", "atq", "journalctl -t"]
+        answer: 0
+        explain: "Shows next and last run."
+
+  - slug: package-management
+    title: Package Management
+    summary: apt and dnf workflows, repositories, searching and inspecting packages, and other install methods.
+    minutes: 16
+    content: |
+      # Package management 📦
+
+      ```definition
+      A **package manager** installs software from **repositories** (trusted, signed collections of
+      packages), resolves **dependencies**, and handles upgrades and removal. `apt` (Debian/Ubuntu) and
+      `dnf` (Fedora/RHEL) are the big two; under them `dpkg` and `rpm` handle individual package files.
+      ```
+
+      | Task | Debian / Ubuntu | Fedora / RHEL |
+      |---|---|---|
+      | refresh package lists | `sudo apt update` | (automatic) `dnf check-update` |
+      | install | `sudo apt install nginx` | `sudo dnf install nginx` |
+      | upgrade everything | `sudo apt upgrade` | `sudo dnf upgrade` |
+      | remove | `sudo apt remove nginx` (`purge` = + config) | `sudo dnf remove nginx` |
+      | search | `apt search nginx` | `dnf search nginx` |
+      | info | `apt show nginx` | `dnf info nginx` |
+      | which package owns a file | `dpkg -S /usr/bin/curl` | `rpm -qf /usr/bin/curl` |
+      | list files of a package | `dpkg -L curl` | `rpm -ql curl` |
+      | list upgradable | `apt list --upgradable` | `dnf check-update` |
+      | clean up unused deps | `sudo apt autoremove` | `sudo dnf autoremove` |
+
+      ```bash-run
+      dpkg -S "$(command -v tar)"                    # which package installed tar?
+      dpkg -l | awk '/^ii/ {n++} END {print n, "packages installed"}'
+      dpkg -L coreutils | grep '/bin/' | head -n 5
+      apt-cache policy bash 2>/dev/null | head -n 3
+      ```
+
+      ```warning
+      `apt update` only refreshes the **list** of available versions; `apt upgrade` actually installs
+      them. Always run `update` first. In Dockerfiles combine them in one `RUN` and delete
+      `/var/lib/apt/lists/*` afterwards to keep images small.
+      ```
+
+      ## Other ways software arrives
+
+      | Method | Notes |
+      |---|---|
+      | `snap`, `flatpak` | sandboxed, bundled dependencies, auto-update |
+      | language managers | `pip`, `npm`, `cargo` — prefer per-project environments, never `sudo pip` |
+      | static binaries / tarballs | put in `/usr/local/bin` or `/opt` |
+      | build from source | `./configure && make && sudo make install` → `/usr/local` |
+      | containers | ship the app with its own userland |
+
+      ```check
+      Q: Which command tells you which package installed /usr/bin/ssh on Ubuntu?
+      - apt show /usr/bin/ssh
+      * dpkg -S /usr/bin/ssh
+      - which -p ssh
+      - rpm -qf ssh
+      > dpkg -S searches installed files (rpm -qf on RHEL).
+      ```
+
+    quiz:
+      - q: "`apt update` does what?"
+        options: ["Upgrades all packages", "Refreshes the list of available packages", "Updates apt itself only", "Removes old packages"]
+        answer: 1
+        explain: "Then apt upgrade."
+      - q: "Fedora/RHEL's package manager is..."
+        options: ["apt", "dnf", "pacman", "apk"]
+        answer: 1
+        explain: "Formerly yum."
+      - q: "`apt purge pkg` differs from remove by..."
+        options: ["Nothing", "Also deleting configuration files", "Keeping the binary", "Being faster"]
+        answer: 1
+        explain: "Clean removal."
+      - q: "Find which package owns /usr/bin/curl on Debian..."
+        options: ["dpkg -S /usr/bin/curl", "apt find curl", "dpkg -L curl", "which curl"]
+        answer: 0
+        explain: "dpkg -L lists files of a package."
+      - q: "Remove dependencies no longer needed..."
+        options: ["apt autoremove", "apt clean", "apt purge", "apt prune"]
+        answer: 0
+        explain: "Same in dnf."
+      - q: "Repositories are trusted because..."
+        options: ["They're fast", "Packages are signed and keys are verified", "They're on HTTPS only", "They're local"]
+        answer: 1
+        explain: "GPG signatures."
+      - q: "Why avoid `sudo pip install`?"
+        options: ["It's slow", "It can break system packages; use virtual environments", "pip needs no sudo ever", "It's illegal"]
+        answer: 1
+        explain: "Conflicts with the OS."
+      - q: "Software built from source is usually installed under..."
+        options: ["/usr", "/usr/local", "/etc", "/proc"]
+        answer: 1
+        explain: "Separate from packages."
+      - q: "In a Dockerfile, why delete /var/lib/apt/lists/* after installing?"
+        options: ["Security", "To keep the image smaller", "apt requires it", "To force updates"]
+        answer: 1
+        explain: "Lists aren't needed at runtime."
+      - q: "List packages with available upgrades on Ubuntu..."
+        options: ["apt list --upgradable", "apt show --new", "dpkg -u", "apt check"]
+        answer: 0
+        explain: "Run apt update first."
+
+project:
+  title: System Inspector
+  summary: Control processes, read memory/load/disk data, measure directories, write cron lines and parse package lists.
+  deliverable: Upload `sysinfo.sh`.
+  entrypoint: sysinfo.sh
+  pass_mark: 70
+  starter: |
+    #!/usr/bin/env bash
+    # Module 5 — System Inspector. Replace each `:` with the command(s) that do the job.
+
+    # 1. Send SIGTERM to every process whose name is EXACTLY $1.
+    stop_process() {
+      :
+    }
+
+    # 2. Print "yes" if a process named exactly $1 is running, otherwise "no".
+    is_running() {
+      :
+    }
+
+    # 3. Print the parent PID of process $1 (just the number).
+    parent_pid() {
+      :
+    }
+
+    # 4. From a /proc/meminfo-format file $1, print the used-memory percentage as an integer
+    #    (rounded down): (MemTotal - MemAvailable) * 100 / MemTotal.
+    mem_used_percent() {
+      :
+    }
+
+    # 5. From a /proc/loadavg-format file $1 and a core count $2, print OK if the 1-minute load is
+    #    below the core count, otherwise HIGH.
+    load_status() {
+      :
+    }
+
+    # 6. From a file $1 containing `df -P` output, print the Use% of mount point $2 as a bare
+    #    number (e.g. 42). Print nothing if the mount point isn't listed.
+    disk_usage_percent() {
+      :
+    }
+
+    # 7. Print the $2 largest entries directly inside directory $1 as "KIB PATH", biggest first
+    #    (sizes from du in KiB).
+    biggest_entries() {
+      :
+    }
+
+    # 8. Print a crontab line that runs command $2 every $1 minutes.
+    cron_every_minutes() {
+      :
+    }
+
+    # 9. Print a crontab line that runs command $3 every day at hour $1 and minute $2
+    #    (numbers without leading zeros are fine, e.g. "30 2 * * * cmd").
+    cron_daily() {
+      :
+    }
+
+    # 10. From a file $1 containing `apt list --upgradable` output, print the number of upgradable
+    #     packages (ignore the "Listing..." header and blank lines).
+    upgradable_count() {
+      :
+    }
+  brief: |
+    ## 🩺 The mission
+
+    Build the core of a server health inspector. Some functions act on **live processes** (the grader
+    starts throwaway processes with unique names), others parse **fixture files** in the exact formats
+    of `/proc/meminfo`, `/proc/loadavg`, `df -P` and `apt list --upgradable`, so results are deterministic.
+
+    ```bash
+    source sysinfo.sh
+    is_running sshd                     # yes
+    mem_used_percent /proc/meminfo      # 37
+    load_status /proc/loadavg "$(nproc)"
+    disk_usage_percent <(df -P) /
+    cron_daily 2 30 /usr/local/bin/backup.sh
+    ```
+
+    Hints: `pgrep -x` / `pkill -x`; `ps -o ppid= -p`; awk is ideal for the file parsing (it can compare
+    floating-point numbers); `du -sk dir/*`; `sort -rn`.
+
+    Pass mark **70**.
+  criteria:
+    - id: stop
+      title: "stop_process sends SIGTERM by exact name"
+      type: unit
+      category: Processes
+      points: 10
+      tests: |
+        import os, pathlib, random, shutil, subprocess, time
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "sysinfo.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        def test_stop(tmp_path):
+            name = f"skw{random.randint(10000, 99999)}"
+            exe = tmp_path / name; shutil.copy("/bin/sleep", exe)
+            other = tmp_path / (name + "x"); shutil.copy("/bin/sleep", other)
+            p1 = subprocess.Popen([str(exe), "60"]); p2 = subprocess.Popen([str(exe), "60"]); p3 = subprocess.Popen([str(other), "60"])
+            try:
+                time.sleep(0.2)
+                sh("stop_process", name)
+                assert p1.wait(timeout=5) == -15 and p2.wait(timeout=5) == -15
+                time.sleep(0.2)
+                assert p3.poll() is None
+            finally:
+                for p in (p1, p2, p3):
+                    p.kill()
+    - id: running
+      title: "is_running"
+      type: unit
+      category: Processes
+      points: 10
+      tests: |
+        import os, pathlib, random, shutil, subprocess, time
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "sysinfo.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        def test_running(tmp_path):
+            name = f"skr{random.randint(10000, 99999)}"
+            exe = tmp_path / name; shutil.copy("/bin/sleep", exe)
+            assert sh("is_running", name).stdout.strip() == "no"
+            p = subprocess.Popen([str(exe), "60"])
+            try:
+                time.sleep(0.2)
+                assert sh("is_running", name).stdout.strip() == "yes"
+                assert sh("is_running", name[:-1]).stdout.strip() == "no"
+            finally:
+                p.kill()
+    - id: ppid
+      title: "parent_pid"
+      type: unit
+      category: Processes
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "sysinfo.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        def test_ppid():
+            p = subprocess.Popen(["sleep", "30"])
+            try:
+                assert sh("parent_pid", str(p.pid)).stdout.strip() == str(os.getpid())
+            finally:
+                p.kill()
+    - id: mem
+      title: "mem_used_percent from meminfo"
+      type: unit
+      category: Resources
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "sysinfo.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        def meminfo(total, free, avail):
+            return f"MemTotal:       {total} kB\nMemFree:        {free} kB\nMemAvailable:   {avail} kB\nBuffers:          123 kB\nCached:          5000 kB\nSwapTotal:      0 kB\n"
+        def test_mem(tmp_path):
+            f = tmp_path / "meminfo"
+            for total, avail, want in [(16000000, 12000000, "25"), (8000000, 1000000, "87"), (1000, 1000, "0"), (3000, 1000, "66")]:
+                f.write_text(meminfo(total, 100, avail))
+                assert sh("mem_used_percent", str(f)).stdout.strip() == want
+    - id: load
+      title: "load_status compares to cores"
+      type: unit
+      category: Resources
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "sysinfo.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        def test_load(tmp_path):
+            f = tmp_path / "loadavg"
+            for line, cores, want in [("0.52 0.40 0.31 1/123 456", "4", "OK"), ("4.20 3.00 2.00 3/200 999", "4", "HIGH"), ("3.99 9.00 9.00 1/1 1", "4", "OK"), ("12.5 1.0 1.0 1/1 1", "16", "OK"), ("2.00 0.1 0.1 1/1 1", "2", "HIGH")]:
+                f.write_text(line + "\n")
+                assert sh("load_status", str(f), cores).stdout.strip() == want, line
+    - id: disk
+      title: "disk_usage_percent from df -P output"
+      type: unit
+      category: Resources
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "sysinfo.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        DF = ("Filesystem     1024-blocks      Used Available Capacity Mounted on\n"
+              "/dev/sda1         41152832  17234560  21800728      45% /\n"
+              "tmpfs               817604      1580    816024       1% /run\n"
+              "/dev/sdb1        103081248  97000000   6081248      95% /data\n"
+              "/dev/sdc1        103081248  10000000  93081248      10% /data/archive\n")
+        def test_disk(tmp_path):
+            f = tmp_path / "df.txt"; f.write_text(DF)
+            assert sh("disk_usage_percent", str(f), "/").stdout.strip() == "45"
+            assert sh("disk_usage_percent", str(f), "/data").stdout.strip() == "95"
+            assert sh("disk_usage_percent", str(f), "/data/archive").stdout.strip() == "10"
+            assert sh("disk_usage_percent", str(f), "/nope").stdout.strip() == ""
+    - id: du
+      title: "biggest_entries with du"
+      type: unit
+      category: Resources
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "sysinfo.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        def test_du(tmp_path):
+            for d, size in [("logs", 400_000), ("cache dir", 900_000), ("img", 100_000)]:
+                (tmp_path / d).mkdir(); (tmp_path / d / "f").write_bytes(b"x" * size)
+            (tmp_path / "small.txt").write_bytes(b"x" * 10)
+            rows = sh("biggest_entries", str(tmp_path), "2").stdout.strip().splitlines()
+            assert len(rows) == 2
+            sizes = [int(r.split(None, 1)[0]) for r in rows]
+            paths = [r.split(None, 1)[1] for r in rows]
+            assert paths == [str(tmp_path / "cache dir"), str(tmp_path / "logs")] and sizes[0] > sizes[1] >= 390
+    - id: cron-every
+      title: "cron_every_minutes"
+      type: unit
+      category: Scheduling
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "sysinfo.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        def test_every():
+            assert sh("cron_every_minutes", "5", "/usr/local/bin/check.sh").stdout.split() == ["*/5", "*", "*", "*", "*", "/usr/local/bin/check.sh"]
+            out = sh("cron_every_minutes", "15", "/opt/x/run --fast").stdout.strip()
+            assert out.split(None, 5) == ["*/15", "*", "*", "*", "*", "/opt/x/run --fast"]
+    - id: cron-daily
+      title: "cron_daily"
+      type: unit
+      category: Scheduling
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "sysinfo.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        def test_daily():
+            f = sh("cron_daily", "2", "30", "/usr/local/bin/backup.sh").stdout.split()
+            assert [int(f[0]), int(f[1])] == [30, 2] and f[2:] == ["*", "*", "*", "/usr/local/bin/backup.sh"]
+            f = sh("cron_daily", "23", "5", "echo hi").stdout.strip().split(None, 5)
+            assert [int(f[0]), int(f[1])] == [5, 23] and f[5] == "echo hi"
+    - id: apt
+      title: "upgradable_count"
+      type: unit
+      category: Packages
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "sysinfo.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        APT = ("Listing... Done\n"
+               "curl/jammy-updates 7.81.0-1ubuntu1.16 amd64 [upgradable from: 7.81.0-1ubuntu1.15]\n"
+               "libssl3/jammy-security 3.0.2-0ubuntu1.15 amd64 [upgradable from: 3.0.2-0ubuntu1.14]\n"
+               "openssh-client/jammy-updates 1:8.9p1-3ubuntu0.7 amd64 [upgradable from: 1:8.9p1-3ubuntu0.6]\n\n")
+        def test_apt(tmp_path):
+            f = tmp_path / "apt.txt"; f.write_text(APT)
+            assert sh("upgradable_count", str(f)).stdout.strip() == "3"
+            f.write_text("Listing... Done\n")
+            assert sh("upgradable_count", str(f)).stdout.strip() == "0"

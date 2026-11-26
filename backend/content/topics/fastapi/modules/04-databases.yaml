@@ -1,0 +1,1231 @@
+slug: databases
+title: Databases
+subtitle: SQLAlchemy 2.0, CRUD, relationships, Alembic & async
+icon: database
+color: "#3d9bff"
+description: >
+  Connect FastAPI to a relational database with SQLAlchemy 2.0. Model tables, manage a
+  session per request, implement full CRUD, model relationships, evolve your schema safely
+  with Alembic migrations and switch to fully async database access.
+outcomes:
+  - Define tables with SQLAlchemy 2.0 typed declarative models
+  - Manage a session per request with a yield dependency
+  - Implement Create / Read / Update / Delete safely
+  - Model one-to-many and many-to-many relationships and return nested data
+  - Create, review, apply and roll back Alembic migrations
+  - Use AsyncEngine and AsyncSession with async endpoints
+
+sections:
+  - slug: sqlalchemy-basics
+    title: SQLAlchemy 2.0 Basics
+    summary: Engines, sessions and typed declarative models.
+    minutes: 20
+    content: |
+      # SQLAlchemy 2.0 basics 🗄️
+
+      In-memory lists vanish on restart. Real apps store data in a **database**. The most popular
+      Python toolkit for relational databases is **SQLAlchemy** — an **ORM** (Object Relational
+      Mapper): you work with Python classes, it writes the SQL.
+
+      ```bash
+      pip install sqlalchemy              # + a driver, e.g. psycopg[binary] for Postgres
+      ```
+
+      ## The three core pieces
+
+      ```steps
+      ## Engine — the connection factory
+      `create_engine("sqlite:///./app.db")` knows *how* to talk to the database and keeps a pool of connections.
+      ## Session — a unit of work
+      A `Session` tracks objects you add/change and sends them to the DB on `commit()`. One session per request.
+      ## Models — tables as classes
+      Classes inheriting from `DeclarativeBase` map to tables; attributes map to columns.
+      ```
+
+      ```python
+      # database.py
+      from sqlalchemy import create_engine
+      from sqlalchemy.orm import DeclarativeBase, sessionmaker
+
+      DATABASE_URL = "sqlite:///./library.db"
+      # Postgres: "postgresql+psycopg://user:pass@localhost:5432/library"
+
+      engine = create_engine(
+          DATABASE_URL,
+          connect_args={"check_same_thread": False},   # SQLite + FastAPI threads only
+      )
+      SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+      class Base(DeclarativeBase):
+          pass
+      ```
+
+      ## Typed models with `Mapped` and `mapped_column`
+
+      ```python
+      # models.py
+      from datetime import datetime
+      from sqlalchemy import String, func
+      from sqlalchemy.orm import Mapped, mapped_column
+
+      class Author(Base):
+          __tablename__ = "authors"
+
+          id: Mapped[int] = mapped_column(primary_key=True)
+          name: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+          bio: Mapped[str | None]                       # nullable because of `| None`
+          created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+      ```
+
+      | Python | SQL |
+      |---|---|
+      | `Mapped[int]` | `INTEGER NOT NULL` |
+      | `Mapped[str \| None]` | `VARCHAR NULL` |
+      | `mapped_column(primary_key=True)` | `PRIMARY KEY` (auto-increment) |
+      | `unique=True, index=True` | unique index |
+
+      ## Creating the tables
+
+      ```python
+      Base.metadata.create_all(bind=engine)
+      ```
+
+      Fine for learning & prototypes. In production you'll use **Alembic** migrations (section 4).
+
+      ## Using a session
+
+      ```python
+      from sqlalchemy import select
+
+      with SessionLocal() as db:
+          ada = Author(name="Ada Lovelace")
+          db.add(ada)
+          db.commit()                # INSERT
+          db.refresh(ada)            # reload generated values (id, created_at)
+
+          stmt = select(Author).where(Author.name.like("Ada%"))
+          authors = db.scalars(stmt).all()     # list[Author]
+          one = db.get(Author, ada.id)          # by primary key
+      ```
+
+      ```check
+      Q: When is the INSERT actually sent to the database?
+      - When you create Author(...)
+      - When you call db.add()
+      * When the session flushes, e.g. on db.commit()
+      - When the server restarts
+      > add() only stages the object; commit() flushes and commits the transaction.
+      ```
+
+      ## 2.0 style queries
+
+      ```python
+      select(Book).where(Book.year >= 2000).order_by(Book.title).offset(0).limit(10)
+      db.scalars(stmt).all()      # many objects
+      db.scalar(stmt)             # first object or None
+      db.execute(stmt).all()      # rows (tuples) — for multi-column selects
+      ```
+
+      ```flashcards
+      ORM :: Maps classes/objects to tables/rows so you write Python instead of SQL
+      Engine :: Manages connections to a specific database URL
+      Session :: Unit of work: tracks changes and commits transactions
+      Mapped[T] :: Typed attribute declaration; | None makes the column nullable
+      select(Model) :: 2.0-style query construct, executed with db.scalars()
+      ```
+
+    quiz:
+      - q: "What does an ORM do?"
+        options: ["Compiles Python to C", "Maps Python classes to database tables", "Encrypts the database", "Serves HTTP"]
+        answer: 1
+        explain: "Object Relational Mapping."
+      - q: "Which object holds the connection pool and database URL?"
+        options: ["Session", "Engine", "Base", "Mapped"]
+        answer: 1
+        explain: "The Engine manages connections."
+      - q: "How do you declare a nullable column in SQLAlchemy 2.0 typed models?"
+        options: ["Mapped[str | None]", "Mapped[str](null)", "Column(str, None)", "Mapped[Nullable]"]
+        answer: 0
+        explain: "Optional types become NULL-able columns."
+      - q: "What does `db.refresh(obj)` do?"
+        options: ["Deletes obj", "Reloads obj's attributes from the database", "Rolls back", "Creates the table"]
+        answer: 1
+        explain: "Useful to get DB-generated values like id."
+      - q: "Why `check_same_thread=False` for SQLite in FastAPI?"
+        options: ["To enable async", "Because requests may be handled in different threads", "To speed up queries", "It is required for Postgres"]
+        answer: 1
+        explain: "SQLite by default refuses use from other threads."
+      - q: "Which call fetches a row by primary key?"
+        options: ["db.find(Model, id)", "db.get(Model, id)", "Model.get(id)", "select(id)"]
+        answer: 1
+        explain: "Session.get(Model, pk)."
+      - q: "What does `Base.metadata.create_all(engine)` do?"
+        options: ["Drops all tables", "Creates tables that don't exist yet", "Migrates existing columns", "Seeds data"]
+        answer: 1
+        explain: "It creates missing tables but doesn't alter existing ones."
+      - q: "Which executes a select and returns model objects?"
+        options: ["db.scalars(stmt).all()", "stmt.run()", "db.query_all(stmt)", "engine.objects(stmt)"]
+        answer: 0
+        explain: "scalars() unwraps the first column of each row."
+      - q: "What does `db.add(obj)` do on its own?"
+        options: ["Immediately runs INSERT and commits", "Stages the object in the session", "Deletes the object", "Nothing"]
+        answer: 1
+        explain: "Changes are flushed/committed later."
+      - q: "Which is the Postgres URL format with psycopg 3?"
+        options: ["postgres://db", "postgresql+psycopg://user:pass@host:5432/db", "pg:user@db", "sql://postgres"]
+        answer: 1
+        explain: "dialect+driver://user:pass@host:port/dbname"
+
+  - slug: crud-with-sessions
+    title: Sessions & CRUD Endpoints
+    summary: A session per request, Pydantic ↔ ORM, and full CRUD.
+    minutes: 22
+    content: |
+      # Sessions & CRUD endpoints 🔁
+
+      ## One session per request — with `yield`
+
+      ```python
+      from typing import Annotated
+      from fastapi import Depends
+      from sqlalchemy.orm import Session
+
+      def get_db():
+          db = SessionLocal()
+          try:
+              yield db
+          finally:
+              db.close()
+
+      DB = Annotated[Session, Depends(get_db)]
+      ```
+
+      Every endpoint that declares `db: DB` gets a fresh session that is **always closed**, even
+      if the endpoint raises.
+
+      ## Pydantic schemas ↔ ORM models
+
+      Keep **schemas** (API shapes, Pydantic) separate from **models** (tables, SQLAlchemy):
+
+      ```python
+      from pydantic import BaseModel, ConfigDict, Field
+
+      class AuthorCreate(BaseModel):
+          name: str = Field(min_length=1, max_length=120)
+          bio: str | None = None
+
+      class AuthorOut(BaseModel):
+          model_config = ConfigDict(from_attributes=True)   # read from ORM objects
+          id: int
+          name: str
+          bio: str | None
+      ```
+
+      `from_attributes=True` lets Pydantic read `author.id`, `author.name` from the SQLAlchemy
+      object, so you can simply `return author` with `response_model=AuthorOut`.
+
+      ## Create
+
+      ```python
+      @app.post("/authors", response_model=AuthorOut, status_code=201)
+      def create_author(body: AuthorCreate, db: DB):
+          if db.scalar(select(Author).where(Author.name == body.name)):
+              raise HTTPException(409, "Author already exists")
+          author = Author(**body.model_dump())
+          db.add(author)
+          db.commit()
+          db.refresh(author)
+          return author
+      ```
+
+      ## Read
+
+      ```python
+      @app.get("/authors/{author_id}", response_model=AuthorOut)
+      def get_author(author_id: int, db: DB):
+          author = db.get(Author, author_id)
+          if author is None:
+              raise HTTPException(404, "Author not found")
+          return author
+      ```
+
+      ## Update
+
+      ```python
+      @app.put("/books/{book_id}", response_model=BookOut)
+      def update_book(book_id: int, body: BookUpdate, db: DB):
+          book = db.get(Book, book_id)
+          if not book:
+              raise HTTPException(404, "Book not found")
+          for field, value in body.model_dump(exclude_unset=True).items():
+              setattr(book, field, value)
+          db.commit()
+          db.refresh(book)
+          return book
+      ```
+
+      ## Delete
+
+      ```python
+      @app.delete("/books/{book_id}", status_code=204)
+      def delete_book(book_id: int, db: DB):
+          book = db.get(Book, book_id)
+          if not book:
+              raise HTTPException(404, "Book not found")
+          db.delete(book)
+          db.commit()
+      ```
+
+      ## See it run — a real SQLite database in the playground
+
+      ```playground
+      POST /authors
+      {"name": "Ursula K. Le Guin", "bio": "Earthsea"}
+      ---
+      from typing import Annotated
+      from fastapi import Depends, FastAPI, HTTPException
+      from pydantic import BaseModel, ConfigDict
+      from sqlalchemy import create_engine, select, String
+      from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+
+      engine = create_engine("sqlite:///./play.db", connect_args={"check_same_thread": False})
+      SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+
+      class Base(DeclarativeBase):
+          pass
+
+      class Author(Base):
+          __tablename__ = "authors"
+          id: Mapped[int] = mapped_column(primary_key=True)
+          name: Mapped[str] = mapped_column(String(120), unique=True)
+          bio: Mapped[str | None]
+
+      Base.metadata.create_all(engine)
+
+      def get_db():
+          db = SessionLocal()
+          try:
+              yield db
+          finally:
+              db.close()
+
+      class AuthorIn(BaseModel):
+          name: str
+          bio: str | None = None
+
+      class AuthorOut(AuthorIn):
+          model_config = ConfigDict(from_attributes=True)
+          id: int
+
+      app = FastAPI()
+
+      @app.post("/authors", response_model=AuthorOut, status_code=201)
+      def create_author(body: AuthorIn, db: Annotated[Session, Depends(get_db)]):
+          if db.scalar(select(Author).where(Author.name == body.name)):
+              raise HTTPException(409, "Author already exists")
+          author = Author(**body.model_dump())
+          db.add(author)
+          db.commit()
+          db.refresh(author)
+          return author
+      ```
+
+      ```check
+      Q: Without `from_attributes=True`, what happens when you return an ORM object with response_model=AuthorOut?
+      - It works the same
+      * Validation fails because Pydantic expects a dict-like input
+      - The object is saved again
+      - FastAPI returns XML
+      > from_attributes tells Pydantic to read attributes from arbitrary objects.
+      ```
+
+      ```warning
+      Handle integrity errors! Two requests can race past your "already exists" check. Catch
+      `sqlalchemy.exc.IntegrityError`, call `db.rollback()` and return 409.
+      ```
+
+      ```flashcards
+      get_db (yield) :: Opens a session per request and always closes it
+      from_attributes=True :: Let Pydantic build models from ORM objects
+      setattr loop :: Apply exclude_unset fields onto an ORM object for updates
+      db.delete(obj) :: Mark an object for deletion (then commit)
+      IntegrityError :: Raised on constraint violations, e.g. unique
+      ```
+
+    quiz:
+      - q: "Why use a `yield` dependency for the DB session?"
+        options: ["It's faster", "It guarantees the session is closed after the request", "It creates tables", "It caches queries"]
+        answer: 1
+        explain: "The finally block runs teardown."
+      - q: "Which Pydantic setting allows building a schema from an ORM object?"
+        options: ["orm_mode=True (v2)", "model_config = ConfigDict(from_attributes=True)", "extra='allow'", "validate_assignment=True"]
+        answer: 1
+        explain: "In v2 orm_mode was renamed to from_attributes."
+      - q: "What status code is appropriate for a duplicate unique value on create?"
+        options: ["400", "404", "409", "500"]
+        answer: 2
+        explain: "409 Conflict."
+      - q: "What's the right sequence to create a row and return it with its id?"
+        options: ["add → commit → refresh", "commit → add → refresh", "refresh → add", "add only"]
+        answer: 0
+        explain: "Stage, commit, then refresh to load generated values."
+      - q: "Why keep Pydantic schemas separate from SQLAlchemy models?"
+        options: ["Required by Python", "API shape and storage shape evolve independently and secrets stay hidden", "SQLAlchemy can't store strings", "For performance only"]
+        answer: 1
+        explain: "Separation of concerns."
+      - q: "How do you apply a partial update onto an ORM object?"
+        options: ["obj = body", "for k, v in body.model_dump(exclude_unset=True).items(): setattr(obj, k, v)", "db.update(body)", "obj.update(body)"]
+        answer: 1
+        explain: "Only touch fields the client sent."
+      - q: "After `db.delete(book)`, what is needed to persist the deletion?"
+        options: ["Nothing", "db.commit()", "db.refresh(book)", "db.close()"]
+        answer: 1
+        explain: "Commit the transaction."
+      - q: "What should you do after catching an IntegrityError?"
+        options: ["Ignore it", "db.rollback() and return an error response", "Restart the server", "Commit again"]
+        answer: 1
+        explain: "The session is in a failed state until rolled back."
+      - q: "What does `DB = Annotated[Session, Depends(get_db)]` give you?"
+        options: ["A global session", "A reusable type alias for injecting a session", "A new database", "A migration"]
+        answer: 1
+        explain: "Type aliases keep endpoint signatures short."
+      - q: "Which status code should a successful DELETE without body return?"
+        options: ["200", "201", "204", "202"]
+        answer: 2
+        explain: "204 No Content."
+
+  - slug: relationships
+    title: Relationships & Nested Responses
+    summary: Foreign keys, relationship(), back_populates and nested schemas.
+    minutes: 20
+    content: |
+      # Relationships 🔗
+
+      An author has many books; a book belongs to one author — a **one-to-many** relationship.
+
+      ```python
+      from sqlalchemy import ForeignKey
+      from sqlalchemy.orm import relationship
+
+      class Author(Base):
+          __tablename__ = "authors"
+          id: Mapped[int] = mapped_column(primary_key=True)
+          name: Mapped[str] = mapped_column(String(120), unique=True)
+          books: Mapped[list["Book"]] = relationship(back_populates="author", cascade="all, delete-orphan")
+
+      class Book(Base):
+          __tablename__ = "books"
+          id: Mapped[int] = mapped_column(primary_key=True)
+          title: Mapped[str] = mapped_column(String(200))
+          year: Mapped[int]
+          author_id: Mapped[int] = mapped_column(ForeignKey("authors.id"))
+          author: Mapped[Author] = relationship(back_populates="books")
+      ```
+
+      ```steps
+      ## ForeignKey — the database link
+      `author_id` stores the id of the author. The DB enforces it points at an existing row (on Postgres).
+      ## relationship() — the Python link
+      `author.books` and `book.author` give you objects instead of ids.
+      ## back_populates — keep both sides in sync
+      Append a book to `author.books` and `book.author` is set automatically.
+      ## cascade — lifecycle rules
+      `"all, delete-orphan"` deletes an author's books when the author is deleted.
+      ```
+
+      ## Validate the foreign key yourself
+
+      SQLite doesn't enforce foreign keys by default, and you want a friendly error anyway:
+
+      ```python
+      @app.post("/books", response_model=BookOut, status_code=201)
+      def create_book(body: BookCreate, db: DB):
+          if db.get(Author, body.author_id) is None:
+              raise HTTPException(404, "Author not found")
+          book = Book(**body.model_dump())
+          db.add(book)
+          db.commit()
+          db.refresh(book)
+          return book
+      ```
+
+      ## Nested response schemas
+
+      ```python
+      class BookOut(BaseModel):
+          model_config = ConfigDict(from_attributes=True)
+          id: int
+          title: str
+          year: int
+          author_id: int
+
+      class AuthorWithBooks(BaseModel):
+          model_config = ConfigDict(from_attributes=True)
+          id: int
+          name: str
+          books: list[BookOut] = []
+
+      @app.get("/authors/{author_id}", response_model=AuthorWithBooks)
+      def get_author(author_id: int, db: DB):
+          author = db.get(Author, author_id)
+          if not author:
+              raise HTTPException(404, "Author not found")
+          return author          # author.books is loaded and serialised
+      ```
+
+      ```http
+      GET /authors/1
+      ---
+      200 OK
+
+      {"id": 1, "name": "Frank Herbert", "books": [
+        {"id": 1, "title": "Dune", "year": 1965, "author_id": 1},
+        {"id": 2, "title": "Dune Messiah", "year": 1969, "author_id": 1}
+      ]}
+      ```
+
+      ## Lazy loading & the N+1 problem 🐌
+
+      Accessing `author.books` triggers a query the first time (lazy loading). Listing 100 authors
+      with their books = 1 + 100 queries! Fix it with eager loading:
+
+      ```python
+      from sqlalchemy.orm import selectinload
+
+      stmt = select(Author).options(selectinload(Author.books))
+      authors = db.scalars(stmt).all()     # 2 queries total
+      ```
+
+      ```check
+      Q: You list 50 authors and access author.books for each. How many queries run with default lazy loading?
+      - 1
+      - 2
+      * 51
+      - 100
+      > 1 for the authors + 1 per author. selectinload reduces it to 2.
+      ```
+
+      ## Many-to-many (preview)
+
+      ```python
+      book_tags = Table("book_tags", Base.metadata,
+          Column("book_id", ForeignKey("books.id"), primary_key=True),
+          Column("tag_id", ForeignKey("tags.id"), primary_key=True))
+
+      class Book(Base):
+          tags: Mapped[list["Tag"]] = relationship(secondary=book_tags)
+      ```
+
+      ```flashcards
+      ForeignKey("authors.id") :: Column referencing another table's primary key
+      relationship() :: Python-level navigation between related objects
+      back_populates :: Links two relationship() attributes so they stay in sync
+      selectinload :: Eager loading strategy that avoids the N+1 problem
+      cascade="all, delete-orphan" :: Delete children together with the parent
+      ```
+
+    quiz:
+      - q: "Which column type links a book to its author?"
+        options: ["mapped_column(ForeignKey('authors.id'))", "relationship('authors')", "Column(Link)", "Mapped[Author]"]
+        answer: 0
+        explain: "ForeignKey defines the DB-level reference."
+      - q: "What does `relationship()` provide?"
+        options: ["A DB column", "Python attribute access to related objects", "An index", "A migration"]
+        answer: 1
+        explain: "It's an ORM-level construct, no column is created."
+      - q: "Purpose of `back_populates`?"
+        options: ["Backup the DB", "Keep both sides of a bidirectional relationship in sync", "Populate test data", "Reverse sort"]
+        answer: 1
+        explain: "It pairs two relationship attributes."
+      - q: "What is the N+1 query problem?"
+        options: ["Too many tables", "One query for parents plus one per parent for children", "A missing index", "An off-by-one bug"]
+        answer: 1
+        explain: "Lazy loading in loops triggers many queries."
+      - q: "Which option avoids N+1 when loading authors with books?"
+        options: ["lazy='noload'", "options(selectinload(Author.books))", "db.flush()", "limit(1)"]
+        answer: 1
+        explain: "selectinload loads all children in one extra query."
+      - q: "Why check `db.get(Author, body.author_id)` before inserting a book?"
+        options: ["It's required by SQLAlchemy", "To return a friendly 404 and because SQLite doesn't enforce FKs by default", "To lock the row", "To speed up insert"]
+        answer: 1
+        explain: "Explicit checks give better errors."
+      - q: "What does `cascade='all, delete-orphan'` on Author.books do?"
+        options: ["Prevents deletion", "Deletes the author's books when the author is deleted or a book is removed from the list", "Duplicates books", "Nothing"]
+        answer: 1
+        explain: "Children follow the parent's lifecycle."
+      - q: "How is a nested list of books declared in a response schema?"
+        options: ["books: list[BookOut] = []", "books: Book", "books: relationship", "books: str"]
+        answer: 0
+        explain: "Nested Pydantic models with from_attributes."
+      - q: "Many-to-many relationships need..."
+        options: ["Two foreign keys on one table", "An association (secondary) table", "JSON columns", "No special setup"]
+        answer: 1
+        explain: "relationship(secondary=assoc_table)."
+      - q: "How is the type of a one-to-many collection annotated?"
+        options: ["Mapped[Book]", "Mapped[list['Book']]", "list[Book]", "Mapped[set]"]
+        answer: 1
+        explain: "Collections use Mapped[list[...]]."
+
+  - slug: alembic-migrations
+    title: Alembic Migrations
+    summary: Version-control your schema — init, autogenerate, review, upgrade, downgrade and deploy.
+    minutes: 22
+    content: |
+      # Alembic migrations 🧬
+
+      `Base.metadata.create_all()` creates tables that don't exist — but it can **never change an
+      existing table**. Add a column to your model, restart, and production still has the old
+      table. You need **migrations**: small, versioned scripts that move the schema from one
+      version to the next. In the SQLAlchemy world that tool is **Alembic** (same author).
+
+      ```steps
+      ## Version 1
+      `authors`, `books` tables — revision `a1b2`.
+      ## You add `books.isbn` to the model
+      Alembic compares models with the live database and writes revision `c3d4` containing `add_column`.
+      ## You review the script
+      Autogenerate is a *draft*, not gospel.
+      ## `alembic upgrade head`
+      Applies every revision the database hasn't seen yet, in order. The DB records its current revision in the `alembic_version` table.
+      ## Something's wrong?
+      `alembic downgrade -1` runs the `downgrade()` of the latest revision.
+      ```
+
+      ## Setting it up
+
+      ```bash
+      pip install alembic
+      alembic init migrations          # creates alembic.ini + migrations/ folder
+      ```
+
+      ```text
+      project/
+      ├── alembic.ini                  # config (logging, script location)
+      ├── migrations/
+      │   ├── env.py                   # ← connects Alembic to YOUR models and DB URL
+      │   ├── script.py.mako           # template for new revisions
+      │   └── versions/                # one file per revision
+      └── app/
+          ├── models.py
+          └── config.py
+      ```
+
+      Edit `migrations/env.py` so Alembic knows your metadata and reads the URL from settings
+      (never hard-code credentials in `alembic.ini`):
+
+      ```python
+      # migrations/env.py (relevant parts)
+      from app.config import get_settings
+      from app.models import Base           # importing models registers every table
+
+      config.set_main_option("sqlalchemy.url", get_settings().database_url)
+      target_metadata = Base.metadata
+      ```
+
+      ## The everyday workflow
+
+      ```bash
+      # 1. change app/models.py
+      # 2. generate a revision from the diff
+      alembic revision --autogenerate -m "add isbn to books"
+      # 3. READ the generated file in migrations/versions/
+      # 4. apply it
+      alembic upgrade head
+      ```
+
+      ## Anatomy of a revision
+
+      ```python
+      """add isbn to books
+
+      Revision ID: c3d4e5f6a7b8
+      Revises: a1b2c3d4e5f6
+      """
+      from alembic import op
+      import sqlalchemy as sa
+
+      revision = "c3d4e5f6a7b8"
+      down_revision = "a1b2c3d4e5f6"      # ← forms a linked list of versions
+
+      def upgrade() -> None:
+          op.add_column("books", sa.Column("isbn", sa.String(13), nullable=True))
+          op.create_index("ix_books_isbn", "books", ["isbn"], unique=True)
+
+      def downgrade() -> None:
+          op.drop_index("ix_books_isbn", table_name="books")
+          op.drop_column("books", "isbn")
+      ```
+
+      ## See a migration operation run
+
+      This playground uses Alembic's `Operations` API directly against a SQLite database to show
+      exactly what `op.add_column` does:
+
+      ```playground
+      GET /migrate
+      ---
+      import sqlalchemy as sa
+      from alembic.migration import MigrationContext
+      from alembic.operations import Operations
+      from fastapi import FastAPI
+
+      app = FastAPI()
+
+      @app.get("/migrate")
+      def migrate():
+          engine = sa.create_engine("sqlite://")
+          with engine.begin() as conn:
+              conn.execute(sa.text("CREATE TABLE books (id INTEGER PRIMARY KEY, title VARCHAR(200))"))
+              before = [c["name"] for c in sa.inspect(conn).get_columns("books")]
+
+              op = Operations(MigrationContext.configure(conn))
+              op.add_column("books", sa.Column("isbn", sa.String(13), nullable=True))   # upgrade()
+
+              after = [c["name"] for c in sa.inspect(conn).get_columns("books")]
+          return {"before": before, "after_upgrade": after}
+      ```
+
+      ## What autogenerate can and cannot see
+
+      | Detects ✅ | Misses / gets wrong ⚠️ |
+      |---|---|
+      | new / dropped tables | **renamed** columns/tables (sees drop + add → data loss!) |
+      | new / dropped columns | changes to server defaults (partially) |
+      | nullable changes, indexes, FKs | enum value changes on some DBs |
+      | column type changes (`compare_type`) | data transformations |
+
+      Fix a rename by hand:
+
+      ```python
+      def upgrade():
+          op.alter_column("users", "name", new_column_name="full_name")
+      ```
+
+      ## Data migrations & zero-downtime changes
+
+      Adding a **non-nullable** column to a table with rows fails unless you give a default. The
+      safe recipe:
+
+      ```steps
+      ## Migration 1
+      Add the column as `nullable=True`.
+      ## Backfill
+      `op.execute("UPDATE users SET plan = 'free' WHERE plan IS NULL")`
+      ## Deploy code that writes the column
+      New rows always fill it.
+      ## Migration 2
+      `op.alter_column("users", "plan", nullable=False)`.
+      ```
+
+      ## Useful commands
+
+      | Command | Does |
+      |---|---|
+      | `alembic current` | show the DB's current revision |
+      | `alembic history --verbose` | list all revisions |
+      | `alembic upgrade +1` / `downgrade -1` | step one revision |
+      | `alembic upgrade head --sql` | print SQL instead of running it (for DBAs) |
+      | `alembic stamp head` | mark DB as up to date without running anything (adopting an existing DB) |
+      | `alembic merge heads` | join two branches created in parallel by teammates |
+
+      ## Running migrations in production
+
+      Run `alembic upgrade head` **once per deploy, before the new app version receives traffic** —
+      e.g. a release job, an init container, or the container entrypoint of a single instance.
+      Never call `create_all()` in production once you use Alembic.
+
+      ```warning
+      SQLite can't `ALTER` most things. Alembic works around it with **batch mode**
+      (`with op.batch_alter_table("books") as batch: batch.alter_column(...)`), which copies the table.
+      Set `render_as_batch=True` in env.py when targeting SQLite.
+      ```
+
+      ```check
+      Q: You renamed `name` to `full_name` in your model and ran autogenerate. What must you check?
+      - Nothing, autogenerate handles renames
+      * That it didn't generate drop_column + add_column (data loss) — change it to alter_column
+      - That the file has no downgrade
+      - That create_all was called
+      > Autogenerate can't tell a rename from a drop plus an add.
+      ```
+
+      ```flashcards
+      alembic init :: Create alembic.ini and the migrations/ folder
+      target_metadata :: Points Alembic at Base.metadata so it can diff models
+      revision --autogenerate :: Draft a migration from model ↔ DB differences
+      upgrade head :: Apply all pending revisions
+      downgrade -1 :: Undo the most recent revision
+      alembic_version :: Table where the DB stores its current revision
+      stamp head :: Mark the DB as current without running migrations
+      ```
+
+    quiz:
+      - q: "Why isn't `Base.metadata.create_all()` enough in production?"
+        options: ["It is too slow", "It cannot alter existing tables", "It only works on SQLite", "It deletes data"]
+        answer: 1
+        explain: "It only creates missing tables."
+      - q: "What must you set in migrations/env.py for autogenerate to work?"
+        options: ["DEBUG=True", "target_metadata = Base.metadata", "A FastAPI app", "A Docker image"]
+        answer: 1
+        explain: "Alembic diffs your metadata against the database."
+      - q: "Where does the database store which revision it is at?"
+        options: ["alembic.ini", "The alembic_version table", "migrations/env.py", "An environment variable"]
+        answer: 1
+        explain: "A single-row table records the current revision."
+      - q: "What links revisions into an ordered chain?"
+        options: ["File names", "down_revision in each script", "Timestamps", "Git commits"]
+        answer: 1
+        explain: "Each revision points to its predecessor."
+      - q: "How should you handle a column rename?"
+        options: ["Trust autogenerate", "Edit the migration to use op.alter_column(new_column_name=...)", "Drop the table", "Use create_all"]
+        answer: 1
+        explain: "Otherwise data in the old column is lost."
+      - q: "Safest way to add a NOT NULL column to a large table with data?"
+        options: ["Add it NOT NULL directly", "Add nullable, backfill, then set NOT NULL in a later migration", "Recreate the table", "Use a JSON column"]
+        answer: 1
+        explain: "Avoids failures and long locks."
+      - q: "Which command undoes the most recent migration?"
+        options: ["alembic revert", "alembic downgrade -1", "alembic undo", "alembic rollback"]
+        answer: 1
+        explain: "downgrade -1 runs the previous revision's downgrade()."
+      - q: "You adopt an existing database that already matches your models. What do you run?"
+        options: ["alembic upgrade head", "alembic stamp head", "alembic init", "create_all"]
+        answer: 1
+        explain: "stamp records the revision without executing migrations."
+      - q: "When should migrations run during a deploy?"
+        options: ["Never", "Once, before the new version receives traffic", "On every request", "After deleting the old database"]
+        answer: 1
+        explain: "Typically a release job or init container."
+      - q: "Why use batch mode with SQLite?"
+        options: ["It's faster", "SQLite can't ALTER most things, so Alembic copies the table", "To enable async", "Required for Postgres"]
+        answer: 1
+        explain: "render_as_batch=True in env.py."
+
+  - slug: async-database
+    title: Async Database Access
+    summary: AsyncEngine, AsyncSession, async dependencies, eager loading and when async pays off.
+    minutes: 20
+    content: |
+      # Async database access ⚡🗄️
+
+      A database query is **I/O**: your code waits while the server works. In an `async def`
+      endpoint, an *async* driver lets the event loop serve other requests during that wait.
+
+      | Driver | URL prefix |
+      |---|---|
+      | Postgres – asyncpg | `postgresql+asyncpg://user:pw@host/db` |
+      | Postgres – psycopg 3 (async) | `postgresql+psycopg://user:pw@host/db` with the async engine |
+      | SQLite – aiosqlite | `sqlite+aiosqlite:///./app.db` |
+      | MySQL – asyncmy / aiomysql | `mysql+asyncmy://...` |
+
+      ## 1. Engine and session factory
+
+      ```python
+      from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+      engine = create_async_engine("postgresql+asyncpg://app:secret@db/app", pool_size=10)
+      SessionLocal = async_sessionmaker(engine, expire_on_commit=False)
+      ```
+
+      `expire_on_commit=False` matters more in async code: after `commit()`, touching an expired
+      attribute would trigger an implicit (sync) reload — which async sessions forbid.
+
+      ## 2. An async session dependency
+
+      ```python
+      async def get_db():
+          async with SessionLocal() as session:
+              yield session
+
+      DbSession = Annotated[AsyncSession, Depends(get_db)]
+      ```
+
+      ## 3. Queries — the same 2.0 API, plus `await`
+
+      ```python
+      @app.get("/authors/{author_id}", response_model=AuthorOut)
+      async def get_author(author_id: int, db: DbSession):
+          author = await db.get(Author, author_id)
+          if not author:
+              raise HTTPException(404, "Author not found")
+          return author
+
+      @app.get("/authors", response_model=list[AuthorOut])
+      async def list_authors(db: DbSession, limit: int = 20):
+          result = await db.scalars(select(Author).order_by(Author.id).limit(limit))
+          return result.all()
+
+      @app.post("/authors", response_model=AuthorOut, status_code=201)
+      async def create_author(body: AuthorIn, db: DbSession):
+          author = Author(**body.model_dump())
+          db.add(author)                 # add() is NOT awaited (no I/O yet)
+          await db.commit()              # I/O → await
+          await db.refresh(author)
+          return author
+      ```
+
+      ```steps
+      ## Not awaited
+      `db.add()`, `db.add_all()`, building `select()` statements — pure Python.
+      ## Awaited
+      `execute`, `scalars`, `scalar`, `get`, `commit`, `rollback`, `refresh`, `delete`, `flush` — anything that talks to the DB.
+      ```
+
+      ## 4. Relationships: eager loading is mandatory
+
+      ```python
+      author = await db.get(Author, 1)
+      author.books          # ❌ MissingGreenlet error: lazy load would need sync I/O
+      ```
+
+      Load relationships **in the query**:
+
+      ```python
+      from sqlalchemy.orm import selectinload
+
+      stmt = select(Author).where(Author.id == 1).options(selectinload(Author.books))
+      author = (await db.scalars(stmt)).first()
+      author.books          # ✅ already loaded
+      ```
+
+      Alternatively declare `relationship(..., lazy="selectin")` on the model, or use
+      `AsyncAttrs` and `await author.awaitable_attrs.books`.
+
+      ## 5. Creating tables at startup
+
+      `create_all` is a sync API; run it on the async connection with `run_sync`:
+
+      ```python
+      @asynccontextmanager
+      async def lifespan(app: FastAPI):
+          async with engine.begin() as conn:
+              await conn.run_sync(Base.metadata.create_all)
+          yield
+          await engine.dispose()        # close the pool cleanly on shutdown
+      ```
+
+      ## Try it — a full async CRUD app on aiosqlite
+
+      ```playground
+      POST /authors
+      {"name": "Octavia Butler"}
+      ---
+      from contextlib import asynccontextmanager
+      from typing import Annotated
+      from fastapi import Depends, FastAPI
+      from pydantic import BaseModel, ConfigDict
+      from sqlalchemy import ForeignKey, String, select
+      from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+      from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, selectinload
+
+      engine = create_async_engine("sqlite+aiosqlite:///./async_play.db")
+      SessionLocal = async_sessionmaker(engine, expire_on_commit=False)
+
+      class Base(DeclarativeBase): pass
+
+      class Author(Base):
+          __tablename__ = "authors"
+          id: Mapped[int] = mapped_column(primary_key=True)
+          name: Mapped[str] = mapped_column(String(100))
+          books: Mapped[list["Book"]] = relationship(back_populates="author")
+
+      class Book(Base):
+          __tablename__ = "books"
+          id: Mapped[int] = mapped_column(primary_key=True)
+          title: Mapped[str]
+          author_id: Mapped[int] = mapped_column(ForeignKey("authors.id"))
+          author: Mapped[Author] = relationship(back_populates="books")
+
+      @asynccontextmanager
+      async def lifespan(app):
+          async with engine.begin() as conn:
+              await conn.run_sync(Base.metadata.create_all)
+          yield
+          await engine.dispose()
+
+      app = FastAPI(lifespan=lifespan)
+
+      async def get_db():
+          async with SessionLocal() as s:
+              yield s
+      DB = Annotated[AsyncSession, Depends(get_db)]
+
+      class AuthorIn(BaseModel):
+          name: str
+
+      @app.post("/authors", status_code=201)
+      async def create_author(body: AuthorIn, db: DB):
+          author = Author(name=body.name, books=[Book(title="Kindred"), Book(title="Parable of the Sower")])
+          db.add(author)
+          await db.commit()
+          stmt = select(Author).where(Author.id == author.id).options(selectinload(Author.books))
+          a = (await db.scalars(stmt)).one()
+          return {"id": a.id, "name": a.name, "books": [b.title for b in a.books]}
+      ```
+
+      ## When is async worth it?
+
+      | Situation | Recommendation |
+      |---|---|
+      | Typical CRUD app, modest traffic | sync SQLAlchemy + `def` endpoints is simpler and totally fine |
+      | Many concurrent slow I/O calls (DB + external APIs) | async shines |
+      | Already using async libs (httpx, aioredis, websockets) | go async end-to-end |
+      | Heavy CPU work per request | async doesn't help — use workers/processes |
+
+      ```warning
+      Never mix: a **sync** session inside `async def` blocks the event loop. Either `def`
+      endpoints + sync session, or `async def` + `AsyncSession`.
+      ```
+
+      ```check
+      Q: Inside an async endpoint you call `author.books` on an object loaded without eager loading. What happens?
+      - It loads the books normally
+      * An error is raised because lazy loading would need implicit synchronous I/O
+      - It returns an empty list
+      - The event loop pauses until it loads
+      > Use selectinload (or lazy="selectin") with AsyncSession.
+      ```
+
+      ```flashcards
+      create_async_engine :: Engine for async drivers (asyncpg, aiosqlite)
+      async_sessionmaker :: Factory for AsyncSession objects
+      await db.scalars(stmt) :: Execute a select asynchronously
+      db.add(obj) :: Not awaited — it only stages the object
+      run_sync(Base.metadata.create_all) :: Run sync DDL on an async connection
+      selectinload :: Eager-load relationships — required with AsyncSession
+      ```
+
+    quiz:
+      - q: "Which URL uses the async SQLite driver?"
+        options: ["sqlite:///./app.db", "sqlite+aiosqlite:///./app.db", "async-sqlite://app.db", "sqlite+asyncpg://app.db"]
+        answer: 1
+        explain: "dialect+driver — aiosqlite is the async SQLite driver."
+      - q: "Which call is NOT awaited with AsyncSession?"
+        options: ["db.commit()", "db.add(obj)", "db.scalars(stmt)", "db.refresh(obj)"]
+        answer: 1
+        explain: "add() only stages the object; no I/O happens."
+      - q: "Why set expire_on_commit=False for async sessions?"
+        options: ["Performance only", "To avoid implicit reloads (sync I/O) when accessing attributes after commit", "It's required by Postgres", "To disable transactions"]
+        answer: 1
+        explain: "Expired attributes would trigger a lazy refresh."
+      - q: "How do you run Base.metadata.create_all with an async engine?"
+        options: ["await Base.metadata.create_all(engine)", "async with engine.begin() as conn: await conn.run_sync(Base.metadata.create_all)", "engine.create_all()", "It's impossible"]
+        answer: 1
+        explain: "run_sync runs a sync function on the async connection."
+      - q: "How do you load `author.books` safely in async code?"
+        options: ["Access it normally", "select(Author).options(selectinload(Author.books))", "time.sleep first", "Use a thread"]
+        answer: 1
+        explain: "Eager-load in the query."
+      - q: "What should an async session dependency look like?"
+        options: ["def get_db(): return Session()", "async def get_db(): async with SessionLocal() as s: yield s", "A global session", "A middleware"]
+        answer: 1
+        explain: "The context manager closes the session after the request."
+      - q: "Using a SYNC SQLAlchemy session inside an `async def` endpoint will..."
+        options: ["Be faster", "Block the event loop during queries", "Raise a syntax error", "Run in a thread automatically"]
+        answer: 1
+        explain: "Sync I/O in async code freezes all requests."
+      - q: "What should happen to the engine at shutdown?"
+        options: ["Nothing", "await engine.dispose() to close pooled connections", "engine.delete()", "Drop all tables"]
+        answer: 1
+        explain: "Clean shutdown of the connection pool."
+      - q: "For a modest CRUD app with no other async I/O, what's a reasonable choice?"
+        options: ["Async is mandatory", "Sync SQLAlchemy with def endpoints is simpler and fine", "Raw SQL only", "No database"]
+        answer: 1
+        explain: "Async adds complexity; use it where concurrency pays off."
+      - q: "Which driver is a popular async Postgres driver?"
+        options: ["psycopg2", "asyncpg", "pymysql", "cx_Oracle"]
+        answer: 1
+        explain: "asyncpg (psycopg 3 also supports async)."
+
+project:
+  title: Library Database API
+  summary: Authors & books persisted with SQLAlchemy 2.0 and SQLite, with relationships, filtering and CRUD.
+  deliverable: Upload a single `main.py` file (it should create its own SQLite database file).
+  entrypoint: main.py
+  pass_mark: 70
+  brief: |
+    ## 🏛️ The mission
+
+    The city library needs a **persistent** API for authors and books. Use **SQLAlchemy 2.0**
+    with **SQLite** (`sqlite:///./library.db`) and create the tables on startup with
+    `Base.metadata.create_all(engine)`. Manage sessions with a **`yield` dependency**.
+
+    > The grader runs your file in an empty folder, so the database starts empty.
+
+    ## 🧱 Tables
+    **authors** — `id` (PK), `name` (unique, required), `bio` (nullable)
+
+    **books** — `id` (PK), `title`, `year` (int), `author_id` (**ForeignKey** → authors.id)
+
+    Use `relationship(back_populates=...)` on both sides.
+
+    ## 🔌 Endpoints
+    | Method | Path | Behaviour |
+    |---|---|---|
+    | POST | `/authors` | `{name, bio?}` → **201** `{id, name, bio}`; duplicate name → **409** |
+    | GET | `/authors/{author_id}` | author **with nested `books` list** (`[{id, title, year, author_id}]`); unknown → 404 |
+    | POST | `/books` | `{title, year, author_id}` → **201** `{id, title, year, author_id}`; unknown author → **404** |
+    | GET | `/books` | list; query filters `author_id`, `year_from` (year ≥); pagination `skip` (≥0, default 0), `limit` (**1–100**, default 20) ordered by id |
+    | GET | `/books/{book_id}` | the book or 404 |
+    | PUT | `/books/{book_id}` | update `title` / `year` (partial is fine) → 200 updated book; unknown → 404 |
+    | DELETE | `/books/{book_id}` | **204**; unknown → 404 |
+
+    ## 💡 Hints
+    - `model_config = ConfigDict(from_attributes=True)` on your output schemas.
+    - Validate `author_id` exists before inserting a book.
+    - `select(Book).where(...).order_by(Book.id).offset(skip).limit(limit)`.
+
+    ## 🏁 Grading
+    10 criteria × 10 points, pass mark **70**.
+  criteria:
+    - id: sqlalchemy
+      title: "Uses SQLAlchemy engine, ForeignKey, relationship and a yield session dependency"
+      type: static
+      category: Structure
+      points: 10
+      patterns: ['create_engine\s*\(', 'ForeignKey\s*\(', 'relationship\s*\(', 'yield\s+\w+', 'Depends\s*\(']
+      hint: "Need create_engine, ForeignKey, relationship and a get_db() that yields a session."
+    - id: create-author
+      title: "POST /authors creates an author (201)"
+      type: http
+      category: CRUD
+      points: 10
+      steps:
+        - method: POST
+          path: /authors
+          json: {name: "Frank Herbert {{rand}}", bio: Dune}
+          expect: {status: 201, keys: [id, name], json: {bio: Dune}}
+    - id: duplicate-author
+      title: "Duplicate author name → 409"
+      type: http
+      category: CRUD
+      points: 10
+      steps:
+        - method: POST
+          path: /authors
+          json: {name: "Dup {{rand}}"}
+          expect: {status: 201}
+        - method: POST
+          path: /authors
+          json: {name: "Dup {{rand}}"}
+          expect: {status: 409}
+    - id: create-book
+      title: "POST /books creates a book linked to an author"
+      type: http
+      category: Relationships
+      points: 10
+      steps:
+        - method: POST
+          path: /authors
+          json: {name: "Andy Weir {{rand}}"}
+          save: {author_a: id}
+        - method: POST
+          path: /books
+          json: {title: The Martian, year: 2011, author_id: "{{author_a}}"}
+          expect: {status: 201, keys: [id, title, year, author_id], json: {title: The Martian, year: 2011}}
+          save: {book_a: id}
+    - id: book-bad-author
+      title: "Creating a book for an unknown author → 404"
+      type: http
+      category: Relationships
+      points: 10
+      steps:
+        - method: POST
+          path: /books
+          json: {title: Ghost, year: 2000, author_id: 999999}
+          expect: {status: 404}
+    - id: nested
+      title: "GET /authors/{id} includes the nested books list"
+      type: http
+      category: Relationships
+      points: 10
+      steps:
+        - method: POST
+          path: /authors
+          json: {name: "Nested {{rand}}"}
+          save: {author_n: id}
+        - method: POST
+          path: /books
+          json: {title: Nested Book, year: 1999, author_id: "{{author_n}}"}
+          expect: {status: 201}
+        - path: /authors/{{author_n}}
+          expect: {status: 200, paths: {"books.0.title": Nested Book}}
+        - path: /authors/999999
+          expect: {status: 404}
+    - id: filter
+      title: "GET /books filters by author_id and year_from"
+      type: http
+      category: Queries
+      points: 10
+      steps:
+        - method: POST
+          path: /authors
+          json: {name: "Filter {{rand}}"}
+          save: {author_f: id}
+        - method: POST
+          path: /books
+          json: {title: Old, year: 1950, author_id: "{{author_f}}"}
+        - method: POST
+          path: /books
+          json: {title: New, year: 2020, author_id: "{{author_f}}"}
+        - path: /books?author_id={{author_f}}
+          expect: {status: 200, len: 2}
+        - path: /books?author_id={{author_f}}&year_from=2000
+          expect: {status: 200, len: 1, paths: {"0.title": New}}
+    - id: pagination
+      title: "skip/limit pagination with validated limit"
+      type: http
+      category: Queries
+      points: 10
+      steps:
+        - path: /books?limit=1
+          expect: {status: 200, len: 1}
+        - path: /books?skip=1&limit=2
+          expect: {status: 200, len: 2}
+        - path: /books?limit=0
+          expect: {status: 422}
+        - path: /books?limit=500
+          expect: {status: 422}
+    - id: update
+      title: "PUT /books/{id} updates and persists"
+      type: http
+      category: CRUD
+      points: 10
+      steps:
+        - method: POST
+          path: /authors
+          json: {name: "Updater {{rand}}"}
+          save: {author_u: id}
+        - method: POST
+          path: /books
+          json: {title: Draft, year: 2001, author_id: "{{author_u}}"}
+          save: {book_u: id}
+        - method: PUT
+          path: /books/{{book_u}}
+          json: {title: Final Title, year: 2002}
+          expect: {status: 200, json: {title: Final Title, year: 2002}}
+        - path: /books/{{book_u}}
+          expect: {status: 200, json: {title: Final Title}}
+        - method: PUT
+          path: /books/999999
+          json: {title: Nope, year: 1}
+          expect: {status: 404}
+    - id: delete
+      title: "DELETE /books/{id} → 204 and it's gone"
+      type: http
+      category: CRUD
+      points: 10
+      steps:
+        - method: POST
+          path: /authors
+          json: {name: "Deleter {{rand}}"}
+          save: {author_d: id}
+        - method: POST
+          path: /books
+          json: {title: Temporary, year: 2010, author_id: "{{author_d}}"}
+          save: {book_d: id}
+        - method: DELETE
+          path: /books/{{book_d}}
+          expect: {status: 204}
+        - path: /books/{{book_d}}
+          expect: {status: 404}

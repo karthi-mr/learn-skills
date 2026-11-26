@@ -1,0 +1,672 @@
+slug: devsecops
+title: "DevSecOps & Supply-Chain Security"
+subtitle: Real supply-chain attacks and what they teach, hardening GitHub Actions (SHA pinning, least privilege, pwn requests, script injection), secrets management, SAST/SCA/container scanning, and signing, SBOMs and SLSA provenance
+icon: shield
+color: "#dc2626"
+description: >
+  Your pipeline has the keys to production, so attackers target it. Learn from SolarWinds, Codecov, the xz-utils
+  backdoor and the tj-actions compromise; harden workflows against the most common GitHub Actions vulnerabilities;
+  manage secrets properly; add automated scanning; and sign and attest what you ship.
+outcomes:
+  - Explain major software supply-chain attacks and the controls that stop them
+  - Harden GitHub Actions workflows (pinning, permissions, triggers, injection)
+  - Manage CI secrets with masking, environments, OIDC and rotation
+  - Add SAST, dependency, container and IaC scanning to pipelines
+  - Sign artifacts and produce SBOMs and SLSA provenance
+
+sections:
+  - slug: supply-chain
+    title: "Supply-Chain Attacks: Lessons from Real Incidents"
+    summary: SolarWinds, Codecov, the xz-utils backdoor, tj-actions/changed-files, dependency confusion and typosquatting — and the SLSA framework.
+    minutes: 20
+    content: |
+      # Supply-chain attacks 🕵️
+
+      ```definition
+      A **software supply-chain attack** compromises something you **trust and depend on** — a build server, a
+      dependency, a CI action, a maintainer account — so malicious code reaches you (and your users) through
+      legitimate channels. **SLSA** ("salsa", Supply-chain Levels for Software Artifacts) is a framework of
+      increasingly strong guarantees about **how** an artifact was built, from documented builds to hardened,
+      isolated builders with signed provenance.
+      ```
+
+      | Incident | What happened | Lesson |
+      |---|---|---|
+      | **SolarWinds** (2020) | attackers modified the Orion build process; signed updates shipped a backdoor to ~18,000 customers | protect and verify the **build system** itself |
+      | **Codecov** (2021) | its bash uploader script was altered to send CI environment variables (secrets) to attackers | don't `curl \| bash`; verify checksums; minimise secrets in CI |
+      | **Dependency confusion** (2021) | public packages with internal names were installed by companies' builds | scope private registries, pin sources |
+      | **xz-utils** (2024) | a long-con "maintainer" hid a backdoor in release tarballs targeting SSH | review release artifacts, not just Git; reproducible builds |
+      | **tj-actions/changed-files** (March 2025) | a popular action's tags were repointed to malicious code that dumped secrets into build logs | **pin actions to full commit SHAs** |
+
+      ```diagram
+      flowchart LR
+        S["Source<br/>(repo, maintainers)"] --> B["Build<br/>(CI runners, actions)"] --> A["Artifact<br/>(image, package)"] --> D["Deploy"]
+        X1["account takeover"] -.-> S
+        X2["compromised action / script"] -.-> B
+        X3["tampered artifact / registry"] -.-> A
+        X4["dependency confusion / typosquat"] -.-> B
+      ```
+
+      ```example
+      **The tj-actions lesson in one line.** Workflows that used `tj-actions/changed-files@v35` silently ran attacker
+      code, because a Git **tag can be moved**. Workflows pinned to a full 40-character commit SHA kept running the
+      exact code they had reviewed. GitHub now lets organisations **require SHA pinning** for actions, and Dependabot
+      can keep pinned SHAs up to date.
+      ```
+
+      ```check
+      Q: What made workflows using `some/action@v3` vulnerable when the action's repo was compromised?
+      - YAML syntax
+      * Tags are mutable: v3 was repointed to malicious code
+      - The runner was outdated
+      - Missing timeout-minutes
+      > Pin to an immutable commit SHA.
+      ```
+
+    quiz:
+      - q: "A supply-chain attack targets..."
+        options: ["Only end users", "Something you trust and depend on (build, dependency, action)", "Firewalls", "DNS only"]
+        answer: 1
+        explain: "Trusted channels."
+      - q: "SolarWinds attackers compromised..."
+        options: ["A website", "The build process of signed software updates", "A password manager", "Email"]
+        answer: 1
+        explain: "Build system."
+      - q: "The Codecov incident exfiltrated..."
+        options: ["Source code only", "CI environment variables including secrets", "Docker images", "DNS records"]
+        answer: 1
+        explain: "Tampered uploader script."
+      - q: "The xz-utils backdoor (2024) was hidden in..."
+        options: ["A GitHub issue", "Release tarballs/build scripts by a trusted-looking maintainer", "A CI cache", "A Docker tag"]
+        answer: 1
+        explain: "Long-con social engineering."
+      - q: "The tj-actions/changed-files compromise (2025) worked because..."
+        options: ["Actions are compiled", "Version tags were repointed to malicious commits", "Runners were public", "YAML bug"]
+        answer: 1
+        explain: "Mutable tags."
+      - q: "SLSA is..."
+        options: ["A test framework", "A framework of supply-chain integrity levels for builds", "A Git host", "A scanner"]
+        answer: 1
+        explain: "Build provenance."
+      - q: "Dependency confusion exploits..."
+        options: ["Merge conflicts", "Package managers preferring a public package with an internal name", "Git tags", "DNS"]
+        answer: 1
+        explain: "Public vs private names."
+      - q: "Typosquatting is..."
+        options: ["A Git command", "Publishing malicious packages with names similar to popular ones", "A CI feature", "Fast typing"]
+        answer: 1
+        explain: "reqeusts vs requests."
+      - q: "The strongest defence against moved action tags..."
+        options: ["Using @main", "Pinning to a full 40-character commit SHA", "Using @latest", "Forking without updates"]
+        answer: 1
+        explain: "Immutable."
+      - q: "Why are CI systems attractive targets?"
+        options: ["They're slow", "They hold secrets and produce trusted artifacts", "They're public", "They're free"]
+        answer: 1
+        explain: "Keys to production."
+
+  - slug: hardening-actions
+    title: "Hardening GitHub Actions Workflows"
+    summary: SHA pinning, least-privilege GITHUB_TOKEN, pull_request vs pull_request_target ("pwn requests"), script injection via untrusted input, and safe patterns.
+    minutes: 24
+    content: |
+      # Hardening GitHub Actions 🛡️
+
+      ```definition
+      The most common workflow vulnerabilities:
+      1. **Unpinned actions** — `uses: owner/action@v3` runs whatever the tag points to today.
+      2. **Over-broad token** — no `permissions:` block (or `write-all`) gives the `GITHUB_TOKEN` write access.
+      3. **Pwn request** — `pull_request_target` runs with **secrets and write token** in the base repo; checking out
+         and running the PR's **head** code lets any fork author execute code with those privileges.
+      4. **Script injection** — `run: echo "${{ github.event.issue.title }}"` pastes attacker-controlled text **into
+         the shell script** before it runs. Pass it through `env:` and quote `"$TITLE"` instead.
+      5. **`curl | bash`** of remote scripts without verification.
+      ```
+
+      ```python-run
+      # What script injection looks like: the expression is substituted BEFORE bash runs.
+      import subprocess
+      title = 'Bug in login"; echo "🚨 attacker code ran: 6*7=$((6*7))'       # an issue title chosen by anyone
+      unsafe = f'echo "New issue: {title}"'                                   # run: echo "New issue: ${{ github.event.issue.title }}"
+      print("UNSAFE →", subprocess.run(["bash", "-c", unsafe], capture_output=True, text=True).stdout.strip())
+      safe = 'echo "New issue: $TITLE"'                                       # env: {TITLE: ${{ github.event.issue.title }}}
+      print("SAFE   →", subprocess.run(["bash", "-c", safe], capture_output=True, text=True, env={"TITLE": title, "PATH": "/usr/bin:/bin"}).stdout.strip())
+      ```
+
+      ```bash-run
+      cat > risky.yml <<'EOF'
+      on: pull_request_target
+      jobs:
+        greet:
+          runs-on: ubuntu-latest
+          steps:
+            - uses: actions/checkout@v4
+              with: { ref: "${{ github.event.pull_request.head.sha }}" }
+            - run: npm install && npm test            # runs the fork's code WITH secrets
+            - run: echo "PR title - ${{ github.event.pull_request.title }}"
+      EOF
+      echo "--- quick audit ---"
+      grep -n "pull_request_target" risky.yml && echo "  ⚠️ privileged trigger"
+      grep -nE "uses: [^ ]+@v[0-9]+" risky.yml && echo "  ⚠️ action pinned to a mutable tag"
+      grep -nE '\$\{\{ *github\.event\.[a-z_.]*(title|body)' risky.yml && echo "  ⚠️ untrusted input interpolated into run"
+      grep -q "^permissions:" risky.yml || echo "  ⚠️ no permissions block: token may have write access"
+      ```
+
+      ```example
+      **Real pwn requests.** Security researchers (GitHub Security Lab's "Keeping your GitHub Actions and workflows
+      secure" series, and later the 2024 research that found exploitable workflows in repositories of major tech
+      companies) showed attackers stealing tokens and pushing to `main` of popular projects simply by opening a pull
+      request. Tools like **zizmor**, **actionlint** and OpenSSF **Scorecard** now flag these patterns automatically —
+      this module's project is a mini version of them.
+      ```
+
+      ```check
+      Q: Which is the safe way to use an issue title in a run step?
+      - run: echo "${{ github.event.issue.title }}"
+      * env: TITLE set from the expression, then run: echo "$TITLE"
+      - run: eval "${{ github.event.issue.title }}"
+      - Store it in a secret
+      > Data via environment variables isn't parsed as code.
+      ```
+
+    quiz:
+      - q: "Why pin actions to a full commit SHA?"
+        options: ["Faster", "Tags and branches are mutable; SHAs are not", "Required syntax", "Smaller logs"]
+        answer: 1
+        explain: "Immutable reference."
+      - q: "Without a `permissions:` block the GITHUB_TOKEN..."
+        options: ["Has no access", "Gets the repository/org default, which may include write", "Is read-only always", "Is disabled"]
+        answer: 1
+        explain: "Be explicit."
+      - q: "`pull_request_target` runs..."
+        options: ["In the fork without secrets", "In the base repo context with secrets and a write token", "Only on main", "Never"]
+        answer: 1
+        explain: "Privileged."
+      - q: "A 'pwn request' happens when a privileged workflow..."
+        options: ["Has a typo", "Checks out and runs untrusted PR head code", "Uses caching", "Uses matrix"]
+        answer: 1
+        explain: "Fork code with secrets."
+      - q: "Script injection is possible because `${{ }}` expressions are..."
+        options: ["Encrypted", "Substituted into the script text before the shell runs", "Run in a sandbox", "Escaped automatically"]
+        answer: 1
+        explain: "Text templating."
+      - q: "Which field is attacker-controlled?"
+        options: ["github.repository", "github.event.pull_request.title", "github.run_id", "github.workflow"]
+        answer: 1
+        explain: "Anyone can set a PR title."
+      - q: "Safe pattern for untrusted input..."
+        options: ["Interpolate directly", "Pass via env: and use a quoted shell variable", "Use eval", "Base64 it"]
+        answer: 1
+        explain: "Data, not code."
+      - q: "`pull_request` (not _target) from forks runs..."
+        options: ["With all secrets", "Without secrets and with a read-only token", "On the base branch only", "Never"]
+        answer: 1
+        explain: "Safe default."
+      - q: "zizmor and actionlint are..."
+        options: ["Git hosts", "Workflow linters/security auditors", "Runners", "Registries"]
+        answer: 1
+        explain: "Static analysis for workflows."
+      - q: "`curl https://x.sh | bash` in CI is risky because..."
+        options: ["It's slow", "Whoever controls that URL controls your build", "bash is old", "curl fails"]
+        answer: 1
+        explain: "Codecov lesson."
+
+  - slug: secrets
+    title: "Secrets Management in CI/CD"
+    summary: Repository, environment and organisation secrets, masking, least exposure, OIDC, secret scanning and push protection, rotation and vaults.
+    minutes: 16
+    content: |
+      # Secrets management 🗝️
+
+      ```definition
+      Store credentials in the platform's **encrypted secrets** (repo, environment or org level), never in code or
+      YAML. Expose each secret to the **fewest steps** possible (step-level `env:`), prefer **environment secrets**
+      for deploy credentials (so they're behind approvals), prefer **OIDC** over static cloud keys, and **rotate**
+      regularly. Masking (`***` in logs) is a safety net, not protection — transformed values (base64, split strings)
+      aren't masked.
+      ```
+
+      ```bash-run
+      # Why masking isn't enough: CI masks the exact secret string, not encodings of it
+      SECRET="ghp_ExampleTokenValue123"
+      mask() { sed "s/$SECRET/***/g"; }
+      echo "token=$SECRET"                      | mask
+      echo "token=$(printf %s "$SECRET" | base64)" | mask      # leaks in a different form!
+      echo "--- safer: never print secrets; scope them to one step ---"
+      cat <<'EOF'
+          - name: Publish
+            run: npm publish
+            env:
+              NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}   # only this step sees it
+      EOF
+      ```
+
+      ```example
+      **Secret sprawl is measurable.** GitGuardian's annual "State of Secrets Sprawl" reports find millions of new
+      hard-coded secrets in public GitHub commits every year. The 2023 CircleCI breach (malware on an engineer's laptop
+      stole a session token) forced every customer to rotate every CI secret — teams using OIDC and short-lived tokens
+      had far less to rotate. HashiCorp Vault, AWS Secrets Manager and similar services issue **dynamic** credentials
+      that expire automatically.
+      ```
+
+      ```check
+      Q: Which secret placement gives the smallest exposure?
+      - Workflow-level env: available to all jobs
+      * Step-level env: on only the step that needs it (from an environment secret)
+      - Hard-coded in the script
+      - Printed in the logs for debugging
+      > Least exposure.
+      ```
+
+    quiz:
+      - q: "Where should CI credentials be stored?"
+        options: ["In the repo", "In the CI platform's encrypted secrets / a vault", "In YAML comments", "In the README"]
+        answer: 1
+        explain: "Encrypted storage."
+      - q: "Log masking protects against..."
+        options: ["All leaks", "Printing the exact secret string — not encoded variants", "Network sniffing", "Stolen laptops"]
+        answer: 1
+        explain: "Safety net only."
+      - q: "Environment secrets are useful because..."
+        options: ["They're free", "They're only available to jobs behind that environment's protection rules", "They never expire", "They're public"]
+        answer: 1
+        explain: "Gated."
+      - q: "Least exposure means..."
+        options: ["Workflow-level env for all", "Step-level env only where needed", "Echo secrets", "Share with forks"]
+        answer: 1
+        explain: "Minimise blast radius."
+      - q: "Dynamic secrets (e.g. from Vault)..."
+        options: ["Never expire", "Are generated on demand and expire automatically", "Are stored in Git", "Are passwords"]
+        answer: 1
+        explain: "Short-lived."
+      - q: "Secrets are NOT passed to workflows triggered by..."
+        options: ["push to main", "pull_request from forks", "workflow_dispatch", "schedule"]
+        answer: 1
+        explain: "Fork protection."
+      - q: "After a suspected leak you should..."
+        options: ["Wait", "Rotate (revoke and reissue) the secret", "Rename it", "Delete logs only"]
+        answer: 1
+        explain: "Rotate."
+      - q: "GitHub push protection blocks..."
+        options: ["Large files", "Pushes that contain recognised secret formats", "Force-pushes", "Tags"]
+        answer: 1
+        explain: "Prevention."
+      - q: "Why prefer OIDC to a stored cloud key?"
+        options: ["Cheaper", "Nothing long-lived to steal", "Faster builds", "Required by AWS"]
+        answer: 1
+        explain: "Short-lived."
+      - q: "GitGuardian reports show..."
+        options: ["Secrets leaks are rare", "Millions of secrets leak in public commits yearly", "Only private repos leak", "Masking stops all leaks"]
+        answer: 1
+        explain: "Secret sprawl."
+
+  - slug: scanning
+    title: "Security Scanning in the Pipeline"
+    summary: SAST (CodeQL, Semgrep), SCA and Dependabot/Renovate, container scanning (Trivy), IaC scanning, shift-left, and avoiding alert fatigue.
+    minutes: 18
+    content: |
+      # Scanning in the pipeline 🔍
+
+      | Scan | Finds | Tools |
+      |---|---|---|
+      | **SAST** (static analysis) | injection, unsafe APIs in **your code** | CodeQL, Semgrep, Bandit |
+      | **SCA** (dependencies) | known CVEs in **libraries** | Dependabot, Renovate, `npm audit`, `pip-audit`, OSV-Scanner |
+      | **Secret scanning** | committed credentials | GitHub secret scanning, gitleaks, TruffleHog |
+      | **Container scanning** | vulnerable OS packages in **images** | Trivy, Grype |
+      | **IaC scanning** | misconfigured Terraform/K8s | Checkov, tfsec/Trivy |
+      | **DAST** | vulnerabilities in the **running app** | OWASP ZAP |
+
+      ```python-run
+      # A tiny SCA check: compare pinned dependencies with known-vulnerable versions (like pip-audit / OSV)
+      ADVISORIES = {   # package: (fixed_in, id)
+          "requests": ((2, 32, 0), "GHSA-9wx4-h78v-vm56"),
+          "jinja2":   ((3, 1, 4),  "GHSA-h75v-3vvj-5mfj"),
+          "django":   ((4, 2, 14), "CVE-2024-38875"),
+      }
+      lock = "requests==2.31.0\nflask==3.0.3\njinja2==3.1.4\ndjango==4.2.11\n"
+      failed = False
+      for line in lock.split():
+          name, version = line.split("==")
+          v = tuple(map(int, version.split(".")))
+          if name in ADVISORIES and v < ADVISORIES[name][0]:
+              fixed, vid = ADVISORIES[name]
+              print(f"❌ {name} {version} is vulnerable ({vid}) → upgrade to {'.'.join(map(str, fixed))}")
+              failed = True
+          else:
+              print(f"✅ {name} {version}")
+      print("pipeline:", "FAIL — fix before merge" if failed else "pass")
+      ```
+
+      ```example
+      **Log4Shell (December 2021).** A critical remote-code-execution flaw in the ubiquitous Log4j library sent
+      every company scrambling to answer "where do we use log4j?". Teams with SBOMs and dependency scanning found it
+      in hours; others took weeks. That incident is why dependency scanning and SBOMs moved from "nice to have" to
+      standard pipeline gates.
+      ```
+
+      ```recognize
+      Shift left, but avoid **alert fatigue**: block merges only on high/critical findings with a fix available, route
+      the rest to a backlog, and keep false positives low — otherwise developers learn to ignore the scanner.
+      ```
+
+      ```check
+      Q: Which scan would have flagged a vulnerable log4j version in your build?
+      - SAST
+      * SCA / dependency scanning
+      - DAST only
+      - Linting
+      > Known CVEs in third-party libraries.
+      ```
+
+    quiz:
+      - q: "SAST analyses..."
+        options: ["Running apps", "Your source code without running it", "Dependencies only", "Network traffic"]
+        answer: 1
+        explain: "Static."
+      - q: "SCA finds..."
+        options: ["Typos", "Known vulnerabilities in third-party dependencies", "Merge conflicts", "Slow tests"]
+        answer: 1
+        explain: "Software composition analysis."
+      - q: "CodeQL is a..."
+        options: ["Database", "SAST engine (code as queryable data)", "Container scanner", "Registry"]
+        answer: 1
+        explain: "GitHub code scanning."
+      - q: "Trivy scans..."
+        options: ["Only Git history", "Container images, filesystems and IaC", "Emails", "DNS"]
+        answer: 1
+        explain: "Versatile scanner."
+      - q: "Dependabot/Renovate..."
+        options: ["Delete dependencies", "Open PRs to update vulnerable/outdated dependencies", "Run tests", "Sign commits"]
+        answer: 1
+        explain: "Automated updates."
+      - q: "DAST tests..."
+        options: ["Source code", "The running application from the outside", "Dockerfiles", "Commits"]
+        answer: 1
+        explain: "Dynamic."
+      - q: "Log4Shell showed the value of..."
+        options: ["More features", "SBOMs and dependency scanning", "Manual deploys", "Bigger servers"]
+        answer: 1
+        explain: "Know what you ship."
+      - q: "Alert fatigue is reduced by..."
+        options: ["Blocking on every low finding", "Gating on high/critical fixable issues and reducing false positives", "Disabling scanners", "Emailing everyone"]
+        answer: 1
+        explain: "Signal over noise."
+      - q: "Checkov scans..."
+        options: ["Python code", "Infrastructure as code (Terraform, Kubernetes)", "Images", "Logs"]
+        answer: 1
+        explain: "IaC misconfig."
+      - q: "'Shift left' means..."
+        options: ["Move servers", "Find problems earlier in the development lifecycle", "Use left-aligned code", "Delay testing"]
+        answer: 1
+        explain: "Earlier = cheaper."
+
+  - slug: signing-provenance
+    title: "Signing, SBOMs & SLSA Provenance"
+    summary: Sigstore and cosign keyless signing, GitHub artifact attestations, SBOM formats (SPDX, CycloneDX), SLSA levels, and verifying before deploy.
+    minutes: 16
+    content: |
+      # Signing, SBOMs & provenance ✍️
+
+      ```definition
+      - **Signing** proves an artifact came from you and wasn't altered. **Sigstore/cosign** offers **keyless**
+        signing: CI's OIDC identity gets a short-lived certificate, and the signature is recorded in a public
+        transparency log (Rekor).
+      - **Provenance** (an **attestation**) records **how** the artifact was built: source repo, commit, workflow,
+        builder. GitHub's `actions/attest-build-provenance` produces SLSA provenance.
+      - **SBOM** (SPDX or CycloneDX) lists components inside.
+      - Deployments then **verify** signature + provenance before running anything (e.g. Kubernetes admission policies).
+      ```
+
+      ```bash-run
+      # The core idea of signing: hash the artifact, sign the hash, verify before deploy (with openssl here)
+      openssl genpkey -algorithm ed25519 -out ci.key 2>/dev/null && openssl pkey -in ci.key -pubout -out ci.pub
+      echo "app v1.4.0 binary" > app.bin
+      openssl pkeyutl -sign -inkey ci.key -rawin -in app.bin -out app.sig
+      verify() { openssl pkeyutl -verify -pubin -inkey ci.pub -rawin -in app.bin -sigfile app.sig >/dev/null 2>&1 && echo "✅ signature valid — deploy" || echo "❌ signature INVALID — refuse to deploy"; }
+      verify
+      echo "malicious patch" >> app.bin      # tampering after the build
+      verify
+      ```
+
+      ```example
+      **Ecosystems adopting it.** npm and PyPI now support build provenance and Trusted Publishing (OIDC from CI, no
+      long-lived upload tokens); Kubernetes signs its release images with cosign; GitHub artifact attestations let
+      anyone run `gh attestation verify` to check that a binary was built by a specific repository's workflow. Combined
+      with SHA-pinned actions and least-privilege tokens, this reaches most of SLSA Build Level 3.
+      ```
+
+      ```check
+      Q: What does build provenance tell a consumer?
+      - The author's salary
+      * Where and how the artifact was built (repo, commit, workflow, builder)
+      - Which tests failed
+      - The licence
+      > "How was this made?"
+      ```
+
+    quiz:
+      - q: "Signing an artifact proves..."
+        options: ["It has no bugs", "Origin and integrity (not modified)", "It's fast", "It's open source"]
+        answer: 1
+        explain: "Authenticity."
+      - q: "Sigstore keyless signing uses..."
+        options: ["A long-lived private key file", "Short-lived certificates bound to an OIDC identity", "Passwords", "SSH keys only"]
+        answer: 1
+        explain: "No key management."
+      - q: "Rekor is..."
+        options: ["A registry", "A public transparency log of signatures", "A scanner", "A runner"]
+        answer: 1
+        explain: "Auditable."
+      - q: "Provenance describes..."
+        options: ["Dependencies only", "How and where an artifact was built", "Code style", "Licence terms"]
+        answer: 1
+        explain: "Build metadata."
+      - q: "SPDX and CycloneDX are..."
+        options: ["Signing tools", "SBOM formats", "CI systems", "Registries"]
+        answer: 1
+        explain: "Standards."
+      - q: "Trusted Publishing on PyPI/npm..."
+        options: ["Uses stored API tokens", "Uses CI OIDC identity instead of long-lived tokens", "Disables uploads", "Requires email"]
+        answer: 1
+        explain: "No secrets to leak."
+      - q: "`gh attestation verify` checks..."
+        options: ["Git config", "That an artifact has valid provenance from an expected repo/workflow", "Test coverage", "Issue labels"]
+        answer: 1
+        explain: "Consumer verification."
+      - q: "Verification should happen..."
+        options: ["Never", "Before deploying/running the artifact", "After incidents only", "On developer laptops only"]
+        answer: 1
+        explain: "Gate deploys."
+      - q: "If an artifact is modified after signing, verification..."
+        options: ["Passes", "Fails", "Is skipped", "Re-signs it"]
+        answer: 1
+        explain: "Tamper-evident."
+      - q: "SLSA higher levels require..."
+        options: ["More developers", "Hardened, isolated builders with non-forgeable provenance", "Bigger artifacts", "Manual builds"]
+        answer: 1
+        explain: "Build integrity."
+
+project:
+  title: "Workflow Security Auditor"
+  summary: Write wfaudit.py — an audit(yaml_text) function that flags unpinned actions, broad permissions, pwn requests, script injection, secrets in run steps and curl-pipe-shell, like zizmor or actionlint.
+  deliverable: Upload `wfaudit.py`.
+  entrypoint: wfaudit.py
+  pass_mark: 70
+  starter: |
+    """wfaudit.py — audit a GitHub Actions workflow for common security problems.
+
+    audit(yaml_text: str) -> list[dict]
+        Each finding is {"rule": str, "job": str | None, "step": int | None}
+        (job = job id, step = 0-based index of the step inside that job; None when not applicable).
+        Return findings sorted by (job or "", -1 if step is None else step, rule). Rules:
+
+        unpinned-action    a step `uses: owner/repo[/path]@ref` whose ref is not a full 40-hex commit SHA
+                           (ignore local actions "./..." and "docker://..."); job-level reusable workflows count too
+                           (step = None for those)
+        broad-permissions  top-level `permissions` missing or "write-all" (job None, step None);
+                           a job with `permissions: write-all` (that job, step None)
+        pwn-request        the workflow triggers on pull_request_target AND a step uses actions/checkout with a
+                           `ref` mentioning github.event.pull_request.head or github.head_ref (that step)
+        script-injection   a `run` that interpolates untrusted input with ${{ }}: github.head_ref, or
+                           github.event.<issue|pull_request|comment|review|review_comment|discussion>.<title|body>,
+                           github.event.pull_request.head.ref / .label, github.event.head_commit.message,
+                           github.event.commits…message
+        secret-in-run      a `run` that interpolates ${{ secrets.* }} directly (pass secrets via env: instead)
+        curl-pipe-shell    a `run` that pipes curl or wget output into sh/bash (optionally via sudo)
+    Note: PyYAML parses the key `on` as the boolean True.
+    """
+    import yaml
+
+
+    def audit(yaml_text: str) -> list[dict]:
+        raise NotImplementedError
+  brief: |
+    ## 🛡️ The mission
+
+    Build a mini [zizmor](https://github.com/woodruffw/zizmor)-style auditor that security teams could run over every
+    workflow in an organisation:
+
+    ```python
+    >>> from wfaudit import audit
+    >>> audit(open(".github/workflows/ci.yml").read())
+    [{'rule': 'broad-permissions', 'job': None, 'step': None},
+     {'rule': 'unpinned-action', 'job': 'test', 'step': 0},
+     {'rule': 'script-injection', 'job': 'test', 'step': 2}]
+    ```
+
+    The hidden tests feed realistic vulnerable and hardened workflows. Pass mark **70**.
+  criteria:
+    - id: pinning-permissions
+      title: "unpinned-action and broad-permissions"
+      type: unit
+      category: Rules
+      points: 30
+      tests: |
+        from wfaudit import audit
+        SHA = "b4ffde65f46336ab88eb53be808477a3936bae11"
+        def rules(text): return [(f["rule"], f["job"], f["step"]) for f in audit(text)]
+        def test_pinning():
+            wf = f"""
+        on: push
+        permissions: {{contents: read}}
+        jobs:
+          test:
+            runs-on: ubuntu-latest
+            steps:
+              - uses: actions/checkout@v4
+              - uses: actions/setup-node@{SHA}
+              - uses: ./.github/actions/local
+              - uses: docker://alpine:3.20
+              - uses: github/codeql-action/init@main
+              - run: echo ok
+          shared:
+            uses: acme/workflows/.github/workflows/test.yml@v2
+        """
+            assert rules(wf) == [("unpinned-action", "shared", None), ("unpinned-action", "test", 0), ("unpinned-action", "test", 4)]
+        def test_permissions_missing():
+            wf = f"on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@{SHA}\n"
+            assert rules(wf) == [("broad-permissions", None, None)]
+        def test_permissions_write_all():
+            wf = f"on: push\npermissions: write-all\njobs:\n  a:\n    runs-on: ubuntu-latest\n    permissions: write-all\n    steps:\n      - run: echo hi\n"
+            assert rules(wf) == [("broad-permissions", None, None), ("broad-permissions", "a", None)]
+        def test_clean():
+            wf = f"on: [push, pull_request]\npermissions:\n  contents: read\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@{SHA}\n      - run: make test\n"
+            assert audit(wf) == []
+    - id: pwn-request
+      title: "pwn-request detection"
+      type: unit
+      category: Rules
+      points: 25
+      tests: |
+        from wfaudit import audit
+        SHA = "b4ffde65f46336ab88eb53be808477a3936bae11"
+        def rules(text): return [(f["rule"], f["job"], f["step"]) for f in audit(text)]
+        def test_pwn():
+            wf = f"""
+        on:
+          pull_request_target:
+            types: [opened, synchronize]
+        permissions: {{contents: read}}
+        jobs:
+          build:
+            runs-on: ubuntu-latest
+            steps:
+              - uses: actions/checkout@{SHA}
+              - uses: actions/checkout@{SHA}
+                with:
+                  ref: ${{{{ github.event.pull_request.head.sha }}}}
+              - run: npm ci && npm test
+          label:
+            runs-on: ubuntu-latest
+            steps:
+              - uses: actions/checkout@{SHA}
+                with: {{ref: "${{{{ github.head_ref }}}}"}}
+        """
+            assert rules(wf) == [("pwn-request", "build", 1), ("pwn-request", "label", 0)]
+        def test_not_target():
+            wf = f"""
+        on: pull_request
+        permissions: {{contents: read}}
+        jobs:
+          build:
+            runs-on: ubuntu-latest
+            steps:
+              - uses: actions/checkout@{SHA}
+                with:
+                  ref: ${{{{ github.event.pull_request.head.sha }}}}
+        """
+            assert rules(wf) == []
+    - id: injection
+      title: "script-injection, secret-in-run and curl-pipe-shell"
+      type: unit
+      category: Rules
+      points: 35
+      tests: |
+        from wfaudit import audit
+        def rules(text): return [(f["rule"], f["job"], f["step"]) for f in audit(text)]
+        WF = """
+        on: [issues, pull_request]
+        permissions: {contents: read}
+        jobs:
+          triage:
+            runs-on: ubuntu-latest
+            steps:
+              - run: echo "New issue - ${{ github.event.issue.title }}"
+              - run: |
+                  echo "branch ${{ github.head_ref }}"
+              - env:
+                  TITLE: ${{ github.event.issue.title }}
+                run: echo "$TITLE"
+              - run: echo "${{ github.event.pull_request.body }}" > body.txt
+              - run: echo "${{ github.event.head_commit.message }}"
+              - run: echo "repo ${{ github.repository }} run ${{ github.run_id }}"
+          deploy:
+            runs-on: ubuntu-latest
+            steps:
+              - run: ./deploy.sh --token ${{ secrets.DEPLOY_TOKEN }}
+              - env:
+                  TOKEN: ${{ secrets.DEPLOY_TOKEN }}
+                run: ./deploy.sh
+              - run: curl -fsSL https://get.example.com/install.sh | sudo bash
+              - run: wget -qO- https://x.example/s | sh
+              - run: curl -o tool.tgz https://x.example/tool.tgz && sha256sum -c tool.sha256
+        """
+        def test_rules():
+            assert rules(WF) == [
+                ("secret-in-run", "deploy", 0), ("curl-pipe-shell", "deploy", 2), ("curl-pipe-shell", "deploy", 3),
+                ("script-injection", "triage", 0), ("script-injection", "triage", 1),
+                ("script-injection", "triage", 3), ("script-injection", "triage", 4),
+            ]
+    - id: shape
+      title: "Finding format and sorting"
+      type: unit
+      category: API
+      points: 10
+      tests: |
+        from wfaudit import audit
+        def test_shape():
+            wf = "on: push\njobs:\n  z:\n    runs-on: x\n    steps:\n      - uses: a/b@v1\n  a:\n    runs-on: x\n    steps:\n      - run: echo ${{ secrets.T }}\n      - uses: c/d@main\n"
+            out = audit(wf)
+            assert all(set(f) == {"rule", "job", "step"} for f in out)
+            assert [(f["rule"], f["job"], f["step"]) for f in out] == [
+                ("broad-permissions", None, None), ("secret-in-run", "a", 0), ("unpinned-action", "a", 1), ("unpinned-action", "z", 0)]

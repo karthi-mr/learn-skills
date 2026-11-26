@@ -1,0 +1,613 @@
+# ⚡ SkillForge — learn by doing
+
+An interactive learning platform: lessons with live code playgrounds, a 10-question quiz after
+every section, and an auto-graded project at the end of every module. Modules unlock only once the
+previous one is mastered.
+
+**Stack:** FastAPI · React (Vite) · PostgreSQL · Docker
+
+## 🚀 Run it
+
+```bash
+cp .env.example .env        # optional: change secrets
+docker compose up -d --build
+```
+
+Open **http://localhost:8080**, create an account and start learning.
+Interactive API docs: **http://localhost:8080/api/docs**.
+
+| Service | What it is |
+|---|---|
+| `frontend` | nginx serving the React build, proxies `/api` → backend (port 8080) |
+| `backend` | FastAPI app + sandboxed project grader |
+| `db` | PostgreSQL 16 (data in the `pgdata` volume) |
+
+### Local development (without Docker for the app)
+
+```bash
+docker compose up -d db
+cd backend && python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+DATABASE_URL=postgresql+psycopg://skillforge:skillforge@localhost:5432/skillforge uvicorn app.main:app --reload
+# expose the db port first: add `ports: ["5432:5432"]` to the db service
+cd ../frontend && npm install && npm run dev    # http://localhost:5173
+```
+
+## 🎓 Learning rules
+
+| Rule | Where |
+|---|---|
+| Section N+1 unlocks when section N's quiz scores ≥ 7/10 | `backend/app/progress.py` |
+| The module project unlocks when every section quiz is passed | same |
+| A module is complete when all quizzes **and** the project (≥ 70/100) are passed | same |
+| Module N+1 unlocks after module N is complete — **or** once all of module N's quizzes are passed and its project is **skipped for now** | same |
+| **Skip project for now**: available on every topic's project page once all section quizzes pass (`POST …/project/skip`). The project is marked *deferred* (roadmap badge, Insights reminder) and stays open; passing it later completes the module. Deferred projects don't count as completed, so the topic isn't mastered until they're done | `progress.py`, `project_skips` table |
+| Quiz answers never reach the browser before you submit | `routers/learn.py` |
+| **Fresh retakes:** every attempt shuffles the question order and each question's options. A module test draws **10 of its 15 scenario questions + 5 from the module's lesson quizzes** (spread across sections), so a retake is a different paper. What was served is signed into an `attempt` token sent back with the answers and graded server-side; stored answers are mapped back to the authored positions so Insights' "most missed" stays accurate | `backend/app/attempts.py` |
+| **Final exam:** each topic ends with a 30-question exam drawn evenly from every module (lesson quizzes + module-test questions). It unlocks when every module is cleared; pass with 70% | `attempts.py`, `routers/learn.py` |
+| **Certificate:** pass the final exam with every module completed (deferred projects must be finished — the certificate is issued as soon as they are) to get a public, printable certificate at `/certificate/<id>`. It shows your name, never your email | `certificates` table |
+| Locked modules open as a **read-only preview** (outline, outcomes, project brief & rubric); lessons, quizzes and submissions stay locked | `routers/learn.py` |
+| A project check that fails **twice** shows a smaller next step (the functions / endpoints / commands it exercises + the most relevant lesson); after **three** failures the exact check (hidden test, patterns or HTTP steps) can be revealed | `backend/app/hints.py` |
+
+**Lesson search** — the top bar searches every lesson's title, summary, text and code across all topics
+(`GET /api/search?q=`; ⌘K / Ctrl K focuses it; `/search` shows all results with topic filters). Opening a
+result highlights the matches in the lesson and scrolls to the first one; locked results open the module
+preview. The index is built in memory from the content (`backend/app/search.py`) and refreshes on reload.
+
+Pass marks are configurable via env vars `QUIZ_PASS_MARK` / `PROJECT_PASS_MARK` (or `pass_mark` per project YAML).
+
+## 👤 Account (click your avatar)
+
+- **Profile:** change your name (it's what certificates show).
+- **Change password:** needs the current one; every other signed-in device is signed out (tokens carry a
+  fingerprint of the password hash).
+- **Forgot password** (on the login page): emails a single-use link valid for 30 minutes. The answer is the
+  same whether or not the email has an account. Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`,
+  `SMTP_FROM` and `PUBLIC_URL` in `.env` to send real email; **without SMTP the link is written to the
+  server log** (`docker compose logs backend | grep reset-password`) so whoever runs the server can pass it on.
+- **Download your data:** one JSON file with everything stored about you.
+- **Delete account:** password + typing `DELETE`; removes the account, progress, notes and certificates.
+- **Certificates:** links to every certificate you've earned.
+
+## 🏠 Dashboard
+
+The dashboard is a "today" view (the topic catalogue lives in the **Topics** tab):
+
+| Widget | Shows | Data |
+|---|---|---|
+| Level + tiles | XP, sections mastered, modules completed, day streak | `/api/me/stats`, `/api/me/insights` |
+| Continue where you left off | next lesson / quiz / module test / project per started track (+ deferred projects) | insights `next_steps` |
+| Daily review | one question a day from sections you've passed (a first-lesson taste for new learners); "Another question" for more — practice only, no XP | `GET/POST /api/me/review` (`backend/app/review.py`) |
+| Worth another look | sections not passed yet or needing 3+ attempts | insights `weak_spots` |
+| Today | daily goal ring (1/2/3/5 activities, remembered in the browser), streak, last 7 days | insights `heatmap` |
+| Achievements | latest earned + the next ones to unlock | `/api/me/summary` |
+| Recent activity, Browse all topics | last 6 attempts; link to the Topics tab | `/api/me/stats` |
+
+## 📓 Notebook: bookmarks, notes & glossary
+
+Every lesson has a **Bookmark** button and a private **My notes** box (autosaved; up to 10,000 characters;
+`GET/PUT /api/topics/{t}/modules/{m}/sections/{s}/note`, table `lesson_notes`). The **Notebook** tab lists your
+bookmarks and notes (`GET /api/me/notebook`) and a **glossary** of 300+ terms built automatically from every
+lesson's ` ```definition ` boxes (`GET /api/glossary`, `backend/app/glossary.py`): a box whose first bold phrase
+opens the definition ("A **container** is…") becomes an entry, and a box listing "- **Term** …" bullets becomes
+one entry per bullet. Search, filter by topic and jump A–Z; every entry links back to its lesson.
+
+## 🧮 Live spreadsheet examples (` ```sheet-run `)
+
+The Excel & Google Sheets course has 20 editable mini-sheets. A fence holds an optional `title:` line, the grid
+(cells separated by `|`, row 1 first; cells starting with `=` are formulas) and, after `---`, one formula per line:
+
+````text
+```sheet-run
+title: Totals by customer
+Customer | Qty
+Acme | 10
+Globex | 5
+---
+=SUMIFS(B2:B3, A2:A3, "Acme")
+```
+````
+
+Formulas are evaluated in the browser by `frontend/src/lib/formula.js` — a small engine with Excel precedence,
+ranges (incl. `B:B`), dates, dynamic arrays that spill, `LET`/`LAMBDA`/`MAP`, and ~100 functions (SUMIFS,
+XLOOKUP, INDEX/MATCH, FILTER/SORT/UNIQUE, TEXT, EOMONTH, PMT…). Its tests reuse the course's module-test datasets
+and answer keys: `cd frontend && npm run test:formula`.
+
+## ⚡ Performance
+
+Progress for **all** topics is computed from one load of the learner's activity (4 queries) instead of 3–4
+queries per topic, and the dashboard fetches everything in one call (`GET /api/me/dashboard`). A dashboard load
+went from 187 queries over 3 requests to 12 queries in 1; the topics list from 45 to 5. `tests/test_performance.py`
+fails if query counts start growing with the number of topics again.
+
+## 📚 Topics tab
+
+`/topics` lists every learning track in two sections, three cards per row (two on tablets, one on phones):
+**Pinned** (topics you pinned, oldest pin first) and **Topics** (everything else in course order). The pin
+button on any card moves it between the sections instantly (saved via `PUT /api/topics/{slug}/pin`), and the
+filter box (press `/`) searches topic names, tags, module and lesson titles. The Dashboard and the Topics tab
+share the same card component (`frontend/src/components/TopicCard.jsx`).
+
+## 📊 Insights & Summary tabs
+
+The top bar has three tabs (icons only on narrower screens, a tab strip under the header on phones):
+
+| Tab | What it shows | API |
+|---|---|---|
+| **Dashboard** | topics (pin/search), XP, recent activity | `GET /api/topics`, `/api/me/stats` |
+| **Insights** | streaks, 12-week activity heatmap, weekly attempts and average score, when you study best, accuracy and first-try pass rate per topic, weak spots (retake links), most-missed quiz questions, project attempts, "pick up where you left off" | `GET /api/me/insights?tz_offset=<minutes>` |
+| **Summary** | printable progress report: totals, per-topic progress table, completed modules with dates, 12 achievements | `GET /api/me/summary?tz_offset=<minutes>` |
+
+Everything is computed from the learner's own quiz attempts, submissions and solved problems
+(`backend/app/insights.py`); days and hours use the browser's time zone.
+
+## 🎨 Themes
+
+A **System / Light / Dark** switch sits in the top bar (and on the login page). The default is
+**System**, which follows the OS setting live; a manual choice is remembered in the browser. Colours
+are CSS tokens in `frontend/src/styles.css`; code blocks and playgrounds stay dark in both themes.
+
+## 🐍 The Python course
+
+11 modules · 47 sections · 470 quiz questions · 11 graded projects · 206 runnable code snippets
+
+| # | Module | Sections | Project (graded by hidden unit tests) |
+|---|---|---|---|
+| 1 | Python Basics | getting started, variables & types, operators, strings | Text Toolkit |
+| 2 | Control Flow | conditionals & truthiness, loops, match/case, problem-solving patterns | Control Flow Challenges |
+| 3 | Data Structures | lists, tuples & unpacking, dictionaries, sets, comprehensions | Data Wrangler |
+| 4 | Functions | parameters (*args, **kwargs, keyword-only), scope & closures, functional tools, recursion | Function Toolkit |
+| 5 | Modules, Errors & Files | modules/packages/venv, exceptions, files & pathlib, JSON & CSV | Expense Tracker I/O |
+| 6 | Object-Oriented Programming | classes, inheritance & composition, dunder methods, properties/classmethods, dataclasses & enums | Library System |
+| 7 | Iterators, Generators & Decorators | iterators & generators, itertools, decorators, context managers | Pythonic Toolkit |
+| 8 | Type Hints, Testing & Quality | type hints & mypy, pytest, debugging & logging, code-quality tooling | Typed & Tested Inventory (`mypy --strict` + your own tests) |
+| 9 | Standard Library Toolkit | collections, datetime & time zones, regular expressions, CLI & OS | Log Analyzer |
+| 10 | Concurrency & Performance | threads & the GIL, processes, asyncio, profiling & optimisation | Concurrency Toolkit (timing-checked) |
+| 11 | Python Internals & Advanced | memory model, attribute access & descriptors, metaprogramming, how Python runs, packaging | Internals Lab |
+
+Python lessons use ` ```python-run ` blocks: an editable snippet with a **Run** button that executes
+it on the server and shows stdout/stderr.
+
+## 🐧 The Linux & Shell Scripting course
+
+10 modules · 56 sections · 560 quiz questions · 10 graded scripting projects · 121 runnable bash examples
+
+| # | Module | Sections | Project (bash, graded by hidden tests on Linux) |
+|---|---|---|---|
+| 1 | Linux Foundations | what Linux is, terminal & command anatomy, filesystem hierarchy, navigation, getting help | Shell Explorer (`explore.sh`) |
+| 2 | Files & Directories | managing files, viewing files, inodes & links, find, archives & compression | File Wrangler (`files.sh`) |
+| 3 | Users, Groups & Permissions | users & groups, rwx & chmod, ownership & umask, setuid/setgid/sticky & ACLs, sudo | Permission Auditor (`perms.sh`) |
+| 4 | Text Processing & Pipelines | redirection & pipes, grep & regex, sed, awk, sort/uniq/cut/tr, xargs | Log Analyzer (`logs.sh`) |
+| 5 | Processes, Services & System | processes, signals & jobs, CPU/memory/disk/load, systemd & journalctl, cron & timers, packages | System Inspector (`sysinfo.sh`) |
+| 6 | Networking & Remote Access | IPs/ports/CIDR, DNS, curl & jq, SSH keys & config, scp/rsync, firewalls | Network Toolkit (`net.sh`) |
+| 7 | Bash Scripting Fundamentals | first script, variables & quoting, arguments & exit codes, conditionals, loops, arithmetic | Bash CLI Toolkit (`toolkit.sh`, ShellCheck-clean) |
+| 8 | Functions, Arrays & Robust Scripts | functions, indexed & associative arrays, parameter expansion, read & here-docs, strict mode & trap | Shell Utility Library (`lib.sh`) |
+| 9 | Advanced Scripting & Automation | getopts CLIs, subshells & file descriptors, debugging & ShellCheck, robust patterns, automation, portability | Production Backup Tool (`backup.sh`) |
+| 10 | Linux Administration Essentials | shell environment, disks & mounts, troubleshooting, performance (USE), hardening, containers under the hood | Server Health Check (`healthcheck.sh`) |
+
+Lessons use ` ```bash-run ` blocks: an editable bash snippet with a **Run in bash** button that executes
+it in a throwaway directory inside the backend container (`POST /api/playground/shell`). The backend
+image installs the tools the course uses (procps, shellcheck, jq, curl, rsync, gawk, openssh-client,
+iproute2, bzip2/xz/zstd…). Linux projects are uploaded as a single `.sh` file and graded by running
+it with bash. Their reference tests only run on Linux, so run the full suite in the container:
+
+```bash
+docker compose exec backend python -m pytest tests -q   # after copying tests/ and reference_solutions/ in
+```
+
+## 🟦 The TypeScript course
+
+12 modules · 62 sections · 620 quiz questions · 12 graded projects (Vitest tests + `tsc --strict` type-level tests)
+
+| # | Module | Sections | Project |
+|---|---|---|---|
+| 0 | Getting Started: Why TypeScript? | what TS is (and type erasure), installing/running, tsconfig essentials, annotations vs inference, reading errors | Type a JS utility file (`basics.ts`) |
+| 1 | Everyday Types | primitives/arrays/tuples, object types, unions & literals, null/any/unknown/never, enums vs `as const` | Inventory model (`inventory.ts`) |
+| 2 | Functions | parameters & returns, callbacks, overloads, `this` & higher-order functions, async & Promise types | Typed function toolkit (`functions.ts`) |
+| 3 | Objects, Interfaces & Type Aliases | interface vs type, extends & intersections, index signatures/Record/Map, structural typing, readonly | User directory model (`directory.ts`) |
+| 4 | Narrowing & Discriminated Unions | control-flow narrowing, tagged unions, exhaustiveness with `never`, type predicates & assertions, state modelling | Payments + checkout state machine (`payments.ts`) |
+| 5 | Classes & OOP | fields/parameter properties, private vs `#private`, inheritance/override/abstract, statics & custom errors, classes vs functions | Bank accounts (`bank.ts`) |
+| 6 | Generics | why generics, constraints & `keyof`, generic types/classes, real APIs (event maps, repositories), pitfalls & NoInfer | Generic toolkit (`generics.ts`) |
+| 7 | Type Manipulation | typeof/keyof/indexed access, utility types, mapped types, conditional types & infer, template literal types, `satisfies` | Type-level challenges (`types.ts`, exact `Equal<A,B>` tests) |
+| 8 | Modules, Declaration Files & Tooling | ESM & `import type`, `.d.ts` & DefinitelyTyped, global/module augmentation, tsconfig for apps/libs/monorepos, build & lint, TS with React/Node | Type a legacy JS library (zip: `.d.ts`, `globals.d.ts`, `tsconfig.json`, `app.ts`) |
+| 9 | Runtime Safety | Zod at the boundaries, validated env config, branded types, Result & typed errors, an honest typed API client | Safe data layer (`safety.ts`) |
+| 10 | Advanced TypeScript | async generators & concurrency, TS 5 decorators, variance, type performance, typed builders | Advanced patterns lab (`advanced.ts`) |
+| 11 | Capstone | type-safe SDK brief, JS→TS migration playbook, testing types, interview prep, keep learning | **Type-safe Task SDK** (`sdk.ts`: route-map typing, Zod validation, Result errors, events, pagination) |
+
+Lessons use ` ```ts-run ` blocks: an editable snippet with a **Run TypeScript** button. The backend type-checks it
+with `tsc --strict` and then runs it in Node (types stripped by esbuild) inside the sandbox; the panel shows every type
+error (line, code, message) — the code still runs, demonstrating type erasure — plus the console output. Zod is
+importable in snippets. TypeScript projects are graded by `vitest` criteria with `lang: ts` and `tsc` criteria whose
+hidden type tests use `// @ts-expect-error` and exact `Equal<A, B>` checks.
+
+## 🔀 The Git, Version Control & CI/CD course
+
+12 modules · 60 sections · 600 quiz questions · 12 graded projects (Git scripts run against real repositories, plus GitHub Actions workflows) · 46 runnable `bash-run` Git examples
+
+| # | Module | Sections | Project |
+|---|---|---|---|
+| 0 | Version Control Fundamentals | why VCS (centralized vs distributed, Git's 2005 origin), config levels & identity, the three areas, file life cycle & `status --porcelain`, keeping secrets/junk out | Repository Toolkit (`vc.sh`) |
+| 1 | Everyday Git: History, Commits & Undo | log/show/diff/pickaxe, Conventional Commits, restore/amend/reset/revert, stash, `.gitignore` & `.gitattributes` | History & Undo Toolkit (`commits.sh`) |
+| 2 | How Git Works Inside | blobs/trees/commits/tags, computing object ids by hand, the `.git` directory, refs/HEAD/detached HEAD & plumbing, packfiles/gc/fsck | Plumbing Explorer (`plumbing.sh`, builds a commit without `git commit`) |
+| 3 | Branching & Merging | branches, fast-forward vs three-way merges, conflicts (zdiff3, `merge-tree`, rerere), `--no-ff`/`--squash`, branch hygiene & protection | Branch Manager (`branches.sh`) |
+| 4 | Rebase, Rewriting History & Recovery | rebase & the golden rule, interactive rebase & autosquash, cherry-pick & backports, the reflog, `--force-with-lease` & filter-repo | History Surgeon (`rewrite.sh`) |
+| 5 | Remotes, Collaboration & Pull Requests | fetch vs pull, upstreams & pruning, forks, PRs/CODEOWNERS/code review, SSH keys & signed commits | Collaboration Toolkit (`collab.sh`, graded with bare "server" repos) |
+| 6 | Team Workflows, Versioning & Releases | GitFlow vs GitHub Flow vs trunk-based, feature flags, tags & SemVer, automated versions/changelogs, release branches & merge queues | Release Bot (`semver.sh`: next version, changelog, tag, commit-msg lint) |
+| 7 | Power Tools | bisect, worktrees, hooks & pre-commit, blame/`log -L`, LFS/submodules/sparse checkout | Power Tools (`advanced.sh`, incl. a secret-blocking pre-commit hook) |
+| 8 | Continuous Integration with GitHub Actions | CI & DORA, workflow anatomy, matrix/cache/artifacts/needs, quality gates & flaky tests, GitLab CI/Jenkins | Production-grade `ci.yml` |
+| 9 | Continuous Delivery & Deployment | delivery vs deployment, immutable images & registries, blue-green/canary & rollbacks, expand/contract migrations, environments/OIDC/GitOps | Tag-driven `deploy.yml` (GHCR → staging → gated production) |
+| 10 | DevSecOps & Supply-Chain Security | SolarWinds/Codecov/xz/tj-actions lessons, hardening Actions (SHA pinning, pwn requests, script injection), secrets, scanning, signing & SLSA | Workflow Security Auditor (`wfaudit.py`) |
+| 11 | Capstone | commit-to-production brief, Git emergency playbook, Git at monorepo scale, interview prep, platform engineering | **Automated Release Pipeline** (zip: `release.sh` + `.github/workflows/release.yml`) |
+
+The backend image includes `git`, and the sandbox gives every snippet and grader run a default identity
+(`Learner <learner@example.com>`, default branch `main`) via a generated `~/.gitconfig`. Git projects are
+uploaded as a single `.sh`/`.py`/`.yml` file (`.yml`/`.yaml` are accepted as single-file uploads) or, for the
+capstone, a zip. Like the Linux course, their reference tests run only on Linux — run them in the container.
+
+## 📊 The Excel & Google Sheets course
+
+A short course: 6 modules · 25 sections · 250 quiz questions · **6 module tests** (90 scenario questions) — no projects.
+
+| # | Module | Sections | Module test (15 questions on a dataset) |
+|---|---|---|---|
+| 1 | Spreadsheet Foundations | the grid & ranges, data types & formats (dates are numbers), formulas & precedence, relative/absolute/mixed references | The Grocery Order Sheet |
+| 2 | Essential Functions | SUM/AVERAGE/COUNT/ROUND, IF/AND/OR/IFS/IFERROR, text (TRIM, PROPER, LEFT/MID/FIND, TEXTJOIN, TEXT), dates (EOMONTH, NETWORKDAYS, DATEDIF) | March Sales Team Sheet |
+| 3 | Lookups & Conditional Totals | SUMIFS/COUNTIFS/AVERAGEIFS, VLOOKUP and its traps, XLOOKUP & INDEX/MATCH (tiers, two-way), dropdowns & validation | Stationery Orders |
+| 4 | Clean, Organise & Analyse | tables, sort/filter & SUBTOTAL, cleaning messy data, PivotTables, conditional formatting | Electronics Sales Log |
+| 5 | Modern Formulas & Automation | FILTER/SORT/UNIQUE/SEQUENCE, LET & LAMBDA, Sheets QUERY/IMPORTRANGE/ARRAYFORMULA, macros/Apps Script/Power Query/AI | Class Scores Dashboard |
+| 6 | Charts, Models, Collaboration & Best Practices | choosing charts & dashboards, PMT/NPV/Goal Seek/data tables, sharing & protection, modelling habits & famous errors (London Whale, Reinhart–Rogoff, UK COVID .xls), interview prep | Growth Report & Loan Model |
+
+Lessons use ` ```excel ` code blocks (Excel-formula highlighting; aliases `formula`, `sheets`). Every formula
+works in Excel 365 and Google Sheets, with differences called out.
+
+## 🐳 The Docker & Kubernetes course
+
+A short course: 6 modules · 25 sections · 250 quiz questions · **6 module tests** (90 scenario questions) — no projects.
+
+| # | Module | Sections | Module test (15 questions on a scenario) |
+|---|---|---|---|
+| 1 | Containers & Docker Fundamentals | why containers vs VMs, images/layers/tags/registries, run/ps/logs/exec & exit codes, namespaces/cgroups/OCI/containerd | The Web Container (a terminal session) |
+| 2 | Building Images with Dockerfiles | instructions & CMD vs ENTRYPOINT, build cache & .dockerignore, multi-stage & small bases, secure images (non-root, build secrets, scanning) | Review This Dockerfile |
+| 3 | Networking, Storage & Docker Compose | networks & DNS by name, volumes vs bind mounts, compose.yaml, healthchecks/depends_on/restart/env files | The Shop Stack (a compose.yaml) |
+| 4 | Kubernetes Fundamentals | architecture & desired state, Pods & kubectl, Deployments & rolling updates, Services/DNS/Ingress | The API Deployment |
+| 5 | Configuration, Storage, Health & Scaling | ConfigMaps & Secrets, PVCs & StatefulSets, requests/limits & probes, HPA/cluster autoscaling/PDBs | Tuning the API for Production |
+| 6 | Production Kubernetes | Helm/Kustomize/GitOps, RBAC/NetworkPolicies/Pod Security, troubleshooting & observability, managed K8s/cost/alternatives, interview prep | On-Call Night (kubectl output) |
+
+Real-world stories include Docker's 2013 debut, Google Borg → Kubernetes, Pokémon GO on GKE, the dockershim
+removal, the 2018 Tesla cryptojacking via an exposed dashboard and Reddit's 2023 Kubernetes-upgrade outage.
+
+## 🛡️ The Networking & Security course
+
+A short course: 6 modules · 25 sections · 250 quiz questions · **6 module tests** (90 scenario questions) — no projects.
+
+| # | Module | Sections | Module test (15 questions on a scenario) |
+|---|---|---|---|
+| 1 | Networking Foundations | OSI/TCP-IP layers, IP addressing & CIDR subnetting (live calculator), ARP/switching/routing/VLANs, TCP vs UDP & ports | The Office Network |
+| 2 | Internet Services & Troubleshooting | DNS, HTTP(S) status codes & cookies, DHCP/NAT/BGP, ping/traceroute/dig/curl/ss/tcpdump | Why Is the Shop Slow? (real tool output) |
+| 3 | Security Fundamentals | CIA triad, risk & STRIDE, password hashing & MFA/passkeys (live cracking demo), least privilege & zero trust, phishing & ransomware | A Bad Month at Northwind Logistics |
+| 4 | Cryptography & Secure Communication | symmetric/asymmetric, hashes/HMAC/signatures (live webhook check), TLS & PKI, VPNs & SSH | Inspecting the Shop's HTTPS (openssl output) |
+| 5 | Network & Web Application Defence | firewalls & security groups, DDoS/IDS/IPS/WAF, SQL injection & XSS (live demo), IDOR/CSRF/SSRF | Pen-Test Findings for the Shop |
+| 6 | Security Operations, Response & Careers | logging/SIEM & ATT&CK (live brute-force detector), incident response, CVSS/KEV & testing, NIST CSF/ISO 27001/SOC 2/PCI DSS/GDPR, interview prep | Night Shift in the SOC (log excerpts) |
+
+Real-world stories include the Facebook 2021 BGP outage, Dyn/Mirai, Equifax, Target, Colonial Pipeline, WannaCry,
+NotPetya at Maersk, Heartbleed, DigiNotar, MOVEit, British Airways, Capital One, Log4Shell and more.
+
+## 🏗️ The System Design course
+
+12 modules · 72 sections · 720 quiz questions · 12 graded projects · every lesson explains ideas through real companies
+
+| # | Module | Sections | Project |
+|---|---|---|---|
+| 0 | Foundations: Thinking in Systems | what system design is, requirements & scoping, back-of-the-envelope estimation, latency numbers, availability & SLAs, a framework for any design | Capacity Estimator (`estimator.py`) |
+| 1 | Networking, the Web & API Design | what happens when you type a URL, DNS & CDNs, TCP/UDP & HTTP/1.1→3, REST vs GraphQL vs gRPC, pagination/versioning/idempotency, real-time (polling, SSE, WebSockets, webhooks) | API Toolkit (`api_toolkit.py`) |
+| 2 | Scaling & Load Balancing | vertical vs horizontal, LB algorithms, health checks & failover, autoscaling, gateways/proxies/service mesh, monolith vs microservices | Load Balancer Lab (`load_balancer.py`) |
+| 3 | Caching | layers & hit ratio, cache-aside/write-through/write-behind, LRU/LFU/TTL, invalidation, stampedes & hot keys, Redis vs Memcached | Cache Engine (`cache.py`) |
+| 4 | Databases, Replication & Sharding | SQL vs NoSQL, B-trees vs LSM-trees, ACID & isolation, replication & quorums, sharding & consistent hashing, object storage | Storage Internals Lab (`storage.py`) |
+| 5 | Distributed Systems | CAP/PACELC, consistency models, clocks (Lamport, vector, TrueTime), Raft & fencing tokens, 2PC & sagas, idempotency | Distributed Primitives (`distributed.py`) |
+| 6 | Messaging & Event-Driven Design | sync vs async, queues vs pub/sub, Kafka partitions & consumer groups, retries & DLQs, backpressure, event sourcing & CQRS | Message Broker Lab (`messaging.py`) |
+| 7 | Reliability & Resilience | failure modes, timeouts/retries/jitter, circuit breakers & bulkheads, rate-limiting algorithms, redundancy & DR, chaos & postmortems | Resilience Toolkit (`resilience.py`) |
+| 8 | Observability, Security & Operations | logs/metrics/traces & percentiles, SLO burn-rate alerting, authn/authz (OIDC, Zanzibar), defence in depth, deployments, cost | Operations Toolkit (`ops.py`) |
+| 9 | Specialised Building Blocks | Snowflake/UUIDv7 IDs, Bloom filters/count-min/HyperLogLog, search & autocomplete, geohash/H3, notifications & scheduling, media pipelines | Building Blocks Lab (`building_blocks.py`) |
+| 10 | Real-World Case Studies | URL shortener, news feed, WhatsApp-style chat, Uber, YouTube/Netflix, ticket booking, payments | Case Study Cores (`case_studies.py`) |
+| 11 | Capstone: Design, Build & Defend | the capstone brief, writing design docs, more designs (crawler, Google Docs, Dropbox, typeahead, metrics), interview playbook, papers & books | **Snip** — FastAPI URL shortener (API keys, aliases, expiry, cache, rate limit, stats) + `DESIGN.md` |
+
+Lessons use two extra callouts — ` ```example ` (🌍 **Real-world example**: how Netflix, Uber, Amazon, Discord, Stripe… solved it)
+and ` ```interview ` (🎤 **In the interview**) — plus Mermaid diagrams, charts and runnable Python simulations.
+
+## ⚛️ The React course
+
+11 modules · 68 sections · 680 quiz questions · 11 graded projects (Vitest + React Testing Library, `tsc`)
+
+| # | Module | Sections | Project |
+|---|---|---|---|
+| 0 | Modern JavaScript for React | modern syntax, array methods & immutability, ES modules, promises/async/fetch, DOM & events, Flexbox & Grid, tooling (Node, npm, Git, Vite) | JavaScript Toolkit for React (`utils.js`) |
+| 1 | React Fundamentals | what React is, Vite setup, JSX, components & composition, props & children, lists & keys, conditional rendering, events, styling (CSS Modules, Tailwind) | Profile Card & To-do UI (`components.jsx`) |
+| 2 | State & Hooks | useState & immutable updates, controlled forms, lifting state, useEffect, data fetching with loading/error states, useRef, thinking in React | Movie Search App (`MovieSearch.jsx`) |
+| 3 | Intermediate Hooks & Patterns | useReducer, useContext, useMemo/useCallback/memo, custom hooks, component patterns, React Hook Form + Zod | Expense Tracker (`expenses.jsx`) |
+| 4 | Routing & the Data Layer | React Router, TanStack Query, Zustand & Redux Toolkit, API clients, error boundaries, auth flow | Multi-page App with Login & Dashboard (`app.jsx`) |
+| 5 | Backend Integration | REST APIs, Firebase (Auth, Firestore, Storage), file uploads, pagination & infinite scroll, env vars & CORS, WebSockets/SSE/streaming | Full-Stack Chat & Upload Page (`chat.jsx`) |
+| 6 | TypeScript with React | setup, typing props/state/events/refs, generic components & hooks, typed API responses & reducers, utility types | Typed Component Kit (`typed.tsx`, graded with `tsc --strict` + type tests) |
+| 7 | Performance & Quality | rendering & reconciliation, DevTools & Profiler, lazy & Suspense, virtualization & images, testing, accessibility, ESLint/Prettier/structure | Fast, Accessible & Tested Components (zip incl. your own tests) |
+| 8 | Advanced React | transitions & deferred values, React 19 (Actions, use, useOptimistic, useActionState, Compiler), Server Components & Actions, Next.js (SSR/SSG/ISR), render props/HOCs/portals/refs, design systems, data visualisation | Advanced Component Lab (`advanced.jsx`) |
+| 9 | Production React | bundle analysis, deployment (Vercel/Netlify/Firebase/nginx), GitHub Actions CI/CD, Sentry & analytics, SEO, XSS/token security, i18n | Production Readiness Kit (zip: security, i18n, monitoring, SEO, `ci.yml`, `vite.config.js`) |
+| 10 | Capstone · Build, Ship & Show | planning (analytics dashboard / AI chat / roadmap tracker blueprints), feature-based architecture, study approach, portfolio & interviews | Analytics Dashboard (`dashboard.jsx`: URL filters, KPIs, chart, sortable table, race-safe fetching, auth guard) |
+
+Lessons use ` ```jsx-run ` / ` ```tsx-run ` blocks: an editable component with a **Run React** button.
+The backend compiles it with esbuild (React 19, development build) inside the sandbox and serves it from
+`/api/preview/<id>` into an iframe with an opaque origin, a nonce-only CSP and no network access;
+`console.*` output and errors appear under the preview. Projects are graded with **Vitest + jsdom +
+React Testing Library** (and `tsc` for TypeScript) from a Node toolkit pinned in
+`backend/react-kit/package.json` and installed in the image at `/opt/react-kit`. Like the Linux tests,
+the React reference tests only run in the container (they're skipped locally when the kit is missing).
+
+## 🧮 The DSA course
+
+9 phases · 63 sections · 630 quiz questions · 9 graded projects · 565 LeetCode problem links (free problems only)
+
+| # | Phase | Sections | Project (hidden tests incl. performance) |
+|---|---|---|---|
+| 0 | Foundations | complexity & amortised analysis, analysing loops & recursion, Python DSA toolkit, recursion & the call stack, math & bits, constraints → complexity | Foundations Lab |
+| 1 | Arrays & Strings | array basics, two pointers, sliding window, prefix sums & difference arrays, Kadane, strings, hashing, matrices | Array & String Arsenal |
+| 2 | Searching, Sorting & Core Structures | binary search (incl. answer space, rotated), sorting, linked lists, stacks & monotonic stacks, queues & deques, hash tables | Core Structures Toolkit |
+| 3 | Recursion & Backtracking | recursion patterns, subsets/permutations/combinations, backtracking with pruning, divide & conquer | Backtracking Lab |
+| 4 | Trees | DFS/BFS traversals, iterative & Morris, BSTs, height/diameter/LCA/path sums, construction & serialisation, heaps, tries, segment/Fenwick/AVL/Red-Black | Tree Workshop |
+| 5 | Graphs | representations, BFS/DFS & grids, cycle detection, topological sort, Union-Find, shortest paths (BFS, 0-1 BFS, Dijkstra, Bellman-Ford, Floyd-Warshall), MST, bipartite/SCC/bridges | Graph Navigator |
+| 6 | Dynamic Programming | recursion→memo→table→space, 1D, 2D (grids, LCS, edit distance), knapsack, string DP, interval DP, trees & graphs, state machines, bitmask & digit DP, state design | DP Gauntlet |
+| 7 | Greedy & Techniques | greedy, exchange-argument proofs, intervals, monotonic patterns, bit manipulation, sieve/mod-pow/combinatorics, KMP/Z/Rabin-Karp | Greedy & Techniques Arsenal |
+| 8 | Advanced & Interview | LRU/LFU/min stack/iterators, sqrt decomposition & Mo's, sweep line & compression, randomised & reservoir sampling, P vs NP & approximation, pattern recognition | Interview Systems Capstone |
+
+Every DSA section has a **definition**, a **"how to recognise it"** callout, a **shortcuts** callout,
+diagrams/traces/charts where they help, a 10-question quiz and a **LeetCode checklist**: each problem
+links to leetcode.com and has a checkbox whose state is saved per user (progress shows on the module,
+topic and dashboard pages).
+
+## 📚 The FastAPI course
+
+11 modules · 54 sections · 540 quiz questions · 11 graded projects · 48 live code playgrounds
+
+| # | Module | Sections | Project |
+|---|---|---|---|
+| 1 | Foundations | what FastAPI is, first API, path params, query params, request bodies, auto-docs & OpenAPI | Book Catalog API |
+| 2 | Validation & Data Modelling | validating params, nested models & validators, Pydantic v2 in depth, response models & status codes, custom error handling | Task Manager API |
+| 3 | Structure & Dependency Injection | DI basics, advanced dependencies, APIRouter, settings & config, a layout that scales | Modular Bookmarks Service (zip) |
+| 4 | Databases | SQLAlchemy 2.0, sessions & CRUD, relationships, Alembic migrations, async DB access | Library Database API |
+| 5 | Auth & Security | password hashing, OAuth2 explained, JWT, protecting routes, role-based access, security best practices | Secure Blog API (with admin role) |
+| 6 | Async & Real-time | async/await properly, background tasks, middleware & CORS, uploads/forms, file handling, WebSockets | Live Notes API (WebSocket + concurrency checks) |
+| 7 | Testing | pytest fundamentals, TestClient, dependency overrides, test databases | Bulletproof the Todo API — your tests must catch 5 planted bugs |
+| 8 | Performance & Scaling | lifespan events, pagination, caching with Redis, Celery task queues, rate limiting | High-Performance Catalog API |
+| 9 | Serving ML & Data APIs | model-serving endpoints, batch inference, data-pipeline APIs, ML in production | Iris Prediction Service (scikit-learn) |
+| 10 | Deployment & Production | Docker & Compose, Gunicorn/Uvicorn, CI/CD, structured logging, monitoring, cloud deploy | Ship It — Dockerfile, CI, metrics, logging (zip) |
+| 11 | Capstone | designing a production API, production readiness review | **TaskFlow** — full production-grade API, 13 criteria, scored /100 |
+
+## ➕ Adding a new topic
+
+Topics are plain YAML — no code changes needed:
+
+```text
+backend/content/topics/<topic-slug>/
+├── topic.yaml               # slug, title, tagline, description, icon, gradient, tags, order
+└── modules/
+    ├── 01-<name>.yaml       # modules are ordered by filename
+    └── 02-<name>.yaml
+```
+
+With Docker the content folder is mounted read-only, so after editing YAML just call
+`POST /api/admin/reload-content` with a logged-in user's Bearer token (or restart the backend). Copy an existing module file as a template.
+
+### Lesson markdown widgets
+
+Sections are Markdown with special fenced blocks:
+
+| Fence | Renders |
+|---|---|
+| ` ```tip ` / `info` / `warning` / `note` | coloured callout (markdown inside) |
+| ` ```check ` | inline knowledge check: `Q: …`, `- wrong`, `* correct`, `> explanation` |
+| ` ```flashcards ` | flip cards, one per line: `front :: back` |
+| ` ```steps ` | step-by-step reveal; each step starts with `## Title` |
+| ` ```http ` | request/response diagram: request lines, `---`, response lines |
+| ` ```playground ` | **live API runner**: `METHOD /path`, optional `Header: value` lines and JSON body, then `---`, then the Python code defining `app` |
+| ` ```python-run ` | **live Python runner**: plain Python code; output shown below the editor |
+| ` ```bash-run ` | **live bash runner**: runs in an empty scratch directory; output shown below the editor |
+| ` ```ts-run ` | **live TypeScript runner**: `tsc --strict` diagnostics + Node output (`POST /api/playground/typescript`) |
+| ` ```jsx-run ` / ` ```tsx-run ` | **live React runner**: a module whose `export default` component is rendered in a sandboxed iframe; console output shown below |
+| ` ```definition ` / `recognize` / `shortcut` | callouts for the formal definition, how to spot the pattern, and solving shortcuts |
+| ` ```example ` / `interview` | callouts for a real-world example and interview tips |
+| ` ```trace ` | step-through array trace: `title:`, `array: a b c`, then one frame per line like `L=0 R=3 window=0..3 found=1,2 set=2:x \| note` |
+| ` ```chart ` | JSON `{type: line\|bar, title, x, xLabel, yLabel, series: [{name, data}], note}` |
+| ` ```diagram ` | Mermaid diagram (flowchart, graph, state, sequence, gitGraph, gantt), theme-aware |
+
+Sections may also list `problems:` (`{slug, title, difficulty, hint}`) which render as a LeetCode checklist.
+
+### Quizzes
+
+```yaml
+quiz:
+  - q: "Question text (markdown)"
+    code: |            # optional code snippet
+      print("hi")
+    options: ["A", "B", "C", "D"]
+    answer: 1          # zero-based index
+    explain: "Shown after submitting"
+```
+
+### Module tests (instead of a project)
+
+A module can end with `test:` instead of `project:` (exactly one is required). The test is a longer scenario
+quiz: an `intro` (markdown — usually the dataset every question uses, shown above the questions) and
+`questions` in the quiz format (`code_lang:` sets highlighting for a question's `code`). It unlocks after every
+section quiz is passed; reaching `pass_mark` (percent, default 70) completes the module. Attempts are stored as
+quiz attempts (`section_slug = "__test__"`), served by `GET/POST /api/topics/{t}/modules/{m}/test`, and shown at
+`/learn/{t}/{m}/test`. With more than 10 questions the test becomes a bank: each attempt shows 10 of them
+plus 5 from the module's lesson quizzes (each tagged with the lesson it came from); with 10 or fewer, all are shown.
+
+```yaml
+test:
+  title: "Module 1 test: The Grocery Order Sheet"
+  summary: 15 scenario questions…
+  pass_mark: 70
+  intro: |
+    | | A | B | C |
+    |---|---|---|---|
+    | **1** | Item | Qty | Price |
+  questions:
+    - q: "What does `=SUM(D2:D5)` return?"
+      options: ["13.10", "11.10", "12.60", "6.95"]
+      answer: 0
+      explain: "…"
+```
+
+### Projects & grading criteria
+
+Criteria must add up to **100 points**. Types:
+
+```yaml
+- id: some-id
+  title: "Shown in the rubric"
+  type: static            # regex checks on the submitted source
+  points: 10
+  patterns: ['FastAPI\s*\(']   # all must match
+  any: ['bcrypt', 'pwdlib']    # at least one must match
+  not_patterns: [...]          # none may match
+  files: [app/main.py]         # must exist (zip projects)
+  hint: "Shown when it fails"
+
+- id: create
+  type: http              # real requests against the learner's app (TestClient)
+  points: 10
+  steps:
+    - method: POST
+      path: /items
+      json: {name: "x {{rand}}"}     # {{rand}} = per-run random suffix
+      headers: {X-API-Key: secret}
+      data: {...}                    # form fields
+      files: {file: {filename: a.txt, content: hi}}
+      expect: {status: 201, keys: [id], json: {name: "x"}, paths: {"items.0.id": 1},
+               type: list, len: 2, min_len: 1, each_keys: [...], not_keys: [password],
+               headers: [x-process-time], header_equals: {...}, contains: "text"}
+      save: {item_id: id}            # reuse later as {{item_id}}
+
+- id: tests
+  type: pytest            # runs the learner's own test suite
+  points: 15
+  min_tests: 3
+
+- id: unit-test
+  type: unit              # hidden pytest code run against the learner's module
+  points: 10
+  tests: |
+    from solution import word_count
+    def test_basic(): assert word_count("a b") == 2
+
+- id: typed
+  type: mypy              # passes if `mypy <args>` exits 0
+  points: 15
+  args: ["--strict", "solution.py"]
+
+- id: catches-bug
+  type: pytest            # mutation test: plant a bug, the learner's tests must now FAIL
+  points: 11
+  mutation: {file: app/main.py, replace: "status_code=201", with: "status_code=200"}
+
+- id: dockerfile
+  type: static
+  file: Dockerfile        # run static patterns against a non-Python file
+  patterns: ['(?mi)^USER\s+\S+']
+
+- id: component
+  type: vitest            # hidden Vitest + React Testing Library tests (jsdom); all vitest criteria run in one batch
+  points: 15
+  lang: tsx               # optional: test file extension (default jsx)
+  tests: |
+    import { render, screen } from '@testing-library/react';
+    import { Greeting } from '@submission/components.jsx';   // @submission = the learner's upload
+    test('greets', () => { render(<Greeting name="Ada" />); expect(screen.getByText('Hello, Ada')).toBeInTheDocument(); });
+
+- id: types
+  type: tsc               # `tsc --noEmit` in strict mode over the submission
+  points: 15
+  files: [typed.tsx]      # optional
+  tests: |                # optional hidden type tests (use // @ts-expect-error for must-fail lines)
+    import { Select } from '@submission/typed';
+```
+
+Extra HTTP-step options: `follow_redirects: false` (assert a 301/302 and its `Location`), `repeat: N` (fire N times, check the last — rate limits),
+`expand: {items: 101}` (repeat a JSON list to test size limits), `expect.max_seconds`
+(response-time limit — concurrency checks), `files.<name>.repeat` (large uploads), and
+WebSocket steps:
+
+```yaml
+- websocket: /ws/notes
+  messages:
+    - send_json: {title: hi}
+    - receive_json: {event: created}
+  save: {note_id: note.id}
+```
+
+Projects can ship multiple starter files with `starter_files: {path: content}`.
+
+The grader runs the submission in a separate Python process with a timeout, inside a temp
+directory, as a non-root user — see `backend/app/grader/`.
+
+### Verify a course is passable
+
+Every project ships with a reference solution in `backend/reference_solutions/<topic>/<module>/`
+(kept out of the Docker image). The test suite proves each one scores 100 and the starter / an empty
+app fails:
+
+```bash
+cd backend && python -m pytest tests -q
+```
+
+## 🏷️ Versioning
+
+The app version is shown at the top right of every page (`v1.0.0`). It lives in
+`frontend/package.json` (`"version"`), and `backend/app/main.py` (FastAPI `version=`) is kept in sync.
+Every change bumps the **patch** number (1.0.0 → 1.0.1 → 1.0.2 …); minor/major bumps are decided
+explicitly.
+
+## 🐳 Sharing via Docker Hub (private repo)
+
+**Full step-by-step guide (your side and theirs, plus disk/memory numbers): [SHARING.md](SHARING.md).**
+
+Both images go into **one** private repository (fits the free plan) as tags
+`backend-<version>`, `frontend-<version>` and `backend-latest`, `frontend-latest`.
+
+```bash
+docker login                                   # once
+./scripts/publish.sh <dockerhub-user>/skillforge   # first time; afterwards just ./scripts/publish.sh
+```
+
+The script reads the version from `frontend/package.json` (must match `backend/app/main.py`),
+refuses to overwrite a version that's already published (`--force` to override), and builds for
+`linux/amd64` + `linux/arm64`. `--dry-run` prints the commands; `--local` builds without pushing.
+
+Send people the `share/` folder (`docker-compose.yml`, `.env.example`, `README.md`). They run
+`docker compose up -d`, and update with `docker compose pull && docker compose up -d`.
+
+## 🛡️ Security model
+
+- **Learner code is sandboxed.** In the Docker image the API server runs as user `skillforge`, and every
+  submission, quiz runner and lesson snippet runs as a separate user `sandbox` with no Linux capabilities.
+  It cannot read the server's environment (JWT secret, database password), cannot modify the app (owned
+  by root) and cannot signal the server. `prlimit` caps processes (256) and file size (100 MB), `timeout`
+  kills the whole process group, and the compose files cap the backend at 2 GB RAM / 512 processes.
+  The server checks the sandbox at startup and refuses to run code if isolation isn't working.
+  Locally without Docker there is no sandbox — only run it like that for development.
+- **Login protection:** 10 attempts per account and 30 per IP per 15 minutes, 20 registrations per IP per
+  hour (429 with `Retry-After`). Reset emails: 10 per IP and 3 per address per hour. Reset links travel in
+  the URL fragment (`#token=`), so they never reach server logs or `Referer` headers.
+- **Secrets:** if `JWT_SECRET` is missing, short or one of the public example values, the server uses a
+  random one (users must log in again after a restart) and logs a warning. Always set it in `.env`.
+- **Network:** the app listens on `127.0.0.1` only unless you set `APP_BIND=0.0.0.0`.
+- **Browser hardening:** CSP (no inline or third-party scripts), `X-Frame-Options: DENY`, `nosniff`,
+  `Referrer-Policy`, `Permissions-Policy`; nginx version hidden.
+- **Images:** built with all OS security updates (`apt-get upgrade` / `apk upgrade`) on
+  `python:3.12-slim` and `nginx:stable-alpine-slim`. Re-run `./scripts/publish.sh` after a version bump
+  to pick up new fixes, and check with `docker scout quickview <repo>:backend-latest`.
+
+## 🔐 Notes
+
+- Change `JWT_SECRET` and `POSTGRES_PASSWORD` in `.env` before exposing the app anywhere.
+- The grader executes uploaded Python code. It is isolated by process, timeout and an unprivileged
+  user, which is fine for personal use; for a public multi-user deployment, run grading in a
+  separate locked-down container (no network, resource limits).

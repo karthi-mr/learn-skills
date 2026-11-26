@@ -1,0 +1,1021 @@
+slug: patterns
+title: "Phase 3 · Intermediate Hooks & Patterns"
+subtitle: useReducer, context, memoisation, custom hooks, component patterns, and forms with React Hook Form + Zod (≈2 weeks)
+icon: layers
+color: "#22d38a"
+description: >
+  Scale your components. Centralise complex updates in reducers, share data without prop drilling
+  using context, know when memoisation actually helps, extract reusable logic into custom hooks,
+  design flexible component APIs (composition, compound components, controlled vs uncontrolled), and
+  build robust forms with React Hook Form and schema validation via Zod.
+outcomes:
+  - Model complex state transitions with useReducer and action objects
+  - Provide and consume context; combine context with reducers
+  - Apply useMemo, useCallback and React.memo only where they pay off
+  - Write and test custom hooks such as useFetch, useLocalStorage and useDebounce
+  - Build compound components and controlled/uncontrolled APIs
+  - Build validated forms with React Hook Form and Zod
+
+sections:
+  - slug: use-reducer
+    title: useReducer for Complex State
+    summary: Reducers and actions, dispatch, when to choose useReducer over useState, and testing reducers as pure functions.
+    minutes: 22
+    content: |
+      # useReducer for complex state 🔁
+
+      ```definition
+      A **reducer** is a pure function `(state, action) => newState` that describes **every** way the state
+      can change in one place. Components **dispatch** actions — plain objects like
+      `{ type: 'added', text }` — instead of calling setters with logic scattered across handlers.
+      `const [state, dispatch] = useReducer(reducer, initialState)`.
+      ```
+
+      ```jsx-run
+      import { useReducer, useState } from 'react';
+
+      function tasksReducer(state, action) {
+        switch (action.type) {
+          case 'added':
+            return [...state, { id: crypto.randomUUID(), text: action.text, done: false }];
+          case 'toggled':
+            return state.map((t) => (t.id === action.id ? { ...t, done: !t.done } : t));
+          case 'deleted':
+            return state.filter((t) => t.id !== action.id);
+          case 'cleared_done':
+            return state.filter((t) => !t.done);
+          default:
+            throw new Error(`Unknown action: ${action.type}`);   // fail loudly on typos
+        }
+      }
+
+      export default function App() {
+        const [tasks, dispatch] = useReducer(tasksReducer, [{ id: '1', text: 'Learn reducers', done: false }]);
+        const [text, setText] = useState('');
+        return (
+          <div>
+            <form onSubmit={(e) => { e.preventDefault(); if (text.trim()) dispatch({ type: 'added', text }); setText(''); }}>
+              <input value={text} onChange={(e) => setText(e.target.value)} placeholder="New task" /> <button>Add</button>
+            </form>
+            <ul>
+              {tasks.map((t) => (
+                <li key={t.id}>
+                  <label><input type="checkbox" checked={t.done} onChange={() => dispatch({ type: 'toggled', id: t.id })} /> {t.text}</label>{' '}
+                  <button onClick={() => dispatch({ type: 'deleted', id: t.id })}>✕</button>
+                </li>
+              ))}
+            </ul>
+            <button onClick={() => dispatch({ type: 'cleared_done' })}>Clear completed</button>
+          </div>
+        );
+      }
+      ```
+
+      | Prefer `useState` | Prefer `useReducer` |
+      |---|---|
+      | independent, simple values | several values that change together |
+      | few update paths | many actions touching the same data |
+      | logic is trivial | you want the transitions in one testable place |
+
+      ```tip
+      Reducers are plain functions — test them without React: `expect(tasksReducer([], { type: 'added', text: 'x' })).toHaveLength(1)`.
+      Name actions after **what happened** (`'added'`, `'cleared_done'`) rather than what to do (`'setTasks'`).
+      ```
+
+      ```check
+      Q: Which of these is allowed inside a reducer?
+      - Fetching data
+      - Mutating state and returning it
+      * Returning a new state computed from state and action
+      - Calling setTimeout
+      > Reducers must be pure: no side effects, no mutation.
+      ```
+
+    quiz:
+      - q: "A reducer's signature is..."
+        options: ["(action) => state", "(state, action) => newState", "(dispatch) => void", "() => state"]
+        answer: 1
+        explain: "Pure function."
+      - q: "`dispatch({ type: 'added', text })` sends..."
+        options: ["A state update directly", "An action object to the reducer", "An HTTP request", "An event"]
+        answer: 1
+        explain: "The reducer computes the next state."
+      - q: "Reducers may..."
+        options: ["Fetch data", "Mutate state", "Compute and return new state only", "Call setState"]
+        answer: 2
+        explain: "No side effects."
+      - q: "Good reason to switch to useReducer..."
+        options: ["One boolean", "Many related actions updating the same state", "Styling", "Refs"]
+        answer: 1
+        explain: "Centralises logic."
+      - q: "An unknown action type should..."
+        options: ["Be ignored silently", "Throw an error (catches typos)", "Reset state", "Return undefined"]
+        answer: 1
+        explain: "Fail loudly."
+      - q: "Testing a reducer requires..."
+        options: ["Rendering a component", "Just calling it with state and action", "A browser", "A server"]
+        answer: 1
+        explain: "Pure function."
+      - q: "Action naming convention..."
+        options: ["What happened ('added')", "Random", "setX", "UPPER_SNAKE only"]
+        answer: 0
+        explain: "Describes events."
+      - q: "useReducer returns..."
+        options: ["[state, setState]", "[state, dispatch]", "dispatch only", "state only"]
+        answer: 1
+        explain: "Dispatch is stable across renders."
+      - q: "Where do side effects triggered by an action go?"
+        options: ["In the reducer", "In the event handler or an effect", "In JSX", "Nowhere"]
+        answer: 1
+        explain: "Keep reducers pure."
+      - q: "Lazy reducer init uses..."
+        options: ["useReducer(reducer, arg, init)", "useReducer(init)", "useLazyReducer", "useEffect"]
+        answer: 0
+        explain: "Third argument."
+
+  - slug: context
+    title: useContext & Avoiding Prop Drilling
+    summary: Creating, providing and consuming context, default values, guard hooks, context + reducer, and performance caveats.
+    minutes: 22
+    content: |
+      # useContext & avoiding prop drilling 🌐
+
+      ```definition
+      **Context** lets a parent make a value available to **every** component below it, however deep,
+      without passing props through each level. Create it with `createContext(default)`, provide it with
+      `<MyContext value={…}>` (React 19; `<MyContext.Provider value>` before), and read it with
+      `useContext(MyContext)`. Every consumer re-renders when the provided value changes.
+      ```
+
+      ```jsx-run
+      import { createContext, useContext, useState } from 'react';
+
+      const ThemeContext = createContext(null);
+
+      function ThemeProvider({ children }) {
+        const [theme, setTheme] = useState('light');
+        const toggle = () => setTheme((t) => (t === 'light' ? 'dark' : 'light'));
+        return <ThemeContext value={{ theme, toggle }}>{children}</ThemeContext>;
+      }
+
+      function useTheme() {                       // guard hook: clear error if used outside the provider
+        const ctx = useContext(ThemeContext);
+        if (!ctx) throw new Error('useTheme must be used within <ThemeProvider>');
+        return ctx;
+      }
+
+      function Toolbar() { return <div style={{ display: 'flex', gap: 8 }}><ThemedButton /><Status /></div>; }   // no props drilled
+      function ThemedButton() {
+        const { theme, toggle } = useTheme();
+        return <button onClick={toggle} style={{ background: theme === 'dark' ? '#222' : '#eee', color: theme === 'dark' ? '#eee' : '#222' }}>Toggle theme</button>;
+      }
+      function Status() { const { theme } = useTheme(); return <span>Current theme: <b>{theme}</b></span>; }
+
+      export default function App() {
+        return <ThemeProvider><Toolbar /></ThemeProvider>;
+      }
+      ```
+
+      ## Context + reducer = small app store
+
+      ```jsx
+      const TasksContext = createContext(null);
+      const TasksDispatchContext = createContext(null);   // split: components that only dispatch won't re-render on data changes
+
+      export function TasksProvider({ children }) {
+        const [tasks, dispatch] = useReducer(tasksReducer, []);
+        return (
+          <TasksContext value={tasks}>
+            <TasksDispatchContext value={dispatch}>{children}</TasksDispatchContext>
+          </TasksContext>
+        );
+      }
+      ```
+
+      | Good for context | Not ideal |
+      |---|---|
+      | theme, locale, current user, auth | rapidly changing values read by many components |
+      | app-wide settings, feature flags | server data (use TanStack Query) |
+      | dependency injection (api clients) | replacing every prop — try **composition** first |
+
+      ```warning
+      A new object literal `value={{ theme, toggle }}` every render re-renders all consumers. For hot
+      paths, memoise the value (`useMemo`) or split contexts (state vs dispatch).
+      ```
+
+      ```check
+      Q: A deeply nested button needs the current user. The intermediate components don't use it. Best option?
+      * Provide the user with context near the top and read it with useContext in the button
+      - Pass it through every component as a prop
+      - Store it in a global variable
+      - Fetch it again in the button
+      > That's exactly the prop-drilling problem context solves.
+      ```
+
+    quiz:
+      - q: "Context solves..."
+        options: ["Styling", "Prop drilling", "Routing", "Testing"]
+        answer: 1
+        explain: "Deep data access."
+      - q: "Read a context value..."
+        options: ["useState(Ctx)", "useContext(Ctx)", "Ctx.read()", "props.context"]
+        answer: 1
+        explain: "Hook."
+      - q: "Consumers re-render when..."
+        options: ["Never", "The provided value changes (by reference)", "Any parent renders", "Every second"]
+        answer: 1
+        explain: "Object.is comparison."
+      - q: "The default value passed to createContext is used..."
+        options: ["Always", "When there's no matching provider above", "On the server only", "Never"]
+        answer: 1
+        explain: "Often null + a guard hook."
+      - q: "A guard hook like useAuth() throwing outside its provider helps..."
+        options: ["Performance", "Catch wiring mistakes early with a clear message", "SEO", "Styling"]
+        answer: 1
+        explain: "Fail fast."
+      - q: "Splitting state and dispatch into two contexts..."
+        options: ["Is pointless", "Avoids re-rendering components that only dispatch", "Breaks reducers", "Is required"]
+        answer: 1
+        explain: "dispatch never changes."
+      - q: "Which is a poor fit for context?"
+        options: ["Theme", "Locale", "Rapidly changing mouse position read by many components", "Current user"]
+        answer: 2
+        explain: "Too many re-renders."
+      - q: "In React 19 you can render a provider as..."
+        options: ["<Ctx value={v}>", "<Ctx.Consumer>", "<Provider ctx>", "useProvider"]
+        answer: 0
+        explain: "<Ctx.Provider> still works."
+      - q: "Before reaching for context, consider..."
+        options: ["Composition (passing components as children)", "Global variables", "Redux always", "Refs"]
+        answer: 0
+        explain: "Often simpler."
+      - q: "Nested providers of the same context..."
+        options: ["Error", "The nearest provider wins", "Values merge", "The outer wins"]
+        answer: 1
+        explain: "Closest above."
+
+  - slug: memoization
+    title: useMemo, useCallback & React.memo
+    summary: How re-rendering works, referential equality, memoising values, functions and components — and when it isn't worth it.
+    minutes: 22
+    content: |
+      # useMemo, useCallback & React.memo ⚡
+
+      ```definition
+      By default, when a component re-renders, **all its children re-render** too. Usually that's fast.
+      **Memoisation** skips work when inputs haven't changed: **`useMemo(fn, deps)`** caches a computed
+      **value**, **`useCallback(fn, deps)`** caches a **function**, and **`memo(Component)`** skips
+      re-rendering a component whose **props** are unchanged (shallow `Object.is` comparison).
+      ```
+
+      ```jsx-run
+      import { memo, useCallback, useMemo, useState } from 'react';
+
+      function slowFilter(items, q) {
+        const end = performance.now() + 30; while (performance.now() < end) {}   // simulate expensive work
+        return items.filter((i) => i.includes(q));
+      }
+      const ITEMS = Array.from({ length: 200 }, (_, i) => `item ${i}`);
+
+      const Row = memo(function Row({ label, onPick }) {
+        console.log('render Row', label);
+        return <li><button onClick={() => onPick(label)}>{label}</button></li>;
+      });
+
+      export default function App() {
+        const [q, setQ] = useState('1');
+        const [clicks, setClicks] = useState(0);
+        const [picked, setPicked] = useState(null);
+
+        const visible = useMemo(() => slowFilter(ITEMS, q), [q]);     // only recompute when q changes
+        const handlePick = useCallback((label) => setPicked(label), []); // stable function → memo(Row) can skip
+
+        return (
+          <div>
+            <input value={q} onChange={(e) => setQ(e.target.value)} />{' '}
+            <button onClick={() => setClicks((c) => c + 1)}>unrelated re-render ({clicks})</button>
+            <p>{visible.length} matches · picked: {picked ?? '—'} (watch the console: Rows don't re-render on the unrelated button)</p>
+            <ul style={{ maxHeight: 90, overflow: 'auto' }}>{visible.slice(0, 5).map((l) => <Row key={l} label={l} onPick={handlePick} />)}</ul>
+          </div>
+        );
+      }
+      ```
+
+      ## When is it worth it?
+
+      | Use it when | Skip it when |
+      |---|---|
+      | a calculation is measurably slow (profile it!) | the calculation is cheap |
+      | you pass objects/functions to a `memo` child | the child isn't memoised anyway |
+      | a value is an effect dependency and must stay stable | it just "feels" faster |
+      | large lists of memoised rows | you could move state down or use children instead |
+
+      ```tip
+      **Fix structure before memoising:** move state *down* into the component that uses it, or pass
+      expensive subtrees as `children` (they don't re-render when the parent's state changes). And the
+      **React Compiler** (Phase 8) can add memoisation automatically.
+      ```
+
+      ```check
+      Q: A memo(Child) still re-renders every time its parent renders. The parent passes onClick={() => save(id)}. Why?
+      * A new arrow function is created each render, so the prop changes
+      - memo is broken
+      - Children always re-render
+      - Because of keys
+      > Wrap it in useCallback (or pass id and a stable handler).
+      ```
+
+    quiz:
+      - q: "When a parent re-renders, by default its children..."
+        options: ["Don't re-render", "Re-render too", "Unmount", "Throw"]
+        answer: 1
+        explain: "Unless memoised."
+      - q: "useMemo caches..."
+        options: ["A function", "A computed value", "A component", "State"]
+        answer: 1
+        explain: "useCallback caches functions."
+      - q: "`useCallback(fn, deps)` is equivalent to..."
+        options: ["useMemo(() => fn, deps)", "useMemo(fn, deps)", "useRef(fn)", "useState(fn)"]
+        answer: 0
+        explain: "Memoised function."
+      - q: "memo(Component) skips rendering when..."
+        options: ["State changes", "Props are shallowly equal to last time", "Context changes", "Always"]
+        answer: 1
+        explain: "Object.is per prop."
+      - q: "Inline object props `style={{...}}` to a memo child..."
+        options: ["Are fine", "Break memoisation — new object each render", "Are cached automatically", "Throw"]
+        answer: 1
+        explain: "New reference."
+      - q: "First thing to do before memoising..."
+        options: ["Memoise everything", "Measure (Profiler) and consider restructuring", "Use classes", "Add context"]
+        answer: 1
+        explain: "Don't guess."
+      - q: "Does memo prevent re-renders caused by the component's own state or context?"
+        options: ["Yes", "No", "Only state", "Only context"]
+        answer: 1
+        explain: "Only props comparison."
+      - q: "Passing expensive JSX as children helps because..."
+        options: ["Children are cached forever", "The children elements were created by the grandparent and don't change when the parent's state does", "It's required", "It doesn't"]
+        answer: 1
+        explain: "Composition optimisation."
+      - q: "The React Compiler..."
+        options: ["Replaces JSX", "Automatically memoises components and values", "Is a bundler", "Removes hooks"]
+        answer: 1
+        explain: "React 19 era."
+      - q: "A stable function identity matters most for..."
+        options: ["Event handlers on DOM elements", "Props to memoised children and effect dependencies", "CSS", "Keys"]
+        answer: 1
+        explain: "Otherwise effects re-run."
+
+  - slug: custom-hooks
+    title: Custom Hooks
+    summary: Extracting reusable stateful logic — useLocalStorage, useDebounce, useFetch — the rules of hooks, and testing hooks.
+    minutes: 24
+    content: |
+      # Custom hooks 🪝
+
+      ```definition
+      A **custom hook** is a function whose name starts with **`use`** and that calls other hooks. It lets you
+      **reuse stateful logic** (not state itself — every component calling the hook gets its own copy).
+      The **rules of hooks**: call hooks only at the **top level** of components or custom hooks — never in
+      loops, conditions or nested functions — so React can match them by call order.
+      ```
+
+      ```jsx-run
+      import { useEffect, useState } from 'react';
+
+      function useLocalStorage(key, initialValue) {
+        const [value, setValue] = useState(() => {
+          try {
+            const raw = window.localStorage.getItem(key);
+            return raw !== null ? JSON.parse(raw) : initialValue;
+          } catch { return initialValue; }               // storage blocked or invalid JSON
+        });
+        useEffect(() => {
+          try { window.localStorage.setItem(key, JSON.stringify(value)); } catch { /* ignore */ }
+        }, [key, value]);
+        return [value, setValue];
+      }
+
+      function useDebounce(value, delay = 300) {
+        const [debounced, setDebounced] = useState(value);
+        useEffect(() => {
+          const id = setTimeout(() => setDebounced(value), delay);
+          return () => clearTimeout(id);                // a new value cancels the pending update
+        }, [value, delay]);
+        return debounced;
+      }
+
+      function useOnlineStatus() {
+        const [online, setOnline] = useState(navigator.onLine);
+        useEffect(() => {
+          const on = () => setOnline(true), off = () => setOnline(false);
+          window.addEventListener('online', on); window.addEventListener('offline', off);
+          return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off); };
+        }, []);
+        return online;
+      }
+
+      export default function App() {
+        const [name, setName] = useLocalStorage('demo-name', 'Ada');   // (storage is blocked in this sandbox → falls back)
+        const [q, setQ] = useState('');
+        const debouncedQ = useDebounce(q, 400);
+        const online = useOnlineStatus();
+        return (
+          <div>
+            <p>{online ? '🟢 online' : '🔴 offline'}</p>
+            <label>Name <input value={name} onChange={(e) => setName(e.target.value)} /></label>
+            <p><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="type fast…" /></p>
+            <p>typed: “{q}” · debounced (400 ms): “{debouncedQ}”</p>
+          </div>
+        );
+      }
+      ```
+
+      ## A minimal useFetch
+
+      ```js
+      export function useFetch(url) {
+        const [state, setState] = useState({ data: null, error: null, loading: true });
+        useEffect(() => {
+          if (!url) return;
+          const controller = new AbortController();
+          setState((s) => ({ ...s, loading: true, error: null }));
+          fetch(url, { signal: controller.signal })
+            .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
+            .then((data) => setState({ data, error: null, loading: false }))
+            .catch((error) => { if (error.name !== 'AbortError') setState({ data: null, error, loading: false }); });
+          return () => controller.abort();
+        }, [url]);
+        return state;
+      }
+      ```
+
+      ## Testing hooks
+
+      ```js
+      import { renderHook, act } from '@testing-library/react';
+      const { result } = renderHook(() => useCounter(5));
+      act(() => result.current.increment());
+      expect(result.current.count).toBe(6);
+      ```
+
+      ```check
+      Q: Two components call useLocalStorage('theme', 'light'). Do they share one state value?
+      - Yes, automatically
+      * No — each call has its own state (they only share the storage key)
+      - Only if they're siblings
+      - Only in StrictMode
+      > Hooks share logic, not state.
+      ```
+
+    quiz:
+      - q: "A custom hook's name must..."
+        options: ["End with Hook", "Start with use", "Be PascalCase", "Be exported default"]
+        answer: 1
+        explain: "So React and linters recognise it."
+      - q: "Custom hooks share..."
+        options: ["State between components", "Stateful logic (each caller has its own state)", "DOM nodes", "Props"]
+        answer: 1
+        explain: "Context shares state."
+      - q: "Calling a hook inside an if statement..."
+        options: ["Is fine", "Breaks the rules of hooks (call order changes)", "Is required", "Only for effects"]
+        answer: 1
+        explain: "Top level only."
+      - q: "useDebounce typically uses..."
+        options: ["useRef only", "useState + useEffect with a timeout and cleanup", "useMemo", "Context"]
+        answer: 1
+        explain: "Cleanup cancels the timer."
+      - q: "Why wrap localStorage access in try/catch?"
+        options: ["Speed", "Storage can be blocked or contain invalid JSON", "Required by React", "No reason"]
+        answer: 1
+        explain: "Private mode, sandboxes."
+      - q: "Test a hook in isolation with..."
+        options: ["render", "renderHook", "mount", "shallow"]
+        answer: 1
+        explain: "From @testing-library/react."
+      - q: "Update state inside a hook test..."
+        options: ["Directly", "Inside act()", "With setTimeout", "Not possible"]
+        answer: 1
+        explain: "Flushes updates."
+      - q: "Can a custom hook return JSX?"
+        options: ["It must", "It can, but usually returns values/functions", "Never", "Only fragments"]
+        answer: 1
+        explain: "Return data and callbacks."
+      - q: "A lazy initialiser in useLocalStorage's useState avoids..."
+        options: ["Reading storage on every render", "Re-renders", "Effects", "Errors"]
+        answer: 0
+        explain: "Runs once."
+      - q: "Why include `url` in useFetch's effect deps?"
+        options: ["Style", "So it refetches when the URL changes", "Required by fetch", "It shouldn't be"]
+        answer: 1
+        explain: "Re-synchronise."
+
+  - slug: component-patterns
+    title: Component Patterns
+    summary: Composition and slots, compound components with context, controlled vs uncontrolled APIs, and polymorphic `as` props.
+    minutes: 22
+    content: |
+      # Component patterns 🧩
+
+      ```definition
+      Good component **APIs** make the common case easy and the rare case possible. Key patterns:
+      **composition/slots** (pass JSX in `children` or named props), **compound components** (a parent and
+      related children that share hidden state through context — `<Tabs><Tabs.List/><Tabs.Panel/></Tabs>`),
+      and **controlled vs uncontrolled** components (the parent owns the value via `value`/`onChange`, or the
+      component manages it internally with an optional `defaultValue`).
+      ```
+
+      ```jsx-run
+      import { createContext, useContext, useId, useState } from 'react';
+
+      const TabsCtx = createContext(null);
+
+      function Tabs({ value, defaultValue, onChange, children }) {
+        const [inner, setInner] = useState(defaultValue);
+        const isControlled = value !== undefined;               // controlled if the parent passes value
+        const active = isControlled ? value : inner;
+        const select = (v) => { if (!isControlled) setInner(v); onChange?.(v); };
+        const id = useId();
+        return <TabsCtx value={{ active, select, id }}><div>{children}</div></TabsCtx>;
+      }
+      function TabList({ children }) { return <div role="tablist" style={{ display: 'flex', gap: 6 }}>{children}</div>; }
+      function Tab({ value, children }) {
+        const { active, select, id } = useContext(TabsCtx);
+        return (
+          <button role="tab" id={`${id}-t-${value}`} aria-selected={active === value} aria-controls={`${id}-p-${value}`}
+            onClick={() => select(value)} style={{ fontWeight: active === value ? 700 : 400 }}>{children}</button>
+        );
+      }
+      function TabPanel({ value, children }) {
+        const { active, id } = useContext(TabsCtx);
+        return active === value ? <div role="tabpanel" id={`${id}-p-${value}`} aria-labelledby={`${id}-t-${value}`} style={{ padding: 8 }}>{children}</div> : null;
+      }
+      Tabs.List = TabList; Tabs.Tab = Tab; Tabs.Panel = TabPanel;     // compound API
+
+      export default function App() {
+        const [tab, setTab] = useState('b');                     // controlled usage
+        return (
+          <>
+            <Tabs defaultValue="a">                              {/* uncontrolled usage */}
+              <Tabs.List><Tabs.Tab value="a">Profile</Tabs.Tab><Tabs.Tab value="b">Billing</Tabs.Tab></Tabs.List>
+              <Tabs.Panel value="a">Profile settings…</Tabs.Panel><Tabs.Panel value="b">Billing settings…</Tabs.Panel>
+            </Tabs>
+            <hr />
+            <Tabs value={tab} onChange={setTab}>
+              <Tabs.List><Tabs.Tab value="a">A</Tabs.Tab><Tabs.Tab value="b">B</Tabs.Tab></Tabs.List>
+              <Tabs.Panel value="a">Panel A</Tabs.Panel><Tabs.Panel value="b">Panel B</Tabs.Panel>
+            </Tabs>
+            <p>parent knows the controlled tab: {tab}</p>
+          </>
+        );
+      }
+      ```
+
+      | Pattern | Use when |
+      |---|---|
+      | `children` / named slots | layout wrappers (Card, Modal, Page) |
+      | compound components | a widget made of related parts (Tabs, Accordion, Select, Menu) |
+      | controlled | the parent must know/control the value (forms, URL state) |
+      | uncontrolled + `defaultValue` | simple usage where nobody else cares |
+      | `as` prop / polymorphism | `<Button as="a" href=…>` render a different element with the same styles |
+
+      ```tip
+      Supporting **both** controlled and uncontrolled modes (like the Tabs above, or `<input value>` vs
+      `<input defaultValue>`) makes a component flexible. Never switch modes during a component's life.
+      ```
+
+      ```check
+      Q: What makes Tabs above "controlled"?
+      - It uses context
+      * The parent passes value (and onChange), so the parent owns the active tab
+      - It has keys
+      - It renders buttons
+      > Without value it manages its own state from defaultValue.
+      ```
+
+    quiz:
+      - q: "Compound components share state via..."
+        options: ["Props drilling", "Context provided by the parent component", "Global variables", "Refs"]
+        answer: 1
+        explain: "Hidden shared state."
+      - q: "A controlled component's value is owned by..."
+        options: ["The component itself", "Its parent", "The DOM", "localStorage"]
+        answer: 1
+        explain: "value + onChange."
+      - q: "defaultValue is used for..."
+        options: ["Controlled mode", "Uncontrolled mode's initial value", "Validation", "Styling"]
+        answer: 1
+        explain: "Like <input defaultValue>."
+      - q: "Example of a compound component API..."
+        options: ["<Tabs><Tabs.Tab/><Tabs.Panel/></Tabs>", "<Tabs tabs={[...]} />", "useTabs()", "<div class='tabs'>"]
+        answer: 0
+        explain: "Related parts."
+      - q: "useId is for..."
+        options: ["Database ids", "Stable unique ids for accessibility attributes", "Keys in lists", "Random numbers"]
+        answer: 1
+        explain: "SSR-safe."
+      - q: "Switching a component from uncontrolled to controlled mid-life..."
+        options: ["Is fine", "Causes warnings and bugs", "Is required", "Improves speed"]
+        answer: 1
+        explain: "Pick one mode."
+      - q: "Named slots are..."
+        options: ["CSS grid areas", "Props that accept JSX (header, footer, actions)", "Web components only", "Refs"]
+        answer: 1
+        explain: "Composition."
+      - q: "aria-selected on a tab indicates..."
+        options: ["Hover", "The active tab", "Disabled", "Focus"]
+        answer: 1
+        explain: "Accessible tabs."
+      - q: "The `as` prop pattern lets a component..."
+        options: ["Render a different element/component", "Change state", "Skip rendering", "Fetch data"]
+        answer: 0
+        explain: "Polymorphism."
+      - q: "Why give compound parts like Tab access to context instead of props?"
+        options: ["Users compose them freely without wiring props", "Speed", "Required", "Styling"]
+        answer: 0
+        explain: "Flexible markup."
+
+  - slug: forms-rhf-zod
+    title: "Forms in Depth: React Hook Form + Zod"
+    summary: register, handleSubmit, errors, schema validation with Zod and zodResolver, inferred types, and accessible error messages.
+    minutes: 24
+    content: |
+      # Forms in depth: React Hook Form + Zod 📋
+
+      ```definition
+      **React Hook Form (RHF)** manages forms with mostly **uncontrolled** inputs: `register('field')` wires
+      an input, `handleSubmit(onValid)` validates and calls you with typed data, and `formState.errors` holds
+      messages — with very few re-renders. **Zod** describes data with a **schema**
+      (`z.object({ email: z.string().email() })`) that both validates and can **transform** values;
+      `zodResolver(schema)` plugs it into RHF so one schema drives validation (and TypeScript types).
+      ```
+
+      ```jsx-run
+      import { useForm } from 'react-hook-form';
+      import { zodResolver } from '@hookform/resolvers/zod';
+      import { z } from 'zod';
+      import { useState } from 'react';
+
+      const schema = z.object({
+        email: z.string().email('Enter a valid email'),
+        age: z.coerce.number({ invalid_type_error: 'Age must be a number' }).int().min(13, 'You must be 13 or older'),
+        password: z.string().min(8, 'At least 8 characters'),
+        confirm: z.string(),
+      }).refine((d) => d.password === d.confirm, { message: 'Passwords do not match', path: ['confirm'] });
+
+      export default function App() {
+        const [done, setDone] = useState(null);
+        const { register, handleSubmit, reset, formState: { errors, isSubmitting } } = useForm({ resolver: zodResolver(schema) });
+
+        const onValid = async (data) => {
+          await new Promise((r) => setTimeout(r, 300));      // pretend to call an API
+          setDone(data); reset();
+        };
+
+        const field = (name, label, type = 'text') => (
+          <div style={{ marginBottom: 6 }}>
+            <label htmlFor={name}>{label}</label>{' '}
+            <input id={name} type={type} {...register(name)} aria-invalid={!!errors[name]} aria-describedby={`${name}-err`} />
+            {errors[name] && <div id={`${name}-err`} role="alert" style={{ color: '#ff5c7a', fontSize: 13 }}>{errors[name].message}</div>}
+          </div>
+        );
+
+        return (
+          <form onSubmit={handleSubmit(onValid)} noValidate>
+            {field('email', 'Email', 'email')}
+            {field('age', 'Age')}
+            {field('password', 'Password', 'password')}
+            {field('confirm', 'Confirm password', 'password')}
+            <button disabled={isSubmitting}>{isSubmitting ? 'Creating…' : 'Create account'}</button>
+            {done && <p>✅ Account for {done.email} (age {done.age}, type {typeof done.age})</p>}
+          </form>
+        );
+      }
+      ```
+
+      | Need | RHF / Zod tool |
+      |---|---|
+      | wire an input | `{...register('name')}` |
+      | validate on submit, get clean data | `handleSubmit(onValid)` |
+      | show messages | `formState.errors.name?.message` |
+      | strings → numbers/dates | `z.coerce.number()`, `z.coerce.date()` |
+      | cross-field rules | `.refine(fn, { path: ['confirm'] })` |
+      | TypeScript types from the schema | `type Form = z.infer<typeof schema>` |
+      | controlled third-party inputs | `<Controller />` |
+      | dynamic lists of fields | `useFieldArray` |
+
+      ```tip
+      Validate on the **server** too — client validation is for user experience, not security. The same
+      Zod schema can run on a Node backend.
+      ```
+
+      ```check
+      Q: Why does `z.coerce.number()` matter for an age input?
+      * Input values are strings; coerce converts "42" to 42 before validating
+      - It rounds numbers
+      - It formats currency
+      - It disables the input
+      > Otherwise z.number() rejects every input value.
+      ```
+
+    quiz:
+      - q: "register('email') returns..."
+        options: ["A value", "Props (name, ref, onChange, onBlur) to spread on the input", "A schema", "A promise"]
+        answer: 1
+        explain: "{...register('email')}."
+      - q: "handleSubmit(onValid) calls onValid..."
+        options: ["Always", "Only when validation passes, with the form data", "On every keystroke", "Never"]
+        answer: 1
+        explain: "And sets errors otherwise."
+      - q: "React Hook Form minimises re-renders by..."
+        options: ["Using mostly uncontrolled inputs and refs", "Memoising everything", "Using Redux", "Disabling validation"]
+        answer: 0
+        explain: "Values live in the DOM until needed."
+      - q: "Plug a Zod schema into RHF with..."
+        options: ["useZod()", "resolver: zodResolver(schema)", "schema prop", "validate={schema}"]
+        answer: 1
+        explain: "@hookform/resolvers."
+      - q: "Cross-field validation (password confirmation) in Zod..."
+        options: ["z.match()", ".refine() with a path", "Impossible", "A second form"]
+        answer: 1
+        explain: "Or superRefine."
+      - q: "`z.infer<typeof schema>` gives..."
+        options: ["A runtime value", "The TypeScript type of valid data", "A resolver", "Errors"]
+        answer: 1
+        explain: "One source of truth."
+      - q: "Error messages should be linked to inputs with..."
+        options: ["title", "aria-describedby (and aria-invalid)", "placeholder", "color only"]
+        answer: 1
+        explain: "Accessible."
+      - q: "Client-side validation is enough for security..."
+        options: ["True", "False — always validate on the server too", "Only with Zod", "Only with HTTPS"]
+        answer: 1
+        explain: "Clients can be bypassed."
+      - q: "A third-party controlled input (date picker) integrates via..."
+        options: ["register only", "<Controller />", "useFieldArray", "zodResolver"]
+        answer: 1
+        explain: "Bridges controlled components."
+      - q: "Dynamic 'add another address' fields use..."
+        options: ["useFieldArray", "useState arrays only", "useReducer", "Context"]
+        answer: 0
+        explain: "RHF helper."
+
+project:
+  title: Expense Tracker (Reducer + Context + Custom Hooks)
+  summary: A reducer-driven expense tracker shared via context, persisted with useLocalStorage, filtered with useDebounce, and a validated RHF + Zod form.
+  deliverable: Upload `expenses.jsx`.
+  entrypoint: expenses.jsx
+  pass_mark: 70
+  starter: |
+    // Phase 3 — Expense Tracker. Export everything listed below.
+    import { createContext, useContext, useEffect, useMemo, useReducer, useState } from 'react';
+    import { useForm } from 'react-hook-form';
+    import { zodResolver } from '@hookform/resolvers/zod';
+    import { z } from 'zod';
+
+    // expensesReducer(state, action)
+    //   state: { expenses: [{ id, description, amount, category }], filter: 'all' | <category> }
+    //   actions: { type: 'added', expense } | { type: 'removed', id } | { type: 'updated', id, changes }
+    //            | { type: 'filterChanged', filter }     — unknown types throw an Error.
+    export function expensesReducer(state, action) {
+      return state;
+    }
+
+    // useLocalStorage(key, initialValue) -> [value, setValue]
+    //   Reads JSON from localStorage once (falls back to initialValue on missing/invalid data), writes on change.
+    export function useLocalStorage(key, initialValue) {
+      return [initialValue, () => {}];
+    }
+
+    // useDebounce(value, delay = 300) -> value that only updates after `delay` ms without changes.
+    export function useDebounce(value, delay = 300) {
+      return value;
+    }
+
+    // <ExpensesProvider initialExpenses={[]} storageKey="expenses">
+    //   Holds the reducer state (persisted with useLocalStorage under storageKey) and provides via context:
+    //   { expenses, filter, visible (filtered by category), total (sum of visible amounts),
+    //     addExpense({ description, amount, category }) (creates an id), removeExpense(id),
+    //     updateExpense(id, changes), setFilter(filter) }
+    export function ExpensesProvider({ children, initialExpenses = [], storageKey = 'expenses' }) {
+      return children;
+    }
+
+    // useExpenses() -> the context value. Throws Error('useExpenses must be used within ExpensesProvider') outside.
+    export function useExpenses() {
+      return null;
+    }
+
+    // <ExpenseForm onSubmit /> built with React Hook Form + Zod:
+    //   "Description" (text, at least 2 characters → "Description is too short"),
+    //   "Amount" (number > 0 → "Amount must be positive"),
+    //   "Category" (select: food, transport, fun), button "Add expense".
+    //   On valid submit calls onSubmit({ description, amount: <number>, category }) and resets the form.
+    export function ExpenseForm({ onSubmit }) {
+      return null;
+    }
+
+    export default function ExpenseTracker() {
+      return null;
+    }
+  brief: |
+    ## 💸 The mission
+
+    Build an expense tracker the way larger React apps are structured:
+
+    - a **reducer** that owns every state transition,
+    - a **context provider** + guard hook (`useExpenses`) so any component can read and update expenses,
+    - **custom hooks**: `useLocalStorage` (persistence) and `useDebounce` (for a search box),
+    - a **form** built with React Hook Form and validated by a Zod schema.
+
+    ```jsx
+    <ExpensesProvider initialExpenses={[{ id: '1', description: 'Coffee', amount: 3.5, category: 'food' }]}>
+      <ExpenseForm onSubmit={addExpense} />
+      <ExpenseList />   {/* uses useExpenses() */}
+    </ExpensesProvider>
+    ```
+
+    Hidden tests call your reducer directly, render small components that use your hook inside (and
+    outside) the provider, use `renderHook` + fake timers for `useDebounce`, check that data survives a
+    remount via `localStorage`, and fill in your form with user-event.
+
+    `react-hook-form`, `@hookform/resolvers` and `zod` are available to import.
+
+    Pass mark **70**.
+  criteria:
+    - id: reducer
+      title: "expensesReducer transitions"
+      type: vitest
+      category: useReducer
+      points: 15
+      tests: |
+        import { expensesReducer } from '@submission/expenses.jsx';
+        const s0 = Object.freeze({ expenses: Object.freeze([{ id: 'a', description: 'Tea', amount: 2, category: 'food' }]), filter: 'all' });
+        test('added/removed/updated/filterChanged', () => {
+          const s1 = expensesReducer(s0, { type: 'added', expense: { id: 'b', description: 'Bus', amount: 3, category: 'transport' } });
+          expect(s1.expenses.map((e) => e.id)).toEqual(['a', 'b']);
+          expect(s1).not.toBe(s0);
+          const s2 = expensesReducer(s1, { type: 'updated', id: 'a', changes: { amount: 5 } });
+          expect(s2.expenses[0]).toEqual({ id: 'a', description: 'Tea', amount: 5, category: 'food' });
+          expect(s2.expenses[1]).toBe(s1.expenses[1]);
+          const s3 = expensesReducer(s2, { type: 'removed', id: 'a' });
+          expect(s3.expenses.map((e) => e.id)).toEqual(['b']);
+          expect(expensesReducer(s3, { type: 'filterChanged', filter: 'fun' }).filter).toBe('fun');
+          expect(s0.expenses).toHaveLength(1);
+        });
+    - id: unknown
+      title: "Unknown actions throw"
+      type: vitest
+      category: useReducer
+      points: 5
+      tests: |
+        import { expensesReducer } from '@submission/expenses.jsx';
+        test('throws', () => {
+          expect(() => expensesReducer({ expenses: [], filter: 'all' }, { type: 'nope' })).toThrow();
+        });
+    - id: guard
+      title: "useExpenses guard outside the provider"
+      type: vitest
+      category: Context
+      points: 10
+      tests: |
+        import { render } from '@testing-library/react';
+        import { useExpenses } from '@submission/expenses.jsx';
+        function Probe() { useExpenses(); return null; }
+        test('throws a clear error', () => {
+          vi.spyOn(console, 'error').mockImplementation(() => {});
+          expect(() => render(<Probe />)).toThrow('useExpenses must be used within ExpensesProvider');
+        });
+    - id: provider
+      title: "Provider: add, remove and total"
+      type: vitest
+      category: Context
+      points: 15
+      tests: |
+        import { render, screen, act } from '@testing-library/react';
+        import { ExpensesProvider, useExpenses } from '@submission/expenses.jsx';
+        let api;
+        function Probe() { api = useExpenses(); return <p data-testid="t">{api.expenses.length}:{api.total}</p>; }
+        test('works', () => {
+          localStorage.clear();
+          render(<ExpensesProvider storageKey="t1" initialExpenses={[{ id: 'x', description: 'Lunch', amount: 12.5, category: 'food' }]}><Probe /></ExpensesProvider>);
+          expect(screen.getByTestId('t')).toHaveTextContent('1:12.5');
+          act(() => api.addExpense({ description: 'Train', amount: 7.5, category: 'transport' }));
+          expect(screen.getByTestId('t')).toHaveTextContent('2:20');
+          const added = api.expenses.find((e) => e.description === 'Train');
+          expect(added.id).toBeTruthy();
+          act(() => api.updateExpense(added.id, { amount: 10 }));
+          expect(screen.getByTestId('t')).toHaveTextContent('2:22.5');
+          act(() => api.removeExpense('x'));
+          expect(screen.getByTestId('t')).toHaveTextContent('1:10');
+        });
+    - id: filter
+      title: "Filter and visible list"
+      type: vitest
+      category: Context
+      points: 10
+      tests: |
+        import { render, act } from '@testing-library/react';
+        import { ExpensesProvider, useExpenses } from '@submission/expenses.jsx';
+        let api;
+        function Probe() { api = useExpenses(); return null; }
+        test('filter', () => {
+          localStorage.clear();
+          const initial = [{ id: '1', description: 'A', amount: 1, category: 'food' }, { id: '2', description: 'B', amount: 2, category: 'fun' }, { id: '3', description: 'C', amount: 4, category: 'fun' }];
+          render(<ExpensesProvider storageKey="t2" initialExpenses={initial}><Probe /></ExpensesProvider>);
+          expect(api.visible).toHaveLength(3);
+          act(() => api.setFilter('fun'));
+          expect(api.filter).toBe('fun');
+          expect(api.visible.map((e) => e.id)).toEqual(['2', '3']);
+          expect(api.total).toBe(6);
+          expect(api.expenses).toHaveLength(3);
+        });
+    - id: storage
+      title: "useLocalStorage persistence"
+      type: vitest
+      category: Custom hooks
+      points: 15
+      tests: |
+        import { renderHook, act, render, screen } from '@testing-library/react';
+        import { useLocalStorage, ExpensesProvider, useExpenses } from '@submission/expenses.jsx';
+        test('reads and writes JSON', () => {
+          localStorage.clear();
+          localStorage.setItem('k', JSON.stringify({ a: 1 }));
+          const { result } = renderHook(() => useLocalStorage('k', { a: 0 }));
+          expect(result.current[0]).toEqual({ a: 1 });
+          act(() => result.current[1]({ a: 2 }));
+          expect(JSON.parse(localStorage.getItem('k'))).toEqual({ a: 2 });
+        });
+        test('invalid JSON falls back', () => {
+          localStorage.setItem('bad', '{not json');
+          const { result } = renderHook(() => useLocalStorage('bad', 'fallback'));
+          expect(result.current[0]).toBe('fallback');
+        });
+        test('provider data survives a remount', () => {
+          localStorage.clear();
+          let api;
+          function Probe() { api = useExpenses(); return <p data-testid="n">{api.expenses.length}</p>; }
+          const first = render(<ExpensesProvider storageKey="persist"><Probe /></ExpensesProvider>);
+          act(() => api.addExpense({ description: 'Saved', amount: 1, category: 'fun' }));
+          first.unmount();
+          render(<ExpensesProvider storageKey="persist"><Probe /></ExpensesProvider>);
+          expect(screen.getByTestId('n')).toHaveTextContent('1');
+        });
+    - id: debounce
+      title: "useDebounce"
+      type: vitest
+      category: Custom hooks
+      points: 10
+      tests: |
+        import { renderHook, act } from '@testing-library/react';
+        import { useDebounce } from '@submission/expenses.jsx';
+        test('debounces', () => {
+          vi.useFakeTimers();
+          const { result, rerender } = renderHook(({ v }) => useDebounce(v, 300), { initialProps: { v: 'a' } });
+          expect(result.current).toBe('a');
+          rerender({ v: 'ab' }); act(() => vi.advanceTimersByTime(200));
+          rerender({ v: 'abc' }); act(() => vi.advanceTimersByTime(200));
+          expect(result.current).toBe('a');
+          act(() => vi.advanceTimersByTime(100));
+          expect(result.current).toBe('abc');
+        });
+    - id: form-validation
+      title: "ExpenseForm validation (RHF + Zod)"
+      type: vitest
+      category: Forms
+      points: 10
+      tests: |
+        import { render, screen } from '@testing-library/react';
+        import userEvent from '@testing-library/user-event';
+        import { ExpenseForm } from '@submission/expenses.jsx';
+        test('shows errors and does not submit', async () => {
+          const onSubmit = vi.fn();
+          render(<ExpenseForm onSubmit={onSubmit} />);
+          await userEvent.type(screen.getByLabelText('Description'), 'x');
+          await userEvent.type(screen.getByLabelText('Amount'), '-3');
+          await userEvent.click(screen.getByRole('button', { name: 'Add expense' }));
+          expect(await screen.findByText('Description is too short')).toBeInTheDocument();
+          expect(screen.getByText('Amount must be positive')).toBeInTheDocument();
+          expect(onSubmit).not.toHaveBeenCalled();
+        });
+    - id: form-submit
+      title: "ExpenseForm submits typed data and resets"
+      type: vitest
+      category: Forms
+      points: 10
+      tests: |
+        import { render, screen, waitFor } from '@testing-library/react';
+        import userEvent from '@testing-library/user-event';
+        import { ExpenseForm } from '@submission/expenses.jsx';
+        test('submits', async () => {
+          const onSubmit = vi.fn();
+          render(<ExpenseForm onSubmit={onSubmit} />);
+          await userEvent.type(screen.getByLabelText('Description'), 'Cinema');
+          await userEvent.type(screen.getByLabelText('Amount'), '12.75');
+          await userEvent.selectOptions(screen.getByLabelText('Category'), 'fun');
+          await userEvent.click(screen.getByRole('button', { name: 'Add expense' }));
+          await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+          expect(onSubmit.mock.calls[0][0]).toEqual({ description: 'Cinema', amount: 12.75, category: 'fun' });
+          await waitFor(() => expect(screen.getByLabelText('Description')).toHaveValue(''));
+        });

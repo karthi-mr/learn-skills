@@ -1,0 +1,920 @@
+slug: distributed-systems
+title: "Distributed Systems: Consistency, Time & Consensus"
+subtitle: CAP and PACELC, consistency models, clocks (Lamport, vector, TrueTime), consensus and leader election (Raft), split brain and fencing, distributed transactions and sagas, idempotency
+icon: brain
+color: "#ff4d8d"
+description: >
+  Once data lives on more than one machine, networks drop messages, clocks disagree and nodes pause at the
+  worst moment. Learn what CAP and PACELC really say, the menu of consistency models, why you can't trust
+  wall clocks and what logical clocks do instead, how Raft elects leaders and replicates logs, how fencing
+  tokens prevent split brain, how sagas replace distributed transactions, and why "exactly once" is really
+  "at least once + idempotency" — with examples from Google Spanner, Amazon S3, Kubernetes, Kafka and Uber.
+outcomes:
+  - Apply CAP/PACELC to real product decisions
+  - Pick a consistency model (strong, causal, read-your-writes, eventual) per feature
+  - Order events with Lamport and vector clocks instead of wall clocks
+  - Explain Raft elections, majorities, terms and log replication; prevent split brain with fencing tokens
+  - Replace two-phase commit with sagas and compensations
+  - Build idempotent consumers for at-least-once delivery
+
+sections:
+  - slug: cap-pacelc
+    title: "CAP & PACELC"
+    summary: Partitions are inevitable, so choose consistency or availability during one — and latency or consistency the rest of the time.
+    minutes: 20
+    content: |
+      # CAP & PACELC ⚖️
+
+      ```definition
+      **CAP theorem:** when a **network partition** (P) splits your replicas, a distributed data store must
+      choose between **Consistency** (every read sees the latest write, or errors) and **Availability** (every
+      request gets a non-error answer, possibly stale). Partitions *will* happen, so the real choice is **CP vs
+      AP during a partition**. **PACELC** adds: *Else* (no partition) you still trade **Latency vs
+      Consistency** — waiting for replicas costs time.
+      ```
+
+      ```diagram
+      flowchart LR
+        subgraph DC1["Region A"]
+          U1["User Ana"] --> N1[("Replica 1")]
+        end
+        subgraph DC2["Region B"]
+          U2["User Ben"] --> N2[("Replica 2")]
+        end
+        N1 -. "✂ network partition" .- N2
+      ```
+
+      With the link cut, Ben writes to replica 2. Ana reads from replica 1. Either replica 1 **refuses** (CP:
+      consistent, unavailable) or **answers with old data** (AP: available, inconsistent).
+
+      | System | During partition | Normally (PACELC) | Why |
+      |---|---|---|---|
+      | bank ledger, inventory, seat booking | **CP** — refuse rather than double-spend | consistency | wrong answers cost money |
+      | shopping cart (Dynamo), social likes, view counts | **AP** — accept writes, merge later | latency | being down costs more than brief staleness |
+      | Google **Spanner** | CP (majority quorums) | consistency, with low-latency tricks (TrueTime) | global SQL transactions |
+      | Cassandra / DynamoDB | tunable per request | latency by default | quorum level chosen per query |
+
+      ```example
+      **Amazon's cart vs your bank.** Amazon's Dynamo paper argued that "add to cart" must *always* work —
+      if two replicas disagree, the cart keeps both versions and merges them (you might see a deleted item
+      reappear, which is cheaper than refusing a sale). Your bank makes the opposite choice: during a network
+      problem an ATM may refuse a withdrawal rather than risk letting you overdraw from two ATMs at once.
+      ```
+
+      ```warning
+      "CA systems" don't exist in a distributed setting — you can't opt out of partitions. And CAP is about
+      one narrow definition of consistency (linearizability) during partitions; most real decisions are
+      PACELC-style latency vs consistency trade-offs made per feature.
+      ```
+
+      ```interview
+      Don't declare a whole system "AP" or "CP". Say it per feature: "Likes and view counts are AP/eventual;
+      payments and inventory decrements are CP with transactions."
+      ```
+
+      ```check
+      Q: During a partition, a ticketing system must never sell the same seat twice. Which side of CAP?
+      * CP — reject or delay bookings that can't reach a majority
+      - AP — accept bookings on both sides and merge later
+      - CA
+      - Neither applies
+      > Double-selling is worse than a brief "try again".
+      ```
+
+    quiz:
+      - q: "CAP's P stands for..."
+        options: ["Performance", "Partition tolerance", "Persistence", "Parallelism"]
+        answer: 1
+        explain: "Network partitions."
+      - q: "During a partition, a CP system..."
+        options: ["Returns stale data", "May refuse requests to stay consistent", "Ignores writes", "Is always available"]
+        answer: 1
+        explain: "Consistency first."
+      - q: "During a partition, an AP system..."
+        options: ["Refuses requests", "Keeps answering, possibly with stale data", "Loses all data", "Stops replication forever"]
+        answer: 1
+        explain: "Availability first."
+      - q: "PACELC adds that without partitions you trade..."
+        options: ["Cost vs security", "Latency vs consistency", "CPU vs memory", "Reads vs writes"]
+        answer: 1
+        explain: "Else: L or C."
+      - q: "Why don't 'CA' distributed systems exist?"
+        options: ["They're too expensive", "Partitions can't be prevented, so you must handle them", "Laws forbid them", "They do exist"]
+        answer: 1
+        explain: "P is a fact of life."
+      - q: "Amazon's Dynamo prioritised..."
+        options: ["Strict consistency", "Always-writable carts, merging conflicts later", "Refusing writes", "Batch processing"]
+        answer: 1
+        explain: "AP."
+      - q: "Which feature should usually be CP?"
+        options: ["Like counts", "Account balance withdrawals", "View counts", "Trending topics"]
+        answer: 1
+        explain: "Money."
+      - q: "Google Spanner is..."
+        options: ["AP and eventually consistent", "A globally distributed, strongly consistent SQL database", "A cache", "A queue"]
+        answer: 1
+        explain: "TrueTime + Paxos."
+      - q: "Cassandra's consistency is..."
+        options: ["Fixed strong", "Tunable per query (ONE, QUORUM, ALL)", "None", "Linearizable only"]
+        answer: 1
+        explain: "Tunable."
+      - q: "A good interview answer applies CAP..."
+        options: ["To the whole company", "Per feature or data type", "Never", "Only to caches"]
+        answer: 1
+        explain: "Granular choices."
+
+  - slug: consistency-models
+    title: Consistency Models
+    summary: Linearizable/strong, sequential, causal, read-your-writes, monotonic reads and eventual consistency — and where each fits.
+    minutes: 20
+    content: |
+      # Consistency models 🔭
+
+      ```definition
+      A **consistency model** is the contract for what reads may return when data is replicated:
+      - **Strong / linearizable** — behaves like a single copy; once a write completes, every later read sees it.
+      - **Sequential** — everyone sees operations in the same order (not necessarily real-time order).
+      - **Causal** — if A could have caused B (a reply to a post), everyone sees A before B.
+      - **Session guarantees** — *read-your-writes*, *monotonic reads* (never go back in time), *writes follow reads*.
+      - **Eventual** — if writes stop, replicas converge; meanwhile reads may be stale or out of order.
+      ```
+
+      ```chart
+      {"type": "bar", "title": "Stronger models cost more coordination (illustrative)", "x": ["Eventual", "Read-your-writes", "Causal", "Sequential", "Linearizable"],
+       "xLabel": "consistency model", "yLabel": "relative coordination / latency", "series": [{"name": "cost", "data": [1, 2, 3, 5, 8]}],
+       "note": "Pick the weakest model each feature can tolerate — it's cheaper, faster and more available."}
+      ```
+
+      ```example
+      - **Comments and replies (causal):** Facebook-style threads must never show a reply before the comment it
+        answers — causal consistency guarantees exactly that without global ordering of everything.
+      - **Amazon S3:** for years S3 offered eventual consistency for some overwrite/list operations; in December
+        2020 AWS made it **strongly consistent** for all reads after writes — a big simplification for data
+        pipelines that had to work around stale listings.
+      - **DNS:** eventually consistent by design — record changes propagate as caches expire.
+      ```
+
+      ```recognize
+      - "After I click save, I must see my change" → **read-your-writes**.
+      - "Refreshing must not show older data" → **monotonic reads** (sticky replica).
+      - "Replies after their parent, edits in order" → **causal**.
+      - "Balance, inventory, unique usernames, leader election" → **strong/linearizable**.
+      - "Counters, feeds, recommendations, search index" → **eventual** is usually fine.
+      ```
+
+      ```check
+      Q: Users sometimes see a reply appear before the original message in a group chat. Which guarantee is missing?
+      - Read-your-writes
+      * Causal consistency
+      - Durability
+      - Availability
+      > Causally related events must be seen in cause → effect order.
+      ```
+
+    quiz:
+      - q: "Linearizability means..."
+        options: ["Eventually converge", "The system behaves like a single up-to-date copy", "Only causal order", "No replication"]
+        answer: 1
+        explain: "Strongest common model."
+      - q: "Eventual consistency guarantees..."
+        options: ["Immediate visibility", "Replicas converge if writes stop", "Causal order", "No staleness"]
+        answer: 1
+        explain: "Convergence."
+      - q: "Causal consistency ensures..."
+        options: ["Global real-time order", "Cause is seen before effect for related operations", "Durability", "Read-your-writes only"]
+        answer: 1
+        explain: "Related ops ordered."
+      - q: "Monotonic reads prevent..."
+        options: ["Lost writes", "Seeing newer data then older data", "Dirty reads", "Deadlocks"]
+        answer: 1
+        explain: "No time travel."
+      - q: "Unique usernames require..."
+        options: ["Eventual consistency", "Strong consistency (or a single authority)", "Caching", "Causal only"]
+        answer: 1
+        explain: "Two users can't both win."
+      - q: "Search indexes are typically..."
+        options: ["Strongly consistent", "Eventually consistent with the source DB", "Linearizable", "Unreplicated"]
+        answer: 1
+        explain: "Async indexing."
+      - q: "In Dec 2020 Amazon S3 became..."
+        options: ["Eventually consistent", "Strongly consistent for reads after writes", "Read-only", "Paid per request"]
+        answer: 1
+        explain: "Big change."
+      - q: "Stronger consistency generally costs..."
+        options: ["Nothing", "More coordination: latency and reduced availability", "Less storage", "Lower durability"]
+        answer: 1
+        explain: "Trade-off."
+      - q: "DNS is an example of..."
+        options: ["Strong consistency", "Eventual consistency", "Linearizability", "Causal consistency"]
+        answer: 1
+        explain: "Cache expiry propagation."
+      - q: "A good default approach..."
+        options: ["Strong everywhere", "The weakest model each feature can tolerate", "Eventual everywhere", "No replication"]
+        answer: 1
+        explain: "Cheaper and faster."
+
+  - slug: time-clocks
+    title: "Time & Clocks: Why Timestamps Lie"
+    summary: Clock skew and NTP, last-write-wins pitfalls, Lamport clocks, vector clocks for detecting concurrency, hybrid clocks and TrueTime.
+    minutes: 24
+    content: |
+      # Time & clocks ⏰
+
+      ```definition
+      Every machine's **wall clock** drifts and is corrected by NTP — so two servers can disagree by
+      milliseconds or more, and clocks can even jump **backwards**. Ordering events by wall-clock timestamps
+      across machines is therefore unreliable. **Logical clocks** order events by causality instead:
+      **Lamport clocks** give a total order consistent with causality; **vector clocks** can tell whether two
+      events are ordered or **concurrent**.
+      ```
+
+      ```python-run
+      # Lamport clock: counter++ on every event; on receive, take max(local, received) + 1
+      class Lamport:
+          def __init__(self): self.t = 0
+          def tick(self): self.t += 1; return self.t
+          def receive(self, ts): self.t = max(self.t, ts) + 1; return self.t
+
+      a, b = Lamport(), Lamport()
+      a.tick(); a.tick()                     # A does local work: t=2
+      msg = a.tick()                          # A sends a message stamped 3
+      b.tick()                                # B's own event: t=1
+      print("B receives A's message at", b.receive(msg))   # max(1, 3) + 1 = 4
+
+      # Vector clocks detect concurrency
+      def compare(x, y):
+          keys = set(x) | set(y)
+          le = all(x.get(k, 0) <= y.get(k, 0) for k in keys)
+          ge = all(x.get(k, 0) >= y.get(k, 0) for k in keys)
+          return "equal" if le and ge else "before" if le else "after" if ge else "concurrent"
+
+      v_phone = {"phone": 2, "laptop": 1}     # edited the note on the phone
+      v_laptop = {"phone": 1, "laptop": 2}    # meanwhile edited on the laptop
+      print("phone vs laptop edits:", compare(v_phone, v_laptop), "→ keep both / ask the user to merge")
+      print({"a": 1} , "vs", {"a": 2, "b": 1}, "→", compare({"a": 1}, {"a": 2, "b": 1}))
+      ```
+
+      ```warning
+      **Last-write-wins (LWW)** by timestamp silently drops data when clocks skew: a write that happened *later*
+      on a machine with a slow clock loses to an earlier one. Use LWW only where losing a concurrent write is
+      acceptable, or use version vectors / CRDTs.
+      ```
+
+      ```example
+      **Cloudflare's leap second and Google's TrueTime.** On 1 January 2017, a leap second made time appear to
+      go *backwards* inside some of Cloudflare's DNS servers; code that assumed time only moves forward
+      produced a negative duration and crashed, causing errors for some customers. Google took the opposite
+      route with **Spanner's TrueTime**: GPS receivers and atomic clocks in every data center give each
+      timestamp an explicit **uncertainty interval**, and Spanner waits out that uncertainty before committing
+      — turning clock error into a known, small latency cost.
+      ```
+
+      ```shortcut
+      - Measuring durations on one machine → use a **monotonic** clock (`time.monotonic()`), never wall time.
+      - Ordering across machines → logical clocks or a single sequencer (e.g. a database sequence, Kafka offsets).
+      - IDs that sort by time across machines → Snowflake-style IDs (Module 9), accepting small skew.
+      ```
+
+      ```check
+      Q: Two edits have vector clocks {A:2, B:1} and {A:1, B:2}. What can you conclude?
+      - The first happened before the second
+      - The second happened before the first
+      * They are concurrent — neither saw the other
+      - They are equal
+      > Each is ahead on one component.
+      ```
+
+    quiz:
+      - q: "Why are wall-clock timestamps unreliable across servers?"
+        options: ["They're too precise", "Clocks drift, skew and can jump backwards", "They use UTC", "They're encrypted"]
+        answer: 1
+        explain: "NTP corrections."
+      - q: "A Lamport clock on receiving timestamp 7 with local 3 becomes..."
+        options: ["4", "7", "8", "10"]
+        answer: 2
+        explain: "max(3, 7) + 1."
+      - q: "Vector clocks can detect..."
+        options: ["Clock skew", "Whether two events are concurrent", "Network latency", "Leap seconds"]
+        answer: 1
+        explain: "Partial order."
+      - q: "Last-write-wins can..."
+        options: ["Never lose data", "Silently drop concurrent writes when clocks skew", "Detect concurrency", "Require vector clocks"]
+        answer: 1
+        explain: "Data loss risk."
+      - q: "To measure elapsed time in code you should use..."
+        options: ["Wall clock time", "A monotonic clock", "NTP directly", "Lamport clock"]
+        answer: 1
+        explain: "Never goes backwards."
+      - q: "Spanner's TrueTime provides..."
+        options: ["Perfect clocks", "Timestamps with bounded uncertainty intervals", "Vector clocks", "No time at all"]
+        answer: 1
+        explain: "Wait out uncertainty."
+      - q: "Cloudflare's 2017 incident was triggered by..."
+        options: ["A DDoS", "A leap second making time appear to go backwards", "DNS TTLs", "A disk failure"]
+        answer: 1
+        explain: "Negative duration."
+      - q: "If clock(a) <= clock(b) component-wise and they differ, then..."
+        options: ["a happened before b", "b happened before a", "They're concurrent", "Equal"]
+        answer: 0
+        explain: "Causal order."
+      - q: "A simple way to totally order events from many producers..."
+        options: ["Wall clocks", "A single sequencer like a log offset or DB sequence", "Random IDs", "Hash values"]
+        answer: 1
+        explain: "One authority."
+      - q: "CRDTs are designed to..."
+        options: ["Speed up SQL", "Merge concurrent updates automatically without conflicts", "Encrypt data", "Replace clocks"]
+        answer: 1
+        explain: "Conflict-free replicated data types."
+
+  - slug: consensus
+    title: "Consensus & Leader Election (Raft)"
+    summary: Why we need consensus, Raft's terms, votes and majorities, log replication, ZooKeeper/etcd, leases, split brain and fencing tokens.
+    minutes: 26
+    content: |
+      # Consensus & leader election 🗳️
+
+      ```definition
+      **Consensus** gets a group of nodes to agree on a value (or an ordered log) even if some crash —
+      provided a **majority** is alive. **Raft** (and Paxos) power systems like **etcd**, **ZooKeeper**,
+      **Consul**, Kafka's **KRaft** and CockroachDB. In Raft, time is divided into numbered **terms**; a node
+      becomes leader by winning votes from a majority; the leader appends entries to its log, replicates them,
+      and an entry is **committed** once a majority stores it.
+      ```
+
+      ```diagram
+      stateDiagram-v2
+        [*] --> Follower
+        Follower --> Candidate: election timeout (no heartbeat)
+        Candidate --> Leader: votes from a majority
+        Candidate --> Follower: sees higher term / another leader
+        Leader --> Follower: sees higher term
+        Candidate --> Candidate: split vote → new term, retry
+      ```
+
+      ## Raft voting rules (simplified)
+
+      ```steps
+      ## 1 · Terms only go up
+      Any message with a higher term makes a node adopt that term and step down to follower.
+      ## 2 · One vote per term
+      A node votes for at most one candidate per term (first come, first served).
+      ## 3 · Only up-to-date candidates win
+      Vote only if the candidate's log is at least as up-to-date: higher last-log term, or same term and an equal-or-longer log. This guarantees a new leader has every committed entry.
+      ## 4 · Majority wins
+      With 5 nodes a candidate needs 3 votes, so the cluster survives 2 failures — and two leaders can't both win the same term.
+      ```
+
+      ```python-run
+      def majority(n): return n // 2 + 1
+      for n in (1, 3, 4, 5, 7):
+          print(f"{n} nodes: need {majority(n)} for a majority, tolerate {n - majority(n)} failure(s)")
+      print("→ use odd sizes: 4 nodes tolerate no more failures than 3")
+      ```
+
+      ## Split brain & fencing tokens
+
+      ```example
+      **The paused leader.** A service holds a lock ("I'm the leader") from ZooKeeper/etcd with a lease. A long
+      garbage-collection pause freezes it for 30 seconds; the lease expires and another node becomes leader.
+      The old one wakes up still *believing* it's the leader and writes to storage — **split brain**. The fix,
+      described by Martin Kleppmann and used widely: every lock grant includes a monotonically increasing
+      **fencing token** (etcd revision, ZooKeeper zxid). Storage rejects writes carrying a token lower than one
+      it has already seen, so the zombie leader's writes bounce.
+      ```
+
+      ```example
+      **Kubernetes and Kafka.** Kubernetes stores all cluster state in **etcd** (Raft), which is why production
+      control planes run 3 or 5 etcd members. Kafka replaced its ZooKeeper dependency with **KRaft**, a built-in
+      Raft-based controller quorum, simplifying operations.
+      ```
+
+      ```interview
+      You rarely implement consensus — you *use* it: "Leader election and config live in etcd/ZooKeeper; the
+      worker holding the lease includes its fencing token in every write."
+      ```
+
+      ```check
+      Q: A 5-node Raft cluster loses 3 nodes. What happens?
+      - It keeps accepting writes with 2 nodes
+      * It can't elect a leader or commit new entries until a majority (3) is back
+      - The 2 nodes split into two leaders
+      - Data is lost
+      > No majority, no progress — but no inconsistency either.
+      ```
+
+    quiz:
+      - q: "Consensus algorithms need ... nodes alive to make progress"
+        options: ["All", "A majority", "One", "Two"]
+        answer: 1
+        explain: "Quorum."
+      - q: "A 5-node cluster tolerates how many failures?"
+        options: ["1", "2", "3", "4"]
+        answer: 1
+        explain: "Majority is 3."
+      - q: "Why prefer odd cluster sizes?"
+        options: ["Cheaper licences", "An even node adds cost without tolerating an extra failure", "Raft requires it", "Faster elections"]
+        answer: 1
+        explain: "4 tolerates 1, like 3."
+      - q: "In Raft a node votes..."
+        options: ["For anyone who asks", "At most once per term, for an up-to-date candidate", "Only for itself", "Randomly"]
+        answer: 1
+        explain: "Safety rules."
+      - q: "An entry is committed in Raft when..."
+        options: ["The leader writes it", "A majority has stored it", "All nodes have it", "A client reads it"]
+        answer: 1
+        explain: "Majority replication."
+      - q: "Seeing a higher term makes a leader..."
+        options: ["Ignore it", "Step down to follower", "Delete its log", "Double its term"]
+        answer: 1
+        explain: "Terms only go up."
+      - q: "Split brain is..."
+        options: ["A CPU bug", "Two nodes both acting as leader", "A cache miss", "A DNS failure"]
+        answer: 1
+        explain: "Dangerous."
+      - q: "Fencing tokens prevent..."
+        options: ["Slow elections", "Stale leaders from writing after losing the lock", "Network partitions", "GC pauses"]
+        answer: 1
+        explain: "Storage rejects old tokens."
+      - q: "Kubernetes stores its cluster state in..."
+        options: ["MySQL", "etcd (Raft)", "Redis", "S3"]
+        answer: 1
+        explain: "Control plane store."
+      - q: "Kafka's KRaft replaced..."
+        options: ["Brokers", "ZooKeeper for metadata/controller quorum", "Producers", "Consumers"]
+        answer: 1
+        explain: "Built-in Raft."
+
+  - slug: distributed-transactions
+    title: "Distributed Transactions: 2PC & Sagas"
+    summary: Two-phase commit and its blocking problem, sagas with compensating actions, orchestration vs choreography, and the transactional outbox.
+    minutes: 24
+    content: |
+      # Distributed transactions: 2PC & sagas 🧾
+
+      ```definition
+      When one business action spans several services/databases (charge card, reserve stock, book courier),
+      you can't wrap it in one local transaction. **Two-phase commit (2PC)**: a coordinator asks all
+      participants to *prepare*, then tells them to *commit* — atomic, but participants **block** holding locks
+      if the coordinator dies. A **saga** splits the action into local transactions, each with a
+      **compensating action** that semantically undoes it; on failure, completed steps are compensated in
+      reverse order.
+      ```
+
+      ```diagram
+      sequenceDiagram
+        participant O as Order saga
+        participant P as Payments
+        participant I as Inventory
+        participant S as Shipping
+        O->>P: charge $40 ✅
+        O->>I: reserve 2 items ✅
+        O->>S: book courier ❌ (no slots)
+        O->>I: compensate: release 2 items
+        O->>P: compensate: refund $40
+        Note over O: order → CANCELLED
+      ```
+
+      | | 2PC | Saga |
+      |---|---|---|
+      | atomicity | true atomic commit | eventual — intermediate states are visible |
+      | availability | blocks if coordinator/participant fails | each step commits locally, no global locks |
+      | complexity | in the protocol | in designing compensations |
+      | typical use | inside one database cluster (XA, Spanner internally) | across microservices |
+
+      | Saga style | How | Trade-off |
+      |---|---|---|
+      | orchestration | a central orchestrator calls each step and compensations | easy to follow and monitor; orchestrator is a component |
+      | choreography | services react to each other's events | loose coupling; flow is hard to see and debug |
+
+      ```example
+      **Trip booking and Uber's Cadence/Temporal.** Booking a trip = flight + hotel + car from three different
+      companies; nobody gives you a cross-company transaction. A saga books each, and if the car fails it
+      cancels the hotel and flight (compensations, possibly with fees). Uber built **Cadence** (whose creators
+      later founded **Temporal**) as a workflow engine for exactly these long-running, failure-prone
+      orchestrations — it durably records progress so a saga resumes after crashes.
+      ```
+
+      ## The transactional outbox
+
+      ```recognize
+      "Update the DB **and** publish an event" can't be atomic across a DB and Kafka. The **outbox pattern**
+      writes the business row *and* an `outbox` row in the **same local transaction**; a relay process (or CDC)
+      reads the outbox and publishes to the broker, retrying until acknowledged. Consumers must be idempotent
+      because the relay may publish twice.
+      ```
+
+      ```check
+      Q: The courier booking fails after payment and stock reservation succeeded. In a saga, what happens next?
+      - Roll back with a database transaction across all services
+      * Run compensations in reverse: release stock, then refund the payment
+      - Retry forever
+      - Leave the order half-done
+      > Compensations semantically undo completed steps.
+      ```
+
+    quiz:
+      - q: "2PC's main weakness..."
+        options: ["Not atomic", "Participants can block if the coordinator fails mid-protocol", "Too simple", "No locks"]
+        answer: 1
+        explain: "Blocking protocol."
+      - q: "A saga consists of..."
+        options: ["One big transaction", "Local transactions with compensating actions", "Only reads", "A 2PC coordinator"]
+        answer: 1
+        explain: "Step + undo."
+      - q: "Compensations run..."
+        options: ["In the original order", "In reverse order of completed steps", "Randomly", "Never"]
+        answer: 1
+        explain: "Undo backwards."
+      - q: "A compensating action for 'charge card' is..."
+        options: ["Delete the DB row", "Issue a refund", "Ignore it", "Charge again"]
+        answer: 1
+        explain: "Semantic undo."
+      - q: "Saga orchestration uses..."
+        options: ["No coordinator", "A central orchestrator driving the steps", "2PC", "DNS"]
+        answer: 1
+        explain: "Central flow."
+      - q: "Choreography's main downside..."
+        options: ["Tight coupling", "The overall flow is hard to see and debug", "Needs 2PC", "No events"]
+        answer: 1
+        explain: "Implicit flow."
+      - q: "The outbox pattern guarantees..."
+        options: ["Exactly-once delivery", "A DB change and its event record are committed atomically", "No duplicates", "No relay needed"]
+        answer: 1
+        explain: "Same local transaction."
+      - q: "Consumers of outbox-relayed events should be..."
+        options: ["Stateless only", "Idempotent", "Synchronous", "Single-threaded"]
+        answer: 1
+        explain: "Duplicates possible."
+      - q: "Temporal/Cadence are..."
+        options: ["Databases", "Durable workflow engines for long-running orchestrations", "CDNs", "Load balancers"]
+        answer: 1
+        explain: "Saga runtime."
+      - q: "Sagas give up..."
+        options: ["Durability", "Isolation: intermediate states are visible", "Availability", "Scalability"]
+        answer: 1
+        explain: "Eventual atomicity."
+
+  - slug: idempotency-delivery
+    title: "Delivery Semantics & Idempotency"
+    summary: At-most-once, at-least-once and 'exactly-once', retries and duplicates, idempotent consumers and dedup windows.
+    minutes: 20
+    content: |
+      # Delivery semantics & idempotency ♻️
+
+      ```definition
+      When messages or requests cross a network, a sender can't tell "lost" from "slow". So:
+      - **At-most-once** — send once, never retry: no duplicates, possible loss.
+      - **At-least-once** — retry until acknowledged: no loss, possible **duplicates**.
+      - **Exactly-once** — achievable *in effect* only within a system that controls both sides (e.g. Kafka
+        transactions) or as **at-least-once delivery + idempotent processing**.
+      An operation is **idempotent** if doing it twice has the same effect as once.
+      ```
+
+      ```python-run
+      import random
+      random.seed(4)
+      processed_ids, balance_naive, balance_idem = set(), 0, 0
+      deliveries = []
+      for msg_id in range(1, 101):                    # 100 "credit $1" messages
+          deliveries.append(msg_id)
+          if random.random() < 0.15:                  # 15% are redelivered after a lost ack
+              deliveries.append(msg_id)
+      for msg_id in deliveries:
+          balance_naive += 1
+          if msg_id not in processed_ids:             # dedupe by message id (store it in the same transaction!)
+              processed_ids.add(msg_id)
+              balance_idem += 1
+      print("deliveries:", len(deliveries), "| naive balance:", balance_naive, "| idempotent balance:", balance_idem)
+      ```
+
+      | Make it idempotent by… | Example |
+      |---|---|
+      | natural idempotency | `SET status = 'shipped'`, `PUT /users/42` |
+      | dedup table keyed by message/request id | `INSERT INTO processed(id) …` in the same transaction as the effect |
+      | conditional writes / versions | `UPDATE … WHERE version = 7` |
+      | idempotency keys from clients | Stripe's `Idempotency-Key` (Module 1) |
+      | upserts | `INSERT … ON CONFLICT DO NOTHING` |
+
+      ```example
+      **Payments and Kafka.** Payment processors expect retries everywhere (mobile networks, gateways, webhooks)
+      and dedupe on idempotency keys so a customer is charged once. **Kafka** offers an *idempotent producer*
+      (broker dedupes retried sends per partition) and *transactions* for read-process-write pipelines — but as
+      soon as a consumer calls an external API or database, it's back to at-least-once + idempotent handling.
+      ```
+
+      ```warning
+      Store the "processed" marker **in the same transaction** as the side effect. If you record it after a
+      successful charge but crash in between, the retry charges again; if you record it before and then crash,
+      the charge never happens.
+      ```
+
+      ```check
+      Q: A consumer adds $10 to a wallet per "topup" message and the broker delivers at least once. What prevents double credits?
+      - Faster consumers
+      * Deduplicating by message id, recorded atomically with the balance update
+      - At-most-once delivery
+      - Larger batches
+      > Idempotent processing turns at-least-once into effectively-once.
+      ```
+
+    quiz:
+      - q: "At-least-once delivery can cause..."
+        options: ["Lost messages", "Duplicate messages", "Out-of-memory", "Nothing"]
+        answer: 1
+        explain: "Retries."
+      - q: "At-most-once delivery can cause..."
+        options: ["Duplicates", "Lost messages", "Deadlocks", "Slow consumers"]
+        answer: 1
+        explain: "No retries."
+      - q: "An idempotent operation..."
+        options: ["Can't be retried", "Has the same effect whether applied once or many times", "Is always a read", "Uses UDP"]
+        answer: 1
+        explain: "Safe to repeat."
+      - q: "Which is naturally idempotent?"
+        options: ["balance = balance + 10", "SET status = 'shipped'", "INSERT a new row with an auto id", "Send an email"]
+        answer: 1
+        explain: "Same final state."
+      - q: "'Exactly-once' in practice usually means..."
+        options: ["Magic networks", "At-least-once delivery plus idempotent processing", "At-most-once", "No retries"]
+        answer: 1
+        explain: "Effectively once."
+      - q: "The processed-message marker should be stored..."
+        options: ["In a separate system later", "In the same transaction as the side effect", "In memory only", "In logs"]
+        answer: 1
+        explain: "Atomicity."
+      - q: "INSERT ... ON CONFLICT DO NOTHING helps by..."
+        options: ["Speeding inserts", "Making repeated inserts of the same key harmless", "Deleting duplicates later", "Locking tables"]
+        answer: 1
+        explain: "Upsert idempotency."
+      - q: "Kafka's idempotent producer prevents..."
+        options: ["Consumer duplicates in external DBs", "Duplicate writes to a partition from producer retries", "All duplicates everywhere", "Lag"]
+        answer: 1
+        explain: "Broker-side dedupe."
+      - q: "Why can't a sender distinguish lost from slow?"
+        options: ["Bad code", "No reply looks the same in both cases", "TLS", "DNS"]
+        answer: 1
+        explain: "Two generals problem."
+      - q: "Sending an email twice is a problem because email sending is..."
+        options: ["Idempotent", "Not idempotent — dedupe with a key before sending", "Free", "Synchronous"]
+        answer: 1
+        explain: "External side effect."
+
+project:
+  title: Distributed Primitives
+  summary: Implement Lamport and vector clocks, Raft's vote-granting rules, fencing tokens against split brain, a saga runner with compensations and an idempotent message consumer.
+  deliverable: Upload `distributed.py`.
+  entrypoint: distributed.py
+  pass_mark: 70
+  starter: |
+    """Distributed Primitives — implement every class/function."""
+    from typing import Any, Callable
+
+
+    class LamportClock:
+        def __init__(self) -> None:
+            raise NotImplementedError
+
+        @property
+        def time(self) -> int: raise NotImplementedError
+
+        def tick(self) -> int:
+            """Local event: time += 1; return it. (Sending a message is a tick — stamp the message with the result.)"""
+            raise NotImplementedError
+
+        def receive(self, timestamp: int) -> int:
+            """time = max(time, timestamp) + 1; return it."""
+            raise NotImplementedError
+
+
+    class VectorClock:
+        """Immutable vector clock backed by a dict node -> counter (missing nodes count as 0)."""
+
+        def __init__(self, counters: dict[str, int] | None = None):
+            raise NotImplementedError
+
+        def increment(self, node: str) -> "VectorClock":
+            """New clock with node's counter + 1."""
+            raise NotImplementedError
+
+        def merge(self, other: "VectorClock") -> "VectorClock":
+            """New clock with the component-wise maximum."""
+            raise NotImplementedError
+
+        def compare(self, other: "VectorClock") -> str:
+            """'equal', 'before' (self happened-before other), 'after', or 'concurrent'."""
+            raise NotImplementedError
+
+        def as_dict(self) -> dict[str, int]:
+            """Copy of the counters without zero entries."""
+            raise NotImplementedError
+
+
+    class RaftVoter:
+        """A Raft node's vote-granting state."""
+
+        def __init__(self, current_term: int = 0, last_log_index: int = 0, last_log_term: int = 0):
+            raise NotImplementedError
+
+        @property
+        def current_term(self) -> int: raise NotImplementedError
+
+        @property
+        def voted_for(self) -> str | None: raise NotImplementedError
+
+        def request_vote(self, term: int, candidate: str, last_log_index: int, last_log_term: int) -> tuple[int, bool]:
+            """Return (current_term_after_handling, vote_granted).
+            1. term < current_term → reject.
+            2. term > current_term → adopt term, forget any vote (voted_for = None).
+            3. Grant only if voted_for is None or == candidate AND the candidate's log is at least as up-to-date:
+               last_log_term > ours, or equal terms and last_log_index >= ours. Remember the vote when granting."""
+            raise NotImplementedError
+
+
+    def majority(n: int) -> int:
+        """Smallest majority of n nodes. ValueError if n < 1."""
+        raise NotImplementedError
+
+
+    class StaleTokenError(Exception):
+        pass
+
+
+    class FencedStorage:
+        """Rejects writes whose fencing token is lower than the highest token already used (equal is allowed)."""
+
+        def __init__(self) -> None:
+            raise NotImplementedError
+
+        def write(self, token: int, key: str, value: Any) -> None:
+            """Raise StaleTokenError (and change nothing) if token < highest seen; otherwise store and remember."""
+            raise NotImplementedError
+
+        def read(self, key: str) -> Any:
+            raise NotImplementedError
+
+
+    def run_saga(steps: list[tuple[str, Callable[[], Any], Callable[[], Any]]]) -> dict:
+        """Run (name, action, compensation) steps in order. If an action raises, run the compensations of the
+        already-completed steps in REVERSE order (a compensation that raises is recorded in 'failed_compensations'
+        and the others still run). Return:
+        {'status': 'completed' | 'compensated', 'completed': [names of actions that succeeded],
+         'compensated': [names compensated, in the order run], 'failed_step': name or None,
+         'failed_compensations': [names]}"""
+        raise NotImplementedError
+
+
+    class IdempotentConsumer:
+        """At-least-once delivery + dedup. process(message_id, handler) runs handler() unless message_id was already
+        processed successfully; returns True if handler ran successfully now, False for a duplicate. If handler raises,
+        the id is NOT marked (redelivery will retry) and the exception propagates. Keep at most `window` most recent
+        ids (oldest forgotten first)."""
+
+        def __init__(self, window: int = 10_000):
+            raise NotImplementedError
+
+        def process(self, message_id: str, handler: Callable[[], Any]) -> bool:
+            raise NotImplementedError
+  brief: |
+    ## 🧠 The mission
+
+    Build the primitives distributed databases and microservices rely on:
+
+    ```python
+    a = VectorClock().increment("phone"); b = VectorClock().increment("laptop")
+    a.compare(b)                                   # 'concurrent'
+    voter = RaftVoter(current_term=3, last_log_index=10, last_log_term=3)
+    voter.request_vote(4, "node-b", 9, 3)          # (4, False) — candidate's log is behind
+    storage = FencedStorage(); storage.write(34, "leader", "a"); storage.write(33, "leader", "zombie")  # StaleTokenError
+    run_saga([("charge", charge, refund), ("reserve", reserve, release), ("ship", book_courier, cancel)])
+    ```
+
+    Pass mark **70**.
+  criteria:
+    - id: lamport
+      title: "Lamport clock"
+      type: unit
+      category: Clocks
+      points: 10
+      tests: |
+        from distributed import LamportClock
+        def test_lamport():
+            a, b = LamportClock(), LamportClock()
+            assert a.time == 0 and a.tick() == 1 and a.tick() == 2
+            sent = a.tick()
+            assert b.tick() == 1 and b.receive(sent) == 4 and b.time == 4
+            assert a.receive(1) == 4
+    - id: vector
+      title: "Vector clocks: increment, merge, compare"
+      type: unit
+      category: Clocks
+      points: 20
+      tests: |
+        from distributed import VectorClock
+        def test_vector():
+            a = VectorClock().increment("A")
+            b = a.increment("B")
+            assert a.compare(b) == "before" and b.compare(a) == "after" and a.compare(VectorClock({"A": 1})) == "equal"
+            c = a.increment("A")
+            assert b.compare(c) == "concurrent" and c.compare(b) == "concurrent"
+            m = b.merge(c)
+            assert m.as_dict() == {"A": 2, "B": 1} and b.compare(m) == "before" and c.compare(m) == "before"
+        def test_immutable_zero():
+            v = VectorClock({"x": 1, "y": 0})
+            v2 = v.increment("x")
+            assert v.as_dict() == {"x": 1} and v2.as_dict() == {"x": 2}
+            assert VectorClock().compare(VectorClock({"q": 0})) == "equal"
+    - id: raft
+      title: "Raft vote-granting rules and majorities"
+      type: unit
+      category: Consensus
+      points: 25
+      tests: |
+        import pytest
+        from distributed import RaftVoter, majority
+        def test_majority():
+            assert [majority(n) for n in (1, 2, 3, 4, 5, 7)] == [1, 2, 2, 3, 3, 4]
+            with pytest.raises(ValueError): majority(0)
+        def test_votes():
+            v = RaftVoter(current_term=3, last_log_index=10, last_log_term=3)
+            assert v.request_vote(2, "a", 50, 9) == (3, False)
+            assert v.request_vote(3, "a", 10, 3) == (3, True) and v.voted_for == "a"
+            assert v.request_vote(3, "a", 10, 3) == (3, True)
+            assert v.request_vote(3, "b", 99, 9) == (3, False)
+            assert v.request_vote(4, "b", 9, 3) == (4, False) and v.voted_for is None and v.current_term == 4
+            assert v.request_vote(4, "c", 2, 4) == (4, True) and v.voted_for == "c"
+        def test_log_up_to_date():
+            v = RaftVoter(current_term=5, last_log_index=7, last_log_term=5)
+            assert v.request_vote(6, "x", 100, 4) == (6, False)
+            v2 = RaftVoter(current_term=5, last_log_index=7, last_log_term=5)
+            assert v2.request_vote(6, "y", 7, 5) == (6, True)
+    - id: fencing
+      title: "Fencing tokens reject zombie leaders"
+      type: unit
+      category: Consensus
+      points: 10
+      tests: |
+        import pytest
+        from distributed import FencedStorage, StaleTokenError
+        def test_fencing():
+            s = FencedStorage()
+            s.write(33, "config", "from-old-leader")
+            s.write(34, "config", "from-new-leader")
+            with pytest.raises(StaleTokenError): s.write(33, "config", "zombie write")
+            assert s.read("config") == "from-new-leader"
+            s.write(34, "other", 1)
+            assert s.read("other") == 1 and s.read("missing") is None
+    - id: saga
+      title: "Saga runner with reverse compensations"
+      type: unit
+      category: Transactions
+      points: 20
+      tests: |
+        from distributed import run_saga
+        def test_success():
+            log = []
+            steps = [(n, (lambda n=n: log.append(n)), (lambda n=n: log.append("undo-" + n))) for n in ("pay", "reserve", "ship")]
+            r = run_saga(steps)
+            assert r == {"status": "completed", "completed": ["pay", "reserve", "ship"], "compensated": [], "failed_step": None, "failed_compensations": []}
+            assert log == ["pay", "reserve", "ship"]
+        def test_compensate():
+            log = []
+            def fail(): raise RuntimeError("no courier")
+            steps = [("pay", lambda: log.append("pay"), lambda: log.append("refund")),
+                     ("reserve", lambda: log.append("reserve"), lambda: log.append("release")),
+                     ("ship", fail, lambda: log.append("never"))]
+            r = run_saga(steps)
+            assert r["status"] == "compensated" and r["failed_step"] == "ship"
+            assert r["completed"] == ["pay", "reserve"] and r["compensated"] == ["reserve", "pay"]
+            assert log == ["pay", "reserve", "release", "refund"]
+        def test_failed_compensation():
+            log = []
+            def boom(): raise RuntimeError("refund API down")
+            def fail(): raise RuntimeError("x")
+            steps = [("a", lambda: None, lambda: log.append("undo-a")), ("b", lambda: None, boom), ("c", fail, lambda: None)]
+            r = run_saga(steps)
+            assert r["failed_compensations"] == ["b"] and r["compensated"] == ["a"] and log == ["undo-a"]
+    - id: idempotent
+      title: "Idempotent consumer with a dedup window"
+      type: unit
+      category: Delivery
+      points: 15
+      tests: |
+        import pytest
+        from distributed import IdempotentConsumer
+        def test_dedupe():
+            c, balance = IdempotentConsumer(), {"v": 0}
+            def credit(): balance["v"] += 10
+            assert c.process("m1", credit) is True and c.process("m1", credit) is False and c.process("m2", credit) is True
+            assert balance["v"] == 20
+        def test_failure_retry():
+            c, attempts = IdempotentConsumer(), []
+            def flaky():
+                attempts.append(1)
+                if len(attempts) == 1: raise ConnectionError("db")
+            with pytest.raises(ConnectionError): c.process("m", flaky)
+            assert c.process("m", flaky) is True and c.process("m", flaky) is False and len(attempts) == 2
+        def test_window():
+            c, n = IdempotentConsumer(window=2), []
+            for mid in ("a", "b", "c"): c.process(mid, lambda: n.append(1))
+            assert c.process("a", lambda: n.append(1)) is True
+            assert c.process("c", lambda: n.append(1)) is False

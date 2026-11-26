@@ -1,0 +1,983 @@
+slug: bash-basics
+title: Bash Scripting Fundamentals
+subtitle: Scripts and shebangs, variables and quoting, arguments, conditionals, loops and arithmetic
+icon: code
+color: "#22d38a"
+description: >
+  Turn command lines into programs. Write and run scripts, store data in variables and quote it
+  correctly (the #1 source of shell bugs), accept arguments, make decisions with if, [[ ]] and case,
+  repeat work with for and while loops, and do integer and decimal arithmetic.
+outcomes:
+  - Write executable scripts with a shebang and run them in different ways
+  - Use variables, command substitution and quoting correctly
+  - Read positional arguments, $#, "$@", shift and exit codes
+  - Write conditions with test, [[ ]], case, && and ||
+  - Loop over lists, ranges, files and lines; do arithmetic with $(( )) and bc
+
+sections:
+  - slug: first-script
+    title: Your First Script
+    summary: Shebang lines, making scripts executable, ways to run them, comments, exit codes and script structure.
+    minutes: 18
+    content: |
+      # Your first script 📜
+
+      ```definition
+      A **shell script** is a text file of commands that bash runs top to bottom. The first line, the
+      **shebang** `#!/usr/bin/env bash`, tells the kernel which interpreter to use when the file is
+      executed directly. To run it as `./script.sh` the file needs **execute permission**
+      (`chmod +x`). A script ends with an **exit status** — `0` for success — that callers can test.
+      ```
+
+      ```bash-run
+      cat > hello.sh <<'EOF'
+      #!/usr/bin/env bash
+      # hello.sh — greet the user and show some facts
+      name="${1:-world}"                  # first argument, default "world"
+      echo "Hello, $name!"
+      echo "Today is $(date +%A), running bash $BASH_VERSION"
+      exit 0
+      EOF
+      chmod +x hello.sh
+      ./hello.sh                          # run via the shebang
+      ./hello.sh Ana
+      bash hello.sh Ben                   # run with an explicit interpreter (no +x needed)
+      echo "exit status: $?"
+      ```
+
+      ## Ways to run a script
+
+      | Command | Runs in | Needs +x | Notes |
+      |---|---|---|---|
+      | `./script.sh` | new process | ✅ | uses the shebang |
+      | `bash script.sh` | new process | ❌ | ignores the shebang |
+      | `source script.sh` / `. script.sh` | **current shell** | ❌ | variables and `cd` affect your shell — used for config and function libraries |
+      | `script.sh` (no `./`) | new process | ✅ | only if its directory is in `$PATH` |
+
+      ```diagram
+      flowchart LR
+        A["./deploy.sh"] --> K{kernel reads #!}
+        K -->|"#!/usr/bin/env bash"| E["env finds bash in PATH"]
+        E --> B["bash deploy.sh (new process)"]
+        S["source deploy.sh"] --> C["current shell runs the lines itself"]
+      ```
+
+      ## A good script skeleton
+
+      ```bash
+      #!/usr/bin/env bash
+      # backup.sh — copy important files to a backup directory.
+      # Usage: backup.sh SOURCE_DIR DEST_DIR
+      set -euo pipefail            # stop on errors (Module 8 explains each flag)
+
+      main() {
+        local src="$1" dest="$2"
+        mkdir -p "$dest"
+        cp -a "$src"/. "$dest"/
+        echo "Backed up $src to $dest"
+      }
+
+      main "$@"
+      ```
+
+      ```tip
+      `#!/usr/bin/env bash` finds bash via `PATH` and works on Linux, macOS and BSD. Use `#!/bin/sh`
+      only for strictly POSIX scripts — `sh` is often `dash`, which lacks bash features like `[[ ]]` and arrays.
+      ```
+
+      ```check
+      Q: You run ./tool.sh and get "Permission denied". What's the fix?
+      - Add a shebang
+      * chmod +x tool.sh
+      - Run source tool.sh
+      - Rename it to tool
+      > Executing a file directly requires the execute bit.
+      ```
+
+    quiz:
+      - q: "The shebang line tells the kernel..."
+        options: ["The script's author", "Which interpreter runs the file", "The exit code", "The file's permissions"]
+        answer: 1
+        explain: "#!/usr/bin/env bash."
+      - q: "Make deploy.sh executable..."
+        options: ["chmod +x deploy.sh", "exec deploy.sh", "bash -x deploy.sh", "chown +x deploy.sh"]
+        answer: 0
+        explain: "Execute bit."
+      - q: "`source config.sh` runs it..."
+        options: ["In a new process", "In the current shell", "As root", "In the background"]
+        answer: 1
+        explain: "Variables persist."
+      - q: "`bash script.sh` requires the execute bit?"
+        options: ["Yes", "No", "Only with a shebang", "Only for root"]
+        answer: 1
+        explain: "bash reads it as input."
+      - q: "Why `#!/usr/bin/env bash` instead of `#!/bin/bash`?"
+        options: ["Faster", "Finds bash via PATH, portable across systems", "Required by Linux", "Enables strict mode"]
+        answer: 1
+        explain: "bash may live elsewhere."
+      - q: "A script's exit status 0 means..."
+        options: ["Error", "Success", "Warning", "No output"]
+        answer: 1
+        explain: "Callers check $?."
+      - q: "Comments in bash start with..."
+        options: ["//", "#", "--", ";"]
+        answer: 1
+        explain: "Except the shebang."
+      - q: "Why can't a script started with ./ change your terminal's directory?"
+        options: ["It can", "It runs in a child process", "cd is disabled in scripts", "Permissions"]
+        answer: 1
+        explain: "Use source for that."
+      - q: "`/bin/sh` is often..."
+        options: ["Always bash", "dash or another POSIX shell without bash features", "zsh", "Python"]
+        answer: 1
+        explain: "Don't use bashisms with #!/bin/sh."
+      - q: "`main \"$@\"` at the end of a script..."
+        options: ["Is required syntax", "Passes all script arguments to the main function", "Exits", "Sources main"]
+        answer: 1
+        explain: "A clean structure."
+
+  - slug: variables-quoting
+    title: Variables, Quoting & Substitution
+    summary: Assignment rules, $var vs ${var}, single vs double quotes, command substitution, environment variables and export.
+    minutes: 24
+    content: |
+      # Variables, quoting & substitution 💬
+
+      ```definition
+      A **variable** stores a string: `name=value` — **no spaces around `=`**. Read it with `$name` or
+      `${name}`. **Double quotes** keep the text together but still expand `$variables` and `$(commands)`;
+      **single quotes** keep everything literal. **Command substitution** `$(cmd)` inserts a command's
+      output. **Unquoted** expansions are split on whitespace and glob-expanded — the source of most bugs.
+      ```
+
+      ```bash-run
+      name="Ana Lopez"
+      count=3
+      echo "Hello $name, you have $count messages"
+      echo 'Hello $name'                   # single quotes: literal
+      echo "Files: ${count}x"             # braces separate the name from following text
+      today=$(date +%F)                    # command substitution
+      echo "Report for $today: $(ls / | wc -l) top-level dirs"
+      greeting="Hi"; greeting+=" there"    # append
+      echo "$greeting"
+      ```
+
+      ## The quoting rule
+
+      ```definition
+      **Always double-quote variable expansions** — `"$file"`, `"$@"`, `"$(cmd)"` — unless you
+      specifically want word splitting and globbing. Unquoted `$file` containing `my report.txt` becomes
+      **two** arguments; containing `*` it becomes a list of files.
+      ```
+
+      ```bash-run
+      file="my report.txt"
+      touch "$file"
+      ls $file 2>&1 || true        # WRONG: ls receives "my" and "report.txt"
+      ls "$file"                   # right
+      pattern="*"
+      echo $pattern                # unquoted: glob-expands to file names!
+      echo "$pattern"              # quoted: a literal *
+      printf '[%s]\n' $file        # shows how it was split
+      printf '[%s]\n' "$file"
+      ```
+
+      ## Environment vs shell variables
+
+      ```definition
+      Plain variables exist only in the current shell. **`export VAR`** puts it in the **environment**,
+      which is copied to every child process (programs and scripts you start). `VAR=value cmd` sets it
+      for one command only. Conventional names: UPPERCASE for environment variables, lowercase for your own.
+      ```
+
+      ```bash-run
+      local_only="secret"
+      export SHARED="visible to children"
+      bash -c 'echo "child sees: [$local_only] [$SHARED]"'
+      GREETING="hola" bash -c 'echo "one-shot: $GREETING"'
+      echo "after: [${GREETING:-unset}]"
+      echo "some built-ins: HOME=$HOME USER=${USER:-?} PWD=$PWD RANDOM=$RANDOM"
+      ```
+
+      | Syntax | Meaning |
+      |---|---|
+      | `${var:-default}` | value, or default if unset/empty |
+      | `${var:=default}` | same, and assign it |
+      | `${var:?message}` | error and exit if unset/empty |
+      | `${#var}` | length |
+      | `readonly var=1` | constant |
+      | `unset var` | delete |
+
+      ```warning
+      `name = "Ana"` (with spaces) runs a **command** called `name` with arguments `=` and `Ana`.
+      Assignment never has spaces around `=`.
+      ```
+
+      ```check
+      Q: dir="My Documents". Which command lists it correctly?
+      - ls $dir
+      * ls "$dir"
+      - ls '$dir'
+      - ls ${dir}
+      > Only double quotes keep the space while expanding the variable.
+      ```
+
+    quiz:
+      - q: "Which assignment is valid?"
+        options: ["name = ana", "name=ana", "$name=ana", "set name ana"]
+        answer: 1
+        explain: "No spaces."
+      - q: "echo 'Cost: $price' prints..."
+        options: ["The price value", "Cost: $price literally", "An error", "Nothing"]
+        answer: 1
+        explain: "Single quotes are literal."
+      - q: "Command substitution syntax..."
+        options: ["${cmd}", "$(cmd)", "$[cmd]", "@(cmd)"]
+        answer: 1
+        explain: "Backticks are the old form."
+      - q: "Why quote \"$file\"?"
+        options: ["Style", "Prevent word splitting and glob expansion", "Speed", "Required by echo"]
+        answer: 1
+        explain: "Spaces and * are safe."
+      - q: "`export VAR` makes VAR..."
+        options: ["Read-only", "Available to child processes", "Global across all users", "Persistent after reboot"]
+        answer: 1
+        explain: "Environment."
+      - q: "`${port:-8080}` gives..."
+        options: ["Always 8080", "$port, or 8080 if unset/empty", "An error", "port-8080"]
+        answer: 1
+        explain: "Default value."
+      - q: "`${#name}` is..."
+        options: ["The name in uppercase", "The length of $name", "The number of args", "A comment"]
+        answer: 1
+        explain: "String length."
+      - q: "`LANG=C sort file` sets LANG..."
+        options: ["For the whole session", "Only for that sort command", "Globally", "Never"]
+        answer: 1
+        explain: "One-shot environment."
+      - q: "Why write ${count}x rather than $countx?"
+        options: ["Style", "$countx would look up a variable named countx", "Faster", "Both work"]
+        answer: 1
+        explain: "Braces delimit the name."
+      - q: "`${API_KEY:?API_KEY is required}` does what if unset?"
+        options: ["Uses an empty string", "Prints the message and exits with an error", "Prompts the user", "Sets it"]
+        answer: 1
+        explain: "Fail fast."
+
+  - slug: arguments
+    title: Arguments & Exit Codes
+    summary: $0, $1…, $#, "$@" vs "$*", shift, usage messages, exit and checking $?.
+    minutes: 20
+    content: |
+      # Arguments & exit codes 🎛️
+
+      ```definition
+      Arguments given to a script (or function) are **positional parameters**: `$1`, `$2`, … `${10}`.
+      `$0` is the script name, `$#` the number of arguments, and **`"$@"`** expands to all arguments,
+      each as a separate word — the correct way to pass them on. `shift` drops `$1` and moves the rest
+      down. `exit N` ends the script with status N; `$?` holds the status of the last command.
+      ```
+
+      ```bash-run
+      cat > args.sh <<'EOF'
+      #!/usr/bin/env bash
+      echo "script: $0"
+      echo "count:  $#"
+      echo "first:  ${1:-<none>}"
+      i=1
+      for arg in "$@"; do
+        echo "  arg $i: [$arg]"
+        i=$((i + 1))
+      done
+      EOF
+      bash args.sh one "two words" three
+      ```
+
+      ## "$@" vs "$*" vs $@
+
+      ```bash-run
+      show() { printf '  <%s>\n' "$@"; }
+      demo() {
+        echo '"$@" (keeps each argument):'; show "$@"
+        echo '"$*" (one string):';          show "$*"
+        echo '$@ unquoted (re-split):';     show $@
+      }
+      demo "a b" c
+      ```
+
+      ## shift and usage messages
+
+      ```bash-run
+      cat > tag.sh <<'EOF'
+      #!/usr/bin/env bash
+      usage() { echo "Usage: $0 TAG FILE..." >&2; exit 1; }
+      [ "$#" -ge 2 ] || usage
+      tag="$1"
+      shift                          # now "$@" holds only the files
+      for f in "$@"; do
+        echo "[$tag] $f"
+      done
+      EOF
+      bash tag.sh urgent a.txt "b c.txt"
+      bash tag.sh; echo "exit status: $?"
+      ```
+
+      ## Exit status conventions
+
+      | Status | Meaning |
+      |---|---|
+      | `0` | success |
+      | `1` | general error |
+      | `2` | misuse (bad arguments) — used by many tools |
+      | `126` / `127` | found but not executable / command not found |
+      | `128 + N` | killed by signal N (130 = Ctrl+C) |
+
+      ```bash-run
+      ls /nonexistent 2>/dev/null; echo "ls failed with $?"
+      nosuchcommand 2>/dev/null; echo "missing command: $?"
+      grep -q root /etc/passwd; echo "grep found it: $?"
+      if ! grep -q nobody-here /etc/passwd; then echo "use ! to negate a status"; fi
+      ```
+
+      ```tip
+      Send error and usage messages to **stderr** (`>&2`) so they don't pollute output that may be piped
+      to another program, and exit non-zero on failure so callers (CI, cron, `&&`) notice.
+      ```
+
+      ```check
+      Q: A script must forward all its arguments, unchanged, to another program. Which is correct?
+      - prog $*
+      - prog "$*"
+      * prog "$@"
+      - prog $@
+      > Only "$@" preserves each argument exactly, including spaces.
+      ```
+
+    quiz:
+      - q: "$# holds..."
+        options: ["The script name", "The number of arguments", "The last exit status", "The PID"]
+        answer: 1
+        explain: "Argument count."
+      - q: "$0 is..."
+        options: ["The first argument", "The script (or shell) name", "Zero", "The exit code"]
+        answer: 1
+        explain: "$1 is the first argument."
+      - q: "The tenth argument is written..."
+        options: ["$10", "${10}", "$(10)", "$[10]"]
+        answer: 1
+        explain: "$10 is $1 followed by 0."
+      - q: "\"$@\" expands to..."
+        options: ["One string of all args", "Each argument as a separate word, preserved", "Only $1", "The count"]
+        answer: 1
+        explain: "Use it to pass arguments on."
+      - q: "`shift` does what?"
+        options: ["Uppercases args", "Removes $1 and moves the others down", "Reverses args", "Exits"]
+        answer: 1
+        explain: "shift 2 drops two."
+      - q: "Exit status 127 usually means..."
+        options: ["Success", "Command not found", "Permission denied", "Killed"]
+        answer: 1
+        explain: "126 = not executable."
+      - q: "Where should usage/error messages go?"
+        options: ["stdout", "stderr (>&2)", "A file", "/dev/null"]
+        answer: 1
+        explain: "Keep stdout clean."
+      - q: "A script interrupted by Ctrl+C exits with..."
+        options: ["0", "1", "130", "255"]
+        answer: 2
+        explain: "128 + SIGINT(2)."
+      - q: "Run cleanup only if build.sh fails..."
+        options: ["build.sh && cleanup", "build.sh || cleanup", "build.sh; cleanup", "build.sh | cleanup"]
+        answer: 1
+        explain: "|| on failure."
+      - q: "`[ \"$#\" -ge 2 ] || usage` means..."
+        options: ["Call usage if there are 2+ args", "Call usage if there are fewer than 2 args", "Always call usage", "Syntax error"]
+        answer: 1
+        explain: "Guard clause."
+
+  - slug: conditionals
+    title: "Conditionals: if, test, [[ ]] & case"
+    summary: if/elif/else, string, number and file tests, [[ ]] features, && / || chains and case patterns.
+    minutes: 26
+    content: |
+      # Conditionals: if, test, [[ ]] & case 🔀
+
+      ```definition
+      `if` runs a **command** and checks its **exit status**: 0 = true. `[ … ]` (the `test` command)
+      and bash's **`[[ … ]]`** are commands that evaluate expressions. `[[ ]]` is safer and richer: no
+      word splitting inside, `&&`/`||`, glob matching with `==`, and regex matching with `=~`.
+      **`case`** matches one value against several glob patterns.
+      ```
+
+      ```bash
+      if CONDITION; then
+        …
+      elif OTHER_CONDITION; then
+        …
+      else
+        …
+      fi
+      ```
+
+      ## Test operators
+
+      | Strings | Numbers (integers) | Files |
+      |---|---|---|
+      | `-z "$s"` empty | `-eq` equal | `-e` exists |
+      | `-n "$s"` not empty | `-ne` not equal | `-f` regular file |
+      | `"$a" == "$b"` | `-lt` `-le` less (or equal) | `-d` directory |
+      | `"$a" != "$b"` | `-gt` `-ge` greater (or equal) | `-L` symlink |
+      | `[[ $s == *.txt ]]` glob | `(( a > b ))` arithmetic | `-r` `-w` `-x` readable/writable/executable |
+      | `[[ $s =~ ^[0-9]+$ ]]` regex | | `-s` non-empty, `f1 -nt f2` newer than |
+
+      ```bash-run
+      check() {
+        local n="$1"
+        if [[ ! $n =~ ^-?[0-9]+$ ]]; then
+          echo "$n: not an integer"
+        elif (( n < 0 )); then
+          echo "$n: negative"
+        elif (( n == 0 )); then
+          echo "$n: zero"
+        else
+          echo "$n: positive"
+        fi
+      }
+      for v in 42 0 -7 abc 3.5; do check "$v"; done
+      ```
+
+      ```bash-run
+      touch notes.txt; mkdir -p reports; ln -sf notes.txt link
+      for p in notes.txt reports link missing; do
+        if [[ -L $p ]]; then kind="symlink"
+        elif [[ -d $p ]]; then kind="directory"
+        elif [[ -f $p ]]; then kind="regular file"
+        else kind="does not exist"; fi
+        echo "$p → $kind"
+      done
+      [[ notes.txt == *.txt ]] && echo "glob match: notes.txt ends in .txt"
+      ```
+
+      ```warning
+      With single brackets, quote everything: `[ $name == ana ]` breaks when `$name` is empty or has
+      spaces ("unary operator expected"). Use `-eq/-lt` for numbers and `==` for strings — `[ 10 > 9 ]`
+      is a **redirection** to a file named 9! Prefer `[[ ]]` and `(( ))` in bash.
+      ```
+
+      ## && and || as short ifs
+
+      ```bash-run
+      mkdir -p out && echo "created out/"
+      [[ -f missing.cfg ]] || echo "missing.cfg not found, using defaults"
+      cd /nonexistent 2>/dev/null || { echo "cannot cd, aborting this block"; }
+      ```
+
+      ## case — clean multi-way branches
+
+      ```bash-run
+      describe() {
+        case "$1" in
+          *.jpg|*.png|*.gif) echo "$1: image" ;;
+          *.tar.gz|*.tgz)    echo "$1: compressed archive" ;;
+          [Mm]akefile)       echo "$1: build file" ;;
+          -h|--help)         echo "usage: describe FILE" ;;
+          "")                echo "no argument" ;;
+          *)                 echo "$1: unknown" ;;
+        esac
+      }
+      for f in photo.PNG photo.png backup.tgz Makefile --help notes.md ""; do describe "$f"; done
+      ```
+
+      ```check
+      Q: Which condition is true when $count is greater than 10?
+      - [ $count > 10 ]
+      * [[ $count -gt 10 ]]
+      - [[ $count == >10 ]]
+      - [ "$count" -greater 10 ]
+      > -gt for integers (or (( count > 10 ))). > inside [ ] is a redirection.
+      ```
+
+    quiz:
+      - q: "`if` decides based on..."
+        options: ["A boolean variable", "A command's exit status", "The output text", "The time"]
+        answer: 1
+        explain: "0 = true."
+      - q: "Test whether a directory exists..."
+        options: ["[[ -f dir ]]", "[[ -d dir ]]", "[[ -e -d dir ]]", "[[ dir ]]"]
+        answer: 1
+        explain: "-d."
+      - q: "Integer comparison 'less than' in [ ]..."
+        options: ["<", "-lt", "-less", "lt"]
+        answer: 1
+        explain: "Or (( a < b ))."
+      - q: "True if a string is empty..."
+        options: ["-n", "-z", "-e", "-s"]
+        answer: 1
+        explain: "-n = non-empty."
+      - q: "Regex match in bash..."
+        options: ["[[ $s ~ re ]]", "[[ $s =~ re ]]", "[ $s =~ re ]", "match $s re"]
+        answer: 1
+        explain: "Only inside [[ ]]."
+      - q: "Each case branch ends with..."
+        options: ["break", ";;", "fi", "done"]
+        answer: 1
+        explain: "esac closes case."
+      - q: "The default branch in case is..."
+        options: ["default)", "*)", "else)", "?)"]
+        answer: 1
+        explain: "Glob matching anything."
+      - q: "What does `[ 10 > 9 ]` actually do?"
+        options: ["Compares numbers", "Redirects output to a file named 9", "Errors", "Compares strings correctly"]
+        answer: 1
+        explain: "Use -gt."
+      - q: "`cmd || echo failed` prints 'failed' when..."
+        options: ["cmd succeeds", "cmd fails", "Always", "Never"]
+        answer: 1
+        explain: "Short-circuit OR."
+      - q: "An advantage of [[ ]] over [ ]..."
+        options: ["Works in sh", "No word splitting inside, plus pattern and regex matching", "Faster startup", "None"]
+        answer: 1
+        explain: "Bash keyword."
+
+  - slug: loops
+    title: Loops
+    summary: for over lists, ranges, globs and C-style; while and until; reading lines; break and continue.
+    minutes: 24
+    content: |
+      # Loops 🔁
+
+      ```definition
+      Loops repeat commands. **`for`** iterates over a list of words (literal items, `"$@"`, glob
+      results, brace ranges) or uses a C-style counter. **`while`** repeats as long as a command
+      succeeds; **`until`** as long as it fails. `break` exits a loop, `continue` skips to the next
+      iteration. The idiom `while IFS= read -r line` processes input **line by line** safely.
+      ```
+
+      ```bash-run
+      for fruit in apple "passion fruit" cherry; do echo "fruit: $fruit"; done
+      for i in {1..5}; do printf '%s ' "$i"; done; echo "← brace range"
+      for ((i = 10; i > 0; i -= 3)); do printf '%s ' "$i"; done; echo "← C-style"
+      for n in $(seq 2 2 10); do printf '%s ' "$n"; done; echo "← seq"
+      ```
+
+      ## Looping over files — use globs, not ls
+
+      ```bash-run
+      touch "a report.txt" b.txt c.log
+      for f in *.txt; do                # glob: safe with spaces
+        echo "processing [$f] ($(wc -c < "$f") bytes)"
+      done
+      shopt -s nullglob                 # make an unmatched glob expand to nothing
+      for f in *.csv; do echo "never printed: $f"; done
+      echo "no csv files, loop body skipped"
+      ```
+
+      ```warning
+      `for f in $(ls)` breaks on names with spaces and on special characters. Iterate over a glob
+      (`for f in *.txt`) or `find … -print0 | while IFS= read -r -d '' f`.
+      ```
+
+      ## while — conditions and reading lines
+
+      ```bash-run
+      count=3
+      while (( count > 0 )); do echo "T-minus $count"; ((count--)); done
+      printf 'alice,admin\nbob,dev\n\ncarol,dev\n' > users.csv
+      while IFS=, read -r name role; do
+        [[ -z $name ]] && continue        # skip blank lines
+        echo "user=$name role=$role"
+      done < users.csv
+      ```
+
+      `IFS=,` splits each line on commas into the listed variables; `-r` keeps backslashes literal;
+      redirecting `< file` after `done` feeds the whole loop.
+
+      ## until, break, continue
+
+      ```bash-run
+      attempt=1
+      until [[ $attempt -gt 5 ]]; do
+        if (( attempt == 2 )); then ((attempt++)); continue; fi   # skip 2
+        if (( attempt == 4 )); then echo "stopping at 4"; break; fi
+        echo "attempt $attempt"
+        ((attempt++))
+      done
+      ```
+
+      ```warning
+      `cat file | while read …; do total=…; done` runs the loop in a **subshell** (because of the pipe), so
+      variables set inside are lost afterwards. Redirect instead: `while …; done < file`.
+      ```
+
+      ```check
+      Q: Which loop correctly processes every .log file, including names with spaces?
+      - for f in $(ls *.log); do …
+      * for f in *.log; do … "$f" …
+      - for f in "ls *.log"; do …
+      - while f in *.log; do …
+      > Globs produce one word per file name.
+      ```
+
+    quiz:
+      - q: "`for i in {1..3}` iterates over..."
+        options: ["1 and 3", "1 2 3", "{1..3} literally", "0 1 2 3"]
+        answer: 1
+        explain: "Brace expansion."
+      - q: "C-style loop syntax..."
+        options: ["for i = 0 to 10", "for ((i = 0; i < 10; i++))", "for (i in 0..10)", "loop i 10"]
+        answer: 1
+        explain: "Double parentheses."
+      - q: "`while` repeats while its command..."
+        options: ["Fails", "Succeeds (exit 0)", "Prints output", "Is empty"]
+        answer: 1
+        explain: "until is the opposite."
+      - q: "Read a file line by line safely..."
+        options: ["for line in $(cat f)", "while IFS= read -r line; do …; done < f", "read f", "cat f | for"]
+        answer: 1
+        explain: "Preserves spaces and backslashes."
+      - q: "`continue` does what?"
+        options: ["Exits the loop", "Skips to the next iteration", "Pauses", "Restarts the script"]
+        answer: 1
+        explain: "break exits."
+      - q: "Why avoid `for f in $(ls)`?"
+        options: ["Slow", "Breaks on spaces and special characters in names", "ls is deprecated", "It's fine"]
+        answer: 1
+        explain: "Use globs."
+      - q: "`shopt -s nullglob` makes an unmatched *.csv expand to..."
+        options: ["The literal *.csv", "Nothing", "An error", "All files"]
+        answer: 1
+        explain: "Loop body skipped."
+      - q: "Variables set inside `cat f | while …` are lost because..."
+        options: ["read clears them", "The loop runs in a subshell due to the pipe", "while is a function", "They aren't"]
+        answer: 1
+        explain: "Redirect instead."
+      - q: "`while IFS=, read -r a b` splits each line..."
+        options: ["On spaces", "On commas into a and b", "On newlines", "Not at all"]
+        answer: 1
+        explain: "IFS sets the separator."
+      - q: "Loop forever until a break..."
+        options: ["while true; do …; done", "for ever", "loop {}", "until true"]
+        answer: 0
+        explain: "Or while :."
+
+  - slug: arithmetic
+    title: Arithmetic
+    summary: Integer math with $(( )) and (( )), increments, comparisons, bases, and decimals with bc and awk.
+    minutes: 16
+    content: |
+      # Arithmetic ➕
+
+      ```definition
+      Bash does **integer** arithmetic inside `$(( expression ))` (which returns the value) and
+      `(( expression ))` (a command whose exit status is 0 when the result is non-zero — handy in `if` and
+      loops). Variables inside don't need `$`. For **decimals**, use `bc` or `awk`.
+      ```
+
+      ```bash-run
+      a=17; b=5
+      echo "sum=$((a + b)) diff=$((a - b)) prod=$((a * b))"
+      echo "div=$((a / b)) (integer!) mod=$((a % b)) power=$((2 ** 10))"
+      ((a++)); ((b += 10))
+      echo "after a++: $a, b+=10: $b"
+      (( a > b )) && echo "a is bigger" || echo "b is bigger"
+      echo "hex ff = $((16#ff)), binary 1011 = $((2#1011)), octal 755 = $((8#755))"
+      printf 'printf formats: %05d | %x | %o\n' 42 255 8
+      ```
+
+      | Operator | Meaning |
+      |---|---|
+      | `+ - * / %` | add, subtract, multiply, integer divide, remainder |
+      | `**` | power |
+      | `++ -- += -=` | increment / compound assignment |
+      | `== != < <= > >=` | comparisons (inside `(( ))`) |
+      | `&& \|\| !` | logic |
+      | `& \| ^ << >>` | bitwise |
+      | `cond ? a : b` | ternary |
+
+      ## Decimals
+
+      ```bash-run
+      echo "bash: 7 / 2 = $((7 / 2))"
+      echo "bc:   7 / 2 = $(echo 'scale=2; 7 / 2' | bc)"
+      echo "awk:  7 / 2 = $(awk 'BEGIN { printf "%.2f", 7 / 2 }')"
+      price=19.99; qty=3
+      echo "total: $(echo "$price * $qty" | bc)"
+      awk -v p="$price" -v q="$qty" 'BEGIN { printf "with tax: %.2f\n", p * q * 1.2 }'
+      ```
+
+      ```warning
+      Numbers with a leading zero are **octal** in `$(( ))`: `$((08))` is an error and `$((010))` is 8.
+      Strip zeros (`$((10#$n))`) when handling dates like `08` or `09`.
+      ```
+
+      ```check
+      Q: What does $(( 7 / 2 )) print?
+      - 3.5
+      * 3
+      - 4
+      - an error
+      > Bash arithmetic is integer-only; use bc or awk for decimals.
+      ```
+
+    quiz:
+      - q: "Integer arithmetic syntax that returns a value..."
+        options: ["$[ a + b ]", "$(( a + b ))", "$(a + b)", "${a + b}"]
+        answer: 1
+        explain: "Arithmetic expansion."
+      - q: "Inside $(( )) variables need $?"
+        options: ["Always", "No, names work directly", "Only for arrays", "Only with -e"]
+        answer: 1
+        explain: "$((x + 1)) works."
+      - q: "$(( 10 % 3 )) is..."
+        options: ["3", "1", "0.33", "30"]
+        answer: 1
+        explain: "Remainder."
+      - q: "Increment counter by one..."
+        options: ["counter+1", "((counter++))", "counter++", "$counter++"]
+        answer: 1
+        explain: "Or counter=$((counter + 1))."
+      - q: "Compute 2.5 * 4 in a script..."
+        options: ["$((2.5 * 4))", "echo '2.5 * 4' | bc", "expr 2.5 * 4", "let 2.5*4"]
+        answer: 1
+        explain: "Bash has no floats."
+      - q: "$(( 2 ** 8 )) equals..."
+        options: ["16", "256", "28", "10"]
+        answer: 1
+        explain: "Power."
+      - q: "$((16#ff)) is..."
+        options: ["16", "255", "ff", "An error"]
+        answer: 1
+        explain: "Base#number."
+      - q: "Why does $((09)) fail?"
+        options: ["It doesn't", "Leading zero means octal and 9 isn't an octal digit", "Too big", "Needs bc"]
+        answer: 1
+        explain: "Use $((10#09))."
+      - q: "`(( n > 5 ))` used in an if..."
+        options: ["Always true", "Exit status 0 when n > 5", "Prints the result", "Assigns n"]
+        answer: 1
+        explain: "Arithmetic command."
+      - q: "Format a number with two decimals in awk..."
+        options: ["print %.2", "printf \"%.2f\", x", "round(x, 2)", "fmt 2"]
+        answer: 1
+        explain: "printf."
+
+project:
+  title: Bash CLI Toolkit
+  summary: A single executable script with subcommands, argument validation, exit codes, loops, conditionals and arithmetic.
+  deliverable: Upload `toolkit.sh`.
+  entrypoint: toolkit.sh
+  pass_mark: 70
+  starter: |
+    #!/usr/bin/env bash
+    # Module 7 — Bash CLI Toolkit
+    # Usage: toolkit.sh COMMAND [ARGS...]
+    # Implement each command in its function and wire it up in the case statement at the bottom.
+
+    usage() {
+      echo "Usage: $0 {greet|count|reverse|classify|fizzbuzz|filetype|sum|grade|divide} [ARGS...]" >&2
+    }
+
+    cmd_greet() { :; }      # greet NAME [GREETING]       -> "GREETING, NAME!"  (GREETING defaults to Hello)
+    cmd_count() { :; }      # count ARGS...               -> number of arguments
+    cmd_reverse() { :; }    # reverse ARGS...             -> arguments in reverse order, one per line
+    cmd_classify() { :; }   # classify N                  -> negative | zero | positive ; non-integer: error on stderr, exit 2
+    cmd_fizzbuzz() { :; }   # fizzbuzz N                  -> 1..N, Fizz for /3, Buzz for /5, FizzBuzz for both
+    cmd_filetype() { :; }   # filetype PATH               -> symlink | directory | file | missing
+    cmd_sum() { :; }        # sum N...                    -> integer sum; any non-integer: error on stderr, exit 2
+    cmd_grade() { :; }      # grade SCORE (0-100)         -> A (90+) B (80+) C (70+) D (60+) F ; out of range: exit 2
+    cmd_divide() { :; }     # divide A B                  -> A/B with exactly 2 decimals ; B == 0: error on stderr, exit 3
+
+    main() {
+      # TODO: no arguments -> usage, exit 1
+      # TODO: dispatch "$1" to the matching cmd_ function with the remaining arguments
+      # TODO: unknown command -> usage, exit 1
+      :
+    }
+
+    main "$@"
+  brief: |
+    ## 🧰 The mission
+
+    Write a real command-line tool: one executable script with **subcommands**. The grader runs it as
+    `bash toolkit.sh COMMAND ARGS…` and checks **stdout, stderr and the exit code** of every call.
+
+    ```bash
+    $ ./toolkit.sh greet Ana                 # Hello, Ana!
+    $ ./toolkit.sh greet Ana Hola            # Hola, Ana!
+    $ ./toolkit.sh count a "b c" d           # 3
+    $ ./toolkit.sh classify -4               # negative
+    $ ./toolkit.sh classify 4.5              # (stderr) error … ; exit 2
+    $ ./toolkit.sh fizzbuzz 15               # 1 2 Fizz 4 Buzz … FizzBuzz (one per line)
+    $ ./toolkit.sh sum 10 20 -5              # 25
+    $ ./toolkit.sh grade 85                  # B
+    $ ./toolkit.sh divide 10 4               # 2.50
+    $ ./toolkit.sh divide 1 0                # (stderr) error ; exit 3
+    $ ./toolkit.sh                           # usage on stderr ; exit 1
+    ```
+
+    Requirements:
+    - Errors and usage go to **stderr**; normal results to **stdout**.
+    - Integers may be negative (`-7`). Use `[[ $x =~ ^-?[0-9]+$ ]]` to validate.
+    - Quote your variables — arguments may contain spaces.
+    - Your script must pass **ShellCheck** with no warnings or errors (`shellcheck -S warning toolkit.sh`).
+
+    Pass mark **70**.
+  criteria:
+    - id: greet
+      title: "greet with default greeting"
+      type: unit
+      category: Variables
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "toolkit.sh"
+        def run(*a):
+            return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=30)
+        def test_greet():
+            assert run("greet", "Ana").stdout.strip() == "Hello, Ana!"
+            assert run("greet", "Ana Lopez", "Hola").stdout.strip() == "Hola, Ana Lopez!"
+            assert run("greet", "Ben").returncode == 0
+    - id: args
+      title: "count and reverse handle arguments with spaces"
+      type: unit
+      category: Arguments
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "toolkit.sh"
+        def run(*a):
+            return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=30)
+        def test_args():
+            assert run("count", "a", "b c", "d").stdout.strip() == "3"
+            assert run("count").stdout.strip() == "0"
+            assert run("count", "*").stdout.strip() == "1"
+            assert run("reverse", "one", "two words", "three").stdout.splitlines() == ["three", "two words", "one"]
+    - id: classify
+      title: "classify validates integers"
+      type: unit
+      category: Conditionals
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "toolkit.sh"
+        def run(*a):
+            return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=30)
+        def test_classify():
+            assert run("classify", "-4").stdout.strip() == "negative"
+            assert run("classify", "0").stdout.strip() == "zero"
+            assert run("classify", "17").stdout.strip() == "positive"
+            for bad in ["4.5", "abc", "", "1 2"]:
+                r = run("classify", bad)
+                assert r.returncode == 2 and r.stdout.strip() == "" and r.stderr.strip() != "", bad
+    - id: fizzbuzz
+      title: "fizzbuzz loop"
+      type: unit
+      category: Loops
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "toolkit.sh"
+        def run(*a):
+            return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=30)
+        def fb(i):
+            return "FizzBuzz" if i % 15 == 0 else "Fizz" if i % 3 == 0 else "Buzz" if i % 5 == 0 else str(i)
+        def test_fizzbuzz():
+            assert run("fizzbuzz", "15").stdout.split() == [fb(i) for i in range(1, 16)]
+            assert run("fizzbuzz", "100").stdout.split() == [fb(i) for i in range(1, 101)]
+            assert run("fizzbuzz", "0").stdout.strip() == ""
+    - id: filetype
+      title: "filetype with file tests"
+      type: unit
+      category: Conditionals
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "toolkit.sh"
+        def run(*a):
+            return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=30)
+        def test_filetype(tmp_path):
+            (tmp_path / "my file.txt").write_text("x"); (tmp_path / "dir").mkdir()
+            os.symlink(tmp_path / "dir", tmp_path / "link")
+            os.symlink(tmp_path / "gone", tmp_path / "broken")
+            assert run("filetype", str(tmp_path / "my file.txt")).stdout.strip() == "file"
+            assert run("filetype", str(tmp_path / "dir")).stdout.strip() == "directory"
+            assert run("filetype", str(tmp_path / "link")).stdout.strip() == "symlink"
+            assert run("filetype", str(tmp_path / "broken")).stdout.strip() == "symlink"
+            assert run("filetype", str(tmp_path / "nope")).stdout.strip() == "missing"
+    - id: sum
+      title: "sum with validation"
+      type: unit
+      category: Arithmetic
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "toolkit.sh"
+        def run(*a):
+            return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=30)
+        def test_sum():
+            assert run("sum", "10", "20", "-5").stdout.strip() == "25"
+            assert run("sum").stdout.strip() == "0"
+            assert run("sum", "007", "1").stdout.strip() in ("8",)
+            r = run("sum", "1", "x", "2")
+            assert r.returncode == 2 and r.stderr.strip() != "" and r.stdout.strip() == ""
+    - id: grade
+      title: "grade boundaries"
+      type: unit
+      category: Conditionals
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "toolkit.sh"
+        def run(*a):
+            return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=30)
+        def test_grade():
+            for s, g in [("100", "A"), ("90", "A"), ("89", "B"), ("80", "B"), ("79", "C"), ("70", "C"), ("69", "D"), ("60", "D"), ("59", "F"), ("0", "F")]:
+                assert run("grade", s).stdout.strip() == g, s
+            for bad in ["101", "-1", "abc"]:
+                assert run("grade", bad).returncode == 2, bad
+    - id: divide
+      title: "divide with 2 decimals and zero check"
+      type: unit
+      category: Arithmetic
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "toolkit.sh"
+        def run(*a):
+            return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=30)
+        def test_divide():
+            assert run("divide", "10", "4").stdout.strip() == "2.50"
+            assert run("divide", "1", "3").stdout.strip() == "0.33"
+            assert run("divide", "9", "3").stdout.strip() == "3.00"
+            assert run("divide", "-7", "2").stdout.strip() == "-3.50"
+            r = run("divide", "1", "0")
+            assert r.returncode == 3 and r.stderr.strip() != "" and r.stdout.strip() == ""
+    - id: usage
+      title: "usage and exit codes"
+      type: unit
+      category: Exit codes
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "toolkit.sh"
+        def run(*a):
+            return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=30)
+        def test_usage():
+            r = run()
+            assert r.returncode == 1 and "usage" in r.stderr.lower() and r.stdout == ""
+            r = run("frobnicate")
+            assert r.returncode == 1 and "usage" in r.stderr.lower() and r.stdout == ""
+            assert run("greet", "x").returncode == 0 and run("fizzbuzz", "3").returncode == 0
+    - id: shellcheck
+      title: "ShellCheck clean"
+      type: unit
+      category: Quality
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "toolkit.sh"
+        def test_shellcheck():
+            works = subprocess.run(["bash", str(SCRIPT), "greet", "QA"], capture_output=True, text=True, timeout=30)
+            assert works.stdout.strip() == "Hello, QA!", "implement the toolkit first"
+            r = subprocess.run(["shellcheck", "-S", "warning", "-s", "bash", str(SCRIPT)], capture_output=True, text=True, timeout=60)
+            assert r.returncode == 0, r.stdout[-1500:]

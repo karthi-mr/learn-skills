@@ -1,0 +1,707 @@
+slug: generics
+title: "Generics"
+subtitle: Why generics beat any, type parameters and inference, constraints and keyof, generic interfaces/classes/defaults, real-world generic APIs (fetch clients, event emitters, repositories), and pitfalls
+icon: brain
+color: "#ec4899"
+description: >
+  Generics let one piece of code work with many types while keeping them precise — the reason
+  `Array<T>`, `Promise<T>`, `Map<K, V>`, React's `useState<T>` and every typed API client exist. Learn type
+  parameters and inference, constraints with extends and keyof, generic interfaces, classes and defaults, how to
+  build typed fetch helpers, event emitters and repositories, and the mistakes that make generics lie.
+outcomes:
+  - Write generic functions and let TypeScript infer the type arguments
+  - Constrain type parameters with extends and keyof
+  - Design generic interfaces, type aliases and classes with defaults
+  - Build real generic APIs: typed fetch, event emitters, caches and repositories
+  - Avoid common generic anti-patterns
+
+sections:
+  - slug: why-generics
+    title: "Why Generics?"
+    summary: The problem with any, type parameters as 'type variables', inference of type arguments, and generics you already use every day.
+    minutes: 18
+    content: |
+      # Why generics? 🧬
+
+      ```definition
+      A **generic** has **type parameters** — placeholders like `T` that are filled in for each use. They let a
+      function or type say "whatever type comes in, the same type comes out", which `any` cannot: `any` accepts
+      everything but **forgets** what it was. TypeScript usually **infers** the type arguments from the values you pass.
+      ```
+
+      ```ts-run
+      function firstAny(items: any[]): any { return items[0]; }
+      function first<T>(items: readonly T[]): T | undefined { return items[0]; }
+
+      const a = firstAny(["ts", "js"]);          // any — the type is lost
+      const b = first(["ts", "js"]);             // string | undefined — T inferred as string
+      const c = first([{ id: 1, done: true }]);  // { id: number; done: boolean } | undefined
+      const d = first<number>([1, 2]);           // explicit type argument (rarely needed)
+
+      try { console.log(a.toFixed(2)); }        // compiles (any) … but "ts" has no toFixed
+      catch (e) { console.log("💥", (e as Error).message); }
+      console.log(b?.toUpperCase(), c?.done, d);
+      const misuse = () => b?.toFixed(2);        // ❌ Error: toFixed doesn't exist on string
+      ```
+
+      | Generic you already use | Type parameter |
+      |---|---|
+      | `Array<T>` / `T[]` | element type |
+      | `Promise<T>` | resolved value |
+      | `Map<K, V>`, `Set<T>` | key / value |
+      | `Record<K, V>` | key / value |
+      | React `useState<T>()`, `useRef<T>()` | state / ref value |
+      | `fetch` wrappers `get<T>(url)` | response body |
+
+      ```example
+      **TypeScript's own lib files.** `Array.prototype.map` is declared roughly as
+      `map<U>(callback: (value: T, index: number) => U): U[]` — which is why `[1, 2].map(String)` is `string[]` with no
+      annotations. React's `useState(0)` infers `T = number`; `useState<User | null>(null)` passes it explicitly
+      because `null` alone would infer the wrong type.
+      ```
+
+      ```check
+      Q: Why is `function first<T>(xs: T[]): T | undefined` better than `(xs: any[]): any`?
+      - It runs faster
+      * The return type keeps the element type of whatever array is passed
+      - It accepts more inputs
+      - It validates at runtime
+      > Generics preserve type information; any discards it.
+      ```
+
+    quiz:
+      - q: "A type parameter like T is..."
+        options: ["A runtime value", "A placeholder for a type supplied at each use", "Always any", "An interface"]
+        answer: 1
+        explain: "Type variable."
+      - q: "`first(['a', 'b'])` with `first<T>(xs: T[])` infers T as..."
+        options: ["any", "string", "unknown", "'a' | 'b'"]
+        answer: 1
+        explain: "Element type."
+      - q: "Compared to any, generics..."
+        options: ["Lose types", "Preserve the relationship between input and output types", "Are slower", "Are runtime checks"]
+        answer: 1
+        explain: "Type relationships."
+      - q: "`[1, 2].map(String)` has type..."
+        options: ["number[]", "string[]", "any[]", "unknown[]"]
+        answer: 1
+        explain: "map<U>."
+      - q: "`useState<User | null>(null)` passes T explicitly because..."
+        options: ["Required always", "null alone would infer T = null", "Performance", "Hooks need it"]
+        answer: 1
+        explain: "Inference from null is too narrow."
+      - q: "Explicit type arguments are written..."
+        options: ["first(T)(xs)", "first<number>(xs)", "first:number(xs)", "first as number"]
+        answer: 1
+        explain: "Angle brackets."
+      - q: "Generics exist at runtime?"
+        options: ["Yes", "No — erased like other types", "Only in classes", "Only in Node"]
+        answer: 1
+        explain: "Compile-time."
+      - q: "`Promise<T>`'s T is..."
+        options: ["The error type", "The resolved value type", "The executor", "The timeout"]
+        answer: 1
+        explain: "Value type."
+      - q: "`Map<string, number>` has..."
+        options: ["number keys", "string keys and number values", "Tuple entries only", "any values"]
+        answer: 1
+        explain: "K, V."
+      - q: "A function `<T>(x: T) => T` is called..."
+        options: ["A constant function", "The identity function", "A predicate", "An overload"]
+        answer: 1
+        explain: "Returns its input."
+
+  - slug: constraints-keyof
+    title: "Constraints & keyof"
+    summary: Restricting type parameters with extends, the keyof operator, safe property access with K extends keyof T, and multiple type parameters.
+    minutes: 20
+    content: |
+      # Constraints & `keyof` 🔑
+
+      ```definition
+      A **constraint** (`T extends { id: string }`) limits which types can fill a parameter — and lets you use the
+      constrained members inside. **`keyof T`** is the union of `T`'s property names. Combined —
+      `<T, K extends keyof T>(obj: T, key: K): T[K]` — you get property access that's checked *and* returns the
+      exact property type (`T[K]` is an **indexed access type**).
+      ```
+
+      ```ts-run
+      type User = { id: string; name: string; age: number; admin: boolean };
+      const users: User[] = [
+        { id: "u1", name: "Ada", age: 36, admin: true },
+        { id: "u2", name: "Alan", age: 41, admin: false },
+      ];
+
+      function pluck<T, K extends keyof T>(items: readonly T[], key: K): T[K][] {
+        return items.map((item) => item[key]);
+      }
+      function longest<T extends { length: number }>(a: T, b: T): T {
+        return a.length >= b.length ? a : b;
+      }
+      function byId<T extends { id: string }>(items: readonly T[]): Map<string, T> {
+        return new Map(items.map((item) => [item.id, item]));
+      }
+
+      const names = pluck(users, "name");      // string[]
+      const ages = pluck(users, "age");        // number[]
+      console.log(names, ages, longest("ts", "javascript"), longest([1, 2], [3]), byId(users).get("u2")?.name);
+      pluck(users, "email");                   // ❌ Error: "email" is not a key of User
+      longest(10, 20);                         // ❌ Error: number has no length
+      ```
+
+      ```example
+      **Lodash, ORMs and form libraries.** `_.pick(obj, "a", "b")`, Prisma's `select: { name: true }`, and React Hook
+      Form's `register("email")` / `watch("address.city")` all use `keyof`-based constraints so a typo in a field name
+      is a compile error and the returned value has the right type.
+      ```
+
+      ```check
+      Q: What does `T[K]` mean when `K extends keyof T`?
+      - The keys of T
+      * The type of property K on T
+      - An array of T
+      - T or K
+      > An indexed access type.
+      ```
+
+    quiz:
+      - q: "`T extends { id: string }` means..."
+        options: ["T inherits a class", "T must have at least an id: string property", "T is exactly {id}", "T is optional"]
+        answer: 1
+        explain: "Constraint."
+      - q: "`keyof { a: 1; b: 2 }` is..."
+        options: ["['a','b']", "'a' | 'b'", "string", "1 | 2"]
+        answer: 1
+        explain: "Union of keys."
+      - q: "`T[K]` is called..."
+        options: ["A tuple", "An indexed access type", "A mapped type", "A guard"]
+        answer: 1
+        explain: "Property type lookup."
+      - q: "`pluck(users, 'age')` returns..."
+        options: ["string[]", "number[]", "User[]", "any[]"]
+        answer: 1
+        explain: "T['age'][]."
+      - q: "Inside `<T extends { length: number }>`, you can use..."
+        options: ["Nothing on T", "x.length", "Any property", "Only methods"]
+        answer: 1
+        explain: "Constrained member."
+      - q: "Without a constraint, `<T>(x: T) => x.id` ..."
+        options: ["Works", "Is an error — T might not have id", "Returns any", "Returns never"]
+        answer: 1
+        explain: "Unknown shape."
+      - q: "React Hook Form's register('email') typo protection uses..."
+        options: ["Runtime checks", "keyof-style constraints over the form values type", "any", "Regex"]
+        answer: 1
+        explain: "Typed field names."
+      - q: "`<K extends keyof T>` combined with `obj[key]` gives..."
+        options: ["any", "A safe, precisely typed property read", "unknown", "never"]
+        answer: 1
+        explain: "Checked access."
+      - q: "`keyof` on an index-signature type `{[k: string]: X}` gives..."
+        options: ["never", "string | number", "'k'", "X"]
+        answer: 1
+        explain: "Numeric keys are strings too."
+      - q: "Multiple type parameters like `<T, K extends keyof T>` ..."
+        options: ["Are invalid", "Can depend on each other", "Must be independent", "Need defaults"]
+        answer: 1
+        explain: "Related parameters."
+
+  - slug: generic-types
+    title: "Generic Interfaces, Classes & Defaults"
+    summary: Generic type aliases and interfaces (ApiResponse<T>, Result<T, E>), defaults for type parameters, generic classes like caches and stacks.
+    minutes: 20
+    content: |
+      # Generic interfaces, classes & defaults 🏛️
+
+      ```definition
+      Types can be generic too: `interface ApiResponse<T> { data: T; meta: … }`, `type Result<T, E = Error> = …`.
+      A **default** (`E = Error`) is used when the argument is omitted. **Generic classes** (`class Cache<K, V>`) take
+      type parameters for their instances: `new Cache<string, User>()`.
+      ```
+
+      ```ts-run
+      interface Page<T> { items: T[]; nextCursor: string | null; total: number }
+      type Result<T, E = Error> = { ok: true; value: T } | { ok: false; error: E };
+
+      class Stack<T> {
+        #items: T[] = [];
+        push(...items: T[]): this { this.#items.push(...items); return this; }
+        pop(): T | undefined { return this.#items.pop(); }
+        peek(): T | undefined { return this.#items.at(-1); }
+        get size() { return this.#items.length; }
+      }
+
+      function divide(a: number, b: number): Result<number, "DIVIDE_BY_ZERO"> {
+        return b === 0 ? { ok: false, error: "DIVIDE_BY_ZERO" } : { ok: true, value: a / b };
+      }
+
+      const page: Page<{ id: string }> = { items: [{ id: "a" }], nextCursor: null, total: 1 };
+      const history = new Stack<string>().push("/home", "/products", "/cart");
+      const r = divide(10, 0);
+      console.log(page.items.length, history.pop(), history.peek(), history.size, r.ok ? r.value : r.error);
+      history.push(42);                                  // ❌ Error: number isn't string
+      ```
+
+      ```example
+      **API envelopes and SDK pagination.** GitHub, Stripe and Shopify SDKs type list endpoints as something like
+      `Page<Customer>` / `ApiList<Charge>` and expose async iterators over them. Libraries such as `neverthrow` and
+      `ts-results` popularised `Result<T, E>` for error handling without exceptions (Module 9).
+      ```
+
+      ```check
+      Q: In `type Result<T, E = Error>`, what is E in `Result<number>`?
+      - number
+      - unknown
+      * Error (the default)
+      - never
+      > Defaults apply when the argument is omitted.
+      ```
+
+    quiz:
+      - q: "`interface Page<T> { items: T[] }` used as Page<User> gives items of type..."
+        options: ["T[]", "User[]", "any[]", "unknown[]"]
+        answer: 1
+        explain: "Substituted."
+      - q: "A type parameter default is written..."
+        options: ["<T: Error>", "<E = Error>", "<E default Error>", "<E ?? Error>"]
+        answer: 1
+        explain: "= syntax."
+      - q: "`new Stack<string>()` ..."
+        options: ["Creates a stack of any", "Creates a stack that only accepts strings", "Is invalid", "Creates two stacks"]
+        answer: 1
+        explain: "Instance type param."
+      - q: "Returning `this` from a method enables..."
+        options: ["Static calls", "Method chaining with the right subclass type", "Privacy", "Async"]
+        answer: 1
+        explain: "Fluent APIs."
+      - q: "Result<T, E> models..."
+        options: ["Arrays", "Success with a value or failure with an error", "Promises only", "Classes"]
+        answer: 1
+        explain: "Explicit errors."
+      - q: "Can static members use the class's type parameter T?"
+        options: ["Yes", "No — statics don't belong to an instance", "Only readonly", "Only with defaults"]
+        answer: 1
+        explain: "Instance-level."
+      - q: "Generic type aliases can be..."
+        options: ["Only objects", "Unions, objects, functions — anything", "Only interfaces", "Only classes"]
+        answer: 1
+        explain: "Flexible."
+      - q: "SDK list endpoints are often typed like..."
+        options: ["any[]", "Page<Customer> / List<Charge>", "string", "Record<any, any>"]
+        answer: 1
+        explain: "Generic envelopes."
+      - q: "Pushing a number onto Stack<string>..."
+        options: ["Works", "Type error", "Converts", "Runtime error only"]
+        answer: 1
+        explain: "Checked."
+      - q: "neverthrow is a library for..."
+        options: ["Throwing more", "Result types instead of exceptions", "Logging", "Testing"]
+        answer: 1
+        explain: "Typed errors."
+
+  - slug: real-world-generics
+    title: "Real-World Generic APIs"
+    summary: Typed fetch helpers, event emitters with event maps, repositories constrained to entities with ids, and generic React-style hooks.
+    minutes: 22
+    content: |
+      # Real-world generic APIs 🌍
+
+      ```definition
+      The most valuable generics map **names to types**: an **event map** (`{ login: { userId: string }; logout: undefined }`)
+      makes `emit("login", payload)` check the payload; a **route map** makes `api.get("/users/:id")` return the right
+      body; a **repository** `<T extends { id: string }>` works for any entity while keeping its exact shape.
+      ```
+
+      ```ts-run
+      type AppEvents = {
+        "user:login": { userId: string; method: "password" | "sso" };
+        "cart:updated": { items: number; totalCents: number };
+        "app:offline": undefined;
+      };
+
+      class TypedEmitter<Events extends Record<string, unknown>> {
+        #listeners: { [E in keyof Events]?: Array<(payload: Events[E]) => void> } = {};
+        on<E extends keyof Events>(event: E, listener: (payload: Events[E]) => void): () => void {
+          (this.#listeners[event] ??= []).push(listener);
+          return () => { this.#listeners[event] = this.#listeners[event]?.filter((l) => l !== listener); };
+        }
+        emit<E extends keyof Events>(event: E, payload: Events[E]): void {
+          for (const l of this.#listeners[event] ?? []) l(payload);
+        }
+      }
+
+      const bus = new TypedEmitter<AppEvents>();
+      const off = bus.on("cart:updated", ({ items, totalCents }) => console.log(`🛒 ${items} items, $${totalCents / 100}`));
+      bus.on("user:login", (e) => console.log(`👋 ${e.userId} via ${e.method}`));
+      bus.emit("cart:updated", { items: 3, totalCents: 4598 });
+      bus.emit("user:login", { userId: "u1", method: "sso" });
+      off();
+      bus.emit("cart:updated", { items: 4, totalCents: 5000 });       // no listener any more
+      bus.emit("user:login", { userId: 1, method: "sso" });             // ❌ Error: userId must be a string
+      bus.emit("user:signup", {});                                       // ❌ Error: unknown event
+      ```
+
+      ```example
+      **Typed event buses and API clients in production.** `mitt`, `eventemitter3` and Node's `EventEmitter` (via
+      generics in recent `@types/node`) support event maps; Socket.IO types `socket.emit` with server/client event
+      maps; tRPC and OpenAPI-generated clients (`openapi-fetch`) infer request and response types from a route map so
+      the front-end can't call an endpoint with the wrong body.
+      ```
+
+      ```check
+      Q: What makes `emit("user:login", { userId: 1 })` a compile error in a TypedEmitter<AppEvents>?
+      - Runtime validation
+      * The payload type is looked up as AppEvents["user:login"] via the generic E
+      - The string format
+      - Overloads
+      > Event name → payload type through an indexed access.
+      ```
+
+    quiz:
+      - q: "An event map type maps..."
+        options: ["Listeners to IDs", "Event names to payload types", "Errors to codes", "Routes to methods"]
+        answer: 1
+        explain: "Name → payload."
+      - q: "`emit<E extends keyof Events>(event: E, payload: Events[E])` ensures..."
+        options: ["Nothing", "The payload matches the specific event", "Events are ordered", "Async delivery"]
+        answer: 1
+        explain: "Correlated types."
+      - q: "Socket.IO typing uses..."
+        options: ["any", "Server/client event maps", "Enums", "Decorators"]
+        answer: 1
+        explain: "Typed sockets."
+      - q: "A generic repository `<T extends { id: string }>` ..."
+        options: ["Works for any entity with an id, keeping its exact type", "Only for users", "Loses types", "Is runtime only"]
+        answer: 0
+        explain: "Reusable."
+      - q: "openapi-fetch / tRPC infer types from..."
+        options: ["Comments", "A schema or router describing every endpoint", "Runtime responses", "Nothing"]
+        answer: 1
+        explain: "End-to-end typing."
+      - q: "Returning an unsubscribe function from on() is typed..."
+        options: ["void", "() => void", "Promise", "never"]
+        answer: 1
+        explain: "Callable cleanup."
+      - q: "`{ [E in keyof Events]?: Listener<E>[] }` is..."
+        options: ["An index signature", "A mapped type", "A tuple", "A union"]
+        answer: 1
+        explain: "Module 7 preview."
+      - q: "An event whose payload is undefined is emitted as..."
+        options: ["emit('x')", "emit('x', undefined)", "Not allowed", "emit(undefined)"]
+        answer: 1
+        explain: "Unless you add overloads for optional payloads."
+      - q: "Typed event buses catch..."
+        options: ["Network errors", "Misspelled event names and wrong payloads", "Memory leaks", "Slow listeners"]
+        answer: 1
+        explain: "Compile-time."
+      - q: "`??=` in `(listeners[e] ??= [])` ..."
+        options: ["Compares", "Assigns only if the left side is null/undefined", "Always assigns", "Throws"]
+        answer: 1
+        explain: "Nullish assignment."
+
+  - slug: generic-pitfalls
+    title: "Generic Pitfalls & Modern Features"
+    summary: Unnecessary type parameters, lying with `as T`, the 'return type only' trap, const type parameters (TS 5.0) and NoInfer (TS 5.4).
+    minutes: 18
+    content: |
+      # Generic pitfalls & modern features ⚠️
+
+      ```definition
+      A type parameter should **relate two or more things** (input ↔ output, argument ↔ argument). If `T` appears
+      only once, you probably don't need it. A `T` that appears **only in the return type** (`function parse<T>(json:
+      string): T`) is a disguised cast — the caller picks any T and nothing checks it.
+      ```
+
+      ```ts-run
+      // ⚠️ Pitfall: T only in the return type — this "parses" anything into whatever type the caller asks for
+      function unsafeParse<T>(json: string): T { return JSON.parse(json); }
+      const user = unsafeParse<{ name: string }>('{"nmae":"Ada"}');
+      console.log(user.name?.toUpperCase?.() ?? "undefined at runtime!");
+
+      // ✅ Honest alternative: return unknown and validate (Module 9), or accept a validator function
+      function parseWith<T>(json: string, validate: (v: unknown) => v is T): T {
+        const value: unknown = JSON.parse(json);
+        if (!validate(value)) throw new TypeError("invalid JSON shape");
+        return value;
+      }
+      const isNamed = (v: unknown): v is { name: string } =>
+        typeof v === "object" && v !== null && "name" in v && typeof v.name === "string";
+      console.log(parseWith('{"name":"Ada"}', isNamed).name);
+
+      // TS 5.0 const type parameters keep literal types without `as const` at the call site
+      function routes<const T extends readonly string[]>(paths: T): T { return paths; }
+      const r = routes(["/home", "/cart"]);              // readonly ["/home", "/cart"]
+
+      // TS 5.4 NoInfer: don't let the default widen T
+      function pick<T extends string>(options: T[], fallback: NoInfer<T>): T { return options[0] ?? fallback; }
+      console.log(r, pick(["sm", "md"], "md"));
+      pick(["sm", "md"], "xl");                           // ❌ Error: "xl" isn't one of the options
+      ```
+
+      ```example
+      **Why `fetch<T>()` wrappers can lie.** Many codebases have `async function get<T>(url): Promise<T> { return
+      (await fetch(url)).json() }`. It *looks* type-safe, but the server can return anything — the generic is just a
+      cast. Mature teams pair it with runtime validation (Zod schemas, OpenAPI-generated validators) at the boundary.
+      ```
+
+      ```check
+      Q: What's wrong with `function load<T>(key: string): T { return JSON.parse(localStorage.getItem(key)!) }`?
+      - Nothing
+      * T appears only in the return type, so it's an unchecked cast the caller chooses
+      - JSON.parse is slow
+      - Generics can't be used with localStorage
+      > Return unknown or validate instead.
+      ```
+
+    quiz:
+      - q: "A type parameter used only once usually..."
+        options: ["Is essential", "Can be removed (it relates nothing)", "Must have a default", "Needs a constraint"]
+        answer: 1
+        explain: "Relate things or drop it."
+      - q: "A T only in the return type is effectively..."
+        options: ["Validation", "An unchecked cast chosen by the caller", "A guard", "Inference"]
+        answer: 1
+        explain: "Lies."
+      - q: "`<const T extends readonly string[]>` (TS 5.0) ..."
+        options: ["Makes T mutable", "Infers literal tuple types without as const", "Is invalid", "Removes T"]
+        answer: 1
+        explain: "const type parameters."
+      - q: "NoInfer<T> (TS 5.4) ..."
+        options: ["Disables types", "Stops a parameter from being used to infer T", "Infers twice", "Is a runtime helper"]
+        answer: 1
+        explain: "Inference control."
+      - q: "A safe generic parse function should..."
+        options: ["Return T blindly", "Return unknown or take a validator", "Use any", "Use never"]
+        answer: 1
+        explain: "Honest types."
+      - q: "`fetch<T>()` wrappers without validation are..."
+        options: ["Fully type-safe", "Casts in disguise", "Invalid TS", "Runtime-checked"]
+        answer: 1
+        explain: "Trust the server blindly."
+      - q: "Generic code should prefer constraints over..."
+        options: ["Types", "Casting with `as` inside the function", "Inference", "Defaults"]
+        answer: 1
+        explain: "Let the checker work."
+      - q: "If a generic function needs `as T` everywhere, the design..."
+        options: ["Is ideal", "Probably needs rethinking (constraints/overloads/unknown)", "Is required", "Is faster"]
+        answer: 1
+        explain: "Smell."
+      - q: "Type-level validation at the API boundary is typically done with..."
+        options: ["Interfaces", "Runtime schemas like Zod", "Enums", "Generics alone"]
+        answer: 1
+        explain: "Runtime + types."
+      - q: "`pick(['sm','md'], 'xl')` with NoInfer on fallback..."
+        options: ["Infers T = 'sm' | 'md' | 'xl'", "Errors — xl not in options", "Returns xl", "Is any"]
+        answer: 1
+        explain: "Fallback can't widen T."
+
+project:
+  title: "Generic Toolkit"
+  summary: Build generic collection helpers, a typed event emitter, an LRU cache class, a Result-returning tryCatch and a repository constrained to entities with ids.
+  deliverable: Upload `generics.ts`.
+  entrypoint: generics.ts
+  pass_mark: 70
+  starter: |
+    // generics.ts — implement with precise generic types (no escape-hatch types).
+
+    // groupBy(items, keyFn) → { [key]: items with that key } — return Partial<Record<K, T[]>>
+    export function groupBy(items, keyFn) { throw new Error("TODO"); }
+
+    // pluck(items, key) → the values of `key` from every item (typed T[K][]); key must be a key of T.
+    export function pluck(items, key) { throw new Error("TODO"); }
+
+    // sortBy(items, key, direction = "asc") → NEW sorted array (input untouched, stable). Numbers compare numerically,
+    // strings with localeCompare. direction is "asc" | "desc".
+    export function sortBy(items, key, direction) { throw new Error("TODO"); }
+
+    // class TypedEmitter<Events extends Record<string, unknown>>
+    //   on(event, listener) → unsubscribe function; emit(event, payload); listenerCount(event): number
+    export class TypedEmitter {}
+
+    // class LruCache<K, V> — constructor(capacity: number); get(key): V | undefined (marks as recently used);
+    //   set(key, value): this; has(key): boolean; get size(): number. Evicts the least recently used entry.
+    export class LruCache {}
+
+    // type Result<T, E = Error> = { ok: true; value: T } | { ok: false; error: E }
+    // tryCatch(fn) → { ok: true, value } or { ok: false, error } — non-Error throws become new Error(String(thrown)).
+    export function tryCatch(fn) { throw new Error("TODO"); }
+
+    // createRepository<T extends { id: string }>() → {
+    //   add(item: T): void — throws Error("Duplicate id: <id>") on duplicates
+    //   get(id: string): T | undefined
+    //   update(id: string, patch: Partial<Omit<T, "id">>): T — returns the NEW item; throws Error("Not found: <id>")
+    //   list(filter?: (item: T) => boolean): T[]  — in insertion order
+    // }
+    export function createRepository() { throw new Error("TODO"); }
+  brief: |
+    ## 🧬 The mission
+
+    Implement reusable, fully generic building blocks:
+
+    ```ts
+    groupBy(users, (u) => u.role)                // Partial<Record<"admin" | "member", User[]>>
+    pluck(users, "name")                         // string[]
+    sortBy(products, "priceCents", "desc")
+    const bus = new TypedEmitter<{ login: { userId: string } }>(); bus.emit("login", { userId: "u1" });
+    const cache = new LruCache<string, Product>(100);
+    const r = tryCatch(() => JSON.parse(text)); if (r.ok) …
+    const repo = createRepository<Todo>(); repo.update("t1", { done: true });
+    ```
+
+    **Type-level tests** check that keys must exist (`pluck(users, "email")` fails), payloads are checked per event,
+    caches keep their value type, `Result` narrows on `ok`, repositories require an `id: string` and patches can't
+    change `id`. Pass mark **70**.
+  criteria:
+    - id: types
+      title: "Generic signatures and constraints"
+      type: tsc
+      category: Types
+      points: 30
+      files: [generics.ts]
+      tests: |
+        import { groupBy, pluck, sortBy, TypedEmitter, LruCache, tryCatch, createRepository, type Result } from "@submission/generics";
+        type User = { id: string; name: string; age: number; role: "admin" | "member" };
+        declare const users: User[];
+        const g = groupBy(users, (u) => u.role);
+        const admins: User[] | undefined = g.admin;
+        // @ts-expect-error — not a group key
+        g.guest;
+        const names: string[] = pluck(users, "name");
+        const ages: number[] = pluck(users, "age");
+        // @ts-expect-error — not a key of User
+        pluck(users, "email");
+        const sorted: User[] = sortBy(users, "age", "desc");
+        // @ts-expect-error — direction is "asc" | "desc"
+        sortBy(users, "age", "down");
+        const bus = new TypedEmitter<{ login: { userId: string }; logout: undefined }>();
+        const off: () => void = bus.on("login", (p) => { const id: string = p.userId; });
+        bus.emit("logout", undefined);
+        // @ts-expect-error — wrong payload
+        bus.emit("login", { userId: 1 });
+        // @ts-expect-error — unknown event
+        bus.emit("signup", {});
+        const n: number = bus.listenerCount("login");
+        const cache = new LruCache<string, User>(2);
+        const hit: User | undefined = cache.get("x");
+        // @ts-expect-error — values are Users
+        cache.set("y", 42);
+        const chained: LruCache<string, User> = cache.set("u", users[0]!);
+        const r = tryCatch(() => 42);
+        if (r.ok) { const v: number = r.value; } else { const e: Error = r.error; }
+        const custom: Result<string, "NOT_FOUND"> = { ok: false, error: "NOT_FOUND" };
+        type Todo = { id: string; title: string; done: boolean };
+        const repo = createRepository<Todo>();
+        const t: Todo = repo.update("1", { done: true });
+        // @ts-expect-error — patches can't change the id
+        repo.update("1", { id: "2" });
+        const maybe: Todo | undefined = repo.get("1");
+        const list: Todo[] = repo.list((x) => x.done);
+        // @ts-expect-error — entities need an id: string
+        createRepository<{ name: string }>();
+        export { admins, names, ages, sorted, off, n, hit, chained, custom, t, maybe, list };
+    - id: no-any
+      title: "No `any` left"
+      type: static
+      category: Types
+      file: generics.ts
+      points: 5
+      not_patterns: ['(?<![\w$])any(?![\w$])']
+      patterns: ['class\s+LruCache\s*<']
+    - id: collections
+      title: "groupBy, pluck and sortBy"
+      type: vitest
+      lang: ts
+      category: Behaviour
+      points: 20
+      tests: |
+        import { groupBy, pluck, sortBy } from "@submission/generics";
+        const people = [
+          { name: "Cleo", age: 30, team: "b" }, { name: "Ada", age: 36, team: "a" },
+          { name: "Bo", age: 30, team: "a" }, { name: "Dev", age: 25, team: "b" },
+        ];
+        test("groupBy + pluck", () => {
+          const g = groupBy(people, (p) => p.team);
+          expect(g.a?.map((p) => p.name)).toEqual(["Ada", "Bo"]);
+          expect(g.b?.map((p) => p.name)).toEqual(["Cleo", "Dev"]);
+          expect(groupBy([], (x: number) => x)).toEqual({});
+          expect(pluck(people, "age")).toEqual([30, 36, 30, 25]);
+        });
+        test("sortBy", () => {
+          const copy = [...people];
+          expect(sortBy(people, "age").map((p) => p.name)).toEqual(["Dev", "Cleo", "Bo", "Ada"]);
+          expect(sortBy(people, "age", "desc").map((p) => p.name)).toEqual(["Ada", "Cleo", "Bo", "Dev"]);
+          expect(sortBy(people, "name").map((p) => p.name)).toEqual(["Ada", "Bo", "Cleo", "Dev"]);
+          expect(people).toEqual(copy);
+        });
+    - id: emitter
+      title: "TypedEmitter"
+      type: vitest
+      lang: ts
+      category: Behaviour
+      points: 15
+      tests: |
+        import { TypedEmitter } from "@submission/generics";
+        test("emitter", () => {
+          const bus = new TypedEmitter<{ add: number; reset: undefined }>();
+          const seen: number[] = [];
+          const off = bus.on("add", (n) => seen.push(n));
+          bus.on("add", (n) => seen.push(n * 10));
+          bus.emit("add", 2);
+          expect(seen).toEqual([2, 20]);
+          expect(bus.listenerCount("add")).toBe(2);
+          off();
+          bus.emit("add", 3);
+          expect(seen).toEqual([2, 20, 30]);
+          expect(bus.listenerCount("add")).toBe(1);
+          expect(bus.listenerCount("reset")).toBe(0);
+          expect(() => bus.emit("reset", undefined)).not.toThrow();
+        });
+    - id: lru
+      title: "LruCache"
+      type: vitest
+      lang: ts
+      category: Behaviour
+      points: 15
+      tests: |
+        import { LruCache } from "@submission/generics";
+        test("lru", () => {
+          const c = new LruCache<string, number>(2);
+          c.set("a", 1).set("b", 2);
+          expect(c.get("a")).toBe(1);
+          c.set("c", 3);
+          expect(c.has("b")).toBe(false);
+          expect([c.get("a"), c.get("c"), c.size]).toEqual([1, 3, 2]);
+          c.set("a", 10); c.set("d", 4);
+          expect(c.has("c")).toBe(false);
+          expect(c.get("a")).toBe(10);
+          expect(c.get("zzz")).toBeUndefined();
+        });
+    - id: result-repo
+      title: "tryCatch and createRepository"
+      type: vitest
+      lang: ts
+      category: Behaviour
+      points: 15
+      tests: |
+        import { tryCatch, createRepository } from "@submission/generics";
+        test("tryCatch", () => {
+          expect(tryCatch(() => 5)).toEqual({ ok: true, value: 5 });
+          const r = tryCatch(() => { throw new TypeError("bad"); });
+          expect(r.ok).toBe(false);
+          if (!r.ok) expect(r.error).toBeInstanceOf(TypeError);
+          const s = tryCatch(() => { throw "plain string"; });
+          if (!s.ok) { expect(s.error).toBeInstanceOf(Error); expect(s.error.message).toBe("plain string"); }
+        });
+        test("repository", () => {
+          const repo = createRepository<{ id: string; title: string; done: boolean }>();
+          repo.add({ id: "1", title: "a", done: false });
+          repo.add({ id: "2", title: "b", done: true });
+          expect(() => repo.add({ id: "1", title: "x", done: false })).toThrow("Duplicate id: 1");
+          const before = repo.get("1");
+          const after = repo.update("1", { done: true });
+          expect(after).toEqual({ id: "1", title: "a", done: true });
+          expect(before).toEqual({ id: "1", title: "a", done: false });
+          expect(repo.list().map((t) => t.id)).toEqual(["1", "2"]);
+          expect(repo.list((t) => t.title === "b")).toHaveLength(1);
+          expect(() => repo.update("9", { done: true })).toThrow("Not found: 9");
+        });

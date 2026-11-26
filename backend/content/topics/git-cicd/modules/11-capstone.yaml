@@ -1,0 +1,648 @@
+slug: capstone
+title: "Capstone: Automated Release Pipeline & Mastery"
+subtitle: Build an end-to-end automated release (version, changelog, commit, tag, workflow), a troubleshooting playbook for real Git emergencies, Git at monorepo scale, interview preparation and where to go next
+icon: trophy
+color: "#7c5cff"
+description: >
+  Bring everything together: a release script and workflow that turn merged Conventional Commits into a versioned,
+  changelogged, tagged release automatically. Then build your emergency playbook, see how Google, Meta and
+  Microsoft run Git at enormous scale, rehearse interview questions, and plan your next steps.
+outcomes:
+  - Design an end-to-end flow from commit to monitored production
+  - Ship an automated release script and GitHub Actions workflow
+  - Fix common Git emergencies calmly and correctly
+  - Explain how Git scales to monorepos with millions of files
+  - Answer Git and CI/CD interview questions with real examples
+
+sections:
+  - slug: brief
+    title: "The Capstone Brief: Commit to Production"
+    summary: The complete flow — branch, PR, CI, merge queue, automated release, deploy, monitor — and how your release pipeline fits in.
+    minutes: 16
+    content: |
+      # The capstone brief 🏁
+
+      ```definition
+      You'll build the **release** stage of a modern delivery pipeline. When commits land on `main`, a workflow runs
+      `release.sh`, which: checks the tree is clean and on `main` → computes the next **SemVer** from **Conventional
+      Commits** since the last tag → prepends a **CHANGELOG.md** entry → commits `chore(release): vX.Y.Z` → creates an
+      **annotated tag** → the workflow pushes both (and the tag triggers your **deploy** workflow from Module 9).
+      ```
+
+      ```diagram
+      flowchart TB
+        subgraph DEV["1 · Develop & integrate"]
+          direction LR
+          A["feature branch<br/>Conventional Commits"] --> B["Pull request<br/>CI + review"] --> C["merge queue"] --> D["main"]
+        end
+        subgraph REL["2 · Release & run"]
+          direction LR
+          E["release.yml<br/>release.sh"] --> F["tag vX.Y.Z<br/>+ CHANGELOG"] --> G["deploy.yml<br/>staging → prod"] --> H["monitor<br/>DORA metrics"]
+        end
+        DEV --> REL
+      ```
+
+      ```steps
+      1. Reuse your Module 6 logic: last `vX.Y.Z` tag → bump rules → changelog sections.
+      2. Add safety checks (clean tree, on `main`) and a `--dry-run` mode so humans can preview.
+      3. Make it idempotent: the release commit itself (`chore(release): …`) must not trigger another release.
+      4. In the workflow, check out with `fetch-depth: 0` — a shallow clone has no tags or history to compute from!
+      5. Grant `contents: write` only to the release job, and serialise releases with `concurrency`.
+      ```
+
+      ```example
+      **This is how real projects ship.** release-please, semantic-release and Changesets implement exactly this loop
+      for projects like Angular, Electron, the Google Cloud client libraries and many design systems. Engineers just
+      write good commit messages; versions, changelogs, tags and GitHub Releases happen automatically and
+      consistently — the release becomes a non-event.
+      ```
+
+      ```check
+      Q: Why must the release workflow check out with fetch-depth: 0?
+      - It's faster
+      * A shallow clone lacks the tags and history needed to compute the next version and changelog
+      - GitHub requires it
+      - To include submodules
+      > actions/checkout defaults to depth 1.
+      ```
+
+    quiz:
+      - q: "The release stage is triggered by..."
+        options: ["Every PR comment", "Commits landing on main (or manually)", "Nightly only", "Tags only"]
+        answer: 1
+        explain: "Continuous release."
+      - q: "actions/checkout's default fetch-depth is..."
+        options: ["0 (full)", "1 (shallow)", "10", "100"]
+        answer: 1
+        explain: "Fast, but no history."
+      - q: "Why should the release commit not trigger another release?"
+        options: ["It's slow", "It would loop forever creating releases", "Git forbids it", "Tags break"]
+        answer: 1
+        explain: "Idempotence."
+      - q: "A `--dry-run` mode..."
+        options: ["Deletes tags", "Shows what would happen without changing anything", "Pushes", "Runs tests"]
+        answer: 1
+        explain: "Preview safely."
+      - q: "The release job needs which permission to push a tag?"
+        options: ["contents: read", "contents: write", "packages: write", "id-token: write"]
+        answer: 1
+        explain: "Write the repo."
+      - q: "Why check for a clean working tree before releasing?"
+        options: ["Style", "So the release contains exactly what is committed", "Speed", "Required by tags"]
+        answer: 1
+        explain: "Reproducibility."
+      - q: "Pushing a vX.Y.Z tag in this design triggers..."
+        options: ["Nothing", "The deploy workflow", "A revert", "Deletion"]
+        answer: 1
+        explain: "Tag-driven deploys."
+      - q: "`concurrency: release` with cancel-in-progress false..."
+        options: ["Runs releases in parallel", "Serialises releases without cancelling one midway", "Disables releases", "Cancels old releases"]
+        answer: 1
+        explain: "One at a time."
+      - q: "Tools implementing this loop include..."
+        options: ["ESLint", "release-please / semantic-release / Changesets", "Webpack", "Docker"]
+        answer: 1
+        explain: "Release automation."
+      - q: "The input that drives everything is..."
+        options: ["Manager approval", "Conventional Commit messages", "File sizes", "Branch names"]
+        answer: 1
+        explain: "Commits decide."
+
+  - slug: troubleshooting
+    title: "Troubleshooting Playbook: Git Emergencies"
+    summary: Committed to main by mistake, rejected pushes, undoing a merge, wrong branch, detached HEAD, a leaked secret, a huge file, and line-ending noise.
+    minutes: 22
+    content: |
+      # Troubleshooting playbook 🚑
+
+      | Emergency | Calm fix |
+      |---|---|
+      | committed to `main` instead of a branch (not pushed) | `git branch feature/x && git reset --hard origin/main && git switch feature/x` |
+      | push rejected: non-fast-forward | `git pull --rebase` (or fetch + rebase), re-run tests, push |
+      | bad merge already pushed | `git revert -m 1 <merge-sha>` |
+      | lost commits after reset/rebase | `git reflog` → `git reset --hard HEAD@{n}` or `git branch rescue <sha>` |
+      | commits made in detached HEAD | `git switch -c rescue` before switching away |
+      | secret committed | **rotate it first**, then `git filter-repo`, force-push, ask everyone to re-clone |
+      | 500 MB file committed | `git reset` if unpushed; else `git filter-repo --strip-blobs-bigger-than 50M`, adopt LFS |
+      | every line shows changed | line endings: add `.gitattributes` (`* text=auto eol=lf`), `git add --renormalize .` |
+
+      ```bash-run
+      # "I committed to main by mistake!" — move the commits to a feature branch
+      git init -q --bare origin.git && git clone -q origin.git app 2>/dev/null && cd app
+      echo v1 > app.txt && git add . && git commit -qm "init" && git push -q -u origin main
+      echo "new feature" > feature.txt && git add . && git commit -qm "feat: half-done feature"
+      echo "more" >> feature.txt && git commit -qam "feat: more work"
+      echo "--- oops, on main: $(git rev-list --count origin/main..main) unpushed commits ---"
+      git branch feature/new-thing                 # 1. keep the work on a new branch
+      git reset -q --hard origin/main              # 2. put main back where the remote is
+      git switch -q feature/new-thing              # 3. continue on the branch
+      echo "main:    $(git log -1 --format=%s main)"
+      echo "feature: $(git log --format=%s main..feature/new-thing | tr '\n' ';')"
+      ```
+
+      ```example
+      **Ohshitgit and the Git FAQ.** The well-known site "Oh Shit, Git!?!" exists because these emergencies happen to
+      everyone. The professional habit is the same each time: **stop, look** (`git status`, `git log --oneline --graph
+      --all`, `git reflog`), **make a backup branch** (`git branch backup`), then fix. Nothing committed is lost while
+      a ref or the reflog points at it.
+      ```
+
+      ```check
+      Q: A teammate's merge broke production and has already been pulled by others. What do you do?
+      - git reset --hard before the merge and force-push
+      * git revert -m 1 <merge-sha>, push, and investigate
+      - Delete main
+      - Ask everyone to re-clone
+      > Don't rewrite shared history.
+      ```
+
+    quiz:
+      - q: "First thing to do in any Git emergency..."
+        options: ["Delete .git", "Stop and inspect (status, log --graph, reflog); make a backup branch", "Force-push", "Re-clone"]
+        answer: 1
+        explain: "Look before acting."
+      - q: "Unpushed commits on main that belong on a branch..."
+        options: ["Revert them", "Create a branch at HEAD, reset main to origin/main, switch to the branch", "Delete them", "Push them"]
+        answer: 1
+        explain: "Move the pointer."
+      - q: "Push rejected as non-fast-forward means..."
+        options: ["Server down", "The remote has commits you don't have", "Your branch is protected", "Wrong password"]
+        answer: 1
+        explain: "Integrate first."
+      - q: "Undo a pushed merge commit with..."
+        options: ["git reset --hard", "git revert -m 1 <merge>", "git rebase", "git stash"]
+        answer: 1
+        explain: "-m selects mainline."
+      - q: "After a leaked secret, before rewriting history you..."
+        options: ["Wait", "Rotate the secret", "Tweet", "Delete the repo"]
+        answer: 1
+        explain: "Assume compromised."
+      - q: "`git add --renormalize .` is used after..."
+        options: ["Adding LFS", "Changing .gitattributes line-ending rules", "A merge", "A tag"]
+        answer: 1
+        explain: "Re-apply normalisation."
+      - q: "A 500 MB file not yet pushed can be removed with..."
+        options: ["filter-repo only", "Resetting/amending the commit before pushing", "Revert", "LFS only"]
+        answer: 1
+        explain: "Local history is yours."
+      - q: "Why make a backup branch before risky fixes?"
+        options: ["Required", "It keeps a ref to the current state so nothing is lost", "Faster", "For CI"]
+        answer: 1
+        explain: "Cheap insurance."
+      - q: "Commits made in detached HEAD are kept by..."
+        options: ["git stash", "Creating a branch at them", "git revert", "Nothing"]
+        answer: 1
+        explain: "Give them a name."
+      - q: "`git log --oneline --graph --all` helps you..."
+        options: ["Push", "See the shape of all branches before acting", "Delete branches", "Sign commits"]
+        answer: 1
+        explain: "Map before surgery."
+
+  - slug: git-at-scale
+    title: "Git at Scale: Monorepos & Big Tech"
+    summary: Monorepo vs polyrepo trade-offs, Google Piper, Meta Sapling, Microsoft Scalar and VFS for Git, partial clone, sparse checkout, CODEOWNERS and build graphs.
+    minutes: 18
+    content: |
+      # Git at scale 🏙️
+
+      | | Monorepo | Polyrepo |
+      |---|---|---|
+      | code sharing | easy: one commit can change a library and all callers | via versioned packages |
+      | refactors across services | atomic | many coordinated PRs |
+      | tooling needed | sparse checkout, build graph (Bazel, Nx, Turborepo), CODEOWNERS | per-repo CI, dependency bots |
+      | access control | coarse (paths) | per repository |
+      | examples | Google, Meta, Microsoft (Windows/Office), Uber, Airbnb's frontends | Netflix, Amazon (largely) |
+
+      ```bash-run
+      # Partial + sparse clone: fetch history but only the files you need
+      git init -q --bare mono.git && git clone -q mono.git seed 2>/dev/null && cd seed
+      for s in payments search ml web; do mkdir -p services/$s; head -c 20000 /dev/urandom | base64 > services/$s/data.txt; done
+      git add . && git commit -qm "monorepo" && git push -q origin HEAD:main && cd ..
+      git -C mono.git config uploadpack.allowFilter true            # GitHub/GitLab servers already allow this
+      git -c protocol.file.allow=always clone -q --filter=blob:none --sparse "file://$PWD/mono.git" mine
+      cd mine && git sparse-checkout set services/payments
+      echo "files on disk: $(find services -type f | tr '\n' ' ')"
+      echo "promisor (partial) clone: $(git config remote.origin.promisor)"
+      ```
+
+      ```example
+      **The giants.** Google's **Piper** holds billions of lines of code in one repository with tens of thousands of
+      engineers committing to trunk (described in the 2016 paper "Why Google Stores Billions of Lines of Code in a
+      Single Repository"). Meta built **Sapling** (open-sourced 2022) as a scalable, Git-compatible client for its
+      monorepo. Microsoft moved Windows (~300 GB, 3.5M files) to Git with **VFS for Git**, later **Scalar**, whose ideas
+      — partial clone, sparse checkout, background maintenance, the commit-graph — are now built into Git for everyone.
+      ```
+
+      ```check
+      Q: What does `git clone --filter=blob:none` give you?
+      - Only the latest commit
+      * Full commit history but file contents downloaded on demand
+      - No history at all
+      - A bare repository
+      > Partial (blobless) clone.
+      ```
+
+    quiz:
+      - q: "A monorepo is..."
+        options: ["One developer's repo", "Many projects/services in a single repository", "A repo with one file", "A fork"]
+        answer: 1
+        explain: "Single repository."
+      - q: "A key monorepo advantage..."
+        options: ["Per-repo permissions", "Atomic cross-project changes and refactors", "No tooling needed", "Smaller clones by default"]
+        answer: 1
+        explain: "One commit."
+      - q: "Google's monorepo system is called..."
+        options: ["Sapling", "Piper", "Scalar", "Gerrit"]
+        answer: 1
+        explain: "Piper + CitC."
+      - q: "Meta's scalable Git-compatible client is..."
+        options: ["Piper", "Sapling", "Bazel", "Perforce"]
+        answer: 1
+        explain: "Open-sourced 2022."
+      - q: "Scalar originates from..."
+        options: ["Google", "Microsoft's work moving Windows to Git", "GitLab", "Linux"]
+        answer: 1
+        explain: "Now part of Git."
+      - q: "Sparse checkout..."
+        options: ["Deletes history", "Materialises only selected directories", "Compresses objects", "Signs commits"]
+        answer: 1
+        explain: "Smaller working tree."
+      - q: "Build graph tools for monorepos include..."
+        options: ["Bazel, Nx, Turborepo", "Git LFS", "Dependabot", "cosign"]
+        answer: 0
+        explain: "Only rebuild what changed."
+      - q: "A polyrepo advantage..."
+        options: ["Atomic refactors", "Simple per-repository access control and independent release cycles", "One CI config", "No versioning"]
+        answer: 1
+        explain: "Isolation."
+      - q: "In monorepos, CODEOWNERS is important because..."
+        options: ["Git requires it", "It routes reviews to the right teams by path", "It speeds clones", "It signs commits"]
+        answer: 1
+        explain: "Ownership at scale."
+      - q: "`--filter=blob:none` downloads file contents..."
+        options: ["Never", "On demand when needed", "Only for tags", "Twice"]
+        answer: 1
+        explain: "Lazy blobs."
+
+  - slug: interview-prep
+    title: "Interview Prep: Git & CI/CD"
+    summary: The questions interviewers actually ask — merge vs rebase, reset vs revert, HEAD, bisect, CI vs CD, deployment strategies, pipeline security — with model answers.
+    minutes: 20
+    content: |
+      # Interview prep 🎤
+
+      ```interview
+      **"Merge vs rebase?"** — "Merge preserves history and adds a merge commit; rebase replays my commits on top of
+      the target for a linear history but rewrites ids. I rebase my own unshared branches to stay current and keep PRs
+      clean, but never rebase shared branches like main — for those we merge or squash-merge through the PR."
+      ```
+
+      ```interview
+      **"How would you undo a bad commit?"** — "It depends if it's shared. Locally I'd amend or `reset --soft`; once
+      pushed I'd `git revert` it so nobody's history is rewritten. Last month a config change broke checkout and we
+      reverted the merge with `revert -m 1`, which CI deployed in minutes."
+      ```
+
+      ```interview
+      **"A bug appeared somewhere in the last 200 commits. How do you find it?"** — "`git bisect run` with a failing
+      test — about 8 steps for 200 commits — and that's one more reason I push for small, building commits."
+      ```
+
+      ```interview
+      **"Continuous delivery vs deployment?"** — "Delivery means every green build is releasable and release is a
+      button; deployment means it goes to production automatically. Both need build-once-promote, automated tests and
+      fast rollback; I'd add canary releases and feature flags to make automatic deploys safe."
+      ```
+
+      ```interview
+      **"How do you secure a CI/CD pipeline?"** — "Least-privilege `GITHUB_TOKEN`, actions pinned to commit SHAs
+      (tj-actions showed why), no `pull_request_target` with untrusted checkouts, untrusted input via `env:` to avoid
+      script injection, OIDC instead of stored cloud keys, environment approvals for production, dependency and
+      secret scanning, and signed artifacts with provenance."
+      ```
+
+      | Also expect | Key points |
+      |---|---|
+      | What is HEAD / detached HEAD? | pointer to current branch; detached = pointing at a commit |
+      | fetch vs pull | fetch downloads; pull = fetch + merge/rebase |
+      | What's in a commit? | tree, parents, author, committer, message — named by its hash |
+      | GitFlow vs trunk-based | release cadence and number of supported versions decide |
+      | Blue-green vs canary | instant switch vs gradual traffic with metrics |
+      | DORA metrics | deploy frequency, lead time, change failure rate, time to restore |
+
+      ```check
+      Q: An interviewer asks "reset vs revert?". Which answer is best?
+      - They're the same
+      * reset moves the branch pointer (rewrites history — fine locally); revert adds a new undo commit (safe on shared branches)
+      - revert deletes commits; reset creates them
+      - reset only works on tags
+      > Explain the shared-history distinction with an example.
+      ```
+
+    quiz:
+      - q: "Best one-line distinction of merge vs rebase..."
+        options: ["Same thing", "Merge preserves history with a merge commit; rebase rewrites commits onto a new base", "Rebase is faster", "Merge deletes commits"]
+        answer: 1
+        explain: "History vs linear."
+      - q: "To undo a commit already on a shared branch..."
+        options: ["git reset --hard + force-push", "git revert", "git commit --amend", "git stash"]
+        answer: 1
+        explain: "Shared history."
+      - q: "Commits to search 1,000 with bisect ≈ steps..."
+        options: ["1000", "100", "10", "1"]
+        answer: 2
+        explain: "log2."
+      - q: "HEAD is..."
+        options: ["The first commit", "A pointer to what you have checked out (usually a branch)", "The remote", "A tag"]
+        answer: 1
+        explain: "Where you are."
+      - q: "Which is a DORA metric?"
+        options: ["Story points", "Change failure rate", "Lines of code", "Number of branches"]
+        answer: 1
+        explain: "Outcome metric."
+      - q: "Strong interview answers include..."
+        options: ["Only definitions", "A concrete example from real work", "Buzzwords", "Tool lists"]
+        answer: 1
+        explain: "Show experience."
+      - q: "Why pin actions to SHAs (interview answer)?"
+        options: ["Style", "Tags are mutable; the tj-actions compromise repointed tags to malicious code", "Speed", "Required"]
+        answer: 1
+        explain: "Supply chain."
+      - q: "Canary vs blue-green — canary is..."
+        options: ["Instant full switch", "Gradual traffic shift watched by metrics", "No rollback", "Same as recreate"]
+        answer: 1
+        explain: "Progressive."
+      - q: "A commit object contains..."
+        options: ["Only a diff", "Tree, parents, author/committer, message", "Branch name", "Remote URL"]
+        answer: 1
+        explain: "Snapshot + metadata."
+      - q: "fetch vs pull..."
+        options: ["Same", "fetch downloads only; pull also integrates", "pull is read-only", "fetch pushes"]
+        answer: 1
+        explain: "Integration."
+
+  - slug: keep-learning
+    title: "Keep Learning: Platform Engineering & Beyond"
+    summary: Platform engineering and internal developer platforms, developer experience, measuring delivery, recommended resources and a mastery checklist.
+    minutes: 12
+    content: |
+      # Keep learning 🌱
+
+      ```definition
+      **Platform engineering** builds an **internal developer platform**: paved roads (templates, CI/CD, environments,
+      observability) so product teams ship safely without reinventing pipelines. Success is measured with **DORA**
+      metrics and **developer experience** (time to first deploy, build times, how often CI blocks people).
+      ```
+
+      | Next topic | Why |
+      |---|---|
+      | Docker & Kubernetes | where your images actually run |
+      | Infrastructure as Code (Terraform, Pulumi) | environments in Git, reviewed like code |
+      | Observability (metrics, logs, traces) | know when a deploy hurts users |
+      | Backstage / internal developer portals | service catalogue + golden-path templates |
+      | Bazel / Nx / Turborepo | fast builds at scale |
+
+      ```example
+      **Spotify's Backstage.** Spotify open-sourced Backstage (now a CNCF project used by hundreds of companies) to give
+      every engineer a portal where "create a new service" scaffolds a repo with CI/CD, CODEOWNERS, docs and monitoring
+      already wired — the Git and pipeline practices from this course, packaged as a golden path.
+      ```
+
+      ```steps
+      1. Read *Pro Git* (free online, by Scott Chacon and Ben Straub) chapters 7 and 10 for deeper internals.
+      2. Turn on branch protection, required checks and SHA-pinned actions in a real repo you own.
+      3. Add release automation (release-please or your capstone script) to a side project.
+      4. Run OpenSSF Scorecard against your repository and fix the top findings.
+      5. Measure your own DORA metrics for a month and pick one to improve.
+      ```
+
+      ```check
+      Q: What is a "paved road" in platform engineering?
+      - A literal road
+      * A supported, ready-made path (templates, pipelines, tooling) that makes the right way the easy way
+      - A merge strategy
+      - A Git command
+      > Golden paths.
+      ```
+
+    quiz:
+      - q: "Platform engineering builds..."
+        options: ["Products for customers", "Internal developer platforms with paved roads", "Hardware", "Marketing sites"]
+        answer: 1
+        explain: "Enable product teams."
+      - q: "A paved road / golden path is..."
+        options: ["A hard rule", "A supported default way that makes doing the right thing easy", "A branch", "A server"]
+        answer: 1
+        explain: "Defaults."
+      - q: "Backstage was created by..."
+        options: ["Google", "Spotify", "Netflix", "Meta"]
+        answer: 1
+        explain: "Now CNCF."
+      - q: "Developer experience can be measured by..."
+        options: ["Office size", "Time to first deploy, CI duration, friction surveys", "Number of meetings", "Lines of code"]
+        answer: 1
+        explain: "Friction metrics."
+      - q: "Pro Git is..."
+        options: ["A paid course", "A free book about Git", "A CI tool", "A Git host"]
+        answer: 1
+        explain: "git-scm.com/book."
+      - q: "OpenSSF Scorecard..."
+        options: ["Grades students", "Checks repositories for security best practices", "Runs tests", "Hosts code"]
+        answer: 1
+        explain: "Branch protection, pinning, etc."
+      - q: "Infrastructure as Code means..."
+        options: ["Writing servers by hand", "Defining infrastructure in versioned, reviewed code", "No servers", "Manual consoles"]
+        answer: 1
+        explain: "GitOps for infra."
+      - q: "Observability helps CD by..."
+        options: ["Speeding builds", "Showing whether a deploy hurts users so you can roll back", "Replacing tests", "Writing code"]
+        answer: 1
+        explain: "Feedback after deploy."
+      - q: "Templates that scaffold repos with CI/CD and CODEOWNERS..."
+        options: ["Slow teams down", "Spread good practices consistently", "Are insecure", "Replace Git"]
+        answer: 1
+        explain: "Consistency."
+      - q: "A good next step after this course..."
+        options: ["Stop using Git", "Apply branch protection, pinned actions and release automation to a real repo", "Delete CI", "Use only GUIs"]
+        answer: 1
+        explain: "Practice."
+
+project:
+  title: "Automated Release Pipeline"
+  summary: Ship release.sh (safety checks, SemVer from Conventional Commits, CHANGELOG.md, release commit, annotated tag, dry-run) plus the release.yml workflow that runs it on main.
+  deliverable: "Upload a .zip containing `release.sh` and `.github/workflows/release.yml`."
+  entrypoint: release.sh
+  pass_mark: 70
+  starter: |
+    #!/usr/bin/env bash
+    # release.sh [--dry-run] <repo-dir>
+    #
+    # 1. Refuse unless the working tree is clean ("error: working tree is not clean", exit 1)
+    #    and the current branch is main ("error: releases are cut from main", exit 1).
+    # 2. Last release = highest vMAJOR.MINOR.PATCH tag reachable from HEAD (none → v0.0.0, all commits count).
+    #    Next version from commits since then: breaking (type! or "BREAKING CHANGE:" footer) → major,
+    #    else feat → minor, else fix/perf → patch. Nothing releasable: print "nothing to release", exit 0.
+    # 3. Release notes = the sections from Module 6 (### Breaking Changes / ### Features / ### Bug Fixes, oldest
+    #    commit first, "- **scope:** description (sha7)" or "- description (sha7)", blank line between sections).
+    # 4. --dry-run: print "would release vX.Y.Z", a blank line, then the release notes. Change NOTHING.
+    # 5. Otherwise update CHANGELOG.md to:
+    #        # Changelog
+    #        <blank>
+    #        ## vX.Y.Z (DATE)            DATE = $RELEASE_DATE if set, else today's UTC date (YYYY-MM-DD)
+    #        <blank>
+    #        <release notes>
+    #        <blank>
+    #        <previous entries: everything that followed the old "# Changelog" heading, blank lines trimmed>
+    #    (create the file if missing), commit ONLY CHANGELOG.md with message "chore(release): vX.Y.Z",
+    #    create an annotated tag vX.Y.Z ("Release vX.Y.Z") on that commit and print "released vX.Y.Z".
+    set -euo pipefail
+
+    echo "TODO" >&2
+    exit 1
+  starter_files:
+    .github/workflows/release.yml: |
+      # .github/workflows/release.yml — runs release.sh when commits land on main
+      # Requirements:
+      #  - on: push to main + workflow_dispatch
+      #  - permissions: contents: write (top level or on the job)
+      #  - concurrency: group "release", cancel-in-progress: false
+      #  - one job "release": ubuntu runner, timeout-minutes, and an `if:` that skips commits whose message
+      #    starts with "chore(release)" (use startsWith(github.event.head_commit.message, 'chore(release)'))
+      #  - steps: actions/checkout with fetch-depth: 0; configure git user.name/user.email;
+      #    run ./release.sh; push the commit AND tags (git push --follow-tags, or git push with --tags)
+      name: Release
+      on: {}
+      jobs: {}
+  brief: |
+    ## 🏆 The mission
+
+    Automate releases end to end:
+
+    ```bash
+    RELEASE_DATE=2026-01-15 ./release.sh --dry-run .   # would release v1.5.0 …
+    ./release.sh .                                      # released v1.5.0
+    git log -1 --format=%s                              # chore(release): v1.5.0
+    git tag --points-at HEAD                            # v1.5.0
+    head -6 CHANGELOG.md                                # # Changelog / ## v1.5.0 (2026-01-15) / ### Features …
+    ```
+
+    Upload a zip with `release.sh` at the root and `.github/workflows/release.yml`. The hidden tests run your script
+    against real repositories and parse your workflow. Pass mark **70**.
+  criteria:
+    - id: guards
+      title: "Safety checks and nothing-to-release"
+      type: unit
+      category: Safety
+      points: 15
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "release.sh"
+        def run(*a): return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=30, env={**os.environ, "RELEASE_DATE": "2026-01-15"})
+        def git(repo, *a): return subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()
+        def base(tmp_path):
+            repo = tmp_path / "r"; repo.mkdir(); git(repo, "init", "-q", "-b", "main")
+            (repo / "a").write_text("1"); git(repo, "add", "."); git(repo, "commit", "-qm", "feat: start")
+            git(repo, "tag", "-a", "v1.0.0", "-m", "v1.0.0"); return repo
+        def test_dirty(tmp_path):
+            repo = base(tmp_path); git(repo, "commit", "-q", "--allow-empty", "-m", "fix: x"); (repo / "a").write_text("dirty")
+            r = run(str(repo)); assert r.returncode == 1 and "not clean" in r.stderr
+        def test_branch(tmp_path):
+            repo = base(tmp_path); git(repo, "switch", "-qc", "feature"); git(repo, "commit", "-q", "--allow-empty", "-m", "fix: x")
+            r = run(str(repo)); assert r.returncode == 1 and "from main" in r.stderr
+        def test_nothing(tmp_path):
+            repo = base(tmp_path); git(repo, "commit", "-q", "--allow-empty", "-m", "docs: x")
+            r = run(str(repo)); assert r.returncode == 0 and r.stdout.strip() == "nothing to release"
+            assert git(repo, "tag", "-l") == "v1.0.0" and not (repo / "CHANGELOG.md").exists()
+    - id: dry-run
+      title: "--dry-run previews without changing anything"
+      type: unit
+      category: Release
+      points: 20
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "release.sh"
+        def run(*a): return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=30, env={**os.environ, "RELEASE_DATE": "2026-01-15"})
+        def git(repo, *a): return subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()
+        def test_dry_run(tmp_path):
+            repo = tmp_path / "r"; repo.mkdir(); git(repo, "init", "-q", "-b", "main")
+            git(repo, "commit", "-q", "--allow-empty", "-m", "feat: start"); git(repo, "tag", "-a", "v1.4.2", "-m", "x")
+            git(repo, "commit", "-q", "--allow-empty", "-m", "fix(cart): rounding"); fix = git(repo, "rev-parse", "--short=7", "HEAD")
+            git(repo, "commit", "-q", "--allow-empty", "-m", "feat: dark mode"); feat = git(repo, "rev-parse", "--short=7", "HEAD")
+            head = git(repo, "rev-parse", "HEAD")
+            r = run("--dry-run", str(repo))
+            assert r.returncode == 0, r.stderr
+            assert r.stdout.strip() == f"would release v1.5.0\n\n### Features\n- dark mode ({feat})\n\n### Bug Fixes\n- **cart:** rounding ({fix})"
+            assert git(repo, "rev-parse", "HEAD") == head and git(repo, "tag", "-l") == "v1.4.2"
+            assert not (repo / "CHANGELOG.md").exists() and git(repo, "status", "--porcelain") == ""
+    - id: release
+      title: "Release commit, changelog and annotated tag"
+      type: unit
+      category: Release
+      points: 40
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "release.sh"
+        def run(*a): return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=30, env={**os.environ, "RELEASE_DATE": "2026-01-15"})
+        def git(repo, *a): return subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()
+        OLD = "# Changelog\n\n## v1.4.2 (2025-12-01)\n\n### Bug Fixes\n- old fix (abc1234)\n"
+        def test_release(tmp_path):
+            repo = tmp_path / "r"; repo.mkdir(); git(repo, "init", "-q", "-b", "main")
+            (repo / "CHANGELOG.md").write_text(OLD); git(repo, "add", "."); git(repo, "commit", "-qm", "feat: start")
+            git(repo, "tag", "-a", "v1.4.2", "-m", "x")
+            git(repo, "commit", "-q", "--allow-empty", "-m", "feat(api)!: drop v1"); brk = git(repo, "rev-parse", "--short=7", "HEAD")
+            git(repo, "commit", "-q", "--allow-empty", "-m", "fix: crash"); fix = git(repo, "rev-parse", "--short=7", "HEAD")
+            before = git(repo, "rev-parse", "HEAD")
+            r = run(str(repo))
+            assert r.returncode == 0, r.stderr
+            assert r.stdout.strip().splitlines()[-1] == "released v2.0.0"
+            assert git(repo, "log", "-1", "--format=%s") == "chore(release): v2.0.0"
+            assert git(repo, "rev-parse", "HEAD~1") == before
+            assert git(repo, "show", "--name-only", "--format=", "HEAD").split() == ["CHANGELOG.md"]
+            assert git(repo, "cat-file", "-t", "v2.0.0") == "tag" and git(repo, "rev-list", "-n1", "v2.0.0") == git(repo, "rev-parse", "HEAD")
+            assert git(repo, "tag", "-l", "--format=%(contents:subject)", "v2.0.0") == "Release v2.0.0"
+            text = (repo / "CHANGELOG.md").read_text()
+            want = (f"# Changelog\n\n## v2.0.0 (2026-01-15)\n\n### Breaking Changes\n- **api:** drop v1 ({brk})\n\n"
+                    f"### Bug Fixes\n- crash ({fix})\n\n## v1.4.2 (2025-12-01)\n\n### Bug Fixes\n- old fix (abc1234)")
+            assert text.rstrip("\n") == want
+            assert git(repo, "status", "--porcelain") == ""
+            assert run(str(repo)).stdout.strip() == "nothing to release"
+        def test_first_release_creates_changelog(tmp_path):
+            repo = tmp_path / "r"; repo.mkdir(); git(repo, "init", "-q", "-b", "main")
+            git(repo, "commit", "-q", "--allow-empty", "-m", "fix: first"); sha = git(repo, "rev-parse", "--short=7", "HEAD")
+            r = run(str(repo))
+            assert r.returncode == 0, r.stderr
+            assert r.stdout.strip().splitlines()[-1] == "released v0.0.1"
+            assert (repo / "CHANGELOG.md").read_text().rstrip("\n") == f"# Changelog\n\n## v0.0.1 (2026-01-15)\n\n### Bug Fixes\n- first ({sha})"
+    - id: workflow
+      title: "release.yml workflow"
+      type: unit
+      category: Workflow
+      points: 25
+      tests: |
+        import os, pathlib, yaml
+        P = pathlib.Path(os.environ["PYTHONPATH"]) / ".github" / "workflows" / "release.yml"
+        def load():
+            assert P.exists(), ".github/workflows/release.yml missing from the zip"
+            return yaml.safe_load(P.read_text())
+        def test_triggers_permissions():
+            wf = load(); on = wf.get("on", wf.get(True)) or {}
+            br = (on.get("push") or {}).get("branches") or []
+            assert "main" in ([br] if isinstance(br, str) else br) and "workflow_dispatch" in on
+            job = wf["jobs"]["release"]
+            perms = {**(wf.get("permissions") or {}), **(job.get("permissions") or {})}
+            assert perms.get("contents") == "write"
+        def test_concurrency_and_loop_guard():
+            wf = load(); job = wf["jobs"]["release"]
+            c = job.get("concurrency") or wf.get("concurrency") or {}
+            assert c.get("group") == "release" and c.get("cancel-in-progress") is False
+            cond = str(job.get("if", ""))
+            assert "startsWith" in cond and "chore(release)" in cond and "head_commit.message" in cond and "!" in cond
+            assert str(job.get("runs-on", "")).startswith("ubuntu-") and int(job.get("timeout-minutes", 0)) > 0
+        def test_steps():
+            wf = load(); steps = wf["jobs"]["release"]["steps"]
+            co = [s for s in steps if s.get("uses", "").startswith("actions/checkout@")]
+            assert co and str(co[0].get("with", {}).get("fetch-depth")) == "0"
+            runs = "\n".join(s.get("run", "") for s in steps)
+            assert "user.name" in runs and "user.email" in runs
+            assert "release.sh" in runs
+            assert "git push" in runs and ("--follow-tags" in runs or "--tags" in runs)

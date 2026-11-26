@@ -1,0 +1,694 @@
+slug: classes
+title: "Classes & Object-Oriented TypeScript"
+subtitle: Fields and constructors, parameter properties, public/private/protected vs #private, inheritance, override and abstract classes, implements, static members and accessors, custom errors, and when not to use classes
+icon: gauge
+color: "#f59e0b"
+description: >
+  Classes are JavaScript; TypeScript adds visibility, abstract members, override checking and interface contracts.
+  Learn how SDK clients like Stripe's and AWS's are built: typed fields and constructors, private state that
+  stays private, inheritance that's checked by the compiler, abstract base classes, static factories and
+  accessors, custom error classes — and when plain functions and objects are the better choice.
+outcomes:
+  - Declare fields, constructors and parameter properties under strict initialisation
+  - Choose between private, protected, readonly and ECMAScript #private fields
+  - Use extends, super, override and abstract classes safely
+  - Implement interfaces and write static members, getters and setters
+  - Create custom Error subclasses and decide between classes and functions
+
+sections:
+  - slug: class-basics
+    title: "Fields, Constructors & Parameter Properties"
+    summary: Typed fields, strictPropertyInitialization, constructors, methods, and the parameter-property shorthand.
+    minutes: 18
+    content: |
+      # Fields, constructors & parameter properties 🏗️
+
+      ```definition
+      A class declares **fields** with types, a **constructor** that initialises them, and **methods**. With
+      `strictPropertyInitialization`, every field must be assigned in the constructor (or have an initialiser, or be
+      marked optional). **Parameter properties** (`constructor(private readonly apiKey: string)`) declare and assign a
+      field in one step.
+      ```
+
+      ```ts-run
+      class HttpClient {
+        private requests = 0;                                  // initialiser
+        readonly createdAt: Date;                              // assigned in constructor
+
+        constructor(private readonly baseUrl: string, private readonly timeoutMs = 5_000) {   // parameter properties
+          this.createdAt = new Date();
+        }
+
+        url(path: string): string {
+          this.requests += 1;
+          return `${this.baseUrl}${path.startsWith("/") ? path : `/${path}`}`;
+        }
+        get stats() { return { requests: this.requests, timeoutMs: this.timeoutMs }; }
+      }
+
+      const api = new HttpClient("https://api.example.com");
+      console.log(api.url("orders"), api.url("/users/1"), api.stats);
+      api.baseUrl;                                              // ❌ Error: baseUrl is private
+
+      class Broken {
+        name: string;                                           // ❌ Error: not definitely assigned in the constructor
+      }
+      ```
+
+      ```example
+      **SDK clients.** `new Stripe(secretKey, { apiVersion })`, `new S3Client({ region })` from AWS SDK v3, and
+      `new OpenAI({ apiKey })` are classes: they hold configuration and connection state, and expose typed methods
+      (`stripe.customers.create(...)`). Parameter properties keep this boilerplate short.
+      ```
+
+      ```warning
+      Parameter properties are TypeScript-only syntax that generates code, so they aren't allowed with
+      `--erasableSyntaxOnly` / Node's type stripping. Some teams write explicit fields for that reason.
+      ```
+
+      ```check
+      Q: What does `constructor(private readonly token: string) {}` do?
+      - Only types the parameter
+      * Declares a private readonly field `token` and assigns the argument to it
+      - Creates a static field
+      - Nothing at runtime
+      > Parameter property shorthand.
+      ```
+
+    quiz:
+      - q: "strictPropertyInitialization requires fields to be..."
+        options: ["public", "Definitely assigned (initialiser or constructor) or optional", "readonly", "static"]
+        answer: 1
+        explain: "No uninitialised fields."
+      - q: "A parameter property is declared by..."
+        options: ["A decorator", "Adding a modifier (public/private/readonly) to a constructor parameter", "static", "this.x = x only"]
+        answer: 1
+        explain: "Shorthand."
+      - q: "`readonly createdAt: Date` can be assigned..."
+        options: ["Anywhere", "Only in its declaration or the constructor", "Never", "Only in static methods"]
+        answer: 1
+        explain: "Once."
+      - q: "`field!: string` (definite assignment) ..."
+        options: ["Makes it optional", "Tells TS it will be assigned elsewhere (unchecked)", "Initialises it", "Is invalid"]
+        answer: 1
+        explain: "Escape hatch."
+      - q: "Classes in TypeScript compile to..."
+        options: ["Interfaces", "JavaScript classes", "Nothing", "Functions only in ES3"]
+        answer: 1
+        explain: "Real runtime classes."
+      - q: "Parameter properties are disallowed under..."
+        options: ["strict", "--erasableSyntaxOnly", "noEmit", "isolatedModules"]
+        answer: 1
+        explain: "They generate code."
+      - q: "Stripe's Node SDK is used as..."
+        options: ["A function", "new Stripe(key) — a class instance", "A JSON file", "A CLI"]
+        answer: 1
+        explain: "Client object."
+      - q: "A getter `get stats()` is accessed as..."
+        options: ["api.stats()", "api.stats", "api.getStats()", "Stats(api)"]
+        answer: 1
+        explain: "Property syntax."
+      - q: "Default values in constructor parameters..."
+        options: ["Are invalid", "Work and make the parameter optional", "Must be readonly", "Must be static"]
+        answer: 1
+        explain: "Like functions."
+      - q: "A class can be used as a type?"
+        options: ["No", "Yes — the instance type", "Only abstract classes", "Only with interfaces"]
+        answer: 1
+        explain: "Class name is a type too."
+
+  - slug: visibility
+    title: "public, private, protected & #private"
+    summary: TypeScript visibility modifiers vs JavaScript's runtime-private #fields, readonly, and protecting secrets inside objects.
+    minutes: 18
+    content: |
+      # Visibility 🔐
+
+      ```definition
+      TypeScript's **`private`** and **`protected`** are **compile-time** checks: the property still exists on the
+      object at runtime (and `JSON.stringify` will print it). JavaScript's **`#private`** fields are **truly private
+      at runtime** — inaccessible from outside, even with casts. **`protected`** members are visible to subclasses.
+      ```
+
+      ```ts-run
+      class Session {
+        private token: string;          // TS-private: hidden from code, NOT from runtime
+        #refreshToken: string;          // JS-private: hidden at runtime too
+        protected expiresAt: number;
+
+        constructor(token: string, refresh: string, ttlMs: number) {
+          this.token = token; this.#refreshToken = refresh; this.expiresAt = Date.now() + ttlMs;
+        }
+        isValid(): boolean { return Date.now() < this.expiresAt && this.#refreshToken.length > 0; }
+      }
+
+      const s = new Session("tok_123", "ref_456", 60_000);
+      console.log(s.isValid());
+      console.log(JSON.stringify(s));                         // {"token":"tok_123","expiresAt":…} — private leaked, #refreshToken didn't
+      console.log((s as unknown as Record<string, unknown>)["token"]);   // the cast sees it too
+      s.token;                                                // ❌ Error: private
+      s.expiresAt;                                            // ❌ Error: protected
+      ```
+
+      | Modifier | Checked by | Visible to subclasses | Hidden at runtime |
+      |---|---|---|---|
+      | `public` (default) | — | ✅ | ❌ |
+      | `protected` | TypeScript | ✅ | ❌ |
+      | `private` | TypeScript | ❌ | ❌ |
+      | `#field` | JavaScript engine | ❌ | ✅ |
+
+      ```example
+      **Secrets in logs.** A classic incident: an SDK object with a `private apiKey` gets logged with
+      `console.log(client)` or serialised into an error report, leaking the key. Using `#apiKey` (or not storing secrets
+      on the object at all) keeps them out of `JSON.stringify` and devtools inspection of logged objects.
+      ```
+
+      ```check
+      Q: Which keeps a field inaccessible even at runtime and from JSON.stringify?
+      - private
+      - protected
+      * #field
+      - readonly
+      > ECMAScript private fields are enforced by the engine.
+      ```
+
+    quiz:
+      - q: "TypeScript's `private` is enforced..."
+        options: ["At runtime", "At compile time only", "By the browser", "Never"]
+        answer: 1
+        explain: "Erased."
+      - q: "`#field` is enforced..."
+        options: ["Only by TS", "By the JavaScript engine at runtime", "Only in Node", "Never"]
+        answer: 1
+        explain: "True privacy."
+      - q: "`protected` members are accessible in..."
+        options: ["Anywhere", "The class and its subclasses", "Only the class", "Only static methods"]
+        answer: 1
+        explain: "Inheritance."
+      - q: "JSON.stringify on an object with a TS-private field..."
+        options: ["Omits it", "Includes it", "Throws", "Encrypts it"]
+        answer: 1
+        explain: "It's a normal property."
+      - q: "JSON.stringify with a #private field..."
+        options: ["Includes it", "Omits it", "Throws", "Prints #"]
+        answer: 1
+        explain: "Not an own enumerable property."
+      - q: "Default visibility is..."
+        options: ["private", "public", "protected", "internal"]
+        answer: 1
+        explain: "public."
+      - q: "Why does logging an SDK client risk leaking secrets?"
+        options: ["Logs are public", "TS-private fields are still real properties", "SDKs log keys", "TLS"]
+        answer: 1
+        explain: "Runtime visible."
+      - q: "Can a subclass read a parent's `private` member?"
+        options: ["Yes", "No — use protected for that", "Only with super", "Only statics"]
+        answer: 1
+        explain: "private is class-only."
+      - q: "`readonly` combined with `private`..."
+        options: ["Is invalid", "Makes a field not reassignable and not visible outside", "Makes it static", "Makes it public"]
+        answer: 1
+        explain: "Both apply."
+      - q: "Can you access #field with bracket notation `obj['#field']`?"
+        options: ["Yes", "No — it's a different, inaccessible slot", "Only in tests", "With as any"]
+        answer: 1
+        explain: "Engine-enforced."
+
+  - slug: inheritance-abstract
+    title: "Inheritance, override & Abstract Classes"
+    summary: extends and super, the override keyword with noImplicitOverride, abstract classes and members, and implementing interfaces.
+    minutes: 20
+    content: |
+      # Inheritance, override & abstract classes 🧬
+
+      ```definition
+      `class B extends A` inherits A's members; `super(...)` calls the parent constructor. The **`override`**
+      keyword marks methods that replace a parent method — with `noImplicitOverride`, forgetting it (or overriding a
+      method that no longer exists) is an error. **Abstract classes** can't be instantiated and may declare
+      **abstract members** subclasses must implement. **`implements`** checks a class against an interface.
+      ```
+
+      ```ts-run
+      interface Notifier { send(to: string, message: string): Promise<string> }
+
+      abstract class BaseNotifier implements Notifier {
+        protected sent = 0;
+        protected abstract channel: string;
+        protected abstract deliver(to: string, message: string): Promise<void>;
+
+        async send(to: string, message: string): Promise<string> {     // template method
+          if (!message.trim()) throw new Error("empty message");
+          await this.deliver(to, message);
+          this.sent += 1;
+          return `${this.channel} #${this.sent} → ${to}`;
+        }
+      }
+
+      class EmailNotifier extends BaseNotifier {
+        protected channel = "email";
+        protected override async deliver(to: string, message: string) { /* call SES / SendGrid here */ }
+      }
+      class SmsNotifier extends BaseNotifier {
+        protected channel = "sms";
+        protected override async deliver(to: string, message: string) {
+          if (message.length > 160) throw new Error("SMS too long");
+        }
+      }
+
+      const notifiers: Notifier[] = [new EmailNotifier(), new SmsNotifier()];
+      for (const n of notifiers) console.log(await n.send("+911234567890", "Your OTP is 4821"));
+      const base = new BaseNotifier();                            // ❌ Error: cannot create an instance of an abstract class
+      ```
+
+      ```example
+      **Framework base classes.** Angular components implement lifecycle interfaces (`implements OnInit`), NestJS
+      guards implement `CanActivate`, and older React used `class extends React.Component`. Notification and storage
+      systems often use an abstract base (template method pattern) with provider-specific subclasses — exactly the
+      shape above.
+      ```
+
+      ```recognize
+      Favour **composition over inheritance**: deep hierarchies get brittle. One level of abstract base + concrete
+      subclasses (or just an interface + several implementations) covers most real needs.
+      ```
+
+      ```check
+      Q: With noImplicitOverride on, what happens if a subclass redefines a parent method without `override`?
+      - Nothing
+      * A compile error asking for the override modifier
+      - A runtime error
+      - The parent method is used
+      > It makes overriding intentional and checked.
+      ```
+
+    quiz:
+      - q: "`super(args)` in a subclass constructor..."
+        options: ["Is optional", "Calls the parent constructor (required before using this)", "Creates a copy", "Is static"]
+        answer: 1
+        explain: "Required first."
+      - q: "An abstract class..."
+        options: ["Can be instantiated", "Cannot be instantiated directly", "Has no methods", "Is an interface"]
+        answer: 1
+        explain: "Base only."
+      - q: "An abstract method..."
+        options: ["Has a body", "Must be implemented by concrete subclasses", "Is static", "Is private"]
+        answer: 1
+        explain: "Contract."
+      - q: "`implements Notifier` ..."
+        options: ["Inherits code", "Checks the class has the interface's members", "Creates an interface", "Is runtime code"]
+        answer: 1
+        explain: "Shape check."
+      - q: "The override keyword helps when..."
+        options: ["Speeding up", "A parent method is renamed — the subclass then errors", "Making methods private", "Never"]
+        answer: 1
+        explain: "Refactor safety."
+      - q: "Can a class implement multiple interfaces?"
+        options: ["No", "Yes", "Only two", "Only abstract classes"]
+        answer: 1
+        explain: "implements A, B."
+      - q: "Can a class extend multiple classes?"
+        options: ["Yes", "No — single inheritance (use mixins/composition)", "With implements", "Only abstract"]
+        answer: 1
+        explain: "One parent."
+      - q: "Template method pattern..."
+        options: ["Uses templates", "Base class defines the algorithm, subclasses fill steps", "Is generics", "Is a decorator"]
+        answer: 1
+        explain: "send() + deliver()."
+      - q: "\"Composition over inheritance\" means..."
+        options: ["Never use classes", "Prefer combining small objects/functions to deep class hierarchies", "Always inherit", "Use mixins only"]
+        answer: 1
+        explain: "Flexibility."
+      - q: "Angular's `implements OnInit` ..."
+        options: ["Is required at runtime", "Is a compile-time check that ngOnInit exists", "Imports code", "Is a decorator"]
+        answer: 1
+        explain: "Interface contract."
+
+  - slug: statics-accessors-errors
+    title: "Statics, Accessors & Custom Errors"
+    summary: Static members and factory methods, getters and setters with validation, and Error subclasses with typed fields.
+    minutes: 18
+    content: |
+      # Statics, accessors & custom errors ⚙️
+
+      ```definition
+      **Static members** belong to the class itself (`Money.zero()`, `Config.defaults`) — useful for factories and
+      constants. **Accessors** (`get`/`set`) expose computed or validated properties. **Custom errors** extend
+      `Error` with a `name` and typed extra fields, so `catch` blocks can use `instanceof` and read structured data.
+      ```
+
+      ```ts-run
+      class Money {
+        private constructor(readonly cents: number, readonly currency: "USD" | "EUR") {}   // force factories
+        static of(amount: number, currency: "USD" | "EUR"): Money { return new Money(Math.round(amount * 100), currency); }
+        static zero(currency: "USD" | "EUR") { return new Money(0, currency); }
+        add(other: Money): Money {
+          if (other.currency !== this.currency) throw new CurrencyMismatchError(this.currency, other.currency);
+          return new Money(this.cents + other.cents, this.currency);
+        }
+        get formatted() { return `${this.currency} ${(this.cents / 100).toFixed(2)}`; }
+      }
+
+      class CurrencyMismatchError extends Error {
+        override name = "CurrencyMismatchError";
+        constructor(readonly expected: string, readonly received: string) {
+          super(`expected ${expected}, received ${received}`);
+        }
+      }
+
+      const total = Money.of(19.99, "USD").add(Money.of(5, "USD"));
+      console.log(total.formatted);
+      try {
+        total.add(Money.of(1, "EUR"));
+      } catch (e) {
+        if (e instanceof CurrencyMismatchError) console.log(e.name, e.expected, "→", e.received);
+      }
+      new Money(1, "USD");                         // ❌ Error: constructor is private — use Money.of
+      ```
+
+      ```example
+      **Error classes in SDKs.** Stripe's SDK throws `StripeCardError`, `StripeRateLimitError`, etc.; AWS SDK v3 throws
+      service-specific exceptions like `NoSuchKey`. Callers branch with `instanceof` and read typed fields (`error.code`,
+      `error.statusCode`). A private constructor + static factories (`Temporal.Now`, `Money.of`) enforce valid creation.
+      ```
+
+      ```check
+      Q: Why make a constructor private and offer `static of(...)`?
+      - Performance
+      * To control and validate how instances are created
+      - Required for getters
+      - To make the class abstract
+      > Factories can normalise input and return cached/derived instances.
+      ```
+
+    quiz:
+      - q: "A static method is called on..."
+        options: ["Instances", "The class itself", "Prototypes only", "Interfaces"]
+        answer: 1
+        explain: "Class.method()."
+      - q: "A private constructor means..."
+        options: ["No instances ever", "Instances can only be created inside the class (e.g. by static factories)", "Abstract class", "Singleton automatically"]
+        answer: 1
+        explain: "Controlled creation."
+      - q: "A getter without a setter makes the property..."
+        options: ["Writable", "Read-only from outside", "Static", "Private"]
+        answer: 1
+        explain: "No assignment."
+      - q: "Custom errors should set..."
+        options: ["Nothing", "A name (and typed extra fields)", "A random id", "process.exit"]
+        answer: 1
+        explain: "Identifiable."
+      - q: "`e instanceof CurrencyMismatchError` in catch..."
+        options: ["Always false", "Narrows e to that class", "Throws", "Is invalid"]
+        answer: 1
+        explain: "Class narrowing."
+      - q: "Stripe's SDK error classes let callers..."
+        options: ["Ignore errors", "Branch by error type and read typed fields", "Retry automatically", "Log keys"]
+        answer: 1
+        explain: "Structured errors."
+      - q: "`override name = 'X'` in an Error subclass overrides..."
+        options: ["message", "Error.prototype.name", "stack", "cause"]
+        answer: 1
+        explain: "Property override."
+      - q: "Setters are useful for..."
+        options: ["Validation or derived updates when a property is assigned", "Performance", "Privacy", "Static fields"]
+        answer: 0
+        explain: "Validated writes."
+      - q: "Static readonly constants are good for..."
+        options: ["Per-instance data", "Class-wide configuration values", "Secrets", "Mutable state"]
+        answer: 1
+        explain: "Shared constants."
+      - q: "Money stored as integer cents in the class avoids..."
+        options: ["Classes", "Floating-point rounding errors", "Currency", "Getters"]
+        answer: 1
+        explain: "Exact arithmetic."
+
+  - slug: classes-vs-functions
+    title: "Classes vs Functions & Objects"
+    summary: When classes shine (stateful resources, SDK clients, errors), when functions and plain objects are simpler, and how both look in modern React and Node code.
+    minutes: 16
+    content: |
+      # Classes vs functions & objects ⚖️
+
+      ```definition
+      Use **classes** when you need **long-lived state plus behaviour** (connection pools, SDK clients, caches),
+      **inheritance-based frameworks**, or **`instanceof`** (errors). Use **functions and plain objects** for data
+      transformations, React components and most business logic — they're easier to test, tree-shake and serialise.
+      ```
+
+      ```ts-run
+      // Function + closure version of a counter-cache: no `this`, nothing to bind
+      function createRateLimiter(limit: number, windowMs: number) {
+        const hits = new Map<string, number[]>();
+        return {
+          allow(key: string, now = Date.now()): boolean {
+            const recent = (hits.get(key) ?? []).filter((t) => t > now - windowMs);
+            if (recent.length >= limit) { hits.set(key, recent); return false; }
+            hits.set(key, [...recent, now]);
+            return true;
+          },
+        };
+      }
+      type RateLimiter = ReturnType<typeof createRateLimiter>;     // derive the type from the factory
+
+      const limiter: RateLimiter = createRateLimiter(2, 1_000);
+      console.log([1, 2, 3].map((i) => limiter.allow("user-1", i)));   // [true, true, false]
+      ```
+
+      | Good fit for a class | Good fit for functions/objects |
+      |---|---|
+      | SDK/API clients with config + many methods | data transformation, validation, formatting |
+      | resources with lifecycle (`connect()`/`close()`) | React components and hooks |
+      | custom error types (`instanceof`) | reducers, selectors, utilities |
+      | frameworks built on classes (Angular, NestJS) | anything you'll serialise to JSON |
+
+      ```example
+      **React moved away from classes; NestJS embraced them.** React's function components and hooks replaced class
+      components for UI. Meanwhile NestJS and Angular use classes plus decorators for dependency injection. Both are
+      idiomatic in their ecosystems — the lesson is to follow the platform's grain.
+      ```
+
+      ```check
+      Q: You need a pure function that converts an API order into a display model. Class or function?
+      - Class with a static method
+      * A plain function
+      - Abstract class
+      - Singleton
+      > Stateless transformations don't need classes.
+      ```
+
+    quiz:
+      - q: "Classes are a good fit for..."
+        options: ["Pure formatting helpers", "Stateful clients/resources with behaviour", "JSON data", "React UI today"]
+        answer: 1
+        explain: "State + behaviour."
+      - q: "Plain functions are easier to..."
+        options: ["Make slow", "Test and tree-shake", "Inherit", "Serialise with methods"]
+        answer: 1
+        explain: "Simple units."
+      - q: "`ReturnType<typeof createRateLimiter>` gives..."
+        options: ["A class", "The type of the object the factory returns", "A promise", "any"]
+        answer: 1
+        explain: "Derived type."
+      - q: "Closures can hold private state without..."
+        options: ["Variables", "Classes or #fields", "Functions", "Maps"]
+        answer: 1
+        explain: "Factory pattern."
+      - q: "Modern React components are mostly..."
+        options: ["Classes", "Functions with hooks", "Abstract classes", "Mixins"]
+        answer: 1
+        explain: "Since hooks."
+      - q: "NestJS uses classes with..."
+        options: ["Hooks", "Decorators for dependency injection", "JSX", "Enums only"]
+        answer: 1
+        explain: "DI framework."
+      - q: "Class instances serialised with JSON.stringify lose..."
+        options: ["Fields", "Methods and the prototype", "Strings", "Numbers"]
+        answer: 1
+        explain: "Data only."
+      - q: "Custom errors are classes because..."
+        options: ["Errors must be", "instanceof narrowing and stack traces work naturally", "Faster", "No reason"]
+        answer: 1
+        explain: "instanceof."
+      - q: "'Follow the platform's grain' means..."
+        options: ["Always classes", "Use the idioms of your framework/ecosystem", "Always functions", "Mix randomly"]
+        answer: 1
+        explain: "Consistency."
+      - q: "A rate limiter built with a closure..."
+        options: ["Can't keep state", "Keeps state in the closure, no this binding issues", "Needs a class", "Leaks memory always"]
+        answer: 1
+        explain: "Closure state."
+
+project:
+  title: "Bank Accounts"
+  summary: Build an abstract Account with truly private balance, checked overrides, checking/savings subclasses, a custom error class and a Bank that transfers atomically.
+  deliverable: Upload `bank.ts`.
+  entrypoint: bank.ts
+  pass_mark: 70
+  starter: |
+    // bank.ts — implement the classes described below. Amounts are integer cents.
+
+    // export type Transaction = { kind: "deposit" | "withdrawal" | "interest"; amountCents: number; balanceAfter: number }
+
+    // export class InsufficientFundsError extends Error — name "InsufficientFundsError", readonly `requested` and
+    // `available` (numbers), message "Insufficient funds: requested <r>, available <a>".
+
+    // export abstract class Account
+    //   constructor(id: string, owner: string, openingCents = 0) — `id` and `owner` are public readonly.
+    //   The balance is stored in an ECMAScript #private field; expose it with a `balance` getter (no setter).
+    //   protected abstract maxWithdrawal(): number — how much can be withdrawn right now.
+    //   deposit(amountCents): void — amount must be a positive integer (RangeError otherwise).
+    //   withdraw(amountCents): void — positive integer; if amount > maxWithdrawal() throw InsufficientFundsError
+    //     (available = maxWithdrawal()); otherwise subtract.
+    //   protected record(kind, amountCents) — subclasses may use it (e.g. interest).
+    //   statement(): readonly Transaction[] — every change in order (opening balance not included).
+
+    // export class CheckingAccount extends Account — constructor(id, owner, openingCents = 0, overdraftLimitCents = 0);
+    //   override maxWithdrawal() = balance + overdraftLimitCents.
+
+    // export class SavingsAccount extends Account — override maxWithdrawal() = balance (never negative);
+    //   applyInterest(ratePercent): number — adds round(balance * rate / 100) as an "interest" transaction and returns it.
+
+    // export class Bank
+    //   open(kind: "checking" | "savings", owner: string, openingCents = 0, overdraftLimitCents = 0): Account
+    //     ids are "ACC-0001", "ACC-0002", … in order.
+    //   get(id: string): Account | undefined
+    //   transfer(fromId, toId, amountCents): void — throws Error("Unknown account: <id>") for missing accounts; if the
+    //     withdrawal fails, nothing changes (the error propagates).
+    //   totalDeposits(): number — sum of all balances.
+  brief: |
+    ## 🏦 The mission
+
+    Use classes properly: an abstract base with truly private state, checked overrides, subclasses, a custom
+    error and a service class.
+
+    ```ts
+    const bank = new Bank();
+    const ana = bank.open("checking", "Ana", 10_000, 5_000);   // ACC-0001 with a $50 overdraft
+    const sav = bank.open("savings", "Ana", 0);                // ACC-0002
+    bank.transfer(ana.id, sav.id, 12_000);                     // allowed thanks to the overdraft
+    (sav as SavingsAccount).applyInterest(2);                  // 240
+    ana.withdraw(10_000);                                      // InsufficientFundsError
+    ```
+
+    **Type-level tests:** `new Account(...)` must fail (abstract), `account.balance = …` must fail, the protected and
+    `#` members must be inaccessible, `statement()` must be readonly, `open("crypto", …)` must fail, and the error's
+    fields must be typed numbers. A static check requires `abstract class`, an `override` keyword and a `#` field.
+    Pass mark **70**.
+  criteria:
+    - id: types
+      title: "Abstract classes, visibility, readonly results"
+      type: tsc
+      category: Types
+      points: 25
+      files: [bank.ts]
+      tests: |
+        import { Account, CheckingAccount, SavingsAccount, Bank, InsufficientFundsError, type Transaction } from "@submission/bank";
+        // @ts-expect-error — abstract
+        new Account("x", "y");
+        const c = new CheckingAccount("A", "Ana", 100, 50);
+        const s = new SavingsAccount("B", "Ben");
+        const bal: number = c.balance;
+        // @ts-expect-error — no setter
+        c.balance = 5;
+        // @ts-expect-error — protected
+        c.maxWithdrawal();
+        // @ts-expect-error — readonly id
+        c.id = "Z";
+        const st: readonly Transaction[] = c.statement();
+        // @ts-expect-error — statement is readonly
+        c.statement().push({ kind: "deposit", amountCents: 1, balanceAfter: 1 });
+        const interest: number = s.applyInterest(1);
+        const bank = new Bank();
+        const acc: Account = bank.open("savings", "Ana");
+        // @ts-expect-error — only checking or savings
+        bank.open("crypto", "Ana");
+        const found: Account | undefined = bank.get("ACC-0001");
+        const err = new InsufficientFundsError(10, 5);
+        const r: number = err.requested;
+        const a: number = err.available;
+        const e: Error = err;
+        export { bal, st, interest, acc, found, r, a, e };
+    - id: structure
+      title: "Uses abstract class, override and an ECMAScript #private field"
+      type: static
+      category: Types
+      file: bank.ts
+      points: 5
+      patterns: ['export\s+abstract\s+class\s+Account', '\boverride\b', '#\w+']
+      not_patterns: ['(?<![\w$])any(?![\w$])']
+    - id: accounts
+      title: "Deposits, withdrawals, overdraft and statements"
+      type: vitest
+      lang: ts
+      category: Behaviour
+      points: 25
+      tests: |
+        import { CheckingAccount, SavingsAccount, InsufficientFundsError } from "@submission/bank";
+        test("checking with overdraft", () => {
+          const c = new CheckingAccount("A", "Ana", 10_000, 5_000);
+          c.deposit(2_500);
+          c.withdraw(15_000);
+          expect(c.balance).toBe(-2_500);
+          expect(() => c.withdraw(2_501)).toThrow(InsufficientFundsError);
+          try { c.withdraw(3_000); } catch (e) {
+            expect(e).toBeInstanceOf(InsufficientFundsError);
+            const err = e as InsufficientFundsError;
+            expect([err.requested, err.available, err.name]).toEqual([3_000, 2_500, "InsufficientFundsError"]);
+            expect(err.message).toBe("Insufficient funds: requested 3000, available 2500");
+          }
+          expect(c.statement()).toEqual([
+            { kind: "deposit", amountCents: 2_500, balanceAfter: 12_500 },
+            { kind: "withdrawal", amountCents: 15_000, balanceAfter: -2_500 },
+          ]);
+        });
+        test("validation and privacy", () => {
+          const s = new SavingsAccount("S", "Sam", 1_000);
+          for (const bad of [0, -5, 1.5]) {
+            expect(() => s.deposit(bad)).toThrow(RangeError);
+            expect(() => s.withdraw(bad)).toThrow(RangeError);
+          }
+          expect(() => s.withdraw(1_001)).toThrow(InsufficientFundsError);
+          expect(s.balance).toBe(1_000);
+          expect(JSON.stringify(s)).not.toContain("1000");
+          expect(Object.keys(s)).not.toContain("balance");
+        });
+    - id: savings
+      title: "Savings interest"
+      type: vitest
+      lang: ts
+      category: Behaviour
+      points: 15
+      tests: |
+        import { SavingsAccount } from "@submission/bank";
+        test("interest", () => {
+          const s = new SavingsAccount("S", "Sam", 12_345);
+          expect(s.applyInterest(2)).toBe(247);
+          expect(s.balance).toBe(12_592);
+          expect(s.statement().at(-1)).toEqual({ kind: "interest", amountCents: 247, balanceAfter: 12_592 });
+        });
+    - id: bank
+      title: "Bank: ids, lookup, atomic transfers, totals"
+      type: vitest
+      lang: ts
+      category: Behaviour
+      points: 30
+      tests: |
+        import { Bank, CheckingAccount, SavingsAccount, InsufficientFundsError } from "@submission/bank";
+        test("bank", () => {
+          const bank = new Bank();
+          const a = bank.open("checking", "Ana", 10_000, 5_000);
+          const s = bank.open("savings", "Ana");
+          expect([a.id, s.id]).toEqual(["ACC-0001", "ACC-0002"]);
+          expect(a).toBeInstanceOf(CheckingAccount);
+          expect(s).toBeInstanceOf(SavingsAccount);
+          expect(bank.get("ACC-0002")).toBe(s);
+          expect(bank.get("ACC-9999")).toBeUndefined();
+          bank.transfer(a.id, s.id, 12_000);
+          expect([a.balance, s.balance]).toEqual([-2_000, 12_000]);
+          expect(() => bank.transfer(s.id, a.id, 20_000)).toThrow(InsufficientFundsError);
+          expect([a.balance, s.balance]).toEqual([-2_000, 12_000]);
+          expect(s.statement()).toHaveLength(1);
+          expect(() => bank.transfer("ACC-0001", "ACC-0404", 1)).toThrow("Unknown account: ACC-0404");
+          expect(a.balance).toBe(-2_000);
+          expect(bank.totalDeposits()).toBe(10_000);
+        });

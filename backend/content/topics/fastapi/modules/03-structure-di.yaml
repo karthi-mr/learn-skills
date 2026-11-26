@@ -1,0 +1,1256 @@
+slug: structure-di
+title: Structure & Dependency Injection
+subtitle: APIRouter, Depends, settings and a layout that scales
+icon: layers
+color: "#ff8a3d"
+description: >
+  Grow beyond a single file. Master FastAPI's dependency injection system, split your app
+  with APIRouter, configure it with typed settings, and organise code into layers that stay
+  clean as the project grows.
+outcomes:
+  - Write function, class and yield dependencies and reuse them with Annotated aliases
+  - Build parametrised dependencies, factories and router/app-level dependencies
+  - Split routes into APIRouter modules with prefixes, tags and versioning
+  - Configure apps with pydantic-settings, .env files and secrets
+  - Organise code into routers, schemas, services and repositories with an app factory
+
+sections:
+  - slug: dependency-injection
+    title: Dependency Injection Basics
+    summary: Depends, class dependencies, yield, sub-dependencies and global dependencies.
+    minutes: 22
+    content: |
+      # Dependency Injection 💉
+
+      **Dependency Injection (DI)** = *"my function needs X; framework, please give it to me."*
+      FastAPI's DI system is one of its superpowers: shared logic (auth, DB sessions, pagination,
+      settings) is written once and *declared* wherever it is needed.
+
+      ## A first dependency
+
+      ```python
+      from typing import Annotated
+      from fastapi import Depends, FastAPI
+
+      app = FastAPI()
+
+      def pagination(skip: int = 0, limit: int = 10):
+          return {"skip": skip, "limit": limit}
+
+      @app.get("/items")
+      def items(page: Annotated[dict, Depends(pagination)]):
+          return page
+
+      @app.get("/users")
+      def users(page: Annotated[dict, Depends(pagination)]):
+          return page
+      ```
+
+      The dependency's own parameters (`skip`, `limit`) become query parameters of every endpoint
+      that uses it — and show up in the docs. Write once, reuse everywhere.
+
+      ```steps
+      ## 1. Request arrives
+      `GET /items?skip=5`
+      ## 2. FastAPI resolves dependencies
+      It sees `Depends(pagination)`, reads `skip` & `limit` from the request, and calls `pagination(5, 10)`.
+      ## 3. Result is injected
+      The return value is passed as `page` into your endpoint.
+      ## 4. Cached per request
+      If several dependencies need the same sub-dependency, it runs only once per request.
+      ```
+
+      ## Type aliases keep things DRY
+
+      ```python
+      Pagination = Annotated[dict, Depends(pagination)]
+
+      @app.get("/items")
+      def items(page: Pagination): ...
+      ```
+
+      ## Class dependencies
+
+      Any *callable* works — including classes:
+
+      ```python
+      class CommonQuery:
+          def __init__(self, q: str | None = None, skip: int = 0, limit: int = 10):
+              self.q, self.skip, self.limit = q, skip, limit
+
+      @app.get("/search")
+      def search(params: Annotated[CommonQuery, Depends()]):   # Depends() = Depends(CommonQuery)
+          return {"q": params.q, "limit": params.limit}
+      ```
+
+      ## Dependencies that guard routes 🔐
+
+      ```python
+      from fastapi import Header, HTTPException
+
+      API_KEY = "secret-key-123"
+
+      def require_api_key(x_api_key: Annotated[str | None, Header()] = None):
+          if x_api_key != API_KEY:
+              raise HTTPException(status_code=401, detail="Invalid or missing API key")
+
+      @app.post("/notes", dependencies=[Depends(require_api_key)])
+      def create_note(): ...
+      ```
+
+      `dependencies=[...]` runs the dependency without injecting its value — perfect for checks.
+
+      ```playground
+      POST /notes
+      X-API-Key: secret-key-123
+      {"title": "DI is neat"}
+      ---
+      from typing import Annotated
+      from fastapi import Depends, FastAPI, Header, HTTPException
+      from pydantic import BaseModel
+
+      app = FastAPI()
+      API_KEY = "secret-key-123"
+
+      def require_api_key(x_api_key: Annotated[str | None, Header()] = None):
+          if x_api_key != API_KEY:
+              raise HTTPException(status_code=401, detail="Invalid or missing API key")
+
+      class NoteIn(BaseModel):
+          title: str
+
+      @app.post("/notes", status_code=201, dependencies=[Depends(require_api_key)])
+      def create_note(note: NoteIn):
+          return {"id": 1, **note.model_dump()}
+      ```
+
+      ```tip
+      Delete the `X-API-Key` line in the request and run again → 401. Note how the header
+      `X-API-Key` maps to the parameter `x_api_key` (underscores ↔ hyphens, case-insensitive).
+      ```
+
+      ## Sub-dependencies
+
+      Dependencies can depend on other dependencies — FastAPI builds the whole graph:
+
+      ```python
+      def get_token(authorization: Annotated[str, Header()]): ...
+      def get_user(token: Annotated[str, Depends(get_token)]): ...
+      def get_admin(user: Annotated[User, Depends(get_user)]): ...
+      ```
+
+      ## `yield` dependencies — setup & teardown
+
+      ```python
+      def get_db():
+          db = SessionLocal()
+          try:
+              yield db          # value injected into the endpoint
+          finally:
+              db.close()        # runs after the response is sent
+      ```
+
+      This is how you safely open/close DB sessions, files, or locks (module 4 uses it heavily).
+
+      ## Global dependencies
+
+      ```python
+      app = FastAPI(dependencies=[Depends(verify_tenant)])     # every route
+      router = APIRouter(dependencies=[Depends(require_api_key)])  # every route in router
+      ```
+
+      ## Overriding dependencies (for tests)
+
+      ```python
+      app.dependency_overrides[get_db] = get_test_db
+      ```
+
+      ```check
+      Q: A dependency only checks a header and returns nothing. How do you attach it?
+      - As a parameter with a type
+      * dependencies=[Depends(check)] on the decorator
+      - With @app.middleware
+      - Call it at the top of the function
+      > dependencies=[...] runs it without needing a parameter for its (unused) result.
+      ```
+
+      ```flashcards
+      Depends(fn) :: Ask FastAPI to call fn and inject its result
+      Depends() :: Shortcut that uses the annotated class as the dependency
+      dependencies=[...] :: Run dependencies for side effects/checks only
+      yield dependency :: Code after yield runs as teardown after the response
+      dependency_overrides :: Swap a dependency, e.g. a fake DB in tests
+      ```
+
+    quiz:
+      - q: "What does `Depends(get_db)` tell FastAPI?"
+        options: ["Import get_db", "Call get_db and inject its result into this parameter", "Cache the database forever", "Run get_db at startup only"]
+        answer: 1
+        explain: "That's dependency injection."
+      - q: "Where do a dependency's own parameters (e.g. skip, limit) come from?"
+        options: ["They must be hard-coded", "From the request, exactly like endpoint parameters", "From environment variables", "From the database"]
+        answer: 1
+        explain: "Dependencies are resolved like path operations."
+      - q: "What does `params: Annotated[CommonQuery, Depends()]` do?"
+        options: ["Nothing", "Uses the CommonQuery class itself as the dependency", "Raises an error", "Creates a global singleton"]
+        answer: 1
+        explain: "Depends() with no args uses the annotated type."
+      - q: "In a yield dependency, when does the code after `yield` run?"
+        options: ["Before the endpoint", "After the response has been produced (teardown)", "Never", "At server shutdown"]
+        answer: 1
+        explain: "It's cleanup code, e.g. db.close()."
+      - q: "How many times does a shared sub-dependency run within one request by default?"
+        options: ["Once (cached per request)", "Once per usage", "Once per server", "Never"]
+        answer: 0
+        explain: "Results are cached per request unless use_cache=False."
+      - q: "How do you apply a dependency to every route of an app?"
+        options: ["FastAPI(dependencies=[Depends(fn)])", "@app.all", "app.global_depends(fn)", "Not possible"]
+        answer: 0
+        explain: "Global dependencies can be passed to FastAPI() or APIRouter()."
+      - q: "Which header does parameter `x_api_key: Annotated[str, Header()]` read?"
+        options: ["x_api_key", "X-API-Key (case-insensitive)", "Authorization", "api"]
+        answer: 1
+        explain: "Underscores are converted to hyphens."
+      - q: "What is `app.dependency_overrides` mainly used for?"
+        options: ["Speeding up production", "Replacing dependencies in tests", "Logging", "Versioning"]
+        answer: 1
+        explain: "Swap real dependencies with fakes during testing."
+      - q: "Can a dependency raise HTTPException to stop the request?"
+        options: ["No", "Yes", "Only async ones", "Only class dependencies"]
+        answer: 1
+        explain: "That's exactly how auth guards work."
+      - q: "Which callables can be dependencies?"
+        options: ["Only functions", "Only classes", "Functions, async functions and classes (any callable)", "Only lambdas"]
+        answer: 2
+        explain: "Anything callable whose parameters FastAPI can resolve."
+
+  - slug: advanced-dependencies
+    title: Advanced Dependencies
+    summary: Callable classes, factories, yield lifecycles, caching and service injection.
+    minutes: 22
+    content: |
+      # Advanced dependencies 🧩
+
+      You know `Depends(fn)`. Now let's use DI the way large FastAPI codebases do.
+
+      ## 1. The dependency graph and per-request caching
+
+      FastAPI builds a **graph** of everything an endpoint needs and resolves it before calling it.
+      If two dependencies need the same sub-dependency, it runs **once per request** and the result
+      is shared:
+
+      ```python
+      def get_db(): ...
+      def get_user_repo(db = Depends(get_db)): ...
+      def get_order_repo(db = Depends(get_db)): ...     # same db object as above!
+
+      @app.get("/dashboard")
+      def dashboard(users = Depends(get_user_repo), orders = Depends(get_order_repo)): ...
+      ```
+
+      Need a fresh value each time (e.g. a random nonce)? `Depends(fn, use_cache=False)`.
+
+      ## 2. Callable class instances — parametrised dependencies
+
+      A class with `__call__` lets you configure a dependency **once** and reuse it with different
+      settings:
+
+      ```python
+      class RequireRole:
+          def __init__(self, *roles: str):
+              self.roles = set(roles)
+
+          def __call__(self, x_role: Annotated[str, Header()] = "guest"):
+              if x_role not in self.roles:
+                  raise HTTPException(403, f"Requires one of {sorted(self.roles)}")
+              return x_role
+
+      admin_only = RequireRole("admin")
+      staff = RequireRole("admin", "editor")
+
+      @app.delete("/posts/{id}", dependencies=[Depends(admin_only)])
+      def delete_post(id: int): ...
+
+      @app.put("/posts/{id}", dependencies=[Depends(staff)])
+      def edit_post(id: int): ...
+      ```
+
+      FastAPI sees the *instance* is callable and resolves `__call__`'s parameters (the header).
+
+      ## 3. Dependency factories
+
+      The functional equivalent — a function that **returns** a dependency:
+
+      ```python
+      def paginate(max_limit: int = 100):
+          def dependency(skip: int = 0, limit: int = 20):
+              if limit > max_limit:
+                  raise HTTPException(400, f"limit must be ≤ {max_limit}")
+              return {"skip": skip, "limit": limit}
+          return dependency
+
+      @app.get("/logs")
+      def logs(page: Annotated[dict, Depends(paginate(max_limit=500))]): ...
+      ```
+
+      ## 4. `yield` dependencies in depth
+
+      ```python
+      def get_session():
+          session = SessionLocal()
+          try:
+              yield session          # ← endpoint runs here
+              session.commit()       # success: commit
+          except Exception:
+              session.rollback()     # endpoint raised: roll back
+              raise                  # ALWAYS re-raise, or the error is swallowed
+          finally:
+              session.close()        # always clean up
+      ```
+
+      ```steps
+      ## Setup
+      Code before `yield` runs before the endpoint.
+      ## Endpoint
+      Receives the yielded value.
+      ## Exception path
+      If the endpoint raises, the exception is thrown *into* the dependency at the `yield` — your `except` sees it.
+      ## Teardown
+      `finally` runs after the response is produced. Nested yield dependencies tear down in reverse order (last opened, first closed).
+      ```
+
+      ```playground
+      GET /order
+      ---
+      from typing import Annotated
+      from fastapi import Depends, FastAPI
+
+      app = FastAPI()
+      LOG: list[str] = []
+
+      def outer():
+          LOG.append("outer: setup")
+          yield "outer-resource"
+          LOG.append("outer: teardown")
+
+      def inner(o: Annotated[str, Depends(outer)]):
+          LOG.append("inner: setup")
+          yield f"inner-using-{o}"
+          LOG.append("inner: teardown")
+
+      @app.get("/run")
+      def run(i: Annotated[str, Depends(inner)]):
+          LOG.append(f"endpoint got {i}")
+          return {"ok": True}
+
+      @app.get("/order")
+      def order():
+          from fastapi.testclient import TestClient
+          LOG.clear()
+          TestClient(app).get("/run")
+          return LOG
+      ```
+
+      ```tip
+      The result shows the exact lifecycle: setups outer → inner, the endpoint, then teardowns
+      in **reverse** order (inner first).
+      ```
+
+      ## 5. Injecting services, not just values
+
+      Dependencies can build whole objects. This keeps endpoints tiny and makes swapping
+      implementations (in tests!) trivial:
+
+      ```python
+      class BookmarkService:
+          def __init__(self, repo: BookmarkRepository):
+              self.repo = repo
+          def create(self, data: BookmarkIn) -> Bookmark: ...
+
+      def get_bookmark_service(db: DbSession) -> BookmarkService:
+          return BookmarkService(BookmarkRepository(db))
+
+      BookmarkSvc = Annotated[BookmarkService, Depends(get_bookmark_service)]
+
+      @router.post("", status_code=201)
+      def create(data: BookmarkIn, svc: BookmarkSvc):
+          return svc.create(data)
+      ```
+
+      ## 6. Where dependencies can be attached
+
+      | Level | Syntax | Runs for |
+      |---|---|---|
+      | Parameter | `x: Annotated[T, Depends(fn)]` | that endpoint, value injected |
+      | Decorator | `@app.get(..., dependencies=[Depends(fn)])` | that endpoint, value ignored |
+      | Router | `APIRouter(dependencies=[...])` / `include_router(..., dependencies=[...])` | every route in the router |
+      | App | `FastAPI(dependencies=[...])` | every route |
+
+      ```check
+      Q: Two dependencies of one endpoint both depend on get_db. How many sessions are created for one request?
+      * One — results are cached per request
+      - Two
+      - One per server
+      - Zero
+      > Sub-dependencies are cached within a request unless use_cache=False.
+      ```
+
+      ```warning
+      Don't put heavy global state in dependencies that run per request (e.g. loading an ML model).
+      Create it once at startup (lifespan, module 8) and have the dependency *return* it.
+      ```
+
+      ```flashcards
+      use_cache=False :: Run the dependency again even if already resolved in this request
+      __call__ dependency :: Configured class instance used as a parametrised dependency
+      Dependency factory :: Function returning a dependency, e.g. paginate(max_limit=500)
+      yield + except + raise :: Roll back on errors without swallowing them
+      Service injection :: Dependencies that build service objects for endpoints
+      ```
+
+    quiz:
+      - q: "Within one request, a sub-dependency used by two dependencies runs..."
+        options: ["Twice", "Once — the result is cached for the request", "Never", "Once per server lifetime"]
+        answer: 1
+        explain: "Per-request caching is the default."
+      - q: "How do you force a dependency to run again in the same request?"
+        options: ["Depends(fn, use_cache=False)", "Depends(fn, fresh=True)", "Call it twice", "Use a lambda"]
+        answer: 0
+        explain: "use_cache=False disables the cache."
+      - q: "What makes `RequireRole('admin')` usable in `Depends(...)`?"
+        options: ["It inherits from BaseModel", "The instance defines __call__, whose parameters FastAPI resolves", "It is a global", "It is async"]
+        answer: 1
+        explain: "Any callable works, including configured instances."
+      - q: "What is a dependency factory?"
+        options: ["A class producing DB sessions only", "A function that returns a dependency, allowing configuration", "A pytest fixture", "A middleware"]
+        answer: 1
+        explain: "e.g. paginate(max_limit=500) returns the real dependency."
+      - q: "In a yield dependency, what must you do after catching an exception from the endpoint?"
+        options: ["Return None", "Re-raise it (after cleanup like rollback)", "Ignore it", "Log and continue"]
+        answer: 1
+        explain: "Swallowing the exception hides errors and produces wrong responses."
+      - q: "In which order do nested yield dependencies tear down?"
+        options: ["Same order as setup", "Reverse order — last set up, first torn down", "Random", "In parallel"]
+        answer: 1
+        explain: "Like a stack of context managers."
+      - q: "Why inject a service object instead of calling functions directly in the route?"
+        options: ["It is required", "Keeps routes thin and lets tests swap implementations", "It's faster", "To avoid Pydantic"]
+        answer: 1
+        explain: "DI makes swapping and testing easy."
+      - q: "Where should an expensive ML model be loaded?"
+        options: ["In a dependency that runs per request", "Once at startup (lifespan), then returned by a dependency", "In every endpoint", "In the client"]
+        answer: 1
+        explain: "Per-request loading would be extremely slow."
+      - q: "`include_router(router, dependencies=[Depends(auth)])` applies auth to..."
+        options: ["Only the first route", "Every route in that router", "The whole app", "Nothing"]
+        answer: 1
+        explain: "Router-level dependencies apply to all its routes."
+      - q: "`dependencies=[Depends(check)]` on a decorator differs from a parameter because..."
+        options: ["It doesn't run", "It runs, but its return value isn't injected", "It runs after the endpoint", "It's async only"]
+        answer: 1
+        explain: "Use it for checks/side effects."
+
+  - slug: bigger-applications
+    title: APIRouter & Bigger Applications
+    summary: Split your app into routers, packages and layers.
+    minutes: 18
+    content: |
+      # Bigger applications 🏗️
+
+      One `main.py` with 60 endpoints is a nightmare. FastAPI's **`APIRouter`** lets you split
+      routes into modules — each is a "mini app" you plug into the main one.
+
+      ## A typical layout
+
+      ```text
+      inventory/
+      ├── app/
+      │   ├── __init__.py
+      │   ├── main.py            # creates FastAPI(), includes routers
+      │   ├── config.py          # settings
+      │   ├── dependencies.py    # shared Depends
+      │   ├── models.py          # DB models
+      │   ├── schemas.py         # Pydantic schemas
+      │   └── routers/
+      │       ├── __init__.py
+      │       ├── health.py
+      │       └── products.py
+      ├── tests/
+      │   └── test_products.py
+      ├── requirements.txt
+      └── Dockerfile
+      ```
+
+      ## A router module
+
+      ```python
+      # app/routers/products.py
+      from fastapi import APIRouter, HTTPException
+
+      router = APIRouter(prefix="/products", tags=["products"])
+
+      @router.get("")
+      def list_products(): ...
+
+      @router.get("/{product_id}")
+      def get_product(product_id: int): ...
+      ```
+
+      ## Plugging routers in
+
+      ```python
+      # app/main.py
+      from fastapi import FastAPI
+      from app.routers import health, products
+
+      app = FastAPI(title="Inventory Service")
+      app.include_router(health.router)
+      app.include_router(products.router, prefix="/api/v1")
+      # → /api/v1/products, /api/v1/products/{product_id}
+      ```
+
+      ```steps
+      ## Router prefix
+      `APIRouter(prefix="/products")` — every route in the file starts with /products.
+      ## include_router prefix
+      `include_router(router, prefix="/api/v1")` — stacks on top: versioning for free.
+      ## Tags
+      Group endpoints in /docs under a heading.
+      ## Router-level dependencies
+      `APIRouter(dependencies=[Depends(auth)])` protects a whole group.
+      ```
+
+      ```playground
+      GET /api/v1/products
+      ---
+      from fastapi import APIRouter, FastAPI
+
+      products = APIRouter(prefix="/products", tags=["products"])
+      health = APIRouter(tags=["health"])
+
+      @products.get("")
+      def list_products():
+          return [{"id": 1, "name": "Widget"}]
+
+      @health.get("/health")
+      def check():
+          return {"status": "ok"}
+
+      app = FastAPI()
+      app.include_router(health)
+      app.include_router(products, prefix="/api/v1")
+      ```
+
+      ```check
+      Q: A router has prefix="/orders" and is included with prefix="/api/v2". A route is declared as "/{id}". What is the full path?
+      - /orders/{id}
+      - /api/v2/{id}
+      * /api/v2/orders/{id}
+      - /{id}
+      > Prefixes stack: include prefix + router prefix + route path.
+      ```
+
+      ## Layers keep code testable
+
+      | Layer | Responsibility |
+      |---|---|
+      | Routers | HTTP: parse input, call services, map errors to status codes |
+      | Services | business rules ("stock can't go negative") |
+      | Repositories / CRUD | database queries |
+      | Schemas / Models | data shapes |
+
+      ```warning
+      Use **absolute imports** inside the package (`from app.config import settings`) and keep an
+      `__init__.py` in every folder, so `uvicorn app.main:app` and pytest both find modules.
+      ```
+
+      ```flashcards
+      APIRouter :: A group of routes that can be included into an app
+      prefix :: Path prefix applied to every route in a router
+      tags :: Group endpoints in the OpenAPI docs
+      include_router :: Mount a router on the app (optionally with prefix/deps)
+      app.main:app :: Import path for a package layout: module app/main.py, variable app
+      ```
+
+    quiz:
+      - q: "What is APIRouter used for?"
+        options: ["Load balancing", "Splitting routes into separate modules", "Database routing", "DNS"]
+        answer: 1
+        explain: "Routers group related path operations."
+      - q: "How do you add a router to the app?"
+        options: ["app.add(router)", "app.include_router(router)", "app.mount_router(router)", "router.attach(app)"]
+        answer: 1
+        explain: "include_router."
+      - q: "What does `tags=['products']` affect?"
+        options: ["Database indexes", "Grouping in the OpenAPI docs", "Caching", "Authentication"]
+        answer: 1
+        explain: "Tags group endpoints in /docs."
+      - q: "Router prefix '/items' + include prefix '/api' + route '/{id}' gives..."
+        options: ["/items/{id}", "/api/items/{id}", "/api/{id}", "/{id}/api/items"]
+        answer: 1
+        explain: "Prefixes concatenate."
+      - q: "How do you protect every route in a router?"
+        options: ["APIRouter(dependencies=[Depends(auth)])", "router.secure()", "@router.private", "Not possible"]
+        answer: 0
+        explain: "Router-level dependencies apply to all its routes."
+      - q: "What is the uvicorn target for app/main.py with variable app?"
+        options: ["main:app", "app.main:app", "app/main.py:app", "app:main"]
+        answer: 1
+        explain: "Dotted module path + attribute."
+      - q: "Which layer should contain the rule 'stock cannot go negative'?"
+        options: ["Dockerfile", "Service / business logic layer", "Nginx", "requirements.txt"]
+        answer: 1
+        explain: "Keep business rules out of HTTP glue."
+      - q: "Why include `__init__.py` files in package folders?"
+        options: ["Speed", "So Python treats them as packages for imports", "Required by Docker", "To store settings"]
+        answer: 1
+        explain: "Regular packages need __init__.py (and it avoids ambiguity)."
+      - q: "A common way to version an API with routers is..."
+        options: ["Different ports", "include_router(router, prefix='/api/v1')", "Comments", "Git tags only"]
+        answer: 1
+        explain: "Mount versions under different prefixes."
+      - q: "Can routers be nested (a router including another router)?"
+        options: ["No", "Yes, with router.include_router(other)", "Only in Starlette", "Only with async"]
+        answer: 1
+        explain: "APIRouter also has include_router."
+
+  - slug: settings-config
+    title: Settings & Configuration
+    summary: pydantic-settings, environment variables, .env files, secrets and per-environment config.
+    minutes: 20
+    content: |
+      # Settings & configuration ⚙️
+
+      Hard-coded values (`DATABASE_URL = "sqlite:///..."`, `SECRET = "abc"`) break the moment you
+      deploy. The **12-factor app** rule: *store config in the environment*. The same Docker
+      image then runs in dev, staging and production — only the environment differs.
+
+      ## `BaseSettings` — typed, validated config
+
+      ```python
+      # app/config.py          pip install pydantic-settings
+      from functools import lru_cache
+      from pydantic import Field, SecretStr
+      from pydantic_settings import BaseSettings, SettingsConfigDict
+
+      class Settings(BaseSettings):
+          model_config = SettingsConfigDict(
+              env_file=".env",            # read a local .env file too
+              env_prefix="APP_",          # APP_DEBUG, APP_DATABASE_URL, ...
+              extra="ignore",
+          )
+
+          app_name: str = "Bookmarks Service"
+          environment: str = "development"
+          debug: bool = False
+          database_url: str = "sqlite:///./app.db"
+          secret_key: SecretStr = SecretStr("dev-only-change-me")
+          allowed_origins: list[str] = ["http://localhost:3000"]
+          max_page_size: int = Field(50, ge=1, le=1000)
+
+      @lru_cache
+      def get_settings() -> Settings:
+          return Settings()
+      ```
+
+      ```bash
+      export APP_DEBUG=true
+      export APP_ALLOWED_ORIGINS='["https://app.example.com"]'   # complex types as JSON
+      export APP_MAX_PAGE_SIZE=5000     # ❌ startup fails: must be ≤ 1000
+      ```
+
+      ```steps
+      ## Precedence (highest wins)
+      1. Arguments passed to `Settings(...)` · 2. real environment variables · 3. the `.env` file · 4. defaults in code.
+      ## Type conversion
+      Env vars are always strings — Pydantic converts `"true"` → `True`, `"50"` → `50`, JSON → lists/dicts.
+      ## Fail fast
+      Invalid config crashes at **startup**, not at 3 a.m. during a request.
+      ```
+
+      ## `SecretStr` — don't leak secrets in logs
+
+      ```python
+      s = get_settings()
+      print(s.secret_key)                     # SecretStr('**********')
+      s.secret_key.get_secret_value()         # the real value, only when you need it
+      ```
+
+      ## Settings as a dependency
+
+      ```python
+      SettingsDep = Annotated[Settings, Depends(get_settings)]
+
+      @app.get("/info")
+      def info(settings: SettingsDep):
+          return {"app": settings.app_name, "env": settings.environment}
+      ```
+
+      Why `Depends(get_settings)` instead of a global `settings` object? Because tests can swap it:
+
+      ```python
+      app.dependency_overrides[get_settings] = lambda: Settings(max_page_size=2, environment="test")
+      ```
+
+      `@lru_cache` makes `get_settings()` build the object only once — reading files and env
+      vars on every request would be wasteful.
+
+      ```playground
+      GET /info
+      ---
+      from functools import lru_cache
+      from typing import Annotated
+      from fastapi import Depends, FastAPI
+      from pydantic import Field, SecretStr, computed_field
+      from pydantic_settings import BaseSettings, SettingsConfigDict
+
+      class Settings(BaseSettings):
+          model_config = SettingsConfigDict(env_prefix="APP_", extra="ignore")
+          app_name: str = "Bookmarks Service"
+          environment: str = "development"
+          secret_key: SecretStr = SecretStr("dev-only")
+          max_page_size: int = Field(50, ge=1, le=1000)
+
+          @computed_field
+          @property
+          def is_production(self) -> bool:
+              return self.environment == "production"
+
+      @lru_cache
+      def get_settings() -> Settings:
+          return Settings()
+
+      app = FastAPI()
+
+      @app.get("/info")
+      def info(settings: Annotated[Settings, Depends(get_settings)]):
+          return {**settings.model_dump(), "secret_key": str(settings.secret_key)}
+      ```
+
+      ## Nested settings & multiple environments
+
+      ```python
+      class DatabaseSettings(BaseModel):
+          url: str = "sqlite:///./app.db"
+          pool_size: int = 5
+
+      class Settings(BaseSettings):
+          model_config = SettingsConfigDict(env_nested_delimiter="__")
+          db: DatabaseSettings = DatabaseSettings()
+
+      # DB__URL=postgresql+psycopg://...  DB__POOL_SIZE=20
+      ```
+
+      Choose an env file per environment:
+
+      ```python
+      Settings(_env_file=f".env.{os.getenv('ENVIRONMENT', 'development')}")
+      ```
+
+      ## Where secrets really live
+
+      | Environment | Typical source |
+      |---|---|
+      | Local dev | `.env` (in `.gitignore`!) + a committed `.env.example` |
+      | Docker / Compose | `environment:` / `env_file:` or Docker secrets (`secrets_dir="/run/secrets"`) |
+      | Cloud | AWS Secrets Manager, GCP Secret Manager, Vault, Kubernetes Secrets |
+      | CI | the CI system's encrypted secrets |
+
+      ```check
+      Q: The same Docker image must connect to different databases in staging and production. Where should DATABASE_URL come from?
+      - A constant in config.py
+      - A different image per environment
+      * An environment variable read by BaseSettings
+      - The request headers
+      > 12-factor: one build, config injected by the environment.
+      ```
+
+      ```warning
+      Never commit `.env` files with real secrets. If you did, **rotate the secret** — deleting it
+      from git history isn't enough once it's been pushed.
+      ```
+
+      ```flashcards
+      BaseSettings :: Pydantic model that loads fields from env vars and .env files
+      env_prefix :: Namespace env vars, e.g. APP_DEBUG
+      SecretStr :: Hides secret values in repr/logs; use get_secret_value()
+      @lru_cache get_settings :: Build settings once and reuse them
+      env_nested_delimiter="__" :: Map DB__URL to settings.db.url
+      12-factor config :: Store configuration in the environment
+      ```
+
+    quiz:
+      - q: "Which package provides BaseSettings for Pydantic v2?"
+        options: ["pydantic", "pydantic-settings", "python-dotenv", "fastapi.settings"]
+        answer: 1
+        explain: "Settings moved to the separate pydantic-settings package."
+      - q: "With env_prefix='APP_', which env var sets the field `debug`?"
+        options: ["DEBUG", "APP_DEBUG", "app.debug", "SETTINGS_DEBUG"]
+        answer: 1
+        explain: "The prefix is prepended to every field name."
+      - q: "Which source wins when both a real env var and the .env file define a value?"
+        options: [".env file", "The real environment variable", "The default in code", "Whichever is longer"]
+        answer: 1
+        explain: "Real environment variables override the .env file."
+      - q: "What happens if APP_MAX_PAGE_SIZE=5000 but the field has le=1000?"
+        options: ["It's silently capped", "The app fails at startup with a validation error", "It's ignored", "It becomes 1000"]
+        answer: 1
+        explain: "Settings are validated — fail fast."
+      - q: "Why use SecretStr for secret_key?"
+        options: ["Encryption at rest", "Its value is masked when printed or logged", "Faster comparison", "It's required by JWT"]
+        answer: 1
+        explain: "Call get_secret_value() only when you need the real value."
+      - q: "Why wrap get_settings with @lru_cache?"
+        options: ["Thread safety", "So settings are built once instead of on every call", "To make it async", "To hide secrets"]
+        answer: 1
+        explain: "Avoid re-reading env vars and files per request."
+      - q: "What's the main advantage of injecting settings with Depends(get_settings)?"
+        options: ["Speed", "Tests can override settings via dependency_overrides", "It's required", "It encrypts them"]
+        answer: 1
+        explain: "Dependency injection makes configuration swappable."
+      - q: "How do you set a nested field `db.url` from the environment with env_nested_delimiter='__'?"
+        options: ["DB.URL", "DB__URL", "DB_URL", "db-url"]
+        answer: 1
+        explain: "The delimiter separates nested levels."
+      - q: "What should be committed to git instead of `.env`?"
+        options: ["Nothing", "A `.env.example` with placeholder values", "The production .env", "A zip of .env"]
+        answer: 1
+        explain: "Document required variables without leaking secrets."
+      - q: "A secret was pushed to a public repo. What's the right fix?"
+        options: ["Delete the file", "Rewrite git history only", "Rotate the secret (and remove it)", "Make the repo private"]
+        answer: 2
+        explain: "Assume it's compromised — rotate it."
+
+  - slug: scalable-layout
+    title: A Layout That Scales
+    summary: Routers, schemas, services, repositories, an app factory and avoiding circular imports.
+    minutes: 22
+    content: |
+      # A layout that scales past one file 🏗️
+
+      Single-file apps are great — until they hit 500 lines. Then every change touches everything.
+      Good structure means **each file has one reason to change**.
+
+      ## The layered architecture
+
+      ```text
+      HTTP request
+          │
+      ┌───▼──────────┐  parse & validate input, call a service, map errors to status codes
+      │   Routers    │  app/routers/*.py           (knows HTTP, knows nothing about SQL)
+      └───┬──────────┘
+      ┌───▼──────────┐  business rules: "a bookmark URL must be unique per user"
+      │   Services   │  app/services/*.py          (knows the domain, not HTTP or SQL)
+      └───┬──────────┘
+      ┌───▼──────────┐  data access: queries, inserts
+      │ Repositories │  app/repositories/*.py      (knows the database)
+      └───┬──────────┘
+      ┌───▼──────────┐
+      │   Database   │
+      └──────────────┘
+      ```
+
+      Schemas (Pydantic) describe the API's data; models (SQLAlchemy) describe the tables.
+
+      ## A production-ready tree
+
+      ```text
+      bookmarks/
+      ├── app/
+      │   ├── __init__.py
+      │   ├── main.py              # create_app(): builds FastAPI, includes routers, handlers
+      │   ├── config.py            # Settings + get_settings
+      │   ├── dependencies.py      # shared Annotated deps: SettingsDep, DbSession, ApiKey...
+      │   ├── exceptions.py        # domain exceptions (BookmarkNotFound...)
+      │   ├── schemas.py           # Pydantic: BookmarkIn, BookmarkOut
+      │   ├── models.py            # SQLAlchemy tables
+      │   ├── repositories/
+      │   │   └── bookmarks.py
+      │   ├── services/
+      │   │   ├── __init__.py
+      │   │   └── bookmarks.py
+      │   └── routers/
+      │       ├── __init__.py
+      │       ├── health.py
+      │       └── bookmarks.py
+      ├── tests/
+      ├── .env.example
+      ├── requirements.txt
+      └── Dockerfile
+      ```
+
+      ```info
+      **Layer-based** (above) suits small/medium services. Very large apps often switch to
+      **feature-based** folders (`app/bookmarks/{router,service,schemas,models}.py`,
+      `app/users/...`) so each feature is self-contained. Both use the same layers inside.
+      ```
+
+      ## Each layer in code
+
+      ```python
+      # app/exceptions.py
+      class BookmarkNotFound(Exception):
+          def __init__(self, bookmark_id: int):
+              self.bookmark_id = bookmark_id
+      ```
+
+      ```python
+      # app/services/bookmarks.py  — pure Python, easy to unit test
+      from app.exceptions import BookmarkNotFound
+
+      class BookmarkService:
+          def __init__(self, store: dict[int, dict]):
+              self.store = store
+
+          def get(self, bookmark_id: int) -> dict:
+              if bookmark_id not in self.store:
+                  raise BookmarkNotFound(bookmark_id)
+              return self.store[bookmark_id]
+      ```
+
+      ```python
+      # app/routers/bookmarks.py  — thin: HTTP in, HTTP out
+      router = APIRouter(prefix="/bookmarks", tags=["bookmarks"], dependencies=[Depends(require_api_key)])
+
+      @router.get("/{bookmark_id}", response_model=BookmarkOut)
+      def get_bookmark(bookmark_id: int, svc: BookmarkSvc):
+          return svc.get(bookmark_id)
+      ```
+
+      ```python
+      # app/main.py — the app factory
+      def create_app() -> FastAPI:
+          settings = get_settings()
+          app = FastAPI(title=settings.app_name)
+          app.include_router(health.router)
+          app.include_router(bookmarks.router, prefix="/api/v1")
+
+          @app.exception_handler(BookmarkNotFound)
+          async def not_found(request, exc):
+              return JSONResponse(404, {"detail": f"Bookmark {exc.bookmark_id} not found"})
+
+          return app
+
+      app = create_app()     # what `fastapi run app/main.py` / uvicorn imports
+      ```
+
+      ```steps
+      ## Domain exceptions, not HTTPException, in services
+      Services raise `BookmarkNotFound` — they don't know about HTTP.
+      ## Translate at the edge
+      An exception handler (or the router) maps it to a 404.
+      ## The app factory
+      `create_app()` lets tests build a fresh app with different settings.
+      ## One-way imports
+      routers → services → repositories → models. Never the other way round.
+      ```
+
+      ## Try a layered app in one playground
+
+      ```playground
+      GET /api/v1/bookmarks/2
+      X-API-Key: dev-key
+      ---
+      from typing import Annotated
+      from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException
+      from fastapi.responses import JSONResponse
+
+      # ---- exceptions.py
+      class BookmarkNotFound(Exception):
+          def __init__(self, bookmark_id): self.bookmark_id = bookmark_id
+
+      # ---- repositories/bookmarks.py
+      DB = {1: {"id": 1, "url": "https://fastapi.tiangolo.com", "title": "FastAPI"}}
+      class BookmarkRepo:
+          def get(self, bid): return DB.get(bid)
+
+      # ---- services/bookmarks.py
+      class BookmarkService:
+          def __init__(self, repo: BookmarkRepo): self.repo = repo
+          def get(self, bid):
+              item = self.repo.get(bid)
+              if item is None:
+                  raise BookmarkNotFound(bid)
+              return item
+
+      # ---- dependencies.py
+      def require_api_key(x_api_key: Annotated[str | None, Header()] = None):
+          if x_api_key != "dev-key":
+              raise HTTPException(401, "Invalid API key")
+      def get_service() -> BookmarkService:
+          return BookmarkService(BookmarkRepo())
+      Svc = Annotated[BookmarkService, Depends(get_service)]
+
+      # ---- routers/bookmarks.py
+      router = APIRouter(prefix="/bookmarks", tags=["bookmarks"], dependencies=[Depends(require_api_key)])
+      @router.get("/{bid}")
+      def get_bookmark(bid: int, svc: Svc):
+          return svc.get(bid)
+
+      # ---- main.py
+      def create_app() -> FastAPI:
+          app = FastAPI(title="Bookmarks Service")
+          app.include_router(router, prefix="/api/v1")
+          @app.exception_handler(BookmarkNotFound)
+          async def nf(request, exc):
+              return JSONResponse(status_code=404, content={"detail": f"Bookmark {exc.bookmark_id} not found"})
+          return app
+
+      app = create_app()
+      ```
+
+      ```tip
+      Try `/api/v1/bookmarks/1`, then remove the `X-API-Key` header line. Each concern lives in
+      exactly one place.
+      ```
+
+      ## Avoiding circular imports 🔁
+
+      `main.py` imports routers, routers import services... if a service imports from `main.py`
+      you get `ImportError: cannot import name ... (most likely due to a circular import)`.
+
+      | Rule | Why |
+      |---|---|
+      | Nothing imports `app.main` | it's the top of the tree |
+      | Shared deps live in `dependencies.py` | not in main.py |
+      | Models/schemas import nothing from services/routers | they're the bottom |
+      | Use absolute imports `from app.services...` | works with uvicorn and pytest |
+
+      ```check
+      Q: Your service needs to signal "bookmark not found". What should it raise?
+      - HTTPException(404) — services should speak HTTP
+      * A domain exception (BookmarkNotFound) translated to 404 by a handler
+      - return None and let the router guess
+      - sys.exit()
+      > Services stay HTTP-agnostic; the edge (router/handler) maps domain errors to status codes.
+      ```
+
+      ```flashcards
+      Router layer :: HTTP only: validate, call service, return response
+      Service layer :: Business rules, independent of HTTP and SQL
+      Repository layer :: All database queries for an aggregate
+      App factory :: create_app() function that builds and configures FastAPI
+      Domain exception :: Business error raised by services, mapped to HTTP at the edge
+      Circular import :: Two modules importing each other — fix with one-way dependencies
+      ```
+
+    quiz:
+      - q: "Which layer should contain the rule 'a bookmark URL must be unique per user'?"
+        options: ["Router", "Service", "Pydantic schema", "Dockerfile"]
+        answer: 1
+        explain: "Business rules live in services."
+      - q: "What should the router layer be responsible for?"
+        options: ["SQL queries", "HTTP: parsing input, calling services, mapping results/errors to responses", "Password hashing algorithms", "Database migrations"]
+        answer: 1
+        explain: "Keep routers thin."
+      - q: "What is an app factory?"
+        options: ["A Docker image", "A create_app() function that builds and configures the FastAPI app", "A Pydantic model", "A uvicorn flag"]
+        answer: 1
+        explain: "It enables fresh, configurable apps for tests and environments."
+      - q: "Where should shared Annotated dependencies like DbSession live?"
+        options: ["app/main.py", "app/dependencies.py", "Each router separately", "tests/"]
+        answer: 1
+        explain: "Avoids circular imports from main.py."
+      - q: "A service raises BookmarkNotFound. Who turns it into a 404?"
+        options: ["The repository", "An exception handler or the router", "The database", "Pydantic"]
+        answer: 1
+        explain: "Translate domain errors at the HTTP edge."
+      - q: "Which import direction is healthy?"
+        options: ["services → routers", "routers → services → repositories → models", "models → routers", "repositories → main"]
+        answer: 1
+        explain: "Dependencies point downwards only."
+      - q: "What typically causes 'cannot import name X (most likely due to a circular import)'?"
+        options: ["A typo in requirements", "Two modules importing each other", "Missing database", "Wrong Python version"]
+        answer: 1
+        explain: "Restructure so imports go one way."
+      - q: "When do feature-based folders (app/users/, app/orders/) become attractive?"
+        options: ["Never", "In large apps where each feature should be self-contained", "Only for scripts", "Only with Flask"]
+        answer: 1
+        explain: "They scale better as features multiply."
+      - q: "Why are services easy to unit test?"
+        options: ["They use HTTP", "They're plain Python objects with injected dependencies", "They have no logic", "pytest requires services"]
+        answer: 1
+        explain: "No HTTP or framework needed."
+      - q: "What does `app = create_app()` at the bottom of main.py enable?"
+        options: ["Nothing", "uvicorn/fastapi run can import a ready app while tests can call create_app() themselves", "Faster startup", "Async support"]
+        answer: 1
+        explain: "Best of both worlds."
+
+project:
+  title: Modular Bookmarks Service
+  summary: A multi-file service with routers, layered services, typed settings and dependency-injected API-key auth and pagination.
+  deliverable: Upload a `.zip` of your project folder (must contain `app/main.py`).
+  entrypoint: app/main.py
+  pass_mark: 70
+  brief: |
+    ## 🔖 The mission
+
+    Build a **Bookmarks Service** the way real teams do: multiple files, clear layers, typed
+    configuration and dependency injection everywhere. Storage can be an in-memory dict.
+
+    ## 📁 Required layout (zip the project folder)
+    ```text
+    bookmarks/
+    ├── app/
+    │   ├── __init__.py
+    │   ├── main.py              # create_app() + app = create_app()
+    │   ├── config.py            # Settings(BaseSettings) + @lru_cache get_settings()
+    │   ├── dependencies.py      # require_api_key, Pagination, get_bookmark_service
+    │   ├── schemas.py
+    │   ├── services/
+    │   │   ├── __init__.py
+    │   │   └── bookmarks.py     # class BookmarkService
+    │   └── routers/
+    │       ├── __init__.py
+    │       ├── health.py
+    │       └── bookmarks.py     # APIRouter(prefix="/bookmarks", ...)
+    └── requirements.txt
+    ```
+
+    ## ⚙️ 1. Settings
+    `Settings(BaseSettings)` with `app_name = "Bookmarks Service"`, `api_key = "dev-key"`,
+    `max_page_size = 50`. Provide `get_settings()` decorated with `@lru_cache` and inject it with
+    `Depends(get_settings)` wherever settings are needed.
+
+    ## ℹ️ 2. `GET /info` (public, in `routers/health.py`)
+    → `{"app": "Bookmarks Service", "max_page_size": 50}` — read from the injected settings.
+
+    ## 🔐 3. API key — router-level dependency
+    Every route under `/api/v1/bookmarks` requires header `X-API-Key` equal to `settings.api_key`.
+    Missing/wrong → **401**. Attach it with `APIRouter(dependencies=[...])` or `include_router(..., dependencies=[...])`.
+
+    ## 🔖 4. Bookmarks router — mounted at `/api/v1`
+    | Method | Path | Behaviour |
+    |---|---|---|
+    | POST | `/api/v1/bookmarks` | body `{url: HttpUrl, title: str (1–200), tags: list[str] = []}` → **201** `{id, url, title, tags}`; invalid URL → 422 |
+    | GET | `/api/v1/bookmarks` | list, optional `tag` filter, pagination via a **`Pagination` dependency** (`skip` default 0, `limit` default 10). `limit` > `settings.max_page_size` → **400** |
+    | GET | `/api/v1/bookmarks/{id}` | bookmark or **404** |
+    | DELETE | `/api/v1/bookmarks/{id}` | **204**, unknown → 404 |
+
+    ## 🧠 5. Service layer
+    Business logic lives in `BookmarkService` (in `app/services/bookmarks.py`), injected into the
+    routes through a `get_bookmark_service` dependency. Routes must stay thin.
+
+    ## 🏁 Grading
+    Pass mark **70**. Make sure `from app.main import app` works from the project root.
+  criteria:
+    - id: layout
+      title: "Layered project layout"
+      type: static
+      category: Structure
+      points: 10
+      files: [app/main.py, app/config.py, app/dependencies.py, app/routers/bookmarks.py, app/services/bookmarks.py]
+      hint: "Follow the folder layout in the brief exactly."
+    - id: routers
+      title: "APIRouter with prefix, mounted with include_router"
+      type: static
+      category: APIRouter
+      points: 10
+      patterns: ['APIRouter\s*\(', 'include_router\s*\(', 'prefix\s*=']
+    - id: settings-di
+      title: "BaseSettings + @lru_cache get_settings injected with Depends"
+      type: static
+      category: Settings
+      points: 10
+      patterns: ['BaseSettings', 'lru_cache', 'Depends\s*\(\s*get_settings\s*\)']
+      hint: "Inject settings with Depends(get_settings)."
+    - id: service
+      title: "BookmarkService injected through a dependency"
+      type: static
+      category: Dependency injection
+      points: 10
+      patterns: ['class\s+BookmarkService', 'Depends\s*\(\s*get_bookmark_service\s*\)']
+    - id: info
+      title: "GET /info reads values from settings"
+      type: http
+      category: Settings
+      points: 10
+      steps:
+        - path: /info
+          expect: {status: 200, json: {app: Bookmarks Service, max_page_size: 50}}
+    - id: api-key
+      title: "Bookmark routes require the API key (401 otherwise)"
+      type: http
+      category: Dependency injection
+      points: 10
+      steps:
+        - path: /api/v1/bookmarks
+          expect: {status: 401}
+        - path: /api/v1/bookmarks
+          headers: {X-API-Key: wrong}
+          expect: {status: 401}
+        - path: /api/v1/bookmarks
+          headers: {X-API-Key: dev-key}
+          expect: {status: 200, type: list}
+    - id: create
+      title: "POST creates a bookmark (201); invalid URL → 422"
+      type: http
+      category: Endpoints
+      points: 10
+      steps:
+        - method: POST
+          path: /api/v1/bookmarks
+          headers: {X-API-Key: dev-key}
+          json: {url: "https://fastapi.tiangolo.com", title: FastAPI docs, tags: [docs]}
+          expect: {status: 201, keys: [id, url, title, tags], json: {title: FastAPI docs}}
+          save: {bid: id}
+        - method: POST
+          path: /api/v1/bookmarks
+          headers: {X-API-Key: dev-key}
+          json: {url: not-a-url, title: Broken}
+          expect: {status: 422}
+    - id: pagination
+      title: "Pagination dependency enforces max_page_size"
+      type: http
+      category: Dependency injection
+      points: 10
+      steps:
+        - method: POST
+          path: /api/v1/bookmarks
+          headers: {X-API-Key: dev-key}
+          json: {url: "https://python.org", title: Python, tags: [python]}
+        - method: POST
+          path: /api/v1/bookmarks
+          headers: {X-API-Key: dev-key}
+          json: {url: "https://pydantic.dev", title: Pydantic, tags: [python]}
+        - method: POST
+          path: /api/v1/bookmarks
+          headers: {X-API-Key: dev-key}
+          json: {url: "https://sqlalchemy.org", title: SQLAlchemy, tags: [python, db]}
+        - path: /api/v1/bookmarks?limit=2
+          headers: {X-API-Key: dev-key}
+          expect: {status: 200, len: 2}
+        - path: /api/v1/bookmarks?skip=3&limit=10
+          headers: {X-API-Key: dev-key}
+          expect: {status: 200, len: 1}
+        - path: /api/v1/bookmarks?limit=51
+          headers: {X-API-Key: dev-key}
+          expect: {status: 400}
+    - id: tag-filter
+      title: "?tag= filters bookmarks"
+      type: http
+      category: Endpoints
+      points: 10
+      steps:
+        - path: /api/v1/bookmarks?tag=python
+          headers: {X-API-Key: dev-key}
+          expect: {status: 200, len: 3}
+        - path: /api/v1/bookmarks?tag=db
+          headers: {X-API-Key: dev-key}
+          expect: {status: 200, len: 1, paths: {"0.title": SQLAlchemy}}
+    - id: get-delete
+      title: "GET by id (404 when missing) and DELETE (204)"
+      type: http
+      category: Endpoints
+      points: 10
+      steps:
+        - path: /api/v1/bookmarks/{{bid}}
+          headers: {X-API-Key: dev-key}
+          expect: {status: 200, json: {title: FastAPI docs}}
+        - method: DELETE
+          path: /api/v1/bookmarks/{{bid}}
+          headers: {X-API-Key: dev-key}
+          expect: {status: 204}
+        - path: /api/v1/bookmarks/{{bid}}
+          headers: {X-API-Key: dev-key}
+          expect: {status: 404}

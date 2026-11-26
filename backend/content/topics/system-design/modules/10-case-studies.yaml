@@ -1,0 +1,1041 @@
+slug: case-studies
+title: "Real-World Case Studies"
+subtitle: Full designs for a URL shortener, a news feed, a WhatsApp-style chat, Uber-style ride hailing, YouTube/Netflix streaming, ticket booking and a payment system
+icon: trophy
+color: "#ffb020"
+description: >
+  Put everything together on the systems interviewers and real teams actually build. Each case study follows
+  the framework from Module 0 — requirements, estimates, API, data model, high-level design and deep dives — and
+  explains how the real companies solved the hard parts: Twitter's celebrity fan-out, WhatsApp's connections and
+  delivery receipts, Uber's geo-matching, Netflix's edge delivery, Ticketmaster's seat holds and Stripe-style
+  ledgers and idempotency.
+outcomes:
+  - Run the full design framework end to end on seven classic problems
+  - Choose fan-out on write vs read (and hybrids) for feeds
+  - Design real-time messaging with ordering, receipts and offline delivery
+  - Match supply and demand geographically in real time
+  - Prevent double booking under extreme contention
+  - Build money-moving systems with double-entry ledgers, idempotency and reconciliation
+
+sections:
+  - slug: url-shortener
+    title: "Design a URL Shortener (bit.ly)"
+    summary: Short codes via counters or hashing, base62, redirects with caching, custom aliases, expiry, analytics and abuse prevention.
+    minutes: 26
+    content: |
+      # Design a URL shortener 🔗
+
+      ```steps
+      ## 1 · Requirements
+      Shorten a long URL to a short code; redirect `sho.rt/abc123` → original; optional custom alias and expiry; click counts. Non-functional: redirects very fast (p99 < 50 ms) and highly available; codes unpredictable enough to avoid enumeration; 100:1 reads to writes.
+      ## 2 · Estimates
+      100M new links/month ≈ 40 writes/s (peak ~100); 10B redirects/month ≈ 4,000/s (peak ~10k). 5 years ≈ 6B links × ~500 B ≈ 3 TB. 7 base62 chars = 3.5 trillion codes — plenty.
+      ## 3 · API
+      `POST /links {url, alias?, expires_at?}` → `{code, short_url}` · `GET /{code}` → `301/302 Location: …` · `GET /links/{code}/stats`.
+      ## 4 · Data model
+      `links(code PK, long_url, owner_id, created_at, expires_at)` in a key-value store or sharded SQL keyed by code; click events go to a log/stream, not a row update per click.
+      ## 5 · High-level design
+      Write path: API → ID generator → base62 → store. Read path: edge/CDN → cache (Redis) → store → redirect; publish a click event asynchronously.
+      ```
+
+      ```diagram
+      flowchart LR
+        C["Client"] --> CDN["CDN / edge"] --> R["Redirect service"]
+        R --> Cache[("Redis: code → url")]
+        R --> DB[("Links store (sharded by code)")]
+        R -.->|"click event"| K[["Kafka"]] --> A["Analytics aggregator"] --> S[("Stats store")]
+        W["Create API"] --> ID["ID generator (ranges)"] --> DB
+      ```
+
+      ## Deep dive: generating codes
+
+      | Approach | How | Pros | Cons |
+      |---|---|---|---|
+      | hash + truncate | `base62(md5(url))[:7]`, check collisions | same URL → same code | collisions need retries |
+      | global counter + base62 | `base62(next_id())` | no collisions, short | sequential = guessable; counter is a hotspot |
+      | **counter ranges** | each server leases a block (e.g. 1M IDs) from ZooKeeper/DB | no hotspot, no collisions | gaps when servers die (fine) |
+      | random + check | random 7 chars, insert-if-absent | unpredictable | collision checks as the space fills |
+
+      ```python-run
+      import hashlib, itertools
+      ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+      def base62(n):
+          s = ""
+          while True:
+              n, r = divmod(n, 62); s = ALPHABET[r] + s
+              if not n: return s
+      # Each app server leases a range of 1,000,000 IDs; IDs are scrambled so codes aren't sequential
+      ranges = {"server-a": itertools.count(5_000_000), "server-b": itertools.count(6_000_000)}
+      def scramble(n): return (n * 1_580_030_173) % (62 ** 7)          # invertible multiply mod 62^7
+      for srv in ("server-a", "server-a", "server-b"):
+          n = next(ranges[srv]); print(srv, n, "→", base62(scramble(n)).rjust(7, "0"))
+      ```
+
+      ```example
+      **bit.ly and TinyURL.** Shorteners are extremely read-heavy, so the redirect path is cached aggressively —
+      often at the edge. Choosing **301 (permanent)** lets browsers cache the redirect (less load, but you lose
+      click analytics for repeat visits), while **302** keeps every click visible to the service — most analytics
+      products use 302. Public shorteners also scan destinations against malware/phishing lists, because short links
+      are a favourite way to hide bad URLs.
+      ```
+
+      ```interview
+      Key points to mention: base62 math (62⁷ ≈ 3.5T), avoiding a single counter hotspot (ranges), caching the
+      read path, 301 vs 302 trade-off, async click analytics, expiry cleanup, and abuse protection (rate limits,
+      URL scanning).
+      ```
+
+      ```check
+      Q: Why do analytics-focused shorteners usually return 302 instead of 301?
+      - 302 is faster
+      * Browsers cache 301 redirects, so repeat clicks never reach the service to be counted
+      - 301 is deprecated
+      - 302 is more secure
+      > Temporary redirects keep every click observable.
+      ```
+
+    quiz:
+      - q: "How many codes do 7 base62 characters give?"
+        options: ["62 × 7", "About 3.5 trillion", "About 1 million", "Unlimited"]
+        answer: 1
+        explain: "62⁷."
+      - q: "The URL shortener workload is..."
+        options: ["Write-heavy", "Heavily read-dominated (redirects)", "Balanced", "Batch-only"]
+        answer: 1
+        explain: "Cache the read path."
+      - q: "Leasing ID ranges to servers avoids..."
+        options: ["Caching", "A single global counter hotspot", "Base62", "Redirects"]
+        answer: 1
+        explain: "No per-request coordination."
+      - q: "Hash-and-truncate codes require handling..."
+        options: ["Clock skew", "Collisions", "Partitions", "Leases"]
+        answer: 1
+        explain: "Different URLs, same prefix."
+      - q: "A 301 redirect..."
+        options: ["Is never cached", "May be cached by browsers permanently", "Requires JavaScript", "Is for errors"]
+        answer: 1
+        explain: "Permanent."
+      - q: "Click counting should be..."
+        options: ["A synchronous row update per click", "Asynchronous via events and aggregation", "Skipped", "Done in the browser only"]
+        answer: 1
+        explain: "Don't slow redirects."
+      - q: "Sequential codes are a problem because..."
+        options: ["They're long", "They're guessable, enabling enumeration of private links", "They collide", "They're slow"]
+        answer: 1
+        explain: "Scramble/randomise."
+      - q: "Shorteners scan destination URLs to..."
+        options: ["Compress them", "Block malware and phishing", "Translate them", "Cache them"]
+        answer: 1
+        explain: "Abuse prevention."
+      - q: "The links table is best keyed/sharded by..."
+        options: ["created_at", "The short code", "Owner name", "URL length"]
+        answer: 1
+        explain: "Lookup key."
+      - q: "Expired links are typically cleaned up..."
+        options: ["Never", "Lazily on read plus a background job", "By the CDN", "By users"]
+        answer: 1
+        explain: "TTL + sweeper."
+
+  - slug: news-feed
+    title: "Design a News Feed (Twitter / Instagram)"
+    summary: Fan-out on write vs read, the celebrity problem and hybrid fan-out, timeline caches, ranking and pagination.
+    minutes: 26
+    content: |
+      # Design a news feed 📰
+
+      ```definition
+      A **home timeline** shows recent posts from accounts you follow. Two strategies:
+      **fan-out on write (push)** — when someone posts, insert the post ID into every follower's precomputed timeline
+      (fast reads, expensive writes); **fan-out on read (pull)** — when you open the app, fetch recent posts from
+      everyone you follow and merge (cheap writes, slow reads). Real systems use a **hybrid**.
+      ```
+
+      ```python-run
+      followers = {"ana": 200, "ben": 150, "celebrity": 50_000_000}
+      posts_per_day = {"ana": 3, "ben": 2, "celebrity": 5}
+      push_writes = sum(followers[u] * posts_per_day[u] for u in followers)
+      hybrid_writes = sum(followers[u] * posts_per_day[u] for u in followers if followers[u] < 100_000)
+      print(f"pure push: {push_writes:,} timeline inserts/day")
+      print(f"hybrid (celebrities pulled at read time): {hybrid_writes:,} inserts/day")
+      ```
+
+      ```diagram
+      flowchart LR
+        P["New post"] --> PS["Post service"] --> DB[("Posts store")]
+        PS --> F["Fan-out workers"]
+        F -->|"normal authors: push post IDs"| TL[("Timeline cache<br/>Redis list per user")]
+        U["User opens app"] --> TS["Timeline service"]
+        TS --> TL
+        TS -->|"followed celebrities: pull recent posts"| DB
+        TS --> RK["Merge + rank + hydrate"] --> U
+      ```
+
+      ```example
+      **Twitter's timelines.** Twitter has described precomputing home timelines in **Redis** (lists of tweet IDs per
+      user, a few hundred entries deep) via fan-out on write — but users with tens of millions of followers would
+      trigger tens of millions of writes per tweet, so their tweets are **merged in at read time** instead. Instagram
+      and Facebook add **ranking** (ML models scoring candidates) on top of candidate generation; "Following" in
+      chronological order is the simpler variant.
+      ```
+
+      | Deep dive | Decision |
+      |---|---|
+      | celebrity threshold | e.g. > 100k followers → pull at read time |
+      | inactive users | don't fan out to users who haven't logged in for 30 days; build their feed on demand |
+      | timeline depth | keep ~800 IDs per user in cache; older pages come from storage |
+      | hydration | timeline holds IDs; fetch post bodies/authors in batch from caches |
+      | pagination | cursor = last seen post ID/timestamp |
+      | deletes/blocks | filter at read time; lazily clean timelines |
+
+      ```interview
+      Always quantify fan-out ("50M followers × 5 posts = 250M writes/day for one account") to motivate the hybrid
+      model — that number is the heart of this question.
+      ```
+
+      ```check
+      Q: A user with 80 million followers posts. With pure fan-out on write, what happens?
+      - One write
+      * ~80 million timeline inserts — slow, expensive and delays everyone's feed
+      - Nothing; followers pull it
+      - The post is rejected
+      > That's why celebrity posts are merged at read time.
+      ```
+
+    quiz:
+      - q: "Fan-out on write makes..."
+        options: ["Reads slow, writes cheap", "Reads fast, writes expensive", "Both slow", "Both cheap"]
+        answer: 1
+        explain: "Precompute."
+      - q: "Fan-out on read makes..."
+        options: ["Writes expensive", "Reads more expensive (merge at request time)", "No reads", "Caching impossible"]
+        answer: 1
+        explain: "Compute on demand."
+      - q: "The celebrity problem is..."
+        options: ["Too many likes", "Pushing a post to tens of millions of timelines", "Fake accounts", "Slow images"]
+        answer: 1
+        explain: "Write amplification."
+      - q: "Hybrid fan-out..."
+        options: ["Pushes everything", "Pushes for normal users, pulls celebrity posts at read time", "Pulls everything", "Uses DNS"]
+        answer: 1
+        explain: "Best of both."
+      - q: "Timelines in cache usually store..."
+        options: ["Full post bodies", "Post IDs (hydrated later)", "Images", "User passwords"]
+        answer: 1
+        explain: "Compact lists."
+      - q: "Skipping fan-out to inactive users saves..."
+        options: ["Nothing", "Large amounts of wasted writes and memory", "Reads", "Security"]
+        answer: 1
+        explain: "Lazy build."
+      - q: "Feed pagination should use..."
+        options: ["Offsets", "Cursors based on the last seen item", "Page numbers", "Random sampling"]
+        answer: 1
+        explain: "Stable under inserts."
+      - q: "Ranked feeds add..."
+        options: ["Nothing", "Candidate generation + ML scoring", "Only chronological sorting", "DNS lookups"]
+        answer: 1
+        explain: "Instagram/Facebook."
+      - q: "Twitter stored precomputed timelines in..."
+        options: ["MySQL only", "Redis lists of tweet IDs", "S3", "Elasticsearch"]
+        answer: 1
+        explain: "In-memory lists."
+      - q: "A deleted post in already-built timelines is typically..."
+        options: ["Left visible", "Filtered at read time and cleaned lazily", "Impossible to remove", "Removed by DNS"]
+        answer: 1
+        explain: "Read-time filter."
+
+  - slug: chat
+    title: "Design a Chat App (WhatsApp / Slack)"
+    summary: Persistent connections, message flow and ordering, delivery and read receipts, offline delivery, groups, presence and end-to-end encryption.
+    minutes: 26
+    content: |
+      # Design a chat app 💬
+
+      ```steps
+      ## 1 · Requirements
+      1:1 and group chats, online/offline delivery, sent/delivered/read receipts, presence, history sync across devices, media. Non-functional: low latency (< 200 ms), ordered within a conversation, no message loss, huge connection counts.
+      ## 2 · Estimates
+      500M DAU × 40 messages ≈ 20B messages/day ≈ 230k/s average; tens of millions of concurrent connections.
+      ## 3 · Core flow
+      Sender → gateway (WebSocket) → chat service assigns a per-conversation sequence number and persists → looks up recipients' gateways → pushes. Offline recipients get a mobile push (APNs/FCM) and fetch on reconnect.
+      ```
+
+      ```diagram
+      sequenceDiagram
+        participant A as Ana (online)
+        participant GA as Gateway A
+        participant CS as Chat service
+        participant DB as Message store
+        participant GB as Gateway B
+        participant B as Ben
+        A->>GA: send "hi" (client msg id)
+        GA->>CS: forward
+        CS->>DB: append (conv 42, seq 1031)
+        CS-->>A: ✓ sent (seq 1031)
+        CS->>GB: deliver to Ben's connection
+        GB->>B: "hi"
+        B-->>CS: ✓✓ delivered
+        CS-->>A: delivered receipt
+        Note over CS,B: if Ben is offline → push via APNs/FCM, then Ben syncs messages after seq 1030 on reconnect
+      ```
+
+      | Deep dive | Approach |
+      |---|---|
+      | ordering | sequence number per conversation assigned by the owning shard (not client clocks) |
+      | dedupe | client-generated message ID; retries are idempotent |
+      | storage | wide-column store partitioned by conversation (+ time bucket) |
+      | groups | small groups: fan-out per member; very large channels: members read from the channel log |
+      | presence | heartbeats with TTL; fan out presence only to contacts currently viewing |
+      | multi-device | each device keeps a "last synced seq" per conversation |
+
+      ```example
+      **WhatsApp and Slack.** WhatsApp famously handled huge numbers of concurrent connections per server using
+      Erlang, and it **deletes messages from its servers once delivered** — the phone is the source of truth for
+      history — with **end-to-end encryption** (Signal protocol) so servers only relay ciphertext. **Slack** keeps
+      history server-side (search, compliance), routes messages through channel servers that track which gateway
+      each user is connected to, and **Discord** stores trillions of messages partitioned by channel and time bucket.
+      ```
+
+      ```check
+      Q: Two members send messages to a group at nearly the same time from phones with skewed clocks. How should the server order them?
+      - By each phone's timestamp
+      * By a sequence number assigned per conversation on the server
+      - Randomly
+      - Alphabetically
+      > One authority orders each conversation; clocks can't be trusted.
+      ```
+
+    quiz:
+      - q: "Chat clients typically keep..."
+        options: ["Short polling every minute", "A persistent WebSocket connection", "SMTP sessions", "UDP only"]
+        answer: 1
+        explain: "Real-time push."
+      - q: "Message order within a conversation is best defined by..."
+        options: ["Client clocks", "A server-assigned per-conversation sequence", "Message length", "User IDs"]
+        answer: 1
+        explain: "Single authority."
+      - q: "Offline recipients are notified via..."
+        options: ["WebSockets", "Mobile push (APNs/FCM) and sync on reconnect", "Email only", "Nothing"]
+        answer: 1
+        explain: "Push + fetch."
+      - q: "Client-generated message IDs enable..."
+        options: ["Encryption", "Idempotent retries without duplicates", "Sorting", "Presence"]
+        answer: 1
+        explain: "Dedupe."
+      - q: "Chat history is often stored in..."
+        options: ["A graph DB", "A wide-column store partitioned by conversation", "A CDN", "A Bloom filter"]
+        answer: 1
+        explain: "Append-heavy, read by conversation."
+      - q: "End-to-end encryption means servers..."
+        options: ["Can read messages", "Only relay ciphertext they can't decrypt", "Store passwords", "Skip delivery"]
+        answer: 1
+        explain: "Keys on devices."
+      - q: "WhatsApp deletes messages from servers after..."
+        options: ["Never", "They are delivered", "One year", "Being read twice"]
+        answer: 1
+        explain: "Devices hold history."
+      - q: "Presence is usually implemented with..."
+        options: ["Database triggers", "Heartbeats with TTL", "DNS", "Cron jobs"]
+        answer: 1
+        explain: "Expire when silent."
+      - q: "Multi-device sync works by..."
+        options: ["Copying databases", "Each device fetching messages after its last synced sequence number", "Email", "Bluetooth"]
+        answer: 1
+        explain: "Cursor per device."
+      - q: "For huge channels, instead of per-member fan-out, members..."
+        options: ["Get nothing", "Read from the channel's shared log", "Poll SMTP", "Use SMS"]
+        answer: 1
+        explain: "Pull model."
+
+  - slug: ride-hailing
+    title: "Design Ride Hailing (Uber / Lyft)"
+    summary: Driver location ingestion, geo-indexing, matching, trip state machine, ETAs, surge pricing and payments.
+    minutes: 24
+    content: |
+      # Design ride hailing 🚕
+
+      ```steps
+      ## 1 · Requirements
+      Riders request rides; nearby available drivers get offers; trip lifecycle; live location; fares with surge; payments. Non-functional: matching in seconds, high write rate of locations, regional failover.
+      ## 2 · Estimates
+      5M active drivers sending GPS every 4 s ≈ 1.25M location updates/s — far too many for a disk-backed DB; keep the latest location in memory.
+      ## 3 · Design
+      Location service keeps `driver → (cell, lat/lon, status)` in memory, sharded by city/cell. Matching queries the rider's cell + neighbours, ranks by ETA, and offers to drivers one at a time (or in small batches) with timeouts.
+      ```
+
+      ```diagram
+      stateDiagram-v2
+        [*] --> Requested
+        Requested --> DriverAssigned: driver accepts
+        Requested --> Cancelled: no driver / rider cancels
+        DriverAssigned --> Arriving
+        Arriving --> InProgress: rider picked up
+        InProgress --> Completed: dropped off
+        Completed --> Paid: charge succeeds
+        DriverAssigned --> Cancelled
+      ```
+
+      ```python-run
+      import math
+      def dist(a, b):
+          return 6371 * 2 * math.asin(math.sqrt(math.sin(math.radians(b[0] - a[0]) / 2) ** 2 +
+                 math.cos(math.radians(a[0])) * math.cos(math.radians(b[0])) * math.sin(math.radians(b[1] - a[1]) / 2) ** 2))
+      rider = (12.9716, 77.5946)
+      drivers = {"d1": ((12.9750, 77.5990), "available"), "d2": ((12.9700, 77.5930), "on_trip"),
+                 "d3": ((12.9600, 77.6100), "available"), "d4": ((12.9352, 77.6245), "available")}
+      candidates = sorted((dist(rider, loc), d) for d, (loc, status) in drivers.items() if status == "available")
+      for km, d in candidates:
+          print(f"{d}: {km:.2f} km, ETA ≈ {km / 20 * 60:.0f} min at 20 km/h")
+      print("offer first to:", candidates[0][1])
+      ```
+
+      ```example
+      **Uber's real system.** Uber has described its dispatch system as geospatially sharded services holding supply
+      and demand in memory, using **H3 hexagons** for indexing and pricing (surge is computed per hexagon from
+      supply/demand ratios), routing-based **ETAs** rather than straight-line distance, and Kafka streams feeding
+      pricing, fraud and analytics. Trips are a durable **state machine**; payments happen asynchronously after the
+      trip, with retries and idempotency so a rider is charged once.
+      ```
+
+      ```interview
+      Call out: location updates are ephemeral (in-memory, last-write-wins) while trips and payments are durable;
+      match on ETA not distance; handle driver offer timeouts and double-acceptance (only the first accept wins via a
+      conditional update on the trip).
+      ```
+
+      ```check
+      Q: Two drivers tap "accept" on the same ride request at the same moment. How do you ensure only one gets it?
+      - Whoever's phone clock is earlier
+      * A conditional update on the trip (assign driver only if still unassigned) — the first commit wins
+      - Assign both
+      - Ask the rider
+      > Compare-and-set on the trip record.
+      ```
+
+    quiz:
+      - q: "Driver GPS updates are best stored..."
+        options: ["As durable rows per update in SQL", "As latest location in memory, sharded by area", "In a CDN", "In email"]
+        answer: 1
+        explain: "Ephemeral, high rate."
+      - q: "Matching should rank drivers by..."
+        options: ["Straight-line distance only", "Estimated time of arrival on roads", "Driver name", "Random"]
+        answer: 1
+        explain: "ETA matters."
+      - q: "Surge pricing is computed from..."
+        options: ["Weather only", "Supply vs demand per area/cell", "Driver rating", "Time of day only"]
+        answer: 1
+        explain: "Per hexagon."
+      - q: "A trip lifecycle is best modelled as..."
+        options: ["A boolean", "A durable state machine", "A cache key", "A log line"]
+        answer: 1
+        explain: "Clear transitions."
+      - q: "Preventing double acceptance uses..."
+        options: ["Client clocks", "A conditional/compare-and-set update", "Two trips", "Caching"]
+        answer: 1
+        explain: "First wins."
+      - q: "Uber's open-source spatial index is..."
+        options: ["S2", "H3", "Geohash", "R-tree"]
+        answer: 1
+        explain: "Hexagons."
+      - q: "1.25M location updates/s suggests..."
+        options: ["A single SQL table", "In-memory sharded storage", "Batch jobs", "A CDN"]
+        answer: 1
+        explain: "High write rate."
+      - q: "Payments in ride hailing happen..."
+        options: ["Before the trip only", "After completion, asynchronously with retries and idempotency", "Never", "In cash only"]
+        answer: 1
+        explain: "Durable, async."
+      - q: "If a driver ignores an offer..."
+        options: ["The ride waits forever", "The offer times out and goes to the next candidate", "The rider is charged", "The trip completes"]
+        answer: 1
+        explain: "Offer timeouts."
+      - q: "Sharding the location service by city/cell keeps..."
+        options: ["Global queries cheap", "Nearby queries local to one shard", "Payments consistent", "DNS fast"]
+        answer: 1
+        explain: "Locality."
+
+  - slug: video-streaming
+    title: "Design Video Streaming (YouTube / Netflix)"
+    summary: Upload and transcoding pipeline, metadata, CDN delivery and ABR, view counts at scale, recommendations and the home page.
+    minutes: 22
+    content: |
+      # Design video streaming 📺
+
+      ```steps
+      ## 1 · Requirements
+      Upload, process and stream video on all devices; search and recommendations; view counts, likes, comments. Non-functional: smooth playback worldwide, massive storage and egress, uploads processed in minutes.
+      ## 2 · Estimates
+      500 hours uploaded per minute ≈ 720k hours/day; at ~1 GB/hour across renditions ≈ 720 TB/day of new storage. Playback bandwidth is the dominant cost — almost all of it must come from CDNs.
+      ## 3 · Design
+      Upload → object storage → transcoding DAG → segments + manifests → CDN. Metadata (titles, owners, status) in SQL/NoSQL, search in an inverted index, views via an event stream aggregated asynchronously.
+      ```
+
+      ```diagram
+      flowchart LR
+        Up["Uploader"] --> OS[("Original in object storage")] --> TD["Transcode DAG<br/>chunk → encode → package"]
+        TD --> SEG[("Renditions + HLS/DASH")] --> CDN["CDN / edge appliances"] --> V["Viewers (ABR)"]
+        V -.->|"view events"| K[["Event stream"]] --> AGG["Counters + analytics + recommendations"]
+        V --> API["Metadata / home page API"] --> MD[("Metadata DB + cache")]
+      ```
+
+      ```example
+      **YouTube views and Netflix edges.** View counts are a write-heavy counter problem: playback clients emit events
+      that are aggregated in streams/batches (write-behind) rather than incrementing a database row per view, and
+      fraud filtering decides which views count — which is why counts can lag or pause. **Netflix** pre-positions
+      content on its Open Connect appliances overnight, uses per-title encoding, and builds the personalised home page
+      from many recommendation services with fallbacks (cached or popular rows if a service is slow).
+      ```
+
+      | Deep dive | Approach |
+      |---|---|
+      | fast processing | split into chunks, encode in parallel, publish lower renditions first |
+      | popular vs long-tail | push popular titles to edges; pull long-tail on demand |
+      | resumable uploads | multipart/chunked uploads with an upload session ID |
+      | copyright/moderation | fingerprinting + ML scans in the processing DAG |
+      | counters | event stream → aggregation → periodic DB writes |
+
+      ```check
+      Q: A video goes viral and view counts must update for millions of concurrent viewers. What's the scalable approach?
+      - UPDATE videos SET views = views + 1 per view
+      * Emit view events to a stream, aggregate in batches/windows, write totals periodically
+      - Count only on the client
+      - Disable counts
+      > Batch the counter writes (write-behind).
+      ```
+
+    quiz:
+      - q: "The dominant cost of a streaming service is usually..."
+        options: ["Metadata DB", "Bandwidth/egress for playback", "DNS", "Search"]
+        answer: 1
+        explain: "Video bytes."
+      - q: "Most playback bytes should come from..."
+        options: ["Origin servers", "CDNs / edge appliances", "The metadata DB", "Peers only"]
+        answer: 1
+        explain: "Edge delivery."
+      - q: "Transcoding is organised as..."
+        options: ["One synchronous request", "A DAG of parallel jobs (chunk, encode, package)", "A cron job", "A database trigger"]
+        answer: 1
+        explain: "Pipeline."
+      - q: "Publishing lower renditions first lets..."
+        options: ["Nothing", "Videos become watchable sooner", "Uploads go faster", "CDNs skip caching"]
+        answer: 1
+        explain: "Fast availability."
+      - q: "View counts are best implemented with..."
+        options: ["A row update per view", "Event streams aggregated asynchronously", "Client-side counting", "DNS"]
+        answer: 1
+        explain: "Write-behind."
+      - q: "Long-tail videos are typically..."
+        options: ["Pushed to every edge", "Pulled to edges on demand", "Not stored", "Stored on phones"]
+        answer: 1
+        explain: "Pull CDN."
+      - q: "Netflix's home page degrades gracefully by..."
+        options: ["Showing errors", "Falling back to cached or popular rows if a service is slow", "Retrying forever", "Hiding everything"]
+        answer: 1
+        explain: "Fallbacks."
+      - q: "Resumable uploads use..."
+        options: ["One big POST", "Chunked/multipart uploads with a session ID", "Email", "FTP only"]
+        answer: 1
+        explain: "Retry chunks."
+      - q: "Copyright checks belong..."
+        options: ["After publishing only", "In the processing pipeline (fingerprinting)", "In the CDN", "Nowhere"]
+        answer: 1
+        explain: "Before or during publish."
+      - q: "Why can public view counts lag?"
+        options: ["Bugs only", "Asynchronous aggregation and fraud filtering", "CDN caching of video", "DNS"]
+        answer: 1
+        explain: "Eventual counts."
+
+  - slug: ticket-booking
+    title: "Design Ticket Booking (BookMyShow / Ticketmaster)"
+    summary: Seat maps, temporary holds with expiry, preventing double booking under extreme contention, waiting rooms and payment coupling.
+    minutes: 24
+    content: |
+      # Design ticket booking 🎟️
+
+      ```definition
+      Ticketing is the classic **contention** problem: thousands of people want the *same* few seats at the *same*
+      second, and a seat must never be sold twice. The standard flow: show availability (can be slightly stale),
+      **hold** chosen seats for a few minutes with a strongly consistent conditional write, take payment, then
+      **confirm** — or release the hold when it expires.
+      ```
+
+      ```diagram
+      stateDiagram-v2
+        [*] --> Available
+        Available --> Held: hold(user) succeeds (conditional write)
+        Held --> Available: hold expires / user cancels
+        Held --> Booked: payment confirmed by the same user before expiry
+        Booked --> [*]
+      ```
+
+      ```python-run
+      import threading
+      seats = {"A1": None}           # seat -> holder
+      lock = threading.Lock()
+      winners = []
+      def try_hold(user):
+          with lock:                  # stands in for: UPDATE seats SET holder=:u, hold_until=now()+5min
+              if seats["A1"] is None: #               WHERE id='A1' AND (holder IS NULL OR hold_until < now())
+                  seats["A1"] = user; winners.append(user)
+      threads = [threading.Thread(target=try_hold, args=(f"fan{i}",)) for i in range(500)]
+      [t.start() for t in threads]; [t.join() for t in threads]
+      print("500 fans tried; holds granted:", len(winners), "→", winners)
+      ```
+
+      | Deep dive | Approach |
+      |---|---|
+      | double booking | conditional update / row lock on the seat (or event partition owner serialises seat changes) |
+      | hold expiry | `hold_until` column checked in the condition + sweeper; or Redis keys with TTL |
+      | flash crowds | **virtual waiting room** admits users at a sustainable rate; rate limit + bot protection |
+      | seat map reads | cached and slightly stale; the hold is the source of truth ("seat just taken, pick another") |
+      | payment coupling | idempotent payment; on success confirm if the hold is still yours, else refund |
+      | hot events | shard by event; within a very hot event, serialise seat changes per section |
+
+      ```example
+      **Ticketmaster's on-sales and BookMyShow's holds.** Big concert on-sales send millions of fans at once;
+      Ticketmaster uses a queue/waiting room ("Smart Queue") and verified-fan presales to admit buyers at a rate the
+      inventory system can handle and to fight bots. Movie-ticket apps like **BookMyShow** hold seats for a few minutes
+      while you pay; if payment fails or times out the seats return to the pool automatically.
+      ```
+
+      ```check
+      Q: A user's payment succeeds 30 seconds after their seat hold expired, and someone else now holds the seat. What should happen?
+      - Book the seat for both
+      * Don't confirm; automatically refund (or offer an alternative seat)
+      - Cancel the other user's hold silently
+      - Ignore the payment
+      > The hold is the source of truth; payments must be reversible.
+      ```
+
+    quiz:
+      - q: "The core risk in ticketing is..."
+        options: ["Slow images", "Selling the same seat twice under contention", "DNS", "Search"]
+        answer: 1
+        explain: "Double booking."
+      - q: "A seat hold should be..."
+        options: ["Permanent", "Temporary with an expiry", "Client-side only", "Optional"]
+        answer: 1
+        explain: "Time-boxed."
+      - q: "Holds are granted with..."
+        options: ["Eventually consistent writes", "Strongly consistent conditional updates or locks", "Caching", "Logs"]
+        answer: 1
+        explain: "Exactly one winner."
+      - q: "The seat map shown to users can be..."
+        options: ["Must be perfectly consistent", "Slightly stale — the hold attempt is authoritative", "Random", "Hidden"]
+        answer: 1
+        explain: "Cheap reads."
+      - q: "A virtual waiting room..."
+        options: ["Sells tickets", "Admits users at a rate the system can handle", "Caches images", "Stores payments"]
+        answer: 1
+        explain: "Backpressure."
+      - q: "If payment succeeds after the hold expired and the seat is gone..."
+        options: ["Double-book", "Refund or offer an alternative", "Keep the money", "Ignore"]
+        answer: 1
+        explain: "Compensate."
+      - q: "Expired holds are released by..."
+        options: ["Nothing", "Expiry checks in the condition plus a sweeper or TTL", "Users", "DNS"]
+        answer: 1
+        explain: "Automatic release."
+      - q: "Bots in on-sales are fought with..."
+        options: ["Bigger servers", "Waiting rooms, verification and rate limits", "More seats", "CDNs only"]
+        answer: 1
+        explain: "Fairness."
+      - q: "Ticketing data is naturally sharded by..."
+        options: ["User name", "Event", "Seat colour", "Payment method"]
+        answer: 1
+        explain: "Event locality."
+      - q: "Payments in booking flows must be..."
+        options: ["Non-idempotent", "Idempotent with refunds for failed confirmations", "Cash only", "Skipped"]
+        answer: 1
+        explain: "Safe retries."
+
+  - slug: payments
+    title: "Design a Payment System (Stripe / UPI-style)"
+    summary: Payment intents and state machines, PSP integration, double-entry ledgers, idempotency everywhere, webhooks, reconciliation and fraud checks.
+    minutes: 26
+    content: |
+      # Design a payment system 💳
+
+      ```definition
+      A payment system moves money between parties through external **payment service providers (PSPs)**, card
+      networks or bank rails, and records every movement in a **ledger**. Its non-negotiables: **never lose or
+      duplicate money** (idempotency, exactly-once *effects*), **auditability** (immutable double-entry ledger), and
+      **reconciliation** with external statements, because external systems fail in ambiguous ways.
+      ```
+
+      ```diagram
+      flowchart LR
+        C["Checkout"] -->|"POST /payments (Idempotency-Key)"| PS["Payment service"]
+        PS --> PI[("payment_intents<br/>state machine")]
+        PS --> FR["Fraud / risk checks"]
+        PS -->|"authorize / capture"| PSP["PSP / card network / bank"]
+        PSP -.->|"webhook: succeeded/failed"| PS
+        PS --> L[("Double-entry ledger<br/>(append-only)")]
+        REC["Daily reconciliation"] --> L
+        REC --> ST["PSP settlement files"]
+      ```
+
+      ## Double-entry ledger
+
+      ```python-run
+      ledger = []
+      def transfer(debit, credit, amount, ref):
+          ledger.extend([{"account": debit, "amount": -amount, "ref": ref},
+                         {"account": credit, "amount": +amount, "ref": ref}])
+      transfer("customer:ana", "merchant:shop", 4000, "pay_1")           # $40.00 in cents
+      transfer("merchant:shop", "platform:fees", 120, "fee_pay_1")       # 3% platform fee
+      transfer("merchant:shop", "bank:payouts", 3880, "payout_7")        # payout to the merchant
+      balances = {}
+      for e in ledger: balances[e["account"]] = balances.get(e["account"], 0) + e["amount"]
+      print(balances)
+      print("ledger balanced (sums to zero):", sum(e["amount"] for e in ledger) == 0)
+      ```
+
+      | Principle | Why |
+      |---|---|
+      | amounts in integer minor units (cents/paise) | no floating-point rounding errors |
+      | idempotency keys on every API and PSP call | network retries never double-charge |
+      | payment state machine (created → authorized → captured → refunded / failed) | explicit, auditable transitions |
+      | immutable ledger; corrections are new entries | audit trail, no silent edits |
+      | handle "unknown" outcomes | a timeout isn't a failure — query the PSP or wait for the webhook |
+      | reconciliation | match internal ledger with PSP/bank reports daily; investigate breaks |
+
+      ```example
+      **Stripe and UPI.** Stripe's API is built around **PaymentIntents** (a state machine), **idempotency keys** on every
+      mutating request, signed **webhooks** for asynchronous outcomes, and an internal ledger reconciled against card
+      networks and banks. India's **UPI** processes billions of real-time bank transfers a month; apps and banks still
+      reconcile because a request can time out while the debit actually succeeded — the "pending" state you
+      sometimes see in a payments app is exactly this ambiguity being resolved.
+      ```
+
+      ```warning
+      Never treat a timeout from a PSP as "failed" and retry with a *new* request — you may charge twice. Retry with the
+      **same idempotency key**, or check the payment's status first.
+      ```
+
+      ```check
+      Q: The call to the card processor times out. What should your payment service do?
+      - Mark the payment failed and ask the customer to try again
+      - Immediately send a new charge request
+      * Keep it 'pending'; retry with the same idempotency key or query the processor / wait for the webhook
+      - Refund the customer
+      > A timeout is an unknown outcome, not a failure.
+      ```
+
+    quiz:
+      - q: "Money amounts should be stored as..."
+        options: ["Floats", "Integers in minor units (cents)", "Strings with symbols", "Doubles"]
+        answer: 1
+        explain: "No rounding errors."
+      - q: "In double-entry bookkeeping every transaction..."
+        options: ["Has one entry", "Has balancing debit and credit entries summing to zero", "Is deleted later", "Is cached"]
+        answer: 1
+        explain: "Balanced."
+      - q: "Ledger corrections are made by..."
+        options: ["Editing old rows", "Appending new compensating entries", "Deleting entries", "Caching"]
+        answer: 1
+        explain: "Immutable history."
+      - q: "A PSP timeout means the payment..."
+        options: ["Failed", "Has an unknown outcome until confirmed", "Succeeded", "Must be refunded"]
+        answer: 1
+        explain: "Ambiguous."
+      - q: "Retrying a charge safely requires..."
+        options: ["A new request ID", "The same idempotency key", "A different card", "Waiting a day"]
+        answer: 1
+        explain: "Dedupe."
+      - q: "Reconciliation compares..."
+        options: ["Logs with metrics", "The internal ledger with PSP/bank settlement reports", "Code with tests", "Users with emails"]
+        answer: 1
+        explain: "Catch breaks."
+      - q: "Payment outcomes from PSPs often arrive via..."
+        options: ["Polling only", "Signed webhooks", "Email", "DNS"]
+        answer: 1
+        explain: "Async events."
+      - q: "A PaymentIntent is..."
+        options: ["A database index", "A state machine object tracking a payment's lifecycle", "A card number", "A refund"]
+        answer: 1
+        explain: "Stripe concept."
+      - q: "The sum of all ledger entries should always be..."
+        options: ["Positive", "Zero", "Negative", "Random"]
+        answer: 1
+        explain: "Money conserved."
+      - q: "A 'pending' payment in a UPI app usually means..."
+        options: ["Fraud", "The outcome is being confirmed/reconciled", "Success", "Failure"]
+        answer: 1
+        explain: "Resolving ambiguity."
+
+project:
+  title: Case Study Cores
+  summary: Implement the hard cores of the case studies — a URL shortener with aliases and expiry, a hybrid fan-out news feed, seat holds that never double-book, ordered chat with unread counts, a double-entry ledger and nearest-driver matching.
+  deliverable: Upload `case_studies.py`.
+  entrypoint: case_studies.py
+  pass_mark: 70
+  starter: |
+    """Case Study Cores — implement every class/function. Time is passed in explicitly (`now`, seconds)."""
+    import math
+    import re
+
+    BASE62 = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+    class UrlShortener:
+        """Codes are base62(counter) with the counter starting at `start` and incrementing per new link.
+        shorten(url, alias=None, ttl=None, now=0):
+          - url must start with http:// or https:// (ValueError otherwise)
+          - alias: 3-30 chars of [A-Za-z0-9_-] (ValueError if invalid), ValueError if already used
+          - without alias, shortening a URL that already has an active (non-expired) generated code returns that code
+          - ttl in seconds → expires at now + ttl
+        resolve(code, now=0) → url, or None if unknown/expired; each successful resolve counts a click.
+        clicks(code) → int (0 for unknown)."""
+
+        def __init__(self, start: int = 100_000):
+            raise NotImplementedError
+
+        def shorten(self, url: str, alias: str | None = None, ttl: float | None = None, now: float = 0) -> str:
+            raise NotImplementedError
+
+        def resolve(self, code: str, now: float = 0) -> str | None: raise NotImplementedError
+        def clicks(self, code: str) -> int: raise NotImplementedError
+
+
+    class NewsFeed:
+        """Hybrid fan-out. Authors with more than `celebrity_threshold` followers are celebrities: their posts are NOT
+        pushed; everyone else's posts are pushed into each follower's timeline at post time.
+        feed(user, limit) = pushed posts + posts of followed celebrities, newest first (by ts, ties by post_id desc),
+        never including the user's own posts unless they follow themselves. `fanout_writes` counts pushed inserts."""
+
+        def __init__(self, celebrity_threshold: int = 1000):
+            raise NotImplementedError
+
+        def follow(self, follower: str, author: str) -> None: raise NotImplementedError
+
+        def post(self, author: str, post_id: str, ts: float) -> None: raise NotImplementedError
+
+        def feed(self, user: str, limit: int = 20) -> list[str]: raise NotImplementedError
+
+        @property
+        def fanout_writes(self) -> int: raise NotImplementedError
+
+
+    class SeatUnavailable(Exception):
+        pass
+
+
+    class SeatBooking:
+        """Seats are 'available', held (by a user until now + hold_seconds) or 'booked'.
+        hold(seat, user, now): succeeds if available or the previous hold expired (expired when now >= hold_until);
+          re-holding your own active hold extends it. Otherwise SeatUnavailable. KeyError for unknown seats.
+        confirm(seat, user, now): only the holder, before expiry → booked; otherwise SeatUnavailable.
+        release(seat, user): the holder cancels their hold (no-op otherwise).
+        available(now): sorted list of seats that can be held right now."""
+
+        def __init__(self, seats: list[str], hold_seconds: float = 300):
+            raise NotImplementedError
+
+        def hold(self, seat: str, user: str, now: float) -> None: raise NotImplementedError
+        def confirm(self, seat: str, user: str, now: float) -> None: raise NotImplementedError
+        def release(self, seat: str, user: str) -> None: raise NotImplementedError
+        def available(self, now: float) -> list[str]: raise NotImplementedError
+
+
+    class ChatService:
+        """Per-conversation sequence numbers starting at 1. A sender has implicitly read their own messages.
+        send(conv, sender, text, client_id) → seq; resending the same client_id in the same conversation returns
+        the original seq without storing a duplicate.
+        history(conv, after_seq=0, limit=50) → list of (seq, sender, text) with seq > after_seq, ascending.
+        mark_read(conv, user, seq): read position never moves backwards.
+        unread(conv, user) → number of messages from OTHER senders with seq > the user's read position."""
+
+        def __init__(self) -> None:
+            raise NotImplementedError
+
+        def send(self, conv: str, sender: str, text: str, client_id: str) -> int: raise NotImplementedError
+        def history(self, conv: str, after_seq: int = 0, limit: int = 50) -> list[tuple[int, str, str]]:
+            raise NotImplementedError
+        def mark_read(self, conv: str, user: str, seq: int) -> None: raise NotImplementedError
+        def unread(self, conv: str, user: str) -> int: raise NotImplementedError
+
+
+    class InsufficientFunds(Exception):
+        pass
+
+
+    class Ledger:
+        """Double-entry ledger in integer cents. Accounts starting with 'external:' may go negative (money entering
+        the system); others may not. transfer(src, dst, amount, key) appends two entries (-amount on src, +amount on
+        dst) and returns the entry count added (2). Same idempotency key again → returns 0 and changes nothing
+        (ValueError if the key is reused with different src/dst/amount). amount must be a positive int (ValueError)."""
+
+        def __init__(self) -> None:
+            raise NotImplementedError
+
+        def transfer(self, src: str, dst: str, amount: int, key: str) -> int: raise NotImplementedError
+        def balance(self, account: str) -> int: raise NotImplementedError
+        def total(self) -> int:
+            """Sum of all entries (always 0 for a correct ledger)."""
+            raise NotImplementedError
+        def entries(self) -> list[tuple[str, int, str]]:
+            """(account, amount, key) in insertion order."""
+            raise NotImplementedError
+
+
+    def match_driver(rider: tuple[float, float], drivers: dict[str, dict], max_km: float = 5.0) -> str | None:
+        """drivers: name -> {'loc': (lat, lon), 'available': bool}. Return the nearest AVAILABLE driver within max_km by
+        great-circle distance (Earth radius 6371 km), ties by name; None if nobody qualifies."""
+        raise NotImplementedError
+  brief: |
+    ## 🏆 The mission
+
+    Every case study has a small, sharp core that decides whether the design works. Implement them:
+
+    ```python
+    s = UrlShortener(); code = s.shorten("https://example.com/very/long"); s.resolve(code)
+    feed = NewsFeed(celebrity_threshold=1000)        # push for normal users, pull for celebrities
+    booking = SeatBooking(["A1", "A2"]); booking.hold("A1", "ana", now=0); booking.confirm("A1", "ana", now=60)
+    chat = ChatService(); chat.send("c1", "ana", "hi", client_id="m-1")   # 1
+    ledger = Ledger(); ledger.transfer("external:card", "customer:ana", 4000, key="pay_1")
+    match_driver((12.97, 77.59), drivers)
+    ```
+
+    Pass mark **70**.
+  criteria:
+    - id: shortener
+      title: "URL shortener: codes, aliases, dedupe, expiry, clicks"
+      type: unit
+      category: URL shortener
+      points: 20
+      tests: |
+        import pytest
+        from case_studies import UrlShortener
+        def test_codes():
+            s = UrlShortener(start=62)
+            a = s.shorten("https://example.com/a")
+            b = s.shorten("https://example.com/b")
+            assert (a, b) == ("10", "11")
+            assert s.shorten("https://example.com/a") == "10"
+            assert s.resolve("10") == "https://example.com/a" and s.resolve("zzz") is None
+            assert s.clicks("10") == 1 and s.clicks("nope") == 0
+        def test_alias_and_validation():
+            s = UrlShortener()
+            assert s.shorten("http://x.io", alias="my-link_1") == "my-link_1"
+            with pytest.raises(ValueError): s.shorten("http://y.io", alias="my-link_1")
+            for bad in ("ab", "has space", "x" * 31, "emoji😀"):
+                with pytest.raises(ValueError): s.shorten("http://y.io", alias=bad)
+            for bad in ("ftp://x.io", "example.com", ""):
+                with pytest.raises(ValueError): s.shorten(bad)
+        def test_expiry():
+            s = UrlShortener()
+            c = s.shorten("https://sale.example/", ttl=60, now=1000)
+            assert s.resolve(c, now=1059) == "https://sale.example/" and s.resolve(c, now=1060) is None
+            c2 = s.shorten("https://sale.example/", now=2000)
+            assert c2 != c and s.resolve(c2, now=2001) == "https://sale.example/" and s.clicks(c) == 1
+    - id: feed
+      title: "Hybrid fan-out news feed"
+      type: unit
+      category: News feed
+      points: 25
+      tests: |
+        from case_studies import NewsFeed
+        def test_hybrid():
+            f = NewsFeed(celebrity_threshold=2)
+            for u in ("ana", "ben", "cat"): f.follow(u, "star")
+            f.follow("ana", "ben"); f.follow("cat", "ben")
+            f.post("ben", "b1", ts=10)
+            assert f.fanout_writes == 2
+            f.post("star", "s1", ts=20)
+            assert f.fanout_writes == 2
+            f.post("ben", "b2", ts=30)
+            f.post("star", "s2", ts=30)
+            assert f.feed("ana") == ["s2", "b2", "s1", "b1"]
+            assert f.feed("ben") == ["s2", "s1"] and f.feed("ana", limit=2) == ["s2", "b2"]
+            assert f.feed("nobody") == []
+        def test_new_follow_sees_celebrity_history():
+            f = NewsFeed(celebrity_threshold=0)
+            f.post("star", "old", ts=1)
+            f.follow("dan", "star")
+            assert f.feed("dan") == ["old"]
+    - id: booking
+      title: "Seat holds that never double-book"
+      type: unit
+      category: Ticketing
+      points: 20
+      tests: |
+        import pytest
+        from case_studies import SeatBooking, SeatUnavailable
+        def test_flow():
+            b = SeatBooking(["A1", "A2", "A3"], hold_seconds=300)
+            b.hold("A1", "ana", now=0)
+            with pytest.raises(SeatUnavailable): b.hold("A1", "ben", now=10)
+            assert b.available(now=10) == ["A2", "A3"]
+            with pytest.raises(SeatUnavailable): b.confirm("A1", "ben", now=20)
+            b.confirm("A1", "ana", now=299)
+            with pytest.raises(SeatUnavailable): b.hold("A1", "ben", now=10_000)
+            assert b.available(now=10_000) == ["A2", "A3"]
+        def test_expiry_and_release():
+            b = SeatBooking(["S"], hold_seconds=60)
+            b.hold("S", "ana", now=0)
+            with pytest.raises(SeatUnavailable): b.confirm("S", "ana", now=60)
+            b.hold("S", "ben", now=60)
+            b.hold("S", "ben", now=100)
+            with pytest.raises(SeatUnavailable): b.hold("S", "ana", now=150)
+            b.release("S", "ana"); assert b.available(now=150) == []
+            b.release("S", "ben"); assert b.available(now=150) == ["S"]
+            with pytest.raises(KeyError): b.hold("Z9", "ana", now=0)
+    - id: chat
+      title: "Ordered chat with dedupe and unread counts"
+      type: unit
+      category: Chat
+      points: 10
+      tests: |
+        from case_studies import ChatService
+        def test_chat():
+            c = ChatService()
+            assert c.send("g1", "ana", "hi", "m1") == 1 and c.send("g1", "ben", "hey", "m2") == 2
+            assert c.send("g1", "ana", "hi", "m1") == 1 and c.send("g2", "ana", "other", "m1") == 1
+            c.send("g1", "ana", "how are you?", "m3")
+            assert c.history("g1") == [(1, "ana", "hi"), (2, "ben", "hey"), (3, "ana", "how are you?")]
+            assert c.history("g1", after_seq=2) == [(3, "ana", "how are you?")] and c.history("g1", limit=1) == [(1, "ana", "hi")]
+            assert c.unread("g1", "ben") == 2 and c.unread("g1", "ana") == 1
+            c.mark_read("g1", "ben", 3); c.mark_read("g1", "ben", 1)
+            assert c.unread("g1", "ben") == 0 and c.unread("g1", "cat") == 3 and c.unread("empty", "x") == 0
+    - id: ledger
+      title: "Double-entry ledger with idempotency"
+      type: unit
+      category: Payments
+      points: 15
+      tests: |
+        import pytest
+        from case_studies import Ledger, InsufficientFunds
+        def test_ledger():
+            l = Ledger()
+            assert l.transfer("external:card", "customer:ana", 4000, "pay_1") == 2
+            assert l.transfer("external:card", "customer:ana", 4000, "pay_1") == 0
+            l.transfer("customer:ana", "merchant:shop", 2500, "order_9")
+            assert l.balance("customer:ana") == 1500 and l.balance("merchant:shop") == 2500 and l.balance("external:card") == -4000
+            assert l.total() == 0 and len(l.entries()) == 4 and l.entries()[0] == ("external:card", -4000, "pay_1")
+            with pytest.raises(InsufficientFunds): l.transfer("customer:ana", "merchant:shop", 1501, "order_10")
+            assert l.balance("customer:ana") == 1500 and len(l.entries()) == 4
+            with pytest.raises(ValueError): l.transfer("external:card", "customer:ana", 999, "pay_1")
+            for bad in (0, -5, 10.5):
+                with pytest.raises(ValueError): l.transfer("external:x", "customer:ana", bad, f"k{bad}")
+    - id: matching
+      title: "Nearest available driver"
+      type: unit
+      category: Ride hailing
+      points: 10
+      tests: |
+        from case_studies import match_driver
+        def test_match():
+            rider = (12.9716, 77.5946)
+            drivers = {
+                "d1": {"loc": (12.9750, 77.5990), "available": True},
+                "d2": {"loc": (12.9717, 77.5947), "available": False},
+                "d3": {"loc": (12.9600, 77.6100), "available": True},
+                "d4": {"loc": (13.0827, 80.2707), "available": True},
+            }
+            assert match_driver(rider, drivers) == "d1"
+            drivers["d1"]["available"] = False
+            assert match_driver(rider, drivers) == "d3"
+            assert match_driver(rider, drivers, max_km=1) is None
+            assert match_driver(rider, {}) is None
+            twins = {"b": {"loc": (1.0, 1.0), "available": True}, "a": {"loc": (1.0, 1.0), "available": True}}
+            assert match_driver((1.0, 1.0), twins) == "a"

@@ -1,0 +1,768 @@
+slug: modules-tooling
+title: "Modules, Declaration Files & Tooling"
+subtitle: ES modules and import type, CommonJS interop, .d.ts files and DefinitelyTyped, global and module augmentation, tsconfig deep dive, build tools and linting, and TypeScript with React and Node
+icon: server
+color: "#0ea5e9"
+description: >
+  Real projects are many files, many packages and a build pipeline. Learn how TypeScript handles ES modules
+  and CommonJS, how declaration files describe JavaScript you don't control (and how to write your own), how to
+  augment globals and third-party modules, which tsconfig options matter for apps vs libraries vs monorepos, how
+  tsc, esbuild, Vite and typescript-eslint fit together, and the everyday patterns for TypeScript in React and Node.
+outcomes:
+  - Use ES modules correctly, including import type and verbatimModuleSyntax
+  - Write .d.ts files for untyped JavaScript and use @types packages
+  - Augment globals (window, process.env) and third-party modules safely
+  - Configure tsconfig for apps, libraries and monorepos
+  - Wire type-checking, building and linting into a pipeline
+  - Apply common TypeScript patterns in React and Node/Express
+
+sections:
+  - slug: es-modules
+    title: "ES Modules, import type & Interop"
+    summary: Named vs default exports, type-only imports, verbatimModuleSyntax and isolatedModules, and how ESM and CommonJS interoperate.
+    minutes: 18
+    content: |
+      # ES modules & `import type` 📦
+
+      ```definition
+      Any file with a top-level `import` or `export` is a **module** with its own scope. **Named exports**
+      (`export function …`) are generally preferred over default exports (better refactoring and auto-imports).
+      **`import type { User }`** imports only a type — it's guaranteed to be erased, which matters for bundlers and
+      `verbatimModuleSyntax`/`isolatedModules`, where each file is transpiled on its own.
+      ```
+
+      ```ts
+      // models.ts
+      export interface User { id: string; name: string }
+      export const ROLES = ["admin", "member"] as const;
+
+      // service.ts
+      import type { User } from "./models.js";          // type-only: erased completely
+      import { ROLES } from "./models.js";               // value import: kept
+      import { type Order, createOrder } from "./orders.js";   // inline type modifier
+
+      // CommonJS interop (Node packages that use module.exports)
+      import express from "express";                      // needs esModuleInterop (on by default with NodeNext)
+      ```
+
+      | Setting | Effect |
+      |---|---|
+      | `verbatimModuleSyntax` | imports/exports are emitted exactly as written; type-only ones must say `type` |
+      | `isolatedModules` | every file must be transpilable alone (what esbuild/swc/Babel do) |
+      | `esModuleInterop` | allows `import x from "cjs-package"` for `module.exports = …` packages |
+      | `"type": "module"` in package.json | `.js` files are ESM in Node; use `.cjs` for CommonJS |
+
+      ```example
+      **Why Vite needs `import type`.** Vite/esbuild transpile each file independently and can't know whether
+      `import { User } from "./models"` is a type or a value. With `isolatedModules`/`verbatimModuleSyntax`, the
+      compiler forces you to write `import type`, so the bundler can drop it safely instead of emitting a broken import.
+      Node's ESM also requires explicit file extensions (`./models.js`, even when the source is `models.ts`) under
+      `moduleResolution: NodeNext`.
+      ```
+
+      ```check
+      Q: Why write `import type { Props } from "./Button"` in a Vite project?
+      - It's faster to type
+      * It guarantees the import is erased, which per-file transpilers need to know
+      - Props can't be imported otherwise
+      - It imports the default export
+      > Type-only imports are safe to drop.
+      ```
+
+    quiz:
+      - q: "A file becomes a module when it has..."
+        options: ["A function", "A top-level import or export", "A class", "Comments"]
+        answer: 1
+        explain: "Module scope."
+      - q: "`import type { X }` ..."
+        options: ["Imports a runtime value", "Is always erased", "Imports default", "Is invalid"]
+        answer: 1
+        explain: "Type-only."
+      - q: "isolatedModules ensures..."
+        options: ["No imports", "Each file can be transpiled on its own", "One big bundle", "CommonJS only"]
+        answer: 1
+        explain: "esbuild/swc compatible."
+      - q: "esModuleInterop allows..."
+        options: ["JSX", "Default-importing CommonJS modules", "Decorators", "Enums"]
+        answer: 1
+        explain: "Interop."
+      - q: "Under NodeNext ESM, relative imports need..."
+        options: ["No extension", "The .js extension (even for .ts sources)", ".ts extension", "index files"]
+        answer: 1
+        explain: "Node resolution rules."
+      - q: "Named exports are often preferred because..."
+        options: ["Smaller bundles always", "Better refactoring and auto-import consistency", "Required by TS", "Faster"]
+        answer: 1
+        explain: "Tooling."
+      - q: "verbatimModuleSyntax..."
+        options: ["Rewrites imports", "Emits imports as written; type-only ones must be marked type", "Removes exports", "Enables CJS"]
+        answer: 1
+        explain: "Predictable output."
+      - q: "`\"type\": \"module\"` in package.json makes .js files..."
+        options: ["CommonJS", "ES modules", "TypeScript", "JSON"]
+        answer: 1
+        explain: "ESM by default."
+      - q: "A CommonJS file in an ESM package uses extension..."
+        options: [".js", ".cjs", ".mjs", ".ts"]
+        answer: 1
+        explain: ".cjs."
+      - q: "`import { type Order, createOrder }` ..."
+        options: ["Is invalid", "Marks just Order as type-only", "Erases createOrder", "Imports both as types"]
+        answer: 1
+        explain: "Inline type modifier."
+
+  - slug: declaration-files
+    title: "Declaration Files & DefinitelyTyped"
+    summary: What .d.ts files are, declare, typing an untyped JS library, @types packages from DefinitelyTyped, and bundled types.
+    minutes: 22
+    content: |
+      # Declaration files 📜
+
+      ```definition
+      A **declaration file** (`.d.ts`) contains **only types** — it describes the shape of JavaScript that exists
+      elsewhere. `declare` statements say "this exists at runtime; here is its type". Libraries either **bundle**
+      their own `.d.ts` (the `types` field in package.json) or get community types from **DefinitelyTyped**
+      (`npm i -D @types/lodash`).
+      ```
+
+      ```ts
+      // legacy/slugify.js  (plain JavaScript, no types)
+      export default function slugify(text, options = {}) { /* … */ }
+      export const DEFAULT_SEPARATOR = "-";
+
+      // legacy/slugify.d.ts  (sits next to it — TypeScript picks it up automatically)
+      export interface SlugifyOptions {
+        separator?: string;
+        lowercase?: boolean;
+        maxLength?: number;
+      }
+      export default function slugify(text: string, options?: SlugifyOptions): string;
+      export declare const DEFAULT_SEPARATOR: "-";
+
+      // A whole untyped npm package, typed in your project (types/legacy-pdf.d.ts)
+      declare module "legacy-pdf" {
+        export function render(html: string, opts?: { landscape?: boolean }): Promise<Uint8Array>;
+      }
+      // Escape hatch when you just need it to compile:
+      declare module "some-untyped-package";            // everything is any — use sparingly
+      ```
+
+      ```example
+      **DefinitelyTyped** is one of the largest repositories on GitHub: community-maintained `@types/*` packages for
+      thousands of JavaScript libraries (`@types/node`, `@types/express`, `@types/react` and more). Newer libraries
+      (Vite, Zod, TanStack, Prisma) are written in TypeScript and ship their own declarations — check for a `types` /
+      `exports.types` entry in package.json before installing `@types`.
+      ```
+
+      ```recognize
+      Error TS7016 "Could not find a declaration file for module 'x'" means the package has no types: install
+      `@types/x` if it exists, otherwise write a `declare module "x"` file — precisely for the parts you use.
+      ```
+
+      ```check
+      Q: A JS package has no bundled types and no @types package. What's the best fix?
+      - Rename your files to .js
+      * Write a .d.ts with declare module "pkg" describing the functions you use
+      - Turn off strict mode
+      - Use require() everywhere
+      > Type the surface you rely on.
+      ```
+
+    quiz:
+      - q: "A .d.ts file contains..."
+        options: ["Runtime code", "Only type declarations", "Tests", "CSS"]
+        answer: 1
+        explain: "Types only."
+      - q: "`declare const VERSION: string` means..."
+        options: ["Creates VERSION", "VERSION exists at runtime elsewhere; here's its type", "VERSION is optional", "Imports VERSION"]
+        answer: 1
+        explain: "Ambient declaration."
+      - q: "DefinitelyTyped publishes..."
+        options: ["Libraries", "@types/* packages with community type definitions", "Bundlers", "Linters"]
+        answer: 1
+        explain: "Community types."
+      - q: "TS7016 'Could not find a declaration file' means..."
+        options: ["Syntax error", "The imported JS module has no type declarations", "Network error", "Wrong tsconfig"]
+        answer: 1
+        explain: "Missing types."
+      - q: "`declare module 'x';` (shorthand) makes imports from x..."
+        options: ["Fully typed", "Typed as any", "Errors", "Unavailable"]
+        answer: 1
+        explain: "Escape hatch."
+      - q: "Libraries ship their own types via..."
+        options: ["A README", "The types/exports.types field pointing to .d.ts files", "@types only", "Comments"]
+        answer: 1
+        explain: "Bundled types."
+      - q: "A .d.ts next to foo.js with the same name..."
+        options: ["Is ignored", "Is used automatically as foo's types", "Replaces foo.js at runtime", "Errors"]
+        answer: 1
+        explain: "Sibling declarations."
+      - q: "`tsc --declaration` produces..."
+        options: [".js only", ".d.ts files alongside output", "Source maps", "Tests"]
+        answer: 1
+        explain: "For publishing."
+      - q: "Before installing @types/zod you should check..."
+        options: ["Nothing", "Whether zod already ships its own types (it does)", "npm audit", "GitHub stars"]
+        answer: 1
+        explain: "Avoid duplicates."
+      - q: "Writing precise declarations for only what you use is good because..."
+        options: ["Less work and still type-safe where it matters", "Required", "Faster runtime", "Smaller bundles"]
+        answer: 0
+        explain: "Pragmatic."
+
+  - slug: augmentation
+    title: "Global & Module Augmentation"
+    summary: Adding properties to window and globalThis, typing process.env and build-time constants, and extending third-party types like Express Request.
+    minutes: 18
+    content: |
+      # Global & module augmentation 🧩
+
+      ```definition
+      **Augmentation** adds declarations to existing types. **Global augmentation** (`declare global { … }` inside a
+      module) extends `Window`, `globalThis` or `NodeJS.ProcessEnv`. **Module augmentation**
+      (`declare module "express-serve-static-core" { interface Request { user?: User } }`) extends a library's
+      interfaces via declaration merging — the reason only interfaces (not type aliases) can be augmented.
+      ```
+
+      ```ts
+      // src/types/globals.d.ts
+      export {};                                         // make this file a module so `declare global` is allowed
+
+      declare global {
+        interface Window {
+          analytics?: { track(event: string, props?: Record<string, unknown>): void };   // e.g. Segment snippet
+          dataLayer: unknown[];                                                           // Google Tag Manager
+        }
+        const __APP_VERSION__: string;                   // injected by Vite's `define`
+        namespace NodeJS {
+          interface ProcessEnv { DATABASE_URL: string; NODE_ENV: "development" | "production" | "test" }
+        }
+      }
+
+      // src/types/express.d.ts — add req.user for auth middleware
+      import "express";
+      declare module "express-serve-static-core" {
+        interface Request { user?: { id: string; role: "admin" | "member" } }
+      }
+      ```
+
+      ```example
+      **Analytics snippets, feature flags and Vite `define`.** Segment, Google Tag Manager and Intercom inject globals
+      (`window.analytics`, `window.dataLayer`); typing them once in `globals.d.ts` gives autocomplete everywhere. Vite's
+      `define: { __APP_VERSION__: JSON.stringify(pkg.version) }` replaces a constant at build time — this very app uses
+      that to show its version badge, declared with `declare const __APP_VERSION__: string`.
+      ```
+
+      ```warning
+      Augmenting `ProcessEnv` with required keys *documents* them but doesn't *validate* them — an unset variable is
+      still `undefined` at runtime. Validate env vars at startup (Module 9) and keep the augmentation as the typed result.
+      ```
+
+      ```check
+      Q: Why does `declare global { … }` in a .d.ts often need `export {}` at the top?
+      - It's a convention only
+      * declare global is only allowed inside a module, and export {} makes the file a module
+      - It exports the globals
+      - To avoid name clashes with React
+      > Without an import/export the file is a script.
+      ```
+
+    quiz:
+      - q: "`declare global` is used to..."
+        options: ["Create globals at runtime", "Add type declarations to the global scope", "Import globals", "Delete globals"]
+        answer: 1
+        explain: "Global augmentation."
+      - q: "Adding `user` to Express's Request is done by..."
+        options: ["Editing @types/express", "Module augmentation via declaration merging", "Casting", "A subclass"]
+        answer: 1
+        explain: "declare module."
+      - q: "Only interfaces can be augmented because..."
+        options: ["Types are slower", "Declaration merging works only for interfaces (and namespaces)", "Interfaces are runtime", "Rule of thumb"]
+        answer: 1
+        explain: "Merging."
+      - q: "`declare const __APP_VERSION__: string` pairs with..."
+        options: ["process.env", "A bundler define replacement", "localStorage", "fetch"]
+        answer: 1
+        explain: "Build-time constant."
+      - q: "Typing ProcessEnv keys ensures they exist at runtime?"
+        options: ["Yes", "No — validate them at startup", "Only in production", "Only with dotenv"]
+        answer: 1
+        explain: "Types ≠ validation."
+      - q: "`export {}` at the top of a declarations file..."
+        options: ["Exports nothing useful but turns the file into a module", "Is invalid", "Exports globals", "Imports React"]
+        answer: 0
+        explain: "Module marker."
+      - q: "window.dataLayer is injected by..."
+        options: ["React", "Google Tag Manager", "Node", "TypeScript"]
+        answer: 1
+        explain: "GTM."
+      - q: "Making an injected global optional (`analytics?:`) forces..."
+        options: ["Nothing", "Code to handle the case where the script hasn't loaded", "Runtime errors", "A polyfill"]
+        answer: 1
+        explain: "Honest typing."
+      - q: "Augmentations should live in..."
+        options: ["Random files", "Dedicated .d.ts files included by tsconfig", "node_modules", "JSON"]
+        answer: 1
+        explain: "Discoverable."
+      - q: "Module augmentation requires the original module to be..."
+        options: ["Deleted", "Imported/resolvable in the augmenting file", "Global", "Untyped"]
+        answer: 1
+        explain: "Resolve then merge."
+
+  - slug: tsconfig-deep-dive
+    title: "tsconfig Deep Dive: Apps, Libraries & Monorepos"
+    summary: module and moduleResolution choices, extra strictness flags, paths aliases, declaration output, project references and shared base configs.
+    minutes: 20
+    content: |
+      # tsconfig deep dive ⚙️
+
+      ```definition
+      The right tsconfig depends on **what you're building**: an **app bundled by Vite/Next** (`moduleResolution:
+      "Bundler"`, `noEmit`), a **Node service** (`module`/`moduleResolution: "NodeNext"`), or a **published library**
+      (`declaration`, `declarationMap`, careful `exports`). Monorepos share a **base config** with `extends` and link
+      packages with **project references** (`composite`, `references`, `tsc -b`).
+      ```
+
+      | Option | Why turn it on |
+      |---|---|
+      | `noUncheckedIndexedAccess` | `arr[i]` / `obj[key]` may be undefined |
+      | `exactOptionalPropertyTypes` | `x?: string` can't be explicitly set to `undefined` |
+      | `noImplicitReturns` / `noFallthroughCasesInSwitch` | catch missed returns and switch fall-through |
+      | `noImplicitOverride` | require `override` (Module 5) |
+      | `paths` + `baseUrl` | `@/components/Button` instead of `../../../components/Button` (bundler must agree) |
+      | `declaration`, `declarationMap` | ship `.d.ts` and go-to-definition into sources |
+      | `composite` + `references` | incremental builds across monorepo packages |
+
+      ```json
+      // packages/tsconfig.base.json — shared by every package
+      { "compilerOptions": { "strict": true, "noUncheckedIndexedAccess": true, "target": "ES2022",
+                             "module": "NodeNext", "moduleResolution": "NodeNext", "skipLibCheck": true } }
+
+      // packages/api/tsconfig.json
+      { "extends": "../tsconfig.base.json",
+        "compilerOptions": { "outDir": "dist", "rootDir": "src", "composite": true },
+        "references": [{ "path": "../shared" }] }
+      ```
+
+      ```example
+      **Monorepos at scale.** Large TypeScript monorepos (managed with Nx, Turborepo or pnpm workspaces) rely on
+      project references so `tsc -b` only rebuilds changed packages. Microsoft's own projects and many open-source
+      repos (e.g. the TypeScript-ESLint monorepo) use a shared `tsconfig.base.json` with strict flags so every package
+      has the same safety bar.
+      ```
+
+      ```warning
+      `paths` only affects **type-checking**. Your bundler or runtime must resolve the same aliases (Vite
+      `resolve.alias`, `tsconfig-paths`, Node subpath imports `#internal/*`), or the code compiles and then fails to load.
+      ```
+
+      ```check
+      Q: A Vite React app should use which moduleResolution?
+      * "Bundler"
+      - "Classic"
+      - "Node10"
+      - It doesn't matter
+      > Bundler resolution matches how Vite resolves imports.
+      ```
+
+    quiz:
+      - q: "For a Node ESM service, a good module setting is..."
+        options: ["ESNext + Classic", "NodeNext + NodeNext", "CommonJS + Bundler", "None"]
+        answer: 1
+        explain: "Matches Node."
+      - q: "`extends` in tsconfig..."
+        options: ["Inherits options from another config", "Extends classes", "Adds files", "Is deprecated"]
+        answer: 0
+        explain: "Shared base."
+      - q: "Project references enable..."
+        options: ["Runtime imports", "Incremental builds across packages with tsc -b", "Decorators", "JSX"]
+        answer: 1
+        explain: "Monorepos."
+      - q: "`paths` aliases also need..."
+        options: ["Nothing", "Matching configuration in the bundler/runtime", "A plugin always", "JSON imports"]
+        answer: 1
+        explain: "TS doesn't rewrite paths."
+      - q: "exactOptionalPropertyTypes forbids..."
+        options: ["Optional props", "Explicitly assigning undefined to an optional prop (unless declared)", "null", "Records"]
+        answer: 1
+        explain: "Missing ≠ undefined."
+      - q: "declarationMap lets consumers..."
+        options: ["Run faster", "Go-to-definition into original .ts sources", "Skip types", "Minify"]
+        answer: 1
+        explain: "Editor navigation."
+      - q: "noFallthroughCasesInSwitch catches..."
+        options: ["Missing default", "Cases that fall into the next case without break/return", "Unused cases", "Enums"]
+        answer: 1
+        explain: "Fallthrough."
+      - q: "An app bundled by Vite usually sets..."
+        options: ["declaration: true", "noEmit: true (Vite emits)", "outDir: lib", "composite: true"]
+        answer: 1
+        explain: "tsc only checks."
+      - q: "`composite: true` is required for..."
+        options: ["Every project", "Projects referenced by others", "React", "Tests"]
+        answer: 1
+        explain: "References."
+      - q: "Shared strict base configs in monorepos ensure..."
+        options: ["Faster runtime", "A consistent safety bar across packages", "Fewer packages", "No tests"]
+        answer: 1
+        explain: "Consistency."
+
+  - slug: build-lint
+    title: "Build Pipelines & Linting"
+    summary: Type-check vs transpile vs bundle, typescript-eslint and its most valuable rules, CI scripts, and publishing a typed library.
+    minutes: 18
+    content: |
+      # Build pipelines & linting 🛠️
+
+      ```definition
+      A modern pipeline separates three jobs: **type-check** (`tsc --noEmit`), **transpile/bundle** (esbuild, swc,
+      Vite, tsup, Rollup), and **lint** (**typescript-eslint**, which can use type information to catch bugs tsc
+      allows — floating promises, unsafe `any` usage, misused promises).
+      ```
+
+      ```json
+      {
+        "scripts": {
+          "dev": "vite",
+          "build": "vite build",
+          "typecheck": "tsc --noEmit",
+          "lint": "eslint .",
+          "test": "vitest run",
+          "ci": "npm run typecheck && npm run lint && npm run test && npm run build"
+        }
+      }
+      ```
+
+      | typescript-eslint rule | Catches |
+      |---|---|
+      | `no-floating-promises` | promises never awaited/handled (lost errors) |
+      | `no-misused-promises` | async functions where a void callback is expected (e.g. `onClick={async …}` in some setups) |
+      | `no-explicit-any` / `no-unsafe-*` | any creeping in |
+      | `switch-exhaustiveness-check` | non-exhaustive switches on unions |
+      | `consistent-type-imports` | enforces `import type` |
+      | `strict-boolean-expressions` | ambiguous truthiness checks |
+
+      ```example
+      **Publishing a library with tsup.** Many popular packages build with **tsup** (esbuild under the hood) to emit
+      ESM + CJS JavaScript and `.d.ts` files in one step, then point `package.json` `exports` at them:
+      `"exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js", "require": "./dist/index.cjs" } }`.
+      Tools like **arethetypeswrong** check that published types resolve correctly for every consumer setup.
+      ```
+
+      ```check
+      Q: Which tool catches an un-awaited `saveOrder()` promise whose rejection would be silently lost?
+      - tsc --noEmit
+      * typescript-eslint's no-floating-promises rule
+      - Prettier
+      - Vite
+      > Type-aware linting finds bugs the compiler permits.
+      ```
+
+    quiz:
+      - q: "The three separate jobs in a TS pipeline are..."
+        options: ["Compile, run, deploy", "Type-check, transpile/bundle, lint", "Test, format, publish", "Install, build, serve"]
+        answer: 1
+        explain: "Separation of concerns."
+      - q: "typescript-eslint with type information can catch..."
+        options: ["Nothing tsc can't", "Floating promises and unsafe any usage", "CSS bugs", "Network errors"]
+        answer: 1
+        explain: "Beyond tsc."
+      - q: "tsup is..."
+        options: ["A linter", "A bundler (esbuild-based) popular for building TS libraries", "A test runner", "A type checker"]
+        answer: 1
+        explain: "Library builds."
+      - q: "package.json exports with a 'types' condition..."
+        options: ["Is ignored", "Tells TypeScript where the declarations for each entry are", "Runs tests", "Minifies"]
+        answer: 1
+        explain: "Typed entry points."
+      - q: "consistent-type-imports enforces..."
+        options: ["Default imports", "import type for type-only imports", "Sorting", "No imports"]
+        answer: 1
+        explain: "Type imports."
+      - q: "A 'ci' script typically runs..."
+        options: ["Only build", "typecheck, lint, tests and build", "Only tests", "Deploy"]
+        answer: 1
+        explain: "Quality gate."
+      - q: "arethetypeswrong checks..."
+        options: ["Code style", "That a published package's types resolve correctly for consumers", "Security", "Performance"]
+        answer: 1
+        explain: "Publishing correctness."
+      - q: "no-misused-promises flags..."
+        options: ["Awaited promises", "Promises passed where a non-promise (e.g. void) callback is expected", "Arrays", "Classes"]
+        answer: 1
+        explain: "Misplaced async."
+      - q: "Dual ESM + CJS packages ship..."
+        options: ["One file", "Both module formats (and their types)", "Only CJS", "Only types"]
+        answer: 1
+        explain: "Compatibility."
+      - q: "Why lint in addition to tsc?"
+        options: ["Duplicate work", "Lint rules catch risky patterns that are type-correct", "Faster builds", "Required by npm"]
+        answer: 1
+        explain: "Different checks."
+
+  - slug: ts-react-node
+    title: "TypeScript with React & Node"
+    summary: Typing React props, children, events, hooks and polymorphic components; typing Express handlers, middleware and config in Node.
+    minutes: 22
+    content: |
+      # TypeScript with React & Node ⚛️🟩
+
+      ```definition
+      In **React**, type component **props** with an interface/type, `children` with `React.ReactNode`, events with
+      `React.ChangeEvent<HTMLInputElement>` etc., and pass generics to hooks when inference can't (`useState<User | null>(null)`).
+      In **Node/Express**, type request params/body/query through the generics on `Request`, augment `Request` for auth
+      data, and keep configuration in one validated, typed object.
+      ```
+
+      ```tsx
+      // React
+      type ButtonProps = React.ComponentPropsWithoutRef<"button"> & { variant?: "primary" | "ghost"; loading?: boolean };
+
+      export function Button({ variant = "primary", loading = false, children, ...rest }: ButtonProps) {
+        return <button className={`btn btn-${variant}`} disabled={loading || rest.disabled} {...rest}>{children}</button>;
+      }
+
+      function SearchBox({ onSearch }: { onSearch: (q: string) => void }) {
+        const [query, setQuery] = React.useState("");                                // inferred string
+        const inputRef = React.useRef<HTMLInputElement>(null);
+        const onChange = (e: React.ChangeEvent<HTMLInputElement>) => setQuery(e.target.value);
+        return <form onSubmit={(e) => { e.preventDefault(); onSearch(query); }}><input ref={inputRef} value={query} onChange={onChange} /></form>;
+      }
+      ```
+
+      ```ts
+      // Node + Express
+      import express, { type Request, type Response } from "express";
+      type OrderParams = { orderId: string };
+      type UpdateOrderBody = { status: "shipped" | "cancelled" };
+
+      app.patch("/orders/:orderId", (req: Request<OrderParams, unknown, UpdateOrderBody>, res: Response) => {
+        const { orderId } = req.params;                 // string
+        const { status } = req.body;                    // "shipped" | "cancelled" — but VALIDATE it (Module 9)!
+        res.json({ orderId, status, by: req.user?.id });
+      });
+      ```
+
+      ```example
+      **Real codebases.** Design systems type buttons as `ComponentPropsWithoutRef<"button"> & { variant }` so every
+      native attribute (aria-*, onClick, type) still works. The React TypeScript Cheatsheet is the community reference
+      for these patterns. On the server, NestJS, Fastify (with JSON-schema type providers) and tRPC give end-to-end
+      types from request validation to handler.
+      ```
+
+      ```warning
+      `Request<Params, ResBody, ReqBody>` only *describes* the body — Express doesn't validate it. A client can still
+      send `{ status: 42 }`. Pair handler types with runtime validation (Zod, Fastify schemas) — the topic of Module 9.
+      ```
+
+      ```check
+      Q: How should a custom Button component accept every native button attribute plus a `variant` prop?
+      - Redeclare every attribute by hand
+      * Extend React.ComponentPropsWithoutRef<"button"> with the extra props
+      - Use any for props
+      - Accept only children
+      > Reuse the DOM's own prop types.
+      ```
+
+    quiz:
+      - q: "children is typically typed as..."
+        options: ["string", "React.ReactNode", "JSX.Element[]", "any"]
+        answer: 1
+        explain: "Anything renderable."
+      - q: "An input change handler's event type is..."
+        options: ["Event", "React.ChangeEvent<HTMLInputElement>", "MouseEvent", "any"]
+        answer: 1
+        explain: "Synthetic event."
+      - q: "`useRef<HTMLInputElement>(null)` gives a ref whose current is..."
+        options: ["HTMLInputElement", "HTMLInputElement | null", "any", "undefined"]
+        answer: 1
+        explain: "Null until mounted."
+      - q: "ComponentPropsWithoutRef<'button'> provides..."
+        options: ["Nothing", "All native button props (onClick, type, aria-*, …)", "Only children", "CSS"]
+        answer: 1
+        explain: "DOM props."
+      - q: "Express `Request<Params, ResBody, ReqBody>` ..."
+        options: ["Validates the body", "Only types params/body; no runtime validation", "Is invalid", "Parses JSON"]
+        answer: 1
+        explain: "Types only."
+      - q: "req.user is added by..."
+        options: ["Express itself", "Module augmentation + auth middleware", "Node", "TypeScript"]
+        answer: 1
+        explain: "Augment + set."
+      - q: "End-to-end types from server to client are a feature of..."
+        options: ["CSS modules", "tRPC", "Prettier", "Webpack"]
+        answer: 1
+        explain: "Shared router types."
+      - q: "`useState(\"\")` infers..."
+        options: ["any", "string", "unknown", "never"]
+        answer: 1
+        explain: "From the initial value."
+      - q: "Spreading `...rest` props onto a native element keeps..."
+        options: ["Nothing", "All the native attributes the caller passed", "Only className", "Only events"]
+        answer: 1
+        explain: "Pass-through."
+      - q: "The React TypeScript Cheatsheet is..."
+        options: ["A library", "A community reference for typing React patterns", "A linter", "A course"]
+        answer: 1
+        explain: "Reference."
+
+project:
+  title: "Type a Legacy JavaScript Library"
+  summary: Write a precise declaration file for an untyped JavaScript library, augment the global scope, configure a strict tsconfig, and build a typed module on top.
+  deliverable: "Upload a .zip containing `app.ts`, `legacy/money.js` (unchanged), `legacy/money.d.ts`, `globals.d.ts` and `tsconfig.json`."
+  entrypoint: app.ts
+  pass_mark: 70
+  starter: |
+    // app.ts — build on the legacy library (import it from "./legacy/money.js").
+    // First write legacy/money.d.ts, globals.d.ts and tsconfig.json — see the brief.
+
+    // checkoutSummary([{ name, priceCents, qty }], currency) → "3 items · €12.50"
+    //   (count = total quantity; "1 item" singular; amount = formatMoney(totalCents / 100, { currency }))
+    export function checkoutSummary(items, currency) { throw new Error("TODO"); }
+
+    // trackPurchase(win, orderId, totalCents) → if win.analytics exists, call
+    //   win.analytics.track("purchase", { orderId, totalCents }) and return true; otherwise return false.
+    export function trackPurchase(win, orderId, totalCents) { throw new Error("TODO"); }
+
+    // appVersion() → the build-time constant __APP_VERSION__, or "dev" when it isn't defined at runtime.
+    export function appVersion() { throw new Error("TODO"); }
+
+    // buildLedger(owner, [[amount, note], …]) → a Ledger (default export of the legacy library) with every entry added.
+    export function buildLedger(owner, entries) { throw new Error("TODO"); }
+  starter_files:
+    legacy/money.js: |
+      // legacy/money.js — an old, untyped JavaScript library. Do NOT change it; describe it in money.d.ts.
+      const SYMBOLS = { USD: "$", EUR: "€", INR: "₹" };
+
+      export const VERSION = "2.1.0";
+
+      // formatMoney(amount, options?) — options: { currency?: "USD" | "EUR" | "INR" (default "USD"), decimals?: number (default 2) }
+      export function formatMoney(amount, options = {}) {
+        const { currency = "USD", decimals = 2 } = options;
+        return `${SYMBOLS[currency]}${amount.toFixed(decimals)}`;
+      }
+
+      // new Ledger(owner) — owner is a string, exposed as a readonly-ish `owner` property.
+      // add(amount: number, note: string) returns the ledger itself (chainable).
+      // balance() → number; entries() → a copy of [{ amount, note }] in insertion order.
+      export default class Ledger {
+        #entries = [];
+        constructor(owner) { this.owner = owner; }
+        add(amount, note) { this.#entries.push({ amount, note }); return this; }
+        balance() { return this.#entries.reduce((sum, e) => sum + e.amount, 0); }
+        entries() { return this.#entries.map((e) => ({ ...e })); }
+      }
+  brief: |
+    ## 📜 The mission
+
+    Your team depends on an old JavaScript library, `legacy/money.js` (provided — don't change it). Make it a
+    first-class TypeScript citizen and build on it:
+
+    1. **`legacy/money.d.ts`** — precise types for everything it exports: `VERSION` (the literal `"2.1.0"`),
+       `formatMoney(amount: number, options?: MoneyOptions)`, an exported `MoneyOptions` interface (currency limited to
+       `"USD" | "EUR" | "INR"`, optional `decimals`), the default-exported `Ledger` class (`readonly owner: string`,
+       chainable `add(amount, note)`, `balance()`, `entries()` returning `readonly LedgerEntry[]`), and an exported
+       `LedgerEntry` type.
+    2. **`globals.d.ts`** — `declare global` an optional `window.analytics` with
+       `track(event: string, props?: Record<string, unknown>): void`, and the build-time constant
+       `__APP_VERSION__: string`.
+    3. **`tsconfig.json`** — strict, with `noUncheckedIndexedAccess`, `moduleResolution` `"Bundler"` or `"NodeNext"`,
+       and `noEmit` or `declaration`.
+    4. **`app.ts`** — implement the four functions in the starter, fully typed.
+
+    Zip the folder (with `legacy/`) and upload it. Type-level tests import the library through your declarations.
+    Pass mark **70**.
+  criteria:
+    - id: declarations
+      title: "legacy/money.d.ts describes the library precisely"
+      type: tsc
+      category: Declaration files
+      points: 30
+      tests: |
+        import Ledger, { formatMoney, VERSION, type MoneyOptions, type LedgerEntry } from "@submission/legacy/money";
+        const s: string = formatMoney(12.5, { currency: "EUR" });
+        formatMoney(1);
+        formatMoney(1, { decimals: 0 });
+        // @ts-expect-error — only USD, EUR, INR
+        formatMoney(1, { currency: "GBP" });
+        // @ts-expect-error — amount must be a number
+        formatMoney("1");
+        const opts: MoneyOptions = { currency: "INR", decimals: 1 };
+        const v: "2.1.0" = VERSION;
+        const ledger = new Ledger("Ana");
+        const chained: Ledger = ledger.add(500, "coffee").add(-200, "refund");
+        const owner: string = ledger.owner;
+        // @ts-expect-error — owner is readonly
+        ledger.owner = "Bob";
+        // @ts-expect-error — note is required
+        ledger.add(5);
+        const bal: number = ledger.balance();
+        const entries: readonly LedgerEntry[] = ledger.entries();
+        const first: number | undefined = entries[0]?.amount;
+        // @ts-expect-error — entries are readonly
+        ledger.entries().push({ amount: 1, note: "x" });
+        export { s, opts, v, chained, owner, bal, first };
+    - id: globals
+      title: "globals.d.ts augments window and declares __APP_VERSION__"
+      type: tsc
+      category: Augmentation
+      points: 15
+      tests: |
+        import { appVersion, trackPurchase } from "@submission/app";
+        window.analytics?.track("viewed", { page: "/" });
+        // @ts-expect-error — analytics may be missing (it's optional)
+        window.analytics.track("x");
+        // @ts-expect-error — event must be a string
+        window.analytics?.track(42);
+        const version: string = __APP_VERSION__;
+        // @ts-expect-error — undeclared global
+        __BUILD_ID__;
+        const v2: string = appVersion();
+        const tracked: boolean = trackPurchase(window, "o1", 100);
+        export { version, v2, tracked };
+    - id: files
+      title: "Required files with augmentation and declarations"
+      type: static
+      category: Declaration files
+      file: globals.d.ts
+      points: 10
+      files: [legacy/money.js, legacy/money.d.ts, globals.d.ts, tsconfig.json, app.ts]
+      patterns: ['declare\s+global', 'interface\s+Window', '__APP_VERSION__']
+    - id: tsconfig
+      title: "Strict tsconfig.json"
+      type: static
+      category: Configuration
+      file: tsconfig.json
+      points: 10
+      patterns: ['"strict"\s*:\s*true', '"noUncheckedIndexedAccess"\s*:\s*true', '"moduleResolution"\s*:\s*"(?i:bundler|nodenext)"', '"(noEmit|declaration)"\s*:\s*true']
+    - id: app
+      title: "app.ts behaviour"
+      type: vitest
+      lang: ts
+      category: Behaviour
+      points: 35
+      tests: |
+        import { checkoutSummary, trackPurchase, appVersion, buildLedger } from "@submission/app";
+        test("checkoutSummary", () => {
+          expect(checkoutSummary([{ name: "Tea", priceCents: 250, qty: 2 }, { name: "Cake", priceCents: 750, qty: 1 }], "EUR")).toBe("3 items · €12.50");
+          expect(checkoutSummary([{ name: "Pen", priceCents: 99, qty: 1 }], "INR")).toBe("1 item · ₹0.99");
+          expect(checkoutSummary([], "USD")).toBe("0 items · $0.00");
+        });
+        test("trackPurchase", () => {
+          const calls: unknown[][] = [];
+          const win = { analytics: { track: (...args: unknown[]) => { calls.push(args); } } } as unknown as Window;
+          expect(trackPurchase(win, "o1", 4200)).toBe(true);
+          expect(calls).toEqual([["purchase", { orderId: "o1", totalCents: 4200 }]]);
+          expect(trackPurchase({} as Window, "o2", 1)).toBe(false);
+        });
+        test("appVersion", () => {
+          expect(appVersion()).toBe("dev");
+          vi.stubGlobal("__APP_VERSION__", "1.2.3");
+          expect(appVersion()).toBe("1.2.3");
+        });
+        test("buildLedger", () => {
+          const l = buildLedger("Ana", [[500, "coffee"], [-200, "refund"]]);
+          expect(l.owner).toBe("Ana");
+          expect(l.balance()).toBe(300);
+          expect(l.entries()).toEqual([{ amount: 500, note: "coffee" }, { amount: -200, note: "refund" }]);
+        });

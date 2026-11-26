@@ -1,0 +1,473 @@
+slug: images
+title: "Building Images with Dockerfiles"
+subtitle: Dockerfile instructions, the build context and .dockerignore, layer caching and instruction order, multi-stage builds and small base images, and secure, production-ready images (non-root, pinned versions, build secrets, scanning)
+icon: code
+color: "#0db7ed"
+description: >
+  A Dockerfile is the recipe for your image. Write it well and builds take seconds, images are small and safe;
+  write it badly and every code change reinstalls all dependencies, images weigh gigabytes and secrets end up in
+  public registries. Learn the instructions, the caching rules and the patterns professional teams use.
+outcomes:
+  - Write Dockerfiles with FROM, WORKDIR, COPY, RUN, ENV, EXPOSE, USER, CMD and ENTRYPOINT
+  - Order instructions for fast cached builds and keep the build context small
+  - Shrink images with multi-stage builds and slim/distroless bases
+  - Build secure images — non-root, pinned, scanned, no secrets in layers
+
+sections:
+  - slug: dockerfile-basics
+    title: "Dockerfile Instructions"
+    summary: FROM, WORKDIR, COPY/ADD, RUN, ENV/ARG, EXPOSE, USER, CMD vs ENTRYPOINT, exec vs shell form, and docker build.
+    minutes: 17
+    content: |
+      # Dockerfile instructions 📝
+
+      ```docker
+      # syntax=docker/dockerfile:1
+      FROM python:3.12-slim                  # base image
+      WORKDIR /app                           # cd (created if missing)
+      ENV PYTHONUNBUFFERED=1                 # env var at build AND runtime
+      COPY requirements.txt .                # copy from build context into the image
+      RUN pip install --no-cache-dir -r requirements.txt   # run a command at BUILD time → new layer
+      COPY . .
+      EXPOSE 8000                            # documentation only — doesn't publish the port
+      USER 1000                              # don't run as root
+      CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]   # default command at RUN time
+      ```
+
+      | Instruction | When it runs | Notes |
+      |---|---|---|
+      | `RUN` | build time | each RUN = a layer; chain related commands with `&&` |
+      | `CMD` | container start | default command; **replaced** by args to `docker run image <cmd>` |
+      | `ENTRYPOINT` | container start | fixed executable; `docker run` args are **appended** to it |
+      | `ENV` | build + runtime | `ARG` exists only during the build |
+      | `COPY` vs `ADD` | build | prefer COPY; ADD also extracts tarballs and fetches URLs |
+
+      ```bash
+      docker build -t api:1.0 .        # "." = the build context (files sent to the builder)
+      docker run --rm -p 8000:8000 api:1.0
+      docker run --rm api:1.0 python -V   # replaces CMD → prints the Python version
+      ```
+
+      ```warning
+      Use the **exec form** `CMD ["uvicorn", "main:app"]`, not the shell form `CMD uvicorn main:app`. Shell form runs
+      `/bin/sh -c` as PID 1, which doesn't forward SIGTERM — so `docker stop` (and Kubernetes) wait 10–30 s and then
+      kill your app without a graceful shutdown.
+      ```
+
+      ```example
+      **The 12-factor app in a Dockerfile.** Heroku's "12-factor" guidelines — config in environment variables, logs to
+      stdout, stateless processes, one process per container — map directly onto Dockerfile habits: `ENV` defaults,
+      `CMD` running the app in the foreground, no log files inside the container. Images built this way run unchanged
+      on Docker, Kubernetes, Cloud Run or ECS.
+      ```
+
+      ```check
+      Q: An image has ENTRYPOINT ["python"] and CMD ["app.py"]. What runs for docker run img -V?
+      - python app.py -V
+      * python -V
+      - -V
+      - app.py -V
+      > Run arguments replace CMD and are appended to ENTRYPOINT.
+      ```
+
+    quiz:
+      - q: "`RUN` executes..."
+        options: ["When the container starts", "During the image build", "Never", "On the registry"]
+        answer: 1
+        explain: "Build time."
+      - q: "`CMD` sets..."
+        options: ["A build step", "The default command when the container starts", "The base image", "A volume"]
+        answer: 1
+        explain: "Runtime default."
+      - q: "`docker run img echo hi` with a CMD in the image..."
+        options: ["Runs CMD then echo", "Replaces CMD with `echo hi`", "Fails", "Ignores echo"]
+        answer: 1
+        explain: "Override."
+      - q: "`EXPOSE 8000` ..."
+        options: ["Publishes port 8000 on the host", "Documents that the app listens on 8000 (you still need -p)", "Opens the firewall", "Starts a server"]
+        answer: 1
+        explain: "Documentation/metadata."
+      - q: "`ENV` vs `ARG`:"
+        options: ["Same", "ENV persists into the running container; ARG exists only during the build", "ARG persists, ENV doesn't", "Both build-only"]
+        answer: 1
+        explain: "Runtime vs build."
+      - q: "In `docker build -t api:1.0 .`, the `.` is..."
+        options: ["The tag", "The build context directory", "The Dockerfile name", "The registry"]
+        answer: 1
+        explain: "Files sent to the builder."
+      - q: "Prefer COPY over ADD because..."
+        options: ["COPY is newer", "ADD has surprising extras (extracting archives, fetching URLs)", "ADD is slower always", "COPY compresses"]
+        answer: 1
+        explain: "Explicit is better."
+      - q: "Why the exec form `CMD [\"app\"]`?"
+        options: ["Shorter", "The app becomes PID 1 and receives SIGTERM for graceful shutdown", "Required syntax", "It's faster to build"]
+        answer: 1
+        explain: "Signals."
+      - q: "`WORKDIR /app` ..."
+        options: ["Creates a volume", "Sets (and creates) the working directory for following instructions", "Copies files", "Sets the user"]
+        answer: 1
+        explain: "Like cd."
+      - q: "`USER 1000` makes the container run as..."
+        options: ["root", "A non-root user with UID 1000", "The host user", "Nobody can run it"]
+        answer: 1
+        explain: "Least privilege."
+
+  - slug: caching
+    title: "Build Context, .dockerignore & Layer Caching"
+    summary: How the cache works top-down, ordering dependencies before code, .dockerignore for speed and secrets, BuildKit cache mounts.
+    minutes: 15
+    content: |
+      # Build cache & .dockerignore ⚡
+
+      ```definition
+      Each instruction produces a layer that Docker **caches**. On rebuild, Docker reuses cached layers **from the top
+      until the first instruction whose inputs changed** — that step and **everything after it** rebuild. For `COPY`,
+      "inputs" means the checksums of the copied files. So put rarely-changing steps (installing dependencies) **before**
+      frequently-changing ones (copying your source code).
+      ```
+
+      ```docker
+      # ❌ Slow: any code change invalidates COPY . . → pip reinstalls everything
+      COPY . .
+      RUN pip install -r requirements.txt
+
+      # ✅ Fast: dependencies only reinstall when requirements.txt changes
+      COPY requirements.txt .
+      RUN pip install -r requirements.txt
+      COPY . .
+      ```
+
+      ```text
+      # .dockerignore — keep the context small and secrets out of the image
+      .git
+      node_modules
+      __pycache__
+      *.log
+      .env
+      .venv
+      dist
+      ```
+
+      ```example
+      **From 6 minutes to 20 seconds.** A Node team's CI rebuilt `npm ci` on every commit because `COPY . .` came first.
+      Moving `COPY package*.json ./` + `RUN npm ci` above the source copy, adding `.dockerignore` for `node_modules` and
+      `.git` (which had made the build context 1.2 GB), and enabling BuildKit's cache cut builds to seconds — a common
+      first win when teams audit their Dockerfiles.
+      ```
+
+      ```recognize
+      BuildKit cache mounts keep package caches between builds without baking them into layers:
+      `RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements.txt`.
+      ```
+
+      ```check
+      Q: With the ✅ ordering, you change only main.py. Which steps re-run?
+      - All of them
+      - pip install and COPY . .
+      * Only COPY . . (and anything after it)
+      - Nothing
+      > requirements.txt didn't change, so its layers are cached.
+      ```
+
+    quiz:
+      - q: "Docker reuses cached layers..."
+        options: ["Randomly", "From the top until the first changed instruction", "Only for RUN", "Never in CI"]
+        answer: 1
+        explain: "Then everything after rebuilds."
+      - q: "If a step's cache is invalidated, the following steps..."
+        options: ["Stay cached", "Also rebuild", "Are skipped", "Fail"]
+        answer: 1
+        explain: "Cascade."
+      - q: "Best order for a Python app is..."
+        options: ["COPY . . then pip install", "COPY requirements.txt, pip install, then COPY . .", "pip install first without files", "Order doesn't matter"]
+        answer: 1
+        explain: "Deps before code."
+      - q: "For COPY, the cache key depends on..."
+        options: ["The time", "The content (checksums) of copied files", "The file names only", "The user"]
+        answer: 1
+        explain: "Content-based."
+      - q: ".dockerignore ..."
+        options: ["Ignores Dockerfile errors", "Excludes files from the build context", "Deletes files", "Hides containers"]
+        answer: 1
+        explain: "Like .gitignore."
+      - q: "Why put `.env` in .dockerignore?"
+        options: ["Speed only", "To avoid copying secrets into the image", "It's required", "To rename it"]
+        answer: 1
+        explain: "Leaks are permanent in layers."
+      - q: "A 1.2 GB build context usually means..."
+        options: ["A big Dockerfile", "Unignored folders like .git or node_modules", "Too many layers", "Large base image"]
+        answer: 1
+        explain: "Context bloat."
+      - q: "A BuildKit cache mount (`--mount=type=cache`) ..."
+        options: ["Stores the cache inside the final image", "Reuses a package cache across builds without adding it to layers", "Disables caching", "Uploads cache to Docker Hub"]
+        answer: 1
+        explain: "Fast and small."
+      - q: "`docker build --no-cache` ..."
+        options: ["Builds faster", "Ignores cached layers and rebuilds everything", "Skips RUN", "Deletes images"]
+        answer: 1
+        explain: "Clean build."
+      - q: "`RUN apt-get update` alone in its own cached layer can cause..."
+        options: ["Nothing", "Stale package lists — combine it with install in one RUN", "Faster builds forever", "Errors always"]
+        answer: 1
+        explain: "Classic cache trap."
+
+  - slug: multi-stage
+    title: "Multi-Stage Builds & Small Images"
+    summary: Separating build and runtime stages, alpine/slim/distroless/scratch bases, why size matters, and checking image size.
+    minutes: 15
+    content: |
+      # Multi-stage builds & small images 🪶
+
+      ```definition
+      A **multi-stage build** uses several `FROM` stages in one Dockerfile: compile or bundle in a **builder** stage that
+      has compilers and dev tools, then `COPY --from=builder` only the result into a minimal **runtime** stage. Only the
+      **last stage** becomes the image.
+      ```
+
+      ```docker
+      # Stage 1: build the React frontend (Node + 300 MB of node_modules)
+      FROM node:22 AS builder
+      WORKDIR /src
+      COPY package*.json ./
+      RUN npm ci
+      COPY . .
+      RUN npm run build                      # → /src/dist (static files)
+
+      # Stage 2: serve only the built files
+      FROM nginx:1.27-alpine
+      COPY --from=builder /src/dist /usr/share/nginx/html
+      # final image ≈ 50 MB instead of ≈ 1.3 GB
+      ```
+
+      | Base | Size | Trade-off |
+      |---|---|---|
+      | `ubuntu`, `python:3.12` | large | familiar, many tools |
+      | `python:3.12-slim` | medium | Debian minus extras — good default |
+      | `*-alpine` | small | musl libc can break some Python/C wheels |
+      | **distroless** (Google) | tiny | no shell or package manager → smaller attack surface, harder to debug |
+      | `scratch` | empty | for static binaries (Go, Rust) |
+
+      ```example
+      **Go services in a few megabytes.** Teams shipping Go microservices compile in `golang:1.23` and copy one static
+      binary into `scratch` or distroless — final images of 10–20 MB that pull in a second on every Kubernetes node and
+      contain no shell for an attacker to use. Smaller images also mean fewer CVEs reported by scanners.
+      ```
+
+      ```check
+      Q: A Dockerfile has three FROM stages: deps, build, runtime. Which ends up in the image you push?
+      - All three combined
+      * Only the last stage (runtime) and whatever it COPYs --from the others
+      - The first stage
+      - The largest stage
+      > Earlier stages are discarded.
+      ```
+
+    quiz:
+      - q: "A multi-stage build..."
+        options: ["Builds several images at once", "Uses multiple FROM stages and keeps only the final one", "Requires Kubernetes", "Is slower always"]
+        answer: 1
+        explain: "Build vs runtime separation."
+      - q: "`COPY --from=builder` copies files..."
+        options: ["From the host", "From an earlier build stage", "From Docker Hub", "From a volume"]
+        answer: 1
+        explain: "Stage to stage."
+      - q: "Why keep compilers out of the runtime image?"
+        options: ["They're illegal", "Smaller size and attack surface", "They slow the CPU", "Required by OCI"]
+        answer: 1
+        explain: "Ship only what runs."
+      - q: "Distroless images contain..."
+        options: ["A full OS", "Only the app and its runtime — no shell or package manager", "Nothing", "Debug tools"]
+        answer: 1
+        explain: "Minimal."
+      - q: "`scratch` is suited to..."
+        options: ["Python apps", "Static binaries (Go, Rust)", "Databases", "Node apps"]
+        answer: 1
+        explain: "Empty base."
+      - q: "A known risk of Alpine for Python is..."
+        options: ["No Python", "musl libc incompatibilities with some compiled wheels", "It's huge", "No networking"]
+        answer: 1
+        explain: "Prefer -slim when unsure."
+      - q: "Smaller images help because..."
+        options: ["They look nicer", "Faster pulls/scale-up and fewer vulnerabilities to patch", "Docker requires it", "They use less RAM always"]
+        answer: 1
+        explain: "Speed + security."
+      - q: "`docker images` / `docker image ls` shows..."
+        options: ["Running containers", "Local images with their sizes", "Networks", "Volumes"]
+        answer: 1
+        explain: "Check size."
+      - q: "A React app's production image can be..."
+        options: ["Node + node_modules", "nginx serving the built static files", "A VM", "The source code only"]
+        answer: 1
+        explain: "Static output."
+      - q: "`FROM node:22 AS builder` — `builder` is..."
+        options: ["A tag", "A stage name you can reference later", "A registry", "A user"]
+        answer: 1
+        explain: "Named stage."
+
+  - slug: secure-images
+    title: "Secure, Production-Ready Images"
+    summary: Non-root users, pinned versions and digests, no secrets in layers (build secrets), image scanning and SBOMs, HEALTHCHECK, and labels.
+    minutes: 15
+    content: |
+      # Secure, production-ready images 🔐
+
+      | Practice | Why |
+      |---|---|
+      | `USER` non-root | a container breakout as root is far worse |
+      | pin base versions (`python:3.12.7-slim`, or `@sha256:`) | reproducible builds, no surprise upgrades |
+      | **never** `COPY .env` or `ENV API_KEY=…` | anything in a layer can be extracted with `docker history`/`save` |
+      | build secrets: `RUN --mount=type=secret,id=npmrc …` | secret available during one step, never stored |
+      | scan: `trivy image`, `docker scout cves` | find known CVEs in OS packages and libraries |
+      | rebuild regularly | pick up base-image security patches |
+      | one process per container, logs to stdout | works with orchestrators and log collectors |
+
+      ```docker
+      FROM python:3.12.7-slim
+      RUN useradd --create-home --uid 10001 app
+      WORKDIR /home/app
+      COPY --chown=app:app requirements.txt .
+      RUN --mount=type=secret,id=pip_token \
+          PIP_INDEX_URL="https://$(cat /run/secrets/pip_token)@pypi.example.com/simple" \
+          pip install --no-cache-dir -r requirements.txt
+      COPY --chown=app:app . .
+      USER app
+      HEALTHCHECK CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"
+      CMD ["gunicorn", "-b", "0.0.0.0:8000", "app:app"]
+      ```
+
+      ```example
+      **Secrets in public images are common.** Researchers scanning Docker Hub have repeatedly found thousands of
+      images containing private keys and cloud API tokens — often from an `ENV` line or a copied `.env`, or deleted in
+      a *later* layer (which doesn't remove it from the earlier one). Treat every layer as public: use build secrets and
+      runtime environment variables / secret managers instead.
+      ```
+
+      ```check
+      Q: A Dockerfile does COPY id_rsa . then RUN rm id_rsa. Is the key gone from the image?
+      - Yes
+      * No — it's still in the earlier layer and can be extracted
+      - Only if the image is private
+      - Only on Linux
+      > Layers are additive; use build secrets.
+      ```
+
+    quiz:
+      - q: "Running containers as non-root..."
+        options: ["Breaks every app", "Limits damage if the app or container is compromised", "Is slower", "Is required by Docker"]
+        answer: 1
+        explain: "Least privilege."
+      - q: "Deleting a secret file in a later layer..."
+        options: ["Removes it completely", "Leaves it in the earlier layer", "Encrypts it", "Rotates it"]
+        answer: 1
+        explain: "Layers are additive."
+      - q: "The safe way to use a token during `docker build` is..."
+        options: ["ENV TOKEN=…", "A BuildKit secret mount (`--mount=type=secret`)", "COPY .env", "ARG TOKEN"]
+        answer: 1
+        explain: "Never stored in a layer."
+      - q: "Why is `ARG` not safe for secrets either?"
+        options: ["It's fine", "Build args can show up in image history/metadata", "It's slow", "It's deprecated"]
+        answer: 1
+        explain: "Visible in history."
+      - q: "Trivy and Docker Scout..."
+        options: ["Build images", "Scan images for known vulnerabilities", "Run Kubernetes", "Sign commits"]
+        answer: 1
+        explain: "Scanners."
+      - q: "Why rebuild images regularly even without code changes?"
+        options: ["No reason", "To pick up security patches in the base image", "To change tags", "To clear logs"]
+        answer: 1
+        explain: "Patching."
+      - q: "`HEALTHCHECK` in a Dockerfile..."
+        options: ["Monitors the host", "Lets Docker mark the container healthy/unhealthy by running a check", "Restarts Docker", "Scans CVEs"]
+        answer: 1
+        explain: "Container health."
+      - q: "Pinning by digest `@sha256:…` gives..."
+        options: ["Smaller images", "The exact same base bytes every build", "Faster CPU", "Auto-updates"]
+        answer: 1
+        explain: "Reproducible."
+      - q: "Containers should write logs to..."
+        options: ["Files inside the container", "stdout/stderr", "The registry", "A volume always"]
+        answer: 1
+        explain: "Collected by the platform."
+      - q: "`--chown=app:app` on COPY..."
+        options: ["Encrypts files", "Makes the copied files owned by the app user", "Deletes root", "Changes ports"]
+        answer: 1
+        explain: "Non-root can read/write them."
+
+test:
+  title: "Module 2 test: Review This Dockerfile"
+  summary: 15 questions on a real Dockerfile from a pull request — caching, commands, size and security.
+  pass_mark: 70
+  intro: |
+    A teammate opens a pull request with this Dockerfile for a FastAPI service. The project folder also contains
+    `.git/`, `.venv/` (300 MB) and a `.env` file with the production database password. **There is no
+    `.dockerignore`.**
+
+    ```docker
+    FROM python:latest
+    WORKDIR /app
+    COPY . .
+    RUN pip install -r requirements.txt
+    EXPOSE 8000
+    CMD uvicorn main:app --host 0.0.0.0 --port 8000
+    ```
+  questions:
+    - q: "The developer edits only `main.py` and rebuilds. Which steps re-run?"
+      options: ["Only FROM", "COPY . . and RUN pip install (and everything after)", "Nothing — it's all cached", "Only CMD"]
+      answer: 1
+      explain: "COPY . . sees a changed file, so it and every later step rebuild."
+    - q: "Which reordering makes code-only changes rebuild fast?"
+      options: ["Put CMD first", "COPY requirements.txt, RUN pip install, then COPY . .", "Move EXPOSE above FROM", "Use two FROM lines"]
+      answer: 1
+      explain: "Dependencies before source."
+    - q: "What happens to the `.env` file during this build?"
+      options: ["It's ignored automatically", "It's copied into an image layer — the password ships with the image", "Docker encrypts it", "The build fails"]
+      answer: 1
+      explain: "No .dockerignore → COPY . . copies everything."
+    - q: "Which file would fix the `.env`, `.git` and `.venv` problems together?"
+      options: [".gitignore", ".dockerignore", "docker-compose.yml", "requirements.txt"]
+      answer: 1
+      explain: "Exclude them from the build context."
+    - q: "What does `EXPOSE 8000` do when you `docker run` this image without `-p`?"
+      options: ["Publishes port 8000 on the host", "Nothing reachable from the host — it only documents the port", "Opens 8000 on the firewall", "Fails"]
+      answer: 1
+      explain: "You still need -p 8000:8000."
+    - q: "Which user does the app run as?"
+      options: ["A random user", "root", "uid 1000", "nobody"]
+      answer: 1
+      explain: "No USER instruction."
+    - q: "Why is `FROM python:latest` risky?"
+      options: ["It's too small", "The base can change between builds (new Python version) without anyone noticing", "It doesn't exist", "It's Windows-only"]
+      answer: 1
+      explain: "Pin e.g. python:3.12.7-slim."
+    - q: "What's the problem with `CMD uvicorn main:app …` (shell form)?"
+      options: ["It won't start", "/bin/sh is PID 1 and doesn't forward SIGTERM, so stops aren't graceful", "It runs twice", "It ignores --port"]
+      answer: 1
+      explain: "Use the exec form CMD [\"uvicorn\", …]."
+    - q: "What runs for `docker run myapi python -V`?"
+      options: ["uvicorn then python -V", "python -V (CMD is replaced)", "An error", "uvicorn with -V"]
+      answer: 1
+      explain: "Arguments replace CMD."
+    - q: "Which command builds and tags this image as `api:1.0` from the project folder?"
+      options: ["docker run -t api:1.0 .", "docker build -t api:1.0 .", "docker push api:1.0", "docker tag . api:1.0"]
+      answer: 1
+      explain: "`.` is the build context."
+    - q: "`python:latest` is a full Debian image (~1 GB). Which base is the best simple swap to shrink it?"
+      options: ["ubuntu:latest", "python:3.12-slim", "scratch", "node:22"]
+      answer: 1
+      explain: "Slim keeps glibc compatibility; scratch has no Python."
+    - q: "After the fix, the teammate adds `RUN rm .env` at the end. Is the password now safe?"
+      options: ["Yes", "No — it's still inside the earlier COPY layer", "Only on Docker Hub", "Only if the image is private"]
+      answer: 1
+      explain: "Layers are additive."
+    - q: "The service needs a private package-index token only during `pip install`. Best approach?"
+      options: ["ENV PIP_TOKEN=…", "A BuildKit secret mount on that RUN step", "Commit the token to Git", "ARG with a default value"]
+      answer: 1
+      explain: "Available to one step, never stored."
+    - q: "Which tool would you run in CI to report known CVEs in the built image?"
+      options: ["docker logs", "Trivy (or Docker Scout)", "kubectl", "pip freeze"]
+      answer: 1
+      explain: "Image scanners."
+    - q: "If the service had a compiled frontend, which technique keeps Node and node_modules out of the final image?"
+      options: ["A bigger base image", "A multi-stage build copying only the built files", "EXPOSE", "docker commit"]
+      answer: 1
+      explain: "Builder stage + COPY --from."

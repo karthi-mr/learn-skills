@@ -1,0 +1,762 @@
+slug: capstone
+title: "Capstone: Type-Safe SDK, Migration & Interviews"
+subtitle: Build a fully typed, validated API SDK; migrate JavaScript to TypeScript the way Airbnb and Stripe did; test your types; and prepare for TypeScript interviews
+icon: trophy
+color: "#3178c6"
+description: >
+  Pull everything together. Build a type-safe SDK for a Task API — a typed route map, validated inputs and
+  responses, a Result-based error union, typed events and a paginating async generator. Then learn the playbook
+  for migrating large JavaScript codebases, how to test types themselves, the questions TypeScript interviews
+  really ask, and where to go next.
+outcomes:
+  - Design a route-map-driven, end-to-end typed API client
+  - Combine generics, conditional types, Zod, Result types and async generators in one library
+  - Plan and run an incremental JavaScript → TypeScript migration
+  - Test type-level behaviour with expectTypeOf and @ts-expect-error
+  - Answer common TypeScript interview questions and keep learning
+
+sections:
+  - slug: capstone-brief
+    title: "The Capstone: A Type-Safe Task SDK"
+    summary: What you'll build, how each requirement maps to a module, the route-map technique, and how it's graded.
+    minutes: 18
+    content: |
+      # The capstone: a type-safe Task SDK 🏁
+
+      ```definition
+      You'll build **`createClient(transport)`** — an SDK like Stripe's or GitHub's Octokit, for a Task API. Every
+      endpoint is described once in a **route map** type; a generic `request(route, options)` derives the required
+      params, query, body and response type from it; every response is **validated**; failures come back as a typed
+      **`Result`**; and the client emits typed **events**.
+      ```
+
+      | Requirement | Module |
+      |---|---|
+      | `Routes` map: `"GET /tasks/:id": { params; response }` | 6 Generics, 7 Type manipulation |
+      | `request<R extends keyof Routes>(route, options)` with conditional option types | 7 Conditional types |
+      | Zod schemas for tasks, inputs and pages | 9 Runtime safety |
+      | `Result<T, SdkError>` with a discriminated error union | 4 Narrowing, 9 Result types |
+      | typed `on("request" | "response" | "error", …)` | 6 Real-world generics |
+      | `tasks.all()` async generator following cursors | 10 Async iterators |
+      | injected `Transport` for testability | 5 Classes vs functions, 9 API client |
+
+      ```ts
+      const client = createClient(transport);
+      const created = await client.tasks.create({ title: "Write docs", priority: 2 });
+      if (!created.ok) return showError(created.error);          // SdkError: network | http | not-found | validation
+      const task = created.value;                                  // Task — validated
+      await client.request("PATCH /tasks/:id", { params: { id: task.id }, body: { status: "doing" } });
+      for await (const t of client.tasks.all({ status: "todo" })) console.log(t.title);
+      client.on("error", (e) => metrics.increment(`sdk.error.${e.kind}`));
+      ```
+
+      ```example
+      **Real SDKs work this way.** Octokit types every GitHub endpoint from its OpenAPI description
+      (`octokit.request("GET /repos/{owner}/{repo}", { owner, repo })` — note the route-string API you're about to
+      build); Stripe's SDK validates parameters and maps HTTP failures to typed error classes; AWS SDK v3 injects
+      transports/middleware so it can be tested without the network.
+      ```
+
+      ```check
+      Q: Why describe every endpoint in one `Routes` type map?
+      - It's required by fetch
+      * Params, query, body and response types are all derived from one place, so endpoints can't drift
+      - It makes requests faster
+      - It replaces validation
+      > Single source of truth for the API surface.
+      ```
+
+    quiz:
+      - q: "Octokit's `request('GET /repos/{owner}/{repo}', …)` style is..."
+        options: ["Untyped", "A route-string API typed from a route map", "GraphQL", "SOAP"]
+        answer: 1
+        explain: "Typed routes."
+      - q: "An injected Transport makes the SDK..."
+        options: ["Faster", "Testable without real network calls", "Untyped", "Global"]
+        answer: 1
+        explain: "Dependency injection."
+      - q: "Validation in the SDK happens..."
+        options: ["Never", "On inputs before sending and on responses after receiving", "Only in tests", "Only on the server"]
+        answer: 1
+        explain: "Both edges."
+      - q: "Returning Result instead of throwing lets callers..."
+        options: ["Ignore errors", "Handle each SdkError kind with a typed switch", "Skip awaits", "Retry automatically"]
+        answer: 1
+        explain: "Visible failures."
+      - q: "tasks.all() as an async generator..."
+        options: ["Loads all pages first", "Fetches pages lazily as the caller iterates", "Is synchronous", "Ignores cursors"]
+        answer: 1
+        explain: "Lazy pagination."
+      - q: "`R extends keyof Routes` constrains..."
+        options: ["The body", "The route string to known endpoints", "The status", "Events"]
+        answer: 1
+        explain: "Only valid routes."
+      - q: "A 404 response maps to..."
+        options: ["A thrown error", "A not-found SdkError", "Success", "undefined"]
+        answer: 1
+        explain: "Typed failure."
+      - q: "Typed events like on('error', e => …) give e the type..."
+        options: ["any", "SdkError", "Error", "unknown"]
+        answer: 1
+        explain: "Event map."
+      - q: "AWS SDK v3's middleware/transport design helps..."
+        options: ["Styling", "Customising and testing request handling", "Compiling", "Security only"]
+        answer: 1
+        explain: "Pluggable."
+      - q: "Which module's technique types `params` only when a route has `:id`?"
+        options: ["Classes", "Conditional types", "Enums", "Decorators"]
+        answer: 1
+        explain: "Routes[R] extends { params: infer P }."
+
+  - slug: migration-playbook
+    title: "Migrating JavaScript to TypeScript"
+    summary: allowJs and checkJs, JSDoc types, file-by-file conversion, ratcheting strictness, @ts-expect-error budgets, and lessons from Airbnb, Stripe and Slack.
+    minutes: 22
+    content: |
+      # Migrating JavaScript to TypeScript 🧭
+
+      ```definition
+      Migrations succeed **incrementally**: let `.js` and `.ts` coexist (`allowJs`), optionally type-check JavaScript
+      with JSDoc (`checkJs`), convert leaf modules first, and **ratchet strictness** over time — turning on one strict
+      flag at a time and tracking remaining suppressions until they reach zero.
+      ```
+
+      ```steps
+      ## 1 · Coexist
+      Add tsconfig with `allowJs: true`, run `tsc --noEmit` in CI from day one (even if loose). Install `@types/*` for dependencies.
+      ## 2 · Type the edges first
+      Convert shared utilities, API clients and data models — the code everything else imports. Types then flow into the rest.
+      ## 3 · Convert file by file
+      Rename `.js` → `.ts`, fix errors, use `// @ts-expect-error` (not `any`) for the hard cases, and track their count.
+      ## 4 · Ratchet strictness
+      Enable `noImplicitAny`, then `strictNullChecks`, then full `strict`, per directory if needed. Never let the error/suppression count go up.
+      ## 5 · Lock it in
+      Lint rules (`no-explicit-any`), `noUncheckedIndexedAccess`, and require new files to be `.ts`.
+      ```
+
+      ```js
+      // JSDoc lets you type-check JavaScript before renaming (checkJs: true)
+      /** @typedef {{ id: string, totalCents: number }} Order */
+      /** @param {Order[]} orders @returns {number} */
+      export function revenue(orders) { return orders.reduce((s, o) => s + o.totalCents, 0); }
+      ```
+
+      ```example
+      **How the big migrations went.** **Airbnb** built and open-sourced **ts-migrate**, which converts JS files to TS
+      and inserts `@ts-expect-error`/`any` placeholders so the project compiles immediately; teams then remove
+      placeholders over time. **Stripe** migrated its dashboard codebase (millions of lines) from Flow to TypeScript in a
+      single coordinated cutover after extensive tooling and dry runs. **Slack** migrated its desktop app incrementally
+      and reported catching real bugs in the process. The common thread: automate the mechanical work, measure progress,
+      and keep CI green the whole time.
+      ```
+
+      ```recognize
+      Red flags in a migration: `any` count rising, new `.js` files being added, `@ts-ignore` (instead of
+      `@ts-expect-error`), and turning off `strict` to make errors go away. Track metrics (e.g. `type-coverage`) on a
+      dashboard.
+      ```
+
+      ```check
+      Q: Your team is converting a 300k-line JS app. What should come first?
+      - Rename every file to .ts at once and fix 40,000 errors
+      * Add tsconfig with allowJs + CI type-check, then convert shared utilities and models first
+      - Rewrite the app from scratch
+      - Turn on every strict flag on day one
+      > Incremental, edges-first, always compiling.
+      ```
+
+    quiz:
+      - q: "allowJs lets..."
+        options: ["JS run in browsers", ".js and .ts files coexist in one project", "Type-check JS strictly", "Delete JS"]
+        answer: 1
+        explain: "Mixed codebase."
+      - q: "checkJs + JSDoc lets you..."
+        options: ["Skip types", "Type-check JavaScript files using JSDoc annotations", "Compile to Python", "Remove tests"]
+        answer: 1
+        explain: "Types before renaming."
+      - q: "Convert which modules first?"
+        options: ["Random ones", "Shared utilities, API clients and models (the 'edges' others import)", "UI only", "Tests only"]
+        answer: 1
+        explain: "Types flow outward."
+      - q: "ts-migrate (Airbnb) ..."
+        options: ["Removes TypeScript", "Converts files and inserts suppressions so the build passes immediately", "Is a linter", "Is a bundler"]
+        answer: 1
+        explain: "Automation."
+      - q: "Ratcheting strictness means..."
+        options: ["Turning strict off", "Enabling stricter flags step by step without letting errors grow", "Random flags", "Only lint"]
+        answer: 1
+        explain: "Monotonic progress."
+      - q: "Prefer @ts-expect-error over @ts-ignore because..."
+        options: ["Shorter", "It flags itself once the underlying error is fixed", "Faster", "Required"]
+        answer: 1
+        explain: "Self-cleaning."
+      - q: "Stripe migrated..."
+        options: ["Python to Go", "Flow to TypeScript in a coordinated cutover", "Java to Kotlin", "Nothing"]
+        answer: 1
+        explain: "Large migration."
+      - q: "A healthy migration metric is..."
+        options: ["Rising any count", "Shrinking suppression/any count and rising type coverage", "More .js files", "Fewer tests"]
+        answer: 1
+        explain: "Measure progress."
+      - q: "Turning off strict to make errors disappear..."
+        options: ["Is best practice", "Hides problems — a red flag", "Is required", "Improves safety"]
+        answer: 1
+        explain: "Don't."
+      - q: "Running tsc --noEmit in CI from day one..."
+        options: ["Is pointless when loose", "Prevents regressions while you migrate", "Breaks builds", "Is slow"]
+        answer: 1
+        explain: "Green from the start."
+
+  - slug: testing-types
+    title: "Testing Your Types"
+    summary: Why types need tests, @ts-expect-error assertions, Vitest's expectTypeOf, tsd, and type coverage measurement.
+    minutes: 16
+    content: |
+      # Testing your types 🧪
+
+      ```definition
+      Library types are part of your **public API** — a refactor can make them silently looser (`any` sneaks in) or
+      stricter (breaking users). **Type tests** lock them in: `// @ts-expect-error` lines that *must* fail, equality checks
+      like the `Equal<A, B>` helper you used in Module 7, and assertion APIs such as Vitest's **`expectTypeOf`** or **tsd**.
+      ```
+
+      ```ts
+      import { expectTypeOf, test } from "vitest";
+      import { createClient, type Task } from "./sdk";
+
+      test("types", () => {
+        const client = createClient(fakeTransport);
+        expectTypeOf(client.tasks.get).parameter(0).toEqualTypeOf<string>();
+        expectTypeOf(client.tasks.get("t1")).resolves.toMatchTypeOf<{ ok: boolean }>();
+        expectTypeOf<Task["status"]>().toEqualTypeOf<"todo" | "doing" | "done">();
+        // @ts-expect-error — unknown routes must be rejected
+        client.request("GET /nope", {});
+      });
+      ```
+
+      ```example
+      **Libraries that test their types.** Zod, tRPC, TanStack Query and type-fest ship extensive type tests (often with
+      `expectTypeOf`, `tsd` or `@ts-expect-error` suites) because their value *is* their types — a regression where
+      `useQuery` returns `any` would silently break thousands of apps. Tools like **type-coverage** report the percentage
+      of identifiers that aren't `any`, which teams track during migrations.
+      ```
+
+      ```check
+      Q: You refactor a helper and accidentally make its return type `any`. What catches it?
+      - Runtime unit tests
+      * A type test asserting the exact return type (expectTypeOf / Equal / @ts-expect-error)
+      - Prettier
+      - The bundler
+      > Runtime tests usually still pass when types loosen.
+      ```
+
+    quiz:
+      - q: "Why test types?"
+        options: ["They're runtime code", "Types are a public API that can silently loosen or break", "Required by tsc", "Speed"]
+        answer: 1
+        explain: "Regression safety."
+      - q: "A `// @ts-expect-error` line in a test asserts that..."
+        options: ["The line runs", "The next line produces a type error", "Nothing", "A runtime error happens"]
+        answer: 1
+        explain: "Negative test."
+      - q: "Vitest's expectTypeOf..."
+        options: ["Checks at runtime", "Makes compile-time type assertions", "Mocks types", "Generates types"]
+        answer: 1
+        explain: "Type assertions."
+      - q: "tsd is..."
+        options: ["A bundler", "A tool for testing type definitions", "A linter", "A runtime"]
+        answer: 1
+        explain: "Type tests."
+      - q: "type-coverage measures..."
+        options: ["Test coverage", "Share of identifiers not typed any", "Bundle size", "Docs"]
+        answer: 1
+        explain: "Typing completeness."
+      - q: "Runtime tests often miss type regressions because..."
+        options: ["They're slow", "Code still behaves the same even if its types become any", "They don't run", "Types are runtime"]
+        answer: 1
+        explain: "Different layer."
+      - q: "Equal<A, B> helpers check..."
+        options: ["Assignability one way", "Exact type equality", "Runtime equality", "Nothing"]
+        answer: 1
+        explain: "Both directions, exactly."
+      - q: "Libraries like Zod and tRPC invest in type tests because..."
+        options: ["Marketing", "Their core value is precise types", "Required by npm", "Speed"]
+        answer: 1
+        explain: "Types are the product."
+      - q: "Where do type tests run?"
+        options: ["In the browser", "During tsc / type-aware test runs in CI", "Never", "In production"]
+        answer: 1
+        explain: "Compile time."
+      - q: "A good type test for an SDK checks that unknown routes are..."
+        options: ["Allowed", "Rejected at compile time", "Logged", "Retried"]
+        answer: 1
+        explain: "Negative cases matter."
+
+  - slug: interview-prep
+    title: "TypeScript Interview Prep"
+    summary: The questions interviews actually ask, how to answer them crisply, and type-level live-coding tasks to practise.
+    minutes: 20
+    content: |
+      # TypeScript interview prep 🎤
+
+      | Question | Crisp answer |
+      |---|---|
+      | `type` vs `interface`? | both describe objects; only `type` does unions/mapped/conditional types; only interfaces merge and are re-openable — pick consistently |
+      | `any` vs `unknown` vs `never`? | `any` disables checking; `unknown` must be narrowed before use; `never` has no values (exhaustiveness, throw-only functions) |
+      | What is structural typing? | compatibility by shape, not name; brands add nominal-like safety |
+      | How does narrowing work? | control-flow analysis with typeof/in/instanceof/equality/discriminants/custom guards |
+      | What are generics for? | relating input and output types; constraints with `extends` and `keyof` |
+      | Explain `Partial`/`Pick`/`Omit` | mapped types; Omit = Pick with Exclude of keys |
+      | What does `satisfies` do? | checks a value against a type without widening its inferred type |
+      | Does TS validate at runtime? | no — types are erased; validate boundaries with schemas |
+      | `enum` vs union? | enums emit runtime code; unions are erasable — many teams prefer unions/`as const` |
+      | What's declaration merging? | same-named interfaces/namespaces combine — used to augment libraries |
+
+      ```ts-run
+      // Classic live-coding tasks — implement built-ins yourself
+      type MyPick<T, K extends keyof T> = { [P in K]: T[P] };
+      type MyReadonly<T> = { readonly [P in keyof T]: T[P] };
+      type MyOmit<T, K extends PropertyKey> = Pick<T, Exclude<keyof T, K>>;
+      type DeepPartial<T> = T extends object ? { [P in keyof T]?: DeepPartial<T[P]> } : T;
+      type TupleToUnion<T extends readonly unknown[]> = T[number];
+      type Last<T extends readonly unknown[]> = T extends [...unknown[], infer L] ? L : never;
+
+      type User = { id: string; name: string; address: { city: string; zip: string } };
+      const preview: MyPick<User, "id" | "name"> = { id: "u1", name: "Ada" };
+      const patch: DeepPartial<User> = { address: { city: "Pune" } };
+      const lastStep: Last<["draft", "review", "published"]> = "published";
+      const role: TupleToUnion<["admin", "member"]> = "member";
+      console.log(preview, patch, lastStep, role);
+      const ro: MyReadonly<User> = { ...preview, address: { city: "x", zip: "y" } };
+      ro.name = "changed";                                // ❌ Error: readonly
+      ```
+
+      ```example
+      **What interviewers look for.** Product companies mostly ask practical questions: typing a React component or an
+      API response, explaining a type error, narrowing a union, writing a small generic utility. Library-focused teams go
+      deeper into conditional/mapped types — the open-source **type-challenges** repository (easy → extreme) is the
+      standard way to practise those.
+      ```
+
+      ```interview
+      Answer with an example every time: "`unknown` is the safe counterpart of `any` — for example, I type
+      `JSON.parse` results as `unknown` and validate them with Zod before use, so a bad API response becomes a handled
+      error instead of a crash."
+      ```
+
+      ```check
+      Q: An interviewer asks you to implement Omit. Which definition is correct?
+      - type MyOmit<T, K> = T & K
+      * type MyOmit<T, K extends PropertyKey> = Pick<T, Exclude<keyof T, K>>
+      - type MyOmit<T, K> = Exclude<T, K>
+      - type MyOmit<T, K> = { [P in K]: T[P] }
+      > Pick every key except K.
+      ```
+
+    quiz:
+      - q: "The key difference between unknown and any..."
+        options: ["None", "unknown must be narrowed before use; any skips checking", "any is safer", "unknown is runtime"]
+        answer: 1
+        explain: "Safe vs unsafe."
+      - q: "Omit<T, K> is implemented as..."
+        options: ["Exclude<T, K>", "Pick<T, Exclude<keyof T, K>>", "T & K", "Partial<T>"]
+        answer: 1
+        explain: "Pick the rest."
+      - q: "`T[number]` on a tuple type gives..."
+        options: ["Its length", "A union of its element types", "The first element", "never"]
+        answer: 1
+        explain: "Element union."
+      - q: "`[...unknown[], infer L]` matches..."
+        options: ["The first element", "The last element of a tuple", "All elements", "Nothing"]
+        answer: 1
+        explain: "Variadic tuple pattern."
+      - q: "Declaration merging is used to..."
+        options: ["Speed up builds", "Augment library interfaces (e.g. Express Request)", "Merge files", "Combine classes"]
+        answer: 1
+        explain: "Augmentation."
+      - q: "Best way to practise advanced type puzzles..."
+        options: ["Memorise lib.d.ts", "The type-challenges repository", "Reading tweets", "Avoid generics"]
+        answer: 1
+        explain: "Graded challenges."
+      - q: "\"Does TypeScript validate data at runtime?\" — correct answer..."
+        options: ["Yes", "No — types are erased; validate at boundaries", "Only interfaces", "Only enums"]
+        answer: 1
+        explain: "Erasure."
+      - q: "DeepPartial needs..."
+        options: ["Enums", "A recursive mapped type", "Overloads", "Decorators"]
+        answer: 1
+        explain: "Recursion."
+      - q: "A strong interview answer includes..."
+        options: ["Only definitions", "A concrete example from real code", "Long history", "Jargon"]
+        answer: 1
+        explain: "Show, don't tell."
+      - q: "Why might a team prefer unions over enums?"
+        options: ["Enums are slower to type", "Unions are erasable (no runtime code) and work with type stripping", "Enums are deprecated", "Unions can't be iterated"]
+        answer: 1
+        explain: "Erasable."
+
+  - slug: keep-learning
+    title: "Keep Learning: Resources & What's Next"
+    summary: The Handbook, books and courses, type-challenges, contributing to DefinitelyTyped, following TypeScript releases, and a practice plan.
+    minutes: 14
+    content: |
+      # Keep learning 📚
+
+      ```definition
+      TypeScript ships a new minor version roughly every three months, each adding inference improvements and features
+      (recent examples you met: `satisfies`, const type parameters, decorators, `NoInfer`, inferred type predicates,
+      `--erasableSyntaxOnly`). Staying current means reading the **release notes**, practising type puzzles and reading
+      well-typed open-source code.
+      ```
+
+      | Resource | Why |
+      |---|---|
+      | The **TypeScript Handbook** (typescriptlang.org) | the official, up-to-date reference |
+      | **TypeScript release notes / blog** | learn each new feature with examples |
+      | **type-challenges** (GitHub) | graded type-level puzzles from easy to extreme |
+      | *Effective TypeScript* (Dan Vanderkam) | practical, item-by-item advice |
+      | **Total TypeScript** (Matt Pocock) | exercises on generics, type transformations and React |
+      | **DefinitelyTyped** | contributing types is great practice and helps everyone |
+      | Source of **Zod, tRPC, TanStack Query, type-fest** | real-world advanced types |
+
+      ```steps
+      ## Weeks 1–2
+      Redo your module projects without looking; add `expectTypeOf` tests to each.
+      ## Weeks 3–4
+      Solve 10 easy and 10 medium type-challenges; read the solutions of others.
+      ## Month 2
+      Convert a small JavaScript project (or one module at work) to strict TypeScript using the migration playbook.
+      ## Ongoing
+      Read every TypeScript release's notes; contribute one fix to DefinitelyTyped or a library's types.
+      ```
+
+      ```example
+      **The ecosystem keeps moving.** Node can now run TypeScript files directly by stripping types, Deno and Bun run TS
+      natively, and Microsoft's announced native compiler port aims to make type-checking much faster. The fundamentals
+      you've learned — erasure, structural typing, narrowing, generics, validation at the edges — stay the same.
+      ```
+
+      ```check
+      Q: What's the best ongoing habit to keep up with TypeScript?
+      * Read each release's notes and practise with type-challenges and real code
+      - Never upgrade
+      - Use any for new features
+      - Only read old blog posts
+      > Frequent releases reward steady practice.
+      ```
+
+    quiz:
+      - q: "TypeScript minor releases come out roughly every..."
+        options: ["Week", "Three months", "Three years", "Decade"]
+        answer: 1
+        explain: "Quarterly cadence."
+      - q: "The official reference is..."
+        options: ["Stack Overflow", "The TypeScript Handbook", "A random blog", "npm"]
+        answer: 1
+        explain: "typescriptlang.org."
+      - q: "type-challenges helps you practise..."
+        options: ["CSS", "Type-level programming", "SQL", "DevOps"]
+        answer: 1
+        explain: "Puzzles."
+      - q: "Contributing to DefinitelyTyped means..."
+        options: ["Writing runtime code", "Improving community type definitions", "Bundling", "Testing browsers"]
+        answer: 1
+        explain: "@types packages."
+      - q: "Effective TypeScript is..."
+        options: ["A compiler flag", "A book of practical TypeScript advice", "A library", "A linter"]
+        answer: 1
+        explain: "Dan Vanderkam."
+      - q: "Recent TypeScript features you used include..."
+        options: ["satisfies, const type parameters and NoInfer", "goto", "macros", "operator overloading"]
+        answer: 0
+        explain: "Modern TS."
+      - q: "Reading the source of libraries like Zod helps because..."
+        options: ["It's short", "You see advanced types solving real problems", "It's required", "It's untyped"]
+        answer: 1
+        explain: "Real examples."
+      - q: "Runtimes that run TypeScript natively include..."
+        options: ["Deno and Bun", "IE11", "Python", "JVM"]
+        answer: 0
+        explain: "Built-in support."
+      - q: "Which fundamentals stay the same as tooling changes?"
+        options: ["None", "Erasure, structural typing, narrowing, generics and boundary validation", "Only enums", "Only decorators"]
+        answer: 1
+        explain: "Core concepts."
+      - q: "A good first real-world practice project is..."
+        options: ["Rewriting the compiler", "Converting a small JS project to strict TypeScript", "Avoiding TypeScript", "Only puzzles"]
+        answer: 1
+        explain: "Apply the playbook."
+
+project:
+  title: "Capstone: Type-Safe Task SDK"
+  summary: Build createClient(transport) — a route-map-typed request function, Zod-validated inputs and responses, a Result-based error union, typed events, convenience task methods and a paginating async generator.
+  deliverable: Upload `sdk.ts`.
+  entrypoint: sdk.ts
+  pass_mark: 70
+  starter: |
+    // sdk.ts — the capstone. `import { z } from "zod"` is available. Export everything named below.
+
+    // ── Domain ────────────────────────────────────────────────────────────────────────────────
+    // export const TaskSchema = z.object({
+    //   id: string starting with "task_", title: non-empty string, status: "todo" | "doing" | "done",
+    //   priority: 1 | 2 | 3, dueDate: string (YYYY-MM-DD) or null, tags: string[] })
+    // export type Task = z.infer<typeof TaskSchema>
+    // export const NewTaskSchema — title (trimmed, non-empty), priority (default 2), dueDate (default null),
+    //   tags (default []); status is always "todo" for new tasks and is NOT accepted from callers.
+    // export type NewTask = z.input<typeof NewTaskSchema>      (what callers pass in)
+    // export type TaskPatch = Partial<Pick<Task, "title" | "status" | "priority" | "dueDate" | "tags">>
+    // export type Page<T> = { items: T[]; nextCursor: string | null }
+
+    // ── Routes ────────────────────────────────────────────────────────────────────────────────
+    // export type Routes = {
+    //   "GET /tasks":          { query: { status?: Task["status"]; cursor?: string }; response: Page<Task> };
+    //   "GET /tasks/:id":      { params: { id: string }; response: Task };
+    //   "POST /tasks":         { body: NewTask; response: Task };
+    //   "PATCH /tasks/:id":    { params: { id: string }; body: TaskPatch; response: Task };
+    //   "DELETE /tasks/:id":   { params: { id: string }; response: { deleted: true } };
+    // }
+    // export type RouteName = keyof Routes
+    // export type RequestOptions<R extends RouteName> — { params } required when the route has params, otherwise not
+    //   allowed; { query? } when it has a query; { body } required when it has a body.
+
+    // ── Transport, results, errors, events ───────────────────────────────────────────────────
+    // export type HttpRequest = { method: "GET" | "POST" | "PATCH" | "DELETE"; path: string; query?: Record<string, string>; body?: unknown }
+    // export type Transport = (req: HttpRequest) => Promise<{ status: number; body: unknown }>
+    // export type Result<T, E> = { ok: true; value: T } | { ok: false; error: E }
+    // export type SdkError =
+    //   | { kind: "network"; message: string }
+    //   | { kind: "http"; status: number; message: string | null }   // message = body.error if it's a string
+    //   | { kind: "not-found" }                                       // any 404
+    //   | { kind: "validation"; where: "request" | "response"; issues: string[] }   // "path: message"
+    // export type SdkEvents = { request: { method: string; path: string }; response: { method: string; path: string; status: number }; error: SdkError }
+    // export class SdkRequestError extends Error { readonly error: SdkError }   (thrown only by tasks.all)
+
+    // createClient(transport) → {
+    //   request(route, options): Promise<Result<Routes[R]["response"], SdkError>>
+    //     - path params are substituted with encodeURIComponent; undefined query values are dropped
+    //     - "POST /tasks" bodies are validated with NewTaskSchema (status "todo" added) BEFORE sending;
+    //       "PATCH" bodies are validated too. Invalid → validation error with where "request", transport NOT called.
+    //     - responses: 2xx validated against the route's response schema (invalid → where "response");
+    //       404 → not-found; other non-2xx → http; transport throws → network (message = error message).
+    //     - emits "request" before calling the transport, "response" after it returns, "error" for every failure.
+    //   on(event, listener) → unsubscribe function
+    //   tasks: { list(query?), get(id), create(input), update(id, patch), remove(id), all(query?) }
+    //     all(query?) → AsyncGenerator<Task> over every page (lazily follows nextCursor; throws SdkRequestError on failure)
+    // }
+    export function createClient(transport) { throw new Error("TODO"); }
+  brief: |
+    ## 🏁 The capstone
+
+    Build a production-style SDK for a Task API — the kind of library Stripe, GitHub (Octokit) and AWS ship.
+    The starter file contains the full specification as comments.
+
+    ```ts
+    const client = createClient(transport);
+    const r = await client.tasks.create({ title: "Write docs", priority: 1 });
+    if (r.ok) await client.request("PATCH /tasks/:id", { params: { id: r.value.id }, body: { status: "doing" } });
+    const todo = await client.tasks.list({ status: "todo" });
+    for await (const t of client.tasks.all()) console.log(t.title);
+    client.on("error", (e) => console.warn(e.kind));
+    ```
+
+    **Hidden tests** run your SDK against an in-memory fake server: CRUD flows, path encoding and query strings,
+    request validation (transport not called), response validation, 404/HTTP/network mapping, events and lazy
+    pagination. **Type-level tests** check the route map: required params, forbidden params, body types, response types,
+    unknown routes, and typed events.
+
+    Pass mark **70**.
+  criteria:
+    - id: types
+      title: "Route-map typing, results and events"
+      type: tsc
+      category: Types
+      points: 25
+      files: [sdk.ts]
+      tests: |
+        import { createClient, type Task, type Transport, type SdkError, type RequestOptions } from "@submission/sdk";
+        declare const transport: Transport;
+        const client = createClient(transport);
+        async function demo() {
+          const one = await client.request("GET /tasks/:id", { params: { id: "task_1" } });
+          if (one.ok) { const t: Task = one.value; const s: "todo" | "doing" | "done" = t.status; }
+          else { const e: SdkError = one.error; }
+          const page = await client.request("GET /tasks", { query: { status: "done" } });
+          if (page.ok) { const items: Task[] = page.value.items; const next: string | null = page.value.nextCursor; }
+          await client.request("GET /tasks", {});
+          const del = await client.request("DELETE /tasks/:id", { params: { id: "x" } });
+          if (del.ok) { const d: true = del.value.deleted; }
+          // @ts-expect-error — params are required for /:id routes
+          await client.request("GET /tasks/:id", {});
+          // @ts-expect-error — no params on /tasks
+          await client.request("GET /tasks", { params: { id: "x" } });
+          // @ts-expect-error — unknown route
+          await client.request("GET /users", {});
+          // @ts-expect-error — title must be a string
+          await client.request("POST /tasks", { body: { title: 1 } });
+          // @ts-expect-error — callers can't set status on create
+          await client.tasks.create({ title: "x", status: "done" });
+          await client.tasks.create({ title: "x" });
+          // @ts-expect-error — patches can't change the id
+          await client.tasks.update("task_1", { id: "task_2" });
+          // @ts-expect-error — not a status
+          await client.tasks.list({ status: "archived" });
+          for await (const t of client.tasks.all()) { const id: string = t.id; }
+        }
+        const off: () => void = client.on("response", (e) => { const status: number = e.status; });
+        client.on("error", (e) => { if (e.kind === "http") { const s: number = e.status; } });
+        // @ts-expect-error — unknown event
+        client.on("retry", () => {});
+        const opts: RequestOptions<"PATCH /tasks/:id"> = { params: { id: "1" }, body: { priority: 3 } };
+        export { demo, off, opts };
+    - id: no-any
+      title: "No `any` left"
+      type: static
+      category: Types
+      file: sdk.ts
+      points: 5
+      not_patterns: ['(?<![\w$])any(?![\w$])']
+      patterns: ['async\s+function\s*\*|async\s*\*']
+    - id: crud
+      title: "CRUD flows against the fake server"
+      type: vitest
+      lang: ts
+      category: Behaviour
+      points: 25
+      tests: |
+        import { createClient, type Transport, type HttpRequest } from "@submission/sdk";
+        function fakeServer() {
+          const tasks = new Map<string, Record<string, unknown>>();
+          let n = 0;
+          const calls: HttpRequest[] = [];
+          const transport: Transport = async (req) => {
+            calls.push(req);
+            const m = req.path.match(/^\/tasks(?:\/([^/]+))?$/);
+            if (!m) return { status: 404, body: { error: "no route" } };
+            const id = m[1] ? decodeURIComponent(m[1]) : undefined;
+            if (req.method === "POST" && !id) {
+              const t = { id: `task_${++n}`, ...(req.body as object) };
+              tasks.set(t.id, t);
+              return { status: 201, body: t };
+            }
+            if (req.method === "GET" && !id) {
+              const all = [...tasks.values()].filter((t) => !req.query?.status || t.status === req.query.status);
+              return { status: 200, body: { items: all, nextCursor: null } };
+            }
+            if (!id || !tasks.has(id)) return { status: 404, body: { error: "not found" } };
+            if (req.method === "GET") return { status: 200, body: tasks.get(id) };
+            if (req.method === "PATCH") { const t = { ...tasks.get(id), ...(req.body as object) }; tasks.set(id, t); return { status: 200, body: t }; }
+            tasks.delete(id);
+            return { status: 200, body: { deleted: true } };
+          };
+          return { transport, calls, tasks };
+        }
+        test("create, get, update, list, remove", async () => {
+          const { transport, calls } = fakeServer();
+          const client = createClient(transport);
+          const created = await client.tasks.create({ title: "  Write docs  ", tags: ["docs"] });
+          expect(created).toEqual({ ok: true, value: { id: "task_1", title: "Write docs", status: "todo", priority: 2, dueDate: null, tags: ["docs"] } });
+          expect(calls[0]).toMatchObject({ method: "POST", path: "/tasks", body: { title: "Write docs", status: "todo", priority: 2, dueDate: null, tags: ["docs"] } });
+          await client.tasks.create({ title: "Ship", priority: 1, dueDate: "2026-12-01" });
+          const got = await client.tasks.get("task_2");
+          expect(got.ok && got.value.dueDate).toBe("2026-12-01");
+          const upd = await client.tasks.update("task_1", { status: "done" });
+          expect(upd.ok && upd.value.status).toBe("done");
+          const done = await client.tasks.list({ status: "done" });
+          expect(done.ok && done.value.items.map((t) => t.id)).toEqual(["task_1"]);
+          expect(calls.at(-1)).toMatchObject({ method: "GET", path: "/tasks", query: { status: "done" } });
+          expect(await client.tasks.remove("task_1")).toEqual({ ok: true, value: { deleted: true } });
+          expect(await client.tasks.get("task_1")).toEqual({ ok: false, error: { kind: "not-found" } });
+        });
+        test("path encoding and query cleanup", async () => {
+          const { transport, calls } = fakeServer();
+          const client = createClient(transport);
+          await client.request("GET /tasks/:id", { params: { id: "task_a/b c" } });
+          expect(calls[0]?.path).toBe("/tasks/task_a%2Fb%20c");
+          await client.request("GET /tasks", { query: { status: undefined, cursor: "c1" } });
+          expect(calls[1]?.query).toEqual({ cursor: "c1" });
+        });
+    - id: errors
+      title: "Validation, HTTP, not-found and network errors"
+      type: vitest
+      lang: ts
+      category: Errors
+      points: 25
+      tests: |
+        import { createClient, type Transport } from "@submission/sdk";
+        test("request validation never calls the transport", async () => {
+          let called = 0;
+          const client = createClient(async () => { called++; return { status: 200, body: {} }; });
+          const r = await client.tasks.create({ title: "   ", priority: 5 as 1 });
+          expect(r.ok).toBe(false);
+          if (!r.ok && r.error.kind === "validation") {
+            expect(r.error.where).toBe("request");
+            expect(r.error.issues.some((i) => i.startsWith("title"))).toBe(true);
+            expect(r.error.issues.some((i) => i.startsWith("priority"))).toBe(true);
+          } else throw new Error("expected a validation error");
+          const p = await client.tasks.update("task_1", { status: "archived" as "done" });
+          expect(!p.ok && p.error.kind).toBe("validation");
+          expect(called).toBe(0);
+        });
+        test("response validation and status mapping", async () => {
+          const responses: Record<string, { status: number; body: unknown }> = {
+            "/tasks/task_bad": { status: 200, body: { id: "x", title: "" } },
+            "/tasks/task_500": { status: 500, body: { error: "db down" } },
+            "/tasks/task_503": { status: 503, body: "Service Unavailable" },
+            "/tasks/task_404": { status: 404, body: {} },
+          };
+          const transport: Transport = async (req) => {
+            if (req.path === "/tasks/task_net") throw new TypeError("Failed to fetch");
+            return responses[req.path] ?? { status: 404, body: {} };
+          };
+          const client = createClient(transport);
+          const bad = await client.tasks.get("task_bad");
+          expect(!bad.ok && bad.error.kind === "validation" && bad.error.where).toBe("response");
+          expect(await client.tasks.get("task_500")).toEqual({ ok: false, error: { kind: "http", status: 500, message: "db down" } });
+          expect(await client.tasks.get("task_503")).toEqual({ ok: false, error: { kind: "http", status: 503, message: null } });
+          expect(await client.tasks.get("task_404")).toEqual({ ok: false, error: { kind: "not-found" } });
+          expect(await client.tasks.get("task_net")).toEqual({ ok: false, error: { kind: "network", message: "Failed to fetch" } });
+        });
+    - id: events-pagination
+      title: "Typed events and lazy pagination"
+      type: vitest
+      lang: ts
+      category: Events & async
+      points: 20
+      tests: |
+        import { createClient, SdkRequestError, type Transport } from "@submission/sdk";
+        const task = (i: number) => ({ id: `task_${i}`, title: `T${i}`, status: "todo", priority: 2, dueDate: null, tags: [] });
+        test("events", async () => {
+          const client = createClient(async (req) => (req.path === "/tasks/task_1" ? { status: 200, body: task(1) } : { status: 404, body: {} }));
+          const log: string[] = [];
+          const off = client.on("request", (e) => log.push(`req ${e.method} ${e.path}`));
+          client.on("response", (e) => log.push(`res ${e.status}`));
+          client.on("error", (e) => log.push(`err ${e.kind}`));
+          await client.tasks.get("task_1");
+          await client.tasks.get("task_9");
+          expect(log).toEqual(["req GET /tasks/task_1", "res 200", "req GET /tasks/task_9", "res 404", "err not-found"]);
+          off();
+          await client.tasks.get("task_1");
+          expect(log.filter((l) => l.startsWith("req"))).toHaveLength(2);
+        });
+        test("all() follows cursors lazily", async () => {
+          const cursors: (string | undefined)[] = [];
+          const transport: Transport = async (req) => {
+            cursors.push(req.query?.cursor);
+            const pages: Record<string, unknown> = {
+              start: { items: [task(1), task(2)], nextCursor: "c2" },
+              c2: { items: [], nextCursor: "c3" },
+              c3: { items: [task(3)], nextCursor: null },
+              broken: { oops: true },
+            };
+            return { status: 200, body: pages[req.query?.cursor ?? (req.query?.status === "done" ? "broken" : "start")] };
+          };
+          const client = createClient(transport);
+          const it = client.tasks.all();
+          expect((await it.next()).value?.id).toBe("task_1");
+          expect(cursors).toEqual([undefined]);
+          const ids: string[] = [];
+          for await (const t of it) ids.push(t.id);
+          expect(ids).toEqual(["task_2", "task_3"]);
+          expect(cursors).toEqual([undefined, "c2", "c3"]);
+          await expect((async () => { for await (const _ of client.tasks.all({ status: "done" })) { /* */ } })()).rejects.toBeInstanceOf(SdkRequestError);
+        });

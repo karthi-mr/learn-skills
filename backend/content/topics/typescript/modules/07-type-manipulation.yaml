@@ -1,0 +1,742 @@
+slug: type-manipulation
+title: "Type Manipulation"
+subtitle: typeof and keyof, indexed access, the built-in utility types, mapped types with modifiers and key remapping, conditional types and infer, template literal types, and satisfies with as const
+icon: zap
+color: "#a855f7"
+description: >
+  TypeScript's type system is a small programming language: you can derive types from values, transform object
+  types key by key, branch with conditionals, pattern-match with infer and build strings with template literals.
+  Learn the operators behind Partial, Pick, ReturnType and friends, then use them like library authors do — typed
+  route params (React Router, Express), event-handler props, deep readonly config and satisfies-checked themes.
+outcomes:
+  - Derive types from values with typeof, keyof and indexed access
+  - Use every common built-in utility type and know how they're built
+  - Write mapped types with modifiers and key remapping
+  - Write conditional types with infer and understand distribution
+  - Build template literal types for routes, events and CSS-like strings
+  - Use satisfies and as const for checked, literal-preserving configuration
+
+sections:
+  - slug: deriving-types
+    title: "typeof, keyof & Indexed Access"
+    summary: Deriving types from runtime values so there's one source of truth, keyof typeof, T[K] lookups and element types.
+    minutes: 18
+    content: |
+      # Deriving types: `typeof`, `keyof` & indexed access 🧪
+
+      ```definition
+      In a type position, **`typeof value`** gives the type of a runtime value; **`keyof T`** gives its keys; **`T[K]`**
+      looks up a property type (and `T[number]` an array's element type). Deriving types from values keeps **one
+      source of truth**: change the value and every derived type follows.
+      ```
+
+      ```ts-run
+      const DEFAULT_CONFIG = {
+        apiUrl: "https://api.example.com",
+        retries: 3,
+        features: { darkMode: true, beta: false },
+        locales: ["en", "fr", "hi"],
+      } as const;
+
+      type Config = typeof DEFAULT_CONFIG;
+      type FeatureName = keyof Config["features"];          // "darkMode" | "beta"
+      type Locale = Config["locales"][number];              // "en" | "fr" | "hi"
+
+      function isEnabled(name: FeatureName): boolean { return DEFAULT_CONFIG.features[name]; }
+      function t(locale: Locale, key: string) { return `[${locale}] ${key}`; }
+
+      async function fetchUser() { return { id: 1, name: "Ada", roles: ["admin"] as const }; }
+      type User = Awaited<ReturnType<typeof fetchUser>>;  // derived from the function itself
+
+      const u: User = await fetchUser();
+      console.log(isEnabled("darkMode"), t("hi", "welcome"), u.roles[0]);
+      isEnabled("newCheckout");                             // ❌ Error: not a FeatureName
+      t("de", "welcome");                                   // ❌ Error: "de" isn't a Locale
+      ```
+
+      ```example
+      **Single source of truth in real apps.** Teams define translation keys, feature flags, route tables and Redux
+      slices as `as const` objects and derive the types with `typeof`/`keyof`. Redux Toolkit documents
+      `type RootState = ReturnType<typeof store.getState>` and `type AppDispatch = typeof store.dispatch` — the types
+      update automatically as slices are added.
+      ```
+
+      ```check
+      Q: How do you get a union of the element types of `const SIZES = ["S", "M", "L"] as const`?
+      - keyof SIZES
+      * (typeof SIZES)[number]
+      - typeof SIZES[]
+      - SIZES[number]
+      > typeof turns the value into a type; [number] indexes its elements.
+      ```
+
+    quiz:
+      - q: "In a type position, `typeof config` gives..."
+        options: ["'object'", "The TypeScript type of the config value", "A runtime string", "keyof config"]
+        answer: 1
+        explain: "Type query."
+      - q: "`keyof typeof obj` gives..."
+        options: ["The values", "A union of the object's keys", "string", "The object"]
+        answer: 1
+        explain: "Keys of the value's type."
+      - q: "`T['a']['b']` ..."
+        options: ["Is invalid", "Looks up nested property types", "Creates an array", "Makes a union of a and b"]
+        answer: 1
+        explain: "Chained lookup."
+      - q: "`(typeof ARR)[number]` gives..."
+        options: ["number", "The union of the array's element types", "The length", "never"]
+        answer: 1
+        explain: "Element type."
+      - q: "Redux Toolkit recommends RootState as..."
+        options: ["A handwritten interface", "ReturnType<typeof store.getState>", "any", "unknown"]
+        answer: 1
+        explain: "Derived."
+      - q: "Deriving types from values helps because..."
+        options: ["Faster runtime", "There's one source of truth that can't drift", "Smaller bundles", "Required"]
+        answer: 1
+        explain: "No drift."
+      - q: "`Awaited<ReturnType<typeof fetchUser>>` for an async fn gives..."
+        options: ["Promise<User>", "The resolved value type", "unknown", "void"]
+        answer: 1
+        explain: "Unwrapped."
+      - q: "Without `as const`, `typeof { locales: ['en','fr'] }` has locales typed..."
+        options: ["readonly ['en','fr']", "string[]", "'en' | 'fr'", "never"]
+        answer: 1
+        explain: "Widened."
+      - q: "`typeof` in a type position works on..."
+        options: ["Types", "Values (identifiers and property accesses)", "Function calls", "Literals"]
+        answer: 1
+        explain: "Values only."
+      - q: "Indexed access with a union key `T['a' | 'b']` gives..."
+        options: ["An error", "The union of both property types", "An intersection", "never"]
+        answer: 1
+        explain: "Distributes over keys."
+
+  - slug: utility-types
+    title: "Built-in Utility Types"
+    summary: Partial, Required, Readonly, Pick, Omit, Record, Exclude, Extract, NonNullable, ReturnType, Parameters, Awaited and InstanceType — with real uses for each.
+    minutes: 20
+    content: |
+      # Built-in utility types 🧰
+
+      ```definition
+      TypeScript ships **utility types** — generic type transformers written with the features in this module. Know
+      them well: they turn one model into the many variants real code needs (create input, update patch, public view,
+      API response).
+      ```
+
+      | Utility | Result | Typical use |
+      |---|---|---|
+      | `Partial<T>` / `Required<T>` | all props optional / required | PATCH bodies, form drafts |
+      | `Readonly<T>` | all props readonly | frozen config, state |
+      | `Pick<T, K>` / `Omit<T, K>` | keep / drop keys | public user view, create input without `id` |
+      | `Record<K, V>` | object with keys K | lookup tables |
+      | `Exclude<U, X>` / `Extract<U, X>` | remove / keep union members | `Exclude<Status, "deleted">` |
+      | `NonNullable<T>` | remove null/undefined | after validation |
+      | `ReturnType<F>` / `Parameters<F>` | function's return / params tuple | wrapping third-party functions |
+      | `Awaited<T>` | unwrap promises | async results |
+      | `InstanceType<C>` | instance type of a class | factories, DI containers |
+
+      ```ts-run
+      interface User { id: string; email: string; name: string; passwordHash: string; role: "admin" | "member"; deletedAt: Date | null }
+
+      type PublicUser = Omit<User, "passwordHash">;
+      type CreateUserInput = Omit<User, "id" | "deletedAt">;
+      type UpdateUserInput = Partial<Pick<User, "email" | "name" | "role">>;
+      type ActiveStatus = Exclude<"active" | "suspended" | "deleted", "deleted">;
+
+      function sendEmail(to: string, subject: string, body?: string) { return `${to}: ${subject}`; }
+      type SendArgs = Parameters<typeof sendEmail>;          // [to: string, subject: string, body?: string]
+
+      const view: PublicUser = { id: "u1", email: "a@x.io", name: "Ada", role: "admin", deletedAt: null };
+      const patch: UpdateUserInput = { role: "member" };
+      const args: SendArgs = ["a@x.io", "Welcome"];
+      const status: ActiveStatus = "suspended";
+      console.log(view, patch, sendEmail(...args), status);
+      const leaked: PublicUser = { ...view, passwordHash: "x" };   // ❌ Error: passwordHash isn't part of PublicUser
+      ```
+
+      ```example
+      **One model, many shapes.** API frameworks like tRPC/NestJS projects and ORMs commonly define a single `User`
+      model and derive `PublicUser` (Omit secrets), `CreateUserDto` (Omit id/timestamps) and `UpdateUserDto`
+      (Partial). When a new sensitive field is added to `User`, the build tells you everywhere it might leak.
+      ```
+
+      ```warning
+      `Omit<T, K>` doesn't check that K are real keys (`Omit<User, "pasword">` silently omits nothing). Some teams
+      define a `StrictOmit<T, K extends keyof T>` to catch typos.
+      ```
+
+      ```check
+      Q: Which utility builds a PATCH body where every editable field is optional?
+      - Required<User>
+      * Partial<Pick<User, "name" | "email">>
+      - Record<User, string>
+      - Exclude<User, "id">
+      > Pick the editable fields, then make them optional.
+      ```
+
+    quiz:
+      - q: "`Partial<T>` makes..."
+        options: ["All properties required", "All properties optional", "All readonly", "Removes properties"]
+        answer: 1
+        explain: "PATCH bodies."
+      - q: "`Omit<User, 'passwordHash'>` ..."
+        options: ["Keeps only passwordHash", "Drops passwordHash", "Makes it optional", "Errors"]
+        answer: 1
+        explain: "Remove a key."
+      - q: "`Pick<T, 'a' | 'b'>` ..."
+        options: ["Keeps only a and b", "Drops a and b", "Makes a union", "Requires a and b to be strings"]
+        answer: 0
+        explain: "Select keys."
+      - q: "`Exclude<'a' | 'b' | 'c', 'b'>` is..."
+        options: ["'b'", "'a' | 'c'", "never", "string"]
+        answer: 1
+        explain: "Remove members."
+      - q: "`Extract<string | number | boolean, number | boolean>` is..."
+        options: ["string", "number | boolean", "never", "unknown"]
+        answer: 1
+        explain: "Keep members."
+      - q: "`Parameters<(a: string, b: number) => void>` is..."
+        options: ["string | number", "[a: string, b: number]", "void", "never"]
+        answer: 1
+        explain: "Tuple."
+      - q: "`NonNullable<string | null | undefined>` is..."
+        options: ["string | null", "string", "never", "unknown"]
+        answer: 1
+        explain: "Strip nullish."
+      - q: "`InstanceType<typeof Date>` is..."
+        options: ["DateConstructor", "Date", "number", "string"]
+        answer: 1
+        explain: "Instance."
+      - q: "A pitfall of `Omit` is..."
+        options: ["It's slow", "It doesn't check that the omitted keys exist", "It removes all keys", "It's deprecated"]
+        answer: 1
+        explain: "Typos pass."
+      - q: "Deriving PublicUser with Omit helps security because..."
+        options: ["It encrypts", "New secret fields must be consciously omitted/added and leaks show up as type errors", "It hashes", "It deletes data"]
+        answer: 1
+        explain: "Visible contracts."
+
+  - slug: mapped-types
+    title: "Mapped Types"
+    summary: Transforming every key with `[K in keyof T]`, adding/removing readonly and ?, key remapping with as, and building DeepReadonly and Getters.
+    minutes: 22
+    content: |
+      # Mapped types 🗺️
+
+      ```definition
+      A **mapped type** builds a new object type by iterating over keys: `{ [K in keyof T]: … }`. **Modifiers**
+      add or remove `readonly` and `?` (`-readonly`, `+?`, `-?`). **Key remapping** with `as` renames or filters keys:
+      `{ [K in keyof T as `get${Capitalize<K & string>}`]: () => T[K] }`. `Partial`, `Readonly`, `Record` and `Pick`
+      are all mapped types.
+      ```
+
+      ```ts-run
+      type MyPartial<T> = { [K in keyof T]?: T[K] };
+      type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+      type Getters<T> = { [K in keyof T as `get${Capitalize<K & string>}`]: () => T[K] };
+      type OnlyStrings<T> = { [K in keyof T as T[K] extends string ? K : never]: T[K] };   // filter keys
+      type DeepReadonly<T> = T extends (...args: never[]) => unknown ? T
+        : T extends object ? { readonly [K in keyof T]: DeepReadonly<T[K]> } : T;
+
+      type Product = { readonly sku: string; name: string; priceCents: number; tags: string[] };
+
+      const draft: MyPartial<Product> = { name: "Desk" };
+      const editable: Mutable<Product> = { sku: "D1", name: "Desk", priceCents: 19900, tags: [] };
+      editable.sku = "D2";                                         // allowed: readonly removed
+      const getters: Getters<Pick<Product, "name" | "priceCents">> = { getName: () => "Desk", getPriceCents: () => 19900 };
+      const labels: OnlyStrings<Product> = { sku: "D1", name: "Desk" };
+      const frozen: DeepReadonly<Product> = { sku: "D1", name: "Desk", priceCents: 1, tags: ["wood"] };
+      console.log(draft, editable.sku, getters.getName(), labels, frozen.tags);
+      frozen.tags.push("oak");                                     // ❌ Error: deeply readonly
+      ```
+
+      ```example
+      **Libraries built on mapped types.** Zod's `z.infer`, Prisma's `select` results, React Hook Form's error object
+      (`FieldErrors<T>` mirrors your form shape) and Redux Toolkit's action creators are mapped types over your own
+      types. Vue's `ToRefs<T>` maps every property to `Ref<T[K]>`. You rarely write these daily — but understanding
+      them makes library types readable.
+      ```
+
+      ```check
+      Q: Which mapped type removes `?` from every property (like Required<T>)?
+      - { [K in keyof T]?: T[K] }
+      * { [K in keyof T]-?: T[K] }
+      - { readonly [K in keyof T]: T[K] }
+      - { [K in T]: K }
+      > The -? modifier removes optionality.
+      ```
+
+    quiz:
+      - q: "`{ [K in keyof T]: boolean }` ..."
+        options: ["Copies T", "Has T's keys with boolean values", "Is a tuple", "Is invalid"]
+        answer: 1
+        explain: "Mapped over keys."
+      - q: "`-readonly` in a mapped type..."
+        options: ["Adds readonly", "Removes readonly", "Deletes the key", "Is invalid"]
+        answer: 1
+        explain: "Modifier removal."
+      - q: "`-?` ..."
+        options: ["Makes properties optional", "Makes properties required", "Removes keys", "Adds null"]
+        answer: 1
+        explain: "Required."
+      - q: "Key remapping uses..."
+        options: ["in", "as", "is", "infer"]
+        answer: 1
+        explain: "[K in keyof T as …]."
+      - q: "Mapping a key to `never` in an `as` clause..."
+        options: ["Keeps it", "Removes it from the result", "Makes it optional", "Errors"]
+        answer: 1
+        explain: "Filtering."
+      - q: "`Partial<T>` is implemented as..."
+        options: ["A conditional type", "A mapped type with ?", "An interface", "Runtime code"]
+        answer: 1
+        explain: "{ [K in keyof T]?: T[K] }."
+      - q: "A DeepReadonly type needs..."
+        options: ["Only Readonly", "Recursion through nested objects", "Enums", "Classes"]
+        answer: 1
+        explain: "Recursive mapped type."
+      - q: "React Hook Form's FieldErrors<T> mirrors..."
+        options: ["The DOM", "The form values' shape", "HTTP status codes", "CSS"]
+        answer: 1
+        explain: "Mapped."
+      - q: "`K & string` in a template literal key is used because..."
+        options: ["Style", "keyof can include number and symbol keys, which templates need narrowed", "Performance", "Required always"]
+        answer: 1
+        explain: "String keys only."
+      - q: "Vue's ToRefs<T> maps each property to..."
+        options: ["A string", "Ref<T[K]>", "A promise", "never"]
+        answer: 1
+        explain: "Mapped refs."
+
+  - slug: conditional-types
+    title: "Conditional Types & infer"
+    summary: "T extends U ? X : Y, distribution over unions, pattern matching with infer, and how ReturnType, Awaited and Exclude are built."
+    minutes: 22
+    content: |
+      # Conditional types & `infer` 🔀
+
+      ```definition
+      A **conditional type** `T extends U ? X : Y` picks a type based on assignability. Given a **union**, it
+      **distributes** — applies to each member separately (`Exclude` relies on this). **`infer`** declares a type
+      variable inside the condition to **capture** part of a type: `T extends Promise<infer V> ? V : T` pulls out what a
+      promise resolves to.
+      ```
+
+      ```ts-run
+      type IsString<T> = T extends string ? "yes" : "no";
+      type MyExclude<T, U> = T extends U ? never : T;                       // distributes over T
+      type ElementType<T> = T extends readonly (infer E)[] ? E : never;
+      type Unwrap<T> = T extends Promise<infer V> ? Unwrap<V> : T;          // recursive
+      type MyReturnType<F> = F extends (...args: never[]) => infer R ? R : never;
+      type FirstArg<F> = F extends (first: infer A, ...rest: never[]) => unknown ? A : never;
+
+      type A = IsString<"hi">;                        // "yes"
+      type B = MyExclude<"a" | "b" | "c", "a">;       // "b" | "c"
+      type C = ElementType<string[]>;                 // string
+      type D = Unwrap<Promise<Promise<number>>>;      // number
+      type E = MyReturnType<() => { ok: boolean }>;   // { ok: boolean }
+      type F = FirstArg<(id: string, opts: object) => void>;   // string
+
+      const checks: [A, B, C, D, E, F] = ["yes", "b", "text", 42, { ok: true }, "u1"];
+      console.log(checks);
+      const wrong: ElementType<number[]> = "not a number";   // ❌ Error: ElementType<number[]> is number
+      ```
+
+      ```example
+      **How the standard library does it.** `ReturnType`, `Parameters`, `InstanceType`, `Awaited`, `Exclude`,
+      `Extract` and `NonNullable` in TypeScript's `lib.es5.d.ts` are each a one-line conditional type like the ones
+      above. Libraries such as Zod (`z.infer<typeof schema>`) and tRPC (`inferRouterOutputs`) use `infer` to pull your
+      application's types out of runtime definitions.
+      ```
+
+      ```warning
+      Distribution only happens when the checked type is a **naked type parameter**. Wrap it in brackets —
+      `[T] extends [never] ? …` — to test the union as a whole (the standard trick for detecting `never`).
+      ```
+
+      ```check
+      Q: What is `T extends (infer U)[] ? U : never` for T = boolean[]?
+      - boolean[]
+      * boolean
+      - never
+      - unknown
+      > infer captures the element type.
+      ```
+
+    quiz:
+      - q: "`T extends U ? X : Y` chooses X when..."
+        options: ["T equals U exactly", "T is assignable to U", "U is assignable to T", "Always"]
+        answer: 1
+        explain: "Assignability."
+      - q: "Conditional types distribute over unions when..."
+        options: ["Always", "The checked type is a naked type parameter", "Never", "Using infer"]
+        answer: 1
+        explain: "Naked T."
+      - q: "`infer` is used to..."
+        options: ["Create values", "Capture part of a type inside a condition", "Import types", "Make types optional"]
+        answer: 1
+        explain: "Pattern matching."
+      - q: "ReturnType<F> is implemented with..."
+        options: ["A mapped type", "A conditional type with infer", "An interface", "Runtime code"]
+        answer: 1
+        explain: "One line."
+      - q: "`Exclude<T, U>` = `T extends U ? never : T` works because..."
+        options: ["never is removed from unions after distribution", "It's magic", "U is never", "It's recursive"]
+        answer: 0
+        explain: "never vanishes in unions."
+      - q: "`[T] extends [never]` is used to..."
+        options: ["Distribute", "Detect never without distribution", "Make tuples", "Infer arrays"]
+        answer: 1
+        explain: "Non-distributive check."
+      - q: "Unwrap<Promise<Promise<string>>> with a recursive definition gives..."
+        options: ["Promise<string>", "string", "never", "unknown"]
+        answer: 1
+        explain: "Recursion."
+      - q: "z.infer<typeof schema> extracts..."
+        options: ["A runtime value", "The TypeScript type described by a Zod schema", "JSON", "Errors"]
+        answer: 1
+        explain: "Types from runtime schemas."
+      - q: "`IsString<string | number>` (distributive) is..."
+        options: ["'yes'", "'no'", "'yes' | 'no'", "never"]
+        answer: 2
+        explain: "Per member."
+      - q: "Where do ReturnType and friends live?"
+        options: ["npm packages", "TypeScript's lib .d.ts files", "Node", "The browser"]
+        answer: 1
+        explain: "Built in."
+
+  - slug: template-literal-types
+    title: "Template Literal Types"
+    summary: Building string types with templates, Capitalize/Uppercase helpers, event-handler names, and extracting route params like React Router and Express.
+    minutes: 22
+    content: |
+      # Template literal types 🧵
+
+      ```definition
+      **Template literal types** use backtick syntax in types: `` `on${Capitalize<E>}` `` turns `"click" | "hover"`
+      into `"onClick" | "onHover"`. Combined with `infer`, they can **parse** strings at the type level — e.g. extract
+      `"id" | "postId"` from `"/users/:id/posts/:postId"`. Intrinsic helpers: `Uppercase`, `Lowercase`, `Capitalize`,
+      `Uncapitalize`.
+      ```
+
+      ```ts-run
+      type DomEvent = "click" | "focus" | "keydown";
+      type HandlerName = `on${Capitalize<DomEvent>}`;                 // "onClick" | "onFocus" | "onKeydown"
+      type CssLength = `${number}${"px" | "rem" | "%"}`;
+
+      type RouteParams<Path extends string> =
+        Path extends `${string}:${infer Param}/${infer Rest}` ? { [K in Param | keyof RouteParams<`/${Rest}`>]: string }
+        : Path extends `${string}:${infer Param}` ? { [K in Param]: string }
+        : {};
+
+      function buildPath<P extends string>(path: P, params: RouteParams<P>): string {
+        return path.replace(/:(\w+)/g, (_, name: string) => encodeURIComponent((params as Record<string, string>)[name] ?? ""));
+      }
+
+      const handler: HandlerName = "onKeydown";
+      const width: CssLength = "12.5rem";
+      console.log(handler, width, buildPath("/users/:userId/orders/:orderId", { userId: "u1", orderId: "o 9" }));
+      buildPath("/users/:userId", { id: "u1" });                       // ❌ Error: needs userId, not id
+      const bad: CssLength = "12em";                                   // ❌ Error: unit not allowed
+      ```
+
+      ```example
+      **React Router, Express and Hono.** React Router v6+ types `useParams()` and `generatePath("/users/:id", { id })`
+      using template literal types that parse the path; Express's `@types/express` types `req.params` from the route
+      string (`app.get("/users/:id", (req) => req.params.id)`); Hono and Elysia go further and type entire request/response
+      flows from route definitions. Tailwind-style design-token types use template literals like `` `${Color}-${Shade}` ``.
+      ```
+
+      ```check
+      Q: What does `` `get${Capitalize<"name" | "age">}` `` produce?
+      - "getname" | "getage"
+      * "getName" | "getAge"
+      - string
+      - "get" | "Name" | "Age"
+      > Templates distribute over unions; Capitalize uppercases the first letter.
+      ```
+
+    quiz:
+      - q: "Template literal types combine..."
+        options: ["Numbers only", "String literal types into new string types", "Objects", "Classes"]
+        answer: 1
+        explain: "Type-level strings."
+      - q: "`` `on${Capitalize<'click'>}` `` is..."
+        options: ["'onclick'", "'onClick'", "string", "never"]
+        answer: 1
+        explain: "Capitalize."
+      - q: "Over a union, a template literal type..."
+        options: ["Errors", "Distributes, producing every combination", "Takes the first member", "Becomes string"]
+        answer: 1
+        explain: "Cross product."
+      - q: "`` `${number}px` `` accepts..."
+        options: ["'px'", "'12px' and '1.5px'", "'12em'", "12"]
+        answer: 1
+        explain: "Number then px."
+      - q: "Extracting ':id' from a path type uses..."
+        options: ["Mapped types only", "infer inside a template literal pattern", "Regex at runtime", "Enums"]
+        answer: 1
+        explain: "Type-level parsing."
+      - q: "React Router's generatePath('/users/:id', params) checks..."
+        options: ["Nothing", "That params has an id", "The URL is reachable", "HTTPS"]
+        answer: 1
+        explain: "Typed params."
+      - q: "Uppercase<'ts'> is..."
+        options: ["'Ts'", "'TS'", "'ts'", "string"]
+        answer: 1
+        explain: "Intrinsic."
+      - q: "Express types req.params from..."
+        options: ["Runtime parsing", "The route string via template literal types", "Comments", "Decorators"]
+        answer: 1
+        explain: "@types/express."
+      - q: "Many combinations in template literal unions can..."
+        options: ["Speed up builds", "Explode in size and slow the compiler", "Be ignored", "Be infinite"]
+        answer: 1
+        explain: "Cardinality."
+      - q: "`` `${string}:${infer P}` `` matches..."
+        options: ["Strings containing a colon, capturing what follows", "Only ':'", "Numbers", "Nothing"]
+        answer: 0
+        explain: "Pattern."
+
+  - slug: satisfies-const
+    title: "satisfies & as const for Configuration"
+    summary: Checking a value against a type without widening it, combining as const satisfies, and using it for routes, themes and feature tables.
+    minutes: 18
+    content: |
+      # `satisfies` & `as const` ✔️
+
+      ```definition
+      **`value satisfies Type`** (TS 4.9) checks that a value matches a type **without changing the value's inferred
+      type**. A plain annotation (`const theme: Theme = …`) widens the value to `Theme` and you lose the exact keys
+      and literals; `as const satisfies Theme` gives you **both** checking *and* precise literal types.
+      ```
+
+      ```ts-run
+      type Theme = { colors: Record<string, `#${string}`>; spacing: Record<string, number> };
+
+      const annotated: Theme = { colors: { primary: "#3178c6", danger: "#e11d48" }, spacing: { sm: 4, md: 8 } };
+      const checked = {
+        colors: { primary: "#3178c6", danger: "#e11d48" },
+        spacing: { sm: 4, md: 8 },
+      } as const satisfies Theme;
+
+      type ColorName = keyof typeof checked.colors;            // "primary" | "danger" — exact keys kept
+      const p: "#3178c6" = checked.colors.primary;             // literal kept
+      console.log(annotated.colors.anything, p);               // annotated: any string key allowed (unknown keys!)
+      const brand: ColorName = "brand";                         // ❌ Error: only primary | danger
+      const broken = { colors: { primary: "blue" }, spacing: {} } satisfies Theme;   // ❌ Error: "blue" isn't a #hex colour
+      ```
+
+      ```example
+      **Configs everywhere.** Vite/Next/ESLint configs (`export default { … } satisfies Config`), route tables,
+      feature-flag tables and design tokens use `satisfies` so the editor validates the object against the
+      framework's type *and* later code still sees exact keys (so `tokens.colors.primaryy` is a typo error, not
+      `undefined`).
+      ```
+
+      ```check
+      Q: You want a config checked against `Config` but still need its exact literal keys afterwards. Use…
+      - const cfg: Config = {...}
+      * const cfg = {...} as const satisfies Config
+      - const cfg = {...} as Config
+      - const cfg: any = {...}
+      > satisfies checks without widening; as const keeps literals.
+      ```
+
+    quiz:
+      - q: "`satisfies` ..."
+        options: ["Converts the value", "Checks the value against a type without changing its inferred type", "Is a cast", "Runs at runtime"]
+        answer: 1
+        explain: "Check, don't widen."
+      - q: "A type annotation `const x: T = …` makes x's type..."
+        options: ["The literal", "T (widened)", "unknown", "never"]
+        answer: 1
+        explain: "Annotation wins."
+      - q: "`as T` (assertion) vs satisfies..."
+        options: ["Same", "as can lie about the shape; satisfies reports mismatches", "satisfies is unsafe", "as checks more"]
+        answer: 1
+        explain: "Checked vs asserted."
+      - q: "`as const satisfies Theme` gives..."
+        options: ["Only checking", "Checking plus readonly literal types", "Only literals", "Neither"]
+        answer: 1
+        explain: "Both."
+      - q: "satisfies was added in TypeScript..."
+        options: ["2.0", "4.9", "5.4", "1.0"]
+        answer: 1
+        explain: "TS 4.9."
+      - q: "With Record<string, X> annotation, accessing an unknown key..."
+        options: ["Errors", "Is allowed (typed X or X | undefined)", "Returns never", "Throws"]
+        answer: 1
+        explain: "Lost exact keys."
+      - q: "Framework configs commonly use satisfies so that..."
+        options: ["They run faster", "Editors validate the config and code keeps exact keys", "No imports needed", "JSON works"]
+        answer: 1
+        explain: "Best of both."
+      - q: "`` `#${string}` `` accepts..."
+        options: ["'blue'", "'#3178c6'", "123", "'rgb()'"]
+        answer: 1
+        explain: "Starts with #."
+      - q: "satisfies exists at runtime?"
+        options: ["Yes", "No — it's erased", "Only in Node", "Only with as const"]
+        answer: 1
+        explain: "Type-only."
+      - q: "A typo `theme.colors.primaryy` with `as const satisfies` ..."
+        options: ["Returns undefined silently", "Is a compile error", "Is allowed", "Throws at runtime"]
+        answer: 1
+        explain: "Exact keys."
+
+project:
+  title: "Type-Level Challenges"
+  summary: Implement a set of utility types (DeepReadonly, Mutable, OptionalKeys, PickByValue, Unwrap, RouteParams, Getters, Merge…) checked by type-level tests, plus buildPath, createGetters and a satisfies-checked theme.
+  deliverable: Upload `types.ts`.
+  entrypoint: types.ts
+  pass_mark: 70
+  starter: |
+    // types.ts — replace each placeholder with a real implementation. Type-level tests compare your types
+    // with the expected results using an exact Equal<A, B> check.
+
+    export type DeepReadonly<T> = T;           // readonly all the way down; functions stay as they are
+    export type Mutable<T> = T;                // remove readonly (one level)
+    export type OptionalKeys<T> = never;       // union of the optional property names of T
+    export type RequiredKeys<T> = never;       // union of the required property names of T
+    export type PickByValue<T, V> = T;         // keep only properties whose value type is assignable to V
+    export type Merge<A, B> = A;               // properties of B override those of A (flat object result)
+
+    export type ElementType<T> = T;            // element type of an array/readonly array, otherwise never
+    export type Unwrap<T> = T;                 // unwrap nested promises: Unwrap<Promise<Promise<X>>> = X
+    export type FirstParam<F> = F;             // first parameter of a function type, never if none
+    export type IsNever<T> = false;            // true only for never
+
+    export type RouteParams<Path extends string> = {};   // "/a/:id/b/:slug" → { id: string; slug: string }
+    export type EventHandlers<E extends string> = {};     // "click" | "hover" → { onClick: () => void; onHover: () => void }
+    export type Getters<T> = {};                          // { name: string } → { getName: () => string }
+
+    // Replace ":param" segments with encodeURIComponent(params[param]).
+    export function buildPath<P extends string>(path: P, params: RouteParams<P>): string {
+      throw new Error("TODO");
+    }
+
+    // { name: "Ada", age: 36 } → { getName: () => "Ada", getAge: () => 36 }
+    export function createGetters<T extends Record<string, unknown>>(obj: T): Getters<T> {
+      throw new Error("TODO");
+    }
+
+    export type Theme = { colors: Record<string, `#${string}`>; radius: Record<string, number> };
+    // THEME must be declared with `as const satisfies Theme`, with colors primary "#3178c6" and danger "#e11d48",
+    // and radius sm 4 and lg 12.
+    export const THEME = {};
+  brief: |
+    ## 🧪 The mission
+
+    Write the kind of types library authors write. Each type is checked against expected results with an exact
+    `Equal<A, B>` helper (the technique used by the popular *type-challenges* repository):
+
+    ```ts
+    DeepReadonly<{ a: { b: string[] } }>     // { readonly a: { readonly b: readonly string[] } }
+    OptionalKeys<{ a: string; b?: number }>  // "b"
+    PickByValue<{ a: string; b: number }, string>   // { a: string }
+    Unwrap<Promise<Promise<number>>>         // number
+    RouteParams<"/users/:id/posts/:postId">  // { id: string; postId: string }
+    EventHandlers<"click" | "hover">         // { onClick: () => void; onHover: () => void }
+    buildPath("/users/:id", { id: "a b" })   // "/users/a%20b"
+    ```
+
+    Pass mark **70**.
+  criteria:
+    - id: object-types
+      title: "DeepReadonly, Mutable, OptionalKeys, RequiredKeys, PickByValue, Merge"
+      type: tsc
+      category: Mapped types
+      points: 30
+      files: [types.ts]
+      tests: |
+        import type { DeepReadonly, Mutable, OptionalKeys, RequiredKeys, PickByValue, Merge } from "@submission/types";
+        type Equal<X, Y> = (<T>() => T extends X ? 1 : 2) extends (<T>() => T extends Y ? 1 : 2) ? true : false;
+        type Expect<T extends true> = T;
+        type Fn = (x: number) => string;
+        type t1 = Expect<Equal<DeepReadonly<{ a: { b: string[] }; c: number; f: Fn }>, { readonly a: { readonly b: readonly string[] }; readonly c: number; readonly f: Fn }>>;
+        type t2 = Expect<Equal<Mutable<{ readonly a: string; readonly b?: number }>, { a: string; b?: number }>>;
+        type t3 = Expect<Equal<OptionalKeys<{ a: string; b?: number; c?: boolean; d: undefined | string }>, "b" | "c">>;
+        type t4 = Expect<Equal<RequiredKeys<{ a: string; b?: number; d: undefined | string }>, "a" | "d">>;
+        type t5 = Expect<Equal<PickByValue<{ a: string; b: number; c: "x"; d: boolean }, string>, { a: string; c: "x" }>>;
+        type t6 = Expect<Equal<Merge<{ a: string; b: number }, { b: string; c: boolean }>, { a: string; b: string; c: boolean }>>;
+        export type { t1, t2, t3, t4, t5, t6 };
+    - id: conditional-types
+      title: "ElementType, Unwrap, FirstParam, IsNever"
+      type: tsc
+      category: Conditional types
+      points: 20
+      files: [types.ts]
+      tests: |
+        import type { ElementType, Unwrap, FirstParam, IsNever } from "@submission/types";
+        type Equal<X, Y> = (<T>() => T extends X ? 1 : 2) extends (<T>() => T extends Y ? 1 : 2) ? true : false;
+        type Expect<T extends true> = T;
+        type t1 = Expect<Equal<ElementType<string[]>, string>>;
+        type t2 = Expect<Equal<ElementType<readonly (1 | 2)[]>, 1 | 2>>;
+        type t3 = Expect<Equal<ElementType<number>, never>>;
+        type t4 = Expect<Equal<Unwrap<Promise<Promise<number>>>, number>>;
+        type t5 = Expect<Equal<Unwrap<string>, string>>;
+        type t6 = Expect<Equal<FirstParam<(id: string, n: number) => void>, string>>;
+        type t7 = Expect<Equal<FirstParam<() => void>, never>>;
+        type t8 = Expect<Equal<IsNever<never>, true>>;
+        type t9 = Expect<Equal<IsNever<string | number>, false>>;
+        type t10 = Expect<Equal<IsNever<undefined>, false>>;
+        export type { t1, t2, t3, t4, t5, t6, t7, t8, t9, t10 };
+    - id: template-types
+      title: "RouteParams, EventHandlers, Getters"
+      type: tsc
+      category: Template literal types
+      points: 20
+      files: [types.ts]
+      tests: |
+        import type { RouteParams, EventHandlers, Getters } from "@submission/types";
+        import { buildPath } from "@submission/types";
+        type Equal<X, Y> = (<T>() => T extends X ? 1 : 2) extends (<T>() => T extends Y ? 1 : 2) ? true : false;
+        type Expect<T extends true> = T;
+        type t1 = Expect<Equal<RouteParams<"/users/:id/posts/:postId">, { id: string; postId: string }>>;
+        type t2 = Expect<Equal<RouteParams<"/shop/:slug">, { slug: string }>>;
+        type t3 = Expect<Equal<keyof RouteParams<"/about">, never>>;
+        type t4 = Expect<Equal<EventHandlers<"click" | "hover">, { onClick: () => void; onHover: () => void }>>;
+        type t5 = Expect<Equal<Getters<{ name: string; age: number }>, { getName: () => string; getAge: () => number }>>;
+        buildPath("/users/:id", { id: "1" });
+        // @ts-expect-error — wrong param name
+        buildPath("/users/:id", { userId: "1" });
+        export type { t1, t2, t3, t4, t5 };
+    - id: theme
+      title: "THEME uses as const satisfies Theme"
+      type: tsc
+      category: satisfies
+      points: 10
+      files: [types.ts]
+      tests: |
+        import { THEME } from "@submission/types";
+        const primary: "#3178c6" = THEME.colors.primary;
+        const danger: "#e11d48" = THEME.colors.danger;
+        const lg: 12 = THEME.radius.lg;
+        // @ts-expect-error — exact keys are preserved
+        THEME.colors.secondary;
+        // @ts-expect-error — as const makes it readonly
+        THEME.radius.sm = 8;
+        export { primary, danger, lg };
+    - id: runtime
+      title: "buildPath and createGetters"
+      type: vitest
+      lang: ts
+      category: Behaviour
+      points: 20
+      tests: |
+        import { buildPath, createGetters, THEME } from "@submission/types";
+        test("buildPath", () => {
+          expect(buildPath("/users/:userId/orders/:orderId", { userId: "u1", orderId: "o 9" })).toBe("/users/u1/orders/o%209");
+          expect(buildPath("/about", {})).toBe("/about");
+          expect(buildPath("/q/:term", { term: "a/b?c" })).toBe("/q/a%2Fb%3Fc");
+        });
+        test("createGetters + theme", () => {
+          const g = createGetters({ name: "Ada", age: 36 });
+          expect(g.getName()).toBe("Ada");
+          expect(g.getAge()).toBe(36);
+          expect(Object.keys(g).sort()).toEqual(["getAge", "getName"]);
+          expect(THEME).toEqual({ colors: { primary: "#3178c6", danger: "#e11d48" }, radius: { sm: 4, lg: 12 } });
+        });

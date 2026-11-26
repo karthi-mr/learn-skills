@@ -1,0 +1,1035 @@
+slug: bash-advanced
+title: Advanced Scripting & Automation
+subtitle: Professional CLIs with getopts, subshells and file descriptors, debugging and ShellCheck, robust patterns, automation and portability
+icon: rocket
+color: "#ff6b3d"
+description: >
+  Write scripts you'd trust in production. Build proper command-line interfaces with getopts and
+  usage text, understand subshells, grouping and file descriptors, debug with xtrace and ShellCheck,
+  apply robust patterns (temp files, locking, logging, idempotency, dry runs), automate with retries,
+  backoff, parallelism and scheduling, and know where bash differs across systems.
+outcomes:
+  - Parse short and long options, validate input and print helpful usage
+  - Use subshells, command grouping, exec and custom file descriptors deliberately
+  - Debug scripts with set -x, PS4, bash -n and ShellCheck
+  - Make scripts safe to re-run, safe to run concurrently and easy to observe
+  - Automate jobs with retries, exponential backoff, parallelism and cron/timers
+  - Write portable scripts and recognise GNU vs BSD and bash vs sh differences
+
+sections:
+  - slug: cli-getopts
+    title: Professional CLIs with getopts
+    summary: Option parsing with getopts, long options, usage/help text, validation and exit-code conventions.
+    minutes: 26
+    content: |
+      # Professional CLIs with getopts 🎚️
+
+      ```definition
+      **`getopts`** is bash's built-in parser for **short options**. Given an option string like
+      `"hvk:o:"`, it walks the arguments: letters followed by `:` take a value (in `$OPTARG`). After the
+      loop, `shift $((OPTIND - 1))` leaves only the positional arguments. A leading `:` in the option
+      string enables silent mode, so *you* report errors (`?` = unknown option, `:` = missing value).
+      ```
+
+      ```bash-run
+      cat > resize.sh <<'EOF'
+      #!/usr/bin/env bash
+      set -euo pipefail
+      usage() {
+        cat <<USAGE
+      Usage: ${0##*/} [-v] [-q QUALITY] [-o DIR] IMAGE...
+        -q QUALITY  JPEG quality 1-100 (default 85)
+        -o DIR      output directory (default: out)
+        -v          verbose
+        -h          show this help
+      USAGE
+      }
+      quality=85; outdir=out; verbose=0
+      while getopts ":hvq:o:" opt; do
+        case "$opt" in
+          h) usage; exit 0 ;;
+          v) verbose=1 ;;
+          q) quality="$OPTARG" ;;
+          o) outdir="$OPTARG" ;;
+          :) echo "error: -$OPTARG needs a value" >&2; usage >&2; exit 2 ;;
+          \?) echo "error: unknown option -$OPTARG" >&2; usage >&2; exit 2 ;;
+        esac
+      done
+      shift $((OPTIND - 1))
+      [[ $quality =~ ^[0-9]+$ ]] && (( quality >= 1 && quality <= 100 )) || { echo "error: bad quality" >&2; exit 2; }
+      (( $# > 0 )) || { usage >&2; exit 2; }
+      for img in "$@"; do
+        (( verbose )) && echo "resizing $img (q=$quality) → $outdir/" >&2
+        echo "$outdir/$img"
+      done
+      EOF
+      bash resize.sh -v -q 70 -o thumbs a.jpg "b c.jpg"
+      bash resize.sh -x 2>&1; echo "exit $?"
+      bash resize.sh -q 2>&1 | head -n 1;
+      bash resize.sh -h | head -n 2
+      ```
+
+      ## Long options
+
+      `getopts` doesn't support `--long` options. Common approaches: a manual `while`/`case` loop over
+      `"$1"` with `shift`, or GNU `getopt` (external, Linux-only).
+
+      ```bash-run
+      parse() {
+        local dry_run=0 name="" files=()
+        while (( $# )); do
+          case "$1" in
+            -n|--dry-run) dry_run=1 ;;
+            --name=*)     name="${1#*=}" ;;
+            --name)       name="${2:?--name needs a value}"; shift ;;
+            --)           shift; files+=("$@"); break ;;
+            -*)           echo "unknown option: $1" >&2; return 2 ;;
+            *)            files+=("$1") ;;
+          esac
+          shift
+        done
+        echo "dry_run=$dry_run name=$name files=${files[*]}"
+      }
+      parse --dry-run --name=web a.txt -- -weird-file
+      parse --name api b.txt
+      ```
+
+      ## CLI conventions users expect
+
+      | Convention | Example |
+      |---|---|
+      | `-h` / `--help` prints usage to **stdout**, exit 0 | `tool --help \| less` |
+      | errors print usage to **stderr**, exit 2 | misuse |
+      | `--` ends options | `rm -- -file` |
+      | `-n` / `--dry-run` shows actions without doing them | safe previews |
+      | `-v` verbose, `-q` quiet | logs to stderr |
+      | results on stdout, diagnostics on stderr | pipe-friendly |
+      | exit 0 success, 1 failure, 2 usage | scriptable |
+      | read config from env vars with defaults | `${TOOL_DIR:-/var/lib/tool}` |
+
+      ```check
+      Q: In `getopts "ab:c" opt`, which option takes a value?
+      - a
+      * b
+      - c
+      - all of them
+      > A colon after a letter means it requires an argument.
+      ```
+
+    quiz:
+      - q: "In the getopts option string 'hv:o:', which options need values?"
+        options: ["h only", "v and o", "h and v", "none"]
+        answer: 1
+        explain: "Letters followed by :."
+      - q: "The value of an option is available in..."
+        options: ["$OPTIND", "$OPTARG", "$1", "$VALUE"]
+        answer: 1
+        explain: "OPTIND is the next index."
+      - q: "After the getopts loop you usually run..."
+        options: ["shift $OPTARG", "shift $((OPTIND - 1))", "unset OPTIND", "exit"]
+        answer: 1
+        explain: "Leaves positional args."
+      - q: "A leading : in the option string ':ab:' enables..."
+        options: ["Long options", "Silent error reporting handled by your script", "Required options", "Verbose mode"]
+        answer: 1
+        explain: "? and : cases."
+      - q: "Does bash's getopts handle --long options?"
+        options: ["Yes", "No — parse them manually or use GNU getopt", "Only with -l", "Only in bash 5"]
+        answer: 1
+        explain: "Short only."
+      - q: "--help output should go to..."
+        options: ["stderr, exit 1", "stdout, exit 0", "a file", "syslog"]
+        answer: 1
+        explain: "User asked for it."
+      - q: "Conventional exit status for bad usage..."
+        options: ["0", "1", "2", "127"]
+        answer: 2
+        explain: "Many tools use 2."
+      - q: "`--` in a command line means..."
+        options: ["Decrement", "End of options", "Comment", "Pipe"]
+        answer: 1
+        explain: "Following args are positional."
+      - q: "Why put diagnostics on stderr?"
+        options: ["Faster", "So stdout stays clean for piping results", "Required by bash", "Colors"]
+        answer: 1
+        explain: "Composable tools."
+      - q: "A -n/--dry-run flag should..."
+        options: ["Skip validation", "Show what would happen without changing anything", "Run twice", "Disable logging"]
+        answer: 1
+        explain: "Safe preview."
+
+  - slug: subshells-fds
+    title: Subshells, Grouping & File Descriptors
+    summary: ( ) vs { }, what runs in a subshell, exec redirection, custom fds, process substitution and coprocesses.
+    minutes: 22
+    content: |
+      # Subshells, grouping & file descriptors 🧪
+
+      ```definition
+      **`( cmds )`** runs commands in a **subshell** — a forked copy of the shell: `cd`, variable and
+      option changes inside don't affect the parent. **`{ cmds; }`** groups commands in the **current**
+      shell (note the spaces and the final `;`). Both let you redirect a whole block at once. Pipes,
+      `$( )`, `&` background jobs and `( )` all create subshells.
+      ```
+
+      ```bash-run
+      x=1
+      ( x=2; cd /tmp; echo "in subshell: x=$x pwd=$PWD" )
+      echo "parent:      x=$x pwd=$PWD"
+      { x=3; echo "group in current shell: x=$x"; }
+      echo "parent now:  x=$x"
+      { echo "header"; date +%F; echo "footer"; } > report.txt   # one redirection for the block
+      cat report.txt
+      (cd / && ls | head -n 3)                                    # temporary cd, no need to cd back
+      ```
+
+      ## Redirecting the script itself with exec
+
+      ```definition
+      **`exec` with only redirections** changes the current shell's file descriptors for the rest of the
+      script. `exec > >(tee -a run.log) 2>&1` mirrors all later output into a log. You can also open
+      extra descriptors: `exec 3> file` (write), `exec 4< file` (read), `exec 3>&-` (close).
+      ```
+
+      ```bash-run
+      exec 3> custom.log                 # open fd 3 for writing
+      echo "to fd 3" >&3
+      echo "normal output"
+      echo "another line" >&3
+      exec 3>&-                          # close it
+      echo "--- custom.log:"; cat custom.log
+      exec 4< custom.log                 # open for reading
+      read -r first <&4; echo "first line via fd 4: $first"
+      exec 4<&-
+      ```
+
+      ## Process substitution & coprocesses
+
+      ```bash-run
+      diff <(printf 'a\nb\nc\n') <(printf 'a\nB\nc\n') || true
+      paste <(seq 1 3) <(seq 10 10 30)
+      coproc BC { bc -l; }                 # a background helper we can talk to
+      echo "scale=3; 22/7" >&"${BC[1]}"
+      read -r answer <&"${BC[0]}"; echo "bc says: $answer"
+      kill "$BC_PID"
+      ```
+
+      | Construct | Subshell? | Typical use |
+      |---|---|---|
+      | `( … )` | ✅ | isolate `cd`/`set`/vars |
+      | `{ …; }` | ❌ | group for redirection or `\|\|` |
+      | `$( … )` | ✅ | capture output |
+      | `a \| b` | ✅ (each side) | streaming |
+      | `cmd &` | ✅ | background |
+      | `<( … )` | ✅ | output as a file name |
+
+      ```tip
+      `shopt -s lastpipe` (in scripts, with job control off) runs the **last** pipeline stage in the
+      current shell, so `cmd | while read …` can set variables — but `done < <(cmd)` is clearer.
+      ```
+
+      ```check
+      Q: You need to cd into a directory for three commands without changing the script's directory afterwards. Simplest?
+      * ( cd dir && cmd1 && cmd2 && cmd3 )
+      - { cd dir; cmd1; cmd2; cmd3; }
+      - exec cd dir
+      - cd dir; …; cd -
+      > A subshell's cd disappears when it exits.
+      ```
+
+    quiz:
+      - q: "Changes made inside ( ) are..."
+        options: ["Kept", "Lost when the subshell exits", "Exported", "Logged"]
+        answer: 1
+        explain: "Forked copy."
+      - q: "{ cmd1; cmd2; } runs in..."
+        options: ["A subshell", "The current shell", "The background", "A new terminal"]
+        answer: 1
+        explain: "Grouping only."
+      - q: "Syntax requirement for { } groups..."
+        options: ["None", "Spaces inside the braces and a ; or newline before }", "Must be quoted", "Must be in a function"]
+        answer: 1
+        explain: "{ is a keyword."
+      - q: "`exec > log 2>&1` with no command..."
+        options: ["Replaces the shell", "Redirects all subsequent output of the script", "Errors", "Runs log"]
+        answer: 1
+        explain: "Changes fds."
+      - q: "Write to custom file descriptor 3..."
+        options: ["echo x > 3", "echo x >&3", "echo x 3>", "echo x |3"]
+        answer: 1
+        explain: "After exec 3> file."
+      - q: "Close fd 3..."
+        options: ["close 3", "exec 3>&-", "rm 3", "unset 3"]
+        answer: 1
+        explain: "&- closes."
+      - q: "Which does NOT create a subshell?"
+        options: ["$(cmd)", "cmd &", "{ cmd; }", "a | b"]
+        answer: 2
+        explain: "Group in current shell."
+      - q: "`paste <(cmd1) <(cmd2)` works because..."
+        options: ["paste reads stdin twice", "Process substitution gives each output a file name", "Brace expansion", "Here-docs"]
+        answer: 1
+        explain: "/dev/fd/N."
+      - q: "A coprocess lets you..."
+        options: ["Run a command twice", "Talk to a background process through its stdin/stdout fds", "Speed up loops", "Share variables"]
+        answer: 1
+        explain: "coproc NAME { … }."
+      - q: "Mirror all later script output into run.log too..."
+        options: ["tee run.log", "exec > >(tee -a run.log) 2>&1", "script run.log", "set -o log"]
+        answer: 1
+        explain: "Process substitution + exec."
+
+  - slug: debugging-quality
+    title: Debugging & ShellCheck
+    summary: bash -n, set -x and PS4, targeted tracing, ShellCheck rules you'll meet, and a table of classic pitfalls.
+    minutes: 20
+    content: |
+      # Debugging & ShellCheck 🐞
+
+      ```definition
+      **`bash -n script`** checks syntax without running. **`set -x`** (xtrace) prints each command
+      **after expansion**, prefixed by `PS4` (default `+ `) — the fastest way to see what a script really
+      does. **ShellCheck** is a static analyser that catches quoting bugs, wrong tests and portability
+      problems before they bite. Run it on every script.
+      ```
+
+      ```bash-run
+      cat > buggy.sh <<'EOF'
+      greet() { echo "hi $1"; }
+      name="Ana Lopez"
+      greet $name
+      files=$(ls *.txt)
+      if [ $count == 3 ]; then echo three; fi
+      EOF
+      bash -n buggy.sh && echo "syntax OK (but logic bugs remain!)"
+      echo "--- ShellCheck:"
+      shellcheck -s bash -f gcc buggy.sh || true
+      ```
+
+      ## Tracing
+
+      ```bash-run
+      export PS4='+ ${BASH_SOURCE##*/}:${LINENO}: '   # show file and line in traces
+      cat > trace.sh <<'EOF'
+      total=0
+      for n in 3 4; do
+        total=$((total + n))
+      done
+      echo "total=$total"
+      EOF
+      bash -x trace.sh 2>&1
+      ```
+
+      Trace only a region with `set -x … set +x`, or run `bash -x script.sh args`. In larger scripts add a
+      `DEBUG` switch: `[[ ${DEBUG:-0} == 1 ]] && set -x`.
+
+      ## Classic pitfalls
+
+      | Pitfall | Fix |
+      |---|---|
+      | unquoted `$var` / `$(cmd)` | quote: `"$var"` (SC2086) |
+      | `for f in $(ls)` | `for f in ./*` (SC2045) |
+      | `cd dir; rm -rf *` | `cd dir \|\| exit` (SC2164) |
+      | `[ $a == $b ]` with empty values | `[[ $a == "$b" ]]` |
+      | `cat file \| while read …` loses vars | `while …; done < file` |
+      | `read` without `-r` | `read -r` (SC2162) |
+      | `local x=$(cmd)` hides failures | `local x; x=$(cmd)` (SC2155) |
+      | backticks `` `cmd` `` | `$(cmd)` |
+      | `echo -e`, `echo $x` portability | `printf '%s\n' "$x"` |
+      | Windows `\r\n` line endings → `$'\r': command not found` | `dos2unix` / `sed -i 's/\r$//'` |
+
+      ```tip
+      Silence a specific warning only when you're sure: put `# shellcheck disable=SC2086` on the line
+      above, with a comment explaining why. Integrate ShellCheck in your editor and CI.
+      ```
+
+      ```check
+      Q: A script fails with "$'\r': command not found". What happened?
+      - A missing shebang
+      * It was saved with Windows (CRLF) line endings
+      - bash is too old
+      - A typo in a variable
+      > Convert with dos2unix or sed 's/\r$//'.
+      ```
+
+    quiz:
+      - q: "Check a script's syntax without running it..."
+        options: ["bash -x", "bash -n", "bash -c", "bash -s"]
+        answer: 1
+        explain: "noexec."
+      - q: "`set -x` prints..."
+        options: ["Only errors", "Each command after expansion", "Variables only", "Line counts"]
+        answer: 1
+        explain: "xtrace."
+      - q: "PS4 controls..."
+        options: ["The prompt", "The prefix of xtrace lines", "The secondary prompt", "Colors"]
+        answer: 1
+        explain: "Add $LINENO for context."
+      - q: "ShellCheck is..."
+        options: ["A runtime debugger", "A static analyser for shell scripts", "A test framework", "A formatter only"]
+        answer: 1
+        explain: "Lint."
+      - q: "SC2086 warns about..."
+        options: ["Unquoted variables (splitting/globbing)", "Missing shebang", "Long lines", "Tabs"]
+        answer: 0
+        explain: "Double quote to prevent splitting."
+      - q: "Safer alternative to `cd dir; rm -rf *`..."
+        options: ["cd dir && rm -rf ./* (or cd dir || exit)", "rm -rf dir/*/", "sudo rm", "Same thing"]
+        answer: 0
+        explain: "Don't delete in the wrong place."
+      - q: "Enable tracing only when DEBUG=1..."
+        options: ["set -x always", "[[ ${DEBUG:-0} == 1 ]] && set -x", "export DEBUG", "bash -n"]
+        answer: 1
+        explain: "Opt-in."
+      - q: "Why prefer printf over echo in portable scripts?"
+        options: ["Faster", "echo's options and escape handling vary between shells", "echo is deprecated", "No reason"]
+        answer: 1
+        explain: "Predictable."
+      - q: "Disable one ShellCheck warning for a single line..."
+        options: ["set +shellcheck", "# shellcheck disable=SC2086 on the line above", "Rename the file", "--quiet"]
+        answer: 1
+        explain: "Directive comment."
+      - q: "`local x=$(cmd)` is flagged because..."
+        options: ["Syntax error", "local's status hides cmd's failure", "x is global", "It's slow"]
+        answer: 1
+        explain: "SC2155."
+
+  - slug: robust-scripts
+    title: Robust Scripts
+    summary: Strict mode, mktemp and cleanup, locking with flock, logging, idempotency, dry runs and safe deletes.
+    minutes: 26
+    content: |
+      # Robust scripts 🏗️
+
+      ```definition
+      A **robust** script behaves correctly when things go wrong: inputs are odd, commands fail, it's
+      interrupted, or two copies run at once. The building blocks: **strict mode**, **validated
+      inputs**, **temporary files via `mktemp`** cleaned by a **trap**, **locks** (`flock`) against
+      concurrent runs, **atomic** writes (temp file + `mv`), **idempotent** steps (safe to re-run),
+      **logging** with timestamps, and a **dry-run** mode.
+      ```
+
+      ```bash
+      #!/usr/bin/env bash
+      set -euo pipefail
+
+      readonly SCRIPT_NAME="${0##*/}"
+      readonly LOCK_FILE="/tmp/${SCRIPT_NAME}.lock"
+      DRY_RUN="${DRY_RUN:-0}"
+
+      log()  { printf '%s %s[%d]: %s\n' "$(date -u +%FT%TZ)" "$SCRIPT_NAME" "$$" "$*" >&2; }
+      die()  { log "ERROR: $*"; exit 1; }
+      run()  { if (( DRY_RUN )); then log "DRY-RUN: $*"; else "$@"; fi; }
+
+      tmpdir="$(mktemp -d)"
+      trap 'rm -rf "$tmpdir"' EXIT
+
+      exec 9> "$LOCK_FILE"
+      flock -n 9 || die "another instance is running"
+
+      main() { … }
+      main "$@"
+      ```
+
+      ## Locking with flock
+
+      ```bash-run
+      job() { flock -n 9 || { echo "job $1: busy, skipping"; return 75; }; echo "job $1: working"; sleep 1; echo "job $1: done"; }
+      ( exec 9> app.lock; job A ) &
+      sleep 0.2
+      ( exec 9> app.lock; job B ) || echo "B exited with $?"
+      wait
+      ```
+
+      ```definition
+      **`flock -n FD`** takes an exclusive lock on an open file descriptor or fails immediately; the lock
+      is released automatically when the process exits — even if it crashes, so there are no stale lock
+      files to clean up. Exit status **75** (`EX_TEMPFAIL`) is the conventional "try again later".
+      ```
+
+      ## Idempotency
+
+      ```bash-run
+      ensure_line() {   # add a line to a file only if it's not there yet
+        grep -qxF -- "$2" "$1" 2>/dev/null || echo "$2" >> "$1"
+      }
+      for run in 1 2 3; do
+        mkdir -p app/logs                       # -p: fine if it exists
+        ensure_line app/config "max_conn=100"
+        ln -sfn app/logs current-logs           # -f -n: replace atomically
+      done
+      cat app/config; ls -l current-logs | awk '{print $9, $10, $11}'
+      ```
+
+      ## Safe deletes
+
+      ```bash-run
+      target_dir=""
+      ( rm -rf "${target_dir:?target_dir must not be empty}/cache" ) 2>&1 || echo "refused to run rm with an empty path ✓"
+      ```
+
+      ```warning
+      `rm -rf "$dir/"*` with an empty `$dir` becomes `rm -rf /*`. Use `${dir:?}` to abort on empty values,
+      validate paths, and prefer deleting specific known subdirectories.
+      ```
+
+      | Practice | Why |
+      |---|---|
+      | `mktemp` / `mktemp -d` | unique, unguessable names (no `/tmp/myscript.tmp` races) |
+      | `trap cleanup EXIT` | cleanup on every exit path |
+      | write to temp then `mv` | readers never see half-written files |
+      | `flock` | no overlapping cron runs |
+      | logs with UTC timestamps to stderr | debuggable, sortable |
+      | `--dry-run` | safe previews |
+      | idempotent steps | re-running after a failure is safe |
+
+      ```check
+      Q: A cron job sometimes runs longer than its interval and two copies corrupt data. Best fix?
+      - Increase the interval
+      * Take an exclusive flock at the start and exit if it's held
+      - Delete a PID file at the start
+      - Run it as root
+      > flock is atomic and released automatically on exit.
+      ```
+
+    quiz:
+      - q: "Create a unique temporary directory..."
+        options: ["mkdir /tmp/tmp", "mktemp -d", "tempdir", "touch /tmp/$$"]
+        answer: 1
+        explain: "Unpredictable names."
+      - q: "An idempotent script..."
+        options: ["Runs only once", "Produces the same end state when run repeatedly", "Is fast", "Has no output"]
+        answer: 1
+        explain: "Safe to re-run."
+      - q: "`flock -n 9` does what if the lock is held?"
+        options: ["Waits forever", "Fails immediately", "Steals the lock", "Deletes the file"]
+        answer: 1
+        explain: "-n = non-blocking."
+      - q: "When is a flock lock released?"
+        options: ["Never automatically", "When the process holding the fd exits", "After 60 s", "On reboot only"]
+        answer: 1
+        explain: "No stale locks."
+      - q: "Exit status 75 conventionally means..."
+        options: ["Success", "Temporary failure, try again later", "Usage error", "Killed"]
+        answer: 1
+        explain: "EX_TEMPFAIL."
+      - q: "Why write to a temp file then mv?"
+        options: ["Speed", "Readers never see a half-written file (atomic rename)", "Permissions", "Compression"]
+        answer: 1
+        explain: "Same filesystem rename is atomic."
+      - q: "`${dir:?}` in rm -rf \"${dir:?}/cache\" protects against..."
+        options: ["Spaces", "An empty or unset dir expanding to /cache", "Symlinks", "Globs"]
+        answer: 1
+        explain: "Aborts instead."
+      - q: "Where should a script's log messages go?"
+        options: ["stdout", "stderr (or a log file)", "/dev/null", "The terminal title"]
+        answer: 1
+        explain: "Keep stdout for data."
+      - q: "A DRY_RUN wrapper function typically..."
+        options: ["Runs commands twice", "Prints the command instead of executing it when enabled", "Disables logging", "Runs as root"]
+        answer: 1
+        explain: "run() pattern."
+      - q: "`ensure_line file line` using grep -qxF || echo >> is..."
+        options: ["Idempotent", "Destructive", "Random", "Slow"]
+        answer: 0
+        explain: "Adds once."
+
+  - slug: automation-patterns
+    title: Automation Patterns
+    summary: Retries with exponential backoff, timeouts, parallel work with xargs -P and wait, scheduled jobs and notifications.
+    minutes: 22
+    content: |
+      # Automation patterns 🤖
+
+      ```definition
+      Automation scripts run unattended, so they must handle **transient failures** (retry with
+      **exponential backoff**), **hangs** (`timeout`), **volume** (parallelism with `xargs -P` or
+      background jobs + `wait`), and **reporting** (exit codes, logs, notifications). Scheduling comes
+      from cron or systemd timers.
+      ```
+
+      ## Retry with exponential backoff
+
+      ```bash-run
+      retry() {                          # retry MAX CMD...
+        local max="$1" n=1 delay=0.1
+        shift
+        until "$@"; do
+          if (( n >= max )); then echo "giving up after $n attempts" >&2; return 1; fi
+          echo "attempt $n failed; retrying in ${delay}s" >&2
+          sleep "$delay"
+          delay=$(awk -v d="$delay" 'BEGIN { print d * 2 }')   # 0.1, 0.2, 0.4, …
+          n=$((n + 1))
+        done
+      }
+      flaky() { (( RANDOM % 3 == 0 )); }
+      RANDOM=7
+      retry 6 flaky && echo "succeeded" || echo "failed"
+      ```
+
+      ```chart
+      {"type": "bar", "title": "Exponential backoff waits (base 1 s, capped at 30 s)", "x": ["1", "2", "3", "4", "5", "6", "7"], "xLabel": "attempt", "yLabel": "seconds before next try", "series": [{"name": "wait", "data": [1, 2, 4, 8, 16, 30, 30]}], "note": "Add random jitter so many clients don't retry in lockstep."}
+      ```
+
+      ## Timeouts
+
+      ```bash-run
+      timeout 1 sleep 5; echo "timeout exit status: $? (124 = timed out)"
+      timeout --signal=TERM --kill-after=2 1 sleep 5; echo "status: $?"
+      ```
+
+      ## Parallelism
+
+      ```bash-run
+      work() { sleep 0.3; echo "processed $1"; }
+      export -f work
+      start=$(date +%s%N)
+      printf '%s\n' item{1..8} | xargs -P 4 -I{} bash -c 'work "$1"' _ {}
+      echo "8 items × 0.3 s with 4 workers took ~$(( ($(date +%s%N) - start) / 1000000 )) ms"
+      echo "--- background jobs + wait:"
+      pids=()
+      for i in 1 2 3; do (sleep 0.2; exit $((i == 2))) & pids+=($!); done
+      for pid in "${pids[@]}"; do wait "$pid" && echo "job $pid ok" || echo "job $pid FAILED"; done
+      ```
+
+      ## A cron-ready wrapper
+
+      ```bash
+      # /etc/cron.d/nightly-report   (system crontab format includes the user)
+      SHELL=/bin/bash
+      PATH=/usr/local/bin:/usr/bin:/bin
+      30 2 * * * report  /opt/report/run.sh >> /var/log/report.log 2>&1
+      ```
+
+      ```steps
+      ## Absolute paths and explicit environment
+      cron's PATH is minimal; set it or use full paths.
+      ## Lock
+      `flock -n` so a slow run never overlaps the next one.
+      ## Log
+      Timestamped lines to a file (rotated by logrotate) or the journal.
+      ## Exit codes
+      Non-zero on failure so monitoring can alert.
+      ## Notify
+      On failure, send a message (mail, Slack webhook via curl) with the last log lines.
+      ```
+
+      ```check
+      Q: Why add jitter to exponential backoff?
+      - To make retries faster
+      * So many clients that failed together don't all retry at the same instant
+      - It's required by curl
+      - To use less memory
+      > Synchronised retries can re-overload the service.
+      ```
+
+    quiz:
+      - q: "Exponential backoff means waits that..."
+        options: ["Stay constant", "Double (or grow geometrically) after each failure", "Shrink", "Are random only"]
+        answer: 1
+        explain: "1, 2, 4, 8…"
+      - q: "`timeout 10 cmd` exits with 124 when..."
+        options: ["cmd succeeds", "cmd ran longer than 10 seconds", "cmd isn't found", "Always"]
+        answer: 1
+        explain: "Timed out."
+      - q: "Run 8 jobs at a time with xargs..."
+        options: ["xargs -n 8", "xargs -P 8", "xargs -j 8", "xargs --parallel"]
+        answer: 1
+        explain: "Max processes."
+      - q: "Wait for a specific background job and get its status..."
+        options: ["wait", "wait $pid", "jobs -s", "fg"]
+        answer: 1
+        explain: "wait PID returns its exit status."
+      - q: "Make a bash function available to `bash -c` children..."
+        options: ["export f", "export -f f", "source f", "declare -g f"]
+        answer: 1
+        explain: "Exported functions."
+      - q: "Why redirect output in crontab lines?"
+        options: ["Required syntax", "Otherwise output is mailed or lost; logs help debugging", "Speed", "Security"]
+        answer: 1
+        explain: ">> log 2>&1."
+      - q: "Should a retry loop retry forever?"
+        options: ["Yes", "No — cap attempts or total time and then fail loudly", "Only at night", "Only for curl"]
+        answer: 1
+        explain: "Bounded retries."
+      - q: "Which failures are worth retrying?"
+        options: ["Every failure", "Transient ones (timeouts, 503s), not bad input", "None", "Only syntax errors"]
+        answer: 1
+        explain: "Retrying a 400 won't help."
+      - q: "A notification on failure typically includes..."
+        options: ["Nothing", "Job name, host, exit code and recent log lines", "The whole disk", "Passwords"]
+        answer: 1
+        explain: "Actionable context."
+      - q: "`timeout --kill-after=5 30 cmd` does what?"
+        options: ["Kills immediately", "Sends TERM after 30 s, then KILL 5 s later if still running", "Waits 35 s then exits 0", "Retries 5 times"]
+        answer: 1
+        explain: "Escalation."
+
+  - slug: portability
+    title: Portability & Shell Differences
+    summary: POSIX sh vs bash features, GNU vs BSD/macOS tools, bash versions, and writing scripts that run everywhere.
+    minutes: 16
+    content: |
+      # Portability & shell differences 🌍
+
+      ```definition
+      "Shell script" can mean **POSIX sh** (a standard subset understood by dash, busybox sh, bash, zsh)
+      or **bash** (with arrays, `[[ ]]`, `${var,,}`, `local -n`…). Tools differ too: Linux ships **GNU**
+      coreutils/sed/grep/awk, macOS and BSD ship **BSD** versions with different options. Decide your
+      target, then write for it consistently.
+      ```
+
+      | Feature | bash | POSIX sh (dash, busybox) |
+      |---|---|---|
+      | `[[ … ]]`, `=~` | ✅ | ❌ use `[ … ]`, `case`, `expr` |
+      | arrays, `declare -A` | ✅ | ❌ (only `"$@"`) |
+      | `${var,,}` `${var^^}` | ✅ (4+) | ❌ use `tr` |
+      | `$(( ))` arithmetic | ✅ | ✅ |
+      | `local` | ✅ | widely supported but not POSIX |
+      | `function name {` | ✅ | ❌ use `name() {` |
+      | `echo -e` | ✅ | ❌ use `printf` |
+      | `source file` | ✅ | ❌ use `. file` |
+      | `<<<` here-strings, `<( )` | ✅ | ❌ |
+
+      ## GNU vs BSD (macOS) gotchas
+
+      | Task | GNU (Linux) | BSD (macOS) |
+      |---|---|---|
+      | in-place sed | `sed -i 's/a/b/' f` | `sed -i '' 's/a/b/' f` |
+      | file size | `stat -c %s f` | `stat -f %z f` |
+      | date math | `date -d '1 day ago'` | `date -v-1d` |
+      | extended regex in sed | `-E` or `-r` | `-E` |
+      | `readlink -f` | ✅ | ✅ only on recent macOS (or `realpath`) |
+      | bash version | 5.x | **3.2** (no associative arrays!) — install newer bash via Homebrew |
+
+      ```bash-run
+      echo "bash ${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}"
+      if (( BASH_VERSINFO[0] < 4 )); then echo "no associative arrays here!"; else echo "associative arrays OK"; fi
+      size=$(stat -c %s /etc/passwd 2>/dev/null || stat -f %z /etc/passwd)    # works on both
+      echo "passwd is $size bytes"
+      printf '%s\n' "printf behaves the same everywhere"
+      sh -c 'echo "dash/sh says hi; [[ ]] would fail here"'
+      sh -c '[[ 1 == 1 ]]' 2>&1 || echo "↑ that's why #!/bin/sh scripts must avoid bashisms"
+      ```
+
+      ```tip
+      Check with `checkbashisms` or `shellcheck --shell=sh` when targeting POSIX sh. Containers based on
+      Alpine use busybox `sh` and lack bash entirely unless you install it.
+      ```
+
+      ```check
+      Q: A script with #!/bin/sh uses [[ $x == y* ]] and fails on Ubuntu. Why?
+      * /bin/sh is dash, which doesn't support [[ ]]
+      - Ubuntu's bash is too old
+      - The glob is wrong
+      - Permissions
+      > Use #!/usr/bin/env bash or rewrite with case.
+      ```
+
+    quiz:
+      - q: "On Debian/Ubuntu, /bin/sh is..."
+        options: ["bash", "dash", "zsh", "fish"]
+        answer: 1
+        explain: "Fast POSIX shell."
+      - q: "Which is POSIX-compatible?"
+        options: ["[[ $a == b ]]", "[ \"$a\" = b ]", "declare -A m", "${a^^}"]
+        answer: 1
+        explain: "Single brackets with =."
+      - q: "macOS ships which bash version by default?"
+        options: ["5.2", "4.4", "3.2", "None"]
+        answer: 2
+        explain: "No associative arrays."
+      - q: "In-place sed on macOS..."
+        options: ["sed -i 's/a/b/' f", "sed -i '' 's/a/b/' f", "sed --inplace", "Not possible"]
+        answer: 1
+        explain: "BSD sed needs a suffix argument."
+      - q: "Portable way to print text with escapes..."
+        options: ["echo -e", "printf", "print", "cat -e"]
+        answer: 1
+        explain: "Consistent behaviour."
+      - q: "POSIX way to source a file..."
+        options: ["source f", ". f", "include f", "import f"]
+        answer: 1
+        explain: "Dot command."
+      - q: "GNU `stat -c %s f` on macOS is..."
+        options: ["The same", "stat -f %z f", "size f", "ls -s"]
+        answer: 1
+        explain: "BSD stat."
+      - q: "Alpine-based containers often lack..."
+        options: ["sh", "bash", "ls", "echo"]
+        answer: 1
+        explain: "busybox sh only."
+      - q: "Lint a script for POSIX sh compatibility..."
+        options: ["shellcheck --shell=sh script", "bash -n", "sh -x", "posix-check"]
+        answer: 0
+        explain: "Or checkbashisms."
+      - q: "If you need arrays and [[ ]], your shebang should be..."
+        options: ["#!/bin/sh", "#!/usr/bin/env bash", "#!/bin/dash", "none"]
+        answer: 1
+        explain: "Be explicit."
+
+project:
+  title: Production Backup Tool
+  summary: A complete CLI — getopts, validation, excludes, timestamped archives, rotation, dry runs, locking, exit codes and ShellCheck.
+  deliverable: Upload `backup.sh`.
+  entrypoint: backup.sh
+  pass_mark: 70
+  starter: |
+    #!/usr/bin/env bash
+    # Module 9 — Production Backup Tool
+    #
+    # Usage: backup.sh [-h] [-n] [-k KEEP] [-x PATTERN]... SOURCE_DIR DEST_DIR
+    #
+    #   Creates DEST_DIR/<name>-<timestamp>.tar.gz containing SOURCE_DIR, where <name> is the basename
+    #   of SOURCE_DIR and <timestamp> is $BACKUP_TIMESTAMP if set, else `date +%Y%m%d-%H%M%S`.
+    #   The archive stores paths relative to SOURCE_DIR's parent (entries start with "<name>/").
+    #
+    #   -h          print usage to stdout and exit 0
+    #   -n          dry run: print what would happen (lines containing "would"), change nothing
+    #   -k KEEP     after backing up, keep only the newest KEEP archives of <name> in DEST_DIR
+    #               (older <name>-*.tar.gz are deleted; other files are never touched)
+    #   -x PATTERN  exclude paths matching PATTERN (passed to tar --exclude); may be repeated
+    #
+    #   On success print the archive path on stdout (last line).
+    #   Exit codes: 0 ok | 1 runtime error (e.g. SOURCE_DIR missing) | 2 usage error (bad/missing
+    #   options or arguments, KEEP not a positive integer) | 75 another backup to the same DEST_DIR is
+    #   running (use flock on DEST_DIR/.backup.lock).
+    set -euo pipefail
+
+    main() {
+      echo "TODO" >&2
+      exit 1
+    }
+
+    main "$@"
+  brief: |
+    ## 💾 The mission
+
+    Build the backup tool you'd actually put in cron on a production server. The grader runs your
+    script many times with different options and inspects **exit codes, stdout/stderr, the archives
+    created (and their contents) and what was deleted**.
+
+    ```bash
+    $ BACKUP_TIMESTAMP=20240105-020000 ./backup.sh -k 7 -x '*.log' -x node_modules /srv/site /backups
+    /backups/site-20240105-020000.tar.gz
+
+    $ ./backup.sh -n -k 2 /srv/site /backups
+    would create /backups/site-20240105-023000.tar.gz
+    would delete /backups/site-20240101-020000.tar.gz
+
+    $ ./backup.sh /nope /backups ; echo $?      # error on stderr
+    1
+    $ ./backup.sh -k zero /srv/site /backups ; echo $?
+    2
+    ```
+
+    Requirements checklist:
+    - `getopts` for options; `shift $((OPTIND - 1))`; exactly two positional arguments.
+    - Validate everything before doing anything; errors → stderr.
+    - Build the archive in a temporary file inside DEST_DIR and `mv` it into place (no partial archives).
+    - `flock -n` on `DEST_DIR/.backup.lock`; exit **75** if it's held.
+    - Rotation compares archive names (timestamps sort lexically); never touch other files.
+    - `set -euo pipefail` and **ShellCheck clean** (`shellcheck -S warning`).
+
+    Pass mark **70**.
+  criteria:
+    - id: help
+      title: "-h prints usage and exits 0"
+      type: unit
+      category: CLI
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "backup.sh"
+        def run(*a, env=None):
+            e = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "BACKUP_TIMESTAMP": "20240105-000000"}
+            e.update(env or {})
+            return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=60, env=e)
+        def test_help():
+            r = run("-h")
+            assert r.returncode == 0 and "usage" in r.stdout.lower()
+    - id: create
+      title: "creates a timestamped archive"
+      type: unit
+      category: Backup
+      points: 10
+      tests: |
+        import os, pathlib, subprocess, tarfile
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "backup.sh"
+        def run(*a, env=None):
+            e = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "BACKUP_TIMESTAMP": "20240105-000000"}
+            e.update(env or {})
+            return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=60, env=e)
+        def test_create(tmp_path):
+            src = tmp_path / "data" / "site"; (src / "css").mkdir(parents=True)
+            (src / "index.html").write_text("hi"); (src / "css" / "a.css").write_text("x")
+            dest = tmp_path / "backups"; dest.mkdir()
+            r = run(str(src), str(dest))
+            archive = dest / "site-20240105-000000.tar.gz"
+            assert r.returncode == 0, r.stderr
+            assert r.stdout.strip().splitlines()[-1] == str(archive)
+            with tarfile.open(archive) as tf:
+                names = {n.rstrip("/") for n in tf.getnames()}
+            assert {"site", "site/index.html", "site/css/a.css"} <= names
+            assert not any(n.startswith("/") or "data/" in n for n in names)
+            assert sorted(p.name for p in dest.iterdir() if not p.name.startswith(".backup.lock")) == ["site-20240105-000000.tar.gz"]
+    - id: exclude
+      title: "-x excludes patterns (repeatable)"
+      type: unit
+      category: Backup
+      points: 10
+      tests: |
+        import os, pathlib, subprocess, tarfile
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "backup.sh"
+        def run(*a, env=None):
+            e = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "BACKUP_TIMESTAMP": "20240105-000000"}
+            e.update(env or {})
+            return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=60, env=e)
+        def test_exclude(tmp_path):
+            src = tmp_path / "app"; (src / "node_modules" / "x").mkdir(parents=True); (src / "logs").mkdir()
+            (src / "main.py").write_text("x"); (src / "logs" / "a.log").write_text("x"); (src / "node_modules" / "x" / "i.js").write_text("x")
+            (src / "notes.txt").write_text("x")
+            dest = tmp_path / "b"; dest.mkdir()
+            r = run("-x", "*.log", "-x", "node_modules", str(src), str(dest))
+            assert r.returncode == 0, r.stderr
+            with tarfile.open(dest / "app-20240105-000000.tar.gz") as tf:
+                names = {n.rstrip("/") for n in tf.getnames()}
+            assert "app/main.py" in names and "app/notes.txt" in names
+            assert not any(n.endswith(".log") or "node_modules" in n for n in names)
+    - id: rotate
+      title: "-k rotation keeps the newest N"
+      type: unit
+      category: Rotation
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "backup.sh"
+        def run(*a, env=None):
+            e = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "BACKUP_TIMESTAMP": "20240105-000000"}
+            e.update(env or {})
+            return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=60, env=e)
+        def test_rotate(tmp_path):
+            src = tmp_path / "site"; src.mkdir(); (src / "f").write_text("x")
+            dest = tmp_path / "b"; dest.mkdir()
+            for d in ["20240101", "20240102", "20240103"]:
+                (dest / f"site-{d}-000000.tar.gz").write_text("old")
+            (dest / "other-20230101-000000.tar.gz").write_text("keep"); (dest / "README").write_text("keep")
+            r = run("-k", "2", str(src), str(dest))
+            assert r.returncode == 0, r.stderr
+            left = sorted(p.name for p in dest.iterdir() if not p.name.startswith("."))
+            assert left == ["README", "other-20230101-000000.tar.gz", "site-20240103-000000.tar.gz", "site-20240105-000000.tar.gz"]
+    - id: dryrun
+      title: "-n dry run changes nothing"
+      type: unit
+      category: Safety
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "backup.sh"
+        def run(*a, env=None):
+            e = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "BACKUP_TIMESTAMP": "20240105-000000"}
+            e.update(env or {})
+            return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=60, env=e)
+        def test_dry(tmp_path):
+            src = tmp_path / "site"; src.mkdir(); (src / "f").write_text("x")
+            dest = tmp_path / "b"; dest.mkdir()
+            for d in ["20240101", "20240102"]:
+                (dest / f"site-{d}-000000.tar.gz").write_text("old")
+            before = sorted(p.name for p in dest.iterdir() if not p.name.startswith("."))
+            r = run("-n", "-k", "1", str(src), str(dest))
+            assert r.returncode == 0, r.stderr
+            out = (r.stdout + r.stderr).lower()
+            assert "would" in out and "site-20240105-000000.tar.gz" in out and "site-20240101-000000.tar.gz" in out
+            assert sorted(p.name for p in dest.iterdir() if not p.name.startswith(".")) == before
+    - id: usage
+      title: "usage errors exit 2"
+      type: unit
+      category: CLI
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "backup.sh"
+        def run(*a, env=None):
+            e = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "BACKUP_TIMESTAMP": "20240105-000000"}
+            e.update(env or {})
+            return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=60, env=e)
+        def test_usage(tmp_path):
+            src = tmp_path / "s"; src.mkdir(); dest = tmp_path / "d"; dest.mkdir()
+            for args in [(), (str(src),), ("-z", str(src), str(dest)), ("-k", "abc", str(src), str(dest)), ("-k", "0", str(src), str(dest)), ("-k",), (str(src), str(dest), "extra")]:
+                r = run(*args)
+                assert r.returncode == 2 and r.stderr.strip() != "", args
+            assert list(dest.iterdir()) == [] or all(p.name.startswith(".") for p in dest.iterdir())
+    - id: errors
+      title: "runtime errors exit 1 without partial archives"
+      type: unit
+      category: Safety
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "backup.sh"
+        def run(*a, env=None):
+            e = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "BACKUP_TIMESTAMP": "20240105-000000"}
+            e.update(env or {})
+            return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=60, env=e)
+        def test_errors(tmp_path):
+            dest = tmp_path / "d"; dest.mkdir()
+            r = run(str(tmp_path / "missing"), str(dest))
+            assert r.returncode == 1 and r.stderr.strip() != "" and r.stdout.strip() == ""
+            src = tmp_path / "s"; src.mkdir(); (src / "f").write_text("x")
+            r = run(str(src), str(tmp_path / "no-such-dest"))
+            assert r.returncode == 1 and r.stderr.strip() != ""
+            assert [p.name for p in dest.iterdir() if not p.name.startswith(".backup.lock")] == []
+    - id: lock
+      title: "flock prevents concurrent runs (exit 75)"
+      type: unit
+      category: Concurrency
+      points: 10
+      tests: |
+        import os, pathlib, subprocess, time
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "backup.sh"
+        def run(*a, env=None):
+            e = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "BACKUP_TIMESTAMP": "20240105-000000"}
+            e.update(env or {})
+            return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=60, env=e)
+        def test_lock(tmp_path):
+            src = tmp_path / "s"; src.mkdir(); (src / "f").write_text("x")
+            dest = tmp_path / "d"; dest.mkdir()
+            lock = dest / ".backup.lock"
+            holder = subprocess.Popen(["bash", "-c", f'exec 9>"{lock}"; flock 9; exec sleep 5'])
+            try:
+                time.sleep(0.5)
+                r = run(str(src), str(dest))
+                assert r.returncode == 75, (r.returncode, r.stderr)
+                assert not (dest / "s-20240105-000000.tar.gz").exists()
+            finally:
+                holder.kill(); holder.wait()
+            r = run(str(src), str(dest))
+            assert r.returncode == 0 and (dest / "s-20240105-000000.tar.gz").exists()
+    - id: default-ts
+      title: "default timestamp format"
+      type: unit
+      category: Backup
+      points: 10
+      tests: |
+        import os, pathlib, re, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "backup.sh"
+        def test_default(tmp_path):
+            src = tmp_path / "my-app"; src.mkdir(); (src / "f").write_text("x")
+            dest = tmp_path / "d"; dest.mkdir()
+            r = subprocess.run(["bash", str(SCRIPT), str(src), str(dest)], capture_output=True, text=True, timeout=60, env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")})
+            assert r.returncode == 0, r.stderr
+            names = [p.name for p in dest.iterdir() if p.name.endswith(".tar.gz")]
+            assert len(names) == 1 and re.fullmatch(r"my-app-\d{8}-\d{6}\.tar\.gz", names[0])
+    - id: quality
+      title: "strict mode and ShellCheck clean"
+      type: unit
+      category: Quality
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "backup.sh"
+        def test_quality():
+            src = SCRIPT.read_text()
+            assert "set -euo pipefail" in src and "getopts" in src and "flock" in src
+            r = subprocess.run(["shellcheck", "-S", "warning", "-s", "bash", str(SCRIPT)], capture_output=True, text=True, timeout=60)
+            assert r.returncode == 0, r.stdout[-1500:]

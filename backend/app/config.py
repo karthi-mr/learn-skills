@@ -1,0 +1,59 @@
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    app_name: str = "SkillForge"
+    database_url: str = "postgresql+psycopg://skillforge:skillforge@localhost:5432/skillforge"
+    jwt_secret: str = "change-me-in-production-please-use-a-long-random-string"
+    jwt_algorithm: str = "HS256"
+    jwt_expire_minutes: int = 60 * 24 * 7
+
+    content_dir: Path = BASE_DIR / "content" / "topics"
+    uploads_dir: Path = BASE_DIR / "uploads"
+
+    quiz_pass_mark: int = 7          # out of 10
+    project_pass_mark: int = 70      # out of 100 (a project YAML may override)
+    grader_timeout_seconds: int = 30
+    max_upload_bytes: int = 2 * 1024 * 1024
+
+    cors_origins: list[str] = ["http://localhost:5173", "http://localhost:8080"]
+
+    # Learner-code sandbox (set in the Docker image; unset = local development, no user switch)
+    sandbox_uid: int | None = None
+    sandbox_gid: int | None = None
+    sandbox_tmp: Path = Path("/tmp/skillforge-runs")
+    sandbox_max_procs: int = 256                  # per sandbox user, across all concurrent runs
+    sandbox_max_file_bytes: int = 100 * 1024 * 1024
+
+    # Node toolkit for React lessons and grading (installed in the Docker image)
+    react_kit: Path = Path("/opt/react-kit")
+
+    # Brute-force protection (per client IP / per account, sliding windows)
+    login_attempts_per_ip: int = 30               # per 15 minutes
+    login_attempts_per_account: int = 10          # per 15 minutes
+    registrations_per_ip: int = 20                # per hour
+    password_resets_per_ip: int = 10              # per hour
+    password_resets_per_account: int = 3          # per hour
+
+    # Password-reset emails. The link points at PUBLIC_URL. Without SMTP_HOST the link is written to the
+    # server log instead (`docker compose logs backend`), so a self-hosted admin can hand it over.
+    public_url: str = "http://localhost:8080"
+    reset_token_minutes: int = 30
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_user: str | None = None
+    smtp_password: str | None = None
+    smtp_from: str = "SkillForge <no-reply@localhost>"
+    smtp_starttls: bool = True
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

@@ -1,0 +1,1162 @@
+slug: backend-integration
+title: "Phase 5 · Backend Integration"
+subtitle: REST APIs (FastAPI / Express / Flask), Firebase, uploads, pagination and infinite scroll, env vars and CORS, WebSockets and streaming (≈1–2 weeks)
+icon: cloud
+color: "#3da9ff"
+description: >
+  Connect React to real backends. Consume REST APIs built with FastAPI, Express or Flask; use Firebase
+  for auth, Firestore and storage; upload files with progress; paginate and infinitely scroll large
+  lists; configure environment variables and understand CORS; and build real-time UIs with WebSockets,
+  Server-Sent Events and streaming fetch — the foundation of chat interfaces.
+outcomes:
+  - Call REST endpoints for CRUD with correct methods, status handling and query params
+  - Use Firebase Auth, Firestore listeners and Storage from React
+  - Upload files with validation, previews and progress
+  - Implement offset and cursor pagination and infinite scroll
+  - Configure Vite env vars, explain CORS and use a dev proxy
+  - Consume WebSockets, SSE and streamed responses for live and chat UIs
+
+sections:
+  - slug: rest-apis
+    title: Connecting to REST APIs
+    summary: CRUD with HTTP verbs, a FastAPI/Express backend side by side, query parameters, status codes, and keeping the UI in sync.
+    minutes: 24
+    content: |
+      # Connecting to REST APIs 🔌
+
+      ```definition
+      A **REST API** exposes **resources** at URLs and uses **HTTP methods** for actions: `GET /todos` (list),
+      `GET /todos/7` (read), `POST /todos` (create), `PATCH /todos/7` (partial update), `PUT` (replace),
+      `DELETE /todos/7`. Responses use **status codes** (`200`, `201 Created`, `204 No Content`, `400`,
+      `401`, `404`, `422`…) and usually JSON bodies. The React side is the same whichever backend language
+      you use.
+      ```
+
+      ## The same API in three backends
+
+      ```python
+      # FastAPI
+      @app.get("/api/todos")
+      def list_todos(done: bool | None = None, limit: int = 20): ...
+      @app.post("/api/todos", status_code=201)
+      def create_todo(todo: TodoIn): ...
+      ```
+
+      ```js
+      // Express
+      app.get('/api/todos', (req, res) => res.json(listTodos(req.query)));
+      app.post('/api/todos', (req, res) => res.status(201).json(createTodo(req.body)));
+      ```
+
+      ```python
+      # Flask
+      @app.get("/api/todos")
+      def list_todos(): return jsonify(todos)
+      ```
+
+      ## A CRUD screen against a (fake) REST API
+
+      ```jsx-run
+      import { useEffect, useState } from 'react';
+
+      // In-memory "server" with REST-like semantics and latency
+      let db = [{ id: 1, title: 'Write the API', done: true }, { id: 2, title: 'Connect React', done: false }];
+      let nextId = 3;
+      const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+      async function api(method, path, body) {
+        await delay(150);
+        const id = Number(path.split('/')[2]);
+        if (method === 'GET') return { status: 200, json: db };
+        if (method === 'POST') { const t = { id: nextId++, done: false, ...body }; db = [...db, t]; return { status: 201, json: t }; }
+        if (method === 'PATCH') { db = db.map((t) => (t.id === id ? { ...t, ...body } : t)); return { status: 200, json: db.find((t) => t.id === id) }; }
+        if (method === 'DELETE') { db = db.filter((t) => t.id !== id); return { status: 204, json: null }; }
+      }
+
+      export default function App() {
+        const [todos, setTodos] = useState([]);
+        const [title, setTitle] = useState('');
+        const reload = async () => setTodos((await api('GET', '/todos')).json);
+        useEffect(() => { reload(); }, []);
+
+        const create = async (e) => { e.preventDefault(); const { json } = await api('POST', '/todos', { title }); setTodos((t) => [...t, json]); setTitle(''); };
+        const toggle = async (t) => { const { json } = await api('PATCH', `/todos/${t.id}`, { done: !t.done }); setTodos((list) => list.map((x) => (x.id === t.id ? json : x))); };
+        const remove = async (t) => { await api('DELETE', `/todos/${t.id}`); setTodos((list) => list.filter((x) => x.id !== t.id)); };
+
+        return (
+          <div>
+            <form onSubmit={create}><input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="POST /todos" /> <button disabled={!title}>Create</button></form>
+            <ul>{todos.map((t) => (
+              <li key={t.id}>
+                <label><input type="checkbox" checked={t.done} onChange={() => toggle(t)} /> {t.title}</label> <small>PATCH</small>{' '}
+                <button onClick={() => remove(t)}>DELETE</button>
+              </li>
+            ))}</ul>
+          </div>
+        );
+      }
+      ```
+
+      | Situation | Status | UI reaction |
+      |---|---|---|
+      | created | `201` | add the returned item (it has the real id) |
+      | validation failed | `400` / `422` | show field errors from the body |
+      | not logged in / expired | `401` | log out, go to login |
+      | forbidden | `403` | "You don't have access" |
+      | missing | `404` | not-found state |
+      | server error | `5xx` | generic error + retry |
+
+      ```tip
+      Build URLs with `URLSearchParams` so values are encoded: `` `/api/todos?${new URLSearchParams({ q, page })}` ``.
+      Prefer **PATCH** for partial updates (send only changed fields).
+      ```
+
+      ```check
+      Q: Which method and path create a new comment on post 5?
+      - GET /posts/5/comments
+      * POST /posts/5/comments
+      - PUT /comments
+      - DELETE /posts/5
+      > POST to the collection creates a resource.
+      ```
+
+    quiz:
+      - q: "Partial update of a resource..."
+        options: ["GET", "PATCH", "DELETE", "HEAD"]
+        answer: 1
+        explain: "PUT replaces the whole resource."
+      - q: "201 means..."
+        options: ["OK", "Created", "No Content", "Redirect"]
+        answer: 1
+        explain: "Usually with the new resource in the body."
+      - q: "422 typically means..."
+        options: ["Server crash", "Validation error in the request body", "Not found", "Unauthorized"]
+        answer: 1
+        explain: "FastAPI uses it for validation."
+      - q: "Encode query parameters safely..."
+        options: ["String concatenation", "URLSearchParams", "encodeURI on the whole URL only", "JSON.stringify"]
+        answer: 1
+        explain: "Handles & and spaces."
+      - q: "After POST returns the created item, the list should..."
+        options: ["Ignore it", "Add the returned item (with its server id) or refetch", "Reload the page", "Clear"]
+        answer: 1
+        explain: "Server is the source of truth."
+      - q: "Deleting usually returns..."
+        options: ["200 with the full list", "204 No Content", "404", "302"]
+        answer: 1
+        explain: "No body."
+      - q: "Does the React code change depending on FastAPI vs Express?"
+        options: ["Completely", "No — it speaks HTTP + JSON either way", "Only for GET", "Only for auth"]
+        answer: 1
+        explain: "Contract-based."
+      - q: "403 vs 401..."
+        options: ["Same", "403 = authenticated but not allowed; 401 = not authenticated", "Opposite", "Both mean not found"]
+        answer: 1
+        explain: "Different UI messages."
+      - q: "A REST resource collection URL looks like..."
+        options: ["/getTodos", "/todos", "/todo/list/all", "/api?action=list"]
+        answer: 1
+        explain: "Nouns, plural."
+      - q: "Where should API calls live in a larger app?"
+        options: ["Inline in every component", "An API client module + TanStack Query hooks", "index.html", "CSS"]
+        answer: 1
+        explain: "Phase 4."
+
+  - slug: firebase
+    title: "Firebase: Auth, Firestore & Storage"
+    summary: Backend-as-a-service, initialising Firebase, auth state listeners, Firestore queries and real-time snapshots, Storage uploads, and security rules.
+    minutes: 22
+    content: |
+      # Firebase: Auth, Firestore & Storage 🔥
+
+      ```definition
+      **Firebase** is a backend-as-a-service: **Authentication** (email/password, Google, GitHub…),
+      **Firestore** (a NoSQL document database with **real-time listeners**), **Storage** (files), and
+      Hosting. Your React app talks to it directly through the SDK; **security rules** on the server decide
+      who may read or write what — they are your backend's authorisation layer.
+      ```
+
+      ```js
+      // firebase.js
+      import { initializeApp } from 'firebase/app';
+      import { getAuth } from 'firebase/auth';
+      import { getFirestore } from 'firebase/firestore';
+      import { getStorage } from 'firebase/storage';
+
+      const app = initializeApp({
+        apiKey: import.meta.env.VITE_FIREBASE_API_KEY,          // public identifiers, not secrets
+        authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+        projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
+        storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
+      });
+      export const auth = getAuth(app);
+      export const db = getFirestore(app);
+      export const storage = getStorage(app);
+      ```
+
+      ## Auth state as a hook
+
+      ```js
+      import { onAuthStateChanged, signInWithPopup, GoogleAuthProvider, signOut } from 'firebase/auth';
+
+      export function useFirebaseUser() {
+        const [user, setUser] = useState(undefined);          // undefined = still checking
+        useEffect(() => onAuthStateChanged(auth, setUser), []); // returns the unsubscribe → cleanup
+        return user;
+      }
+      export const signIn = () => signInWithPopup(auth, new GoogleAuthProvider());
+      export const signOutUser = () => signOut(auth);
+      ```
+
+      ## Firestore: queries and live updates
+
+      ```js
+      import { collection, query, where, orderBy, onSnapshot, addDoc, serverTimestamp } from 'firebase/firestore';
+
+      export function useNotes(uid) {
+        const [notes, setNotes] = useState([]);
+        useEffect(() => {
+          if (!uid) return;
+          const q = query(collection(db, 'notes'), where('uid', '==', uid), orderBy('createdAt', 'desc'));
+          return onSnapshot(q, (snap) => setNotes(snap.docs.map((d) => ({ id: d.id, ...d.data() }))));
+        }, [uid]);
+        return notes;
+      }
+      export const addNote = (uid, text) => addDoc(collection(db, 'notes'), { uid, text, createdAt: serverTimestamp() });
+      ```
+
+      ## Storage uploads with progress
+
+      ```js
+      import { ref, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
+      const task = uploadBytesResumable(ref(storage, `avatars/${uid}/${file.name}`), file);
+      task.on('state_changed', (s) => setProgress(Math.round((s.bytesTransferred / s.totalBytes) * 100)));
+      await task; const url = await getDownloadURL(task.snapshot.ref);
+      ```
+
+      ## Security rules (the part people forget)
+
+      ```text
+      rules_version = '2';
+      service cloud.firestore {
+        match /databases/{db}/documents {
+          match /notes/{noteId} {
+            allow read, update, delete: if request.auth != null && resource.data.uid == request.auth.uid;
+            allow create: if request.auth != null && request.resource.data.uid == request.auth.uid;
+          }
+        }
+      }
+      ```
+
+      ```warning
+      The Firebase config in your bundle is **public by design**. Without strict **security rules**, anyone can
+      read or write your whole database. Never ship "test mode" rules (`allow read, write: if true`).
+      ```
+
+      ```check
+      Q: What actually protects Firestore data from other users?
+      - Hiding the API key
+      * Security rules evaluated on Google's servers
+      - Obfuscating the bundle
+      - Only showing data in the UI to the owner
+      > The client is untrusted; rules are the server-side check.
+      ```
+
+    quiz:
+      - q: "Firebase is best described as..."
+        options: ["A CSS library", "A backend-as-a-service (auth, database, storage, hosting)", "A bundler", "A router"]
+        answer: 1
+        explain: "Managed backend."
+      - q: "Firestore stores data as..."
+        options: ["SQL tables", "Collections of documents", "CSV", "Key-value only"]
+        answer: 1
+        explain: "NoSQL documents."
+      - q: "Real-time updates in Firestore use..."
+        options: ["setInterval polling", "onSnapshot listeners", "WebSockets you write", "Webhooks"]
+        answer: 1
+        explain: "Returns an unsubscribe function."
+      - q: "Why return onSnapshot(...) from useEffect?"
+        options: ["Style", "It returns the unsubscribe function, used as cleanup", "Required by Firebase", "Speed"]
+        answer: 1
+        explain: "Avoid leaks."
+      - q: "The Firebase web config apiKey is..."
+        options: ["A secret to hide", "A public identifier; security comes from rules", "A password", "Optional"]
+        answer: 1
+        explain: "Rules protect data."
+      - q: "Track the signed-in user..."
+        options: ["auth.currentUser polling", "onAuthStateChanged listener", "localStorage", "Cookies"]
+        answer: 1
+        explain: "Fires on changes."
+      - q: "Upload with progress events in Firebase Storage..."
+        options: ["uploadBytes", "uploadBytesResumable + 'state_changed'", "fetch", "XHR only"]
+        answer: 1
+        explain: "Resumable task."
+      - q: "`serverTimestamp()` is preferred because..."
+        options: ["Prettier", "The server sets a trustworthy time", "Smaller", "Required"]
+        answer: 1
+        explain: "Client clocks lie."
+      - q: "'Test mode' rules in production..."
+        options: ["Are fine", "Let anyone read/write your data", "Are faster", "Are required"]
+        answer: 1
+        explain: "Lock them down."
+      - q: "user === undefined in useFirebaseUser means..."
+        options: ["Signed out", "Still checking auth state", "Error", "Admin"]
+        answer: 1
+        explain: "null = signed out."
+
+  - slug: file-uploads
+    title: File Uploads
+    summary: File inputs and drag-and-drop, validation, previews with object URLs, FormData, and upload progress with XMLHttpRequest.
+    minutes: 22
+    content: |
+      # File uploads 📤
+
+      ```definition
+      Files come from `<input type="file">` (or a drop event) as **`File`** objects (`name`, `size`, `type`).
+      Validate them **client-side** for UX (type, size), show **previews** with `URL.createObjectURL(file)`
+      (and revoke it later), and send them as **`multipart/form-data`** using **`FormData`**. `fetch` can't
+      report **upload** progress yet, so progress bars use **`XMLHttpRequest`** (`xhr.upload.onprogress`).
+      ```
+
+      ```jsx-run
+      import { useEffect, useState } from 'react';
+
+      const MAX = 2 * 1024 * 1024;
+      const ACCEPT = ['image/png', 'image/jpeg', 'image/webp'];
+
+      function fakeUpload(file, onProgress) {          // simulates xhr.upload.onprogress
+        return new Promise((resolve) => {
+          let loaded = 0;
+          const id = setInterval(() => {
+            loaded = Math.min(file.size, loaded + file.size / 10);
+            onProgress(Math.round((loaded / file.size) * 100));
+            if (loaded >= file.size) { clearInterval(id); resolve({ url: 'https://cdn.example/' + file.name }); }
+          }, 100);
+        });
+      }
+
+      export default function App() {
+        const [file, setFile] = useState(null);
+        const [preview, setPreview] = useState(null);
+        const [error, setError] = useState('');
+        const [progress, setProgress] = useState(null);
+        const [dragging, setDragging] = useState(false);
+
+        useEffect(() => {                                    // create + revoke object URLs
+          if (!file) return;
+          const url = URL.createObjectURL(file);
+          setPreview(url);
+          return () => URL.revokeObjectURL(url);
+        }, [file]);
+
+        function choose(f) {
+          setProgress(null);
+          if (!f) return;
+          if (!ACCEPT.includes(f.type)) return setError('Unsupported file type'), setFile(null);
+          if (f.size > MAX) return setError('File is too large (max 2 MB)'), setFile(null);
+          setError(''); setFile(f);
+        }
+
+        return (
+          <div>
+            <div onDragOver={(e) => { e.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)}
+              onDrop={(e) => { e.preventDefault(); setDragging(false); choose(e.dataTransfer.files[0]); }}
+              style={{ border: `2px dashed ${dragging ? '#7c5cff' : '#8888'}`, padding: 16, borderRadius: 12, textAlign: 'center' }}>
+              Drop an image here or <label style={{ textDecoration: 'underline', cursor: 'pointer' }}>browse<input type="file" accept={ACCEPT.join(',')} hidden onChange={(e) => choose(e.target.files[0])} /></label>
+            </div>
+            {error && <p role="alert">{error}</p>}
+            {file && (
+              <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginTop: 8 }}>
+                {preview && <img src={preview} alt="preview" width={64} height={64} style={{ objectFit: 'cover', borderRadius: 8 }} />}
+                <div>{file.name} · {(file.size / 1024).toFixed(0)} KB
+                  <div><button onClick={() => fakeUpload(file, setProgress)}>Upload</button></div>
+                  {progress !== null && <progress value={progress} max="100">{progress}%</progress>} {progress !== null && `${progress}%`}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      }
+      ```
+
+      ## Real upload with progress
+
+      ```js
+      function uploadFile(file, { url, onProgress }) {
+        return new Promise((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          const form = new FormData();
+          form.append('file', file);                       // field name your backend expects
+          xhr.open('POST', url);
+          xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(Math.round((e.loaded / e.total) * 100));
+          xhr.onload = () => (xhr.status < 400 ? resolve(JSON.parse(xhr.responseText || 'null')) : reject(new Error(`HTTP ${xhr.status}`)));
+          xhr.onerror = () => reject(new Error('Network error'));
+          xhr.send(form);                                  // don't set Content-Type: the browser adds the boundary
+        });
+      }
+      ```
+
+      ```warning
+      Never set `Content-Type` manually for `FormData` — the browser must add the multipart **boundary**.
+      And always validate size/type **on the server** too; client checks are just for UX.
+      ```
+
+      ```check
+      Q: Why use XMLHttpRequest instead of fetch for an upload progress bar?
+      - fetch can't send files
+      * fetch doesn't expose upload progress events
+      - XHR is faster
+      - fetch needs CORS
+      > xhr.upload.onprogress reports bytes sent.
+      ```
+
+    quiz:
+      - q: "A selected file is available as..."
+        options: ["e.target.value only", "e.target.files[0] (a File)", "A base64 string", "A URL"]
+        answer: 1
+        explain: "value is a fake path."
+      - q: "Send a file to the server..."
+        options: ["JSON.stringify(file)", "FormData with append('file', file)", "A query string", "localStorage"]
+        answer: 1
+        explain: "multipart/form-data."
+      - q: "Show an image preview without uploading..."
+        options: ["URL.createObjectURL(file)", "file.path", "fetch(file)", "<img src={file}>"]
+        answer: 0
+        explain: "Revoke it later."
+      - q: "Why revoke object URLs?"
+        options: ["Security", "To free the memory they hold", "Required by React", "Speed"]
+        answer: 1
+        explain: "Cleanup in the effect."
+      - q: "Setting Content-Type for FormData manually..."
+        options: ["Is required", "Breaks the multipart boundary — let the browser set it", "Improves speed", "Is ignored"]
+        answer: 1
+        explain: "Leave it out."
+      - q: "Allow drops on an element..."
+        options: ["onDrop only", "preventDefault in onDragOver and handle onDrop", "draggable=true", "CSS"]
+        answer: 1
+        explain: "Otherwise the browser opens the file."
+      - q: "Upload progress percentage..."
+        options: ["e.loaded / e.total * 100", "e.progress", "xhr.status", "file.size"]
+        answer: 0
+        explain: "When lengthComputable."
+      - q: "Client-side file validation is..."
+        options: ["Sufficient security", "UX only — validate on the server too", "Not possible", "Required by HTML"]
+        answer: 1
+        explain: "Clients can be bypassed."
+      - q: "The accept attribute on a file input..."
+        options: ["Enforces types strictly", "Hints the picker which types to show", "Uploads files", "Compresses"]
+        answer: 1
+        explain: "Still validate."
+      - q: "Large files are better sent..."
+        options: ["As JSON", "In chunks / resumable uploads (e.g. S3 multipart, Firebase resumable)", "In the URL", "Via WebSocket only"]
+        answer: 1
+        explain: "Resilient to failures."
+
+  - slug: pagination-infinite-scroll
+    title: Pagination & Infinite Scroll
+    summary: Offset vs cursor pagination, page controls, useInfiniteQuery, IntersectionObserver sentinels, and accessibility of endless lists.
+    minutes: 22
+    content: |
+      # Pagination & infinite scroll 📜
+
+      ```definition
+      APIs return big lists in **pages**. **Offset pagination** (`?page=3&limit=20`) is simple and supports
+      jumping to a page, but shifts when items are inserted. **Cursor pagination** (`?after=<cursor>`) returns
+      a `nextCursor` with each page — stable and efficient for feeds. **Infinite scroll** loads the next page
+      when a **sentinel** element near the bottom becomes visible, detected with an
+      **`IntersectionObserver`**.
+      ```
+
+      ```jsx-run
+      import { useCallback, useEffect, useRef, useState } from 'react';
+
+      // Fake cursor-paginated API: 47 items, 10 per page
+      const ALL = Array.from({ length: 47 }, (_, i) => ({ id: i + 1, title: `Post #${i + 1}` }));
+      const fetchPage = (cursor = 0) => new Promise((r) => setTimeout(() => {
+        const items = ALL.slice(cursor, cursor + 10);
+        r({ items, nextCursor: cursor + 10 < ALL.length ? cursor + 10 : null });
+      }, 300));
+
+      function useCursorList(fetcher) {
+        const [items, setItems] = useState([]);
+        const [cursor, setCursor] = useState(0);
+        const [loading, setLoading] = useState(false);
+        const busy = useRef(false);                           // prevents duplicate concurrent loads
+        const loadMore = useCallback(async () => {
+          if (busy.current || cursor === null) return;
+          busy.current = true; setLoading(true);
+          const page = await fetcher(cursor);
+          setItems((prev) => [...prev, ...page.items]);
+          setCursor(page.nextCursor);
+          busy.current = false; setLoading(false);
+        }, [cursor, fetcher]);
+        return { items, loadMore, loading, hasMore: cursor !== null };
+      }
+
+      export default function App() {
+        const { items, loadMore, loading, hasMore } = useCursorList(fetchPage);
+        const sentinel = useRef(null);
+        useEffect(() => {
+          const el = sentinel.current;
+          if (!el || !('IntersectionObserver' in window)) return;
+          const io = new IntersectionObserver((entries) => entries[0].isIntersecting && loadMore(), { rootMargin: '100px' });
+          io.observe(el);
+          return () => io.disconnect();
+        }, [loadMore]);
+        useEffect(() => { loadMore(); }, []);               // first page
+
+        return (
+          <div style={{ height: 220, overflow: 'auto', border: '1px solid #8884', borderRadius: 8, padding: 8 }}>
+            <ul>{items.map((p) => <li key={p.id}>{p.title}</li>)}</ul>
+            <div ref={sentinel} />
+            {loading && <p role="status">Loading more…</p>}
+            {!hasMore && <p>— you've reached the end ({items.length} posts) —</p>}
+            {hasMore && !loading && <button onClick={loadMore}>Load more</button>}   {/* keyboard / fallback */}
+          </div>
+        );
+      }
+      ```
+
+      ## With TanStack Query
+
+      ```js
+      const { data, fetchNextPage, hasNextPage, isFetchingNextPage } = useInfiniteQuery({
+        queryKey: ['posts'],
+        queryFn: ({ pageParam }) => api.get(`/posts?after=${pageParam ?? ''}`),
+        initialPageParam: null,
+        getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
+      });
+      const posts = data?.pages.flatMap((p) => p.items) ?? [];
+      ```
+
+      | | Offset | Cursor |
+      |---|---|---|
+      | jump to page N | ✅ | ❌ |
+      | stable when items are added | ❌ duplicates/skips | ✅ |
+      | performance on deep pages | slow (`OFFSET 100000`) | fast (index seek) |
+      | typical UI | numbered pages, tables | feeds, chat history, infinite scroll |
+
+      ```tip
+      Always provide a visible **"Load more" button** as well — keyboard and screen-reader users can't
+      "scroll to trigger", and a footer becomes unreachable on a truly infinite list.
+      ```
+
+      ```check
+      Q: A social feed gets new posts every second. Which pagination avoids duplicate posts across pages?
+      - Offset
+      * Cursor
+      - Random
+      - None
+      > The cursor marks an exact position.
+      ```
+
+    quiz:
+      - q: "Cursor pagination returns..."
+        options: ["A page number", "Items plus a nextCursor to request the following page", "All items", "A total only"]
+        answer: 1
+        explain: "Opaque position token."
+      - q: "Detect a sentinel scrolling into view..."
+        options: ["onScroll math only", "IntersectionObserver", "setInterval", "CSS"]
+        answer: 1
+        explain: "Efficient and simple."
+      - q: "Offset pagination's weakness..."
+        options: ["Can't jump pages", "Inserted items shift pages (duplicates/skips)", "Too stable", "No limit"]
+        answer: 1
+        explain: "Cursor fixes it."
+      - q: "Prevent loading the same page twice concurrently..."
+        options: ["Ignore it", "A busy flag (ref) or the library's isFetching", "setTimeout", "Bigger pages"]
+        answer: 1
+        explain: "Observers can fire repeatedly."
+      - q: "TanStack Query helper for infinite lists..."
+        options: ["useQuery", "useInfiniteQuery", "useMutation", "usePages"]
+        answer: 1
+        explain: "pages + fetchNextPage."
+      - q: "Flatten infinite query pages..."
+        options: ["data.pages.flatMap(p => p.items)", "data.items", "data.flat", "pages[0]"]
+        answer: 0
+        explain: "One list."
+      - q: "Why also offer a 'Load more' button?"
+        options: ["Design", "Accessibility and a fallback when observers aren't available", "SEO only", "Speed"]
+        answer: 1
+        explain: "Keyboard users."
+      - q: "rootMargin: '100px' on the observer..."
+        options: ["Adds CSS margin", "Triggers loading 100px before the sentinel is visible", "Delays loading", "Limits pages"]
+        answer: 1
+        explain: "Prefetch earlier."
+      - q: "Disconnect the observer..."
+        options: ["Never", "In the effect cleanup", "On every scroll", "In render"]
+        answer: 1
+        explain: "Avoid leaks."
+      - q: "Deep offset queries are slow because..."
+        options: ["Network", "The database must skip many rows", "React", "JSON"]
+        answer: 1
+        explain: "Cursor uses an index."
+
+  - slug: env-cors
+    title: Environment Variables & CORS
+    summary: Vite env files and VITE_ prefix, modes, what must never be in frontend env, CORS explained, preflights, and the dev proxy.
+    minutes: 18
+    content: |
+      # Environment variables & CORS 🌍
+
+      ```definition
+      **Vite** exposes env vars from `.env`, `.env.local`, `.env.production`… on **`import.meta.env`** — but
+      only those prefixed **`VITE_`**, and they're **inlined into the bundle at build time**, so they're
+      public. **CORS** (Cross-Origin Resource Sharing) is the browser rule that blocks JavaScript on
+      `https://app.com` from reading responses from `https://api.com` unless the API answers with
+      **`Access-Control-Allow-Origin`** for that origin.
+      ```
+
+      ```bash
+      # .env (committed defaults)          .env.local (git-ignored, your machine)
+      VITE_API_URL=https://api.example.com  VITE_API_URL=http://localhost:8000
+      ```
+
+      ```js
+      const baseUrl = import.meta.env.VITE_API_URL ?? '/api';
+      if (import.meta.env.DEV) console.log('dev mode');          // MODE, DEV, PROD, BASE_URL built in
+      ```
+
+      ```warning
+      Everything in a frontend bundle is **readable by users**. Never put secrets (Stripe secret keys, DB
+      passwords, OpenAI keys) in `VITE_` variables — call your own backend, which holds the secret.
+      ```
+
+      ## How CORS works
+
+      ```diagram
+      sequenceDiagram
+        participant B as Browser (app.example.com)
+        participant A as API (api.example.com)
+        B->>A: OPTIONS /todos (preflight: Origin, Access-Control-Request-Method: POST, …-Headers: content-type, authorization)
+        A-->>B: 204 Access-Control-Allow-Origin: https://app.example.com, …-Allow-Methods, …-Allow-Headers
+        B->>A: POST /todos (Origin: https://app.example.com)
+        A-->>B: 201 + Access-Control-Allow-Origin: https://app.example.com
+        Note over B: Without the header the browser blocks JS from reading the response
+      ```
+
+      | Fix CORS by… | Where |
+      |---|---|
+      | allowing your app's origin (`CORSMiddleware(allow_origins=[...])`, `cors()` in Express) | **backend** |
+      | proxying `/api` through the dev server | **Vite** in development |
+      | serving app and API from the **same origin** (reverse proxy) | production infra |
+      | ~~disabling CORS in the browser~~ / random proxy sites | never |
+
+      ```js
+      // vite.config.js — dev proxy: the browser calls same-origin /api, Vite forwards to the backend
+      export default defineConfig({
+        server: { proxy: { '/api': { target: 'http://localhost:8000', changeOrigin: true } } },
+      });
+      ```
+
+      ```tip
+      CORS errors appear in the **browser** only (curl and server-to-server calls ignore CORS). If curl works
+      but the browser fails, look at the response headers and the preflight `OPTIONS` request in DevTools →
+      Network.
+      ```
+
+      ```check
+      Q: Where must CORS be fixed when a React app on app.com can't read responses from api.com?
+      - In React code
+      * On the API server (send Access-Control-Allow-Origin), or by proxying through the same origin
+      - In the browser settings
+      - In package.json
+      > It's the server's permission to share.
+      ```
+
+    quiz:
+      - q: "Which env var is exposed to Vite client code?"
+        options: ["API_URL", "VITE_API_URL", "REACT_APP_URL", "SECRET_URL"]
+        answer: 1
+        explain: "VITE_ prefix."
+      - q: "Frontend env vars are..."
+        options: ["Secret", "Inlined into the bundle and public", "Encrypted", "Server-only"]
+        answer: 1
+        explain: "Never put secrets there."
+      - q: "Read an env var in Vite..."
+        options: ["process.env.X", "import.meta.env.VITE_X", "window.env", "env()"]
+        answer: 1
+        explain: "import.meta.env."
+      - q: "CORS is enforced by..."
+        options: ["The server", "The browser", "React", "DNS"]
+        answer: 1
+        explain: "The server grants permission via headers."
+      - q: "A preflight request uses method..."
+        options: ["GET", "OPTIONS", "HEAD", "TRACE"]
+        answer: 1
+        explain: "For non-simple requests."
+      - q: "Fix CORS in development easily..."
+        options: ["Disable browser security", "Vite server.proxy", "A public CORS proxy", "Change React"]
+        answer: 1
+        explain: "Same origin to the browser."
+      - q: "curl works but the browser shows a CORS error. Why?"
+        options: ["curl is buggy", "CORS only applies to browsers reading cross-origin responses", "The API is down", "DNS"]
+        answer: 1
+        explain: "Check response headers."
+      - q: "`.env.local` should be..."
+        options: ["Committed", "Git-ignored", "Public", "Deleted"]
+        answer: 1
+        explain: "Machine-specific."
+      - q: "`Access-Control-Allow-Origin: *` with cookies/credentials..."
+        options: ["Works", "Is not allowed — specify the exact origin", "Is recommended", "Is required"]
+        answer: 1
+        explain: "Credentials need an explicit origin."
+      - q: "Where should a third-party secret API key live?"
+        options: ["VITE_ var", "Your backend, which calls the third party", "localStorage", "The URL"]
+        answer: 1
+        explain: "Keep secrets server-side."
+
+  - slug: realtime-streaming
+    title: WebSockets, SSE & Streaming Responses
+    summary: Real-time channels, a useWebSocket hook with reconnection, Server-Sent Events, and reading streamed fetch bodies for chat UIs.
+    minutes: 26
+    content: |
+      # WebSockets, SSE & streaming responses ⚡
+
+      ```definition
+      **WebSockets** keep a two-way connection open for real-time messages (chat, multiplayer, live
+      dashboards). **Server-Sent Events (SSE)** (`EventSource`) stream **one-way** server → client events
+      over HTTP with automatic reconnection. **Streaming fetch** reads a response body **as it arrives**
+      (`res.body.getReader()`), which is how AI chat UIs show tokens as they're generated.
+      ```
+
+      | | WebSocket | SSE | Streaming fetch |
+      |---|---|---|---|
+      | direction | both ways | server → client | server → client (one request) |
+      | protocol | `ws://` / `wss://` | HTTP `text/event-stream` | HTTP |
+      | reconnects | you implement | automatic | per request |
+      | typical use | chat rooms, presence, games | notifications, live feeds | LLM token streams, large downloads |
+
+      ## Streaming a chat reply token by token
+
+      ```jsx-run
+      import { useRef, useState } from 'react';
+
+      // A fake streaming endpoint: returns a Response whose body is a ReadableStream of text chunks.
+      function fakeChatFetch(prompt, signal) {
+        const reply = `You asked: "${prompt}". Streaming lets the UI show each token as soon as it arrives, instead of waiting for the full answer.`;
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream({
+          async start(controller) {
+            for (const word of reply.split(/(?<= )/)) {
+              if (signal.aborted) { controller.error(new DOMException('Aborted', 'AbortError')); return; }
+              controller.enqueue(encoder.encode(word));
+              await new Promise((r) => setTimeout(r, 60));
+            }
+            controller.close();
+          },
+        });
+        return Promise.resolve(new Response(stream));
+      }
+
+      export default function App() {
+        const [messages, setMessages] = useState([]);
+        const [input, setInput] = useState('What is streaming?');
+        const [streaming, setStreaming] = useState(false);
+        const controller = useRef(null);
+
+        async function send(e) {
+          e.preventDefault();
+          if (!input.trim()) return;
+          const prompt = input; setInput('');
+          setMessages((m) => [...m, { role: 'user', text: prompt }, { role: 'assistant', text: '' }]);
+          controller.current = new AbortController(); setStreaming(true);
+          try {
+            const res = await fakeChatFetch(prompt, controller.current.signal);
+            const reader = res.body.getReader();
+            const decoder = new TextDecoder();
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              const chunk = decoder.decode(value, { stream: true });
+              setMessages((m) => m.map((msg, i) => (i === m.length - 1 ? { ...msg, text: msg.text + chunk } : msg)));
+            }
+          } catch (err) {
+            if (err.name !== 'AbortError') throw err;
+          } finally { setStreaming(false); }
+        }
+
+        return (
+          <div>
+            <div style={{ display: 'grid', gap: 6, marginBottom: 8 }}>
+              {messages.map((m, i) => (
+                <div key={i} style={{ justifySelf: m.role === 'user' ? 'end' : 'start', background: m.role === 'user' ? '#7c5cff' : '#8883', color: m.role === 'user' ? '#fff' : undefined, padding: '6px 10px', borderRadius: 12, maxWidth: '80%' }}>
+                  {m.text || '…'}
+                </div>
+              ))}
+            </div>
+            <form onSubmit={send} style={{ display: 'flex', gap: 6 }}>
+              <input value={input} onChange={(e) => setInput(e.target.value)} style={{ flex: 1 }} aria-label="Message" disabled={streaming} />
+              {streaming ? <button type="button" onClick={() => controller.current.abort()}>Stop</button> : <button>Send</button>}
+            </form>
+          </div>
+        );
+      }
+      ```
+
+      ## A WebSocket hook
+
+      ```js
+      export function useWebSocket(url) {
+        const [status, setStatus] = useState('connecting');
+        const [messages, setMessages] = useState([]);
+        const socket = useRef(null);
+        useEffect(() => {
+          const ws = new WebSocket(url);
+          socket.current = ws;
+          ws.onopen = () => setStatus('open');
+          ws.onmessage = (e) => setMessages((m) => [...m, e.data]);
+          ws.onclose = () => setStatus('closed');            // add exponential-backoff reconnection for production
+          return () => ws.close();
+        }, [url]);
+        const send = useCallback((data) => socket.current?.readyState === WebSocket.OPEN && socket.current.send(data), []);
+        return { status, messages, send };
+      }
+      ```
+
+      ## Server-Sent Events
+
+      ```js
+      useEffect(() => {
+        const es = new EventSource('/api/notifications');            // cookies are sent; no custom headers
+        es.addEventListener('notification', (e) => setItems((x) => [JSON.parse(e.data), ...x]));
+        return () => es.close();
+      }, []);
+      ```
+
+      ```tip
+      Batch high-frequency updates: appending every token with `setState` is fine for chat, but for hundreds
+      of events per second buffer them in a ref and flush every animation frame.
+      ```
+
+      ```check
+      Q: An AI chat API streams its answer over a single HTTP response. Which browser API reads it incrementally?
+      - EventSource only
+      * fetch + response.body.getReader() (with TextDecoder)
+      - XMLHttpRequest.responseXML
+      - localStorage
+      > ReadableStream lets you consume chunks as they arrive.
+      ```
+
+    quiz:
+      - q: "Two-way real-time communication..."
+        options: ["SSE", "WebSocket", "fetch", "localStorage"]
+        answer: 1
+        explain: "Full duplex."
+      - q: "EventSource (SSE) is..."
+        options: ["Bidirectional", "Server → client with automatic reconnection", "A database", "Polling"]
+        answer: 1
+        explain: "text/event-stream."
+      - q: "Read a streamed fetch body..."
+        options: ["await res.json()", "res.body.getReader() and read() in a loop", "res.stream()", "XHR only"]
+        answer: 1
+        explain: "Chunks of bytes."
+      - q: "Turn byte chunks into text safely..."
+        options: ["String(chunk)", "new TextDecoder().decode(chunk, { stream: true })", "JSON.parse", "atob"]
+        answer: 1
+        explain: "Handles split multi-byte characters."
+      - q: "Stop a streaming request..."
+        options: ["reader.stop()", "AbortController.abort()", "Close the tab", "setState"]
+        answer: 1
+        explain: "Pass signal to fetch."
+      - q: "Close a WebSocket when the component unmounts..."
+        options: ["Never", "In the effect cleanup: ws.close()", "In render", "On every message"]
+        answer: 1
+        explain: "Avoid leaked connections."
+      - q: "Secure WebSocket URLs start with..."
+        options: ["ws://", "wss://", "https://", "socket://"]
+        answer: 1
+        explain: "TLS."
+      - q: "WebSocket reconnection in production should use..."
+        options: ["Immediate infinite retries", "Exponential backoff with jitter", "No retries", "Page reloads"]
+        answer: 1
+        explain: "Don't hammer the server."
+      - q: "Append streamed tokens to the last message immutably..."
+        options: ["messages[last].text += chunk", "map over messages and copy the last one with the new text", "push", "Mutate then setState(messages)"]
+        answer: 1
+        explain: "New objects."
+      - q: "Very high-frequency updates are better..."
+        options: ["Rendered one by one", "Buffered and flushed periodically (e.g. per animation frame)", "Ignored", "Sent to localStorage"]
+        answer: 1
+        explain: "Fewer renders."
+
+project:
+  title: Full-Stack Chat & Upload Page
+  summary: The client side of a full-stack app — validated uploads with progress, cursor pagination, a streaming chat with Stop, a WebSocket hook and env-based configuration.
+  deliverable: Upload `chat.jsx`.
+  entrypoint: chat.jsx
+  pass_mark: 70
+  starter: |
+    // Phase 5 — Full-Stack Chat & Upload Page. Export everything below.
+    import { useCallback, useEffect, useRef, useState } from 'react';
+
+    // getApiBaseUrl() -> import.meta.env.VITE_API_URL, or '/api' when it isn't set.
+    export function getApiBaseUrl() {}
+
+    // validateFile(file, { maxBytes, accept }) -> null when OK, otherwise an error message:
+    //   file.type not in accept (array of MIME types) -> 'Unsupported file type'
+    //   file.size > maxBytes                          -> `File is too large (max ${maxBytes / 1048576} MB)`
+    export function validateFile(file, { maxBytes = 5 * 1048576, accept = [] } = {}) {}
+
+    // uploadFile(file, { url, onProgress }) -> Promise of the parsed JSON response.
+    //   Use XMLHttpRequest: open('POST', url), FormData field "file", xhr.upload.onprogress -> onProgress(percent 0-100),
+    //   xhr.onload: status < 400 resolves JSON.parse(responseText), otherwise rejects Error(`HTTP ${status}`);
+    //   xhr.onerror rejects Error('Network error').
+    export function uploadFile(file, { url, onProgress } = {}) {}
+
+    // useCursorPagination(fetchPage) -> { items, loadMore, hasMore, loading, error }
+    //   fetchPage(cursor) resolves { items, nextCursor } (first call gets cursor null; nextCursor null = last page).
+    //   loadMore() appends the next page; calls while a load is in progress are ignored; errors go to `error`.
+    export function useCursorPagination(fetchPage) {}
+
+    // streamChat(url, body, onToken, { signal } = {}) -> Promise<string> (the full text)
+    //   POST JSON body with fetch, read res.body with a reader + TextDecoder, call onToken(chunk) per chunk.
+    //   Non-2xx -> throw Error(`HTTP ${status}`).
+    export async function streamChat(url, body, onToken, { signal } = {}) {}
+
+    // useWebSocket(url) -> { status: 'connecting' | 'open' | 'closed', messages: string[], send(text) }
+    //   Use ws.onopen / ws.onmessage (append e.data) / ws.onclose; close the socket on unmount.
+    export function useWebSocket(url) {}
+
+    // <ChatWindow chatUrl="/api/chat" />
+    //   A list of messages, an input labelled "Message", a "Send" button.
+    //   Sending appends the user's message, then streams the assistant reply with streamChat(chatUrl, { message }, …)
+    //   into a second message, token by token. While streaming, show a "Stop" button that aborts the request
+    //   (keep the partial reply). Messages have data-role="user" / data-role="assistant".
+    export function ChatWindow({ chatUrl = '/api/chat' }) {
+      return null;
+    }
+  brief: |
+    ## 💬 The mission
+
+    Build the client half of a full-stack app: a chat-style page that uploads files and streams answers.
+    Everything is tested against fakes the tests install: a fake `XMLHttpRequest` for uploads, `fetch`
+    returning streamed `ReadableStream` bodies, and a fake `WebSocket`.
+
+    ```jsx
+    const error = validateFile(file, { maxBytes: 5 * 1048576, accept: ['image/png', 'application/pdf'] });
+    const saved = await uploadFile(file, { url: `${getApiBaseUrl()}/upload`, onProgress: setPercent });
+    const { items, loadMore, hasMore } = useCursorPagination((cursor) => api.get(`/messages?after=${cursor ?? ''}`));
+    <ChatWindow chatUrl="/api/chat" />
+    ```
+
+    The server side could be FastAPI (`StreamingResponse`), Express (`res.write`) or Flask
+    (`Response(generate())`) — your React code just reads the stream.
+
+    Pass mark **70**.
+  criteria:
+    - id: env
+      title: "getApiBaseUrl from import.meta.env"
+      type: vitest
+      category: Config
+      points: 5
+      tests: |
+        import { getApiBaseUrl } from '@submission/chat.jsx';
+        test('env', () => {
+          vi.stubEnv('VITE_API_URL', 'https://api.example.com');
+          expect(getApiBaseUrl()).toBe('https://api.example.com');
+          vi.stubEnv('VITE_API_URL', undefined);
+          expect(getApiBaseUrl()).toBe('/api');
+          vi.unstubAllEnvs();
+        });
+    - id: validate
+      title: "validateFile"
+      type: vitest
+      category: Uploads
+      points: 10
+      tests: |
+        import { validateFile } from '@submission/chat.jsx';
+        const f = (size, type) => ({ name: 'x', size, type });
+        test('rules', () => {
+          const opts = { maxBytes: 2 * 1048576, accept: ['image/png', 'application/pdf'] };
+          expect(validateFile(f(1000, 'image/png'), opts)).toBeNull();
+          expect(validateFile(f(1000, 'image/gif'), opts)).toBe('Unsupported file type');
+          expect(validateFile(f(3 * 1048576, 'application/pdf'), opts)).toBe('File is too large (max 2 MB)');
+        });
+    - id: upload
+      title: "uploadFile: FormData and progress"
+      type: vitest
+      category: Uploads
+      points: 15
+      tests: |
+        import { uploadFile } from '@submission/chat.jsx';
+        class FakeXHR {
+          static last;
+          constructor() { this.upload = {}; FakeXHR.last = this; }
+          open(method, url) { this.method = method; this.url = url; }
+          setRequestHeader() {}
+          send(body) {
+            this.body = body;
+            setTimeout(() => {
+              this.upload.onprogress?.({ lengthComputable: true, loaded: 50, total: 200 });
+              this.upload.onprogress?.({ lengthComputable: true, loaded: 200, total: 200 });
+              this.status = 201; this.responseText = JSON.stringify({ id: 'f1', url: '/files/f1' });
+              this.onload?.();
+            }, 5);
+          }
+        }
+        test('progress and json', async () => {
+          vi.stubGlobal('XMLHttpRequest', FakeXHR);
+          const progress = [];
+          const file = new File(['hello'], 'hello.txt', { type: 'text/plain' });
+          const result = await uploadFile(file, { url: '/api/upload', onProgress: (p) => progress.push(p) });
+          expect(result).toEqual({ id: 'f1', url: '/files/f1' });
+          expect(FakeXHR.last.method).toBe('POST');
+          expect(FakeXHR.last.url).toBe('/api/upload');
+          expect(FakeXHR.last.body).toBeInstanceOf(FormData);
+          expect(FakeXHR.last.body.get('file').name).toBe('hello.txt');
+          expect(progress).toEqual([25, 100]);
+        });
+    - id: upload-error
+      title: "uploadFile rejects on HTTP errors"
+      type: vitest
+      category: Uploads
+      points: 5
+      tests: |
+        import { uploadFile } from '@submission/chat.jsx';
+        class FailXHR { constructor() { this.upload = {}; } open() {} setRequestHeader() {} send() { setTimeout(() => { this.status = 413; this.responseText = ''; this.onload?.(); }, 1); } }
+        class NetXHR { constructor() { this.upload = {}; } open() {} setRequestHeader() {} send() { setTimeout(() => this.onerror?.(), 1); } }
+        test('errors', async () => {
+          vi.stubGlobal('XMLHttpRequest', FailXHR);
+          await expect(uploadFile(new File(['x'], 'x.bin'), { url: '/u' })).rejects.toThrow('HTTP 413');
+          vi.stubGlobal('XMLHttpRequest', NetXHR);
+          await expect(uploadFile(new File(['x'], 'x.bin'), { url: '/u' })).rejects.toThrow('Network error');
+        });
+    - id: pagination
+      title: "useCursorPagination"
+      type: vitest
+      category: Pagination
+      points: 15
+      tests: |
+        import { renderHook, act, waitFor } from '@testing-library/react';
+        import { useCursorPagination } from '@submission/chat.jsx';
+        test('pages until the end, ignores concurrent loads', async () => {
+          const pages = { null: { items: [1, 2], nextCursor: 'c2' }, c2: { items: [3, 4], nextCursor: 'c3' }, c3: { items: [5], nextCursor: null } };
+          const fetchPage = vi.fn((cursor) => new Promise((r) => setTimeout(() => r(pages[String(cursor)]), 10)));
+          const { result } = renderHook(() => useCursorPagination(fetchPage));
+          expect(result.current.items).toEqual([]);
+          expect(result.current.hasMore).toBe(true);
+          await act(async () => { result.current.loadMore(); result.current.loadMore(); });
+          await waitFor(() => expect(result.current.items).toEqual([1, 2]));
+          expect(fetchPage).toHaveBeenCalledTimes(1);
+          expect(fetchPage).toHaveBeenCalledWith(null);
+          await act(async () => { await result.current.loadMore(); });
+          await waitFor(() => expect(result.current.items).toEqual([1, 2, 3, 4]));
+          await act(async () => { await result.current.loadMore(); });
+          await waitFor(() => expect(result.current.hasMore).toBe(false));
+          expect(result.current.items).toEqual([1, 2, 3, 4, 5]);
+          await act(async () => { await result.current.loadMore(); });
+          expect(fetchPage).toHaveBeenCalledTimes(3);
+        });
+        test('errors', async () => {
+          const { result } = renderHook(() => useCursorPagination(() => Promise.reject(new Error('down'))));
+          await act(async () => { await result.current.loadMore(); });
+          await waitFor(() => expect(result.current.error?.message).toBe('down'));
+          expect(result.current.loading).toBe(false);
+        });
+    - id: stream
+      title: "streamChat reads a streamed body"
+      type: vitest
+      category: Streaming
+      points: 15
+      tests: |
+        import { streamChat } from '@submission/chat.jsx';
+        function streamOf(chunks) {
+          const enc = new TextEncoder();
+          return new ReadableStream({ start(c) { chunks.forEach((x) => c.enqueue(enc.encode(x))); c.close(); } });
+        }
+        test('tokens and full text', async () => {
+          const f = vi.fn(async () => new Response(streamOf(['Hel', 'lo ', 'wörld'])));
+          vi.stubGlobal('fetch', f);
+          const tokens = [];
+          const full = await streamChat('/api/chat', { message: 'hi' }, (t) => tokens.push(t));
+          expect(full).toBe('Hello wörld');
+          expect(tokens.join('')).toBe('Hello wörld');
+          expect(tokens.length).toBeGreaterThanOrEqual(2);
+          const [url, init] = f.mock.calls[0];
+          expect(url).toBe('/api/chat');
+          expect(init.method).toBe('POST');
+          expect(JSON.parse(init.body)).toEqual({ message: 'hi' });
+        });
+        test('http error', async () => {
+          vi.stubGlobal('fetch', vi.fn(async () => new Response('no', { status: 503 })));
+          await expect(streamChat('/x', {}, () => {})).rejects.toThrow('HTTP 503');
+        });
+    - id: chat-ui
+      title: "ChatWindow streams the reply into the UI"
+      type: vitest
+      category: Streaming
+      points: 15
+      tests: |
+        import { render, screen, waitFor } from '@testing-library/react';
+        import userEvent from '@testing-library/user-event';
+        import { ChatWindow } from '@submission/chat.jsx';
+        test('conversation', async () => {
+          const enc = new TextEncoder();
+          vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+            const msg = JSON.parse(init.body).message;
+            return new Response(new ReadableStream({ async start(c) { for (const t of ['Echo: ', msg]) { c.enqueue(enc.encode(t)); await new Promise((r) => setTimeout(r, 5)); } c.close(); } }));
+          }));
+          const { container } = render(<ChatWindow chatUrl="/api/chat" />);
+          await userEvent.type(screen.getByLabelText('Message'), 'ping');
+          await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+          await waitFor(() => expect(container.querySelector('[data-role="assistant"]')).toHaveTextContent('Echo: ping'));
+          expect(container.querySelector('[data-role="user"]')).toHaveTextContent('ping');
+          expect(screen.getByLabelText('Message')).toHaveValue('');
+          expect(fetch.mock.calls[0][0]).toBe('/api/chat');
+        });
+    - id: chat-stop
+      title: "Stop aborts and keeps the partial reply"
+      type: vitest
+      category: Streaming
+      points: 10
+      tests: |
+        import { render, screen, waitFor } from '@testing-library/react';
+        import userEvent from '@testing-library/user-event';
+        import { ChatWindow } from '@submission/chat.jsx';
+        test('stop', async () => {
+          const enc = new TextEncoder();
+          let aborted = false;
+          vi.stubGlobal('fetch', vi.fn(async (url, init) => new Response(new ReadableStream({
+            async start(c) {
+              init.signal?.addEventListener('abort', () => { aborted = true; c.error(new DOMException('Aborted', 'AbortError')); });
+              c.enqueue(enc.encode('Partial '));
+            },
+          }))));
+          const { container } = render(<ChatWindow />);
+          await userEvent.type(screen.getByLabelText('Message'), 'long question');
+          await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+          await waitFor(() => expect(container.querySelector('[data-role="assistant"]')).toHaveTextContent('Partial'));
+          await userEvent.click(screen.getByRole('button', { name: 'Stop' }));
+          await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument());
+          expect(aborted).toBe(true);
+          expect(container.querySelector('[data-role="assistant"]')).toHaveTextContent('Partial');
+        });
+    - id: websocket
+      title: "useWebSocket"
+      type: vitest
+      category: Real-time
+      points: 10
+      tests: |
+        import { renderHook, act } from '@testing-library/react';
+        import { useWebSocket } from '@submission/chat.jsx';
+        class FakeWS {
+          static OPEN = 1; static instances = [];
+          constructor(url) { this.url = url; this.readyState = 0; this.sent = []; this.closed = false; FakeWS.instances.push(this); }
+          send(d) { this.sent.push(d); }
+          close() { this.closed = true; this.readyState = 3; this.onclose?.({}); }
+        }
+        test('lifecycle', () => {
+          vi.stubGlobal('WebSocket', FakeWS);
+          const { result, unmount } = renderHook(() => useWebSocket('wss://chat.test/room'));
+          const ws = FakeWS.instances.at(-1);
+          expect(ws.url).toBe('wss://chat.test/room');
+          expect(result.current.status).toBe('connecting');
+          act(() => { ws.readyState = 1; ws.onopen?.({}); });
+          expect(result.current.status).toBe('open');
+          act(() => { ws.onmessage?.({ data: 'hello' }); ws.onmessage?.({ data: 'world' }); });
+          expect(result.current.messages).toEqual(['hello', 'world']);
+          act(() => result.current.send('hi there'));
+          expect(ws.sent).toEqual(['hi there']);
+          unmount();
+          expect(ws.closed).toBe(true);
+        });

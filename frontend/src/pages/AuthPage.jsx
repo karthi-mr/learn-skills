@@ -1,0 +1,106 @@
+import { useState } from 'react'
+import { Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { motion } from 'framer-motion'
+import { Brain, FlaskConical, Loader2, Lock, Trophy } from 'lucide-react'
+import { api } from '../api'
+import { useAuth } from '../auth'
+import ThemeSwitch from '../components/ThemeSwitch'
+import { APP_VERSION } from '../version'
+
+const FEATURES = [
+  { icon: Brain, title: 'Interactive lessons', text: 'Live code playgrounds, flashcards, step-throughs and instant knowledge checks.' },
+  { icon: Trophy, title: '10-question quizzes', text: 'Every section ends with a scored quiz. Pass 7/10 to unlock the next one.' },
+  { icon: FlaskConical, title: 'Auto-graded projects', text: 'Upload your code — we run hidden tests and real requests against it and score it out of 100.' },
+  { icon: Lock, title: 'Mastery-based path', text: 'Modules unlock only when you have truly mastered the previous one.' },
+]
+
+export default function AuthPage() {
+  const { user, login, register } = useAuth()
+  const navigate = useNavigate()
+  const location = useLocation()
+  const [mode, setMode] = useState('login')
+  const [form, setForm] = useState({ name: '', email: '', password: '' })
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [sent, setSent] = useState('')
+
+  if (user) return <Navigate to={location.state?.from || '/'} replace />
+
+  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }))
+  const submit = async (e) => {
+    e.preventDefault()
+    setError('')
+    setBusy(true)
+    try {
+      if (mode === 'forgot') { setSent((await api.forgotPassword(form.email)).detail); return }
+      if (mode === 'login') await login(form.email, form.password)
+      else await register(form.name, form.email, form.password)
+      navigate(location.state?.from || '/', { replace: true })
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="auth">
+      <div className="bg-blobs" aria-hidden><span className="blob b1" /><span className="blob b2" /><span className="blob b3" /></div>
+      <div className="auth-corner">
+        <ThemeSwitch />
+        <span className="version-badge" title={`SkillForge version ${APP_VERSION}`}>v{APP_VERSION}</span>
+      </div>
+      <motion.section className="auth-hero" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} transition={{ duration: 0.5 }}>
+        <div className="brand big"><span className="brand-mark">⚡</span><span>Skill<span className="grad-text">Forge</span></span></div>
+        <h1 className="hero-title">Stop reading.<br /><span className="grad-text">Start building.</span></h1>
+        <p className="hero-sub">An interactive learning platform where every concept is something you run, test and ship.</p>
+        <div className="feature-grid">
+          {FEATURES.map((f, i) => (
+            <motion.div key={f.title} className="feature" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.15 + i * 0.08 }}>
+              <div className="feature-icon"><f.icon size={20} /></div>
+              <div><strong>{f.title}</strong><p>{f.text}</p></div>
+            </motion.div>
+          ))}
+        </div>
+      </motion.section>
+
+      <motion.section className="auth-card card" initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, delay: 0.1 }}>
+        <div className="seg">
+          <button className={mode === 'login' ? 'on' : ''} onClick={() => setMode('login')} type="button">Log in</button>
+          <button className={mode === 'register' ? 'on' : ''} onClick={() => setMode('register')} type="button">Create account</button>
+        </div>
+        {mode === 'forgot' ? (
+          <>
+            <h2>Forgot your password? 🔑</h2>
+            <p className="muted">Enter your account's email and we'll send you a link to choose a new password.</p>
+            {sent ? (
+              <div className="form-ok">{sent} <span className="muted small">No email? Ask whoever runs this SkillForge server — the link is also written to its log.</span></div>
+            ) : (
+              <form onSubmit={submit} className="form">
+                <label><span>Email</span><input type="email" value={form.email} onChange={set('email')} placeholder="you@example.com" required autoFocus /></label>
+                {error && <div className="form-error">{error}</div>}
+                <button className="btn btn-primary btn-lg" disabled={busy}>{busy && <Loader2 size={18} className="spin" />} Send reset link</button>
+              </form>
+            )}
+            <button type="button" className="link-btn mt" onClick={() => { setMode('login'); setSent(''); setError('') }}>← Back to log in</button>
+          </>
+        ) : (<>
+        <h2>{mode === 'login' ? 'Welcome back 👋' : 'Start your journey 🚀'}</h2>
+        <p className="muted">{mode === 'login' ? 'Pick up right where you left off.' : 'Free, forever. Your progress is saved automatically.'}</p>
+        <form onSubmit={submit} className="form">
+          {mode === 'register' && (
+            <label><span>Name</span><input value={form.name} onChange={set('name')} placeholder="Ada Lovelace" required /></label>
+          )}
+          <label><span>Email</span><input type="email" value={form.email} onChange={set('email')} placeholder="you@example.com" required /></label>
+          <label><span>Password</span><input type="password" value={form.password} onChange={set('password')} placeholder="At least 6 characters" minLength={6} required /></label>
+          {error && <div className="form-error">{error}</div>}
+          <button className="btn btn-primary btn-lg" disabled={busy}>
+            {busy && <Loader2 size={18} className="spin" />} {mode === 'login' ? 'Log in' : 'Create account'}
+          </button>
+          {mode === 'login' && <button type="button" className="link-btn" onClick={() => { setMode('forgot'); setError('') }}>Forgot password?</button>}
+        </form>
+        </>)}
+      </motion.section>
+    </div>
+  )
+}

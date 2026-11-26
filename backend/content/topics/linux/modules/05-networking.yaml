@@ -1,0 +1,1035 @@
+slug: networking
+title: Networking & Remote Access
+subtitle: IP addresses and ports, DNS, curl and APIs, SSH keys and config, scp/rsync and firewalls
+icon: cloud
+color: "#3da9ff"
+description: >
+  Servers live on networks. Learn the networking essentials every Linux user needs: IP addresses,
+  CIDR, ports and sockets; how DNS resolution works; talking to web services with curl and jq;
+  secure remote access with SSH keys, config files and tunnels; moving files with scp and rsync; and
+  firewall basics.
+outcomes:
+  - Read interfaces, routes and listening sockets with ip and ss
+  - Calculate subnet sizes from CIDR prefixes
+  - Trace DNS resolution and query records with dig and getent
+  - Call HTTP APIs with curl and extract JSON with jq
+  - Use SSH keys, ~/.ssh/config and tunnels; synchronise files with rsync; configure a basic firewall
+
+sections:
+  - slug: network-basics
+    title: IP Addresses, Ports & Sockets
+    summary: IPv4/IPv6, CIDR and subnets, private ranges, ports, TCP vs UDP, ip addr/route and ss.
+    minutes: 24
+    content: |
+      # IP addresses, ports & sockets 🌐
+
+      ```definition
+      An **IP address** identifies a network interface (IPv4: `192.168.1.20`, 32 bits; IPv6:
+      `2001:db8::1`, 128 bits). A **port** (0–65535) identifies a service on that machine; the pair
+      `IP:port` plus the protocol (**TCP** reliable stream, **UDP** fire-and-forget datagrams) is a
+      **socket**. **CIDR** notation `10.0.0.0/24` means "the first 24 bits are the network part".
+      ```
+
+      ## CIDR at a glance
+
+      | Prefix | Netmask | Addresses | Usable hosts |
+      |---|---|---|---|
+      | `/32` | 255.255.255.255 | 1 | 1 (single host) |
+      | `/30` | 255.255.255.252 | 4 | 2 |
+      | `/24` | 255.255.255.0 | 256 | 254 |
+      | `/16` | 255.255.0.0 | 65,536 | 65,534 |
+      | `/8` | 255.0.0.0 | 16,777,216 | 16,777,214 |
+
+      Addresses = 2^(32 − prefix); usable = addresses − 2 (network and broadcast addresses).
+
+      ```bash-run
+      for p in 24 26 28 16; do
+        echo "/$p → $(( 2 ** (32 - p) )) addresses, $(( 2 ** (32 - p) - 2 )) usable hosts"
+      done
+      ```
+
+      ## Special ranges
+
+      | Range | Purpose |
+      |---|---|
+      | `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` | **private** (not routed on the internet; NAT) |
+      | `127.0.0.0/8` (`::1`) | **loopback** — this machine (`localhost`) |
+      | `0.0.0.0` | "all interfaces" when a server binds |
+      | `169.254.0.0/16` | link-local (DHCP failed) |
+
+      ## Well-known ports
+
+      | Port | Service | Port | Service |
+      |---|---|---|---|
+      | 22 | SSH | 443 | HTTPS |
+      | 25 / 587 | SMTP | 3306 | MySQL |
+      | 53 | DNS | 5432 | PostgreSQL |
+      | 80 | HTTP | 6379 | Redis |
+
+      Ports below 1024 need root (or a capability) to bind. `/etc/services` lists names.
+
+      ## Inspecting the network
+
+      ```bash-run
+      ip -brief addr          # interfaces and addresses (old tool: ifconfig)
+      ip route                # routing table; "default via" = gateway
+      echo "--- start a server and see it listening:"
+      python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1 &
+      sleep 0.5
+      ss -tlnp | grep -E 'State|8765'     # -t TCP -l listening -n numeric -p process
+      kill $!
+      ```
+
+      | Command | Shows |
+      |---|---|
+      | `ip a` / `ip -br a` | addresses |
+      | `ip r` | routes |
+      | `ss -tlnp` | listening TCP sockets + processes (old: `netstat -tlnp`) |
+      | `ss -tan state established` | open connections |
+      | `ping -c 3 host` | reachability + latency (ICMP) |
+      | `traceroute host` / `mtr host` | the path packets take |
+      | `nc -zv host 443` | is a TCP port reachable? |
+
+      ```warning
+      A server bound to `127.0.0.1` is reachable **only from the same machine**. "Works locally but not
+      from outside" is very often a server listening on 127.0.0.1 instead of 0.0.0.0 — check with `ss -tln`.
+      ```
+
+      ```check
+      Q: How many usable host addresses does 192.168.10.0/26 have?
+      - 64
+      * 62
+      - 254
+      - 30
+      > 2^(32-26) = 64 addresses minus network and broadcast.
+      ```
+
+    quiz:
+      - q: "An IPv4 address has how many bits?"
+        options: ["16", "32", "64", "128"]
+        answer: 1
+        explain: "IPv6 has 128."
+      - q: "In 10.1.0.0/16, the network part is..."
+        options: ["The first 8 bits", "The first 16 bits", "The last 16 bits", "All 32 bits"]
+        answer: 1
+        explain: "The prefix length."
+      - q: "Which range is private?"
+        options: ["8.8.8.0/24", "192.168.0.0/16", "1.1.1.0/24", "100.0.0.0/8"]
+        answer: 1
+        explain: "Also 10/8 and 172.16/12."
+      - q: "127.0.0.1 refers to..."
+        options: ["The router", "This machine (loopback)", "Google DNS", "Broadcast"]
+        answer: 1
+        explain: "localhost."
+      - q: "Default port for SSH?"
+        options: ["21", "22", "80", "443"]
+        answer: 1
+        explain: "HTTPS is 443."
+      - q: "List listening TCP ports with their processes..."
+        options: ["ss -tlnp", "ip r", "ping -l", "ls /ports"]
+        answer: 0
+        explain: "Modern netstat replacement."
+      - q: "TCP vs UDP..."
+        options: ["UDP is reliable and ordered", "TCP is a reliable stream; UDP sends independent datagrams", "Same thing", "TCP has no ports"]
+        answer: 1
+        explain: "DNS often uses UDP."
+      - q: "A server bound to 127.0.0.1:8000 is reachable from..."
+        options: ["Anywhere", "Only the same machine", "The LAN only", "Nowhere"]
+        answer: 1
+        explain: "Bind 0.0.0.0 for all interfaces."
+      - q: "`ip route` showing 'default via 10.0.0.1' means..."
+        options: ["DNS server", "The gateway for non-local traffic", "Your IP", "A firewall"]
+        answer: 1
+        explain: "Default route."
+      - q: "Binding to ports below 1024 requires..."
+        options: ["Nothing", "Root or the CAP_NET_BIND_SERVICE capability", "IPv6", "UDP"]
+        answer: 1
+        explain: "Privileged ports."
+
+  - slug: dns
+    title: DNS & Name Resolution
+    summary: How names become IPs, record types, /etc/hosts and resolv.conf, dig, getent and TTLs.
+    minutes: 18
+    content: |
+      # DNS & name resolution 🧭
+
+      ```definition
+      The **Domain Name System** translates names like `api.example.com` into IP addresses. Your
+      machine asks a **recursive resolver** (configured in `/etc/resolv.conf`), which walks the
+      hierarchy — **root** servers → **TLD** servers (`.com`) → the domain's **authoritative**
+      servers — and caches the answer for its **TTL** (time to live).
+      ```
+
+      ```diagram
+      sequenceDiagram
+        participant App
+        participant Resolver as Recursive resolver
+        participant Root
+        participant TLD as .com TLD
+        participant Auth as example.com authoritative
+        App->>Resolver: api.example.com A?
+        Resolver->>Root: api.example.com?
+        Root-->>Resolver: ask .com servers
+        Resolver->>TLD: api.example.com?
+        TLD-->>Resolver: ask ns1.example.com
+        Resolver->>Auth: api.example.com A?
+        Auth-->>Resolver: 93.184.216.34 (TTL 300)
+        Resolver-->>App: 93.184.216.34 (cached 300 s)
+      ```
+
+      ## Record types
+
+      | Type | Holds | Example |
+      |---|---|---|
+      | `A` / `AAAA` | IPv4 / IPv6 address | `api → 93.184.216.34` |
+      | `CNAME` | alias to another name | `www → example.com` |
+      | `MX` | mail servers | `10 mail.example.com` |
+      | `TXT` | text (SPF, verification) | `v=spf1 …` |
+      | `NS` | authoritative name servers | `ns1.example.com` |
+      | `PTR` | reverse lookup (IP → name) | |
+
+      ## Local resolution order
+
+      `/etc/nsswitch.conf` (`hosts: files dns`) says: check **`/etc/hosts`** first, then DNS. That's why
+      adding a line to `/etc/hosts` overrides DNS for testing.
+
+      ```bash-run
+      cat /etc/hosts | head -n 5
+      grep '^hosts' /etc/nsswitch.conf
+      cat /etc/resolv.conf | grep -v '^#' | head -n 3
+      getent hosts localhost                 # resolves the way applications do
+      cat > hosts.test <<'EOF'
+      127.0.0.1   localhost
+      10.0.0.5    db.internal db      # primary database
+      # 10.0.0.6  old.internal
+      EOF
+      awk '!/^#/ && NF { for (i = 2; i <= NF && $i !~ /^#/; i++) if ($i == "db") print $1 }' hosts.test
+      ```
+
+      ## Querying DNS
+
+      ```text
+      dig example.com                 # A record, full answer section
+      dig +short example.com MX       # just the data
+      dig @1.1.1.1 example.com        # ask a specific resolver
+      dig -x 8.8.8.8                  # reverse lookup
+      dig +trace example.com          # follow the delegation from the root
+      nslookup example.com            # older, simpler tool
+      ```
+
+      ```tip
+      "It's always DNS." When something fails by name but works by IP, compare `getent hosts name`
+      (what apps see), `dig name` (what DNS says) and `/etc/hosts`. Remember cached answers live until
+      their TTL expires.
+      ```
+
+      ```check
+      Q: Which file can override DNS answers for a single machine?
+      - /etc/resolv.conf
+      * /etc/hosts
+      - /etc/dns.conf
+      - /etc/nsswitch.conf
+      > nsswitch usually checks files (/etc/hosts) before DNS.
+      ```
+
+    quiz:
+      - q: "An A record maps a name to..."
+        options: ["An IPv6 address", "An IPv4 address", "Another name", "A mail server"]
+        answer: 1
+        explain: "AAAA is IPv6."
+      - q: "A CNAME is..."
+        options: ["An IP", "An alias to another name", "A mail record", "A text record"]
+        answer: 1
+        explain: "Canonical name."
+      - q: "Which file lists the resolver(s) your machine uses?"
+        options: ["/etc/hosts", "/etc/resolv.conf", "/etc/services", "/etc/networks"]
+        answer: 1
+        explain: "nameserver lines."
+      - q: "TTL in DNS means..."
+        options: ["Time to log", "How long an answer may be cached", "Total transfer limit", "Type of record"]
+        answer: 1
+        explain: "Seconds."
+      - q: "Get only the IP for example.com..."
+        options: ["dig +short example.com", "dig -x example.com", "ping -n example.com", "host -v"]
+        answer: 0
+        explain: "+short."
+      - q: "Reverse lookup of an IP..."
+        options: ["dig -r", "dig -x IP", "dig PTR only by name", "getent ip"]
+        answer: 1
+        explain: "PTR record."
+      - q: "Mail servers for a domain are published in..."
+        options: ["A", "MX", "NS", "TXT"]
+        answer: 1
+        explain: "Mail exchange."
+      - q: "`getent hosts name` is useful because..."
+        options: ["It bypasses /etc/hosts", "It resolves exactly the way applications do (nsswitch)", "It's faster than dig", "It edits DNS"]
+        answer: 1
+        explain: "Files + DNS."
+      - q: "Which servers hold the definitive records for a domain?"
+        options: ["Root servers", "Authoritative name servers", "Your laptop", "TLD only"]
+        answer: 1
+        explain: "Listed in NS records."
+      - q: "Site works by IP but not by name. First suspect?"
+        options: ["Firewall", "DNS / name resolution", "Disk", "CPU"]
+        answer: 1
+        explain: "It's always DNS."
+
+  - slug: http-curl
+    title: HTTP, curl & JSON with jq
+    summary: Requests and status codes, curl options for APIs, downloads with wget, and slicing JSON with jq.
+    minutes: 24
+    content: |
+      # HTTP, curl & JSON with jq 🌍
+
+      ```definition
+      **HTTP** is a request/response protocol: a client sends a **method** (`GET`, `POST`, `PUT`,
+      `DELETE`…), a path, headers and an optional body; the server answers with a **status code**,
+      headers and a body. **`curl`** speaks HTTP (and more) from the command line — perfect for testing
+      APIs and for scripts. **`jq`** is a filter language for JSON.
+      ```
+
+      | Status | Meaning |
+      |---|---|
+      | `2xx` | success (`200 OK`, `201 Created`, `204 No Content`) |
+      | `3xx` | redirect (`301`, `302`, `304 Not Modified`) |
+      | `4xx` | client error (`400`, `401`, `403`, `404`, `429 Too Many Requests`) |
+      | `5xx` | server error (`500`, `502 Bad Gateway`, `503`, `504`) |
+
+      ## curl essentials
+
+      | Option | Does |
+      |---|---|
+      | `-s` / `-S` | silent / but show errors |
+      | `-i` / `-I` | include response headers / HEAD request only |
+      | `-o file` / `-O` | save to file / with remote name |
+      | `-L` | follow redirects |
+      | `-X POST` | method |
+      | `-H 'Name: value'` | add a header |
+      | `-d '...'` / `--json '...'` | request body / JSON body with headers |
+      | `-u user:pass` | basic auth |
+      | `-w '%{http_code}'` | print info after the transfer |
+      | `-f` | fail (exit 22) on HTTP errors — great in scripts |
+      | `--max-time 5`, `--retry 3` | timeouts and retries |
+
+      ```bash-run
+      mkdir www && echo '{"service":"api","version":"1.4.2","healthy":true}' > www/health.json
+      python3 -m http.server 8799 --bind 127.0.0.1 --directory www >/dev/null 2>&1 &
+      srv=$!; sleep 0.6
+      curl -s http://127.0.0.1:8799/health.json; echo
+      curl -sI http://127.0.0.1:8799/health.json | head -n 3
+      echo "status of a missing page: $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8799/nope)"
+      curl -sf http://127.0.0.1:8799/nope >/dev/null || echo "curl -f exited with $? on a 404"
+      curl -s http://127.0.0.1:8799/health.json | jq -r '.version'
+      kill $srv
+      ```
+
+      ## jq in five minutes
+
+      ```bash-run
+      cat > users.json <<'EOF'
+      {"users": [
+        {"name": "ana",  "role": "admin", "age": 34, "tags": ["ops", "dev"]},
+        {"name": "ben",  "role": "dev",   "age": 28, "tags": ["dev"]},
+        {"name": "cara", "role": "dev",   "age": 41, "tags": []}
+      ]}
+      EOF
+      jq '.users | length' users.json
+      jq -r '.users[].name' users.json                         # -r = raw strings, no quotes
+      jq -r '.users[] | select(.role == "dev") | .name' users.json
+      jq -c '.users | map({name, older: (.age > 30)})' users.json   # -c = compact
+      jq -r '.users[] | [.name, .age] | @csv' users.json
+      jq '[.users[].age] | add / length' users.json             # average age
+      ```
+
+      | jq | Means |
+      |---|---|
+      | `.key`, `.a.b` | field access |
+      | `.[0]`, `.[]` | index / iterate an array |
+      | `\|` | pipe inside jq |
+      | `select(cond)` | filter |
+      | `map(f)`, `length`, `keys`, `add` | transforms |
+      | `-r`, `-c`, `--arg name val` | raw output, compact, pass shell values |
+
+      `wget URL` is the other classic downloader (recursive mirroring, resumes with `-c`).
+
+      ```check
+      Q: In a deployment script you want curl to return a non-zero exit code when the server answers 500. Which flag?
+      - -s
+      - -L
+      * -f
+      - -I
+      > --fail makes HTTP errors (>= 400) into exit status 22.
+      ```
+
+    quiz:
+      - q: "404 means..."
+        options: ["Server error", "Not found", "Redirect", "Unauthorized"]
+        answer: 1
+        explain: "Client error class."
+      - q: "5xx status codes indicate..."
+        options: ["Client errors", "Server errors", "Success", "Redirects"]
+        answer: 1
+        explain: "e.g. 502 Bad Gateway."
+      - q: "Make curl follow redirects..."
+        options: ["-f", "-L", "-r", "-o"]
+        answer: 1
+        explain: "Location header."
+      - q: "Print only the HTTP status code with curl..."
+        options: ["curl -I", "curl -s -o /dev/null -w '%{http_code}'", "curl --status", "curl -v | grep"]
+        answer: 1
+        explain: "-w write-out."
+      - q: "Send a custom header..."
+        options: ["-d", "-H 'Name: value'", "-X", "-u"]
+        answer: 1
+        explain: "Repeatable."
+      - q: "jq -r does what?"
+        options: ["Recursive", "Raw output (strings without quotes)", "Reverse", "Read file"]
+        answer: 1
+        explain: "For shell use."
+      - q: "Names of users with role dev..."
+        options: [".users[] | select(.role == \"dev\") | .name", ".users.dev.name", "select(dev)", ".name[dev]"]
+        answer: 0
+        explain: "Iterate, filter, extract."
+      - q: "`jq '.items | length'` returns..."
+        options: ["The first item", "The number of items", "Keys", "Nothing"]
+        answer: 1
+        explain: "Array length."
+      - q: "Pass a shell variable into jq safely..."
+        options: ["jq \".x == $v\"", "jq --arg v \"$v\" '.x == $v'", "export only", "jq -v"]
+        answer: 1
+        explain: "--arg."
+      - q: "`curl -I url` sends..."
+        options: ["GET with body", "A HEAD request (headers only)", "POST", "OPTIONS"]
+        answer: 1
+        explain: "-i includes headers in a GET."
+
+  - slug: ssh
+    title: SSH, Keys & Config
+    summary: Key-based auth, ssh-keygen, authorized_keys, ~/.ssh/config, agents, jump hosts and tunnels.
+    minutes: 24
+    content: |
+      # SSH, keys & config 🔑
+
+      ```definition
+      **SSH** (Secure Shell) gives you an encrypted remote shell and file transfer. With **key-based
+      authentication** you create a **key pair**: the **private key** stays on your machine (protected
+      by a passphrase); the **public key** goes into `~/.ssh/authorized_keys` on the server. The server
+      challenges you to prove you hold the private key — no password ever crosses the network.
+      ```
+
+      ```diagram
+      sequenceDiagram
+        participant C as Your laptop (private key)
+        participant S as Server (authorized_keys)
+        C->>S: connect, offer public key
+        S-->>C: challenge (sign this)
+        C->>S: signature made with the private key
+        S-->>C: verified with the public key → logged in
+      ```
+
+      ```bash-run
+      ssh-keygen -t ed25519 -N '' -C 'ana@laptop' -f ./demo_key -q
+      ls -l demo_key*
+      cat demo_key.pub
+      ssh-keygen -lf demo_key.pub          # fingerprint (compare these when verifying hosts)
+      ```
+
+      ## Setting it up
+
+      ```text
+      ssh-keygen -t ed25519 -C "you@laptop"        # once; set a passphrase
+      ssh-copy-id user@server                      # appends your .pub to the server's authorized_keys
+      ssh user@server                              # logs in with the key
+      ```
+
+      Permissions matter: `~/.ssh` must be `700`, private keys and `authorized_keys` `600` — otherwise
+      sshd refuses them.
+
+      ## ~/.ssh/config — stop typing long commands
+
+      ```text
+      Host web
+          HostName 203.0.113.10
+          User deploy
+          Port 2222
+          IdentityFile ~/.ssh/id_ed25519_work
+
+      Host db
+          HostName 10.0.1.5
+          User admin
+          ProxyJump web                 # reach a private host through a bastion
+
+      Host *
+          ServerAliveInterval 60
+      ```
+
+      Now `ssh web`, `scp file web:/tmp/` and `rsync … db:` all just work.
+
+      ## Running commands and tunnels
+
+      | Command | Does |
+      |---|---|
+      | `ssh web 'df -h /'` | run one command remotely |
+      | `ssh -J bastion db` | jump host on the fly |
+      | `ssh -L 5433:localhost:5432 db` | **local forward**: your localhost:5433 → db's port 5432 |
+      | `ssh -R 9000:localhost:3000 web` | **remote forward**: web's port 9000 → your port 3000 |
+      | `ssh -D 1080 web` | SOCKS proxy |
+      | `ssh-agent` / `ssh-add` | keep decrypted keys in memory for the session |
+
+      ```warning
+      The first connection shows the server's **host key fingerprint** — verify it out-of-band. If ssh
+      later warns that the host key **changed**, stop: it may be a reinstalled server or a
+      man-in-the-middle. Never copy your **private** key anywhere.
+      ```
+
+      ```check
+      Q: Which file on the SERVER lists the public keys allowed to log in as a user?
+      - ~/.ssh/known_hosts
+      * ~/.ssh/authorized_keys
+      - ~/.ssh/config
+      - /etc/ssh/ssh_config
+      > known_hosts (client side) stores server host keys.
+      ```
+
+    quiz:
+      - q: "Which key stays secret on your machine?"
+        options: ["Public key", "Private key", "Host key", "Both"]
+        answer: 1
+        explain: "Share only the .pub."
+      - q: "Install your public key on a server easily..."
+        options: ["scp id_ed25519 server:", "ssh-copy-id user@server", "ssh-add server", "ssh-keygen -s"]
+        answer: 1
+        explain: "Appends to authorized_keys."
+      - q: "Recommended modern key type..."
+        options: ["dsa", "ed25519", "rsa-1024", "des"]
+        answer: 1
+        explain: "Small, fast, secure."
+      - q: "Required permissions on a private key..."
+        options: ["644", "600", "755", "777"]
+        answer: 1
+        explain: "sshd/ssh refuse loose permissions."
+      - q: "~/.ssh/known_hosts stores..."
+        options: ["Your keys", "Fingerprints of servers you've connected to", "Allowed users", "Passwords"]
+        answer: 1
+        explain: "Protects against MITM."
+      - q: "`ssh -L 8080:localhost:80 web` makes..."
+        options: ["web's port 8080 reach your 80", "Your localhost:8080 reach port 80 on web", "A SOCKS proxy", "A VPN"]
+        answer: 1
+        explain: "Local forward."
+      - q: "ProxyJump is used to..."
+        options: ["Speed up ssh", "Reach a private host via a bastion", "Copy keys", "Disable passwords"]
+        answer: 1
+        explain: "-J on the command line."
+      - q: "ssh-agent is for..."
+        options: ["Generating keys", "Holding decrypted keys so you type the passphrase once", "Port forwarding", "Logging"]
+        answer: 1
+        explain: "ssh-add loads keys."
+      - q: "ssh warns REMOTE HOST IDENTIFICATION HAS CHANGED. You should..."
+        options: ["Ignore it", "Investigate before connecting (reinstall or MITM?)", "Delete ~/.ssh", "Use -o StrictHostKeyChecking=no forever"]
+        answer: 1
+        explain: "Verify first."
+      - q: "Run uptime on server web without an interactive shell..."
+        options: ["ssh web uptime", "ssh -t web", "scp web uptime", "ssh -R uptime"]
+        answer: 0
+        explain: "Remote command."
+
+  - slug: file-transfer
+    title: scp, sftp & rsync
+    summary: Copying files over SSH, rsync's delta transfer, trailing-slash semantics, --delete and dry runs.
+    minutes: 18
+    content: |
+      # scp, sftp & rsync 🚚
+
+      ```definition
+      **scp** copies files over SSH with `cp`-like syntax. **sftp** is an interactive file session.
+      **rsync** synchronises trees efficiently: it compares source and destination and transfers only
+      **differences** (changed files, even changed parts of files), locally or over SSH — the standard
+      tool for backups and deployments.
+      ```
+
+      ```text
+      scp report.pdf web:/tmp/                 # upload
+      scp web:/var/log/app.log .               # download
+      scp -r site/ web:/var/www/               # directory
+      sftp web                                 # interactive: ls, get, put, cd
+      ```
+
+      ## rsync
+
+      | Option | Meaning |
+      |---|---|
+      | `-a` | archive: recursive + keep permissions, times, symlinks, owner/group |
+      | `-v`, `-h`, `--progress` | verbose, human sizes, progress |
+      | `-z` | compress in transit (network) |
+      | `--delete` | delete files in the destination that no longer exist in the source (**mirror**) |
+      | `-n` / `--dry-run` | show what would happen |
+      | `--exclude 'node_modules/'` | skip paths |
+      | `-e 'ssh -p 2222'` | custom ssh options |
+
+      ```bash-run
+      mkdir -p src/css && echo "v1" > src/index.html && echo "body{}" > src/css/main.css
+      rsync -a src/ dest/                      # first sync copies everything
+      echo "v2" > src/index.html; rm src/css/main.css; echo new > src/new.txt
+      echo "--- dry run with --delete:"
+      rsync -avn --delete src/ dest/ | grep -v '^$'
+      rsync -a --delete src/ dest/
+      echo "--- dest now mirrors src:"; find dest -type f | sort; cat dest/index.html
+      ```
+
+      ## The trailing slash rule
+
+      ```definition
+      `rsync -a src/ dest/` copies the **contents** of src into dest. `rsync -a src dest/` copies the
+      **directory itself**, creating `dest/src/`. Same command, one character, very different result.
+      ```
+
+      ```bash-run
+      mkdir -p a && touch a/file
+      rsync -a a/ with-slash/ && rsync -a a without-slash/
+      find with-slash without-slash
+      ```
+
+      ```warning
+      `--delete` with the wrong source path (or the slash rule backwards) can wipe the destination.
+      Always do a `-n` dry run first when using `--delete`.
+      ```
+
+      ```check
+      Q: You want dest/ to become an exact mirror of src/ (including removing old files). Which command?
+      - rsync -a src dest
+      * rsync -a --delete src/ dest/
+      - scp -r src dest
+      - cp -a src/* dest/
+      > Trailing slash = contents; --delete removes extras.
+      ```
+
+    quiz:
+      - q: "Why is rsync faster than scp for repeated syncs?"
+        options: ["Better compression", "It transfers only differences", "It uses UDP", "It skips encryption"]
+        answer: 1
+        explain: "Delta transfer."
+      - q: "rsync -a means..."
+        options: ["All files only", "Archive: recursive and preserve metadata", "Async", "Append"]
+        answer: 1
+        explain: "-rlptgoD."
+      - q: "Preview an rsync without changing anything..."
+        options: ["-n / --dry-run", "-p", "--preview", "-q"]
+        answer: 0
+        explain: "Always before --delete."
+      - q: "`rsync -a src dest/` creates..."
+        options: ["dest/ with src's contents", "dest/src/", "An error", "src/dest"]
+        answer: 1
+        explain: "No trailing slash = the directory itself."
+      - q: "--delete does what?"
+        options: ["Deletes the source", "Removes destination files absent from the source", "Deletes logs", "Nothing"]
+        answer: 1
+        explain: "Mirror mode."
+      - q: "Download /var/log/app.log from host web with scp..."
+        options: ["scp app.log web:", "scp web:/var/log/app.log .", "scp -d web app.log", "sftp get"]
+        answer: 1
+        explain: "remote:path as the source."
+      - q: "Skip node_modules in rsync..."
+        options: ["--skip node_modules", "--exclude 'node_modules/'", "-x node_modules", "--ignore"]
+        answer: 1
+        explain: "Patterns allowed."
+      - q: "Compress data in transit with rsync..."
+        options: ["-c", "-z", "-x", "-g"]
+        answer: 1
+        explain: "-c is checksum."
+      - q: "Use port 2222 for rsync over ssh..."
+        options: ["rsync -p 2222", "rsync -e 'ssh -p 2222'", "rsync --port=2222 always", "Impossible"]
+        answer: 1
+        explain: "Or set Port in ~/.ssh/config."
+      - q: "sftp is..."
+        options: ["FTP without encryption", "An interactive file transfer session over SSH", "A sync tool", "A firewall"]
+        answer: 1
+        explain: "get/put commands."
+
+  - slug: firewalls
+    title: Firewall Basics
+    summary: Default-deny thinking, ufw and firewalld, the iptables/nftables model, and testing reachability.
+    minutes: 16
+    content: |
+      # Firewall basics 🧱
+
+      ```definition
+      A **host firewall** decides which network packets may enter or leave the machine, based on rules
+      matching addresses, ports, protocols and connection state. The kernel's packet filter is
+      **netfilter**, configured through **nftables** (modern) or **iptables** (legacy); friendlier
+      front-ends are **ufw** (Ubuntu) and **firewalld** (RHEL/Fedora). Good policy: **deny incoming by
+      default**, allow only what you serve.
+      ```
+
+      ## ufw (Ubuntu)
+
+      ```text
+      sudo ufw default deny incoming
+      sudo ufw default allow outgoing
+      sudo ufw allow OpenSSH            # allow 22 BEFORE enabling, or you lock yourself out
+      sudo ufw allow 443/tcp
+      sudo ufw allow from 10.0.0.0/24 to any port 5432
+      sudo ufw enable
+      sudo ufw status numbered
+      sudo ufw delete 3
+      ```
+
+      ## firewalld (RHEL/Fedora)
+
+      ```text
+      sudo firewall-cmd --add-service=https --permanent
+      sudo firewall-cmd --add-port=8080/tcp --permanent
+      sudo firewall-cmd --reload
+      sudo firewall-cmd --list-all
+      ```
+
+      ## How rules are evaluated (iptables model)
+
+      ```diagram
+      flowchart LR
+        P[incoming packet] --> R1{"rule 1: established/related?"}
+        R1 -->|match| A1[ACCEPT]
+        R1 -->|no| R2{"rule 2: tcp dport 22?"}
+        R2 -->|match| A2[ACCEPT]
+        R2 -->|no| R3{"rule 3: tcp dport 443?"}
+        R3 -->|match| A3[ACCEPT]
+        R3 -->|no| D["chain policy: DROP"]
+      ```
+
+      Rules are checked **top to bottom; the first match wins**, otherwise the chain's default policy
+      applies. Allowing `ESTABLISHED,RELATED` traffic lets replies to your own outgoing connections back in.
+
+      ## Testing from outside
+
+      ```bash-run
+      python3 -m http.server 8801 --bind 127.0.0.1 >/dev/null 2>&1 & srv=$!; sleep 0.5
+      for port in 8801 8802; do
+        if timeout 1 bash -c "echo > /dev/tcp/127.0.0.1/$port" 2>/dev/null; then
+          echo "port $port: open"
+        else
+          echo "port $port: closed/filtered"
+        fi
+      done
+      kill $srv
+      ```
+
+      Other tools: `nc -zv host port`, `nmap host` (only scan machines you own or are allowed to test).
+
+      ```warning
+      When configuring a firewall over SSH, allow SSH **first**, keep your session open, and test a new
+      connection before closing it. Cloud providers add another layer (security groups) in front of the
+      host firewall — check both.
+      ```
+
+      ```check
+      Q: Rules are: 1) ACCEPT tcp 22, 2) DROP all, 3) ACCEPT tcp 443. Can clients reach port 443?
+      - Yes
+      * No — rule 2 matches first and drops it
+      - Only from localhost
+      - Only over UDP
+      > First match wins; order matters.
+      ```
+
+    quiz:
+      - q: "A sensible default policy for incoming traffic..."
+        options: ["Allow all", "Deny, then allow specific services", "Allow only UDP", "No policy"]
+        answer: 1
+        explain: "Least exposure."
+      - q: "Before running `ufw enable` over SSH you must..."
+        options: ["Reboot", "Allow SSH", "Disable IPv6", "Delete rules"]
+        answer: 1
+        explain: "Or lock yourself out."
+      - q: "In iptables-style chains, which rule applies?"
+        options: ["The last match", "The first matching rule", "All rules combined", "The most specific"]
+        answer: 1
+        explain: "Top to bottom."
+      - q: "The kernel framework behind Linux firewalls is..."
+        options: ["netfilter", "systemd", "selinux", "cgroups"]
+        answer: 0
+        explain: "nftables/iptables configure it."
+      - q: "Allow HTTPS permanently with firewalld..."
+        options: ["firewall-cmd --add-service=https --permanent && firewall-cmd --reload", "ufw allow https --perm", "iptables -https", "systemctl allow https"]
+        answer: 0
+        explain: "Then reload."
+      - q: "Why allow ESTABLISHED,RELATED traffic?"
+        options: ["Speed", "So replies to your outgoing connections get back in", "To block attacks", "It's required by ssh"]
+        answer: 1
+        explain: "Stateful filtering."
+      - q: "Allow PostgreSQL only from 10.0.0.0/24 with ufw..."
+        options: ["ufw allow 5432", "ufw allow from 10.0.0.0/24 to any port 5432", "ufw deny 5432", "ufw allow postgres all"]
+        answer: 1
+        explain: "Source-restricted rule."
+      - q: "A port works from the server itself but not from outside. Check..."
+        options: ["Only DNS", "The bind address, host firewall and cloud security group", "Disk space", "Swap"]
+        answer: 1
+        explain: "Several layers."
+      - q: "Check whether a TCP port is reachable without extra tools in bash..."
+        options: ["echo > /dev/tcp/host/port", "cat /proc/net", "ping -p port", "ls /ports"]
+        answer: 0
+        explain: "Bash's /dev/tcp feature."
+      - q: "Scanning ports with nmap is appropriate on..."
+        options: ["Any host", "Systems you own or are authorised to test", "Only cloud hosts", "Never"]
+        answer: 1
+        explain: "Authorisation matters."
+
+project:
+  title: Network Toolkit
+  summary: Validate and extract IPs, size subnets, probe ports and HTTP endpoints, parse JSON and hosts files, make keys and mirror directories.
+  deliverable: Upload `net.sh`.
+  entrypoint: net.sh
+  pass_mark: 70
+  starter: |
+    #!/usr/bin/env bash
+    # Module 6 — Network Toolkit. Replace each `:` with the command(s) that do the job.
+
+    # 1. Print "yes" if $1 is a valid dotted IPv4 address (four numbers 0-255), otherwise "no".
+    valid_ipv4() {
+      :
+    }
+
+    # 2. Print every distinct IPv4-looking address found in file $1, one per line (any order).
+    extract_ips() {
+      :
+    }
+
+    # 3. Print the number of usable host addresses in a network with prefix length $1 (0-32).
+    #    /32 -> 1, /31 -> 2 (point-to-point), otherwise 2^(32-prefix) - 2.
+    cidr_hosts() {
+      :
+    }
+
+    # 4. Print "open" if a TCP connection to host $1 port $2 succeeds within 2 seconds, else "closed".
+    port_open() {
+      :
+    }
+
+    # 5. Print only the HTTP status code returned by URL $1 (e.g. 200, 404).
+    http_status() {
+      :
+    }
+
+    # 6. Apply jq filter $2 to JSON file $1 and print the raw result (strings without quotes).
+    json_get() {
+      :
+    }
+
+    # 7. From hosts-format file $1, print the IP for host name $2 (it may be any alias on the line).
+    #    Ignore comments (# to end of line). Print the first match only; nothing if not found.
+    hosts_lookup() {
+      :
+    }
+
+    # 8. Create an ed25519 SSH key pair at path $1 (and $1.pub) with no passphrase and comment $2.
+    make_ssh_key() {
+      :
+    }
+
+    # 9. Make directory $2 an exact mirror of the CONTENTS of directory $1 (copy new/changed files,
+    #    delete files in $2 that are not in $1, keep modification times).
+    mirror_dir() {
+      :
+    }
+
+    # 10. From a file $1 containing `ss -tlnH` output, print the distinct listening port numbers,
+    #     sorted numerically, one per line.
+    listening_ports() {
+      :
+    }
+  brief: |
+    ## 🌐 The mission
+
+    Build the network helpers you'll reach for on every server. The grader runs real servers on
+    localhost for the port and HTTP checks, and uses fixture files for the parsing tasks.
+
+    ```bash
+    source net.sh
+    valid_ipv4 192.168.1.300        # no
+    cidr_hosts 26                   # 62
+    port_open 127.0.0.1 22          # open / closed
+    http_status http://127.0.0.1:8000/health
+    json_get config.json '.db.host'
+    mirror_dir ./site/ /srv/www/
+    ```
+
+    Hints: awk with `-F.` (or bash `IFS=.` + `read`) for IP validation; `grep -oE`; bash arithmetic
+    `$(( 2 ** n ))`; `timeout 2 bash -c 'echo > /dev/tcp/HOST/PORT'`; `curl -w '%{http_code}'`;
+    `jq -r`; `ssh-keygen -N '' -C`; `rsync -a --delete`; in `ss` output the local address is the 4th
+    column and the port follows the last `:`.
+
+    Pass mark **70**.
+  criteria:
+    - id: ipv4
+      title: "valid_ipv4"
+      type: unit
+      category: Addressing
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "net.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        def test_ipv4():
+            for ip in ["192.168.1.1", "0.0.0.0", "255.255.255.255", "10.0.0.15"]:
+                assert sh("valid_ipv4", ip).stdout.strip() == "yes", ip
+            for ip in ["256.1.1.1", "1.2.3", "1.2.3.4.5", "a.b.c.d", "1.2.3.-4", "", "1..2.3", "999.0.0.1", "12.34.56.789"]:
+                assert sh("valid_ipv4", ip).stdout.strip() == "no", ip
+    - id: extract
+      title: "extract_ips"
+      type: unit
+      category: Addressing
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "net.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        def test_extract(tmp_path):
+            f = tmp_path / "log.txt"
+            f.write_text("conn from 10.0.0.1 port 22\nfailed 192.168.1.20, retry 10.0.0.1\nversion 1.2.3 ok\nnet 172.16.5.4/24\n")
+            out = sh("extract_ips", str(f)).stdout.split()
+            assert sorted(out) == sorted(["10.0.0.1", "192.168.1.20", "172.16.5.4"]) and len(out) == 3
+    - id: cidr
+      title: "cidr_hosts"
+      type: unit
+      category: Addressing
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "net.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        def test_cidr():
+            for p, want in [("24", "254"), ("26", "62"), ("16", "65534"), ("30", "2"), ("31", "2"), ("32", "1"), ("8", "16777214")]:
+                assert sh("cidr_hosts", p).stdout.strip() == want, p
+    - id: port
+      title: "port_open against a real server"
+      type: unit
+      category: Probing
+      points: 10
+      tests: |
+        import os, pathlib, socket, subprocess, threading
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "net.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        def test_port():
+            srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(5)
+            port = srv.getsockname()[1]
+            closed = socket.socket(); closed.bind(("127.0.0.1", 0)); closed_port = closed.getsockname()[1]; closed.close()
+            threading.Thread(target=lambda: [srv.accept() for _ in range(3)], daemon=True).start()
+            try:
+                assert sh("port_open", "127.0.0.1", str(port)).stdout.strip() == "open"
+                assert sh("port_open", "127.0.0.1", str(closed_port)).stdout.strip() == "closed"
+            finally:
+                srv.close()
+    - id: http
+      title: "http_status with curl"
+      type: unit
+      category: HTTP
+      points: 10
+      tests: |
+        import http.server, os, pathlib, subprocess, threading, functools
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "net.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        def test_http(tmp_path):
+            (tmp_path / "ok.txt").write_text("hi")
+            handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(tmp_path))
+            handler.log_message = lambda *a: None
+            srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            base = f"http://127.0.0.1:{srv.server_address[1]}"
+            try:
+                assert sh("http_status", f"{base}/ok.txt").stdout.strip() == "200"
+                assert sh("http_status", f"{base}/missing").stdout.strip() == "404"
+            finally:
+                srv.shutdown()
+    - id: jq
+      title: "json_get with jq"
+      type: unit
+      category: HTTP
+      points: 10
+      tests: |
+        import json, os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "net.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        def test_jq(tmp_path):
+            f = tmp_path / "config file.json"
+            f.write_text(json.dumps({"db": {"host": "db.internal", "port": 5432}, "users": [{"name": "ana", "admin": True}, {"name": "ben", "admin": False}, {"name": "cara", "admin": True}]}))
+            assert sh("json_get", str(f), ".db.host").stdout.strip() == "db.internal"
+            assert sh("json_get", str(f), ".users | length").stdout.strip() == "3"
+            assert sh("json_get", str(f), ".users[] | select(.admin) | .name").stdout.split() == ["ana", "cara"]
+    - id: hosts
+      title: "hosts_lookup handles aliases and comments"
+      type: unit
+      category: DNS
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "net.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        HOSTS = "127.0.0.1\tlocalhost\n# 10.0.0.9 db\n10.0.0.5   db.internal db   # primary\n10.0.0.6   cache.internal cache\n10.0.0.7   web #db\n10.0.0.8   db\n"
+        def test_hosts(tmp_path):
+            f = tmp_path / "hosts"; f.write_text(HOSTS)
+            assert sh("hosts_lookup", str(f), "db").stdout.strip() == "10.0.0.5"
+            assert sh("hosts_lookup", str(f), "cache.internal").stdout.strip() == "10.0.0.6"
+            assert sh("hosts_lookup", str(f), "localhost").stdout.strip() == "127.0.0.1"
+            assert sh("hosts_lookup", str(f), "nope").stdout.strip() == ""
+            assert sh("hosts_lookup", str(f), "web").stdout.strip() == "10.0.0.7"
+    - id: key
+      title: "make_ssh_key"
+      type: unit
+      category: SSH
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "net.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        def test_key(tmp_path):
+            k = tmp_path / "keys" / "deploy_key"; k.parent.mkdir()
+            sh("make_ssh_key", str(k), "deploy@ci")
+            pub = (tmp_path / "keys" / "deploy_key.pub").read_text()
+            assert pub.startswith("ssh-ed25519 ") and pub.strip().endswith("deploy@ci")
+            assert (k.stat().st_mode & 0o777) == 0o600
+            assert "OPENSSH PRIVATE KEY" in k.read_text()
+    - id: rsync
+      title: "mirror_dir with rsync --delete"
+      type: unit
+      category: Transfer
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "net.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        def test_mirror(tmp_path):
+            src, dst = tmp_path / "my site", tmp_path / "www"
+            (src / "css").mkdir(parents=True); dst.mkdir()
+            (src / "index.html").write_text("v2"); (src / "css" / "a.css").write_text("x")
+            os.utime(src / "index.html", (1_600_000_000, 1_600_000_000))
+            (dst / "old.html").write_text("stale"); (dst / "index.html").write_text("v1")
+            sh("mirror_dir", str(src), str(dst))
+            files = sorted(str(p.relative_to(dst)) for p in dst.rglob("*"))
+            assert files == ["css", "css/a.css", "index.html"]
+            assert (dst / "index.html").read_text() == "v2" and int((dst / "index.html").stat().st_mtime) == 1_600_000_000
+            assert not (dst / "my site").exists()
+    - id: ss
+      title: "listening_ports from ss output"
+      type: unit
+      category: Sockets
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "net.sh"
+        def sh(*a, cwd=None):
+            return subprocess.run(["bash", "-c", 'source "$0" >/dev/null; "$@"', str(LIB), *a], cwd=cwd, capture_output=True, text=True, timeout=30)
+        SS = ("LISTEN 0      4096   127.0.0.53%lo:53         0.0.0.0:*\n"
+              "LISTEN 0      128          0.0.0.0:22         0.0.0.0:*\n"
+              "LISTEN 0      511          0.0.0.0:443        0.0.0.0:*\n"
+              "LISTEN 0      128             [::]:22            [::]:*\n"
+              "LISTEN 0      244        127.0.0.1:5432       0.0.0.0:*\n"
+              "LISTEN 0      511             [::]:8080          [::]:*\n")
+        def test_ss(tmp_path):
+            f = tmp_path / "ss.txt"; f.write_text(SS)
+            assert sh("listening_ports", str(f)).stdout.split() == ["22", "53", "443", "5432", "8080"]

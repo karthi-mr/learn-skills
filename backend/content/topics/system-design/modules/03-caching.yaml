@@ -1,0 +1,961 @@
+slug: caching
+title: "Caching"
+subtitle: Where to cache, cache-aside/read-through/write-through/write-behind, eviction (LRU, LFU, TTL), invalidation, stampedes and hot keys, Redis vs Memcached
+icon: zap
+color: "#ffb020"
+description: >
+  Caching is the single most effective performance tool in system design — and the source of its most
+  famous bugs. Learn where caches live, the read and write patterns, eviction policies, how to keep caches
+  consistent with the database, how to survive thundering herds and hot keys, and how Redis, Memcached and
+  CDNs are used at Facebook, Twitter and YouTube scale.
+outcomes:
+  - Place caches at the right layer and reason about hit ratio and latency
+  - Choose cache-aside, read-through, write-through, write-around or write-behind
+  - Implement LRU and LFU eviction with TTLs
+  - Design invalidation that avoids stale data races
+  - Prevent cache stampedes with request coalescing, jittered TTLs and early refresh
+  - Choose between Redis and Memcached and scale a distributed cache
+
+sections:
+  - slug: caching-basics
+    title: "Why Cache? Layers & Hit Ratio"
+    summary: Caches at the browser, CDN, application, database and CPU levels — and how hit ratio translates into latency and load.
+    minutes: 18
+    content: |
+      # Why cache? 💨
+
+      ```definition
+      A **cache** stores a copy of data in a faster place so future requests skip the slow work. Its
+      effectiveness is the **hit ratio** = hits ÷ (hits + misses). Caches work because real traffic is
+      **skewed**: a small fraction of items (today's news, popular products, celebrity profiles) gets most of
+      the requests.
+      ```
+
+      | Layer | Example | Typical latency saved |
+      |---|---|---|
+      | browser | `Cache-Control: max-age`, service workers | the whole network trip |
+      | CDN edge | images, JS, video segments, cacheable API GETs | cross-continent round trips |
+      | application cache | Redis/Memcached: sessions, profiles, rendered fragments | DB queries (ms → sub-ms) |
+      | database | buffer pool keeps hot pages in RAM | disk reads |
+      | in-process | a small LRU dict inside each server | even the Redis hop |
+
+      ```python-run
+      # Average latency and DB load at different hit ratios
+      cache_ms, db_ms, qps = 1, 20, 50_000
+      for hit in (0.0, 0.5, 0.8, 0.9, 0.95, 0.99):
+          avg = hit * cache_ms + (1 - hit) * (cache_ms + db_ms)
+          print(f"hit ratio {hit:4.0%}: avg {avg:5.1f} ms, DB sees {qps * (1 - hit):>7,.0f} QPS")
+      ```
+
+      ```example
+      **Facebook's memcache tier.** Facebook's 2013 paper *Scaling Memcache at Facebook* describes thousands
+      of memcached servers holding trillions of items in front of MySQL, serving billions of requests per
+      second. Without that cache layer, the databases would need to be orders of magnitude bigger. Notice in
+      the simulation how going from 90% to 99% hit ratio cuts database load **10×** — at scale, every
+      percent of hit ratio is real money.
+      ```
+
+      ```recognize
+      Cache when data is **read often, changes rarely, is expensive to compute, and slight staleness is OK**.
+      Think twice for data that must be exact (balances, inventory) or is unique per request.
+      ```
+
+      ```check
+      Q: Your cache hit ratio goes from 90% to 99%. What happens to traffic reaching the database?
+      - It drops by 9%
+      * It drops by about 10× (from 10% to 1% of requests)
+      - It doesn't change
+      - It doubles
+      > Misses fall from 10% to 1% of requests.
+      ```
+
+    quiz:
+      - q: "Hit ratio is..."
+        options: ["misses ÷ hits", "hits ÷ (hits + misses)", "latency ÷ QPS", "cache size ÷ DB size"]
+        answer: 1
+        explain: "Fraction served from cache."
+      - q: "Caches work well because traffic is usually..."
+        options: ["Uniform", "Skewed toward a small set of popular items", "Random", "Write-only"]
+        answer: 1
+        explain: "Zipf-like."
+      - q: "Moving hit ratio from 95% to 99% cuts DB load by..."
+        options: ["4%", "About 5×", "2×", "Nothing"]
+        answer: 1
+        explain: "5% → 1% misses."
+      - q: "The database buffer pool is..."
+        options: ["A CDN", "An in-memory cache of disk pages", "A queue", "A replica"]
+        answer: 1
+        explain: "DB-level cache."
+      - q: "Which data is a poor caching candidate?"
+        options: ["Product descriptions", "A user's exact bank balance used for transfers", "Celebrity profiles", "Static images"]
+        answer: 1
+        explain: "Must be exact."
+      - q: "In-process caches avoid..."
+        options: ["Disk", "Even the network hop to Redis", "TLS", "DNS"]
+        answer: 1
+        explain: "Fastest, but per-server."
+      - q: "A downside of in-process caches across many servers..."
+        options: ["Too fast", "Each server has its own copy — harder to invalidate consistently", "No memory used", "Requires CDN"]
+        answer: 1
+        explain: "Many copies."
+      - q: "Facebook put memcached in front of MySQL to..."
+        options: ["Store backups", "Absorb the massive read load", "Encrypt data", "Replace MySQL"]
+        answer: 1
+        explain: "Read offloading."
+      - q: "Browser caching is controlled by..."
+        options: ["Cookies", "HTTP headers like Cache-Control and ETag", "DNS", "SQL"]
+        answer: 1
+        explain: "HTTP caching."
+      - q: "Cache when data is..."
+        options: ["Written constantly and read rarely", "Read often, changes rarely, and slight staleness is OK", "Always unique per request", "Secret"]
+        answer: 1
+        explain: "Classic criteria."
+
+  - slug: cache-patterns
+    title: "Read & Write Patterns"
+    summary: Cache-aside, read-through, write-through, write-around and write-behind — with their consistency and durability trade-offs.
+    minutes: 22
+    content: |
+      # Read & write patterns 🔄
+
+      ```definition
+      - **Cache-aside (lazy loading):** the app checks the cache; on a miss it reads the DB and fills the cache.
+      - **Read-through:** the cache itself loads from the DB on a miss (app only talks to the cache).
+      - **Write-through:** writes go to the cache *and* the DB synchronously — cache stays fresh, writes are slower.
+      - **Write-around:** writes go only to the DB; the cache fills later on read.
+      - **Write-behind (write-back):** writes go to the cache and are flushed to the DB **asynchronously** in batches — very fast, risk of losing un-flushed writes.
+      ```
+
+      ```diagram
+      sequenceDiagram
+        participant A as App
+        participant C as Cache (Redis)
+        participant D as Database
+        Note over A,D: Cache-aside read
+        A->>C: GET user:42
+        C-->>A: miss
+        A->>D: SELECT … WHERE id = 42
+        D-->>A: row
+        A->>C: SET user:42 (TTL 10 min)
+        Note over A,D: Update
+        A->>D: UPDATE users …
+        A->>C: DEL user:42
+      ```
+
+      | Pattern | Read latency | Write latency | Staleness risk | Data-loss risk |
+      |---|---|---|---|---|
+      | cache-aside | miss = slow, hit = fast | DB speed | until TTL/invalidation | none |
+      | write-through | fast | slower (two writes) | low | none |
+      | write-around | first read after write misses | DB speed | low | none |
+      | write-behind | fast | very fast | low | **yes**, if cache dies before flush |
+
+      ```example
+      **Where you'll see each one.**
+      - *Cache-aside* is the default with Redis/Memcached in most web apps (Facebook's memcache is look-aside).
+      - *Write-behind* fits counters: video view counts, likes and analytics are incremented in memory and
+        flushed to the database every few seconds in batches — losing a few views in a crash is acceptable,
+        hammering the DB with one UPDATE per view is not.
+      - *Read-through/write-through* appear in managed caches such as DAX in front of Amazon DynamoDB.
+      ```
+
+      ```python-run
+      # Write-behind for view counters: 10,000 views become a handful of batched DB writes
+      from collections import Counter
+      import random
+      random.seed(3)
+      buffer, db_writes = Counter(), 0
+      videos = [f"video{i}" for i in range(20)]
+      for view in range(10_000):
+          buffer[random.choice(videos)] += 1
+          if view % 2_000 == 1_999:               # flush every ~2,000 events (or every N seconds)
+              db_writes += len(buffer)            # one UPDATE … SET views = views + n per video
+              buffer.clear()
+      print("views:", 10_000, "→ DB writes:", db_writes)
+      ```
+
+      ```warning
+      With cache-aside, **delete** the cache entry after updating the DB rather than writing the new value into
+      the cache — two concurrent writers can otherwise leave an older value in the cache (see the
+      invalidation section).
+      ```
+
+      ```check
+      Q: A like counter receives 50,000 increments per second on popular posts and must not overload the database. Exactness within a few seconds is fine. Best pattern?
+      - Write-through every increment
+      * Write-behind: aggregate in cache, flush in batches
+      - No cache
+      - Read-through only
+      > Batch many small writes into few DB updates.
+      ```
+
+    quiz:
+      - q: "In cache-aside, who loads data on a miss?"
+        options: ["The cache", "The application", "The database", "The CDN"]
+        answer: 1
+        explain: "Lazy loading by the app."
+      - q: "Write-through means..."
+        options: ["Write only to DB", "Write to cache and DB synchronously", "Write to cache, flush later", "Never write"]
+        answer: 1
+        explain: "Both at once."
+      - q: "Write-behind's main risk..."
+        options: ["Slow writes", "Losing writes that weren't flushed if the cache fails", "Stale reads", "High DB load"]
+        answer: 1
+        explain: "Async durability gap."
+      - q: "Write-around is good when..."
+        options: ["Written data is read immediately", "Written data is rarely read soon after", "You need batching", "Never"]
+        answer: 1
+        explain: "Avoid polluting cache."
+      - q: "After updating the DB in cache-aside, the safer action is usually..."
+        options: ["SET the new value in cache", "DEL the cache key", "Do nothing", "Flush the whole cache"]
+        answer: 1
+        explain: "Next read refills."
+      - q: "View counters are a classic fit for..."
+        options: ["Write-through", "Write-behind with batching", "No caching", "Read-through"]
+        answer: 1
+        explain: "Aggregate increments."
+      - q: "Read-through differs from cache-aside because..."
+        options: ["It's slower", "The cache library/service loads from the DB itself", "It never misses", "It writes to DB"]
+        answer: 1
+        explain: "Cache owns loading."
+      - q: "A cold cache after a restart causes..."
+        options: ["Faster responses", "A burst of misses hitting the DB", "Data loss", "Nothing"]
+        answer: 1
+        explain: "Warm it gradually."
+      - q: "Write-through improves..."
+        options: ["Write speed", "Read freshness, at the cost of write latency", "Durability risk", "Cache size"]
+        answer: 1
+        explain: "Fresh cache."
+      - q: "DAX in front of DynamoDB is an example of..."
+        options: ["A CDN", "A read-through/write-through managed cache", "A queue", "A load balancer"]
+        answer: 1
+        explain: "Managed caching."
+
+  - slug: eviction
+    title: "Eviction Policies: LRU, LFU, TTL"
+    summary: What to throw away when memory is full — LRU, LFU, FIFO, random and TTL — and how Redis configures it.
+    minutes: 20
+    content: |
+      # Eviction policies 🗑️
+
+      ```definition
+      A cache has limited memory, so an **eviction policy** decides what to remove when it's full:
+      - **LRU** (least recently used) — drop what hasn't been touched for longest. Great default.
+      - **LFU** (least frequently used) — drop what's used least often. Better for stable popularity; slow to adapt.
+      - **FIFO** — drop the oldest inserted. Simple, often worse.
+      - **Random** — surprisingly decent and cheap.
+      - **TTL** (time to live) — entries expire after a set time regardless of memory, bounding staleness.
+      ```
+
+      ```python-run
+      import random
+      from collections import OrderedDict, Counter
+      random.seed(11)
+
+      # Zipf-like traffic: a few hot keys, a long tail — plus a one-off "scan" of 300 cold keys mid-way
+      keys = list(range(1000))
+      weights = [1 / (k + 1) for k in keys]
+      traffic = random.choices(keys, weights, k=20_000)
+      traffic[10_000:10_000] = list(range(5000, 5300))       # a batch job touches 300 cold keys once
+
+      def run(policy, capacity=50):
+          cache, freq, hits = OrderedDict(), Counter(), 0
+          for k in traffic:
+              freq[k] += 1
+              if k in cache:
+                  hits += 1
+                  if policy == "LRU": cache.move_to_end(k)     # only LRU reorders on access
+                  continue
+              if len(cache) >= capacity:
+                  if policy in ("LRU", "FIFO"): cache.popitem(last=False)   # front = least recent / oldest
+                  elif policy == "LFU": cache.pop(min(cache, key=lambda x: freq[x]))
+                  else: cache.pop(random.choice(list(cache)))
+              cache[k] = True
+          return hits / len(traffic)
+
+      for p in ("LRU", "LFU", "FIFO", "RANDOM"):
+          print(f"{p:6} hit ratio: {run(p):.1%}")
+      ```
+
+      ```example
+      **Redis `maxmemory-policy`.** Redis lets you pick: `allkeys-lru`, `allkeys-lfu`, `volatile-lru` (only keys
+      with a TTL), `volatile-ttl` (shortest TTL first), `allkeys-random`, or `noeviction` (return errors when
+      full — right for data you can't lose). Redis implements *approximate* LRU/LFU by sampling a few keys
+      instead of maintaining a perfect list, trading a tiny bit of accuracy for speed and memory.
+      ```
+
+      ```recognize
+      - General web caching → **LRU** with TTLs.
+      - Stable "evergreen" popular items, scans that would pollute LRU → **LFU** (with decay).
+      - Data that must expire for correctness (tokens, prices, feature flags) → **TTL** always.
+      - A cache used as a primary store → `noeviction` (and think about whether it should be a database).
+      ```
+
+      ```shortcut
+      An LRU cache is a **hash map + doubly linked list** (or Python's `OrderedDict`): O(1) get, put and
+      eviction. It's also a top interview coding question.
+      ```
+
+      ```check
+      Q: A nightly batch job reads millions of cold rows once, and afterwards the daytime hit ratio collapses. Which policy resists this "scan pollution" best?
+      - FIFO
+      - LRU
+      * LFU (frequency-based)
+      - No eviction
+      > One-time accesses don't build up frequency, so hot items survive.
+      ```
+
+    quiz:
+      - q: "LRU evicts..."
+        options: ["The most used item", "The item not accessed for the longest time", "A random item", "The newest item"]
+        answer: 1
+        explain: "Recency."
+      - q: "LFU evicts..."
+        options: ["The least frequently accessed item", "The oldest item", "The largest item", "Nothing"]
+        answer: 0
+        explain: "Frequency."
+      - q: "A weakness of plain LFU..."
+        options: ["Too fast", "Slow to adapt when popularity changes", "Can't evict", "Uses no memory"]
+        answer: 1
+        explain: "Needs decay/aging."
+      - q: "A weakness of LRU..."
+        options: ["Scans of one-time keys can flush hot items", "Never evicts", "O(n) operations", "Needs TTLs"]
+        answer: 0
+        explain: "Scan pollution."
+      - q: "TTL is used to..."
+        options: ["Save CPU", "Bound how stale an entry can be", "Encrypt data", "Shard keys"]
+        answer: 1
+        explain: "Time-based expiry."
+      - q: "An O(1) LRU uses..."
+        options: ["A sorted array", "A hash map plus a doubly linked list", "A heap only", "A tree"]
+        answer: 1
+        explain: "OrderedDict."
+      - q: "Redis 'noeviction' means..."
+        options: ["Evict randomly", "Return errors on writes when memory is full", "Never expire TTLs", "Evict LRU"]
+        answer: 1
+        explain: "Protects data."
+      - q: "'volatile-lru' in Redis evicts..."
+        options: ["Any key", "Only keys that have a TTL, using LRU", "Keys without TTL", "Largest keys"]
+        answer: 1
+        explain: "Volatile = has expiry."
+      - q: "Why does Redis use approximate LRU?"
+        options: ["Bugs", "Sampling is cheaper in memory and CPU than an exact ordering", "Licensing", "It doesn't"]
+        answer: 1
+        explain: "Good enough, cheaper."
+      - q: "For security tokens in a cache, always set..."
+        options: ["LFU", "A TTL matching the token's validity", "noeviction only", "FIFO"]
+        answer: 1
+        explain: "Correctness."
+
+  - slug: invalidation
+    title: "Invalidation & Consistency"
+    summary: Why invalidation is hard, TTL vs explicit invalidation, the delete-vs-set race, versioned keys and change-data-capture.
+    minutes: 22
+    content: |
+      # Invalidation & consistency 🧩
+
+      ```definition
+      **Cache invalidation** is removing or updating cached data when the source changes. It's hard because
+      the cache and database are *two systems* updated at different moments, by concurrent requests, over an
+      unreliable network. Strategies: **TTL** (accept bounded staleness), **explicit invalidation** (delete on
+      write), **versioned keys** (`user:42:v7`), and **change-data-capture** (stream DB changes to invalidate).
+      ```
+
+      > "There are only two hard things in Computer Science: cache invalidation and naming things." — Phil Karlton
+
+      ## The classic race
+
+      ```diagram
+      sequenceDiagram
+        participant R as Reader
+        participant W as Writer
+        participant C as Cache
+        participant D as DB
+        R->>C: GET price (miss)
+        R->>D: read price = $10
+        W->>D: UPDATE price = $12
+        W->>C: DEL price
+        R->>C: SET price = $10   (stale value written AFTER the delete!)
+        Note over C: cache now says $10 until TTL expires
+      ```
+
+      ```recognize
+      Mitigations for the race above:
+      - always keep a **TTL** so staleness is bounded;
+      - **delete, then delete again** a little later ("delayed double delete");
+      - use **leases/tokens**: the cache hands the missing reader a token, and a later `DEL` invalidates it so
+        the stale `SET` is rejected (Facebook's memcache leases);
+      - **versioned keys**: readers fetch `price:v{n}`, and writers bump `n` — old entries are simply never read again.
+      ```
+
+      ```example
+      **Facebook leases and CDC pipelines.** Facebook's memcache paper introduced *leases* to stop exactly this
+      stale-set race and to prevent thundering herds. Many companies also stream database changes (MySQL
+      binlog, Postgres WAL) through **change-data-capture** tools like Debezium into Kafka, and an invalidation
+      service deletes the affected cache keys — so invalidation doesn't depend on every code path remembering to
+      do it.
+      ```
+
+      ```python-run
+      # Versioned keys: invalidate a whole family of entries by bumping one number.
+      cache = {}
+      version = {"catalog": 1}
+
+      def key(name): return f"catalog:v{version['catalog']}:{name}"
+      def get_price(item, db):
+          k = key(item)
+          if k not in cache:
+              cache[k] = db[item]
+          return cache[k]
+
+      db = {"pen": 2, "book": 12}
+      print(get_price("pen", db), get_price("book", db))
+      db.update(pen=3, book=15)
+      version["catalog"] += 1                 # one write invalidates every catalog entry
+      print(get_price("pen", db), get_price("book", db))
+      print("stale entries left to expire via TTL:", [k for k in cache if ":v1:" in k])
+      ```
+
+      ```interview
+      When you add a cache, say how it's invalidated: "Cache-aside with a 5-minute TTL; on update we delete the
+      key; the TTL bounds staleness if a delete is missed. For prices at checkout we read from the database."
+      ```
+
+      ```check
+      Q: A reader misses the cache, reads the old value, a writer updates the DB and deletes the key, then the reader writes the old value into the cache. What bounds how long users see the wrong value?
+      - Nothing
+      * The TTL on the cache entry (or a lease/version that rejects the stale write)
+      - The CDN
+      - The load balancer
+      > Always keep a TTL as a safety net.
+      ```
+
+    quiz:
+      - q: "Cache invalidation is hard mainly because..."
+        options: ["Caches are slow", "Cache and DB are separate systems updated concurrently", "Keys are long", "Memory is small"]
+        answer: 1
+        explain: "Two sources of truth."
+      - q: "TTL-only invalidation accepts..."
+        options: ["No staleness", "Staleness up to the TTL", "Data loss", "Higher DB load always"]
+        answer: 1
+        explain: "Bounded."
+      - q: "Versioned keys invalidate by..."
+        options: ["Deleting each key", "Changing the version so old keys are never read", "Flushing Redis", "Using CDN"]
+        answer: 1
+        explain: "Indirection."
+      - q: "The stale-set race happens when..."
+        options: ["Two readers read", "A slow reader writes an old value after a writer's delete", "TTL is short", "Keys collide"]
+        answer: 1
+        explain: "Interleaving."
+      - q: "Facebook's memcache leases help with..."
+        options: ["Encryption", "Stale sets and thundering herds", "Sharding", "Compression"]
+        answer: 1
+        explain: "Tokens on miss."
+      - q: "Change-data-capture (CDC) streams..."
+        options: ["User clicks", "Database changes (binlog/WAL) to other systems", "Logs only", "DNS updates"]
+        answer: 1
+        explain: "Debezium, etc."
+      - q: "Why keep a TTL even with explicit invalidation?"
+        options: ["Required by Redis", "Safety net if an invalidation is missed", "Faster reads", "Lower memory"]
+        answer: 1
+        explain: "Defense in depth."
+      - q: "For checkout prices, a common approach is..."
+        options: ["Serve from a 1-day cache", "Read the authoritative value from the database", "Use the CDN", "Use browser cache"]
+        answer: 1
+        explain: "Exactness where it matters."
+      - q: "'Delayed double delete' means..."
+        options: ["Deleting the DB row twice", "Deleting the cache key again shortly after the write", "Two caches", "Deleting TTLs"]
+        answer: 1
+        explain: "Catches late stale sets."
+      - q: "Invalidation via CDC is attractive because..."
+        options: ["It's free", "It doesn't rely on every code path remembering to invalidate", "It's synchronous", "It needs no Kafka"]
+        answer: 1
+        explain: "Centralised."
+
+  - slug: stampede-hot-keys
+    title: "Stampedes, Hot Keys & Request Coalescing"
+    summary: Thundering herds on expiry, single-flight, jittered TTLs, early refresh, and splitting or replicating hot keys.
+    minutes: 22
+    content: |
+      # Stampedes, hot keys & request coalescing 🐘
+
+      ```definition
+      A **cache stampede** (thundering herd) happens when a popular key expires and thousands of requests miss
+      at once, all hitting the database to rebuild the same value. A **hot key** is one key receiving so much
+      traffic that a single cache node can't serve it. Defences: **request coalescing (single-flight)**,
+      **jittered TTLs**, **early/background refresh**, **local caching** and **key replication**.
+      ```
+
+      ```python-run
+      import random
+      random.seed(5)
+      requests_during_rebuild = 2_000      # requests that arrive while the value is being recomputed
+
+      print("no protection       → DB queries:", requests_during_rebuild)
+      print("single-flight       → DB queries:", 1, "(everyone else waits for the first result)")
+
+      # Jitter: 10,000 keys cached at the same moment with TTL 300 s
+      no_jitter = [300] * 10_000
+      jitter = [300 * random.uniform(0.9, 1.1) for _ in range(10_000)]
+      def worst_second(ttls):
+          buckets = {}
+          for t in ttls: buckets[int(t)] = buckets.get(int(t), 0) + 1
+          return max(buckets.values())
+      print("max keys expiring in the same second: no jitter =", worst_second(no_jitter), "| ±10% jitter =", worst_second(jitter))
+      ```
+
+      | Technique | How it helps |
+      |---|---|
+      | **single-flight / request coalescing** | only one request recomputes a key; others wait for its result |
+      | **locks / leases** | the first misser gets a lease; others briefly get stale data or wait |
+      | **jittered TTLs** | keys set together don't expire together |
+      | **probabilistic early refresh** | refresh *before* expiry with rising probability as expiry nears |
+      | **serve stale while revalidating** | return the old value, refresh in the background (`stale-while-revalidate`) |
+      | **local L1 cache for hot keys** | each app server keeps the hottest keys in memory for a few seconds |
+      | **key replication / splitting** | store `hot:1 … hot:N` copies on different nodes, read a random one |
+
+      ```example
+      **Celebrity posts and flash sales.** When a celebrity with 100M followers posts, or a product goes live
+      in a flash sale, a single key can get hundreds of thousands of reads per second — more than one Redis
+      node can handle. Large platforms detect hot keys automatically and replicate them, or put a short-lived
+      in-process cache in each app server. CDNs use **request collapsing** for the same reason: if a thousand
+      users request the same uncached video segment at once, the edge fetches it from the origin *once*.
+      ```
+
+      ```interview
+      Whenever you cache something extremely popular, preempt the follow-up: "To avoid a stampede when it
+      expires, I'll coalesce misses and add TTL jitter; for celebrity-level hot keys, a local cache in each
+      server plus replicated keys."
+      ```
+
+      ```check
+      Q: The homepage key expires every 5 minutes and each time the DB CPU spikes to 100% for a few seconds. Simplest effective fix?
+      - Remove the cache
+      * Coalesce misses (single-flight) and refresh the value before it expires
+      - Make the TTL 1 second
+      - Add more indexes
+      > One rebuild instead of thousands; no gap at expiry.
+      ```
+
+    quiz:
+      - q: "A cache stampede occurs when..."
+        options: ["The cache is full", "A popular key expires and many requests rebuild it at once", "Keys are too long", "TTLs are random"]
+        answer: 1
+        explain: "Thundering herd."
+      - q: "Single-flight ensures..."
+        options: ["Only one flight per day", "Only one concurrent recomputation per key", "One cache node", "One user"]
+        answer: 1
+        explain: "Coalescing."
+      - q: "TTL jitter prevents..."
+        options: ["Stale data", "Many keys expiring at the same moment", "Hot keys", "Evictions"]
+        answer: 1
+        explain: "Spread expiries."
+      - q: "stale-while-revalidate means..."
+        options: ["Never serve stale", "Serve the old value while refreshing in the background", "Delete on read", "Disable TTL"]
+        answer: 1
+        explain: "No latency spike."
+      - q: "A hot key is..."
+        options: ["A key with a short TTL", "A key with so much traffic one node can't serve it", "An encrypted key", "A key in a CDN"]
+        answer: 1
+        explain: "Load concentration."
+      - q: "Replicating a hot key as hot:1…hot:N helps by..."
+        options: ["Reducing memory", "Spreading reads across nodes", "Making writes faster", "Avoiding TTLs"]
+        answer: 1
+        explain: "Read fan-out."
+      - q: "CDN request collapsing..."
+        options: ["Merges identical concurrent misses into one origin fetch", "Compresses requests", "Drops requests", "Uses UDP"]
+        answer: 0
+        explain: "Edge single-flight."
+      - q: "A local in-process cache for hot keys trades..."
+        options: ["Nothing", "Slight staleness for removing the network hop and node hotspot", "Security", "Durability"]
+        answer: 1
+        explain: "Seconds of staleness."
+      - q: "Probabilistic early expiration refreshes..."
+        options: ["After expiry", "Before expiry with increasing probability", "Never", "Every request"]
+        answer: 1
+        explain: "Avoid synchronized misses."
+      - q: "Setting a very short TTL to fix stampedes..."
+        options: ["Fixes it", "Makes stampedes more frequent", "Has no effect", "Increases hit ratio"]
+        answer: 1
+        explain: "More expiries."
+
+  - slug: redis-memcached
+    title: "Redis, Memcached & Distributed Caches"
+    summary: Redis data structures vs Memcached simplicity, persistence, clustering and sharding a cache, and sizing it.
+    minutes: 20
+    content: |
+      # Redis, Memcached & distributed caches 🧠
+
+      ```definition
+      **Memcached** is a simple, multi-threaded, in-memory key → blob store: fast, no persistence, no data
+      types. **Redis** is an in-memory data-structure server: strings, hashes, lists, sets, **sorted sets**,
+      streams, pub/sub, Lua scripts, optional persistence (RDB snapshots / AOF log) and replication. A
+      **distributed cache** spreads keys across many nodes, usually with **consistent hashing** (Module 4) so
+      adding a node moves only a fraction of keys.
+      ```
+
+      | | Memcached | Redis |
+      |---|---|---|
+      | data model | opaque strings | rich data structures |
+      | threads | multi-threaded | mostly single-threaded command execution (I/O threads optional) |
+      | persistence | none | RDB / AOF |
+      | replication & failover | client-side | built in (replicas, Sentinel, Cluster) |
+      | extras | — | TTL per key, pub/sub, streams, Lua, geospatial |
+      | sweet spot | huge simple look-aside caches | caches **plus** leaderboards, rate limiters, queues, sessions |
+
+      ```python-run
+      # Sizing a cache: what fits in RAM?
+      users = 200_000_000
+      hot_fraction = 0.2            # 20% of users are active daily — cache those
+      profile_bytes = 1_000
+      overhead = 1.5                # key + metadata + fragmentation
+      replicas = 2                  # primary + replica
+      need = users * hot_fraction * profile_bytes * overhead * replicas
+      node_gb = 64
+      import math
+      nodes = math.ceil(need / (node_gb * 1e9 * 0.75))       # always round capacity UP
+      print(f"cache size ≈ {need / 1e9:,.0f} GB → {nodes} nodes of {node_gb} GB at 75% fill")
+      ```
+
+      ```example
+      **Redis beyond caching.** Twitter has described serving home timelines from large Redis clusters (lists
+      of tweet IDs per user). Game studios use Redis **sorted sets** for real-time leaderboards (`ZINCRBY`,
+      `ZREVRANGE`), and many companies implement **rate limiters** with `INCR` + `EXPIRE` or Lua scripts.
+      **Memcached** remains popular where only a giant, simple look-aside cache is needed (Facebook's famous
+      deployment).
+      ```
+
+      ```warning
+      Redis being fast doesn't make it a database by default. If you need durability, configure persistence
+      and replication deliberately (and test failover) — or keep the source of truth in a real database.
+      ```
+
+      ```check
+      Q: You need a real-time game leaderboard showing each player's rank among millions. Which tool fits naturally?
+      - Memcached strings
+      * Redis sorted sets (ZADD / ZINCRBY / ZREVRANK)
+      - A CDN
+      - A DNS TXT record
+      > Sorted sets keep members ordered by score with O(log n) updates.
+      ```
+
+    quiz:
+      - q: "Memcached stores..."
+        options: ["Rich data structures", "Simple key → value blobs", "SQL tables", "Files"]
+        answer: 1
+        explain: "Simple."
+      - q: "Redis sorted sets are ideal for..."
+        options: ["Images", "Leaderboards and ranked feeds", "Binary uploads", "DNS"]
+        answer: 1
+        explain: "Score ordering."
+      - q: "Redis persistence options include..."
+        options: ["None", "RDB snapshots and AOF logs", "Only backups", "CDN"]
+        answer: 1
+        explain: "Optional durability."
+      - q: "A distributed cache usually places keys using..."
+        options: ["Round robin", "Consistent hashing", "Alphabetical order", "Random each time"]
+        answer: 1
+        explain: "Stable placement."
+      - q: "Why does consistent hashing matter when adding cache nodes?"
+        options: ["Faster CPU", "Only a fraction of keys move instead of almost all", "Encrypts keys", "Avoids TTLs"]
+        answer: 1
+        explain: "Minimal reshuffling."
+      - q: "A common Redis-based rate limiter uses..."
+        options: ["INCR + EXPIRE (or Lua scripts)", "Memcached", "DNS", "SQL triggers"]
+        answer: 0
+        explain: "Atomic counters."
+      - q: "Memcached's threading model is..."
+        options: ["Single-threaded", "Multi-threaded", "No threads", "GPU-based"]
+        answer: 1
+        explain: "Scales across cores."
+      - q: "Cache sizing should include..."
+        options: ["Only payload size", "Key/metadata overhead, fragmentation and replicas", "Disk size", "CPU count only"]
+        answer: 1
+        explain: "Real memory use."
+      - q: "Using Redis as the only copy of important data requires..."
+        options: ["Nothing", "Deliberate persistence, replication and tested failover", "A CDN", "Memcached"]
+        answer: 1
+        explain: "Durability is opt-in."
+      - q: "Twitter has used Redis for..."
+        options: ["Video encoding", "Home timelines (lists of tweet IDs)", "DNS", "Payments"]
+        answer: 1
+        explain: "Fan-out storage."
+
+project:
+  title: Cache Engine
+  summary: Build LRU (with TTL and stats) and LFU caches, a cache-aside wrapper, a thread-safe single-flight to stop stampedes, jittered TTLs and a write-behind counter buffer.
+  deliverable: Upload `cache.py`.
+  entrypoint: cache.py
+  pass_mark: 70
+  starter: |
+    """Cache Engine — implement every class/function. `clock` callables return seconds."""
+    import random
+    import threading
+    import time
+    from collections import OrderedDict
+    from typing import Any, Callable, Hashable
+
+
+    class LRUCache:
+        """Least-recently-used cache with optional per-entry TTL and hit/miss stats. All operations O(1)."""
+
+        def __init__(self, capacity: int, clock: Callable[[], float] = time.monotonic):
+            """ValueError if capacity < 1."""
+            raise NotImplementedError
+
+        def get(self, key: Hashable, default: Any = None) -> Any:
+            """Value if present and not expired (expired when now >= set_time + ttl): counts a hit and marks the key
+            most recently used. Otherwise counts a miss, removes an expired entry, returns default."""
+            raise NotImplementedError
+
+        def put(self, key: Hashable, value: Any, ttl: float | None = None) -> None:
+            """Insert/overwrite (overwriting also refreshes recency and TTL). If over capacity, evict the least
+            recently used entry."""
+            raise NotImplementedError
+
+        def delete(self, key: Hashable) -> bool:
+            """Remove the key; True if it existed."""
+            raise NotImplementedError
+
+        def __len__(self) -> int: raise NotImplementedError
+
+        @property
+        def hits(self) -> int: raise NotImplementedError
+
+        @property
+        def misses(self) -> int: raise NotImplementedError
+
+        def hit_ratio(self) -> float:
+            """hits / (hits + misses); 0.0 when there were no lookups."""
+            raise NotImplementedError
+
+
+    class LFUCache:
+        """Least-frequently-used: evict the key with the lowest access count; ties -> the least recently used of them.
+        put() of a new key starts its count at 1; get() hits and put() overwrites each add 1."""
+
+        def __init__(self, capacity: int):
+            raise NotImplementedError
+
+        def get(self, key: Hashable, default: Any = None) -> Any: raise NotImplementedError
+        def put(self, key: Hashable, value: Any) -> None: raise NotImplementedError
+        def __len__(self) -> int: raise NotImplementedError
+
+
+    class CacheAside:
+        """get(key): return cache value if present; otherwise call loader(key), store it with `ttl`, return it.
+        A loader returning None is NOT cached. invalidate(key) deletes the cached entry."""
+
+        def __init__(self, cache: LRUCache, loader: Callable[[Hashable], Any], ttl: float | None = None):
+            raise NotImplementedError
+
+        def get(self, key: Hashable) -> Any: raise NotImplementedError
+        def invalidate(self, key: Hashable) -> None: raise NotImplementedError
+
+
+    class SingleFlight:
+        """Request coalescing: while fn for `key` is running, other callers of do(key, …) wait and receive the same
+        result (or the same exception). Once it finishes, the next call runs fn again. Must be thread-safe."""
+
+        def do(self, key: Hashable, fn: Callable[[], Any]) -> Any:
+            raise NotImplementedError
+
+
+    def jittered_ttl(base: float, jitter: float = 0.1, rng: random.Random | None = None) -> float:
+        """A TTL uniformly distributed in [base*(1-jitter), base*(1+jitter)] using rng.uniform (default: random module).
+        ValueError unless base > 0 and 0 <= jitter < 1."""
+        raise NotImplementedError
+
+
+    class WriteBehindCounter:
+        """Accumulate counter increments in memory and flush them in batches (e.g. video views).
+        incr(key, n=1) adds n. flush() calls flush_fn(dict_of_pending_totals) once if anything is pending, clears the
+        buffer and returns the number of keys flushed (0 when empty — flush_fn not called).
+        When the number of DISTINCT pending keys reaches max_keys, incr() flushes automatically.
+        If flush_fn raises, keep the pending totals (nothing lost) and re-raise."""
+
+        def __init__(self, flush_fn: Callable[[dict], None], max_keys: int = 1000):
+            raise NotImplementedError
+
+        def incr(self, key: Hashable, n: int = 1) -> None: raise NotImplementedError
+        def flush(self) -> int: raise NotImplementedError
+        def pending(self) -> dict: raise NotImplementedError
+  brief: |
+    ## ⚡ The mission
+
+    Build the caching toolkit behind Redis-backed web apps and CDNs:
+
+    ```python
+    users = CacheAside(LRUCache(10_000), loader=db.load_user, ttl=jittered_ttl(300))
+    users.get(42)                      # miss → DB → cached; next call is a hit
+    flight = SingleFlight()
+    flight.do("homepage", render_homepage)   # 1,000 concurrent misses → 1 render
+    views = WriteBehindCounter(db.bulk_add_views, max_keys=500)
+    views.incr("video:9")              # batched into the DB later
+    ```
+
+    Hidden tests use fake clocks, many threads and seeded randomness. Pass mark **70**.
+  criteria:
+    - id: lru
+      title: "LRUCache: eviction order, TTL and stats"
+      type: unit
+      category: Eviction
+      points: 25
+      tests: |
+        import pytest
+        from cache import LRUCache
+        class Clock:
+            t = 0.0
+            def __call__(self): return self.t
+        def test_eviction():
+            c = LRUCache(2)
+            c.put("a", 1); c.put("b", 2)
+            assert c.get("a") == 1
+            c.put("c", 3)
+            assert c.get("b") is None and c.get("a") == 1 and c.get("c") == 3
+            c.put("a", 10); c.put("d", 4)
+            assert c.get("c") is None and c.get("a") == 10 and len(c) == 2
+        def test_ttl():
+            clk = Clock(); c = LRUCache(5, clk)
+            c.put("k", "v", ttl=10); c.put("forever", 1)
+            clk.t = 9.99; assert c.get("k") == "v"
+            clk.t = 10; assert c.get("k", "gone") == "gone"
+            assert len(c) == 1 and c.get("forever") == 1
+            c.put("k", "v2", ttl=5); clk.t = 14; assert c.get("k") == "v2"
+        def test_stats_delete():
+            c = LRUCache(3)
+            assert c.hit_ratio() == 0.0
+            c.put(1, "x"); c.get(1); c.get(1); c.get(2)
+            assert (c.hits, c.misses) == (2, 1) and c.hit_ratio() == pytest.approx(2 / 3)
+            assert c.delete(1) is True and c.delete(1) is False and len(c) == 0
+        def test_validation():
+            with pytest.raises(ValueError): LRUCache(0)
+        def test_falsy_values():
+            c = LRUCache(2); c.put("zero", 0); c.put("none", None)
+            assert c.get("zero", "d") == 0 and c.get("none", "d") is None and c.hits == 2
+    - id: lfu
+      title: "LFUCache with LRU tie-breaking"
+      type: unit
+      category: Eviction
+      points: 20
+      tests: |
+        from cache import LFUCache
+        def test_lfu():
+            c = LFUCache(2)
+            c.put("a", 1); c.put("b", 2)
+            c.get("a")
+            c.put("c", 3)
+            assert c.get("b") is None and c.get("a") == 1 and c.get("c") == 3
+        def test_tie_lru():
+            c = LFUCache(3)
+            c.put("x", 1); c.put("y", 2); c.put("z", 3)
+            c.get("x"); c.get("y"); c.get("z")
+            c.put("w", 4)
+            assert c.get("x") is None and len(c) == 3
+        def test_overwrite_counts():
+            c = LFUCache(2)
+            c.put("a", 1); c.put("a", 2); c.put("b", 1); c.get("b")
+            c.put("c", 3)
+            assert c.get("a") is None or c.get("b") is None
+            assert c.get("c") == 3
+        def test_scan_resistance():
+            c = LFUCache(3)
+            for _ in range(5): c.put("hot", 1); c.get("hot")
+            for i in range(50): c.put(f"scan{i}", i)
+            assert c.get("hot") == 1
+    - id: aside
+      title: "CacheAside wrapper"
+      type: unit
+      category: Patterns
+      points: 15
+      tests: |
+        from cache import CacheAside, LRUCache
+        def test_aside():
+            calls = []
+            def load(k):
+                calls.append(k); return None if k == "missing" else f"user-{k}"
+            ca = CacheAside(LRUCache(10), load, ttl=60)
+            assert ca.get(1) == "user-1" and ca.get(1) == "user-1" and calls == [1]
+            assert ca.get("missing") is None and ca.get("missing") is None and calls.count("missing") == 2
+            ca.invalidate(1)
+            assert ca.get(1) == "user-1" and calls.count(1) == 2
+    - id: singleflight
+      title: "SingleFlight coalesces concurrent calls"
+      type: unit
+      category: Stampedes
+      points: 20
+      tests: |
+        import threading, time, pytest
+        from cache import SingleFlight
+        def run_many(sf, key, fn, n=20):
+            results, errors, start = [], [], threading.Barrier(n)
+            def worker():
+                start.wait()
+                try: results.append(sf.do(key, fn))
+                except Exception as e: errors.append(e)
+            ts = [threading.Thread(target=worker) for _ in range(n)]
+            for t in ts: t.start()
+            for t in ts: t.join(5)
+            return results, errors
+        def test_coalesce():
+            sf, calls = SingleFlight(), []
+            def slow():
+                calls.append(1); time.sleep(0.3); return "page"
+            results, errors = run_many(sf, "home", slow)
+            assert results == ["page"] * 20 and not errors and len(calls) == 1
+            assert sf.do("home", slow) == "page" and len(calls) == 2
+        def test_errors_shared():
+            sf, calls = SingleFlight(), []
+            def boom():
+                calls.append(1); time.sleep(0.3); raise RuntimeError("db down")
+            results, errors = run_many(sf, "k", boom, n=10)
+            assert len(errors) == 10 and all(isinstance(e, RuntimeError) for e in errors) and len(calls) == 1
+        def test_keys_independent():
+            sf = SingleFlight()
+            assert sf.do("a", lambda: 1) == 1 and sf.do("b", lambda: 2) == 2
+    - id: jitter
+      title: "jittered_ttl"
+      type: unit
+      category: Stampedes
+      points: 5
+      tests: |
+        import random, pytest
+        from cache import jittered_ttl
+        def test_range():
+            rng = random.Random(1)
+            vals = [jittered_ttl(300, 0.1, rng) for _ in range(2000)]
+            assert all(270 <= v <= 330 for v in vals) and max(vals) - min(vals) > 50
+            assert jittered_ttl(60, 0, random.Random(2)) == 60
+            assert jittered_ttl(100, 0.2, random.Random(3)) == random.Random(3).uniform(80, 120)
+        def test_validation():
+            for args in ((0, 0.1), (10, -0.1), (10, 1)):
+                with pytest.raises(ValueError): jittered_ttl(*args)
+    - id: write-behind
+      title: "WriteBehindCounter batches and never loses increments"
+      type: unit
+      category: Patterns
+      points: 15
+      tests: |
+        import pytest
+        from cache import WriteBehindCounter
+        def test_batching():
+            batches = []
+            w = WriteBehindCounter(batches.append, max_keys=3)
+            for _ in range(100): w.incr("v1")
+            w.incr("v2", 5)
+            assert batches == [] and w.pending() == {"v1": 100, "v2": 5}
+            w.incr("v3")
+            assert batches == [{"v1": 100, "v2": 5, "v3": 1}] and w.pending() == {}
+            assert w.flush() == 0 and len(batches) == 1
+            w.incr("v1", 2)
+            assert w.flush() == 1 and batches[-1] == {"v1": 2}
+        def test_failure_keeps_data():
+            state = {"fail": True}; done = []
+            def flush_fn(d):
+                if state["fail"]: raise ConnectionError("db down")
+                done.append(dict(d))
+            w = WriteBehindCounter(flush_fn, max_keys=100)
+            w.incr("a", 3)
+            with pytest.raises(ConnectionError): w.flush()
+            w.incr("a", 2)
+            state["fail"] = False
+            assert w.flush() == 1 and done == [{"a": 5}]

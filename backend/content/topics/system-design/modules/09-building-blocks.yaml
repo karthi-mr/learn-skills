@@ -1,0 +1,925 @@
+slug: building-blocks
+title: "Specialised Building Blocks"
+subtitle: Unique IDs (Snowflake, UUIDv7), base62, Bloom filters, count-min sketch and HyperLogLog, search and autocomplete, geospatial indexes, notifications and job scheduling, media pipelines
+icon: binary
+color: "#f472b6"
+description: >
+  Big systems are assembled from a familiar set of specialised parts. Learn how to generate unique, sortable IDs
+  without coordination, how probabilistic data structures answer "have I seen this?" and "how many unique?" in
+  tiny memory, how search engines and autocomplete work, how to find "nearby" things with geohashes and
+  hexagons, how notification and scheduling systems are built, and how video platforms turn one upload into
+  streams for every device — with examples from Twitter, Discord, Redis, GitHub, Uber, YouTube and Netflix.
+outcomes:
+  - Choose between auto-increment, UUIDv4/v7 and Snowflake IDs; encode IDs in base62
+  - Use Bloom filters, count-min sketches and HyperLogLog and reason about their error
+  - Build an inverted index with ranking and a prefix-based autocomplete
+  - Index locations with geohash, quadtrees or H3 and answer nearby queries
+  - Design notification fan-out and distributed scheduled jobs
+  - Design an upload → transcode → adaptive streaming pipeline
+
+sections:
+  - slug: unique-ids
+    title: "Unique IDs at Scale"
+    summary: Auto-increment, UUIDv4 vs UUIDv7, Twitter's Snowflake layout, ID-embedded shard numbers, and base62 for short IDs.
+    minutes: 22
+    content: |
+      # Unique IDs at scale 🆔
+
+      ```definition
+      Every record needs a unique ID. **Auto-increment** works on one database but needs coordination across
+      shards. **UUIDv4** is 128 random bits — no coordination, but unordered (bad for B-tree index locality) and
+      long. **Time-ordered IDs** like **UUIDv7**, **ULID** and **Snowflake** put a timestamp in the high bits, so IDs
+      are unique *and* roughly sortable by creation time.
+      ```
+
+      ```text
+      Twitter Snowflake (64-bit integer)
+      ┌─ 1 bit ─┬──────────── 41 bits ────────────┬─ 10 bits ─┬── 12 bits ──┐
+      │ unused  │ milliseconds since custom epoch │ machine id│ sequence    │
+      └─────────┴─────────────────────────────────┴───────────┴─────────────┘
+       41 bits of ms ≈ 69 years · 1,024 machines · 4,096 IDs per ms per machine
+      ```
+
+      ```python-run
+      import time
+      EPOCH = 1288834974657            # Twitter's epoch (Nov 2010)
+      def snowflake(ms, machine, seq): return ((ms - EPOCH) << 22) | (machine << 12) | seq
+      def parse(i): return ((i >> 22) + EPOCH, (i >> 12) & 0x3FF, i & 0xFFF)
+
+      now = 1_700_000_000_000
+      ids = [snowflake(now, 7, s) for s in range(3)] + [snowflake(now + 1, 3, 0)]
+      for i in ids: print(i, parse(i))
+      print("sorted by time:", ids == sorted(ids))
+
+      ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+      def base62(n):
+          s = ""
+          while True:
+              n, r = divmod(n, 62); s = ALPHABET[r] + s
+              if n == 0: return s
+      print("base62 of the last id:", base62(ids[-1]), f"({len(str(ids[-1]))} digits → {len(base62(ids[-1]))} chars)")
+      print("7 base62 chars cover", f"{62 ** 7:,}", "IDs")
+      ```
+
+      ```example
+      **Twitter, Discord and Instagram.** Twitter created **Snowflake** to generate tweet IDs across many machines
+      without a central counter; **Discord** uses Snowflake-style IDs for messages, users and channels (you can
+      extract the creation time from any Discord ID). **Instagram** designed 64-bit IDs as *41 bits of time + 13
+      bits of logical shard ID + 10 bits of sequence*, generated inside PostgreSQL — so from any ID they know which
+      shard holds the row.
+      ```
+
+      | Option | Sortable | Coordination | Size | Notes |
+      |---|---|---|---|---|
+      | auto-increment | ✅ | single DB | 64-bit | leaks volume (order #1000 → competitors guess sales) |
+      | UUIDv4 | ❌ | none | 128-bit | random inserts fragment B-tree indexes |
+      | UUIDv7 / ULID | ✅ (ms) | none | 128-bit | standardised UUIDv7 (RFC 9562) |
+      | Snowflake | ✅ | machine IDs assigned once | 64-bit | depends on clocks; handle clock going backwards |
+
+      ```check
+      Q: You need 64-bit IDs generated on 300 servers without coordination per request, roughly sortable by time. Best fit?
+      - UUIDv4
+      - A single auto-increment database
+      * Snowflake-style IDs (timestamp + machine ID + sequence)
+      - Random 32-bit numbers
+      > Time-ordered, compact and coordination-free.
+      ```
+
+    quiz:
+      - q: "A problem with auto-increment IDs across shards..."
+        options: ["Too random", "Needs coordination to stay unique", "Too long", "Not numeric"]
+        answer: 1
+        explain: "Central counter."
+      - q: "UUIDv4 IDs are..."
+        options: ["Time-ordered", "Random 128-bit values", "64-bit sequential", "Base62 strings"]
+        answer: 1
+        explain: "Random."
+      - q: "Why can random UUIDs hurt database performance?"
+        options: ["They're too short", "Random inserts scatter across B-tree pages", "They can't be indexed", "They expire"]
+        answer: 1
+        explain: "Poor locality."
+      - q: "Snowflake's 41-bit timestamp lasts about..."
+        options: ["1 year", "69 years", "1,000 years", "1 day"]
+        answer: 1
+        explain: "2⁴¹ ms."
+      - q: "Snowflake allows ... IDs per millisecond per machine"
+        options: ["12", "1,024", "4,096", "Unlimited"]
+        answer: 2
+        explain: "12-bit sequence."
+      - q: "UUIDv7 differs from UUIDv4 by..."
+        options: ["Being shorter", "Starting with a Unix timestamp so it sorts by time", "Being sequential integers", "Using MD5"]
+        answer: 1
+        explain: "Time-ordered."
+      - q: "Instagram embedded ... in its IDs"
+        options: ["The user's name", "The logical shard ID", "The country", "A checksum only"]
+        answer: 1
+        explain: "Routing from the ID."
+      - q: "Base62 uses..."
+        options: ["Digits only", "0-9, a-z, A-Z", "Hex", "Emoji"]
+        answer: 1
+        explain: "62 characters."
+      - q: "A risk for Snowflake generators..."
+        options: ["Too few machines", "The clock moving backwards (duplicate IDs)", "Base62", "Disk"]
+        answer: 1
+        explain: "Refuse or wait."
+      - q: "Sequential public order numbers can leak..."
+        options: ["Passwords", "Business volume to competitors", "Encryption keys", "Nothing"]
+        answer: 1
+        explain: "German tank problem."
+
+  - slug: probabilistic
+    title: "Bloom Filters, Count-Min Sketch & HyperLogLog"
+    summary: Answering membership, frequency and cardinality questions approximately in tiny memory, and choosing their error rates.
+    minutes: 24
+    content: |
+      # Probabilistic data structures 🎲
+
+      ```definition
+      When exact answers need too much memory, **probabilistic data structures** give approximate answers with
+      known error:
+      - **Bloom filter** — "is X in the set?" → *definitely not* or *probably yes* (no false negatives; tunable false-positive rate).
+      - **Count-min sketch** — "how often has X appeared?" → never underestimates, may overestimate.
+      - **HyperLogLog** — "how many distinct items?" → ~0.8% standard error using ~12 KB, no matter how many items.
+      ```
+
+      ```python-run
+      import hashlib, math
+      class Bloom:
+          def __init__(self, m, k): self.m, self.k, self.bits = m, k, bytearray(m)
+          def _pos(self, item):
+              d = hashlib.sha256(item.encode()).digest()
+              h1, h2 = int.from_bytes(d[:8], "big"), int.from_bytes(d[8:16], "big") | 1
+              return [(h1 + i * h2) % self.m for i in range(self.k)]
+          def add(self, item): [self.bits.__setitem__(p, 1) for p in self._pos(item)]
+          def __contains__(self, item): return all(self.bits[p] for p in self._pos(item))
+
+      n, p = 10_000, 0.01
+      m = math.ceil(-n * math.log(p) / math.log(2) ** 2); k = round(m / n * math.log(2))
+      bf = Bloom(m, k)
+      for i in range(n): bf.add(f"user{i}")
+      false_pos = sum(f"other{i}" in bf for i in range(20_000)) / 20_000
+      print(f"{n:,} items in {m / 8 / 1024:.1f} KB with k={k}; false positives ≈ {false_pos:.2%} (target 1%)")
+      print("no false negatives:", all(f"user{i}" in bf for i in range(n)))
+      print(f"a Python set of the same strings needs roughly {n * 60 / 1024:.0f} KB+")
+      ```
+
+      ```example
+      - **Databases:** Cassandra, HBase and RocksDB keep a **Bloom filter per SSTable** so a read can skip files that
+        can't contain the key — saving disk seeks on every miss.
+      - **Browsers & CDNs:** Chrome's Safe Browsing historically used a compact local filter of malicious URL prefixes,
+        contacting Google only on a possible match; CDNs use Bloom filters to avoid caching "one-hit wonders".
+      - **Redis HyperLogLog:** `PFADD visitors:2026-11-26 user42` and `PFCOUNT` count unique daily visitors in ~12 KB
+        per key — the classic "unique users per page per day" analytics problem.
+      - **Trending topics:** count-min sketches + a heap find heavy hitters (most-mentioned hashtags) in streams far
+        too large to count exactly.
+      ```
+
+      ```recognize
+      Reach for these when the question is "seen it before?", "how many unique?", or "top-k in a huge stream" and an
+      approximate answer is acceptable. Never for money, permissions or anything requiring exact answers.
+      ```
+
+      ```check
+      Q: A Bloom filter says a username is NOT taken. How reliable is that?
+      * Completely — Bloom filters have no false negatives
+      - 99% reliable
+      - Unreliable; always check the DB
+      - It depends on the hash function
+      > "Definitely not" is exact; only "probably yes" can be wrong.
+      ```
+
+    quiz:
+      - q: "A Bloom filter can return..."
+        options: ["False negatives", "False positives (but never false negatives)", "Exact counts", "Sorted results"]
+        answer: 1
+        explain: "Probably yes / definitely no."
+      - q: "Adding more items to a fixed-size Bloom filter..."
+        options: ["Lowers false positives", "Raises the false-positive rate", "Has no effect", "Causes false negatives"]
+        answer: 1
+        explain: "More bits set."
+      - q: "A plain Bloom filter supports deletion?"
+        options: ["Yes", "No — clearing bits could remove other items (use counting Bloom filters)", "Only for strings", "Only once"]
+        answer: 1
+        explain: "Shared bits."
+      - q: "Count-min sketch estimates..."
+        options: ["Set membership", "Item frequencies (never underestimating)", "Cardinality exactly", "Sorted order"]
+        answer: 1
+        explain: "Overestimates possible."
+      - q: "HyperLogLog estimates..."
+        options: ["Top-k", "Number of distinct elements", "Membership", "Averages"]
+        answer: 1
+        explain: "Cardinality."
+      - q: "Redis HyperLogLog uses roughly ... per key"
+        options: ["12 KB", "12 MB", "1 GB", "Unbounded"]
+        answer: 0
+        explain: "Fixed small size."
+      - q: "LSM databases use Bloom filters to..."
+        options: ["Compress data", "Skip SSTables that can't contain a key", "Sort keys", "Encrypt files"]
+        answer: 1
+        explain: "Avoid disk reads."
+      - q: "Trending hashtags in a massive stream can be found with..."
+        options: ["A Bloom filter", "Count-min sketch + heap (heavy hitters)", "UUIDs", "A B-tree"]
+        answer: 1
+        explain: "Approximate top-k."
+      - q: "Probabilistic structures are inappropriate for..."
+        options: ["Unique visitor counts", "Account balances", "Cache admission", "Trending topics"]
+        answer: 1
+        explain: "Exactness needed."
+      - q: "Optimal Bloom filter size depends on..."
+        options: ["Item length", "Number of items and target false-positive rate", "CPU speed", "Hash name"]
+        answer: 1
+        explain: "m = −n ln p / (ln 2)²."
+
+  - slug: search
+    title: "Search & Autocomplete"
+    summary: Inverted indexes, tokenisation, ranking (TF-IDF/BM25), sharding a search cluster, keeping it in sync, and prefix-based autocomplete.
+    minutes: 22
+    content: |
+      # Search & autocomplete 🔎
+
+      ```definition
+      A search engine is built on an **inverted index**: for each **term**, the list of documents (and positions)
+      containing it — like the index at the back of a book. Text is **tokenised** and **normalised** (lowercase,
+      stemming "running" → "run", removing stop words), queries intersect posting lists, and results are **ranked**
+      (TF-IDF / **BM25**: rarer terms and more occurrences score higher, plus signals like popularity and freshness).
+      ```
+
+      ```python-run
+      import re, math
+      from collections import defaultdict, Counter
+
+      docs = {
+          1: "Redis is an in-memory data store used as a cache",
+          2: "Kafka is a distributed log for event streaming",
+          3: "Use a cache in front of the database to reduce latency",
+          4: "Consistent hashing distributes cache keys across nodes",
+      }
+      index = defaultdict(dict)                                   # term -> {doc: term frequency}
+      for d, text in docs.items():
+          for term, tf in Counter(re.findall(r"\w+", text.lower())).items():
+              index[term][d] = tf
+
+      def search(q):
+          terms = re.findall(r"\w+", q.lower())
+          hits = set.intersection(*(set(index.get(t, {})) for t in terms)) if terms else set()
+          def score(d):                                            # TF-IDF
+              return sum(index[t][d] * math.log(len(docs) / len(index[t])) for t in terms)
+          return sorted(hits, key=lambda d: (-score(d), d))
+      print("cache:", search("cache"))
+      print("cache database:", search("cache database"))
+      print("postings for 'cache':", index["cache"])
+      ```
+
+      ```diagram
+      flowchart LR
+        DB[("Primary DB")] -->|"CDC / events"| IX["Indexer"]
+        IX --> ES[("Search cluster<br/>shards + replicas")]
+        U["Search box"] --> API["Search API"] --> ES
+        U --> AC["Autocomplete service<br/>(prefix → top suggestions)"]
+      ```
+
+      ```example
+      **Elasticsearch everywhere; GitHub's Blackbird; Google's suggestions.** Most companies run
+      **Elasticsearch/OpenSearch** (inverted indexes sharded and replicated across nodes) fed from their primary
+      database by change events. **GitHub** built its own engine, **Blackbird**, for searching code across hundreds of
+      millions of repositories because code needs exact substring and regex matching that general text search handles
+      poorly. **Autocomplete** (Google, Amazon) precomputes the top suggestions for each prefix from query logs so
+      each keystroke is a fast lookup, not a search.
+      ```
+
+      ```recognize
+      - The search index is a **secondary, eventually consistent** copy — rebuildable from the source of truth.
+      - Autocomplete: a **trie** or a prefix → top-k map, built offline from popular queries, cached at the edge,
+        filtered for safety, personalised lightly.
+      - Shard search by document; each query fans out to all shards and merges top results.
+      ```
+
+      ```check
+      Q: Product search must reflect price changes within a few seconds, but the source of truth is PostgreSQL. Typical design?
+      - Query PostgreSQL with LIKE '%term%'
+      * Stream changes (CDC/events) from PostgreSQL into Elasticsearch, accepting brief lag
+      - Write to Elasticsearch only
+      - Rebuild the index once a month
+      > The search index is a derived, near-real-time view.
+      ```
+
+    quiz:
+      - q: "An inverted index maps..."
+        options: ["Documents to terms", "Terms to the documents containing them", "Users to sessions", "Keys to servers"]
+        answer: 1
+        explain: "Postings lists."
+      - q: "Tokenisation does..."
+        options: ["Encryption", "Splitting text into terms and normalising them", "Sharding", "Ranking"]
+        answer: 1
+        explain: "Text → terms."
+      - q: "In TF-IDF, rare terms..."
+        options: ["Score lower", "Score higher (more informative)", "Are ignored", "Score the same"]
+        answer: 1
+        explain: "Inverse document frequency."
+      - q: "BM25 is..."
+        options: ["A database", "A ranking function widely used by search engines", "A hash", "A CDN"]
+        answer: 1
+        explain: "Improved TF-IDF."
+      - q: "A multi-word AND query intersects..."
+        options: ["Documents' sizes", "The postings lists of each term", "Shards", "Caches"]
+        answer: 1
+        explain: "Common documents."
+      - q: "Search indexes are usually..."
+        options: ["The source of truth", "Derived, eventually consistent copies of the primary data", "Caches only", "Write-only"]
+        answer: 1
+        explain: "Rebuildable."
+      - q: "Autocomplete is typically served from..."
+        options: ["Full search per keystroke", "Precomputed prefix → top suggestions", "The primary DB", "DNS"]
+        answer: 1
+        explain: "Fast lookups."
+      - q: "GitHub built Blackbird because..."
+        options: ["Elasticsearch is paid", "Code search needs exact substring/regex matching at huge scale", "To store repos", "For CI"]
+        answer: 1
+        explain: "Specialised needs."
+      - q: "A search query across a sharded index..."
+        options: ["Hits one shard", "Fans out to shards and merges top results", "Needs 2PC", "Uses quorums"]
+        answer: 1
+        explain: "Scatter-gather."
+      - q: "Stemming turns 'running' into..."
+        options: ["'runn'", "'run'", "'running'", "'ran'"]
+        answer: 1
+        explain: "Root form."
+
+  - slug: geospatial
+    title: "Geospatial Indexes: Geohash, Quadtrees & H3"
+    summary: Turning 2-D locations into searchable keys, nearby queries, edge cases at cell borders, and how ride-hailing and maps use them.
+    minutes: 22
+    content: |
+      # Geospatial indexes 📍
+
+      ```definition
+      "Find drivers within 2 km" can't use a normal index on latitude and longitude efficiently. **Spatial
+      indexes** map 2-D space to cells: **geohash** interleaves lat/lon bits into a base32 string where **shared
+      prefixes mean nearby** cells; **quadtrees** recursively split dense areas into four; Google's **S2** and
+      Uber's **H3** use hierarchical cells on a sphere (H3 uses hexagons, which have uniform neighbour distances).
+      ```
+
+      ```python-run
+      import math
+      BASE32 = "0123456789bcdefghjkmnpqrstuvwxyz"
+      def geohash(lat, lon, precision=7):
+          lat_r, lon_r, bits, out, even = [-90.0, 90.0], [-180.0, 180.0], [], "", True
+          while len(out) < precision:
+              r, v = (lon_r, lon) if even else (lat_r, lat)
+              mid = (r[0] + r[1]) / 2
+              if v >= mid: bits.append(1); r[0] = mid
+              else: bits.append(0); r[1] = mid
+              even = not even
+              if len(bits) == 5:
+                  out += BASE32[int("".join(map(str, bits)), 2)]; bits = []
+          return out
+
+      def haversine_km(a, b):
+          (la1, lo1), (la2, lo2) = [(math.radians(x), math.radians(y)) for x, y in (a, b)]
+          h = math.sin((la2 - la1) / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
+          return 2 * 6371 * math.asin(math.sqrt(h))
+
+      places = {"rider": (12.9716, 77.5946), "driver A": (12.9750, 77.5990), "driver B": (12.9352, 77.6245), "driver C": (13.0827, 80.2707)}
+      for name, p in places.items():
+          print(f"{name:9} {geohash(*p)}  {haversine_km(places['rider'], p):7.2f} km")
+      print("→ nearby points share a geohash prefix; check the 8 neighbouring cells to catch border cases")
+      ```
+
+      | Geohash length | Cell size (approx.) | Use |
+      |---|---|---|
+      | 4 | ~39 km × 20 km | city region |
+      | 5 | ~4.9 km × 4.9 km | neighbourhood |
+      | 6 | ~1.2 km × 0.6 km | "nearby" searches |
+      | 7 | ~153 m × 153 m | street level |
+
+      ```example
+      **Uber's H3 and "nearby" everywhere.** Uber open-sourced **H3**, a hexagonal grid: supply (drivers) and demand
+      (riders) are counted per hexagon to compute **surge pricing** and match riders to nearby drivers — hexagons
+      make "the ring of neighbours" uniform. **Yelp**, **Google Maps** and food-delivery apps answer "restaurants near
+      me" with spatial indexes (geohash prefixes in a key-value store, quadtrees in memory, or PostGIS/Elasticsearch
+      geo queries), then sort the small candidate set by exact distance.
+      ```
+
+      ```warning
+      Two points a few metres apart can sit on opposite sides of a cell border with completely different geohashes.
+      Always search the target cell **and its neighbours**, then filter by real distance.
+      ```
+
+      ```check
+      Q: Driver locations update every 4 seconds for millions of drivers; you need "drivers within 3 km of a rider". Good approach?
+      - SQL query computing distance to every driver
+      * Keep drivers in memory keyed by geohash/H3 cell; query the rider's cell plus neighbours, then sort by distance
+      - Store locations in a CDN
+      - A Bloom filter of drivers
+      > Cell lookups shrink the candidate set; exact distance ranks it.
+      ```
+
+    quiz:
+      - q: "A geohash encodes..."
+        options: ["An address", "A lat/lon cell as a base32 string", "A user id", "A distance"]
+        answer: 1
+        explain: "Interleaved bits."
+      - q: "Shared geohash prefixes generally mean..."
+        options: ["Same country only", "The points are in nearby cells", "Same user", "Nothing"]
+        answer: 1
+        explain: "Prefix = containing cell."
+      - q: "Longer geohashes represent..."
+        options: ["Bigger cells", "Smaller, more precise cells", "Different planets", "Time"]
+        answer: 1
+        explain: "More bits."
+      - q: "Why search neighbouring cells too?"
+        options: ["Speed", "Nearby points may fall across a cell border", "Security", "Caching"]
+        answer: 1
+        explain: "Border effect."
+      - q: "A quadtree..."
+        options: ["Splits space into four children recursively where points are dense", "Is a hash", "Is a queue", "Stores time series"]
+        answer: 0
+        explain: "Adaptive."
+      - q: "Uber's H3 uses..."
+        options: ["Squares", "Hexagons", "Triangles", "Circles"]
+        answer: 1
+        explain: "Uniform neighbours."
+      - q: "Haversine computes..."
+        options: ["Geohashes", "Great-circle distance between two lat/lon points", "Travel time", "Elevation"]
+        answer: 1
+        explain: "Distance on a sphere."
+      - q: "Surge pricing uses spatial cells to..."
+        options: ["Encrypt locations", "Compare supply and demand per area", "Store payments", "Route DNS"]
+        answer: 1
+        explain: "Per-cell counts."
+      - q: "A typical nearby query flow..."
+        options: ["Scan all points", "Cell lookup → candidates → exact distance filter/sort", "Random sampling", "Full-text search"]
+        answer: 1
+        explain: "Coarse then fine."
+      - q: "A geohash of length 6 is roughly..."
+        options: ["Continent-sized", "About 1 km", "1 metre", "100 km"]
+        answer: 1
+        explain: "~1.2 × 0.6 km."
+
+  - slug: notifications-scheduling
+    title: "Notifications & Job Scheduling"
+    summary: Multi-channel notification systems (push, email, SMS), preferences, dedupe and rate limits, plus delayed jobs and distributed cron.
+    minutes: 20
+    content: |
+      # Notifications & job scheduling 🔔
+
+      ```definition
+      A **notification system** turns events ("your order shipped") into messages over channels — mobile push
+      (Apple **APNs**, Google **FCM**), email, SMS, in-app — respecting **user preferences**, **quiet hours**,
+      **deduplication** and **rate limits**, with retries and delivery tracking. A **job scheduler** runs work
+      **later** (send a reminder in 24 h) or **periodically** (nightly reports) reliably across many machines — exactly
+      once per schedule slot, surviving restarts.
+      ```
+
+      ```diagram
+      flowchart LR
+        E["Events: OrderShipped, NewFollower…"] --> NS["Notification service<br/>templates · preferences · dedupe · rate limits"]
+        NS --> Q1[["push queue"]] --> APNs["APNs / FCM"]
+        NS --> Q2[["email queue"]] --> SES["Email provider"]
+        NS --> Q3[["sms queue"]] --> SMS["SMS provider"]
+        APNs & SES & SMS -->|"delivery receipts"| T[("Tracking DB")]
+      ```
+
+      | Concern | Design |
+      |---|---|
+      | user preferences | per user × category × channel opt-in; quiet hours by time zone |
+      | duplicates | idempotency key per (event, user, channel) |
+      | spam | per-user rate limits, digesting ("5 new likes") |
+      | provider failures | per-channel queues, retries with backoff, fallback providers |
+      | scheduled sends | delay queues / a scheduler storing `run_at`, polled by workers with leases |
+      | distributed cron | one leader (lease/lock) fires each tick; jobs are idempotent |
+
+      ```example
+      **Push at scale.** Apps don't talk to phones directly: they send to **APNs** (Apple) or **FCM** (Google), which
+      maintain the persistent connections to devices. Large apps send hundreds of millions of notifications a day
+      through per-channel queues so an email-provider outage never delays push. LinkedIn, Facebook and others **batch**
+      ("digest") low-priority notifications and rank them, because too many pings make users disable notifications
+      entirely.
+      ```
+
+      ```recognize
+      Scheduling "send at 9 a.m. in each user's time zone" → store jobs with `run_at` (UTC), index by it, let workers
+      claim due jobs with a lease (`UPDATE … SET claimed_by = me WHERE id = ? AND claimed_by IS NULL`), and make the
+      job idempotent so a retry after a crash doesn't double-send.
+      ```
+
+      ```check
+      Q: A nightly billing job must run once per night even though the scheduler runs on 3 machines for availability. How?
+      - Run cron on all 3 machines
+      * Use leader election/a lock so one instance fires it, and make the job idempotent per billing date
+      - Run it on whichever machine is fastest
+      - Use a CDN
+      > Single trigger + idempotency = effectively once.
+      ```
+
+    quiz:
+      - q: "Mobile push notifications are delivered via..."
+        options: ["Direct TCP to phones", "Platform services like APNs and FCM", "Email", "DNS"]
+        answer: 1
+        explain: "OS push services."
+      - q: "Separate queues per channel ensure..."
+        options: ["Lower cost", "One provider's outage doesn't block other channels", "Ordering", "Encryption"]
+        answer: 1
+        explain: "Isolation."
+      - q: "Digest notifications help by..."
+        options: ["Sending more", "Grouping low-priority events to avoid spamming users", "Encrypting", "Speeding delivery"]
+        answer: 1
+        explain: "Less noise."
+      - q: "Deduplicating notifications uses..."
+        options: ["Random IDs", "An idempotency key per event/user/channel", "Bigger queues", "Caching templates"]
+        answer: 1
+        explain: "Avoid double sends."
+      - q: "Quiet hours require knowing..."
+        options: ["The server time zone", "The user's time zone", "UTC only", "The provider"]
+        answer: 1
+        explain: "Local time."
+      - q: "Running cron on every replica causes..."
+        options: ["Nothing", "The job running multiple times", "Faster jobs", "Fewer errors"]
+        answer: 1
+        explain: "Duplicates."
+      - q: "Workers claim due jobs safely with..."
+        options: ["Reading all rows", "An atomic conditional update or lease", "Random sleeps", "Global variables"]
+        answer: 1
+        explain: "No double claims."
+      - q: "Scheduled jobs should store run_at in..."
+        options: ["Local time strings", "UTC timestamps", "Cron syntax only", "Cookies"]
+        answer: 1
+        explain: "Unambiguous."
+      - q: "Delivery receipts from providers are used to..."
+        options: ["Nothing", "Track delivery, retries and bounces", "Encrypt messages", "Rate limit"]
+        answer: 1
+        explain: "Observability."
+      - q: "Too many notifications typically lead to..."
+        options: ["More engagement forever", "Users disabling notifications", "Lower costs", "Faster apps"]
+        answer: 1
+        explain: "Respect attention."
+
+  - slug: media-pipelines
+    title: "Media Pipelines: Upload, Transcode, Stream"
+    summary: Resumable uploads, transcoding into renditions, adaptive bitrate streaming (HLS/DASH), thumbnails, and CDN delivery.
+    minutes: 20
+    content: |
+      # Media pipelines 🎬
+
+      ```definition
+      Video platforms turn one upload into many outputs. The file is **uploaded** (resumable, directly to object
+      storage), **transcoded** into several **renditions** (resolutions and bitrates) and **segmented** into small
+      chunks with a playlist (**HLS** or **DASH**). Players use **adaptive bitrate (ABR)** streaming — switching
+      between renditions segment by segment based on measured bandwidth — and segments are served from **CDNs**.
+      ```
+
+      ```diagram
+      flowchart LR
+        U["Creator"] -->|"resumable upload"| S3[("Object storage: original")]
+        S3 -->|"event"| Q[["transcode jobs"]]
+        Q --> W1["Worker: 1080p"] & W2["Worker: 720p"] & W3["Worker: 360p"] & TH["Thumbnails"]
+        W1 & W2 & W3 --> OUT[("Segments + HLS/DASH playlists")]
+        OUT --> CDN["CDN"] --> P["Player (ABR switching)"]
+      ```
+
+      ```python-run
+      # Adaptive bitrate: pick the best rendition that fits measured bandwidth (with a safety margin)
+      renditions = {"240p": 0.4, "360p": 0.8, "480p": 1.4, "720p": 2.8, "1080p": 5.0}   # Mbps
+      def choose(bandwidth_mbps, margin=0.8):
+          fit = [r for r, need in renditions.items() if need <= bandwidth_mbps * margin]
+          return fit[-1] if fit else "240p"
+      for bw in (0.6, 1.5, 4.0, 3.2, 12.0, 0.9):
+          print(f"bandwidth {bw:4.1f} Mbps → stream {choose(bw)}")
+      ```
+
+      ```example
+      **YouTube and Netflix.** YouTube receives hundreds of hours of video every minute; each upload fans out into
+      parallel transcoding jobs (split by segment for speed) producing many renditions and codecs. **Netflix**
+      introduced **per-title encoding**: instead of one bitrate ladder for everything, each title (a cartoon vs an
+      action film) gets its own ladder based on its complexity — saving bandwidth at the same visual quality — and
+      the results are pre-positioned on Open Connect appliances near viewers.
+      ```
+
+      ```recognize
+      - Parallelise transcoding by splitting videos into chunks (GOP-aligned segments) → many workers.
+      - Status machine for each upload: `uploaded → processing → ready | failed`, shown to the creator.
+      - Popular content: pre-warm CDNs; long tail: pull from origin on demand.
+      - Store originals in cheaper tiers once renditions exist, but keep them for re-encoding with better codecs later.
+      ```
+
+      ```check
+      Q: Viewers on trains get constant buffering at 1080p. What does adaptive bitrate streaming do?
+      - Keeps 1080p and buffers more
+      * Switches segment-by-segment to a lower rendition that fits the measured bandwidth
+      - Downloads the whole file first
+      - Uses UDP only
+      > Quality adapts so playback continues.
+      ```
+
+    quiz:
+      - q: "Transcoding produces..."
+        options: ["One file", "Multiple renditions at different resolutions/bitrates", "Thumbnails only", "Subtitles"]
+        answer: 1
+        explain: "Bitrate ladder."
+      - q: "HLS and DASH deliver video as..."
+        options: ["One big file", "Small segments described by playlists", "WebSocket frames", "Images"]
+        answer: 1
+        explain: "Segmented streaming."
+      - q: "Adaptive bitrate streaming..."
+        options: ["Fixes quality", "Switches renditions based on bandwidth", "Needs UDP", "Disables CDNs"]
+        answer: 1
+        explain: "Client-side switching."
+      - q: "Uploads of large videos should go..."
+        options: ["Through app servers", "Directly to object storage with resumable/multipart uploads", "Into the DB", "Over email"]
+        answer: 1
+        explain: "Presigned + multipart."
+      - q: "Transcoding is sped up by..."
+        options: ["One huge machine", "Splitting the video into chunks processed in parallel", "Lower resolution only", "Skipping audio"]
+        answer: 1
+        explain: "Parallel workers."
+      - q: "Netflix per-title encoding means..."
+        options: ["One ladder for all", "A bitrate ladder tuned to each title's complexity", "No encoding", "Only 4K"]
+        answer: 1
+        explain: "Content-aware."
+      - q: "Video segments are delivered mostly from..."
+        options: ["The origin database", "CDNs/edge appliances", "App servers", "Users' peers only"]
+        answer: 1
+        explain: "Edge."
+      - q: "Keeping the original upload allows..."
+        options: ["Nothing", "Re-encoding later with better codecs", "Faster playback", "Smaller CDN"]
+        answer: 1
+        explain: "Future-proof."
+      - q: "An upload's lifecycle is best modelled as..."
+        options: ["A boolean", "A status state machine (uploaded → processing → ready/failed)", "A log line", "A cache key"]
+        answer: 1
+        explain: "Track progress."
+      - q: "A safety margin in ABR selection avoids..."
+        options: ["High quality", "Choosing a rendition that the bandwidth can barely sustain (rebuffering)", "CDN usage", "Encoding"]
+        answer: 1
+        explain: "Headroom."
+
+project:
+  title: Building Blocks Lab
+  summary: Implement a Snowflake ID generator and parser, base62, a Bloom filter with optimal sizing, a count-min sketch, an inverted index with ranking, and geohash + haversine nearby search.
+  deliverable: Upload `building_blocks.py`.
+  entrypoint: building_blocks.py
+  pass_mark: 70
+  starter: |
+    """Building Blocks Lab — implement every function/class."""
+    import hashlib
+    import math
+    import re
+    import time
+    from collections import Counter, defaultdict
+    from typing import Callable
+
+    TWITTER_EPOCH = 1288834974657
+    BASE62 = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    GEOHASH32 = "0123456789bcdefghjkmnpqrstuvwxyz"
+
+
+    class ClockMovedBackwards(Exception):
+        pass
+
+
+    class Snowflake:
+        """64-bit IDs: ((ms - epoch) << 22) | (machine_id << 12) | sequence.
+        Within the same millisecond the sequence increments (0..4095); when it would exceed 4095, keep calling
+        clock_ms() until the millisecond changes and restart the sequence at 0. A new millisecond resets the
+        sequence to 0. If clock_ms() returns a value smaller than the last one used, raise ClockMovedBackwards.
+        ValueError unless 0 <= machine_id < 1024."""
+
+        def __init__(self, machine_id: int, clock_ms: Callable[[], int] = lambda: time.time_ns() // 1_000_000,
+                     epoch: int = TWITTER_EPOCH):
+            raise NotImplementedError
+
+        def next_id(self) -> int: raise NotImplementedError
+
+
+    def parse_snowflake(snowflake_id: int, epoch: int = TWITTER_EPOCH) -> tuple[int, int, int]:
+        """(timestamp_ms, machine_id, sequence)."""
+        raise NotImplementedError
+
+
+    def base62_encode(n: int) -> str:
+        """0 -> '0'. ValueError for negative numbers."""
+        raise NotImplementedError
+
+
+    def base62_decode(s: str) -> int:
+        """ValueError for an empty string or characters outside BASE62."""
+        raise NotImplementedError
+
+
+    def bloom_parameters(n: int, false_positive_rate: float) -> tuple[int, int]:
+        """(m bits, k hashes): m = ceil(-n * ln(p) / ln(2)**2); k = max(1, round(m / n * ln(2)))."""
+        raise NotImplementedError
+
+
+    class BloomFilter:
+        """Bit positions via double hashing: d = sha256(item.encode()).digest(); h1 = int.from_bytes(d[:8], 'big');
+        h2 = int.from_bytes(d[8:16], 'big') | 1; positions = [(h1 + i * h2) % m for i in range(k)]."""
+
+        def __init__(self, m: int, k: int):
+            raise NotImplementedError
+
+        def add(self, item: str) -> None: raise NotImplementedError
+        def __contains__(self, item: str) -> bool: raise NotImplementedError
+
+        @property
+        def bits_set(self) -> int:
+            """How many bits are 1."""
+            raise NotImplementedError
+
+
+    class CountMinSketch:
+        """depth rows × width counters. Row i's column for item: int(sha256(f"{i}:{item}".encode()).hexdigest(), 16) % width.
+        add() increments one counter per row; estimate() returns the minimum across rows."""
+
+        def __init__(self, width: int, depth: int):
+            raise NotImplementedError
+
+        def add(self, item: str, count: int = 1) -> None: raise NotImplementedError
+        def estimate(self, item: str) -> int: raise NotImplementedError
+
+
+    class InvertedIndex:
+        """Terms are re.findall(r"[a-z0-9]+", text.lower())."""
+
+        def add(self, doc_id: int, text: str) -> None:
+            """Index (or re-index, replacing the old text of) a document."""
+            raise NotImplementedError
+
+        def search(self, query: str) -> list[int]:
+            """Doc ids containing ALL query terms, ranked by the total count of query terms in the document
+            (descending), ties by doc id ascending. Empty query → []."""
+            raise NotImplementedError
+
+        def remove(self, doc_id: int) -> None:
+            raise NotImplementedError
+
+
+    def geohash_encode(lat: float, lon: float, precision: int = 9) -> str:
+        """Standard geohash: alternately bisect longitude (first) and latitude; bit 1 when the value >= midpoint;
+        every 5 bits → one GEOHASH32 character."""
+        raise NotImplementedError
+
+
+    def haversine_km(a: tuple[float, float], b: tuple[float, float]) -> float:
+        """Great-circle distance with Earth radius 6371 km."""
+        raise NotImplementedError
+
+
+    def nearby(origin: tuple[float, float], places: dict[str, tuple[float, float]], radius_km: float) -> list[str]:
+        """Names within radius_km of origin, sorted by distance (ties by name)."""
+        raise NotImplementedError
+  brief: |
+    ## 🧱 The mission
+
+    Implement the specialised parts behind tweet IDs, short links, LSM-tree reads, trending topics, search boxes and
+    "drivers near you":
+
+    ```python
+    gen = Snowflake(machine_id=7); i = gen.next_id(); parse_snowflake(i)   # (ms, 7, seq)
+    base62_encode(1_000_000_000)            # '15FTGg'
+    bf = BloomFilter(*bloom_parameters(10_000, 0.01)); bf.add("ana"); "ana" in bf
+    idx = InvertedIndex(); idx.add(1, "Redis cache"); idx.search("cache")
+    geohash_encode(57.64911, 10.40744, 11)  # 'u4pruydqqvj'
+    ```
+
+    Pass mark **70**.
+  criteria:
+    - id: snowflake
+      title: "Snowflake IDs: layout, sequence, overflow and clock safety"
+      type: unit
+      category: IDs
+      points: 25
+      tests: |
+        import pytest
+        from building_blocks import Snowflake, parse_snowflake, ClockMovedBackwards, TWITTER_EPOCH
+        class Clock:
+            def __init__(self, values): self.values = list(values)
+            def __call__(self): return self.values.pop(0) if len(self.values) > 1 else self.values[0]
+        def test_layout():
+            t = TWITTER_EPOCH + 1_000
+            g = Snowflake(5, Clock([t, t, t + 1]))
+            a, b, c = g.next_id(), g.next_id(), g.next_id()
+            assert a == (1_000 << 22) | (5 << 12) | 0 and b == a + 1
+            assert parse_snowflake(c) == (t + 1, 5, 0) and a < b < c
+        def test_overflow_waits():
+            t = TWITTER_EPOCH + 50
+            g = Snowflake(1, Clock([t] * 4097 + [t, t, t + 1]))
+            ids = [g.next_id() for _ in range(4097)]
+            assert parse_snowflake(ids[4095]) == (t, 1, 4095) and parse_snowflake(ids[4096]) == (t + 1, 1, 0)
+            assert len(set(ids)) == 4097
+        def test_backwards_and_validation():
+            g = Snowflake(2, Clock([TWITTER_EPOCH + 10, TWITTER_EPOCH + 9]))
+            g.next_id()
+            with pytest.raises(ClockMovedBackwards): g.next_id()
+            for bad in (-1, 1024):
+                with pytest.raises(ValueError): Snowflake(bad)
+        def test_real_clock_unique():
+            g = Snowflake(3)
+            ids = [g.next_id() for _ in range(20_000)]
+            assert len(set(ids)) == 20_000 and ids == sorted(ids)
+    - id: base62
+      title: "base62 encode/decode"
+      type: unit
+      category: IDs
+      points: 10
+      tests: |
+        import pytest
+        from building_blocks import base62_encode, base62_decode
+        def test_base62():
+            assert base62_encode(0) == "0" and base62_encode(61) == "Z" and base62_encode(62) == "10"
+            assert base62_encode(1_000_000_000) == "15FTGg"
+            for n in (1, 3843, 3844, 2 ** 63 - 1, 56_800_235_583):
+                assert base62_decode(base62_encode(n)) == n
+            assert base62_encode(62 ** 7 - 1) == "Z" * 7
+            with pytest.raises(ValueError): base62_encode(-1)
+            for bad in ("", "abc-", "ä"):
+                with pytest.raises(ValueError): base62_decode(bad)
+    - id: bloom
+      title: "Bloom filter sizing, membership and false-positive rate"
+      type: unit
+      category: Probabilistic
+      points: 20
+      tests: |
+        import hashlib
+        from building_blocks import BloomFilter, bloom_parameters
+        def test_params():
+            assert bloom_parameters(10_000, 0.01) == (95851, 7)
+            assert bloom_parameters(1_000, 0.001) == (14378, 10)
+        def test_positions():
+            bf = BloomFilter(1000, 3); bf.add("hello")
+            d = hashlib.sha256(b"hello").digest()
+            h1, h2 = int.from_bytes(d[:8], "big"), int.from_bytes(d[8:16], "big") | 1
+            assert bf.bits_set == len({(h1 + i * h2) % 1000 for i in range(3)})
+        def test_membership():
+            m, k = bloom_parameters(5_000, 0.01)
+            bf = BloomFilter(m, k)
+            for i in range(5_000): bf.add(f"user{i}")
+            assert all(f"user{i}" in bf for i in range(5_000))
+            fp = sum(f"stranger{i}" in bf for i in range(20_000)) / 20_000
+            assert fp < 0.02
+            assert "anything" not in BloomFilter(100, 3)
+    - id: cms
+      title: "Count-min sketch never underestimates"
+      type: unit
+      category: Probabilistic
+      points: 10
+      tests: |
+        import random
+        from collections import Counter
+        from building_blocks import CountMinSketch
+        def test_cms():
+            rng = random.Random(3)
+            words = [f"tag{int(rng.paretovariate(1.2))}" for _ in range(20_000)]
+            true = Counter(words)
+            s = CountMinSketch(width=2000, depth=5)
+            for w in words: s.add(w)
+            s.add("bulk", 50)
+            assert all(s.estimate(w) >= c for w, c in true.items())
+            assert s.estimate("bulk") >= 50
+            top = true.most_common(1)[0]
+            assert s.estimate(top[0]) <= top[1] + 40
+            assert CountMinSketch(10, 2).estimate("never") == 0
+    - id: index
+      title: "Inverted index search, ranking and updates"
+      type: unit
+      category: Search
+      points: 15
+      tests: |
+        from building_blocks import InvertedIndex
+        def test_index():
+            idx = InvertedIndex()
+            idx.add(1, "Redis is an in-memory cache. Cache all the things!")
+            idx.add(2, "Use a cache in front of the database")
+            idx.add(3, "Kafka is a distributed log")
+            assert idx.search("cache") == [1, 2]
+            assert idx.search("CACHE database") == [2]
+            assert idx.search("kafka redis") == [] and idx.search("") == [] and idx.search("unknownword") == []
+            idx.add(4, "cache cache cache")
+            assert idx.search("cache") == [4, 1, 2]
+            idx.add(1, "now about kafka")
+            assert idx.search("cache") == [4, 2] and idx.search("kafka") == [1, 3]
+            idx.remove(4)
+            assert idx.search("cache") == [2]
+    - id: geo
+      title: "Geohash, haversine and nearby search"
+      type: unit
+      category: Geospatial
+      points: 20
+      tests: |
+        import pytest
+        from building_blocks import geohash_encode, haversine_km, nearby
+        def test_geohash():
+            assert geohash_encode(57.64911, 10.40744, 11) == "u4pruydqqvj"
+            assert geohash_encode(37.7749, -122.4194, 5) == "9q8yy"
+            assert geohash_encode(-33.8688, 151.2093, 6) == "r3gx2f"
+            a, b = geohash_encode(12.9716, 77.5946, 6), geohash_encode(12.9750, 77.5990, 6)
+            assert a[:4] == b[:4]
+        def test_distance():
+            assert haversine_km((0, 0), (0, 1)) == pytest.approx(111.19, rel=1e-3)
+            assert haversine_km((51.5074, -0.1278), (48.8566, 2.3522)) == pytest.approx(343.6, rel=5e-3)
+            assert haversine_km((10, 10), (10, 10)) == 0
+        def test_nearby():
+            places = {"a": (12.9750, 77.5990), "b": (12.9352, 77.6245), "c": (13.0827, 80.2707), "d": (12.9716, 77.5947)}
+            assert nearby((12.9716, 77.5946), places, 1.0) == ["d", "a"]
+            assert nearby((12.9716, 77.5946), places, 10) == ["d", "a", "b"]
+            assert nearby((0, 0), places, 5) == []

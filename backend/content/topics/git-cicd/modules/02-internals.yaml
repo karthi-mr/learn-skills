@@ -1,0 +1,610 @@
+slug: internals
+title: "How Git Works Inside"
+subtitle: The object database (blobs, trees, commits, tags), content addressing with SHA-1/SHA-256, the .git directory, refs and HEAD, building a commit by hand with plumbing commands, and packfiles, gc and integrity checks
+icon: cpu
+color: "#eab308"
+description: >
+  Git is a tiny, elegant content-addressed database with a version-control user interface on top. Once you see the
+  four object types and how refs point at them, every "scary" command — reset, rebase, detached HEAD, reflog —
+  becomes obvious. You'll even build a commit by hand without `git commit`.
+outcomes:
+  - Describe blobs, trees, commits and annotated tags and how they link
+  - Compute a blob's object id yourself
+  - Navigate the .git directory — objects, refs, HEAD, index, packs
+  - Explain branches as movable pointers and what "detached HEAD" means
+  - Build a commit with plumbing commands (write-tree, commit-tree, update-ref)
+
+sections:
+  - slug: objects
+    title: "The Object Database: Blobs, Trees, Commits, Tags"
+    summary: Four object types, content addressing, why identical files are stored once, and the SHA-1 → SHA-256 transition.
+    minutes: 22
+    content: |
+      # The object database 🧱
+
+      ```definition
+      Everything Git stores is an **object** named by the hash of its content:
+      - **blob** — the bytes of one file (no name, no permissions);
+      - **tree** — a directory listing: names + modes pointing to blobs and sub-trees;
+      - **commit** — a pointer to one **root tree** plus parent commit(s), author, committer and message;
+      - **annotated tag** — a named, signed-or-not pointer to an object (usually a release commit).
+      Because the id *is* the hash, identical content is stored **once**, and any change produces a new id.
+      ```
+
+      ```diagram
+      flowchart LR
+        C2["commit b7e…<br/>'fix: tax'"] -->|parent| C1["commit 4a1…<br/>'init'"]
+        C2 --> T2["tree (root)"]
+        C1 --> T1["tree (root)"]
+        T2 --> B1["blob README"]
+        T1 --> B1
+        T2 --> B3["blob tax.py v2"]
+        T1 --> B2["blob tax.py v1"]
+        T2 --> S["tree src/"]
+        T1 --> S
+      ```
+
+      ```bash-run
+      git init -q demo && cd demo
+      echo "TAX = 0.18" > tax.py && echo "# Demo" > README.md
+      git add . && git commit -qm "init"
+      echo "--- the commit object ---";   git cat-file -p HEAD
+      echo "--- its root tree ---";       git cat-file -p 'HEAD^{tree}'
+      echo "--- a blob ---";              git cat-file -p HEAD:tax.py
+      echo "--- types ---"; for r in HEAD 'HEAD^{tree}' HEAD:tax.py; do printf '%-12s %s\n' "$r" "$(git cat-file -t "$r")"; done
+      echo "--- same content => same id, even in another file ---"
+      echo "TAX = 0.18" > copy.py; git hash-object tax.py copy.py
+      ```
+
+      ```example
+      **Why Git can check out years-old releases instantly.** Each commit points at a complete tree, and unchanged files
+      are shared blobs, so a 10-year history of the Linux kernel (over a million commits) is only a few gigabytes. The
+      same content-addressing idea powers Docker image layers, IPFS and Nix — identical data is stored and transferred
+      once.
+      ```
+
+      ```recognize
+      SHA-1 collisions became practical in 2017 (Google's SHAttered). Git added collision detection
+      (`sha1collisiondetection`) and now supports **SHA-256 repositories** (`git init --object-format=sha256`), though
+      most hosts still use SHA-1 ids by default.
+      ```
+
+      ```check
+      Q: Where is a file's *name* stored in Git?
+      - In the blob
+      * In the tree that points to the blob
+      - In the commit message
+      - In the index only
+      > Blobs are pure content; trees hold names and modes.
+      ```
+
+    quiz:
+      - q: "A blob stores..."
+        options: ["File name and content", "Only file content", "A directory", "A commit message"]
+        answer: 1
+        explain: "Names live in trees."
+      - q: "A tree stores..."
+        options: ["File contents", "Names and modes pointing to blobs and sub-trees", "Commits", "Branches"]
+        answer: 1
+        explain: "A directory listing."
+      - q: "A commit points to..."
+        options: ["Every blob directly", "One root tree, parent(s) and metadata", "Only a diff", "A branch"]
+        answer: 1
+        explain: "Snapshot + ancestry."
+      - q: "Two files with identical content in different folders are stored as..."
+        options: ["Two blobs", "One blob", "A diff", "A tag"]
+        answer: 1
+        explain: "Content addressing."
+      - q: "`git cat-file -p <id>` ..."
+        options: ["Deletes an object", "Pretty-prints an object", "Hashes a file", "Packs objects"]
+        answer: 1
+        explain: "Inspect."
+      - q: "`git cat-file -t <id>` prints..."
+        options: ["Size", "The object type", "Author", "Date"]
+        answer: 1
+        explain: "Type."
+      - q: "`HEAD:tax.py` refers to..."
+        options: ["A branch", "The blob of tax.py in HEAD's tree", "A tag", "The index"]
+        answer: 1
+        explain: "rev:path syntax."
+      - q: "A merge commit has..."
+        options: ["No parents", "Two (or more) parents", "One parent", "No tree"]
+        answer: 1
+        explain: "Joins histories."
+      - q: "Annotated tags are..."
+        options: ["Just files", "Objects with tagger, date and message pointing at another object", "Branches", "Blobs"]
+        answer: 1
+        explain: "Release metadata."
+      - q: "Git's newer object format uses..."
+        options: ["MD5", "SHA-256", "CRC32", "Base64"]
+        answer: 1
+        explain: "--object-format=sha256."
+
+  - slug: hashing
+    title: "Content Addressing: Computing an Object ID"
+    summary: The "type size NUL content" header, computing a blob id with sha1sum, zlib-compressed loose objects, and why ids are tamper-evident.
+    minutes: 16
+    content: |
+      # Computing an object ID yourself 🔐
+
+      ```definition
+      A blob's id is `SHA-1("blob " + <size in bytes> + "\0" + <content>)`. Git compresses that same byte string with
+      zlib and stores it at `.git/objects/<first 2 hex>/<remaining 38 hex>` (a **loose object**). Commits include
+      their tree id and parent ids in the hashed text, so changing **anything** in history changes every later id —
+      history is **tamper-evident**, like a blockchain without the hype.
+      ```
+
+      ```bash-run
+      git init -q h && cd h
+      printf 'hello\n' > greet.txt
+      size=$(wc -c < greet.txt)
+      echo "by hand : $( { printf 'blob %d\0' "$size"; cat greet.txt; } | sha1sum | cut -d' ' -f1 )"
+      echo "git     : $(git hash-object greet.txt)"
+      id=$(git hash-object -w greet.txt)
+      echo "stored at .git/objects/${id:0:2}/${id:2}"
+      ls ".git/objects/${id:0:2}/"
+      ```
+
+      ```example
+      **Signed commits and supply-chain security.** Because a commit id covers its tree and parents, signing one commit
+      (GPG, SSH or Sigstore's gitsign) vouches for the entire snapshot and history beneath it. GitHub shows a
+      **Verified** badge, and projects like the Linux kernel and Kubernetes rely on signed tags for releases.
+      ```
+
+      ```check
+      Q: If someone edits a file in a commit from 2 years ago, what happens?
+      - Only that commit's id changes
+      * That commit and every descendant get new ids
+      - Nothing — ids are random
+      - Only the branch name changes
+      > Parents are part of each commit's hashed content.
+      ```
+
+    quiz:
+      - q: "A blob id hashes..."
+        options: ["The file name", "'blob <size>\\0' + content", "The path", "The timestamp"]
+        answer: 1
+        explain: "Header + content."
+      - q: "Loose objects are stored at..."
+        options: [".git/refs", ".git/objects/xx/yyyy…", ".git/HEAD", ".git/index"]
+        answer: 1
+        explain: "Fan-out by first 2 hex."
+      - q: "Loose objects are compressed with..."
+        options: ["gzip tar", "zlib", "Not compressed", "bzip2"]
+        answer: 1
+        explain: "zlib deflate."
+      - q: "`git hash-object -w file` ..."
+        options: ["Only prints the id", "Writes the blob into the object database and prints the id", "Commits", "Deletes"]
+        answer: 1
+        explain: "-w writes."
+      - q: "Why is Git history tamper-evident?"
+        options: ["Encryption", "Each commit's id depends on its parents' ids", "Passwords", "Backups"]
+        answer: 1
+        explain: "Hash chain."
+      - q: "Signing a commit vouches for..."
+        options: ["Only its message", "Its snapshot and history", "Only the author", "Nothing"]
+        answer: 1
+        explain: "Ids cover everything."
+      - q: "A short sha like `3f9a1c2` works because..."
+        options: ["Git ignores the rest", "It's a unique prefix in this repository", "It's a different hash", "Magic"]
+        answer: 1
+        explain: "Prefix lookup."
+      - q: "Changing one byte in a file produces..."
+        options: ["The same blob id", "A completely different blob id", "A partial id change", "No change"]
+        answer: 1
+        explain: "Avalanche effect."
+      - q: "`wc -c` gives the size in..."
+        options: ["Lines", "Bytes", "Words", "Characters always"]
+        answer: 1
+        explain: "Bytes."
+      - q: "gitsign signs commits using..."
+        options: ["MD5", "Sigstore keyless signing", "Passwords", "Tokens"]
+        answer: 1
+        explain: "Sigstore."
+
+  - slug: dot-git
+    title: "Inside the .git Directory"
+    summary: HEAD, refs/heads, refs/tags, refs/remotes, packed-refs, the index, config, hooks, and logs.
+    minutes: 16
+    content: |
+      # Inside `.git` 📁
+
+      | Path | Holds |
+      |---|---|
+      | `HEAD` | which branch you're on (`ref: refs/heads/main`) — or a raw sha when detached |
+      | `refs/heads/*` | one file per local branch containing a commit id |
+      | `refs/tags/*`, `refs/remotes/origin/*` | tags and remote-tracking branches |
+      | `packed-refs` | many refs packed into one file |
+      | `objects/` | loose objects + `pack/` files |
+      | `index` | the staging area (binary) |
+      | `config`, `hooks/`, `logs/` | repo config, hook scripts, reflogs |
+
+      ```bash-run
+      git init -q r && cd r
+      echo a > a && git add a && git commit -qm "one"
+      git switch -qc feature/login
+      echo "HEAD file       : $(cat .git/HEAD)"
+      echo "main branch file: $(cat .git/refs/heads/main)"
+      echo "rev-parse main  : $(git rev-parse main)"
+      git tag v1.0.0
+      echo "--- refs ---"; git for-each-ref --format='%(refname)  %(objectname:short)'
+      echo "--- staged files from the index ---"; git ls-files --stage
+      ```
+
+      ```definition
+      A **branch is just a file containing a commit id** — 41 bytes. Creating a branch is instant and free, which is
+      why Git encourages branching for everything. Never edit these files by hand; use `git update-ref` /
+      `git branch`, which also write the reflog.
+      ```
+
+      ```example
+      **Why `rm -rf .git` is the scariest command in software.** The working files survive, but the entire history,
+      every branch, stash and reflog lives in `.git`. Backup and migration tools (GitHub Importer, `git clone --mirror`)
+      copy exactly this directory's objects and refs.
+      ```
+
+      ```check
+      Q: What does `.git/refs/heads/main` contain?
+      - The whole branch history
+      * A single commit id
+      - A list of files
+      - The remote URL
+      > Branches are pointers.
+      ```
+
+    quiz:
+      - q: "`.git/HEAD` normally contains..."
+        options: ["A commit message", "ref: refs/heads/<branch>", "The remote URL", "The index"]
+        answer: 1
+        explain: "Symbolic ref."
+      - q: "A branch file contains..."
+        options: ["All commits", "One commit id", "File list", "Config"]
+        answer: 1
+        explain: "Pointer."
+      - q: "Remote-tracking branches live under..."
+        options: ["refs/heads", "refs/remotes/<remote>", "refs/tags", "objects"]
+        answer: 1
+        explain: "origin/main etc."
+      - q: "The staging area is stored in..."
+        options: [".git/index", ".git/HEAD", ".git/stage", ".git/config"]
+        answer: 0
+        explain: "Binary index file."
+      - q: "`git for-each-ref` ..."
+        options: ["Deletes refs", "Lists refs with custom formatting", "Pushes refs", "Creates refs"]
+        answer: 1
+        explain: "Scriptable listing."
+      - q: "packed-refs exists to..."
+        options: ["Encrypt refs", "Store many refs in one file efficiently", "Hold objects", "Hold hooks"]
+        answer: 1
+        explain: "Performance."
+      - q: "Creating a branch is cheap because..."
+        options: ["Files are copied lazily", "It only writes a small pointer", "It's done on the server", "It isn't"]
+        answer: 1
+        explain: "41 bytes."
+      - q: "`git ls-files --stage` shows..."
+        options: ["Commits", "Index entries with mode, blob id and path", "Branches", "Remotes"]
+        answer: 1
+        explain: "Index view."
+      - q: "Hook scripts live in..."
+        options: [".git/hooks", ".git/objects", ".git/refs", ".github"]
+        answer: 0
+        explain: "Local hooks dir."
+      - q: "Deleting .git ..."
+        options: ["Is harmless", "Destroys all history, branches and stashes", "Only removes config", "Resets the index"]
+        answer: 1
+        explain: "History lives there."
+
+  - slug: refs-head-plumbing
+    title: "Refs, HEAD, Detached HEAD & Plumbing"
+    summary: Porcelain vs plumbing, detached HEAD and how to rescue it, and building a commit with write-tree, commit-tree and update-ref.
+    minutes: 20
+    content: |
+      # Refs, HEAD & plumbing 🔧
+
+      ```definition
+      **HEAD** is "where you are": normally a pointer to a branch, which points to a commit. **Detached HEAD** means
+      HEAD points straight at a commit (after `git switch --detach <sha>` or checking out a tag): new commits aren't on
+      any branch and can be lost when you switch away — create a branch to keep them. **Porcelain** commands
+      (`commit`, `switch`) are for humans; **plumbing** (`write-tree`, `commit-tree`, `update-ref`, `rev-parse`) are
+      stable building blocks for scripts.
+      ```
+
+      ```bash-run
+      git init -q p && cd p
+      echo one > f && git add f && git commit -qm "first (porcelain)"
+      echo two > f && git add f
+      tree=$(git write-tree)                                   # snapshot the index as a tree
+      commit=$(echo "second (plumbing!)" | git commit-tree "$tree" -p HEAD)   # create the commit object
+      git update-ref refs/heads/main "$commit"                 # move the branch to it
+      git log --oneline
+      echo "--- detached HEAD ---"
+      git switch -q --detach HEAD~1 && echo "HEAD is $(git rev-parse --short HEAD), branch: '$(git branch --show-current)'"
+      git switch -q main
+      ```
+
+      ```diagram
+      flowchart LR
+        H["HEAD"] --> B["refs/heads/main"] --> C3["commit C3"] --> C2["C2"] --> C1["C1"]
+        D["HEAD (detached)"] -.-> C2
+      ```
+
+      ```example
+      **Plumbing in real tools.** GitHub's merge button, CI systems and tools like `git-filter-repo`, Gerrit and
+      Graphite are built on plumbing commands, because their output and behaviour are stable across Git versions.
+      GitHub's "create a commit via the API" endpoint mirrors exactly the blob → tree → commit → update ref sequence.
+      ```
+
+      ```check
+      Q: You made commits in detached HEAD state. How do you keep them?
+      - git switch main (they'll follow)
+      * git switch -c rescue-branch while still on them
+      - git stash
+      - They're automatically saved to main
+      > Give the commits a branch to live on.
+      ```
+
+    quiz:
+      - q: "Detached HEAD means HEAD points..."
+        options: ["To a branch", "Directly to a commit", "To the remote", "Nowhere"]
+        answer: 1
+        explain: "No branch."
+      - q: "How do you keep work made in detached HEAD?"
+        options: ["Nothing needed", "Create a branch at it", "git stash", "git revert"]
+        answer: 1
+        explain: "switch -c."
+      - q: "`git write-tree` ..."
+        options: ["Writes a tree object from the index", "Writes files to disk", "Creates a branch", "Pushes"]
+        answer: 0
+        explain: "Index → tree."
+      - q: "`git commit-tree <tree> -p <parent>` ..."
+        options: ["Moves the branch", "Creates a commit object and prints its id", "Checks out", "Merges"]
+        answer: 1
+        explain: "Doesn't move refs."
+      - q: "`git update-ref refs/heads/main <id>` ..."
+        options: ["Creates a tag", "Points the main branch at the commit", "Deletes main", "Pushes main"]
+        answer: 1
+        explain: "Move the pointer."
+      - q: "Plumbing commands are preferred in scripts because..."
+        options: ["They're faster to type", "Their output is stable", "They're newer", "They're colourful"]
+        answer: 1
+        explain: "Stable interface."
+      - q: "Checking out a tag directly puts you in..."
+        options: ["main", "Detached HEAD", "A new branch", "An error"]
+        answer: 1
+        explain: "Tags don't move."
+      - q: "`git rev-parse HEAD` ..."
+        options: ["Prints the full commit id HEAD points to", "Parses a file", "Reverts", "Shows the diff"]
+        answer: 0
+        explain: "Resolve a revision."
+      - q: "`git branch --show-current` in detached HEAD prints..."
+        options: ["main", "An empty line", "HEAD", "An error"]
+        answer: 1
+        explain: "No branch."
+      - q: "`git commit` is essentially..."
+        options: ["A single plumbing command", "write-tree + commit-tree + update-ref (plus hooks and reflog)", "push + pull", "stash + apply"]
+        answer: 1
+        explain: "Porcelain wrapper."
+
+  - slug: packs-gc
+    title: "Packfiles, Garbage Collection & Integrity"
+    summary: Delta compression in packfiles, git gc, unreachable objects, fsck, count-objects and maintenance at scale.
+    minutes: 14
+    content: |
+      # Packfiles, gc & integrity 📦
+
+      ```definition
+      Loose objects are periodically combined into **packfiles** where similar objects are stored as **deltas**
+      (this is where Git does diff-like compression). `git gc` packs objects and prunes **unreachable** ones (not
+      referenced by any branch, tag, stash or reflog entry — and older than the grace period). `git fsck` verifies
+      every object's hash and connectivity. `git maintenance start` schedules background upkeep on big repos.
+      ```
+
+      ```bash-run
+      git init -q big && cd big
+      for i in $(seq 1 30); do seq 1 200 > data.txt; echo "change $i" >> data.txt; git add data.txt; git commit -qm "c$i"; done
+      echo "--- before gc ---"; git count-objects -v | grep -E '^(count|in-pack|size-pack)'
+      git gc -q
+      echo "--- after gc ---";  git count-objects -v | grep -E '^(count|in-pack|size-pack)'
+      echo "--- objects by type ---"
+      git cat-file --batch-all-objects --batch-check='%(objecttype)' | sort | uniq -c
+      git fsck --no-progress && echo "fsck: repository is healthy"
+      ```
+
+      ```example
+      **Git at Microsoft scale.** The Windows repo has millions of files; Microsoft built VFS for Git and later
+      **Scalar** (now part of Git) — partial clone, sparse checkout, background `git maintenance` (prefetch,
+      commit-graph, incremental repack) — so `git status` stays fast. Those features are available to everyone with
+      `scalar register` or `git maintenance start` (Module 11).
+      ```
+
+      ```check
+      Q: Which command checks every object's integrity and connectivity?
+      - git gc
+      * git fsck
+      - git count-objects
+      - git prune
+      > fsck = file system check.
+      ```
+
+    quiz:
+      - q: "Packfiles store similar objects as..."
+        options: ["Full copies", "Deltas", "Zip entries", "Links"]
+        answer: 1
+        explain: "Delta compression."
+      - q: "`git gc` ..."
+        options: ["Deletes branches", "Packs objects and prunes old unreachable ones", "Pushes", "Rewrites history"]
+        answer: 1
+        explain: "Housekeeping."
+      - q: "An unreachable object is..."
+        options: ["Referenced by a branch", "Not referenced by any ref, stash or reflog", "In a pack", "Tagged"]
+        answer: 1
+        explain: "Garbage candidate."
+      - q: "`git fsck` ..."
+        options: ["Formats code", "Verifies object integrity and connectivity", "Fetches", "Sorts commits"]
+        answer: 1
+        explain: "Health check."
+      - q: "`git count-objects -v` reports..."
+        options: ["Authors", "Loose/packed object counts and sizes", "Branches", "Tags"]
+        answer: 1
+        explain: "Storage stats."
+      - q: "Why don't recently-unreferenced commits disappear immediately?"
+        options: ["Bug", "The reflog and a grace period keep them", "They're encrypted", "Servers keep them"]
+        answer: 1
+        explain: "Safety net."
+      - q: "`git maintenance start` ..."
+        options: ["Starts a server", "Schedules background optimisation tasks", "Starts CI", "Locks the repo"]
+        answer: 1
+        explain: "Large repos."
+      - q: "Scalar was created by..."
+        options: ["Google", "Microsoft", "Meta", "GitLab"]
+        answer: 1
+        explain: "For Windows-scale repos."
+      - q: "`git cat-file --batch-all-objects --batch-check` lets you..."
+        options: ["Delete objects", "List every object with its type/size", "Push objects", "Sign objects"]
+        answer: 1
+        explain: "Inventory."
+      - q: "Delta compression is why..."
+        options: ["Git stores diffs as commits", "Large histories stay small on disk", "Commits are slow", "Branches are expensive"]
+        answer: 1
+        explain: "Storage efficiency."
+
+project:
+  title: "Plumbing Explorer"
+  summary: Write plumbing.sh — inspect objects, compute blob ids by hand, list trees, count parents and objects, and build a commit without git commit.
+  deliverable: Upload `plumbing.sh`.
+  entrypoint: plumbing.sh
+  pass_mark: 70
+  starter: |
+    #!/usr/bin/env bash
+    # plumbing.sh — explore Git's object database. Usage: plumbing.sh <command> ...
+    #
+    #   type <dir> <rev>          Object type of <rev>: blob, tree, commit or tag.
+    #   hash <file>               The blob id Git would give <file> — computed BY HAND with sha1sum
+    #                             ("blob <size>\0<content>"); don't call git hash-object. Works outside a repo.
+    #   tree <dir> <rev>          Entries of the root tree of <rev>: "<type> <name>", one per line, in Git's order.
+    #   parents <dir> <rev>       Number of parents of commit <rev> (0 for a root commit).
+    #   objects <dir>             Four lines: "blob: N", "tree: N", "commit: N", "tag: N" — all objects in the repo.
+    #   make-commit <dir> <msg>   Commit the current index on the current branch using ONLY plumbing
+    #                             (write-tree, commit-tree, update-ref — not the porcelain commit command). Parent = HEAD
+    #                             (none if the branch has no commits yet). Print the new commit's full id.
+    set -euo pipefail
+
+    echo "TODO" >&2
+    exit 1
+  brief: |
+    ## 🔬 The mission
+
+    Prove you understand Git's internals by scripting them:
+
+    ```bash
+    ./plumbing.sh type . HEAD             # commit
+    ./plumbing.sh hash README.md          # ce013625030ba8dba906f756967f9e9ca394464a
+    ./plumbing.sh tree . HEAD             # blob README.md / tree src
+    ./plumbing.sh parents . <merge-sha>   # 2
+    ./plumbing.sh objects .               # blob: 12 / tree: 9 / commit: 5 / tag: 1
+    git add . && ./plumbing.sh make-commit . "built by hand"   # 5f1c…(40 hex)
+    ```
+
+    Hidden tests compare every answer with Git's own. Pass mark **70**.
+  criteria:
+    - id: inspect
+      title: "type, tree and parents"
+      type: unit
+      category: Objects
+      points: 25
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "plumbing.sh"
+        def run(*a): return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=30)
+        def git(repo, *a): return subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()
+        def make(tmp_path):
+            repo = tmp_path / "r"; repo.mkdir(); git(repo, "init", "-q", "-b", "main")
+            (repo / "src").mkdir(); (repo / "src/app.py").write_text("x"); (repo / "README.md").write_text("r"); (repo / "Makefile").write_text("m")
+            git(repo, "add", "."); git(repo, "commit", "-qm", "init")
+            git(repo, "switch", "-qc", "f"); (repo / "f.txt").write_text("f"); git(repo, "add", "."); git(repo, "commit", "-qm", "f")
+            git(repo, "switch", "-q", "main"); (repo / "m.txt").write_text("m"); git(repo, "add", "."); git(repo, "commit", "-qm", "m")
+            git(repo, "merge", "-q", "--no-edit", "f"); git(repo, "tag", "-a", "v1", "-m", "release")
+            return repo
+        def test_type(tmp_path):
+            repo = make(tmp_path)
+            assert run("type", str(repo), "HEAD").stdout.strip() == "commit"
+            assert run("type", str(repo), "HEAD^{tree}").stdout.strip() == "tree"
+            assert run("type", str(repo), "HEAD:README.md").stdout.strip() == "blob"
+            assert run("type", str(repo), "v1").stdout.strip() == "tag"
+        def test_tree(tmp_path):
+            repo = make(tmp_path)
+            assert run("tree", str(repo), "HEAD").stdout.strip().splitlines() == ["blob Makefile", "blob README.md", "blob f.txt", "blob m.txt", "tree src"]
+            assert run("tree", str(repo), "HEAD~1").stdout.strip().splitlines() == ["blob Makefile", "blob README.md", "blob m.txt", "tree src"]
+        def test_parents(tmp_path):
+            repo = make(tmp_path)
+            first = git(repo, "rev-list", "--max-parents=0", "HEAD")
+            assert run("parents", str(repo), "HEAD").stdout.strip() == "2"
+            assert run("parents", str(repo), "HEAD~1").stdout.strip() == "1"
+            assert run("parents", str(repo), first).stdout.strip() == "0"
+    - id: hash
+      title: "hash — blob ids computed by hand"
+      type: unit
+      category: Hashing
+      points: 20
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "plumbing.sh"
+        def run(*a, cwd=None): return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=30, cwd=cwd)
+        def test_hash(tmp_path):
+            cases = {"hello.txt": b"hello\n", "empty": b"", "bin.dat": bytes(range(256)) * 3, "utf8.txt": "naïve café ☕\n".encode()}
+            for name, data in cases.items():
+                (tmp_path / name).write_bytes(data)
+                want = subprocess.run(["git", "hash-object", str(tmp_path / name)], capture_output=True, text=True).stdout.strip()
+                assert run("hash", str(tmp_path / name), cwd=tmp_path).stdout.strip() == want, name
+    - id: by-hand
+      title: "hash doesn't call hash-object; make-commit avoids git commit"
+      type: static
+      category: Hashing
+      points: 10
+      not_patterns: ['hash-object', '\bgit\b[^\n|;&]*\scommit(?!-tree)\b']
+      patterns: ['write-tree', 'commit-tree', 'update-ref']
+    - id: objects
+      title: "objects — inventory by type"
+      type: unit
+      category: Objects
+      points: 15
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "plumbing.sh"
+        def run(*a): return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=30)
+        def git(repo, *a): return subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()
+        def test_objects(tmp_path):
+            repo = tmp_path / "r"; repo.mkdir(); git(repo, "init", "-q", "-b", "main")
+            (repo / "d").mkdir(); (repo / "d/x").write_text("same"); (repo / "y").write_text("same"); (repo / "z").write_text("z")
+            git(repo, "add", "."); git(repo, "commit", "-qm", "one")       # blobs: same, z (2) trees: root, d (2)
+            (repo / "z").write_text("z2"); git(repo, "commit", "-qam", "two")  # +1 blob, +1 root tree
+            git(repo, "tag", "-a", "v1", "-m", "v1"); git(repo, "tag", "light")
+            assert run("objects", str(repo)).stdout.strip().splitlines() == ["blob: 3", "tree: 3", "commit: 2", "tag: 1"]
+            git(repo, "gc", "-q")
+            assert run("objects", str(repo)).stdout.strip().splitlines() == ["blob: 3", "tree: 3", "commit: 2", "tag: 1"]
+    - id: make-commit
+      title: "make-commit — a commit built from plumbing"
+      type: unit
+      category: Plumbing
+      points: 30
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "plumbing.sh"
+        def run(*a): return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=30)
+        def git(repo, *a): return subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()
+        def test_first_and_second(tmp_path):
+            repo = tmp_path / "r"; repo.mkdir(); git(repo, "init", "-q", "-b", "trunk")
+            (repo / "a").write_text("1"); git(repo, "add", "a")
+            r = run("make-commit", str(repo), "first by hand")
+            assert r.returncode == 0, r.stderr
+            first = r.stdout.strip()
+            assert len(first) == 40 and git(repo, "rev-parse", "trunk") == first
+            assert git(repo, "log", "--format=%s") == "first by hand"
+            assert git(repo, "rev-list", "--parents", "-n1", first) == first
+            (repo / "b").write_text("2"); git(repo, "add", "b")
+            second = run("make-commit", str(repo), "second by hand").stdout.strip()
+            assert git(repo, "rev-parse", "HEAD") == second
+            assert git(repo, "rev-parse", f"{second}^") == first
+            assert git(repo, "ls-tree", "--name-only", "HEAD").split() == ["a", "b"]
+            assert git(repo, "status", "--porcelain") == ""
+            assert git(repo, "branch", "--show-current") == "trunk"

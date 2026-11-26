@@ -1,0 +1,472 @@
+slug: containers
+title: "Containers & Docker Fundamentals"
+subtitle: Why containers exist, containers vs virtual machines, images, containers and registries, running and inspecting containers, and what really happens under the hood (namespaces, cgroups, OCI, containerd)
+icon: layers
+color: "#2496ed"
+description: >
+  "It works on my machine" used to end careers' worth of Friday afternoons. Containers package an app together
+  with everything it needs so it runs the same on a laptop, a CI runner and a production server. Learn the core
+  vocabulary, run and inspect containers confidently, and see the Linux features that make it all work.
+outcomes:
+  - Explain what problem containers solve and how they differ from virtual machines
+  - Tell images, containers, tags and registries apart
+  - Run, list, inspect, log into, stop and remove containers
+  - Describe namespaces, cgroups and the OCI standards behind Docker
+
+sections:
+  - slug: why-containers
+    title: "Why Containers? Containers vs Virtual Machines"
+    summary: Dependency hell, shipping the environment with the app, containers vs VMs, and how Docker changed deployment.
+    minutes: 15
+    content: |
+      # Why containers? 📦
+
+      ```definition
+      A **container** is a running process (or group of processes) isolated from the rest of the system, started from
+      an **image** that bundles the application **and its dependencies** — runtime, libraries, config. Containers
+      share the **host's kernel**, so they start in milliseconds and use far less memory than **virtual machines**,
+      which each boot a full guest operating system on a hypervisor.
+      ```
+
+      ```diagram
+      flowchart LR
+        subgraph VM["Virtual machines"]
+          direction TB
+          A1["App A"] --> G1["Guest OS"]
+          B1["App B"] --> G2["Guest OS"]
+          G1 --> H["Hypervisor"]
+          G2 --> H
+          H --> HW1["Hardware"]
+        end
+        subgraph CT["Containers"]
+          direction TB
+          A2["App A + libs"] --> R["Container runtime"]
+          B2["App B + libs"] --> R
+          R --> K["Host OS kernel"]
+          K --> HW2["Hardware"]
+        end
+        VM ~~~ CT
+      ```
+
+      | | Virtual machine | Container |
+      |---|---|---|
+      | isolation | full guest OS, strong boundary | shared kernel, process isolation |
+      | start time | tens of seconds to minutes | milliseconds to seconds |
+      | size | gigabytes | megabytes to a few hundred MB |
+      | density | a handful per host | dozens to hundreds per host |
+      | typical use | different OSes, strong multi-tenant isolation | packaging and running apps/microservices |
+
+      ```example
+      **The shipping-container analogy is literal.** Before standard steel containers (1956), cargo was loaded piece by
+      piece and ships sat in port for days. Standard boxes made any crane, ship or truck able to move any cargo.
+      Docker, demoed by Solomon Hykes at PyCon in **2013**, did the same for software: one standard package that any
+      laptop, CI system or cloud can run. Today almost every cloud platform — AWS ECS/Fargate, Google Cloud Run,
+      Azure Container Apps, Kubernetes — runs container images.
+      ```
+
+      ```check
+      Q: Why does a container start much faster than a VM?
+      - It uses a faster disk
+      * It doesn't boot a separate operating system — it's a process on the host kernel
+      - It has no files
+      - It runs in the cloud
+      > No guest OS boot.
+      ```
+
+    quiz:
+      - q: "The main problem containers solve is..."
+        options: ["Slow networks", "Apps behaving differently across environments because of missing or different dependencies", "Writing code", "Database design"]
+        answer: 1
+        explain: "Ship the environment with the app."
+      - q: "Containers share..."
+        options: ["Nothing with the host", "The host's kernel", "A guest OS each", "The hypervisor's BIOS"]
+        answer: 1
+        explain: "Key difference from VMs."
+      - q: "A virtual machine includes..."
+        options: ["Only the app", "A full guest operating system", "No kernel", "Only libraries"]
+        answer: 1
+        explain: "Heavier."
+      - q: "Typical container start time is..."
+        options: ["Minutes", "Milliseconds to seconds", "Hours", "Days"]
+        answer: 1
+        explain: "It's just a process."
+      - q: "Docker was first shown publicly in..."
+        options: ["2005", "2013", "2019", "1999"]
+        answer: 1
+        explain: "PyCon 2013."
+      - q: "Which gives stronger isolation between untrusted tenants by default?"
+        options: ["Containers", "Virtual machines", "Both equal", "Neither"]
+        answer: 1
+        explain: "Separate kernels."
+      - q: "Why can you run more containers than VMs on one host?"
+        options: ["Containers are smaller and don't each need a full OS", "VMs are illegal", "Containers use no CPU", "They share passwords"]
+        answer: 0
+        explain: "Density."
+      - q: "A Linux container image can run directly on..."
+        options: ["Any kernel", "A Linux kernel (Docker Desktop runs a small Linux VM on macOS/Windows)", "Only Windows", "Only in browsers"]
+        answer: 1
+        explain: "Same kernel family."
+      - q: "\"It works on my machine\" is fixed by containers because..."
+        options: ["Everyone uses the same laptop", "The image contains the exact dependencies the app was tested with", "Containers have no bugs", "Tests are skipped"]
+        answer: 1
+        explain: "Reproducible environment."
+      - q: "Which cloud services run container images?"
+        options: ["Only Kubernetes", "Kubernetes, Cloud Run, ECS/Fargate, Azure Container Apps and more", "None", "Only Docker Hub"]
+        answer: 1
+        explain: "The universal package."
+
+  - slug: images-registries
+    title: "Images, Layers, Tags & Registries"
+    summary: Images as read-only layered templates, containers as running instances with a writable layer, tags vs digests, and pulling from registries.
+    minutes: 15
+    content: |
+      # Images, layers & registries 🧱
+
+      ```definition
+      An **image** is a read-only template made of stacked **layers** (each layer = a set of file changes). A
+      **container** is a running instance of an image plus a thin **writable layer** on top. Images are stored in
+      **registries** (Docker Hub, GitHub Container Registry `ghcr.io`, AWS ECR, Google Artifact Registry) and named
+      `registry/repository:tag` — e.g. `ghcr.io/acme/api:1.4.2`. A **tag** is a movable label; a **digest**
+      (`@sha256:…`) identifies exact content.
+      ```
+
+      ```bash
+      docker pull python:3.12-slim          # download an image (only missing layers)
+      docker images                         # list local images
+      docker image history python:3.12-slim # see its layers
+      docker run --rm python:3.12-slim python -c "print('hi from a container')"
+      docker pull nginx@sha256:...          # pin exact content by digest
+      ```
+
+      | Name | Registry | Repository | Tag |
+      |---|---|---|---|
+      | `nginx:1.27` | Docker Hub (default) | `library/nginx` | `1.27` |
+      | `ghcr.io/acme/api:1.4.2` | ghcr.io | `acme/api` | `1.4.2` |
+      | `redis` | Docker Hub | `library/redis` | `latest` (implicit!) |
+
+      ```example
+      **Layers save bandwidth and disk.** Ten services built `FROM python:3.12-slim` share that base layer — it's
+      downloaded and stored **once** per machine. That's why the second `docker pull` of a similar image says
+      "Already exists" for most layers, and why CI caches and Kubernetes nodes pull updates in seconds.
+      ```
+
+      ```warning
+      `latest` is just a default tag name, not "the newest version". `docker run redis` today and next month may run
+      different versions. Pin a version tag (or digest) for anything that matters.
+      ```
+
+      ```check
+      Q: Three containers run from the same 200 MB image. Roughly how much disk do the image layers use?
+      - 600 MB
+      * About 200 MB — layers are shared; each container only adds a small writable layer
+      - 0 MB
+      - 2 GB
+      > Copy-on-write.
+      ```
+
+    quiz:
+      - q: "An image is..."
+        options: ["A running process", "A read-only template made of layers", "A virtual machine", "A config file"]
+        answer: 1
+        explain: "Template."
+      - q: "A container is..."
+        options: ["An image on disk", "A running instance of an image with a writable layer", "A registry", "A tag"]
+        answer: 1
+        explain: "Instance."
+      - q: "In `ghcr.io/acme/api:1.4.2`, `1.4.2` is the..."
+        options: ["Registry", "Repository", "Tag", "Digest"]
+        answer: 2
+        explain: "Tag."
+      - q: "`docker run redis` with no tag uses..."
+        options: ["The newest version always", "The tag `latest`", "An error", "Version 1"]
+        answer: 1
+        explain: "Implicit latest."
+      - q: "A digest (`@sha256:…`) ..."
+        options: ["Can move", "Identifies exact image content", "Is a registry", "Is a password"]
+        answer: 1
+        explain: "Immutable."
+      - q: "Images built FROM the same base share..."
+        options: ["Nothing", "The base layers, stored once", "Containers", "Ports"]
+        answer: 1
+        explain: "Layer reuse."
+      - q: "Docker Hub is..."
+        options: ["A container runtime", "A public image registry", "A Kubernetes distribution", "A CI tool"]
+        answer: 1
+        explain: "Registry."
+      - q: "`docker pull` downloads..."
+        options: ["Every layer every time", "Only layers not already present locally", "Source code", "Containers"]
+        answer: 1
+        explain: "Layer cache."
+      - q: "Changes made inside a running container are written to..."
+        options: ["The image", "The container's writable layer", "The registry", "The host's /tmp"]
+        answer: 1
+        explain: "Images stay read-only."
+      - q: "Why pin `python:3.12.7-slim` instead of `python:latest`?"
+        options: ["Shorter name", "Reproducible builds — latest changes over time", "Faster CPU", "Required by Docker"]
+        answer: 1
+        explain: "Predictability."
+
+  - slug: running-containers
+    title: "Running & Inspecting Containers"
+    summary: docker run flags (-d, -p, -e, --name, --rm), ps, logs, exec, stop/start/rm, container lifecycle and exit codes.
+    minutes: 17
+    content: |
+      # Running & inspecting containers ▶️
+
+      ```bash
+      docker run -d --name web -p 8080:80 -e MODE=prod nginx:1.27
+      #          │   │          │          └ environment variable
+      #          │   │          └ host port 8080 → container port 80
+      #          │   └ a name you can refer to
+      #          └ detached: run in the background
+      docker ps                      # running containers (add -a for stopped ones too)
+      docker logs -f web             # follow stdout/stderr of the main process
+      docker exec -it web sh         # open a shell inside the running container
+      docker stop web && docker start web
+      docker rm -f web               # remove (force-stops first)
+      docker run --rm -it alpine sh  # throwaway container, deleted on exit
+      ```
+
+      ```diagram
+      stateDiagram-v2
+        [*] --> Created: docker create / run
+        Created --> Running: start
+        Running --> Exited: process ends / docker stop
+        Exited --> Running: docker start
+        Running --> Paused: docker pause
+        Paused --> Running: unpause
+        Exited --> [*]: docker rm
+      ```
+
+      ```definition
+      A container lives as long as its **main process** (PID 1). When it exits, the container stops; the **exit
+      code** tells you why — `0` success, `1` app error, **`137`** killed by SIGKILL (often out of memory), `143`
+      terminated by SIGTERM (a normal `docker stop`).
+      ```
+
+      ```example
+      **Debugging a broken API container.** An on-call engineer sees the API container restarting. `docker ps -a`
+      shows `Exited (1)`; `docker logs api` reveals `KeyError: 'DATABASE_URL'` — the env var was missing from the
+      deploy. One `-e DATABASE_URL=...` later it's up. Logs, exit codes and `exec` solve most container mysteries.
+      ```
+
+      ```check
+      Q: You run docker run -d -p 3000:5000 myapp. Which URL works on your laptop?
+      - http://localhost:5000
+      * http://localhost:3000
+      - http://myapp:3000
+      - http://localhost:80
+      > -p HOST:CONTAINER.
+      ```
+
+    quiz:
+      - q: "`-d` in `docker run -d` means..."
+        options: ["Delete after", "Detached (run in the background)", "Debug", "Disk"]
+        answer: 1
+        explain: "Background."
+      - q: "`-p 8080:80` maps..."
+        options: ["Container 8080 → host 80", "Host 8080 → container 80", "Both to 8080", "Nothing"]
+        answer: 1
+        explain: "HOST:CONTAINER."
+      - q: "`docker ps -a` shows..."
+        options: ["Only running containers", "All containers including stopped ones", "Images", "Networks"]
+        answer: 1
+        explain: "-a = all."
+      - q: "`docker logs web` shows..."
+        options: ["Docker's own logs", "The stdout/stderr of the container's main process", "Kernel logs", "Image layers"]
+        answer: 1
+        explain: "App output."
+      - q: "`docker exec -it web sh` ..."
+        options: ["Creates a new container", "Opens an interactive shell inside the running container", "Stops it", "Builds an image"]
+        answer: 1
+        explain: "Debug inside."
+      - q: "`--rm` ..."
+        options: ["Removes the image", "Removes the container automatically when it exits", "Removes volumes", "Restarts it"]
+        answer: 1
+        explain: "Throwaway."
+      - q: "A container stops when..."
+        options: ["You close the terminal always", "Its main process (PID 1) exits", "The image changes", "Logs fill up"]
+        answer: 1
+        explain: "Lifetime = main process."
+      - q: "Exit code 137 usually means..."
+        options: ["Success", "Killed by SIGKILL — often out of memory", "Syntax error", "Network error"]
+        answer: 1
+        explain: "128 + 9."
+      - q: "`docker stop` first sends..."
+        options: ["SIGKILL", "SIGTERM (then SIGKILL after a grace period)", "Nothing", "SIGHUP"]
+        answer: 1
+        explain: "Graceful shutdown first."
+      - q: "`-e MODE=prod` ..."
+        options: ["Exposes a port", "Sets an environment variable inside the container", "Enables production Docker", "Names the container"]
+        answer: 1
+        explain: "Configuration via env."
+
+  - slug: under-the-hood
+    title: "Under the Hood: Namespaces, cgroups & OCI"
+    summary: Linux namespaces for isolation, cgroups for limits, union filesystems, OCI image/runtime specs, containerd and runc, and Docker alternatives.
+    minutes: 14
+    content: |
+      # Under the hood 🔧
+
+      ```definition
+      Containers are built from Linux kernel features:
+      - **Namespaces** isolate what a process can **see**: its own PID tree, network interfaces, mount points,
+        hostname, users.
+      - **cgroups** (control groups) limit what it can **use**: CPU, memory, I/O, number of processes.
+      - **Union / overlay filesystems** stack image layers with a writable layer on top (copy-on-write).
+      The **OCI** (Open Container Initiative) standardises the image format and runtime, so images built by Docker run
+      on containerd, CRI-O, Podman and Kubernetes alike.
+      ```
+
+      | Component | Role |
+      |---|---|
+      | Docker CLI / Desktop | developer tooling (`docker build`, `run`, Compose) |
+      | **containerd** | daemon that manages images and containers (used by Docker and most Kubernetes clusters) |
+      | **runc** | low-level OCI runtime that actually creates the namespaces/cgroups |
+      | Podman, Buildah | daemonless, rootless alternatives (Red Hat) |
+      | BuildKit | Docker's modern image builder (parallel, cached, secrets) |
+
+      ```bash
+      docker run -d --name limited --memory 256m --cpus 0.5 nginx:1.27   # cgroup limits
+      docker exec limited ps aux          # inside: nginx is PID 1 — its own PID namespace
+      docker stats limited                # live CPU / memory usage against the limits
+      docker inspect limited --format '{{.State.Pid}}'   # the same process's PID on the host
+      ```
+
+      ```example
+      **Kubernetes dropped "Docker" — and nothing broke.** In 2022 (v1.24) Kubernetes removed *dockershim*, its
+      adapter for the Docker daemon. Headlines panicked, but images built with Docker kept working everywhere,
+      because clusters run them with **containerd** or **CRI-O** — all speaking the same OCI standards. Docker
+      remains the developer tool; the runtime underneath is interchangeable.
+      ```
+
+      ```check
+      Q: Which kernel feature stops a container from using more than 256 MB of RAM?
+      - Namespaces
+      * cgroups
+      - OverlayFS
+      - iptables
+      > Namespaces isolate; cgroups limit.
+      ```
+
+    quiz:
+      - q: "Namespaces control..."
+        options: ["How much CPU a process uses", "What a process can see (PIDs, network, mounts, hostname)", "Image layers", "Registries"]
+        answer: 1
+        explain: "Isolation of view."
+      - q: "cgroups control..."
+        options: ["Process visibility", "Resource limits like CPU and memory", "Image names", "DNS"]
+        answer: 1
+        explain: "Limits."
+      - q: "Inside a container, the main app often appears as..."
+        options: ["PID 1", "PID 5000", "No PID", "The host's init"]
+        answer: 0
+        explain: "Own PID namespace."
+      - q: "OCI stands for..."
+        options: ["Open Container Initiative", "Online Cloud Index", "Operating Container Interface", "Open Cluster Instance"]
+        answer: 0
+        explain: "Standards body."
+      - q: "containerd is..."
+        options: ["A registry", "A container runtime daemon used by Docker and many Kubernetes clusters", "A Dockerfile linter", "A VM"]
+        answer: 1
+        explain: "Manages containers."
+      - q: "runc..."
+        options: ["Runs CI", "Is the low-level OCI runtime that creates the container process", "Is a registry", "Is a shell"]
+        answer: 1
+        explain: "Low-level runtime."
+      - q: "When Kubernetes removed dockershim (v1.24)..."
+        options: ["Docker images stopped working", "Docker-built images kept working via containerd/CRI-O", "Clusters crashed", "Docker Hub closed"]
+        answer: 1
+        explain: "OCI compatibility."
+      - q: "Podman is..."
+        options: ["A Kubernetes add-on", "A daemonless, rootless Docker alternative", "A registry", "A cgroup"]
+        answer: 1
+        explain: "Red Hat tooling."
+      - q: "Copy-on-write in overlay filesystems means..."
+        options: ["Images are copied for each container", "A file is copied to the writable layer only when a container modifies it", "Nothing is written", "Writes go to the registry"]
+        answer: 1
+        explain: "Efficient sharing."
+      - q: "`docker run --memory 256m` uses..."
+        options: ["Namespaces", "cgroups", "Volumes", "Networks"]
+        answer: 1
+        explain: "Memory limit."
+
+test:
+  title: "Module 1 test: The Web Container"
+  summary: 15 questions on a real terminal session — predict what Docker does, read status and logs, and pick the right command.
+  pass_mark: 70
+  intro: |
+    You start a web server and look around:
+
+    ```bash
+    $ docker run -d --name web -p 8080:80 -e MODE=prod nginx:1.27
+    a1b2c3d4e5f6…
+    $ docker ps
+    CONTAINER ID   IMAGE        STATUS         PORTS                  NAMES
+    a1b2c3d4e5f6   nginx:1.27   Up 2 minutes   0.0.0.0:8080->80/tcp   web
+    $ docker images
+    REPOSITORY   TAG          IMAGE ID       SIZE
+    nginx        1.27         3b25b682ea82   192MB
+    python       3.12-slim    1f6ddc1b2547   130MB
+    ```
+  questions:
+    - q: "Which URL reaches nginx from your laptop's browser?"
+      options: ["http://localhost:80", "http://localhost:8080", "http://web:8080", "http://a1b2c3d4e5f6"]
+      answer: 1
+      explain: "Host port 8080 maps to container port 80."
+    - q: "Which port is nginx listening on inside the container?"
+      options: ["8080", "80", "443", "2375"]
+      answer: 1
+      explain: "-p HOST:CONTAINER → 80 inside."
+    - q: "What did `-d` do?"
+      options: ["Deleted the old container", "Ran the container in the background", "Enabled debug logs", "Downloaded the image"]
+      answer: 1
+      explain: "Detached mode."
+    - q: "In `nginx:1.27`, what is `1.27`?"
+      options: ["The registry", "The image tag", "The container ID", "The port"]
+      answer: 1
+      explain: "Tag."
+    - q: "Which command prints the value of MODE from inside the running container?"
+      options: ["docker logs web MODE", "docker exec web printenv MODE", "docker inspect MODE", "docker run web echo $MODE"]
+      answer: 1
+      explain: "exec runs a command in the existing container → prints prod."
+    - q: "You run `docker stop web`. What does `docker ps` (no flags) show now?"
+      options: ["web with status Exited", "No row for web", "web Up 2 minutes", "An error"]
+      answer: 1
+      explain: "Plain ps lists running containers only; `docker ps -a` would show Exited."
+    - q: "You run a second `docker run -d -p 8080:80 nginx:1.27` while `web` is running. What happens?"
+      options: ["Both share port 8080", "It fails: port 8080 is already allocated", "The first one stops", "It picks port 8081"]
+      answer: 1
+      explain: "One host port can map to only one container."
+    - q: "You edited /usr/share/nginx/html/index.html inside `web`, then ran `docker rm -f web` and started a new nginx container. Is your edit there?"
+      options: ["Yes", "No — it lived in the removed container's writable layer", "Only after a restart", "Only in Docker Desktop"]
+      answer: 1
+      explain: "Use a volume or bake it into an image."
+    - q: "After `docker rm -f web`, is the nginx:1.27 image still on disk?"
+      options: ["No, it's removed too", "Yes — removing a container doesn't remove its image", "Only its tag", "Only if pinned"]
+      answer: 1
+      explain: "`docker rmi` removes images."
+    - q: "You start three containers from nginx:1.27. Roughly how much disk do the image layers take?"
+      options: ["576 MB", "About 192 MB plus tiny writable layers", "0 MB", "1.9 GB"]
+      answer: 1
+      explain: "Layers are shared."
+    - q: "`docker logs web` shows what?"
+      options: ["The Docker daemon's log", "What nginx writes to stdout/stderr", "The image history", "Host kernel messages"]
+      answer: 1
+      explain: "Main process output."
+    - q: "A teammate's container shows `Exited (137)`. What's the most likely cause?"
+      options: ["Normal success", "It was killed with SIGKILL — commonly out of memory", "A missing tag", "A port conflict"]
+      answer: 1
+      explain: "137 = 128 + 9 (SIGKILL)."
+    - q: "Which Linux feature would enforce `--memory 256m` on this container?"
+      options: ["Namespaces", "cgroups", "OverlayFS", "The registry"]
+      answer: 1
+      explain: "Resource limits."
+    - q: "Inside the container, `ps` shows nginx as PID 1. Why?"
+      options: ["It's the host's init", "The container has its own PID namespace", "Docker renames processes", "It's a VM"]
+      answer: 1
+      explain: "Isolated process view."
+    - q: "Why does this container start in about a second while a VM takes much longer?"
+      options: ["nginx is small", "Containers share the host kernel instead of booting a guest OS", "Docker caches VMs", "The image is compressed"]
+      answer: 1
+      explain: "No OS boot."

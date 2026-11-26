@@ -1,0 +1,152 @@
+import { useEffect, useState } from 'react'
+import { Link, useParams } from 'react-router-dom'
+import { motion } from 'framer-motion'
+import { ArrowRight, Award, CheckCircle2, Circle, ClipboardCheck, Clock, Eye, FlaskConical, GraduationCap, Lock, PlayCircle, Trophy } from 'lucide-react'
+import { api } from '../api'
+import { Bar, Crumbs, ErrorState, Icon, Loader, Page, ProgressRing } from '../components/ui'
+
+const STATUS_LABEL = { completed: 'Completed', in_progress: 'In progress', available: 'Ready to start', locked: 'Locked', deferred: 'Project deferred' }
+
+export default function TopicPage() {
+  const { topic } = useParams()
+  const [data, setData] = useState(null)
+  const [error, setError] = useState(null)
+
+  useEffect(() => { api.topic(topic).then(setData).catch(setError) }, [topic])
+
+  if (error) return <ErrorState error={error} back="/" />
+  if (!data) return <Loader />
+
+  const current = data.modules.find((m) => m.unlocked && !m.completed && !m.project?.skipped)
+  const deferred = data.modules.filter((m) => m.project?.skipped)
+
+  return (
+    <Page>
+      <Crumbs items={[{ label: 'Dashboard', to: '/' }, { label: data.title }]} />
+      <section className="topic-hero card" style={{ '--g1': data.gradient[0], '--g2': data.gradient[1] }}>
+        <div className="topic-hero-bg" />
+        <div className="topic-hero-content">
+          <div className="topic-icon xl"><Icon name={data.icon} size={40} /></div>
+          <div className="grow">
+            <p className="eyebrow">Learning track · {data.level}</p>
+            <h1 className="page-title">{data.title}</h1>
+            <p className="lead">{data.description}</p>
+            <div className="hero-stats">
+              <span><strong>{data.modules_total}</strong> modules</span>
+              <span><strong>{data.sections_total}</strong> sections</span>
+              <span><strong>{data.sections_total * 10}</strong> quiz questions</span>
+              {data.projects_total > 0 && <span><strong>{data.projects_total}</strong> graded projects</span>}
+              {data.tests_total > 0 && <span><strong>{data.tests_total}</strong> module tests</span>}
+              {data.problems_total > 0 && <span><strong>{data.problems_solved}/{data.problems_total}</strong> LeetCode problems solved</span>}
+            </div>
+            {current && (
+              <Link className="btn btn-primary btn-lg" to={`/learn/${topic}/${current.slug}`}>
+                <PlayCircle size={18} /> {current.status === 'available' ? 'Start' : 'Continue'} module {current.index}: {current.title}
+              </Link>
+            )}
+            {deferred.length > 0 && (
+              <div className="deferred-note">
+                <Clock size={16} /> {deferred.length} project{deferred.length > 1 ? 's' : ''} saved for later:{' '}
+                {deferred.map((m, i) => <span key={m.slug}>{i > 0 && ', '}<Link to={`/learn/${topic}/${m.slug}/project`}>Module {m.index}</Link></span>)}
+              </div>
+            )}
+            {data.completed && <div className="trophy-banner"><Trophy size={20} /> You've mastered {data.title}! 🎉</div>}
+          </div>
+          <ProgressRing percent={data.percent} size={140} stroke={12} color={data.gradient[0]} sub="complete" />
+        </div>
+      </section>
+
+      <h2 className="section-title">Your roadmap</h2>
+      <div className="roadmap">
+        {data.modules.map((m, i) => (
+          <motion.div
+            key={m.slug}
+            className={`road-item status-${m.status}`}
+            style={{ '--mc': m.color }}
+            initial={{ opacity: 0, x: -16 }}
+            animate={{ opacity: 1, x: 0 }}
+            transition={{ delay: i * 0.07 }}
+          >
+            <div className="road-node">
+              {m.completed ? <CheckCircle2 size={26} /> : m.project?.skipped ? <Clock size={24} /> : m.unlocked ? <Icon name={m.icon} size={24} /> : <Lock size={22} />}
+            </div>
+            <div className="road-card card">
+              <div className="road-head">
+                <div>
+                  <div className="eyebrow">Module {m.index} · <span className={`status-pill sp-${m.status}`}>{STATUS_LABEL[m.status]}</span></div>
+                  <h3>{m.title}</h3>
+                  <p className="muted">{m.subtitle}</p>
+                </div>
+                <div className="road-pct">{m.percent}%</div>
+              </div>
+              <Bar percent={m.percent} color={m.color} />
+              <div className="road-steps">
+                {m.sections.map((s) => (
+                  <span key={s.slug} className={`mini-step ${s.passed ? 'done' : s.unlocked ? 'open' : ''}`} title={s.title}>
+                    {s.passed ? <CheckCircle2 size={13} /> : s.unlocked ? <Circle size={13} /> : <Lock size={12} />} {s.title}
+                  </span>
+                ))}
+                {m.test ? (
+                  <span className={`mini-step project ${m.test.passed ? 'done' : m.test.unlocked ? 'open' : ''}`}>
+                    <ClipboardCheck size={13} /> Module test{m.test.best_score != null ? ` · ${m.test.best_score}/${m.test.questions}` : ''}
+                  </span>
+                ) : (
+                  <span className={`mini-step project ${m.project.passed ? 'done' : m.project.skipped ? 'later' : m.project.unlocked ? 'open' : ''}`}>
+                    <FlaskConical size={13} /> Project{m.project.best_score != null ? ` · ${m.project.best_score}/100` : ''}{m.project.skipped ? ' · do later' : ''}
+                  </span>
+                )}
+              </div>
+              {m.unlocked ? (
+                <Link className="road-cta" to={`/learn/${topic}/${m.slug}`}>
+                  {m.completed ? 'Review module' : 'Open module'} <ArrowRight size={16} />
+                </Link>
+              ) : (
+                <div className="road-locked-row">
+                  <div className="road-locked"><Lock size={14} /> {data.modules[m.index - 2]?.test ? `Pass module ${m.index - 1}'s test to unlock` : `Complete module ${m.index - 1} (or pass its quizzes and skip its project) to unlock`}</div>
+                  <Link className="road-preview" to={`/learn/${topic}/${m.slug}`}><Eye size={15} /> Preview module</Link>
+                </div>
+              )}
+            </div>
+          </motion.div>
+        ))}
+      </div>
+      {data.exam && <FinalExam topic={topic} exam={data.exam} title={data.title} onClaim={(cert) => setData({ ...data, exam: { ...data.exam, certificate: cert } })} />}
+    </Page>
+  )
+}
+
+function FinalExam({ topic, exam, title, onClaim }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const claim = async () => {
+    setBusy(true); setError('')
+    try { onClaim(await api.claimCertificate(topic)) } catch (e) { setError(e.message) } finally { setBusy(false) }
+  }
+  const cert = exam.certificate
+  return (
+    <section className={`final-exam card ${cert ? 'done' : exam.unlocked ? 'open' : 'locked'}`}>
+      <div className="final-exam-icon">{cert ? <Award size={30} /> : exam.unlocked ? <GraduationCap size={30} /> : <Lock size={26} />}</div>
+      <div className="grow">
+        <p className="eyebrow">Final exam &amp; certificate</p>
+        <h2>{title} final exam</h2>
+        <p className="muted">
+          {exam.questions} questions drawn from every module, a fresh mix each attempt · pass with {exam.pass_mark}%
+          {exam.best_score != null && <> · best <strong>{exam.best_score}/{exam.total}</strong> ({exam.attempts} attempt{exam.attempts === 1 ? '' : 's'})</>}
+        </p>
+        {!exam.unlocked && <p className="muted small"><Lock size={12} /> Unlocks when every module is cleared.</p>}
+        {exam.passed && !cert && !exam.certificate_ready && <p className="muted small">Exam passed ✓ — finish your deferred projects to receive the certificate.</p>}
+        {error && <div className="form-error">{error}</div>}
+      </div>
+      <div className="final-exam-cta">
+        {cert ? (
+          <Link className="btn btn-primary" to={`/certificate/${cert.code}`}><Award size={16} /> View certificate</Link>
+        ) : exam.certificate_ready ? (
+          <button className="btn btn-primary" onClick={claim} disabled={busy}><Award size={16} /> Get your certificate</button>
+        ) : exam.unlocked ? (
+          <Link className="btn btn-primary" to={`/learn/${topic}/exam`}><GraduationCap size={16} /> {exam.attempts ? 'Retake the exam' : 'Take the exam'}</Link>
+        ) : null}
+        {cert && <Link className="link-btn small" to={`/learn/${topic}/exam`}>Retake for a better score</Link>}
+      </div>
+    </section>
+  )
+}

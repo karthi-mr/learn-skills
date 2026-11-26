@@ -1,0 +1,837 @@
+slug: operations
+title: "Observability, Security & Operations"
+subtitle: Logs, metrics and traces, percentiles, SLO burn-rate alerting, authentication and authorization at scale, defence in depth, deployment strategies and cloud cost
+icon: shield-check
+color: "#a78bfa"
+description: >
+  A design isn't finished until you can run it: see what it's doing, know when it's hurting users, keep
+  attackers out, ship changes safely and pay a sensible bill. Learn the three pillars of observability and why
+  percentiles beat averages, alert on SLO burn rate instead of CPU, design authentication and authorization
+  (OAuth/OIDC, JWT, RBAC, Zanzibar-style permissions), layer security controls, roll out with canaries and
+  feature flags, and reason about cloud costs — with examples from Google, Uber, Capital One and 37signals.
+outcomes:
+  - Instrument systems with logs, metrics and distributed traces; read p50/p95/p99
+  - Define SLIs/SLOs and alert on error-budget burn rate
+  - Choose sessions vs tokens, OAuth2/OIDC flows, and RBAC/ABAC/relationship-based authorization
+  - Apply encryption, secrets management, least privilege and DDoS/WAF protection
+  - Roll out safely with blue/green, canary, feature flags and expand/contract migrations
+  - Estimate and reduce cloud costs (compute, storage, egress)
+
+sections:
+  - slug: observability
+    title: "Logs, Metrics & Traces"
+    summary: The three pillars, structured logs, RED/USE metrics, percentiles vs averages, distributed tracing and correlation IDs.
+    minutes: 22
+    content: |
+      # Logs, metrics & traces 🔍
+
+      ```definition
+      **Observability** is being able to explain what your system is doing from the outside. Three pillars:
+      - **Metrics** — numbers over time (requests/s, error %, p99 latency): cheap, great for dashboards and alerts.
+      - **Logs** — timestamped events, ideally **structured** JSON with a request/correlation ID: rich detail.
+      - **Traces** — the path of one request across services as a tree of timed **spans**: where did the time go?
+      ```
+
+      | Method | For | Measure |
+      |---|---|---|
+      | **RED** | request-driven services | **R**ate, **E**rrors, **D**uration (latency percentiles) |
+      | **USE** | resources (CPU, disk, pools) | **U**tilisation, **S**aturation (queueing), **E**rrors |
+      | **Four golden signals** (Google SRE) | any user-facing system | latency, traffic, errors, saturation |
+
+      ```python-run
+      import random, statistics
+      random.seed(9)
+      # 98% of requests are fast, 2% hit a slow path (cache miss + DB)
+      lat = [random.gauss(40, 8) for _ in range(9800)] + [random.gauss(1200, 300) for _ in range(200)]
+      lat.sort()
+      def pct(p): return lat[max(0, int(round(p / 100 * len(lat))) - 1)]
+      print(f"mean {statistics.mean(lat):6.0f} ms   ← looks fine")
+      print(f"p50  {pct(50):6.0f} ms")
+      print(f"p95  {pct(95):6.0f} ms")
+      print(f"p99  {pct(99):6.0f} ms   ← 1 in 100 requests is this slow")
+      print("A page making 50 backend calls hits the p99 on", f"{1 - 0.99 ** 50:.0%}", "of page loads!")
+      ```
+
+      ```example
+      **Google Dapper → Jaeger/OpenTelemetry.** Google's **Dapper** paper introduced large-scale distributed tracing;
+      **Uber** built **Jaeger** (now a CNCF project) to trace requests across thousands of microservices, and the
+      industry converged on **OpenTelemetry** as the standard for emitting traces, metrics and logs. A trace for
+      "request trip" shows that 300 of 420 ms were spent in one pricing call — something no single service's logs
+      could tell you.
+      ```
+
+      ```recognize
+      - Always propagate a **trace/correlation ID** (e.g. the W3C `traceparent` header) through every call and log line.
+      - Dashboards: RED per service + USE per resource; latency as **p50/p95/p99**, never only the mean.
+      - High-cardinality labels (user_id) belong in logs/traces, not metrics (they explode metric storage).
+      ```
+
+      ```check
+      Q: Average latency is 60 ms, but users complain the app is slow. What should you look at first?
+      - Average CPU
+      * Tail latency percentiles (p95/p99) and traces of slow requests
+      - Disk space
+      - The number of deploys
+      > Averages hide the slow tail that users feel.
+      ```
+
+    quiz:
+      - q: "The three pillars of observability are..."
+        options: ["CPU, RAM, disk", "Logs, metrics and traces", "Dev, test, prod", "SQL, NoSQL, cache"]
+        answer: 1
+        explain: "Standard pillars."
+      - q: "p99 latency means..."
+        options: ["Average latency", "99% of requests are at or below this value", "The fastest 1%", "Max latency"]
+        answer: 1
+        explain: "Tail."
+      - q: "Why do averages mislead?"
+        options: ["They're too precise", "They hide slow tails that real users experience", "They're always higher", "They need traces"]
+        answer: 1
+        explain: "Skewed distributions."
+      - q: "RED stands for..."
+        options: ["Read, Execute, Delete", "Rate, Errors, Duration", "Redis, Elastic, Docker", "Reliability, Efficiency, Durability"]
+        answer: 1
+        explain: "Request metrics."
+      - q: "USE is used for..."
+        options: ["Requests", "Resources: utilisation, saturation, errors", "Users", "Deploys"]
+        answer: 1
+        explain: "Brendan Gregg's method."
+      - q: "A distributed trace consists of..."
+        options: ["Log files", "Timed spans across services for one request", "Metrics only", "Database rows"]
+        answer: 1
+        explain: "Span tree."
+      - q: "Structured logs are..."
+        options: ["Free text", "Machine-parseable (e.g. JSON with fields)", "Binary", "Encrypted only"]
+        answer: 1
+        explain: "Queryable."
+      - q: "User IDs as metric labels are a problem because..."
+        options: ["Privacy only", "High cardinality explodes metric storage", "They're slow to type", "No problem"]
+        answer: 1
+        explain: "Use logs/traces."
+      - q: "OpenTelemetry is..."
+        options: ["A database", "A vendor-neutral standard for traces, metrics and logs", "A CDN", "A queue"]
+        answer: 1
+        explain: "Instrumentation standard."
+      - q: "If a page makes 50 independent backend calls, the chance at least one hits the p99..."
+        options: ["1%", "About 40%", "99%", "0%"]
+        answer: 1
+        explain: "1 − 0.99⁵⁰ ≈ 39.5%."
+
+  - slug: slo-alerting
+    title: "SLOs, Error Budgets & Alerting"
+    summary: Good SLIs, error budgets, alerting on symptoms not causes, multi-window burn-rate alerts and healthy on-call.
+    minutes: 20
+    content: |
+      # SLOs, error budgets & alerting 🚨
+
+      ```definition
+      An **SLI** is a ratio of good events to total events ("requests served successfully under 300 ms"). An
+      **SLO** sets a target for it over a window (99.9% over 30 days); the **error budget** is the allowed bad
+      fraction (0.1%). **Burn rate** is how fast you're spending it: a burn rate of 1 uses exactly the budget over
+      the window; 14.4 would exhaust a 30-day budget in about 2 days.
+      ```
+
+      ```python-run
+      slo = 99.9
+      budget = 1 - slo / 100                       # 0.001
+      for error_ratio in (0.0005, 0.001, 0.0144, 0.05):
+          burn = error_ratio / budget
+          days_to_exhaust = 30 / burn if burn else float("inf")
+          print(f"errors {error_ratio:.2%} → burn rate {burn:5.1f} → budget gone in {days_to_exhaust:6.1f} days")
+      ```
+
+      | Alert on | Instead of | Why |
+      |---|---|---|
+      | SLO burn rate (symptom users feel) | CPU 80%, one pod restarting (causes) | fewer false pages, catches unknown causes |
+      | fast burn: 1 h **and** 5 min windows ≥ 14.4× → **page** | a single noisy threshold | both windows → real and still happening |
+      | slow burn: 6 h and 30 min ≥ 6×, or days at 1× → **ticket** | paging at 3 a.m. for slow trends | humans fix it in working hours |
+
+      ```example
+      **Google's SRE Workbook** recommends exactly these **multi-window, multi-burn-rate** alerts: page when the
+      1-hour and 5-minute burn rates both exceed 14.4 (2% of a 30-day budget gone in an hour), ticket for slower
+      burns. Teams adopting it typically cut pages dramatically while catching real incidents faster, because
+      every alert maps to user pain.
+      ```
+
+      ```recognize
+      Good alerts are **actionable**, **urgent** and **user-impacting**. If an alert fires and the right response is
+      "wait and see", it should be a dashboard or a ticket, not a page.
+      ```
+
+      ```check
+      Q: Your SLO is 99.9%. In the last hour 2% of requests failed, and in the last 5 minutes 2.5%. Page?
+      * Yes — burn rate is ~20× in both windows (above 14.4)
+      - No — 2% is small
+      - Only if CPU is high
+      - Only on weekdays
+      > 0.02 / 0.001 = 20.
+      ```
+
+    quiz:
+      - q: "An error budget for a 99.9% SLO is..."
+        options: ["99.9%", "0.1% of events", "1%", "Unlimited"]
+        answer: 1
+        explain: "1 − SLO."
+      - q: "Burn rate 1 means..."
+        options: ["No errors", "The budget is used up exactly over the SLO window", "Budget exhausted instantly", "Double the budget"]
+        answer: 1
+        explain: "Steady spend."
+      - q: "Burn rate 14.4 on a 30-day budget exhausts it in about..."
+        options: ["30 days", "2 days", "2 hours", "14 days"]
+        answer: 1
+        explain: "30 / 14.4 ≈ 2.1."
+      - q: "Symptom-based alerting means alerting on..."
+        options: ["CPU usage", "What users experience (errors, latency)", "Disk inodes", "Deploy counts"]
+        answer: 1
+        explain: "User pain."
+      - q: "Multi-window alerts require..."
+        options: ["One window", "Both a long and a short window to exceed the threshold", "No windows", "Manual checks"]
+        answer: 1
+        explain: "Real and ongoing."
+      - q: "A good page is..."
+        options: ["Informational", "Actionable, urgent and user-impacting", "Daily", "About CPU only"]
+        answer: 1
+        explain: "Respect on-call."
+      - q: "Slow-burn budget consumption should usually create..."
+        options: ["A 3 a.m. page", "A ticket for working hours", "Nothing", "A rollback"]
+        answer: 1
+        explain: "Not urgent."
+      - q: "A good SLI is expressed as..."
+        options: ["A raw count", "Good events ÷ total events", "CPU percentage", "Memory bytes"]
+        answer: 1
+        explain: "Ratio."
+      - q: "If burn rate is 0.5 for the whole month..."
+        options: ["SLO is violated", "Half of the error budget is used", "Budget is exhausted", "Alert immediately"]
+        answer: 1
+        explain: "Half spent."
+      - q: "The multi-burn-rate approach comes from..."
+        options: ["AWS docs", "Google's SRE Workbook", "Kafka", "ITIL"]
+        answer: 1
+        explain: "SRE practice."
+
+  - slug: authn-authz
+    title: "Authentication & Authorization at Scale"
+    summary: Sessions vs JWTs, OAuth 2.0 and OpenID Connect, SSO, API keys, service-to-service auth, and RBAC/ABAC/relationship-based permissions.
+    minutes: 24
+    content: |
+      # Authentication & authorization at scale 🔐
+
+      ```definition
+      **Authentication (authn)** answers *who are you?*; **authorization (authz)** answers *what may you do?*
+      - **Sessions**: server stores session data; the browser holds an opaque, HttpOnly cookie — easy to revoke.
+      - **JWTs**: signed, self-contained tokens any service can verify without a lookup — fast, but hard to revoke
+        before expiry (keep them short-lived, pair with refresh tokens).
+      - **OAuth 2.0** delegates *access* ("let this app read my calendar"); **OpenID Connect (OIDC)** adds *identity*
+        on top ("Sign in with Google" returns an ID token).
+      - Authz models: **RBAC** (roles → permissions), **ABAC** (rules on attributes: department, time, region),
+        **ReBAC** (relationships: "can view if editor of the parent folder").
+      ```
+
+      ```diagram
+      sequenceDiagram
+        participant U as User
+        participant App as Your app
+        participant G as Google (OIDC provider)
+        U->>App: "Sign in with Google"
+        App->>G: redirect: authorize?client_id&scope=openid email&code_challenge (PKCE)
+        U->>G: logs in, consents
+        G-->>App: redirect back with ?code=…
+        App->>G: exchange code (+ verifier) for tokens
+        G-->>App: ID token (who) + access token
+        App-->>U: session cookie for your app
+      ```
+
+      ```example
+      **Google Zanzibar.** Google Drive, YouTube and Calendar share one authorization system, **Zanzibar**, which
+      stores **relationship tuples** like `doc:readme#viewer@user:ana` and `folder:x#editor@group:eng#member`, and
+      answers "can Ana view this doc?" in milliseconds across trillions of tuples — while respecting the order of
+      permission changes (so a user removed from a folder can't see a doc added afterwards). Open-source systems
+      like SpiceDB and OpenFGA are inspired by it.
+      ```
+
+      | Need | Typical choice |
+      |---|---|
+      | web app login | session cookie (HttpOnly, Secure, SameSite) or short JWT + refresh token |
+      | "Sign in with Google/GitHub" | OIDC authorization-code flow with PKCE |
+      | third-party API access | OAuth 2.0 scopes; API keys for server-to-server |
+      | service-to-service | mTLS (service mesh) or signed service tokens |
+      | enterprise SSO | SAML / OIDC with the company's identity provider |
+      | permissions | RBAC for simple apps; ReBAC (Zanzibar-style) for sharing/hierarchies |
+
+      ```warning
+      Authorize **on the server for every request** and every object ("can user X read order 123?") — missing
+      object-level checks (IDOR / broken object level authorization) is the #1 issue in the OWASP API Security Top 10.
+      ```
+
+      ```check
+      Q: A document app needs "anyone who can edit a folder can view every doc inside it, including nested folders". Which model fits best?
+      - Plain RBAC with global roles
+      * Relationship-based access control (Zanzibar-style tuples)
+      - API keys
+      - No authorization
+      > Permissions follow relationships and hierarchy.
+      ```
+
+    quiz:
+      - q: "Authentication answers..."
+        options: ["What can you do?", "Who are you?", "Where are you?", "How fast?"]
+        answer: 1
+        explain: "Identity."
+      - q: "A drawback of JWTs..."
+        options: ["Need DB lookups", "Hard to revoke before they expire", "Unsigned", "Only for browsers"]
+        answer: 1
+        explain: "Self-contained."
+      - q: "OAuth 2.0 is mainly for..."
+        options: ["Identity", "Delegated access to resources", "Encryption", "Logging"]
+        answer: 1
+        explain: "Access delegation."
+      - q: "OpenID Connect adds..."
+        options: ["Encryption", "An identity layer (ID token) on top of OAuth 2.0", "Rate limiting", "Caching"]
+        answer: 1
+        explain: "Sign in with…"
+      - q: "PKCE protects..."
+        options: ["Passwords at rest", "The authorization-code flow against code interception", "Databases", "DNS"]
+        answer: 1
+        explain: "Code verifier."
+      - q: "RBAC assigns permissions via..."
+        options: ["Attributes", "Roles", "Relationships", "IP addresses"]
+        answer: 1
+        explain: "Role-based."
+      - q: "Google's Zanzibar stores..."
+        options: ["Passwords", "Relationship tuples for authorization", "Logs", "Videos"]
+        answer: 1
+        explain: "ReBAC."
+      - q: "Service-to-service authentication often uses..."
+        options: ["User passwords", "mTLS or signed service tokens", "Cookies", "Captchas"]
+        answer: 1
+        explain: "Machine identity."
+      - q: "Broken object level authorization means..."
+        options: ["Slow APIs", "Missing per-object checks so users access others' data by changing an ID", "Bad encryption", "Expired tokens"]
+        answer: 1
+        explain: "IDOR."
+      - q: "Session cookies should be..."
+        options: ["Readable by JavaScript", "HttpOnly, Secure and SameSite", "Stored in URLs", "Unsigned"]
+        answer: 1
+        explain: "Mitigate XSS/CSRF."
+
+  - slug: security
+    title: "Defence in Depth"
+    summary: Encryption in transit and at rest, KMS and envelope encryption, secrets management, least privilege, network segmentation, DDoS and WAF, and supply-chain hygiene.
+    minutes: 22
+    content: |
+      # Defence in depth 🏰
+
+      ```definition
+      **Defence in depth** layers independent controls so one failure doesn't mean a breach: encrypt data **in
+      transit** (TLS everywhere, mTLS inside) and **at rest** (disk/database/object encryption via a **KMS**), keep
+      **secrets** in a secrets manager (never in code or images), grant **least privilege** (each service/role gets
+      only what it needs), **segment networks** (private subnets, security groups), filter traffic at the edge
+      (**WAF**, **DDoS** protection, rate limits), validate input, and patch dependencies.
+      ```
+
+      ```diagram
+      flowchart LR
+        I["Internet"] --> E["CDN + DDoS protection + WAF"]
+        E --> LB["Load balancer (TLS)"]
+        subgraph VPC["Private network"]
+          LB --> APP["App (least-privilege role)"]
+          APP -->|"mTLS"| SVC["Internal services"]
+          APP --> DB[("DB: encrypted at rest, private subnet")]
+          APP --> SM["Secrets manager / KMS"]
+        end
+      ```
+
+      ```example
+      **Capital One (2019).** An attacker exploited a misconfigured web application firewall to perform a
+      **server-side request forgery (SSRF)**, reaching the cloud instance metadata service and obtaining
+      credentials for an IAM role that had **far broader S3 access than it needed** — leading to the exposure of
+      data on over 100 million people. Two missing layers: SSRF protection (IMDSv2 now requires a session token)
+      and least privilege. On the availability side, providers like **Cloudflare** and **Google** have reported
+      mitigating DDoS attacks of millions of requests per second at the edge — capacity no single origin could absorb.
+      ```
+
+      | Control | Protects against |
+      |---|---|
+      | TLS/mTLS | eavesdropping, tampering, service impersonation |
+      | envelope encryption (KMS data keys) | stolen disks/backups; keys rotate centrally |
+      | secrets manager + rotation | leaked credentials in code, images, logs |
+      | least-privilege IAM | blast radius of any compromised component |
+      | WAF + rate limits + CDN | injection attempts, bots, DDoS |
+      | dependency scanning, signed builds | supply-chain attacks |
+      | audit logs | detection and forensics |
+
+      ```check
+      Q: A compromised web server's role can read every S3 bucket in the account. Which principle was violated?
+      - Encryption at rest
+      * Least privilege
+      - High availability
+      - Caching
+      > Give each component only the permissions it needs.
+      ```
+
+    quiz:
+      - q: "Defence in depth means..."
+        options: ["One strong firewall", "Multiple independent layers of controls", "Only encryption", "Hiding servers"]
+        answer: 1
+        explain: "Layers."
+      - q: "Encryption at rest protects..."
+        options: ["Data on stolen disks or backups", "Data on the wire", "Against SQL injection", "Against DDoS"]
+        answer: 0
+        explain: "Stored data."
+      - q: "Envelope encryption uses..."
+        options: ["One key for everything", "Data keys encrypted by a master key in a KMS", "No keys", "Passwords"]
+        answer: 1
+        explain: "Central key control."
+      - q: "Secrets should be stored..."
+        options: ["In source code", "In a secrets manager, injected at runtime", "In Docker images", "In logs"]
+        answer: 1
+        explain: "Never in code."
+      - q: "Least privilege means..."
+        options: ["Everyone is admin", "Each identity has only the permissions it needs", "No permissions", "Shared accounts"]
+        answer: 1
+        explain: "Limit blast radius."
+      - q: "SSRF lets an attacker..."
+        options: ["Steal cookies via JS", "Make the server send requests to internal resources", "Guess passwords", "Fill disks"]
+        answer: 1
+        explain: "Server-side request forgery."
+      - q: "A WAF filters..."
+        options: ["Database rows", "Malicious HTTP requests at the edge", "DNS records", "Logs"]
+        answer: 1
+        explain: "Web application firewall."
+      - q: "DDoS attacks are best absorbed..."
+        options: ["At the origin server", "At large edge networks/CDNs", "In the database", "By users"]
+        answer: 1
+        explain: "Edge capacity."
+      - q: "mTLS inside the network provides..."
+        options: ["Caching", "Encryption and mutual identity between services", "Rate limiting", "Logging"]
+        answer: 1
+        explain: "Zero-trust networking."
+      - q: "Supply-chain security includes..."
+        options: ["Ignoring dependencies", "Scanning dependencies and signing builds", "Disabling updates", "Using only old packages"]
+        answer: 1
+        explain: "Trust what you ship."
+
+  - slug: deployments
+    title: "Deployments: Rolling, Blue/Green, Canary & Flags"
+    summary: Deployment strategies, canary analysis, feature flags and dark launches, and expand/contract database migrations.
+    minutes: 20
+    content: |
+      # Deployments 🚀
+
+      ```definition
+      Most outages are caused by **changes**. Safe deployment strategies limit how many users a bad change can hurt:
+      - **Rolling**: replace instances a few at a time.
+      - **Blue/green**: run the new version (green) next to the old (blue), switch traffic at once, switch back to roll back.
+      - **Canary**: send a small % of traffic to the new version, compare its metrics with the baseline, then expand.
+      - **Feature flags**: deploy code dark, then *release* features to % of users independently of deploys.
+      ```
+
+      | Strategy | Rollback speed | Extra capacity | Risk exposure |
+      |---|---|---|---|
+      | rolling | minutes (roll forward/back) | small | grows gradually |
+      | blue/green | seconds (flip the router) | 2× during switch | everyone at once |
+      | canary | seconds (stop the canary) | small | small % first |
+      | feature flag | instant (toggle) | none | chosen cohort |
+
+      ```python-run
+      import zlib
+      def bucket(user, feature): return zlib.crc32(f"{feature}:{user}".encode()) % 100
+      def enabled(user, feature, percent): return bucket(user, feature) < percent
+
+      users = [f"user{i}" for i in range(10_000)]
+      for pct in (1, 10, 50):
+          on = sum(enabled(u, "new-checkout", pct) for u in users)
+          print(f"{pct:>3}% rollout → {on} users enabled")
+      print("stable: same user, same answer →", {enabled("user42", "new-checkout", 10) for _ in range(5)})
+      print("raising 10% → 50% keeps everyone already enabled:",
+            all(enabled(u, "new-checkout", 50) for u in users if enabled(u, "new-checkout", 10)))
+      ```
+
+      ```example
+      **Facebook Gatekeeper and Google canaries.** Facebook ships code continuously behind **Gatekeeper** feature
+      flags, enabling features first for employees, then small percentages of users and specific regions.
+      **Google** canaries releases in a small slice of production and compares error rates and latency automatically
+      before widening. Both treat "deploy" (code on servers) and "release" (users see it) as separate steps.
+      ```
+
+      ```recognize
+      Database changes need **expand → migrate → contract**: (1) add the new column/table (backward compatible),
+      (2) deploy code that writes both and backfill, (3) switch reads, (4) remove the old column later. Never rename
+      or drop something old code still uses in the same deploy.
+      ```
+
+      ```check
+      Q: A canary at 5% traffic shows 2.1% errors vs 0.3% on the baseline after enough requests. What now?
+      * Roll back the canary automatically
+      - Promote to 100%
+      - Wait a week
+      - Ignore it; 2% is small
+      > Seven times the baseline error rate is a clear regression.
+      ```
+
+    quiz:
+      - q: "Most production outages are triggered by..."
+        options: ["Cosmic rays", "Changes (deploys, config)", "Users", "Leap years"]
+        answer: 1
+        explain: "Change management."
+      - q: "Blue/green deployment rolls back by..."
+        options: ["Rebuilding", "Switching traffic back to the old environment", "Restoring backups", "Deleting DNS"]
+        answer: 1
+        explain: "Instant flip."
+      - q: "A canary release..."
+        options: ["Goes to 100% immediately", "Sends a small % of traffic to the new version first", "Is a bird", "Skips testing"]
+        answer: 1
+        explain: "Small exposure."
+      - q: "Feature flags separate..."
+        options: ["Dev and QA", "Deploying code from releasing features", "Frontend and backend", "Logs and metrics"]
+        answer: 1
+        explain: "Release control."
+      - q: "Hash-based percentage rollouts are stable because..."
+        options: ["They're random each request", "The same user always gets the same bucket", "They use cookies", "They use time"]
+        answer: 1
+        explain: "Deterministic."
+      - q: "Expand/contract migrations ensure..."
+        options: ["Faster queries", "Old and new code both work during the transition", "No backups needed", "Shorter deploys"]
+        answer: 1
+        explain: "Backward compatibility."
+      - q: "Renaming a column in the same deploy as the code change risks..."
+        options: ["Nothing", "Old instances still running break during the rollout", "Faster rollback", "Smaller tables"]
+        answer: 1
+        explain: "Mixed versions."
+      - q: "Automated canary analysis compares..."
+        options: ["Code style", "Canary metrics against a baseline", "Git branches", "Costs"]
+        answer: 1
+        explain: "Statistical comparison."
+      - q: "Blue/green's cost..."
+        options: ["Slow rollback", "Temporarily double capacity", "No rollback", "Needs feature flags"]
+        answer: 1
+        explain: "Two environments."
+      - q: "Facebook's Gatekeeper is..."
+        options: ["A firewall", "A feature-flag/gradual rollout system", "A database", "A CDN"]
+        answer: 1
+        explain: "Gating features."
+
+  - slug: cost
+    title: "Cost & Capacity Planning"
+    summary: What drives cloud bills (compute, storage, data transfer), pricing models, right-sizing, caching and tiering, and capacity planning.
+    minutes: 16
+    content: |
+      # Cost & capacity planning 💰
+
+      ```definition
+      Cost is a non-functional requirement too. Cloud bills are driven by **compute** (instances, containers,
+      functions), **storage** (by tier and redundancy), **data transfer** (especially **egress** to the internet and
+      across regions), and **managed services**. Levers: **right-sizing**, **autoscaling**, **commitments**
+      (reserved instances/savings plans), **spot/preemptible** capacity for interruptible work, **caching/CDNs**,
+      **storage tiering** and **architecture** choices.
+      ```
+
+      ```python-run
+      # Rough monthly cost model (illustrative prices — check your provider)
+      on_demand_hour, reserved_discount, spot_discount = 0.20, 0.40, 0.70
+      egress_per_gb, cdn_per_gb, storage_gb_month, archive_gb_month = 0.09, 0.03, 0.023, 0.002
+      servers, hours = 40, 730
+      tb_served, tb_stored, cold_fraction = 200, 500, 0.8
+
+      compute = servers * hours * on_demand_hour
+      compute_smart = 25 * hours * on_demand_hour * (1 - reserved_discount) + 15 * hours * on_demand_hour * (1 - spot_discount)
+      egress = tb_served * 1000 * egress_per_gb
+      cdn = tb_served * 1000 * cdn_per_gb
+      storage = tb_stored * 1000 * storage_gb_month
+      tiered = tb_stored * 1000 * ((1 - cold_fraction) * storage_gb_month + cold_fraction * archive_gb_month)
+      print(f"compute  on-demand ${compute:>9,.0f} → reserved+spot ${compute_smart:>9,.0f}")
+      print(f"traffic  origin egress ${egress:>6,.0f} → via CDN ${cdn:>9,.0f}")
+      print(f"storage  all hot ${storage:>11,.0f} → tiered ${tiered:>11,.0f}")
+      ```
+
+      ```example
+      **37signals leaving the cloud; egress everywhere.** 37signals (Basecamp, HEY) publicly moved most workloads
+      from AWS to their own hardware in 2022–2023 and reported millions of dollars in expected annual savings —
+      steady, predictable workloads at their size favoured owned servers. Others go the other way because
+      elasticity and managed services save engineering time. A recurring surprise for many teams is **data
+      transfer**: serving video or downloads from origin servers can cost more than the servers themselves, which
+      is one reason CDNs and same-region architectures matter.
+      ```
+
+      ```recognize
+      - Steady baseline → commitments; spiky → autoscaling; interruptible batch → spot.
+      - Big downloads/media → CDN + compression; keep chatty services in the same zone/region.
+      - Old data → lifecycle to cheaper tiers; delete what you don't need.
+      - Capacity planning: forecast growth, keep headroom (e.g. 30–50%), load-test before big events.
+      ```
+
+      ```check
+      Q: A nightly video-transcoding batch can be interrupted and resumed. Cheapest compute option?
+      - On-demand instances 24/7
+      * Spot/preemptible instances with checkpointing
+      - The biggest reserved instance
+      - Serverless at peak prices
+      > Interruptible work fits discounted spare capacity.
+      ```
+
+    quiz:
+      - q: "A frequently underestimated cloud cost is..."
+        options: ["Ingress", "Data egress (transfer out)", "DNS", "IAM"]
+        answer: 1
+        explain: "Egress fees."
+      - q: "Reserved instances / savings plans suit..."
+        options: ["Spiky experiments", "Steady baseline workloads", "One-hour tests", "Nothing"]
+        answer: 1
+        explain: "Commitment discounts."
+      - q: "Spot/preemptible instances suit..."
+        options: ["Databases", "Interruptible batch jobs", "Primary web servers only", "Payment processing"]
+        answer: 1
+        explain: "Can be reclaimed."
+      - q: "Storage tiering moves..."
+        options: ["Hot data to archive", "Cold data to cheaper tiers", "Everything to SSD", "Logs to RAM"]
+        answer: 1
+        explain: "Lifecycle rules."
+      - q: "Right-sizing means..."
+        options: ["Buying the largest instances", "Matching instance size to actual usage", "Removing monitoring", "Using one instance"]
+        answer: 1
+        explain: "No waste."
+      - q: "CDNs reduce cost by..."
+        options: ["Adding servers", "Cheaper delivery and fewer origin egress bytes", "Removing TLS", "Compressing databases"]
+        answer: 1
+        explain: "Edge caching."
+      - q: "37signals moved off the cloud because..."
+        options: ["AWS banned them", "Their steady, predictable workloads were cheaper on owned hardware", "Security", "Latency"]
+        answer: 1
+        explain: "Cost at their scale."
+      - q: "Capacity planning includes..."
+        options: ["Ignoring growth", "Forecasting growth, headroom and load testing", "Only buying more", "Deleting data"]
+        answer: 1
+        explain: "Be ready."
+      - q: "Cross-region chatty traffic increases..."
+        options: ["Only latency", "Latency and data-transfer cost", "Nothing", "Security"]
+        answer: 1
+        explain: "Both."
+      - q: "Cost as a requirement means..."
+        options: ["Ignore it", "Treat it as a design trade-off like latency or availability", "Only finance cares", "Always choose cheapest"]
+        answer: 1
+        explain: "Trade-off."
+
+project:
+  title: Operations Toolkit
+  summary: Compute latency percentiles, SLO burn rates and paging decisions, error budgets, stable percentage rollouts, canary verdicts, PII-redacting logs and RBAC with wildcards.
+  deliverable: Upload `ops.py`.
+  entrypoint: ops.py
+  pass_mark: 70
+  starter: |
+    """Operations Toolkit — implement every function/class."""
+    import math
+    import re
+    import zlib
+
+
+    def percentile(values: list[float], p: float) -> float:
+        """Nearest-rank percentile: sort; rank = ceil(p / 100 * n); return sorted[rank - 1] (rank at least 1).
+        ValueError if values is empty or p is not in (0, 100]."""
+        raise NotImplementedError
+
+
+    def summarize(values: list[float]) -> dict:
+        """{'count', 'mean', 'p50', 'p95', 'p99', 'max'} using percentile(). ValueError if empty."""
+        raise NotImplementedError
+
+
+    def burn_rate(error_ratio: float, slo_percent: float) -> float:
+        """error_ratio / (1 - slo_percent / 100). ValueError unless 0 < slo_percent < 100."""
+        raise NotImplementedError
+
+
+    def should_page(long_window_error_ratio: float, short_window_error_ratio: float, slo_percent: float,
+                    threshold: float = 14.4) -> bool:
+        """Multi-window alert: page only if BOTH windows' burn rates are >= threshold."""
+        raise NotImplementedError
+
+
+    def error_budget_remaining(slo_percent: float, total_requests: int, failed_requests: int) -> float:
+        """Fraction of the budget left: 1 - failed / (total * (1 - slo/100)). May go negative.
+        With total_requests == 0 return 1.0."""
+        raise NotImplementedError
+
+
+    def rollout_bucket(user_id: str, feature: str) -> int:
+        """zlib.crc32(f"{feature}:{user_id}".encode()) % 100"""
+        raise NotImplementedError
+
+
+    def is_enabled(user_id: str, feature: str, percent: float, allow: set[str] | None = None,
+                   deny: set[str] | None = None) -> bool:
+        """deny list wins, then allow list, then rollout_bucket(user_id, feature) < percent."""
+        raise NotImplementedError
+
+
+    def canary_verdict(baseline_errors: int, baseline_total: int, canary_errors: int, canary_total: int,
+                       max_ratio: float = 1.5, min_requests: int = 100, min_error_rate: float = 0.001) -> str:
+        """'wait' if canary_total < min_requests or baseline_total == 0.
+        'rollback' if canary error rate > max(baseline_rate * max_ratio, min_error_rate).
+        Otherwise 'promote'."""
+        raise NotImplementedError
+
+
+    def redact(line: str) -> str:
+        """Mask sensitive data in a log line:
+        - emails → '[email]'
+        - card numbers: 13–16 digits optionally separated by single spaces or dashes → '[card ****1234]'
+          (keep the last 4 digits)
+        - 'Bearer <token>' → 'Bearer [token]'
+        - password=<value> (case-insensitive key, value up to whitespace/&/,) → 'password=[redacted]'"""
+        raise NotImplementedError
+
+
+    class Rbac:
+        """Roles grant permissions like 'orders:read'. A permission 'orders:*' grants every 'orders:...' action and
+        '*' grants everything. Users can have several roles."""
+
+        def __init__(self, roles: dict[str, set[str]]):
+            raise NotImplementedError
+
+        def assign(self, user: str, role: str) -> None:
+            """KeyError for an unknown role."""
+            raise NotImplementedError
+
+        def revoke(self, user: str, role: str) -> None:
+            raise NotImplementedError
+
+        def can(self, user: str, permission: str) -> bool:
+            raise NotImplementedError
+  brief: |
+    ## 🔭 The mission
+
+    Build the small but critical tools SRE and platform teams rely on:
+
+    ```python
+    summarize(latencies)          # {'count': …, 'mean': …, 'p50': …, 'p95': …, 'p99': …, 'max': …}
+    should_page(0.02, 0.025, slo_percent=99.9)        # True — burning budget ~20× too fast
+    is_enabled("user42", "new-checkout", percent=10)  # stable % rollout
+    canary_verdict(30, 10_000, 21, 1_000)              # 'rollback'
+    redact("login ana@x.io password=hunter2 card 4242 4242 4242 4242")
+    rbac.can("ana", "orders:refund")
+    ```
+
+    Pass mark **70**.
+  criteria:
+    - id: percentiles
+      title: "Nearest-rank percentiles and summaries"
+      type: unit
+      category: Observability
+      points: 20
+      tests: |
+        import pytest
+        from ops import percentile, summarize
+        def test_percentile():
+            v = [15, 20, 35, 40, 50]
+            assert percentile(v, 30) == 20 and percentile(v, 40) == 20 and percentile(v, 50) == 35 and percentile(v, 100) == 50
+            assert percentile(list(range(1, 101)), 99) == 99 and percentile([7], 1) == 7
+            for bad in (0, 101, -5):
+                with pytest.raises(ValueError): percentile(v, bad)
+            with pytest.raises(ValueError): percentile([], 50)
+        def test_summarize():
+            s = summarize(list(range(1, 1001)))
+            assert s == {"count": 1000, "mean": pytest.approx(500.5), "p50": 500, "p95": 950, "p99": 990, "max": 1000}
+            assert summarize([3, 1, 2])["p50"] == 2
+    - id: slo
+      title: "Burn rate and multi-window paging"
+      type: unit
+      category: SLOs
+      points: 20
+      tests: |
+        import pytest
+        from ops import burn_rate, should_page
+        def test_burn():
+            assert burn_rate(0.001, 99.9) == pytest.approx(1)
+            assert burn_rate(0.02, 99.9) == pytest.approx(20)
+            assert burn_rate(0, 99) == 0
+            for bad in (0, 100, 120):
+                with pytest.raises(ValueError): burn_rate(0.1, bad)
+        def test_page():
+            assert should_page(0.02, 0.025, 99.9) is True
+            assert should_page(0.02, 0.001, 99.9) is False
+            assert should_page(0.0005, 0.5, 99.9) is False
+            assert should_page(0.015, 0.015, 99.9) is True
+            assert should_page(0.01, 0.01, 99.9, threshold=6) is True
+    - id: budget
+      title: "Error budget remaining"
+      type: unit
+      category: SLOs
+      points: 10
+      tests: |
+        import pytest
+        from ops import error_budget_remaining
+        def test_budget():
+            assert error_budget_remaining(99.9, 1_000_000, 250) == pytest.approx(0.75)
+            assert error_budget_remaining(99.9, 1_000_000, 1000) == pytest.approx(0.0)
+            assert error_budget_remaining(99, 10_000, 200) == pytest.approx(-1.0)
+            assert error_budget_remaining(99.9, 0, 0) == 1.0
+    - id: rollout
+      title: "Stable percentage rollouts with allow/deny lists"
+      type: unit
+      category: Deployments
+      points: 10
+      tests: |
+        import zlib
+        from ops import rollout_bucket, is_enabled
+        def test_rollout():
+            assert rollout_bucket("u1", "f") == zlib.crc32(b"f:u1") % 100
+            users = [f"user{i}" for i in range(5000)]
+            on10 = {u for u in users if is_enabled(u, "checkout-v2", 10)}
+            on50 = {u for u in users if is_enabled(u, "checkout-v2", 50)}
+            assert 350 < len(on10) < 650 and on10 <= on50
+            assert not any(is_enabled(u, "x", 0) for u in users[:200]) and all(is_enabled(u, "x", 100) for u in users[:200])
+            assert is_enabled("vip", "x", 0, allow={"vip"}) and not is_enabled("vip", "x", 100, allow={"vip"}, deny={"vip"})
+    - id: canary
+      title: "Canary verdicts"
+      type: unit
+      category: Deployments
+      points: 15
+      tests: |
+        from ops import canary_verdict
+        def test_canary():
+            assert canary_verdict(30, 10_000, 21, 1_000) == "rollback"
+            assert canary_verdict(30, 10_000, 4, 1_000) == "promote"
+            assert canary_verdict(30, 10_000, 5, 50) == "wait"
+            assert canary_verdict(0, 10_000, 1, 1_000) == "promote"
+            assert canary_verdict(0, 10_000, 2, 1_000) == "rollback"
+            assert canary_verdict(0, 0, 0, 500) == "wait"
+            assert canary_verdict(100, 10_000, 14, 1_000, max_ratio=1.5) == "promote"
+            assert canary_verdict(100, 10_000, 16, 1_000, max_ratio=1.5) == "rollback"
+    - id: redact
+      title: "PII-redacting log lines"
+      type: unit
+      category: Security
+      points: 10
+      tests: |
+        from ops import redact
+        def test_redact():
+            assert redact("user ana.l+1@example.co.uk logged in") == "user [email] logged in"
+            assert redact("card 4242 4242 4242 4242 ok") == "card [card ****4242] ok"
+            assert redact("card=4000-0566-5566-5556,") == "card=[card ****5556],"
+            assert redact("Authorization: Bearer eyJhbGci.payload.sig") == "Authorization: Bearer [token]"
+            assert redact("PASSWORD=hunter2&next=/") == "PASSWORD=[redacted]&next=/"
+            assert redact("order 12345 shipped") == "order 12345 shipped"
+    - id: rbac
+      title: "RBAC with wildcards"
+      type: unit
+      category: Security
+      points: 15
+      tests: |
+        import pytest
+        from ops import Rbac
+        def test_rbac():
+            r = Rbac({"viewer": {"orders:read", "products:read"}, "support": {"orders:*"}, "admin": {"*"}})
+            r.assign("ana", "viewer")
+            assert r.can("ana", "orders:read") and not r.can("ana", "orders:refund")
+            r.assign("ana", "support")
+            assert r.can("ana", "orders:refund") and not r.can("ana", "users:delete")
+            r.revoke("ana", "support")
+            assert not r.can("ana", "orders:refund")
+            r.assign("root", "admin")
+            assert r.can("root", "anything:at_all") and not r.can("nobody", "orders:read")
+            assert not Rbac({"x": {"orders:*"}}).can("u", "orders:read")
+            with pytest.raises(KeyError): r.assign("ana", "ghost")
+        def test_prefix_safety():
+            r = Rbac({"support": {"orders:*"}})
+            r.assign("ben", "support")
+            assert not r.can("ben", "ordersx:read")

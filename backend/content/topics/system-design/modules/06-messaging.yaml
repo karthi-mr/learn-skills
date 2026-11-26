@@ -1,0 +1,919 @@
+slug: messaging
+title: "Messaging, Queues & Event-Driven Design"
+subtitle: Why go async, queues vs pub/sub, Kafka logs/partitions/consumer groups, acks, retries and dead-letter queues, backpressure, event sourcing and CQRS
+icon: layers
+color: "#00d4ff"
+description: >
+  Queues turn fragile chains of synchronous calls into resilient systems that absorb spikes and survive
+  failures. Learn when to go asynchronous, the difference between work queues and pub/sub, how Kafka's
+  partitioned log, offsets and consumer groups work, how to handle retries, poison messages and dead-letter
+  queues, how backpressure keeps systems from drowning, and how event sourcing and CQRS model state as a
+  stream of facts — with examples from LinkedIn, Amazon, Uber and Ticketmaster.
+outcomes:
+  - Decide between synchronous calls and asynchronous messaging
+  - Choose a work queue (SQS, RabbitMQ) or pub/sub / log (SNS, Kafka) for a use case
+  - Explain partitions, keys, ordering, offsets and consumer groups
+  - Design retries with backoff, visibility timeouts and dead-letter queues
+  - Apply backpressure, load shedding and waiting rooms
+  - Model state with event sourcing and separate reads with CQRS
+
+sections:
+  - slug: why-async
+    title: "Sync vs Async: Why Queues?"
+    summary: Temporal coupling, absorbing spikes, decoupling producers from consumers, and what you give up when going async.
+    minutes: 18
+    content: |
+      # Sync vs async: why queues? 📬
+
+      ```definition
+      In a **synchronous** call the caller waits for the answer — every service in the chain must be up and fast
+      *right now*. With **asynchronous messaging** the producer drops a message on a **queue/broker** and moves on;
+      consumers process it when they can. Queues **decouple** services in time, **absorb traffic spikes**
+      (buffering), let you **scale consumers independently**, and keep work safe while a consumer is down.
+      ```
+
+      ```diagram
+      flowchart LR
+        subgraph Sync["Synchronous chain"]
+          A1["Checkout"] --> B1["Payment"] --> C1["Email"] --> D1["Analytics"]
+        end
+        subgraph Async["Async with a broker"]
+          A2["Checkout"] --> P["Payment (sync — user waits)"]
+          A2 -->|"OrderPlaced"| Q["Broker"]
+          Q --> E["Email worker"]
+          Q --> AN["Analytics"]
+          Q --> W["Warehouse"]
+        end
+      ```
+
+      ```python-run
+      # Availability of a synchronous chain vs. an async design
+      services = {"checkout": 0.999, "payment": 0.999, "email": 0.995, "analytics": 0.99, "warehouse": 0.995}
+      sync = 1
+      for a in services.values(): sync *= a
+      async_path = services["checkout"] * services["payment"]   # only the parts the user must wait for
+      print(f"sync chain availability:  {sync:.3%}")
+      print(f"async (user waits only for checkout + payment): {async_path:.3%}")
+      ```
+
+      ```example
+      **Placing an order on Amazon or Uber finishing a trip.** When you click "Place order", the critical,
+      synchronous part is small (validate, authorise payment, record the order). Then an **OrderPlaced** event
+      fans out: confirmation email, warehouse picking, recommendations, fraud analysis, analytics — each
+      consumer works at its own pace and can be down for a while without breaking checkout. When an **Uber**
+      trip ends, events drive receipts, driver payouts, ratings prompts and analytics the same way.
+      ```
+
+      ```warning
+      Async costs you: **eventual consistency** (the email arrives seconds later), **duplicates** (at-least-once
+      delivery), harder **debugging/tracing**, and you need monitoring for **consumer lag**. Keep things the user
+      must see immediately (payment result) synchronous.
+      ```
+
+      ```interview
+      Split every flow into "what the user must wait for" (sync) and "what can happen after" (async via a
+      queue). Saying this out loud shows you understand latency, availability and coupling.
+      ```
+
+      ```check
+      Q: Sending a welcome email takes 2 seconds and the email provider is sometimes down, making sign-ups fail. Fix?
+      - Increase the HTTP timeout
+      * Publish a UserSignedUp message; a worker sends the email with retries
+      - Send the email before creating the account
+      - Remove the email
+      > The sign-up no longer depends on the email provider's availability or speed.
+      ```
+
+    quiz:
+      - q: "A key benefit of queues..."
+        options: ["Stronger consistency", "Decoupling producers and consumers in time and absorbing spikes", "Lower storage", "No duplicates"]
+        answer: 1
+        explain: "Buffering."
+      - q: "In a long synchronous chain, overall availability..."
+        options: ["Increases", "Is the product of each service's availability (drops)", "Is the max", "Is unaffected"]
+        answer: 1
+        explain: "Serial dependencies."
+      - q: "What should stay synchronous at checkout?"
+        options: ["Analytics", "Payment authorisation the user must see", "Recommendation updates", "Emails"]
+        answer: 1
+        explain: "User-visible result."
+      - q: "A cost of going async..."
+        options: ["Lower latency", "Eventual consistency and possible duplicates", "Fewer services", "No monitoring"]
+        answer: 1
+        explain: "Trade-offs."
+      - q: "Consumer lag measures..."
+        options: ["Network latency", "How far consumers are behind the newest messages", "CPU", "Disk"]
+        answer: 1
+        explain: "Backlog."
+      - q: "If an email worker is down for 10 minutes with a queue in front..."
+        options: ["Messages are lost", "Messages wait and are processed when it returns", "Checkout fails", "The queue deletes them"]
+        answer: 1
+        explain: "Durable buffering."
+      - q: "Queues help with flash traffic by..."
+        options: ["Dropping requests", "Buffering work so consumers process at a steady rate", "Speeding up CPUs", "Caching"]
+        answer: 1
+        explain: "Load levelling."
+      - q: "An event like OrderPlaced is..."
+        options: ["A command to one service", "A fact that something happened, which many services can react to", "A database row only", "A cache entry"]
+        answer: 1
+        explain: "Fact, fan-out."
+      - q: "Debugging async flows benefits from..."
+        options: ["Nothing", "Correlation IDs and distributed tracing", "Bigger queues", "Fewer logs"]
+        answer: 1
+        explain: "Follow the message."
+      - q: "Async processing is a poor fit when..."
+        options: ["The user needs the result immediately to continue", "Work can happen later", "Many consumers need the event", "Spikes occur"]
+        answer: 0
+        explain: "Keep it sync."
+
+  - slug: queues-pubsub
+    title: "Work Queues vs Pub/Sub"
+    summary: Point-to-point queues with competing consumers, publish/subscribe fan-out, and combining them (SNS → SQS).
+    minutes: 18
+    content: |
+      # Work queues vs pub/sub 📢
+
+      ```definition
+      - **Work queue (point-to-point):** each message is processed by **one** of many competing consumers —
+        perfect for distributing jobs (resize images, send emails). Examples: Amazon **SQS**, **RabbitMQ** queues,
+        Celery/Sidekiq backends.
+      - **Publish/subscribe:** each message is delivered to **every subscriber** — perfect for events many systems
+        care about. Examples: Amazon **SNS**, Google Pub/Sub topics, Redis pub/sub, **Kafka** topics with multiple
+        consumer groups.
+      ```
+
+      ```diagram
+      flowchart LR
+        subgraph WQ["Work queue: one consumer per message"]
+          P1["Producer"] --> Q1[["jobs"]]
+          Q1 --> W1["worker 1"]
+          Q1 --> W2["worker 2"]
+          Q1 --> W3["worker 3"]
+        end
+        subgraph PS["Pub/sub: every subscriber gets a copy"]
+          P2["Order service"] --> T(("order-events"))
+          T --> S1[["email queue"]] --> E["Email svc"]
+          T --> S2[["warehouse queue"]] --> WH["Warehouse svc"]
+          T --> S3[["analytics queue"]] --> AN["Analytics"]
+        end
+      ```
+
+      | | Work queue | Pub/sub |
+      |---|---|---|
+      | each message goes to | one consumer | every subscriber (each subscription) |
+      | scaling | add competing consumers | add subscribers independently |
+      | typical | background jobs, task distribution | domain events, notifications, cache invalidation |
+
+      ```example
+      **The AWS "fan-out" pattern.** A very common architecture: publish `OrderPlaced` to an **SNS topic**; each
+      interested team subscribes its own **SQS queue**. Each queue is a durable buffer for that team's
+      consumers, so a slow analytics pipeline never delays warehouse picking. **Celery** (Python) and **Sidekiq**
+      (Ruby) apps use work queues for background jobs — your FastAPI course's Celery module is exactly this.
+      ```
+
+      ```check
+      Q: An uploaded video needs a thumbnail, a transcoding job, a moderation scan and a notification to followers — four independent teams. Best fit?
+      - One work queue that all four teams consume from
+      * Publish one VideoUploaded event to a topic; each team has its own subscription/queue
+      - Synchronous calls from the upload API
+      - A cron job
+      > Each consumer needs every event; with one shared work queue each event would reach only one of them.
+      ```
+
+    quiz:
+      - q: "In a work queue each message is processed by..."
+        options: ["Every consumer", "One of the competing consumers", "No one", "The producer"]
+        answer: 1
+        explain: "Point-to-point."
+      - q: "In pub/sub each message is delivered to..."
+        options: ["One consumer", "Every subscriber", "The first subscriber", "The database"]
+        answer: 1
+        explain: "Fan-out."
+      - q: "Background image resizing is a classic..."
+        options: ["Pub/sub use", "Work queue use", "DNS use", "CDN use"]
+        answer: 1
+        explain: "Job distribution."
+      - q: "SNS → SQS fan-out gives each subscriber..."
+        options: ["Shared processing", "Its own durable queue and pace", "No retries", "Lower cost only"]
+        answer: 1
+        explain: "Isolation."
+      - q: "Scaling a work queue's throughput..."
+        options: ["Add more competing consumers", "Add more topics", "Use bigger messages", "Use DNS"]
+        answer: 0
+        explain: "Parallel workers."
+      - q: "Redis pub/sub (without streams) delivers to..."
+        options: ["Only currently connected subscribers — no persistence", "All subscribers forever", "One worker", "Disk"]
+        answer: 0
+        explain: "Fire and forget."
+      - q: "RabbitMQ and SQS are mostly used as..."
+        options: ["Logs for replay", "Message queues for distributing work", "CDNs", "Databases"]
+        answer: 1
+        explain: "Queues."
+      - q: "Domain events (UserSignedUp) are best published to..."
+        options: ["A single worker's queue", "A topic many services can subscribe to", "A log file", "A cache"]
+        answer: 1
+        explain: "Pub/sub."
+      - q: "Celery/Sidekiq are..."
+        options: ["Databases", "Background job frameworks on top of work queues", "Load balancers", "CDNs"]
+        answer: 1
+        explain: "Task queues."
+      - q: "A slow subscriber in SNS→SQS fan-out..."
+        options: ["Slows all others", "Only builds up its own queue", "Loses messages", "Blocks the producer"]
+        answer: 1
+        explain: "Isolated buffer."
+
+  - slug: kafka
+    title: "Kafka: Logs, Partitions & Consumer Groups"
+    summary: The append-only log, topics and partitions, keys and per-partition ordering, offsets and replay, consumer groups and rebalancing, retention.
+    minutes: 26
+    content: |
+      # Kafka: logs, partitions & consumer groups 🪵
+
+      ```definition
+      **Apache Kafka** is a distributed, durable, **append-only log**. A **topic** is split into **partitions**;
+      each message gets an increasing **offset** within its partition. Producers choose the partition by
+      **key** (same key → same partition → **ordered**). Consumers **pull** and track their position (committed
+      offset), so messages stay in the log for the **retention** period and can be **replayed**. A **consumer
+      group** shares the partitions among its members — each partition is read by exactly one member of the
+      group, and many independent groups can read the same topic.
+      ```
+
+      ```diagram
+      flowchart LR
+        Pr["Producers"] -->|"key = user_id"| T
+        subgraph T["topic: orders (3 partitions)"]
+          P0["P0: 0 1 2 3 4 …"]
+          P1["P1: 0 1 2 …"]
+          P2["P2: 0 1 2 3 …"]
+        end
+        P0 --> C1["group billing: consumer A"]
+        P1 --> C1
+        P2 --> C2["group billing: consumer B"]
+        P0 & P1 & P2 --> X["group analytics: one consumer"]
+      ```
+
+      ```python-run
+      import zlib
+      from collections import defaultdict
+
+      partitions = 4
+      log = defaultdict(list)
+      for event in ["u1:login", "u2:login", "u1:add_to_cart", "u3:login", "u1:checkout", "u2:logout"]:
+          user, action = event.split(":")
+          p = zlib.crc32(user.encode()) % partitions          # same key → same partition
+          log[p].append(action)
+          print(f"{event:18} → partition {p}, offset {len(log[p]) - 1}")
+
+      def assign(members, parts):                              # Kafka's range assignor
+          members = sorted(members); out = {}
+          per, extra = divmod(len(parts), len(members))
+          i = 0
+          for n, m in enumerate(members):
+              take = per + (1 if n < extra else 0)
+              out[m] = parts[i:i + take]; i += take
+          return out
+      print(assign(["c1", "c2", "c3"], list(range(8))))
+      print("u1's events stay ordered:", [a for p in log for a in log[p] if a in ("login", "add_to_cart", "checkout")][:3])
+      ```
+
+      ```recognize
+      - Need **ordering** per entity (account, order, chat) → use that entity's id as the **key**.
+      - Max parallelism of a consumer group = **number of partitions** (extra consumers sit idle).
+      - Need to **reprocess history** (new service, bug fix) → reset offsets and replay.
+      - Kafka is a **log**, not a job queue: no per-message acks or delays — that's SQS/RabbitMQ territory.
+      ```
+
+      ```example
+      **LinkedIn → everyone.** Kafka was created at **LinkedIn** to move activity data (page views, searches,
+      profile updates) between systems; LinkedIn has reported processing **trillions of messages per day**.
+      Uber, Netflix and most large companies use Kafka as the backbone for events, logs, change-data-capture
+      and stream processing — e.g. every ride event flows through Kafka to pricing, ETA models, fraud
+      detection and analytics, each in its own consumer group.
+      ```
+
+      ```check
+      Q: A topic has 6 partitions and a consumer group has 10 consumers. How many consumers actively receive messages?
+      - 10
+      * 6 — each partition goes to one consumer in the group; 4 stay idle
+      - 1
+      - 60
+      > Parallelism within a group is capped by partition count.
+      ```
+
+    quiz:
+      - q: "Kafka stores messages as..."
+        options: ["A priority queue", "An append-only log per partition", "A hash table", "Rows in SQL"]
+        answer: 1
+        explain: "Log."
+      - q: "Ordering in Kafka is guaranteed..."
+        options: ["Across the whole topic", "Within a partition", "Never", "Across topics"]
+        answer: 1
+        explain: "Per partition."
+      - q: "To keep one user's events in order, use..."
+        options: ["Random partitioning", "The user id as the message key", "More topics", "Bigger messages"]
+        answer: 1
+        explain: "Same key, same partition."
+      - q: "An offset is..."
+        options: ["A message's position in its partition", "A timestamp", "A key", "A consumer id"]
+        answer: 0
+        explain: "Position."
+      - q: "Within one consumer group, each partition is read by..."
+        options: ["All members", "Exactly one member", "No one", "Two members"]
+        answer: 1
+        explain: "Exclusive assignment."
+      - q: "Two different consumer groups on the same topic..."
+        options: ["Split messages", "Each receive all messages independently", "Conflict", "Can't exist"]
+        answer: 1
+        explain: "Independent readers."
+      - q: "Replaying history is possible because..."
+        options: ["Messages are deleted when read", "Messages are retained and consumers control offsets", "Producers resend", "Of caching"]
+        answer: 1
+        explain: "Retention."
+      - q: "Adding consumers beyond the partition count..."
+        options: ["Increases throughput", "Leaves extra consumers idle", "Breaks ordering", "Deletes data"]
+        answer: 1
+        explain: "Partition limit."
+      - q: "Kafka was created at..."
+        options: ["Google", "LinkedIn", "Netflix", "Amazon"]
+        answer: 1
+        explain: "Activity streams."
+      - q: "For per-message delays and acks of individual jobs, prefer..."
+        options: ["Kafka", "A job queue like SQS or RabbitMQ", "DNS", "A CDN"]
+        answer: 1
+        explain: "Different tools."
+
+  - slug: retries-dlq
+    title: "Acks, Retries & Dead-Letter Queues"
+    summary: Acknowledgements and visibility timeouts, retry policies with backoff, poison messages, dead-letter queues and redrive.
+    minutes: 22
+    content: |
+      # Acks, retries & dead-letter queues ☠️
+
+      ```definition
+      A consumer **acknowledges** (deletes/commits) a message only after processing it. If it crashes first, the
+      broker **redelivers** — in SQS after the **visibility timeout**, in RabbitMQ when the channel closes, in
+      Kafka from the last committed offset. A **poison message** fails every time (bad data, bug); after N
+      attempts it's moved to a **dead-letter queue (DLQ)** so it stops blocking or burning resources, and
+      humans or tools inspect it and **redrive** it later.
+      ```
+
+      ```diagram
+      flowchart LR
+        Q[["orders"]] --> C["Consumer"]
+        C -->|"ok → ack/delete"| Done["✅"]
+        C -->|"error → no ack"| Q
+        Q -->|"received 5 times"| DLQ[["orders-dlq"]]
+        DLQ --> Ops["alert + inspect + redrive after fix"]
+      ```
+
+      ```python-run
+      def backoff(base=1.0, factor=2.0, max_delay=60.0, attempts=8):
+          return [min(max_delay, base * factor ** i) for i in range(attempts)]
+      print("retry delays (s):", backoff())
+
+      messages = [{"id": 1, "amount": 10}, {"id": 2, "amount": "ten"}, {"id": 3, "amount": 5}]
+      ok, dead = [], []
+      for m in messages:
+          for attempt in range(1, 4):
+              try:
+                  total = m["amount"] * 1.2 + 0         # "ten" * 1.2 → TypeError every time (poison)
+                  ok.append(m["id"]); break
+              except TypeError as e:
+                  if attempt == 3:
+                      dead.append((m["id"], str(e)))
+      print("processed:", ok, "| dead-lettered:", dead)
+      ```
+
+      | Setting | Why it matters |
+      |---|---|
+      | visibility timeout / ack deadline | longer than your processing time, or messages get processed twice in parallel |
+      | max receives before DLQ | 3–10: enough for transient errors, not infinite for poison |
+      | backoff between retries | gives a struggling dependency time to recover |
+      | DLQ alarms | a growing DLQ means a bug or bad data — page someone |
+      | ordering | retrying one message while later ones proceed breaks strict order — park the key or use a FIFO/partitioned design |
+
+      ```example
+      **SQS redrive policy.** In Amazon SQS you configure `maxReceiveCount` (e.g. 5) and a DLQ; after the fifth
+      failed receive the message moves to the DLQ automatically, and the console offers a **"redrive"** button
+      to send messages back after you deploy a fix. Payment and order systems alert on any DLQ message because
+      each one is a customer whose order is stuck.
+      ```
+
+      ```check
+      Q: A message with a malformed field crashes the consumer every time, blocking the queue and spamming logs. What's the standard fix?
+      - Retry forever with no delay
+      * Move it to a dead-letter queue after N failed attempts and alert
+      - Delete the queue
+      - Increase the visibility timeout to a week
+      > Isolate poison messages so the rest keep flowing.
+      ```
+
+    quiz:
+      - q: "A consumer should acknowledge a message..."
+        options: ["Before processing", "After successfully processing it", "Never", "When received"]
+        answer: 1
+        explain: "Otherwise work is lost on crash."
+      - q: "SQS's visibility timeout..."
+        options: ["Deletes messages", "Hides a received message; it reappears if not deleted in time", "Encrypts messages", "Orders messages"]
+        answer: 1
+        explain: "Redelivery mechanism."
+      - q: "If processing takes longer than the visibility timeout..."
+        options: ["Nothing", "The message may be delivered to another consumer concurrently", "It's deleted", "It goes to the DLQ immediately"]
+        answer: 1
+        explain: "Duplicate processing."
+      - q: "A poison message is..."
+        options: ["A virus", "A message that fails processing every time", "A large message", "An unread message"]
+        answer: 1
+        explain: "Deterministic failure."
+      - q: "A dead-letter queue holds..."
+        options: ["All messages", "Messages that failed too many times", "Acknowledged messages", "Logs"]
+        answer: 1
+        explain: "For inspection."
+      - q: "Redrive means..."
+        options: ["Deleting the DLQ", "Moving DLQ messages back to the main queue after a fix", "Restarting brokers", "Rebalancing partitions"]
+        answer: 1
+        explain: "Reprocess."
+      - q: "Exponential backoff with base 1s, factor 2 gives..."
+        options: ["1, 1, 1, 1", "1, 2, 4, 8", "1, 3, 5, 7", "8, 4, 2, 1"]
+        answer: 1
+        explain: "Doubling."
+      - q: "Why cap retry delay (max_delay)?"
+        options: ["To retry faster", "So waits don't grow unreasonably long", "Required by SQS", "To lose messages"]
+        answer: 1
+        explain: "Bounded wait."
+      - q: "A growing DLQ should..."
+        options: ["Be ignored", "Trigger an alert", "Be deleted automatically", "Be redriven blindly"]
+        answer: 1
+        explain: "Bug or bad data."
+      - q: "Retrying one message while later ones proceed can break..."
+        options: ["Durability", "Strict ordering", "Encryption", "Availability"]
+        answer: 1
+        explain: "Order guarantees."
+
+  - slug: backpressure
+    title: "Backpressure, Load Shedding & Waiting Rooms"
+    summary: What happens when producers outrun consumers, bounded queues, dropping vs blocking, consumer lag, batching and virtual waiting rooms.
+    minutes: 18
+    content: |
+      # Backpressure, load shedding & waiting rooms 🚰
+
+      ```definition
+      **Backpressure** is a signal from a slow consumer to a fast producer: *slow down*. Without it, buffers grow
+      until memory runs out or latency becomes useless. Options when work arrives faster than you can do it:
+      **block** the producer, **reject** new work (HTTP 429/503), **drop** the least valuable work (**load
+      shedding**), **batch** to raise throughput, or **scale** consumers.
+      ```
+
+      ```python-run
+      from collections import deque
+      arrival, service, seconds = 1200, 1000, 10           # requests/s in vs. out
+
+      unbounded = 0
+      for s in range(seconds):
+          unbounded += arrival - service
+      print(f"unbounded queue after {seconds}s: {unbounded:,} waiting → latency ≈ {unbounded / service:.1f}s and growing")
+
+      bounded, cap, rejected = 0, 500, 0
+      for s in range(seconds):
+          bounded += arrival
+          bounded -= min(bounded, service)
+          if bounded > cap:
+              rejected += bounded - cap; bounded = cap
+      print(f"bounded queue (cap {cap}): {bounded} waiting (≤ {cap / service:.1f}s latency), {rejected:,} rejected with 429/503")
+      ```
+
+      ```recognize
+      - A queue that only grows means **arrival rate > service rate** — no buffer size fixes that; add capacity,
+        shed load or reject.
+      - **Bounded** queues + fast rejection beat unbounded queues + timeouts: users get a quick "try again" instead
+        of a spinner that fails after 30 s.
+      - Prioritise: shed analytics and recommendations before checkout and login.
+      ```
+
+      ```example
+      **Ticketmaster's queue and Netflix's prioritised shedding.** For huge on-sales, ticketing sites put fans in a
+      **virtual waiting room** and admit them at the rate the booking system can handle — backpressure exposed as
+      a product feature. **Netflix** has described *prioritised load shedding* at its API gateway: under stress it
+      drops low-priority traffic (pre-fetching, logging) first so that "press play" keeps working.
+      ```
+
+      ```check
+      Q: Producers publish 5,000 msgs/s; consumers handle 3,000 msgs/s; consumer lag grows all day. Which won't fix it?
+      - Add consumers (and partitions)
+      - Batch processing to raise throughput
+      * Make the queue bigger
+      - Shed or sample low-value messages
+      > A bigger buffer only delays the problem.
+      ```
+
+    quiz:
+      - q: "Backpressure is..."
+        options: ["A database lock", "A signal from consumers for producers to slow down", "A cache policy", "A DNS setting"]
+        answer: 1
+        explain: "Flow control."
+      - q: "If arrival rate exceeds service rate forever, an unbounded queue..."
+        options: ["Stabilises", "Grows without limit and latency explodes", "Shrinks", "Is fine"]
+        answer: 1
+        explain: "Little's law intuition."
+      - q: "Load shedding means..."
+        options: ["Adding servers", "Deliberately dropping lower-value work under overload", "Compressing", "Caching"]
+        answer: 1
+        explain: "Protect the core."
+      - q: "Fast rejection (429/503) is better than slow timeouts because..."
+        options: ["It's cheaper", "Clients get a quick answer and can retry later; resources aren't wasted", "It's required", "It hides errors"]
+        answer: 1
+        explain: "Fail fast."
+      - q: "A virtual waiting room..."
+        options: ["Is a chat room", "Admits users at the rate the backend can handle", "Is a CDN", "Is a database"]
+        answer: 1
+        explain: "User-facing backpressure."
+      - q: "Batching helps throughput by..."
+        options: ["Reducing per-item overhead", "Adding latency only", "Increasing errors", "Removing queues"]
+        answer: 0
+        explain: "Amortise costs."
+      - q: "Netflix's prioritised shedding protects..."
+        options: ["Logging", "Core actions like starting playback", "Pre-fetching", "Analytics"]
+        answer: 1
+        explain: "Critical path first."
+      - q: "Consumer lag growing steadily indicates..."
+        options: ["Healthy system", "Consumers can't keep up with producers", "Too many partitions", "Network is fast"]
+        answer: 1
+        explain: "Capacity problem."
+      - q: "Making a queue bigger to fix permanent overload..."
+        options: ["Fixes it", "Only delays the failure", "Improves latency", "Reduces lag"]
+        answer: 1
+        explain: "Need capacity or shedding."
+      - q: "A bounded queue's 'drop oldest' policy suits..."
+        options: ["Payments", "Telemetry or live data where newest matters most", "Orders", "Bank transfers"]
+        answer: 1
+        explain: "Freshness wins."
+
+  - slug: event-sourcing-cqrs
+    title: "Event-Driven Architecture, Event Sourcing & CQRS"
+    summary: Event notification vs event-carried state, storing state as a sequence of events, rebuilding and time travel, and separating read models with CQRS.
+    minutes: 22
+    content: |
+      # Event sourcing & CQRS 📜
+
+      ```definition
+      **Event sourcing** stores **every change as an immutable event** (`AccountOpened`, `MoneyDeposited`,
+      `MoneyWithdrawn`) instead of only the current state. Current state = **replaying** the events (often from
+      a periodic **snapshot**). **CQRS** (Command Query Responsibility Segregation) separates the **write model**
+      (validates commands, appends events) from one or more **read models** (projections optimised for queries,
+      updated from the events).
+      ```
+
+      ```python-run
+      events = [
+          {"type": "opened", "owner": "Ana"},
+          {"type": "deposited", "amount": 100},
+          {"type": "withdrawn", "amount": 30},
+          {"type": "deposited", "amount": 50},
+      ]
+      def apply(state, e):
+          if e["type"] == "opened": return {"owner": e["owner"], "balance": 0}
+          if e["type"] == "deposited": return {**state, "balance": state["balance"] + e["amount"]}
+          if e["type"] == "withdrawn": return {**state, "balance": state["balance"] - e["amount"]}
+          return state
+
+      state = None
+      for version, e in enumerate(events, 1):
+          state = apply(state, e)
+          print(f"v{version}: {e['type']:9} → balance {state['balance']}")
+      from functools import reduce
+      print("time travel — balance at v2:", reduce(apply, events[:2], None)["balance"])   # replay only the first 2 events
+      ```
+
+      | | Event sourcing | CRUD (current state only) |
+      |---|---|---|
+      | audit trail | complete, built in | needs extra tables |
+      | "what was the state on March 3?" | replay to that point | usually impossible |
+      | new read model later | replay all events into it | migrate data |
+      | complexity | event schema evolution, projections, eventual consistency | simple |
+
+      ```example
+      **Ledgers, Git and shopping carts.** Accounting has used event sourcing for centuries: a ledger records
+      transactions, and the balance is derived. Banks and payment companies keep immutable ledgers of entries for
+      the same reason (audits, disputes). **Git** is event sourcing for code — commits are events, the working
+      tree is a projection. E-commerce teams use **CQRS** when the write side (orders) is relational but the
+      read side needs a denormalised search index and per-customer order history, each updated from events.
+      ```
+
+      ```warning
+      Event sourcing is powerful but heavy: you must version event schemas forever, handle eventual consistency
+      between write and read models, and plan snapshots for long streams. Use it where history and audit are core
+      (money, compliance, collaboration), not for every CRUD screen.
+      ```
+
+      ```check
+      Q: A regulator asks for every customer's balance as of the last day of each month for 3 years. Which design answers this most directly?
+      - CRUD table with only the current balance
+      * Event-sourced ledger, replayed (or snapshotted) to each date
+      - A cache
+      - A CDN
+      > History is the source of truth.
+      ```
+
+    quiz:
+      - q: "Event sourcing stores..."
+        options: ["Only current state", "Every state change as an immutable event", "Only snapshots", "Logs for debugging only"]
+        answer: 1
+        explain: "Events are truth."
+      - q: "Current state in event sourcing is obtained by..."
+        options: ["Reading one row", "Replaying events (optionally from a snapshot)", "Querying the cache", "Asking the user"]
+        answer: 1
+        explain: "Fold over events."
+      - q: "Snapshots exist to..."
+        options: ["Replace events", "Speed up rebuilding state for long streams", "Encrypt data", "Delete history"]
+        answer: 1
+        explain: "Shortcut replay."
+      - q: "CQRS separates..."
+        options: ["Servers and clients", "The write model from read models", "SQL and NoSQL", "Dev and prod"]
+        answer: 1
+        explain: "Commands vs queries."
+      - q: "A benefit of event sourcing..."
+        options: ["Simplicity", "Complete audit history and time travel", "No schema", "Strong consistency of read models"]
+        answer: 1
+        explain: "History."
+      - q: "A cost of event sourcing..."
+        options: ["No history", "Event schema evolution and eventual consistency of projections", "Can't scale", "No audit"]
+        answer: 1
+        explain: "Complexity."
+      - q: "Git is like event sourcing because..."
+        options: ["It uses SQL", "Commits are an immutable history from which the working tree is derived", "It's a cache", "It's a queue"]
+        answer: 1
+        explain: "Projections."
+      - q: "Adding a new read model in an event-sourced system..."
+        options: ["Is impossible", "Can be done by replaying all past events into it", "Requires deleting events", "Needs 2PC"]
+        answer: 1
+        explain: "Rebuild projections."
+      - q: "Events should be..."
+        options: ["Mutable", "Immutable facts in past tense", "Commands", "Deleted after reading"]
+        answer: 1
+        explain: "OrderPlaced, not PlaceOrder."
+      - q: "Event sourcing is most justified for..."
+        options: ["A blog's about page", "Financial ledgers and audit-heavy domains", "Static content", "Caches"]
+        answer: 1
+        explain: "History matters."
+
+project:
+  title: Message Broker Lab
+  summary: Build a partitioned log with key-based ordering, consumer groups with range assignment and committed offsets, retries with dead-lettering, exponential backoff, a bounded queue with backpressure policies and an event-sourced account.
+  deliverable: Upload `messaging.py`.
+  entrypoint: messaging.py
+  pass_mark: 70
+  starter: |
+    """Message Broker Lab — implement every class/function."""
+    import zlib
+    from collections import deque
+    from typing import Any, Callable
+
+
+    class PartitionedLog:
+        """Kafka-like topic. publish(key, value): partition = zlib.crc32(key.encode()) % partitions when key is not None;
+        a None key goes round-robin (0, 1, 2, …). Each partition is an append-only list; offsets start at 0."""
+
+        def __init__(self, partitions: int):
+            raise NotImplementedError
+
+        @property
+        def partitions(self) -> int: raise NotImplementedError
+
+        def publish(self, key: str | None, value: Any) -> tuple[int, int]:
+            """Return (partition, offset)."""
+            raise NotImplementedError
+
+        def read(self, partition: int, offset: int, max_messages: int = 100) -> list[tuple[int, Any]]:
+            """Up to max_messages (offset, value) pairs starting at `offset`."""
+            raise NotImplementedError
+
+        def end_offset(self, partition: int) -> int:
+            """Offset the next message in that partition will get (= its length)."""
+            raise NotImplementedError
+
+
+    def range_assign(members: list[str], partitions: int) -> dict[str, list[int]]:
+        """Kafka RangeAssignor: sort members; each gets partitions // len(members) contiguous partitions and the first
+        partitions % len(members) members get one extra. Every member appears in the result (maybe with [])."""
+        raise NotImplementedError
+
+
+    class ConsumerGroup:
+        """Consumers in a group share a log's partitions. Offsets are committed per partition and survive rebalances."""
+
+        def __init__(self, log: PartitionedLog, members: list[str]):
+            raise NotImplementedError
+
+        def set_members(self, members: list[str]) -> None:
+            """Rebalance with range_assign."""
+            raise NotImplementedError
+
+        def assignment(self, member: str) -> list[int]: raise NotImplementedError
+
+        def poll(self, member: str, max_per_partition: int = 100) -> list[tuple[int, int, Any]]:
+            """(partition, offset, value) tuples from each assigned partition (ascending partition order), starting at the
+            committed offset. Polling does NOT commit."""
+            raise NotImplementedError
+
+        def commit(self, partition: int, next_offset: int) -> None:
+            """Record that everything before next_offset is processed. Offsets never move backwards (ignore lower)."""
+            raise NotImplementedError
+
+        def lag(self) -> int:
+            """Total messages not yet committed across all partitions."""
+            raise NotImplementedError
+
+
+    def backoff_delays(base: float, factor: float, max_delay: float, attempts: int) -> list[float]:
+        """[min(max_delay, base * factor**i) for i in range(attempts)]"""
+        raise NotImplementedError
+
+
+    def process_with_retries(messages: list[Any], handler: Callable[[Any], Any], max_attempts: int = 3
+                             ) -> tuple[list[Any], list[tuple[Any, str]]]:
+        """Call handler(message) up to max_attempts times per message (stop at the first success).
+        Return (succeeded_messages, dead_letters) where dead_letters holds (message, str(last_exception)).
+        Message order is preserved in both lists."""
+        raise NotImplementedError
+
+
+    class BoundedQueue:
+        """FIFO with a capacity. policy='reject': put() returns False when full (item not added).
+        policy='drop_oldest': put() always succeeds, evicting the oldest item when full. `dropped` counts rejected
+        or evicted items."""
+
+        def __init__(self, capacity: int, policy: str = "reject"):
+            """ValueError for capacity < 1 or an unknown policy."""
+            raise NotImplementedError
+
+        def put(self, item: Any) -> bool: raise NotImplementedError
+
+        def get(self) -> Any:
+            """Oldest item; IndexError when empty."""
+            raise NotImplementedError
+
+        def __len__(self) -> int: raise NotImplementedError
+
+        @property
+        def dropped(self) -> int: raise NotImplementedError
+
+
+    class InsufficientFunds(Exception):
+        pass
+
+
+    class Account:
+        """Event-sourced bank account. Events are dicts: {'type': 'deposited'|'withdrawn', 'amount': int}."""
+
+        def __init__(self, events: list[dict] | None = None):
+            """Rebuild state by replaying `events` (copied)."""
+            raise NotImplementedError
+
+        def deposit(self, amount: int) -> None:
+            """ValueError if amount <= 0. Appends a 'deposited' event."""
+            raise NotImplementedError
+
+        def withdraw(self, amount: int) -> None:
+            """ValueError if amount <= 0; InsufficientFunds if amount > balance (no event appended)."""
+            raise NotImplementedError
+
+        @property
+        def balance(self) -> int: raise NotImplementedError
+
+        @property
+        def events(self) -> list[dict]:
+            """A copy of all events in order."""
+            raise NotImplementedError
+
+        def balance_at(self, version: int) -> int:
+            """Balance after the first `version` events (version 0 → 0)."""
+            raise NotImplementedError
+  brief: |
+    ## 📬 The mission
+
+    Build a miniature Kafka plus the reliability patterns around it:
+
+    ```python
+    log = PartitionedLog(4); log.publish("user-1", "login")          # (partition, offset)
+    group = ConsumerGroup(log, ["c1", "c2"]); batch = group.poll("c1"); group.commit(p, offset + 1)
+    ok, dead = process_with_retries(messages, handler, max_attempts=3)
+    q = BoundedQueue(1000, policy="drop_oldest")
+    acct = Account(); acct.deposit(100); acct.withdraw(30); acct.balance_at(1)    # 100
+    ```
+
+    Pass mark **70**.
+  criteria:
+    - id: log
+      title: "Partitioned log with key ordering and round robin"
+      type: unit
+      category: Kafka
+      points: 20
+      tests: |
+        import zlib
+        from messaging import PartitionedLog
+        def test_keys():
+            log = PartitionedLog(4)
+            p = zlib.crc32(b"user-1") % 4
+            assert log.publish("user-1", "a") == (p, 0) and log.publish("user-1", "b") == (p, 1)
+            assert log.read(p, 0) == [(0, "a"), (1, "b")] and log.read(p, 1, 5) == [(1, "b")] and log.end_offset(p) == 2
+        def test_round_robin():
+            log = PartitionedLog(3)
+            assert [log.publish(None, i)[0] for i in range(5)] == [0, 1, 2, 0, 1]
+            assert log.read(0, 0) == [(0, 0), (1, 3)] and log.partitions == 3
+        def test_max():
+            log = PartitionedLog(1)
+            for i in range(10): log.publish("k", i)
+            assert log.read(0, 2, 3) == [(2, 2), (3, 3), (4, 4)] and log.read(0, 10) == []
+    - id: group
+      title: "Range assignment, polling, commits and lag"
+      type: unit
+      category: Kafka
+      points: 25
+      tests: |
+        from messaging import PartitionedLog, ConsumerGroup, range_assign
+        def test_assign():
+            assert range_assign(["c2", "c1", "c3"], 8) == {"c1": [0, 1, 2], "c2": [3, 4, 5], "c3": [6, 7]}
+            assert range_assign(["a", "b", "c"], 2) == {"a": [0], "b": [1], "c": []}
+        def test_poll_commit():
+            log = PartitionedLog(2)
+            for i in range(3): log.publish(None, f"m{i}")       # p0: m0, m2  p1: m1
+            g = ConsumerGroup(log, ["a", "b"])
+            assert g.assignment("a") == [0] and g.assignment("b") == [1]
+            assert g.poll("a") == [(0, 0, "m0"), (0, 1, "m2")] and g.lag() == 3
+            g.commit(0, 1)
+            assert g.poll("a") == [(0, 1, "m2")] and g.lag() == 2
+            g.commit(0, 0)
+            assert g.poll("a") == [(0, 1, "m2")]
+        def test_rebalance_keeps_offsets():
+            log = PartitionedLog(2)
+            for i in range(4): log.publish(None, i)
+            g = ConsumerGroup(log, ["a", "b"])
+            g.commit(1, 2)
+            g.set_members(["a"])
+            assert g.assignment("a") == [0, 1] and g.poll("a") == [(0, 0, 0), (0, 1, 2)] and g.lag() == 2
+            assert g.poll("a", max_per_partition=1) == [(0, 0, 0)]
+    - id: retries
+      title: "Retries and dead-lettering"
+      type: unit
+      category: Reliability
+      points: 20
+      tests: |
+        from messaging import process_with_retries, backoff_delays
+        def test_retries():
+            attempts = {}
+            def handler(m):
+                attempts[m] = attempts.get(m, 0) + 1
+                if m == "flaky" and attempts[m] < 2: raise TimeoutError("slow db")
+                if m == "poison": raise ValueError(f"bad payload {attempts[m]}")
+            ok, dead = process_with_retries(["a", "flaky", "poison", "b"], handler, max_attempts=3)
+            assert ok == ["a", "flaky", "b"] and dead == [("poison", "bad payload 3")]
+            assert attempts == {"a": 1, "flaky": 2, "poison": 3, "b": 1}
+        def test_backoff():
+            assert backoff_delays(1, 2, 30, 7) == [1, 2, 4, 8, 16, 30, 30]
+            assert backoff_delays(0.5, 3, 100, 3) == [0.5, 1.5, 4.5]
+            assert backoff_delays(1, 2, 10, 0) == []
+    - id: bounded
+      title: "Bounded queue with backpressure policies"
+      type: unit
+      category: Backpressure
+      points: 15
+      tests: |
+        import pytest
+        from messaging import BoundedQueue
+        def test_reject():
+            q = BoundedQueue(2)
+            assert q.put(1) and q.put(2) and q.put(3) is False
+            assert len(q) == 2 and q.dropped == 1 and q.get() == 1 and q.put(4) and [q.get(), q.get()] == [2, 4]
+            with pytest.raises(IndexError): q.get()
+        def test_drop_oldest():
+            q = BoundedQueue(2, policy="drop_oldest")
+            for i in range(5): assert q.put(i) is True
+            assert q.dropped == 3 and [q.get(), q.get()] == [3, 4]
+        def test_validation():
+            with pytest.raises(ValueError): BoundedQueue(0)
+            with pytest.raises(ValueError): BoundedQueue(5, policy="explode")
+    - id: events
+      title: "Event-sourced account with time travel"
+      type: unit
+      category: Event sourcing
+      points: 20
+      tests: |
+        import pytest
+        from messaging import Account, InsufficientFunds
+        def test_account():
+            a = Account()
+            a.deposit(100); a.withdraw(30); a.deposit(50)
+            assert a.balance == 120 and [e["type"] for e in a.events] == ["deposited", "withdrawn", "deposited"]
+            assert [a.balance_at(v) for v in range(4)] == [0, 100, 70, 120]
+            with pytest.raises(InsufficientFunds): a.withdraw(500)
+            assert len(a.events) == 3
+            for bad in (0, -5):
+                with pytest.raises(ValueError): a.deposit(bad)
+                with pytest.raises(ValueError): a.withdraw(bad)
+        def test_replay():
+            history = [{"type": "deposited", "amount": 40}, {"type": "withdrawn", "amount": 15}]
+            b = Account(history)
+            history.append({"type": "deposited", "amount": 1000})
+            assert b.balance == 25 and len(b.events) == 2
+            ev = b.events; ev.clear()
+            assert len(b.events) == 2

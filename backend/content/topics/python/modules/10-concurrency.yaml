@@ -1,0 +1,945 @@
+slug: concurrency
+title: Concurrency & Performance
+subtitle: Threads and the GIL, processes, asyncio, profiling and optimisation
+icon: gauge
+color: "#ff6b3d"
+description: >
+  Make programs do more at once and run faster. Understand concurrency vs parallelism and the
+  GIL, use threads and thread pools for I/O, processes for CPU work, asyncio for massive I/O
+  concurrency — and measure before you optimise.
+outcomes:
+  - Explain concurrency vs parallelism and how the GIL affects threads
+  - Use threading, locks, queues and ThreadPoolExecutor safely
+  - Speed up CPU-bound work with ProcessPoolExecutor
+  - Write asyncio code with gather, TaskGroup, timeouts and semaphores
+  - Profile with timeit and cProfile and choose efficient data structures
+
+sections:
+  - slug: threads-gil
+    title: Threads, the GIL & Thread Pools
+    summary: Concurrency vs parallelism, threading, race conditions, locks, queues and ThreadPoolExecutor.
+    minutes: 22
+    content: |
+      # Threads, the GIL & thread pools 🧵
+
+      ```steps
+      ## Concurrency
+      Making progress on several tasks by **interleaving** them — a single cook juggling three pans.
+      ## Parallelism
+      Literally running at the same time on multiple CPU cores — three cooks.
+      ## I/O-bound work
+      Mostly **waiting** (network, disk, database). Concurrency helps hugely.
+      ## CPU-bound work
+      Mostly **computing**. Only parallelism (multiple cores) helps.
+      ```
+
+      ## The GIL
+
+      CPython's **Global Interpreter Lock** lets only one thread execute Python bytecode at a time.
+      Consequences:
+
+      | Workload | Threads help? |
+      |---|---|
+      | I/O-bound (HTTP calls, files, DB) | ✅ yes — the GIL is released while waiting |
+      | CPU-bound pure Python | ❌ no — threads take turns on one core |
+      | CPU-bound in C extensions (NumPy, hashing, compression) | ✅ often — they release the GIL |
+
+      ```info
+      Python 3.13 introduced an experimental **free-threaded** build (no GIL). It's the future, but
+      today's default CPython still has the GIL.
+      ```
+
+      ## Threads for I/O
+
+      ```python-run
+      import threading, time
+
+      def download(name: str, seconds: float) -> None:
+          time.sleep(seconds)                   # simulated network wait (releases the GIL)
+          print(f"  {name} done")
+
+      start = time.perf_counter()
+      threads = [threading.Thread(target=download, args=(f"file{i}", 0.3)) for i in range(5)]
+      for t in threads: t.start()
+      for t in threads: t.join()                # wait for all to finish
+      print(f"5 downloads in {time.perf_counter() - start:.2f}s (sequential would take 1.5s)")
+      ```
+
+      ## Race conditions and locks
+
+      ```python-run
+      import threading
+
+      class Counter:
+          def __init__(self):
+              self.value = 0
+              self._lock = threading.Lock()
+          def unsafe_increment(self):
+              v = self.value                     # read
+              v += 1                             # modify      ← another thread may run in between!
+              self.value = v                     # write
+          def safe_increment(self):
+              with self._lock:                   # only one thread at a time in this block
+                  self.value += 1
+
+      def hammer(method, n=20_000):
+          c = Counter()
+          threads = [threading.Thread(target=lambda: [getattr(c, method)() for _ in range(n)]) for _ in range(8)]
+          for t in threads: t.start()
+          for t in threads: t.join()
+          return c.value
+
+      import sys; sys.setswitchinterval(1e-6)     # switch threads very often to expose the race
+      print("unsafe:", hammer("unsafe_increment"), "(expected 160000)")
+      print("safe:  ", hammer("safe_increment"))
+      ```
+
+      Any **read-modify-write** of shared state needs a lock (or a thread-safe structure).
+
+      ## Queues: producer / consumer
+
+      ```python-run
+      import queue, threading
+
+      tasks: queue.Queue = queue.Queue()
+      results = []
+      results_lock = threading.Lock()
+
+      def worker():
+          while True:
+              item = tasks.get()
+              if item is None:                   # sentinel → stop
+                  tasks.task_done(); break
+              with results_lock:
+                  results.append(item * item)
+              tasks.task_done()
+
+      workers = [threading.Thread(target=worker) for _ in range(3)]
+      for w in workers: w.start()
+      for n in range(10): tasks.put(n)
+      for _ in workers: tasks.put(None)
+      tasks.join()
+      print(sorted(results))
+      ```
+
+      `queue.Queue` is thread-safe — the standard way to hand work between threads.
+
+      ## ThreadPoolExecutor — the high-level way
+
+      ```python-run
+      from concurrent.futures import ThreadPoolExecutor, as_completed
+      import time
+
+      def fetch(url: str) -> str:
+          time.sleep(0.2)
+          return f"<html of {url}>"
+
+      urls = [f"https://site{i}.example" for i in range(6)]
+      start = time.perf_counter()
+      with ThreadPoolExecutor(max_workers=6) as pool:
+          pages = list(pool.map(fetch, urls))             # results in INPUT order
+      print(len(pages), f"{time.perf_counter() - start:.2f}s")
+
+      with ThreadPoolExecutor(max_workers=3) as pool:
+          futures = {pool.submit(fetch, u): u for u in urls[:3]}
+          for fut in as_completed(futures):               # results as they FINISH
+              print(futures[fut], "→", fut.result()[:20])
+      ```
+
+      ```check
+      Q: You need to resize 10,000 images in pure Python. Will 8 threads make it ~8x faster?
+      - Yes
+      * No — CPU-bound pure-Python work is serialised by the GIL; use processes
+      - Only on Windows
+      - Only with a Lock
+      > Threads help I/O-bound work; processes give real parallelism.
+      ```
+
+      ```flashcards
+      Concurrency :: Interleaving tasks to make progress on several at once
+      Parallelism :: Running simultaneously on multiple cores
+      GIL :: One thread executes Python bytecode at a time in CPython
+      Race condition :: Unsynchronised read-modify-write on shared state
+      threading.Lock :: Mutual exclusion: with lock: ...
+      queue.Queue :: Thread-safe FIFO for producer/consumer
+      ThreadPoolExecutor.map :: Run a function over items in threads, results in order
+      ```
+
+    quiz:
+      - q: "What does the GIL prevent?"
+        options: ["Using threads at all", "More than one thread executing Python bytecode at the same time", "Network access", "Using processes"]
+        answer: 1
+        explain: "One interpreter-level lock."
+      - q: "Threads are most useful for..."
+        options: ["CPU-bound pure Python", "I/O-bound work like HTTP calls", "Sorting lists", "Nothing"]
+        answer: 1
+        explain: "The GIL is released while waiting."
+      - q: "What is a race condition?"
+        options: ["A fast loop", "Threads interleaving on shared state producing wrong results", "A deadlock", "A timeout"]
+        answer: 1
+        explain: "Classic read-modify-write bug."
+      - q: "How do you protect a shared counter?"
+        options: ["Use a global", "Wrap updates in `with lock:`", "Sleep between updates", "Use more threads"]
+        answer: 1
+        explain: "Mutual exclusion."
+      - q: "What does `thread.join()` do?"
+        options: ["Starts the thread", "Waits for the thread to finish", "Merges threads", "Kills the thread"]
+        answer: 1
+        explain: "Blocks until done."
+      - q: "Which structure safely passes work between threads?"
+        options: ["list", "queue.Queue", "dict", "set"]
+        answer: 1
+        explain: "It handles locking internally."
+      - q: "In what order does `ThreadPoolExecutor.map` return results?"
+        options: ["Completion order", "Input order", "Random", "Reverse"]
+        answer: 1
+        explain: "Use as_completed for completion order."
+      - q: "What does `as_completed(futures)` yield?"
+        options: ["Futures in submission order", "Futures as they finish", "Results only", "Threads"]
+        answer: 1
+        explain: "Great for showing progress."
+      - q: "Why do CPU-heavy C extensions like NumPy often scale with threads?"
+        options: ["They don't", "They release the GIL during heavy computation", "They use asyncio", "They're written in Python"]
+        answer: 1
+        explain: "Native code can run without the GIL."
+      - q: "What's a sentinel in a worker queue?"
+        options: ["A logger", "A special item (e.g. None) telling workers to stop", "A lock", "An exception"]
+        answer: 1
+        explain: "Clean shutdown signal."
+
+  - slug: processes
+    title: Multiprocessing & ProcessPoolExecutor
+    summary: True parallelism for CPU-bound work, the __main__ guard, pickling and choosing the right tool.
+    minutes: 16
+    content: |
+      # Multiprocessing & ProcessPoolExecutor ⚙️
+
+      Each **process** has its own Python interpreter and its own GIL, so processes run Python code
+      truly **in parallel** on multiple cores.
+
+      ```python-run
+      import os, time
+      from concurrent.futures import ProcessPoolExecutor
+
+      def count_primes(limit: int) -> int:
+          count = 0
+          for n in range(2, limit):
+              if all(n % d for d in range(2, int(n ** 0.5) + 1)):
+                  count += 1
+          return count
+
+      if __name__ == "__main__":                       # REQUIRED for process pools
+          jobs = [60_000] * 4
+
+          start = time.perf_counter()
+          sequential = [count_primes(j) for j in jobs]
+          t_seq = time.perf_counter() - start
+
+          start = time.perf_counter()
+          with ProcessPoolExecutor() as pool:
+              parallel = list(pool.map(count_primes, jobs))
+          t_par = time.perf_counter() - start
+
+          print(sequential == parallel, f"sequential {t_seq:.2f}s · {os.cpu_count()} cores → parallel {t_par:.2f}s")
+      ```
+
+      ## Rules of the road
+
+      ```steps
+      ## Guard the entry point
+      Child processes re-import your main module on macOS/Windows ("spawn"). Without `if __name__ == "__main__":` they'd start pools recursively.
+      ## Functions must be importable
+      Workers receive functions and arguments by **pickling** them — define functions at module level (no lambdas or nested functions).
+      ## Arguments and results are copied
+      Data is serialised between processes. Sending huge objects back and forth can cost more than the computation.
+      ## Startup isn't free
+      Creating processes takes tens of milliseconds — worth it for seconds of work, not microseconds.
+      ```
+
+      ## Choosing the right tool
+
+      | Workload | Tool |
+      |---|---|
+      | Many slow network/disk calls, blocking libraries | `ThreadPoolExecutor` |
+      | Many network calls with async libraries (thousands) | `asyncio` |
+      | CPU-heavy pure Python | `ProcessPoolExecutor` |
+      | CPU-heavy numeric arrays | NumPy / vectorisation (often beats all of the above) |
+      | Work that must survive restarts / spread over machines | a task queue (Celery, RQ) |
+
+      ## Futures API recap
+
+      ```python
+      with ProcessPoolExecutor(max_workers=4) as pool:
+          future = pool.submit(count_primes, 100_000)   # schedule one call
+          print(future.done())                           # non-blocking check
+          print(future.result(timeout=30))               # wait for the result (re-raises errors)
+      ```
+
+      The same `submit` / `map` / `as_completed` API works for both thread and process pools — switch
+      by changing one class name.
+
+      ```check
+      Q: Why can't you pass a lambda to ProcessPoolExecutor.map?
+      - Lambdas are too slow
+      * Lambdas can't be pickled to send to worker processes
+      - map only accepts built-ins
+      - It works fine
+      > Workers receive functions by importing/pickling — use module-level functions.
+      ```
+
+      ```flashcards
+      Process :: Separate interpreter with its own memory and GIL
+      ProcessPoolExecutor :: Pool of worker processes — real CPU parallelism
+      if __name__ == "__main__" :: Required so child processes don't re-run pool creation
+      Pickling :: Serialising functions/data to send between processes
+      future.result() :: Wait for a result (re-raises worker exceptions)
+      ```
+
+    quiz:
+      - q: "Why do processes achieve CPU parallelism in CPython?"
+        options: ["They share one GIL efficiently", "Each process has its own interpreter and GIL", "They use asyncio", "They're compiled"]
+        answer: 1
+        explain: "True parallel execution."
+      - q: "Why is the `if __name__ == '__main__':` guard required with process pools?"
+        options: ["Style only", "Child processes re-import the module and would recursively create pools", "Speed", "Python 2 compatibility"]
+        answer: 1
+        explain: "Especially with the spawn start method."
+      - q: "How are arguments sent to worker processes?"
+        options: ["Shared memory automatically", "Pickled (serialised) and copied", "By reference", "Through files"]
+        answer: 1
+        explain: "Large data has a cost."
+      - q: "Which is a good fit for ProcessPoolExecutor?"
+        options: ["1000 HTTP requests", "CPU-heavy pure-Python calculations", "Reading one small file", "A web server's I/O"]
+        answer: 1
+        explain: "CPU-bound."
+      - q: "What does future.result() do if the worker raised an exception?"
+        options: ["Returns None", "Re-raises the exception", "Logs it", "Retries"]
+        answer: 1
+        explain: "Errors propagate to the caller."
+      - q: "What's a downside of processes compared to threads?"
+        options: ["No parallelism", "Higher startup cost and data must be copied", "Can't use functions", "GIL contention"]
+        answer: 1
+        explain: "Heavier weight."
+      - q: "Switching from threads to processes with concurrent.futures usually requires..."
+        options: ["A rewrite", "Changing ThreadPoolExecutor to ProcessPoolExecutor (and picklable functions)", "asyncio", "C extensions"]
+        answer: 1
+        explain: "Same API."
+      - q: "For heavy numeric array math, what's often fastest?"
+        options: ["Threads", "Vectorised NumPy operations", "asyncio", "Recursion"]
+        answer: 1
+        explain: "Optimised C loops."
+      - q: "Which function can't be used as a process pool task?"
+        options: ["A module-level def", "A lambda", "math.sqrt", "A function imported from another module"]
+        answer: 1
+        explain: "Not picklable by default."
+      - q: "What does `os.cpu_count()` return?"
+        options: ["Memory size", "The number of logical CPUs", "Running processes", "Threads per process"]
+        answer: 1
+        explain: "A guide for pool sizes."
+
+  - slug: asyncio
+    title: asyncio
+    summary: Coroutines, the event loop, gather, tasks, TaskGroup, timeouts, semaphores and async with/for.
+    minutes: 24
+    content: |
+      # asyncio ⚡
+
+      `asyncio` runs thousands of I/O operations concurrently on **one thread** using an **event
+      loop** and **coroutines** (`async def` functions). A coroutine pauses at `await` while it waits,
+      letting others run.
+
+      ```python-run
+      import asyncio, time
+
+      async def fetch(name: str, delay: float) -> str:
+          await asyncio.sleep(delay)            # non-blocking wait (a real app would await an HTTP call)
+          return f"{name} ✓"
+
+      async def main():
+          start = time.perf_counter()
+          a = await fetch("a", 0.3)             # sequential: 0.6s total
+          b = await fetch("b", 0.3)
+          print(a, b, f"{time.perf_counter() - start:.2f}s")
+
+          start = time.perf_counter()
+          results = await asyncio.gather(fetch("c", 0.3), fetch("d", 0.3), fetch("e", 0.3))   # concurrent
+          print(results, f"{time.perf_counter() - start:.2f}s")
+
+      asyncio.run(main())                       # start the event loop
+      ```
+
+      ```steps
+      ## async def creates a coroutine function
+      Calling it returns a coroutine object — nothing runs yet.
+      ## await runs it (and pauses the caller)
+      Control returns to the event loop while waiting.
+      ## asyncio.run(main())
+      Creates the loop, runs main to completion, closes the loop. One per program.
+      ## gather / tasks
+      Schedule several coroutines so their waits overlap.
+      ```
+
+      ## Tasks and TaskGroup
+
+      ```python-run
+      import asyncio
+
+      async def job(n: int) -> int:
+          await asyncio.sleep(0.1 * n)
+          if n == 3:
+              raise ValueError("job 3 failed")
+          return n * 10
+
+      async def main():
+          t = asyncio.create_task(job(1))          # starts running in the background right away
+          print("task scheduled, doing other work…")
+          print("result:", await t)
+
+          try:
+              async with asyncio.TaskGroup() as tg:    # 3.11+: structured concurrency
+                  tasks = [tg.create_task(job(n)) for n in (1, 2, 3)]
+          except* ValueError as eg:                    # TaskGroup raises an ExceptionGroup
+              print("failed:", [str(e) for e in eg.exceptions])
+
+          results = await asyncio.gather(job(1), job(3), job(2), return_exceptions=True)
+          print(results)
+
+      asyncio.run(main())
+      ```
+
+      | Tool | Behaviour on failure |
+      |---|---|
+      | `gather(...)` | first exception propagates; others keep running |
+      | `gather(..., return_exceptions=True)` | exceptions returned as values |
+      | `TaskGroup` | cancels the remaining tasks and raises an `ExceptionGroup` |
+
+      ## Timeouts and limiting concurrency
+
+      ```python-run
+      import asyncio, time
+
+      async def slow_api():
+          await asyncio.sleep(2)
+          return "data"
+
+      async def fetch(i: int, sem: asyncio.Semaphore, stats: dict) -> int:
+          async with sem:                       # at most N inside at once
+              stats["active"] += 1
+              stats["peak"] = max(stats["peak"], stats["active"])
+              await asyncio.sleep(0.1)
+              stats["active"] -= 1
+              return i
+
+      async def main():
+          try:
+              async with asyncio.timeout(0.5):  # 3.11+ (or asyncio.wait_for(coro, 0.5))
+                  await slow_api()
+          except TimeoutError:
+              print("timed out after 0.5s")
+
+          sem, stats = asyncio.Semaphore(3), {"active": 0, "peak": 0}
+          start = time.perf_counter()
+          await asyncio.gather(*(fetch(i, sem, stats) for i in range(9)))
+          print(f"9 calls, peak concurrency {stats['peak']}, {time.perf_counter() - start:.2f}s")
+
+      asyncio.run(main())
+      ```
+
+      ## Never block the event loop
+
+      ```python-run
+      import asyncio, time
+
+      def blocking_io():
+          time.sleep(0.3)                          # a blocking library call
+          return "done"
+
+      async def main():
+          start = time.perf_counter()
+          # ❌ calling blocking_io() directly would freeze every other coroutine
+          results = await asyncio.gather(*(asyncio.to_thread(blocking_io) for _ in range(3)))
+          print(results, f"{time.perf_counter() - start:.2f}s")   # ~0.3s: run in worker threads
+
+      asyncio.run(main())
+      ```
+
+      ## async for / async with
+
+      ```python-run
+      import asyncio
+
+      async def ticker(n: int):
+          for i in range(n):
+              await asyncio.sleep(0.05)
+              yield i                              # an async generator
+
+      async def main():
+          async for tick in ticker(4):
+              print("tick", tick)
+          print([x async for x in ticker(3)])     # async comprehension
+
+      asyncio.run(main())
+      ```
+
+      Real async code uses async libraries: **httpx/aiohttp** (HTTP), **asyncpg** (Postgres),
+      **redis.asyncio**, and frameworks like **FastAPI**.
+
+      ```check
+      Q: An async function calls `time.sleep(2)`. What happens to other coroutines?
+      - They keep running
+      * They are all frozen for 2 seconds — time.sleep blocks the event loop
+      - Python raises an error
+      - Only that coroutine pauses
+      > Use await asyncio.sleep() or asyncio.to_thread() for blocking calls.
+      ```
+
+      ```flashcards
+      async def :: Defines a coroutine function
+      await :: Wait for a coroutine/future without blocking the loop
+      asyncio.run(main()) :: Entry point: run the event loop
+      asyncio.gather :: Run awaitables concurrently, collect results
+      create_task :: Schedule a coroutine to run in the background
+      TaskGroup :: Structured concurrency; cancels siblings on failure
+      asyncio.Semaphore :: Limit concurrent operations
+      asyncio.to_thread :: Run blocking code in a thread from async code
+      ```
+
+    quiz:
+      - q: "What does calling an `async def` function return?"
+        options: ["Its result", "A coroutine object", "A thread", "None"]
+        answer: 1
+        explain: "It runs when awaited or scheduled."
+      - q: "What starts the event loop in a script?"
+        options: ["await main()", "asyncio.run(main())", "main.start()", "asyncio.loop()"]
+        answer: 1
+        explain: "Top-level entry point."
+      - q: "Three `await asyncio.sleep(1)` in sequence take ~?"
+        options: ["1s", "3s", "0s", "0.33s"]
+        answer: 1
+        explain: "Use gather to overlap them."
+      - q: "What does `asyncio.gather(a(), b())` do?"
+        options: ["Runs a then b", "Runs them concurrently and returns both results", "Runs only the faster", "Creates threads"]
+        answer: 1
+        explain: "Results in argument order."
+      - q: "How do you limit concurrent requests to 10?"
+        options: ["asyncio.limit(10)", "async with asyncio.Semaphore(10):", "time.sleep", "TaskGroup(10)"]
+        answer: 1
+        explain: "Acquire the semaphore around the call."
+      - q: "What happens to sibling tasks when one fails inside a TaskGroup?"
+        options: ["They continue", "They are cancelled and an ExceptionGroup is raised", "They restart", "Nothing"]
+        answer: 1
+        explain: "Structured concurrency."
+      - q: "How do you call a blocking function from async code?"
+        options: ["Directly", "await asyncio.to_thread(func, *args)", "asyncio.block(func)", "time.sleep"]
+        answer: 1
+        explain: "It runs in a worker thread."
+      - q: "What does `gather(..., return_exceptions=True)` change?"
+        options: ["Nothing", "Exceptions are returned in the results list instead of raised", "It retries", "It suppresses results"]
+        answer: 1
+        explain: "Useful for 'best effort' batches."
+      - q: "Which is an async generator?"
+        options: ["def g(): yield 1", "async def g(): yield 1", "async def g(): return [1]", "lambda: (yield)"]
+        answer: 1
+        explain: "Consumed with async for."
+      - q: "asyncio is best for..."
+        options: ["CPU-heavy maths", "Very many concurrent I/O operations", "Image processing", "Sorting"]
+        answer: 1
+        explain: "Thousands of sockets on one thread."
+
+  - slug: performance
+    title: Measuring & Improving Performance
+    summary: timeit, cProfile, big-O of built-ins, choosing data structures, caching and common speed-ups.
+    minutes: 20
+    content: |
+      # Measuring & improving performance 🏎️
+
+      *"Premature optimisation is the root of all evil."* — Donald Knuth. The process:
+
+      ```steps
+      ## Make it correct
+      Tests first.
+      ## Measure
+      Find the actual bottleneck with a profiler — it's rarely where you guess.
+      ## Fix the algorithm / data structure
+      O(n²) → O(n) beats any micro-optimisation.
+      ## Measure again
+      Keep the change only if it helps.
+      ```
+
+      ## timeit — micro-benchmarks
+
+      ```python-run
+      import timeit
+
+      setup = "data = list(range(10_000)); s = set(data)"
+      print("list membership:", timeit.timeit("9_999 in data", setup=setup, number=2_000))
+      print("set membership: ", timeit.timeit("9_999 in s", setup=setup, number=2_000))
+
+      print("+= strings:", timeit.timeit("r = ''\nfor i in range(1000): r += str(i)", number=300))
+      print("join:      ", timeit.timeit("''.join(str(i) for i in range(1000))", number=300))
+      print("loop:  ", timeit.timeit("r = []\nfor i in range(1000): r.append(i * 2)", number=1_000))
+      print("listcomp:", timeit.timeit("[i * 2 for i in range(1000)]", number=1_000))
+      ```
+
+      ## cProfile — where does the time go?
+
+      ```python-run
+      import cProfile, pstats, io
+
+      def slow_unique(items):
+          out = []
+          for x in items:
+              if x not in out:            # O(n) scan inside a loop → O(n²)
+                  out.append(x)
+          return out
+
+      def fast_unique(items):
+          return list(dict.fromkeys(items))   # O(n)
+
+      def work():
+          data = [i % 3_000 for i in range(30_000)]
+          slow_unique(data)
+          fast_unique(data)
+
+      profiler = cProfile.Profile()
+      profiler.runcall(work)
+      out = io.StringIO()
+      pstats.Stats(profiler, stream=out).sort_stats("cumulative").print_stats(5)
+      print("\n".join(l for l in out.getvalue().splitlines() if "unique" in l or "ncalls" in l))
+      ```
+
+      From the command line: `python -m cProfile -s cumulative app.py`. Visual tools like
+      **snakeviz** and **py-spy** (sampling profiler for running processes) help too.
+
+      ## Big-O of the built-ins you use daily
+
+      | Operation | list | dict / set |
+      |---|---|---|
+      | `x in c` | O(n) | **O(1)** |
+      | get by index / key | O(1) | O(1) |
+      | append / add | O(1) | O(1) |
+      | insert/pop at front | O(n) — use `deque` | — |
+      | sort | O(n log n) | — |
+
+      ## Algorithmic wins beat micro-tweaks
+
+      ```python-run
+      import time
+
+      def has_pair_with_sum_slow(nums, target):         # O(n²)
+          return any(a + b == target for i, a in enumerate(nums) for b in nums[i + 1:])
+
+      def has_pair_with_sum_fast(nums, target):         # O(n) with a set
+          seen = set()
+          for n in nums:
+              if target - n in seen:
+                  return True
+              seen.add(n)
+          return False
+
+      nums = list(range(0, 6_000, 2))
+      for fn in (has_pair_with_sum_slow, has_pair_with_sum_fast):
+          t = time.perf_counter()
+          fn(nums, -1)
+          print(f"{fn.__name__}: {(time.perf_counter() - t) * 1000:.1f} ms")
+      ```
+
+      ## A checklist of common speed-ups
+
+      | Instead of | Use |
+      |---|---|
+      | `x in big_list` repeatedly | a `set` / `dict` |
+      | `s += piece` in a loop | `"".join(pieces)` |
+      | `list.pop(0)` | `collections.deque.popleft()` |
+      | recomputing pure results | `functools.lru_cache` |
+      | building a full list just to iterate | a generator |
+      | Python loops over big numeric arrays | NumPy vectorisation |
+      | many slow I/O calls in sequence | threads / asyncio |
+      | heavy CPU work on one core | processes, or a compiled extension (Cython, Rust/PyO3) |
+
+      ## Memory matters too
+
+      ```python-run
+      import sys, tracemalloc
+      from dataclasses import dataclass
+
+      @dataclass
+      class P: x: int; y: int
+      @dataclass(slots=True)
+      class PS: x: int; y: int
+
+      tracemalloc.start()
+      a = [P(i, i) for i in range(50_000)]
+      mem_dict = tracemalloc.get_traced_memory()[0]
+      tracemalloc.stop(); tracemalloc.start()
+      b = [PS(i, i) for i in range(50_000)]
+      mem_slots = tracemalloc.get_traced_memory()[0]
+      print(f"regular: {mem_dict / 1e6:.1f} MB   slots: {mem_slots / 1e6:.1f} MB")
+      ```
+
+      ```check
+      Q: A function checks `if item in seen_list` inside a loop over 1 million items. The best fix?
+      - Use a while loop
+      * Make seen a set — membership becomes O(1)
+      - Add more threads
+      - Sort the list first every time
+      > The O(n) scan inside an O(n) loop is quadratic.
+      ```
+
+      ```flashcards
+      Measure first :: Profile before optimising
+      timeit :: Benchmark small snippets reliably
+      cProfile :: Function-level profile of where time is spent
+      O(1) membership :: Sets and dicts use hashing
+      "".join :: Efficient string building
+      __slots__ :: Smaller objects without a per-instance dict
+      Algorithm > micro-optimisation :: O(n²) → O(n) dwarfs tweaks
+      ```
+
+    quiz:
+      - q: "What's the first step before optimising?"
+        options: ["Rewrite in C", "Measure/profile to find the real bottleneck", "Add threads", "Use global variables"]
+        answer: 1
+        explain: "Guessing is usually wrong."
+      - q: "Which tool benchmarks a small snippet many times?"
+        options: ["cProfile", "timeit", "pdb", "logging"]
+        answer: 1
+        explain: "timeit handles repetition and timers."
+      - q: "What's the complexity of `x in some_set`?"
+        options: ["O(n)", "O(1) on average", "O(log n)", "O(n²)"]
+        answer: 1
+        explain: "Hash lookup."
+      - q: "Why is repeated `s += piece` slow for long strings?"
+        options: ["It isn't", "Strings are immutable, so each += may copy the whole string", "It uses the GIL", "Unicode overhead"]
+        answer: 1
+        explain: "join builds once."
+      - q: "What does cProfile tell you?"
+        options: ["Memory leaks", "How many times each function ran and how long it took", "Type errors", "Test coverage"]
+        answer: 1
+        explain: "Function-level profiling."
+      - q: "Nested loops comparing every pair in a list of n items cost?"
+        options: ["O(n)", "O(n log n)", "O(n²)", "O(1)"]
+        answer: 2
+        explain: "Quadratic."
+      - q: "What does `slots=True` on a dataclass mainly save?"
+        options: ["CPU", "Memory per instance", "Disk", "Import time"]
+        answer: 1
+        explain: "No per-instance __dict__."
+      - q: "Which is generally faster for building a list?"
+        options: ["A for-loop with append", "A list comprehension", "They're identical", "map with lambda always"]
+        answer: 1
+        explain: "Comprehensions avoid repeated attribute lookups."
+      - q: "Which profiler can attach to a running process without code changes?"
+        options: ["timeit", "py-spy", "pytest", "mypy"]
+        answer: 1
+        explain: "A sampling profiler."
+      - q: "For big numeric arrays, what usually gives the biggest speed-up?"
+        options: ["Threads", "NumPy vectorisation", "asyncio", "Recursion"]
+        answer: 1
+        explain: "Loops run in optimised C."
+
+project:
+  title: Concurrency Toolkit
+  summary: Thread pools, a thread-safe counter, a queue pipeline, process-based parallelism, asyncio with limits and timeouts, and an O(n) algorithm.
+  deliverable: Upload a single `solution.py` file.
+  entrypoint: solution.py
+  pass_mark: 70
+  starter: |
+    """Concurrency Toolkit — implement every item."""
+    import asyncio
+    import queue
+    import threading
+    from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+
+
+    def parallel_map(func, items: list, workers: int = 8) -> list:
+        """Apply func to every item using a thread pool; results in INPUT order."""
+        raise NotImplementedError
+
+
+    class ThreadSafeCounter:
+        """increment(n=1) is safe to call from many threads; .value holds the total."""
+
+
+    def process_queue(items: list, func, workers: int = 3) -> list:
+        """Use queue.Queue + `workers` threads to compute func(item) for every item.
+        Return results in INPUT order."""
+        raise NotImplementedError
+
+
+    def count_primes_below(limit: int) -> int:
+        """Number of primes < limit (simple trial division is fine)."""
+        raise NotImplementedError
+
+
+    def count_primes_parallel(limits: list[int]) -> list[int]:
+        """count_primes_below for each limit, computed with a ProcessPoolExecutor, in input order."""
+        raise NotImplementedError
+
+
+    async def fetch_all(urls: list[str], fetch, max_concurrency: int = 5) -> dict[str, str]:
+        """Call `await fetch(url)` for every url concurrently, but never more than max_concurrency at once.
+        Return {url: result}; if fetch raises, store 'error: <message>' for that url instead."""
+        raise NotImplementedError
+
+
+    async def with_timeout(coro, seconds: float, default=None):
+        """Await coro; if it takes longer than `seconds`, cancel it and return default."""
+        raise NotImplementedError
+
+
+    def find_duplicates(items: list) -> list:
+        """Values that appear more than once, in order of their SECOND occurrence.
+        Must be O(n): 200,000 items in well under a second."""
+        raise NotImplementedError
+  brief: |
+    ## ⚡ The mission
+
+    Implement a toolkit of concurrency primitives and fast algorithms. The hidden tests measure
+    **behaviour and timing**: thread pools must actually run in parallel, the async fetcher must respect
+    its concurrency limit, and `find_duplicates` must be linear-time.
+
+    ## 💡 Hints
+    - `ThreadPoolExecutor(max_workers=workers).map(func, items)` keeps input order.
+    - `ThreadSafeCounter`: a `threading.Lock()` around `self.value += n`.
+    - `process_queue`: put `(index, item)` pairs in a `queue.Queue`, workers write `results[index]`, stop with sentinels.
+    - `count_primes_parallel`: `ProcessPoolExecutor().map(count_primes_below, limits)` — the function must be at module level.
+    - `fetch_all`: `asyncio.Semaphore(max_concurrency)` + `asyncio.gather`; catch exceptions per URL.
+    - `with_timeout`: `asyncio.wait_for(coro, seconds)` and catch `TimeoutError` (`asyncio.TimeoutError`).
+    - `find_duplicates`: one pass with a `seen` set and a `reported` set.
+
+    ## 🏁 Grading
+    Pass mark **70**.
+  criteria:
+    - id: parallel-map
+      title: "parallel_map keeps order and runs concurrently"
+      type: unit
+      category: Threads
+      points: 15
+      tests: |
+        import time
+        from solution import parallel_map
+        def slow_double(x):
+            time.sleep(0.2)
+            return x * 2
+        def test_parallel():
+            start = time.perf_counter()
+            assert parallel_map(slow_double, list(range(8)), workers=8) == [0, 2, 4, 6, 8, 10, 12, 14]
+            assert time.perf_counter() - start < 1.0
+        def test_empty():
+            assert parallel_map(slow_double, []) == []
+    - id: counter
+      title: "ThreadSafeCounter is exact under contention"
+      type: unit
+      category: Locks
+      points: 10
+      tests: |
+        import sys
+        import threading
+        from solution import ThreadSafeCounter
+        def test_counter():
+            sys.setswitchinterval(1e-6)
+            c = ThreadSafeCounter()
+            def work():
+                for _ in range(10_000):
+                    c.increment()
+            threads = [threading.Thread(target=work) for _ in range(8)]
+            for t in threads: t.start()
+            for t in threads: t.join()
+            c.increment(5)
+            assert c.value == 80_005
+    - id: queue
+      title: "process_queue uses worker threads and keeps order"
+      type: unit
+      category: Queues
+      points: 10
+      tests: |
+        import threading
+        import time
+        from solution import process_queue
+        def test_queue():
+            names = set()
+            def work(x):
+                names.add(threading.current_thread().name)
+                time.sleep(0.01)
+                return x * x
+            assert process_queue(list(range(20)), work, workers=4) == [x * x for x in range(20)]
+            assert len(names) >= 2
+    - id: processes
+      title: "count_primes_parallel uses processes and is correct"
+      type: unit
+      category: Processes
+      points: 10
+      tests: |
+        from solution import count_primes_below, count_primes_parallel
+        def test_primes():
+            assert count_primes_below(2) == 0 and count_primes_below(10) == 4 and count_primes_below(100) == 25
+            assert count_primes_parallel([10, 100, 1000, 10000]) == [4, 25, 168, 1229]
+    - id: fetch-all
+      title: "fetch_all is concurrent, limited and resilient"
+      type: unit
+      category: asyncio
+      points: 20
+      tests: |
+        import asyncio
+        import time
+        from solution import fetch_all
+        def test_fetch_all():
+            state = {"active": 0, "peak": 0}
+            async def fake_fetch(url):
+                state["active"] += 1
+                state["peak"] = max(state["peak"], state["active"])
+                await asyncio.sleep(0.1)
+                state["active"] -= 1
+                if "bad" in url:
+                    raise ConnectionError("unreachable")
+                return url.upper()
+            urls = [f"u{i}" for i in range(9)] + ["bad-url"]
+            start = time.perf_counter()
+            result = asyncio.run(fetch_all(urls, fake_fetch, max_concurrency=3))
+            elapsed = time.perf_counter() - start
+            assert result["u0"] == "U0" and result["u8"] == "U8"
+            assert result["bad-url"] == "error: unreachable"
+            assert len(result) == 10
+            assert state["peak"] == 3
+            assert elapsed < 0.8
+    - id: timeout
+      title: "with_timeout returns the result or the default"
+      type: unit
+      category: asyncio
+      points: 10
+      tests: |
+        import asyncio
+        import time
+        from solution import with_timeout
+        async def slow(v, d):
+            await asyncio.sleep(d)
+            return v
+        def test_timeout():
+            assert asyncio.run(with_timeout(slow("ok", 0.05), 1)) == "ok"
+            start = time.perf_counter()
+            assert asyncio.run(with_timeout(slow("late", 5), 0.1, default="fallback")) == "fallback"
+            assert time.perf_counter() - start < 1
+    - id: duplicates
+      title: "find_duplicates is correct and O(n)"
+      type: unit
+      category: Performance
+      points: 15
+      tests: |
+        import time
+        from solution import find_duplicates
+        def test_correct():
+            assert find_duplicates([3, 1, 3, 2, 1, 3, 4]) == [3, 1]
+            assert find_duplicates([]) == [] and find_duplicates(["a", "b"]) == []
+        def test_fast():
+            data = list(range(100_000)) * 2
+            start = time.perf_counter()
+            result = find_duplicates(data)
+            assert len(result) == 100_000 and result[:3] == [0, 1, 2]
+            assert time.perf_counter() - start < 1.0
+    - id: style
+      title: "Uses Lock, ThreadPoolExecutor, ProcessPoolExecutor and asyncio.Semaphore"
+      type: static
+      category: Style
+      points: 10
+      patterns: ['threading\.Lock\(\)|Lock\(\)', 'ThreadPoolExecutor\(', 'ProcessPoolExecutor\(', 'Semaphore\(']

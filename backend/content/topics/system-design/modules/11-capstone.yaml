@@ -1,0 +1,797 @@
+slug: capstone
+title: "Capstone: Design, Build & Defend"
+subtitle: Build a rate-limited, cached URL-shortener service and its design document, more designs in brief (web crawler, Google Docs, Dropbox, typeahead, metrics), the interview playbook and how to keep learning
+icon: trophy
+color: "#00c9a7"
+description: >
+  Finish by doing what system designers actually do: write a design document and build the thing. The capstone
+  is a working URL-shortener API with idempotent creation, aliases, expiry, a read-through cache, per-key rate
+  limiting and asynchronous-style analytics — plus a DESIGN.md defending your decisions with numbers and
+  alternatives. You'll also sketch five more classic designs, rehearse the 45-minute interview playbook and get
+  a reading list of the papers and books behind everything in this course.
+outcomes:
+  - Write a design document with requirements, estimates, API, data model, architecture, scaling and trade-offs
+  - Implement a production-style API applying caching, rate limiting, idempotency and expiry
+  - Sketch designs for a web crawler, collaborative editor, file sync, typeahead and metrics system
+  - Run a structured 45-minute system design interview
+  - Continue learning from primary sources (papers, books, engineering blogs)
+
+sections:
+  - slug: capstone-brief
+    title: "The Capstone: What You'll Build"
+    summary: The service, how each requirement maps to a module of this course, the required DESIGN.md, and how it's graded.
+    minutes: 16
+    content: |
+      # The capstone: what you'll build 🏁
+
+      ```definition
+      You'll build **Snip** — a URL-shortener service — as a FastAPI app (`app/main.py`), and write **DESIGN.md**
+      describing how it would run at 10,000× the scale. The grader runs real HTTP requests against your app and reads
+      your design document.
+      ```
+
+      | Requirement | Course module |
+      |---|---|
+      | API keys on every write, 401 without | 8 · Operations (authn) |
+      | `POST /api/links` idempotent for the same URL, aliases → 409 | 1 · APIs (idempotency, status codes) |
+      | `GET /{code}` → 302 + `Location`, 404 unknown, 410 expired | 1 · APIs, 10 · URL shortener |
+      | read-through cache with `X-Cache: MISS/HIT` | 3 · Caching |
+      | per-API-key rate limit: 10 creations/min → 429 + `Retry-After` | 7 · Reliability (token bucket / window) |
+      | click counting + `GET /api/links/{code}/stats` (owner only, else 403) | 6 · Messaging (write-behind counters), 8 · authz |
+      | base62 codes from a counter | 9 · Building blocks |
+      | DESIGN.md with estimates, scaling and trade-offs | 0 · Foundations framework |
+
+      ```diagram
+      flowchart LR
+        C["Client (X-API-Key)"] --> RL["Rate limiter<br/>per key"] --> API["POST /api/links"]
+        API --> ST[("Links store")]
+        V["Visitor"] --> R["GET /{code}"] --> CA["LRU cache<br/>X-Cache HIT/MISS"] --> ST
+        R --> CL["Click counter"]
+        O["Owner"] --> S["GET /api/links/{code}/stats"] --> CL
+      ```
+
+      ```tip
+      Build in this order: health → create + redirect → aliases & dedupe → expiry → cache header → stats → rate limit
+      → DESIGN.md. Submit after each step; the grader shows exactly which check failed.
+      ```
+
+      ```check
+      Q: Which HTTP status should a link that existed but has expired return?
+      - 404 Not Found
+      * 410 Gone
+      - 500
+      - 302
+      > 410 tells clients the resource existed and is intentionally gone.
+      ```
+
+    quiz:
+      - q: "The capstone redirect endpoint should return..."
+        options: ["200 with HTML", "302 with a Location header", "201", "204"]
+        answer: 1
+        explain: "Temporary redirect keeps analytics."
+      - q: "An expired link should return..."
+        options: ["404", "410 Gone", "302", "429"]
+        answer: 1
+        explain: "Existed, now gone."
+      - q: "Creating the same URL twice with the same key should..."
+        options: ["Create two codes", "Return the existing code (idempotent)", "Fail with 500", "Return 404"]
+        answer: 1
+        explain: "Dedupe."
+      - q: "A taken alias should return..."
+        options: ["200", "409 Conflict", "400", "302"]
+        answer: 1
+        explain: "Conflict."
+      - q: "Exceeding the creation rate limit returns..."
+        options: ["403", "429 with Retry-After", "500", "201"]
+        answer: 1
+        explain: "Too Many Requests."
+      - q: "X-Cache: HIT on a redirect indicates..."
+        options: ["A CDN error", "The link was served from the cache", "A miss", "Rate limiting"]
+        answer: 1
+        explain: "Observable caching."
+      - q: "Stats should be visible to..."
+        options: ["Everyone", "Only the API key that created the link", "Nobody", "Only admins"]
+        answer: 1
+        explain: "Object-level authz."
+      - q: "Missing X-API-Key on create returns..."
+        options: ["401", "200", "302", "410"]
+        answer: 0
+        explain: "Unauthenticated."
+      - q: "DESIGN.md should explain..."
+        options: ["Only the code", "Requirements, estimates, API, data model, architecture, scaling and trade-offs", "Only diagrams", "Nothing"]
+        answer: 1
+        explain: "Full framework."
+      - q: "Base62 codes are generated from..."
+        options: ["Random emojis", "A counter (or ID range) encoded in base62", "The user's name", "Timestamps only"]
+        answer: 1
+        explain: "Module 9."
+
+  - slug: design-doc
+    title: "Writing a Design Document"
+    summary: A design-doc template used at many companies, what reviewers look for, writing estimates and alternatives, and a filled-in example.
+    minutes: 20
+    content: |
+      # Writing a design document 📝
+
+      ```definition
+      A **design document** captures *what* you'll build, *why this way*, and *what else you considered* before code
+      is written. It aligns teams, surfaces risks early and becomes the record of decisions. Good docs are short,
+      quantitative and honest about trade-offs.
+      ```
+
+      ```markdown
+      # Snip — URL shortener
+
+      ## Requirements
+      Functional: … Non-functional: p99 redirect < 50 ms, 99.95% availability for redirects, links never lost …
+      Out of scope: user accounts UI, custom domains.
+
+      ## Capacity estimates
+      100M new links/month ≈ 40 writes/s (peak 120); 10B redirects/month ≈ 4,000 QPS (peak 12,000).
+      Storage: 6B links × 500 B ≈ 3 TB over 5 years (×3 replicas ≈ 9 TB). Cache the top 20% ≈ 120 GB.
+
+      ## API
+      POST /api/links · GET /{code} · GET /api/links/{code}/stats …
+
+      ## Data model
+      links(code PK, url, owner_key, created_at, expires_at) — sharded by code; clicks via event stream.
+
+      ## High-level design
+      (diagram) edge/CDN → redirect service → Redis → links store; create API → ID ranges → store …
+
+      ## Scaling & bottlenecks
+      Hot links → edge caching; ID range leasing removes the counter hotspot; analytics via Kafka …
+
+      ## Trade-offs & alternatives considered
+      302 vs 301 · hash vs counter IDs · SQL vs key-value store · sync vs async click counting …
+      ```
+
+      ```recognize
+      Reviewers look for: numbers behind every scaling claim, a clear **non-goals** list, failure handling ("what if
+      Redis is down?"), migration/rollout plan, and an **alternatives considered** section that shows you compared
+      at least two options for each big decision.
+      ```
+
+      ```example
+      **Design docs at Google and RFCs at Uber.** Google engineers write design docs for most significant projects,
+      reviewed by peers before implementation; Uber and many others run an "RFC" process where proposals are
+      circulated for comments. The shared lesson: writing forces clarity — vague ideas fall apart when you have to
+      write the estimate and the failure modes down.
+      ```
+
+      ```check
+      Q: Which section most convinces reviewers you've thought about trade-offs?
+      - A long introduction
+      * Alternatives considered, with reasons for rejecting each
+      - A list of technologies used
+      - The team roster
+      > It shows the decision was made, not defaulted.
+      ```
+
+    quiz:
+      - q: "A design doc's main purpose..."
+        options: ["Documentation after launch", "Aligning on what and why before building, and recording decisions", "Replacing code reviews", "Marketing"]
+        answer: 1
+        explain: "Think before building."
+      - q: "Non-goals are..."
+        options: ["Bugs", "Explicitly out-of-scope items", "Failed goals", "Optional features to build first"]
+        answer: 1
+        explain: "Scope control."
+      - q: "Scaling claims in a design doc should be backed by..."
+        options: ["Opinions", "Capacity estimates", "Vendor quotes", "Nothing"]
+        answer: 1
+        explain: "Numbers."
+      - q: "'Alternatives considered' shows..."
+        options: ["Indecision", "That options were compared and why one was chosen", "Missing research", "Nothing"]
+        answer: 1
+        explain: "Trade-offs."
+      - q: "Failure handling in a doc answers..."
+        options: ["Who wrote it", "What happens when dependencies fail", "How much it costs", "When it launches"]
+        answer: 1
+        explain: "Resilience."
+      - q: "A rollout plan describes..."
+        options: ["Office layout", "How the change reaches production safely (flags, canaries, migrations)", "Marketing", "Hiring"]
+        answer: 1
+        explain: "Safe delivery."
+      - q: "Good design docs are..."
+        options: ["As long as possible", "Concise, quantitative and honest about trade-offs", "Diagrams only", "Secret"]
+        answer: 1
+        explain: "Clarity."
+      - q: "An RFC process means..."
+        options: ["Requests for Comments circulated for review", "Rapid feature commits", "Removing features", "A database"]
+        answer: 0
+        explain: "Peer review."
+      - q: "For the shortener, a key decision to justify is..."
+        options: ["Font choice", "Code generation (hash vs counter ranges)", "Logo colour", "Office location"]
+        answer: 1
+        explain: "Core trade-off."
+      - q: "Writing a doc helps because..."
+        options: ["It's required", "Vague ideas fall apart when estimates and failure modes must be written down", "It's faster than coding", "It replaces tests"]
+        answer: 1
+        explain: "Forces clarity."
+
+  - slug: more-designs
+    title: "More Designs in Brief"
+    summary: Quick sketches of a web crawler, Google Docs-style collaborative editing, Dropbox-style file sync, typeahead and a metrics/monitoring system.
+    minutes: 26
+    content: |
+      # More designs in brief 🗂️
+
+      These five come up constantly. Each sketch gives the core idea, the hard part and the real-world reference.
+
+      ## 🕷️ Web crawler (Googlebot)
+
+      ```diagram
+      flowchart LR
+        S["Seed URLs"] --> F[["URL frontier<br/>(per-host queues, priorities)"]] --> FE["Fetchers"]
+        FE --> R["robots.txt + politeness<br/>(per-host rate limits)"]
+        FE --> P["Parser: extract links + content"]
+        P --> D{"Seen before?<br/>(Bloom filter / URL store)"}
+        D -- new --> F
+        P --> CS["Content dedupe (hashing)"] --> ST[("Document store → indexer")]
+      ```
+
+      Hard parts: **politeness** (one host shouldn't get hammered — per-host queues), **dedupe** of billions of URLs
+      (Bloom filters + persistent store) and near-duplicate content (SimHash), **prioritisation** (important pages
+      recrawled often), traps (infinite calendars).
+
+      ## 📝 Collaborative editing (Google Docs)
+
+      ```definition
+      Multiple users edit the same document simultaneously. Each keystroke is an **operation** (`insert "a" at 5`).
+      Concurrent operations must converge to the same text everywhere. **Operational Transformation (OT)** — used by
+      Google Docs — transforms incoming operations against concurrent ones on a central server. **CRDTs** (used by
+      Figma-inspired and local-first tools, e.g. Yjs, Automerge) give each character a unique, ordered identity so
+      replicas merge without a central server.
+      ```
+
+      Hard parts: convergence, cursor/presence broadcasting over WebSockets, offline edits, version history (snapshots
+      + operation log — event sourcing again).
+
+      ## 📁 File sync (Dropbox)
+
+      Files are split into **chunks** (e.g. 4 MB) identified by their **content hash**; only changed chunks upload
+      (**delta sync**) and identical chunks across users are stored once (**deduplication**). A metadata service keeps
+      the file tree and versions; clients get change notifications (long polling / push) and download missing chunks.
+      Dropbox famously built this on S3, then moved storage into its own **Magic Pocket** system.
+
+      ```python-run
+      import hashlib
+      def chunks(data, size=4):                       # tiny chunk size to illustrate
+          return [data[i:i + size] for i in range(0, len(data), size)]
+      v1 = b"hello world, system design!"
+      v2 = b"hello world, SYSTEM design!"
+      h1 = [hashlib.sha256(c).hexdigest()[:8] for c in chunks(v1)]
+      h2 = [hashlib.sha256(c).hexdigest()[:8] for c in chunks(v2)]
+      changed = [i for i, (a, b) in enumerate(zip(h1, h2)) if a != b]
+      print(f"{len(h2)} chunks, only {len(changed)} changed → upload chunks {changed}")
+      ```
+
+      ## ⌨️ Typeahead / autocomplete
+
+      Precompute top-k completions per prefix from query logs (offline job), store in a trie or `prefix → [top 10]`
+      map, cache aggressively (most traffic hits short prefixes), update hourly/daily, filter unsafe terms, personalise
+      lightly on the client. Each keystroke must answer in ~10–50 ms, so it's a lookup, never a scan.
+
+      ## 📊 Metrics & monitoring (Prometheus / Datadog)
+
+      Agents emit time series (`http_requests_total{service="api",code="500"}`); ingestion writes to a **time-series
+      database** (compressed, append-only, partitioned by time); queries aggregate over windows; **downsampling** keeps
+      old data cheap; the **alerting** engine evaluates rules continuously. Hard parts: write volume (millions of
+      points/s), **cardinality** explosions from labels, and keeping the monitoring system more reliable than what
+      it monitors.
+
+      ```interview
+      If you get an unfamiliar problem, map it to known building blocks: "This is a fan-out problem like the news
+      feed", "This is a contention problem like ticketing", "This is a stream aggregation problem like view counts."
+      ```
+
+      ```check
+      Q: In Dropbox-style sync, a user edits one paragraph of a 2 GB file. What gets uploaded?
+      - The whole 2 GB file
+      * Only the chunks whose content hashes changed
+      - Nothing
+      - A diff of the whole folder
+      > Content-addressed chunks enable delta sync and dedupe.
+      ```
+
+    quiz:
+      - q: "Politeness in a crawler means..."
+        options: ["Polite error messages", "Limiting request rate per host and respecting robots.txt", "Crawling only once", "Using HTTPS"]
+        answer: 1
+        explain: "Don't hammer sites."
+      - q: "Crawlers dedupe seen URLs efficiently with..."
+        options: ["Linear scans", "Bloom filters plus a persistent store", "DNS", "Cookies"]
+        answer: 1
+        explain: "Billions of URLs."
+      - q: "Google Docs resolves concurrent edits using..."
+        options: ["Locks per document", "Operational Transformation", "Last-write-wins", "Email"]
+        answer: 1
+        explain: "OT."
+      - q: "CRDTs allow..."
+        options: ["Only one editor", "Replicas to merge concurrent edits without a central server", "Faster SQL", "Video streaming"]
+        answer: 1
+        explain: "Conflict-free merging."
+      - q: "Dropbox uploads only changed parts of files thanks to..."
+        options: ["Compression", "Content-hashed chunks (delta sync)", "CDNs", "Bigger bandwidth"]
+        answer: 1
+        explain: "Chunking."
+      - q: "Identical chunks across users are stored once — this is..."
+        options: ["Replication", "Deduplication", "Sharding", "Caching"]
+        answer: 1
+        explain: "Content addressing."
+      - q: "Typeahead suggestions are served from..."
+        options: ["Full-text search per keystroke", "Precomputed prefix → top-k data, heavily cached", "The primary DB", "Logs"]
+        answer: 1
+        explain: "Lookup, not scan."
+      - q: "A time-series database is optimised for..."
+        options: ["Joins", "Append-heavy timestamped data and window aggregation", "Graphs", "Blobs"]
+        answer: 1
+        explain: "Metrics."
+      - q: "Downsampling in monitoring..."
+        options: ["Deletes all data", "Stores older data at coarser resolution to save space", "Increases cardinality", "Adds labels"]
+        answer: 1
+        explain: "Cheap history."
+      - q: "A good strategy for unfamiliar design questions..."
+        options: ["Guess", "Map them to known patterns (fan-out, contention, stream aggregation)", "Refuse", "Draw randomly"]
+        answer: 1
+        explain: "Pattern recognition."
+
+  - slug: interview-playbook
+    title: "The System Design Interview Playbook"
+    summary: A minute-by-minute plan, what interviewers score, communication habits, common pitfalls, and how to practise.
+    minutes: 18
+    content: |
+      # The system design interview playbook 🎤
+
+      ```steps
+      ## 0–5 min · Clarify
+      Restate the problem. Ask about users, scale, read/write ratio, latency, consistency, availability. Agree on 3–4 core features and list non-goals.
+      ## 5–10 min · Estimate & API
+      QPS (avg/peak), storage, bandwidth — rounded. Write the main endpoints and the data model's key entities and access patterns.
+      ## 10–25 min · High-level design
+      Draw the happy path end to end: clients → LB → services → caches/DBs/queues → CDN. Keep it simple first.
+      ## 25–40 min · Deep dives
+      Pick the 2–3 hardest parts (or follow the interviewer's lead): fan-out, hot keys, consistency, sharding, failure handling. Compare options and decide.
+      ## 40–45 min · Wrap up
+      Bottlenecks, single points of failure, monitoring/alerting, what changes at 10× and what you'd do next.
+      ```
+
+      | Interviewers score | Shows up as |
+      |---|---|
+      | problem exploration | good clarifying questions, explicit assumptions |
+      | design fundamentals | sensible components, data model, APIs |
+      | trade-off reasoning | "A vs B; I choose A because…; the cost is…" |
+      | depth | can go deep on at least one hard area |
+      | communication | structured, collaborative, checks in with the interviewer |
+      | operational maturity | failure modes, monitoring, rollout, security |
+
+      ```warning
+      Common pitfalls: jumping to technologies before requirements; designing for Google scale when the numbers say one
+      Postgres box is fine; silent drawing; ignoring the interviewer's hints; naming buzzwords (Kafka! microservices!)
+      without saying *why*; never mentioning failures.
+      ```
+
+      ```example
+      **How strong candidates sound.** "We have ~12k redirect QPS at peak and a 100:1 read ratio, so the redirect path
+      must be cache-first; I'll put Redis in front of a key-value store sharded by code. For code generation I'll lease
+      ID ranges to avoid a global counter hotspot — the cost is gaps in the sequence, which don't matter. If Redis
+      fails we fall back to the store with a circuit breaker so latency degrades rather than errors."
+      ```
+
+      ```recognize
+      Practise like this: pick a product you use daily, give yourself 45 minutes and a blank page, then compare with
+      real engineering-blog write-ups. Do mock interviews out loud — explaining is a separate skill from knowing.
+      ```
+
+      ```check
+      Q: The interviewer says "assume 10,000 users total." What's the best reaction?
+      - Still design multi-region Kafka and sharding to show knowledge
+      * Scale the design down: a single app tier with a managed DB and maybe a cache, and mention how it would grow
+      - Ask for a bigger number
+      - Ignore it
+      > Match the design to the requirements; show you know when not to over-engineer.
+      ```
+
+    quiz:
+      - q: "The first 5 minutes should be spent..."
+        options: ["Drawing the database", "Clarifying requirements and scope", "Writing code", "Listing technologies"]
+        answer: 1
+        explain: "Understand first."
+      - q: "Deep dives should focus on..."
+        options: ["Logging format", "The hardest parts or where the interviewer leads", "UI colours", "Everything equally"]
+        answer: 1
+        explain: "Depth where it matters."
+      - q: "A common pitfall..."
+        options: ["Stating assumptions", "Over-engineering beyond what the numbers require", "Estimating", "Discussing trade-offs"]
+        answer: 1
+        explain: "Right-size it."
+      - q: "Strong trade-off language sounds like..."
+        options: ["'Kafka is best'", "'Because X, I choose A over B; the cost is C'", "'Everyone does it'", "'It's modern'"]
+        answer: 1
+        explain: "Reasoned."
+      - q: "Operational maturity is shown by discussing..."
+        options: ["Salary", "Failure modes, monitoring and rollout", "Office layout", "Programming languages"]
+        answer: 1
+        explain: "Running it."
+      - q: "If the interviewer drops a hint, you should..."
+        options: ["Ignore it", "Follow it — it's guidance toward what they want to evaluate", "Argue", "Change topics"]
+        answer: 1
+        explain: "Collaborate."
+      - q: "Silent drawing is bad because..."
+        options: ["It's slow", "Interviewers grade your reasoning, which they can't hear", "Markers run out", "It's rude"]
+        answer: 1
+        explain: "Think out loud."
+      - q: "Wrap-up should cover..."
+        options: ["Nothing", "Bottlenecks, SPOFs, monitoring and next steps at 10×", "Your hobbies", "Code"]
+        answer: 1
+        explain: "Mature close."
+      - q: "A good way to practise..."
+        options: ["Memorise one answer", "Timed designs of real products, then compare with engineering blogs, and mock interviews", "Read only", "Skip estimation"]
+        answer: 1
+        explain: "Active practice."
+      - q: "Estimates in an interview should be..."
+        options: ["Exact to the digit", "Rounded, fast and used to justify decisions", "Skipped", "Done at the end"]
+        answer: 1
+        explain: "Order of magnitude."
+
+  - slug: keep-learning
+    title: "Keep Learning: Papers, Books & Blogs"
+    summary: The classic papers behind modern systems, the books worth reading, engineering blogs, and a practice plan.
+    minutes: 14
+    content: |
+      # Keep learning 📚
+
+      ```definition
+      Almost every idea in this course traces back to a handful of **primary sources** — papers where companies
+      described systems they built, and books that distil them. Reading even a few makes you much better at
+      reasoning about new systems, because you see *why* designs look the way they do.
+      ```
+
+      | Paper | Idea you met in this course |
+      |---|---|
+      | **Google File System** (2003) & **MapReduce** (2004) | large-scale storage and batch processing |
+      | **Bigtable** (2006) | wide-column stores, SSTables, LSM-style storage |
+      | **Amazon Dynamo** (2007) | consistent hashing, quorums, vector clocks, AP design |
+      | **Kafka** (LinkedIn, 2011) | the log as a messaging backbone |
+      | **Spanner** (2012) | global strong consistency, TrueTime |
+      | **Raft** (2014) | understandable consensus and leader election |
+      | **Scaling Memcache at Facebook** (2013) | look-aside caching, leases, hot keys |
+      | **Dapper** (2010) | distributed tracing |
+      | **Zanzibar** (2019) | relationship-based authorization at scale |
+
+      ```example
+      **Books and blogs practitioners recommend.** *Designing Data-Intensive Applications* (Martin Kleppmann) is the
+      most widely recommended deep dive into storage, replication, partitioning, transactions and streams. Google's
+      free *Site Reliability Engineering* books cover SLOs, alerting and postmortems. Company engineering blogs —
+      Netflix, Uber, Discord, Stripe, Cloudflare, Meta, AWS's Builders' Library — describe real systems and real
+      outages, which are the best case studies of all.
+      ```
+
+      ```steps
+      ## Week 1–2
+      Re-do two case studies from Module 10 on paper in 45 minutes each; compare with the lesson.
+      ## Week 3–4
+      Read the Dynamo and Raft papers; implement a toy consistent-hash ring and Raft voting (you already did!).
+      ## Month 2
+      Pick three engineering-blog posts about outages; write a one-page postmortem summary of each.
+      ## Ongoing
+      One mock interview per week; for every system you use daily, ask "how would I design this?"
+      ```
+
+      ```check
+      Q: Which paper introduced the combination of consistent hashing, sloppy quorums and vector clocks behind many NoSQL stores?
+      - MapReduce
+      * Amazon's Dynamo paper
+      - Raft
+      - Dapper
+      > Dynamo (2007) inspired Cassandra, Riak and DynamoDB's design ideas.
+      ```
+
+    quiz:
+      - q: "The Dynamo paper is associated with..."
+        options: ["Strong consistency via Paxos", "Consistent hashing, quorums and vector clocks", "MapReduce", "Tracing"]
+        answer: 1
+        explain: "Amazon, 2007."
+      - q: "Spanner is known for..."
+        options: ["Eventual consistency", "Global strong consistency with TrueTime", "Video streaming", "Caching"]
+        answer: 1
+        explain: "Google."
+      - q: "Raft was designed to be..."
+        options: ["Faster than everything", "An understandable consensus algorithm", "A database", "A cache"]
+        answer: 1
+        explain: "Understandability."
+      - q: "Dapper introduced..."
+        options: ["Distributed tracing at scale", "Consistent hashing", "CRDTs", "OAuth"]
+        answer: 0
+        explain: "Google tracing."
+      - q: "'Designing Data-Intensive Applications' is by..."
+        options: ["Martin Fowler", "Martin Kleppmann", "Linus Torvalds", "Jeff Dean"]
+        answer: 1
+        explain: "DDIA."
+      - q: "Bigtable influenced..."
+        options: ["Relational databases only", "Wide-column stores like HBase and Cassandra", "DNS", "CDNs"]
+        answer: 1
+        explain: "SSTables, tablets."
+      - q: "Engineering blogs are valuable because..."
+        options: ["They're marketing", "They describe real systems and real outages", "They replace practice", "They're short"]
+        answer: 1
+        explain: "Real case studies."
+      - q: "Scaling Memcache at Facebook covers..."
+        options: ["Video encoding", "Look-aside caching, leases and hot keys", "Payments", "DNS"]
+        answer: 1
+        explain: "Caching at scale."
+      - q: "Zanzibar is about..."
+        options: ["Storage", "Authorization with relationship tuples", "Search", "Streaming"]
+        answer: 1
+        explain: "Google authz."
+      - q: "The most effective ongoing practice..."
+        options: ["Reading only", "Regular timed designs and mock interviews", "Memorising answers", "Watching videos"]
+        answer: 1
+        explain: "Active recall."
+
+project:
+  title: "Capstone: Snip — URL Shortener Service + Design Doc"
+  summary: Build a FastAPI URL shortener with API keys, idempotent creation, aliases, expiry (410), a read-through cache with X-Cache headers, owner-only stats and per-key rate limiting — and a DESIGN.md that defends it.
+  deliverable: "Upload a `.zip` of your project folder containing `app/main.py` and `DESIGN.md`."
+  entrypoint: app/main.py
+  pass_mark: 70
+  starter_files:
+    app/__init__.py: ""
+    app/main.py: |
+      """Snip — URL shortener. Implement the API described in the brief."""
+      from fastapi import FastAPI
+
+      app = FastAPI(title="Snip")
+
+
+      @app.get("/health")
+      def health():
+          return {"status": "ok"}
+    DESIGN.md: |
+      # Snip — URL shortener design
+
+      ## Requirements
+      TODO
+
+      ## Capacity estimates
+      TODO
+
+      ## API
+      TODO
+
+      ## Data model
+      TODO
+
+      ## High-level design
+      TODO
+
+      ## Scaling & bottlenecks
+      TODO
+
+      ## Trade-offs & alternatives considered
+      TODO
+  brief: |
+    ## 🏁 The capstone
+
+    Build **Snip**, a URL-shortener API, and write its design document. Everything runs in memory or SQLite —
+    the grader starts your app in an empty folder and sends real HTTP requests.
+
+    ## 📁 Layout
+    ```text
+    snip/
+    ├── app/
+    │   ├── __init__.py
+    │   └── main.py        # FastAPI app named `app`
+    └── DESIGN.md
+    ```
+
+    ## 🔌 API
+    | Method | Path | Behaviour |
+    |---|---|---|
+    | GET | `/health` | `{"status": "ok"}` |
+    | POST | `/api/links` | header **`X-API-Key`** required (any non-empty value; it identifies the client) — missing → **401**. Body `{url, alias?, ttl_seconds?}`. `url` must be `http(s)://…` → else **422**. Returns **201** `{code, short_url, url, expires_at}` (`expires_at` may be null). |
+    | | | Same API key + same `url` with no alias while the earlier link is still active → **200** with the *same* `code`. |
+    | | | `alias` (3–30 of `A-Za-z0-9_-`, else **422**) becomes the code; already taken → **409**. `ttl_seconds` 0–31,536,000. |
+    | | | **Rate limit:** at most **10 POSTs per API key per 60 s** (every POST counts) → the 11th gets **429** with a `Retry-After` header. |
+    | GET | `/{code}` | **302** with `Location: <url>`; unknown → **404**; expired → **410**. Each successful redirect counts one click. Header **`X-Cache: MISS`** when the link was loaded from storage, **`X-Cache: HIT`** when served from your in-memory cache (read-through: don't pre-fill the cache on create, so the first redirect is a MISS). |
+    | GET | `/api/links/{code}/stats` | only the creating API key → **200** `{code, url, clicks}`; other key → **403**; unknown → **404**. |
+
+    Codes: base62 of an incrementing counter (or ID range) is fine. `short_url` = `http://<host>/<code>`.
+
+    ## 📝 DESIGN.md
+    Fill in every section of the starter template with real content (each section needs at least a few sentences):
+    **Requirements · Capacity estimates · API · Data model · High-level design · Scaling & bottlenecks · Trade-offs &
+    alternatives considered.** Include concrete numbers (e.g. "≈ 4,000 QPS") and compare at least two alternatives.
+
+    Pass mark **70**.
+  criteria:
+    - id: create
+      title: "Health, create with API key (201), 401 without key, 422 on bad URL"
+      type: http
+      category: API
+      points: 15
+      steps:
+        - path: /health
+          expect: {status: 200, json: {status: ok}}
+        - method: POST
+          path: /api/links
+          headers: {X-API-Key: "key-a-{{rand}}"}
+          json: {url: "https://example.com/articles/{{rand}}"}
+          expect: {status: 201, keys: [code, short_url, url], json: {url: "https://example.com/articles/{{rand}}"}}
+          save: {code: code}
+        - method: POST
+          path: /api/links
+          json: {url: "https://example.com/no-key"}
+          expect: {status: 401}
+        - method: POST
+          path: /api/links
+          headers: {X-API-Key: "key-a-{{rand}}"}
+          json: {url: "not a url"}
+          expect: {status: 422}
+    - id: redirect
+      title: "Redirect 302 with Location; 404 for unknown codes"
+      type: http
+      category: Redirects
+      points: 15
+      steps:
+        - method: POST
+          path: /api/links
+          headers: {X-API-Key: "key-r-{{rand}}"}
+          json: {url: "https://example.org/r/{{rand}}"}
+          expect: {status: 201}
+          save: {rcode: code}
+        - path: /{{rcode}}
+          follow_redirects: false
+          expect: {status: 302, header_equals: {location: "https://example.org/r/{{rand}}"}}
+        - path: /zz-unknown-{{rand}}
+          follow_redirects: false
+          expect: {status: 404}
+    - id: alias-dedupe
+      title: "Idempotent creation and aliases (409 on conflict, 422 if invalid)"
+      type: http
+      category: API
+      points: 10
+      steps:
+        - method: POST
+          path: /api/links
+          headers: {X-API-Key: "key-d-{{rand}}"}
+          json: {url: "https://example.net/same/{{rand}}"}
+          expect: {status: 201}
+          save: {first: code}
+        - method: POST
+          path: /api/links
+          headers: {X-API-Key: "key-d-{{rand}}"}
+          json: {url: "https://example.net/same/{{rand}}"}
+          expect: {status: 200, json: {code: "{{first}}"}}
+        - method: POST
+          path: /api/links
+          headers: {X-API-Key: "key-d-{{rand}}"}
+          json: {url: "https://example.net/promo", alias: "promo-{{rand}}"}
+          expect: {status: 201, json: {code: "promo-{{rand}}"}}
+        - method: POST
+          path: /api/links
+          headers: {X-API-Key: "key-e-{{rand}}"}
+          json: {url: "https://example.net/other", alias: "promo-{{rand}}"}
+          expect: {status: 409}
+        - method: POST
+          path: /api/links
+          headers: {X-API-Key: "key-e-{{rand}}"}
+          json: {url: "https://example.net/other", alias: "a b"}
+          expect: {status: 422}
+        - path: /promo-{{rand}}
+          follow_redirects: false
+          expect: {status: 302, header_equals: {location: "https://example.net/promo"}}
+    - id: expiry
+      title: "Expired links return 410 Gone"
+      type: http
+      category: Redirects
+      points: 10
+      steps:
+        - method: POST
+          path: /api/links
+          headers: {X-API-Key: "key-x-{{rand}}"}
+          json: {url: "https://example.com/flash-sale/{{rand}}", ttl_seconds: 0}
+          expect: {status: 201}
+          save: {xcode: code}
+        - path: /{{xcode}}
+          follow_redirects: false
+          expect: {status: 410}
+        - method: POST
+          path: /api/links
+          headers: {X-API-Key: "key-x-{{rand}}"}
+          json: {url: "https://example.com/flash-sale/{{rand}}", ttl_seconds: 3600}
+          expect: {status: 201}
+          save: {ycode: code}
+        - path: /{{ycode}}
+          follow_redirects: false
+          expect: {status: 302}
+    - id: cache
+      title: "Read-through cache: X-Cache MISS then HIT"
+      type: http
+      category: Caching
+      points: 10
+      steps:
+        - method: POST
+          path: /api/links
+          headers: {X-API-Key: "key-c-{{rand}}"}
+          json: {url: "https://example.com/cache/{{rand}}"}
+          save: {ccode: code}
+        - path: /{{ccode}}
+          follow_redirects: false
+          expect: {status: 302, header_equals: {x-cache: MISS}}
+        - path: /{{ccode}}
+          follow_redirects: false
+          expect: {status: 302, header_equals: {x-cache: HIT}}
+    - id: stats
+      title: "Owner-only stats with click counts"
+      type: http
+      category: Analytics
+      points: 10
+      steps:
+        - method: POST
+          path: /api/links
+          headers: {X-API-Key: "owner-{{rand}}"}
+          json: {url: "https://example.com/stats/{{rand}}"}
+          save: {scode: code}
+        - path: /{{scode}}
+          follow_redirects: false
+          repeat: 3
+          expect: {status: 302}
+        - path: /api/links/{{scode}}/stats
+          headers: {X-API-Key: "owner-{{rand}}"}
+          expect: {status: 200, json: {code: "{{scode}}", clicks: 3, url: "https://example.com/stats/{{rand}}"}}
+        - path: /api/links/{{scode}}/stats
+          headers: {X-API-Key: "intruder-{{rand}}"}
+          expect: {status: 403}
+        - path: /api/links/nope-{{rand}}/stats
+          headers: {X-API-Key: "owner-{{rand}}"}
+          expect: {status: 404}
+    - id: rate-limit
+      title: "Per-key rate limit: 11th POST in a minute → 429 + Retry-After"
+      type: http
+      category: Reliability
+      points: 10
+      steps:
+        - method: POST
+          path: /api/links
+          headers: {X-API-Key: "burst-{{rand}}"}
+          json: {url: "https://example.com/burst/{{rand}}"}
+          repeat: 10
+          expect: {keys: [code]}
+        - method: POST
+          path: /api/links
+          headers: {X-API-Key: "burst-{{rand}}"}
+          json: {url: "https://example.com/burst2/{{rand}}"}
+          expect: {status: 429, headers: [retry-after]}
+        - method: POST
+          path: /api/links
+          headers: {X-API-Key: "calm-{{rand}}"}
+          json: {url: "https://example.com/calm/{{rand}}"}
+          expect: {status: 201}
+    - id: design-sections
+      title: "DESIGN.md: every section filled in"
+      type: static
+      category: Design doc
+      file: DESIGN.md
+      points: 15
+      patterns:
+        - '(?im)^#+\s*requirements\b[^\n]*\n(?:(?!^#).){120,}'
+        - '(?im)^#+\s*capacity estimates\b[^\n]*\n(?:(?!^#).){120,}'
+        - '(?im)^#+\s*api\b[^\n]*\n(?:(?!^#).){80,}'
+        - '(?im)^#+\s*data model\b[^\n]*\n(?:(?!^#).){80,}'
+        - '(?im)^#+\s*high-level design\b[^\n]*\n(?:(?!^#).){120,}'
+        - '(?im)^#+\s*scaling & bottlenecks\b[^\n]*\n(?:(?!^#).){120,}'
+        - '(?im)^#+\s*trade-offs & alternatives considered\b[^\n]*\n(?:(?!^#).){120,}'
+      hint: "Each of the seven template sections needs real content (a few sentences or a table), not TODO."
+    - id: design-numbers
+      title: "DESIGN.md: concrete estimates and compared alternatives"
+      type: static
+      category: Design doc
+      file: DESIGN.md
+      points: 5
+      patterns:
+        - '(?i)\d[\d,.]*\s*(k\s*)?(qps|requests?\s*(/|per)\s*s(ec(ond)?)?|req/s)'
+        - '(?i)\d[\d,.]*\s*(gb|tb|pb)\b'
+        - '(?i)\b(vs\.?|versus|instead of|rather than|alternative)'
+      hint: "Show QPS and storage numbers, and compare alternatives (e.g. '302 vs 301', 'hash vs counter')."

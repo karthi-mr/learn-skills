@@ -1,0 +1,58 @@
+# SkillForge — run the published images (no source code or build needed).
+#
+#   1. cp .env.example .env   and fill in the values
+#   2. docker login           (with the Docker Hub account that has access to the private repo)
+#   3. docker compose up -d   → open http://localhost:8080
+#
+# Update to the newest version:   docker compose pull && docker compose up -d
+name: skillforge
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: skillforge
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: skillforge
+    volumes:
+      - pgdata:/var/lib/postgresql/data     # all accounts and progress live here
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U skillforge -d skillforge"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    image: ${SKILLFORGE_REPO:?Set SKILLFORGE_REPO in .env}:backend-${SKILLFORGE_VERSION:-latest}
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+psycopg://skillforge:${POSTGRES_PASSWORD}@db:5432/skillforge
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      CORS_ORIGINS: '["http://localhost:${APP_PORT:-8080}"]'
+      # Password-reset emails (optional). Without SMTP_HOST the reset link is written to this service's log.
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:${APP_PORT:-8080}}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-SkillForge <no-reply@localhost>}
+    depends_on:
+      db:
+        condition: service_healthy
+    # Caps on what learner code can consume (runaway loops, fork bombs, huge files).
+    mem_limit: 2g
+    pids_limit: 512
+
+  frontend:
+    image: ${SKILLFORGE_REPO}:frontend-${SKILLFORGE_VERSION:-latest}
+    restart: unless-stopped
+    ports:
+      # Only reachable from this computer. Set APP_BIND=0.0.0.0 in .env to allow other devices on your network.
+      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-8080}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  pgdata:

@@ -1,0 +1,949 @@
+slug: quality
+title: Type Hints, Testing & Quality
+subtitle: Type hints and mypy, pytest, debugging, logging and code-quality tooling
+icon: shield-check
+color: "#3d9bff"
+description: >
+  Write code you and your team can trust. Annotate it with type hints and check them with mypy,
+  test it with pytest (fixtures, parametrize, mocks), debug it with pdb, observe it with logging,
+  and keep it clean with formatters, linters and a proper project layout.
+outcomes:
+  - Annotate functions and classes with modern type hints, generics, Protocols and TypedDicts
+  - Type-check code with mypy --strict
+  - Test with pytest fixtures, parametrize, monkeypatch and unittest.mock
+  - Debug with breakpoint()/pdb and instrument code with the logging module
+  - Use ruff, formatters, pre-commit and pyproject.toml for consistent quality
+
+sections:
+  - slug: type-hints
+    title: Type Hints & mypy
+    summary: Annotations, collections, unions, Callable, generics, Protocol, TypedDict, Literal and mypy.
+    minutes: 24
+    content: |
+      # Type hints & mypy 🏷️
+
+      Type hints document what a function expects and returns. Python ignores them at runtime, but
+      **editors** use them for autocompletion and **type checkers** (mypy, pyright) use them to find
+      bugs before you run anything.
+
+      ```python
+      def total_price(prices: list[float], tax_rate: float = 0.2) -> float:
+          return sum(prices) * (1 + tax_rate)
+      ```
+
+      ## The everyday vocabulary
+
+      | Hint | Meaning |
+      |---|---|
+      | `int`, `str`, `float`, `bool`, `bytes` | the basics |
+      | `list[int]`, `set[str]`, `dict[str, float]` | collections with element types |
+      | `tuple[int, str]` / `tuple[int, ...]` | fixed shape / any length |
+      | `str \| None` | "a str or None" (Python 3.10+, older: `Optional[str]`) |
+      | `int \| float` | union |
+      | `Callable[[int, int], int]` | a function taking two ints returning an int |
+      | `Iterable[str]`, `Sequence[str]`, `Mapping[str, int]` | accept any compatible container (from `collections.abc`) |
+      | `Any` | opt out of checking |
+      | `Literal["asc", "desc"]` | only these exact values |
+      | `Final` | must not be reassigned |
+
+      ```python-run
+      from collections.abc import Callable, Iterable
+      from typing import Literal
+
+      def apply(func: Callable[[int], int], values: Iterable[int]) -> list[int]:
+          return [func(v) for v in values]
+
+      def sort_names(names: list[str], order: Literal["asc", "desc"] = "asc") -> list[str]:
+          return sorted(names, reverse=(order == "desc"))
+
+      def find_user(user_id: int) -> str | None:
+          return {1: "ada"}.get(user_id)
+
+      print(apply(lambda x: x * 2, range(3)), sort_names(["b", "a"], "desc"), find_user(2))
+      print(find_user.__annotations__)
+      ```
+
+      ```tip
+      Accept **abstract** types in parameters (`Iterable`, `Sequence`, `Mapping`) and return
+      **concrete** types (`list`, `dict`). Callers can then pass tuples, generators, etc.
+      ```
+
+      ## Narrowing: dealing with `X | None`
+
+      ```python
+      def greet(user_id: int) -> str:
+          name = find_user(user_id)          # str | None
+          return name.upper()                # ❌ mypy: Item "None" has no attribute "upper"
+
+      def greet(user_id: int) -> str:
+          name = find_user(user_id)
+          if name is None:                   # ✅ after this check, mypy knows name is str
+              return "unknown"
+          return name.upper()
+      ```
+
+      ## Generics — functions and classes over "any type T"
+
+      ```python-run
+      from collections.abc import Sequence
+
+      def first[T](items: Sequence[T], default: T | None = None) -> T | None:   # Python 3.12 syntax
+          return items[0] if items else default
+
+      class Stack[T]:
+          def __init__(self) -> None:
+              self._items: list[T] = []
+          def push(self, item: T) -> None:
+              self._items.append(item)
+          def pop(self) -> T:
+              return self._items.pop()
+
+      s: Stack[int] = Stack()
+      s.push(1); s.push(2)
+      print(first(["x", "y"]), first([], default=0), s.pop())
+      ```
+
+      (Before 3.12 you'd write `T = TypeVar("T")` and `class Stack(Generic[T])`.)
+
+      ## Protocol — static duck typing
+
+      ```python-run
+      from typing import Protocol
+
+      class SupportsClose(Protocol):
+          def close(self) -> None: ...
+
+      class File:
+          def close(self) -> None: print("file closed")
+
+      class Socket:                          # no inheritance needed!
+          def close(self) -> None: print("socket closed")
+
+      def shutdown(resources: list[SupportsClose]) -> None:
+          for r in resources:
+              r.close()
+
+      shutdown([File(), Socket()])
+      ```
+
+      Any class with a matching `close()` method satisfies the Protocol — mypy checks it structurally.
+
+      ## TypedDict — typed JSON-shaped dicts
+
+      ```python
+      from typing import TypedDict, NotRequired
+
+      class UserDict(TypedDict):
+          id: int
+          name: str
+          email: NotRequired[str]
+
+      def label(u: UserDict) -> str:
+          return f"#{u['id']} {u['name']}"
+      ```
+
+      ## Running mypy
+
+      ```bash
+      pip install mypy
+      mypy app/                 # check a package
+      mypy --strict app.py      # strict: every function must be annotated, no implicit Any…
+      ```
+
+      ```text
+      app.py:12: error: Argument 1 to "total_price" has incompatible type "str"; expected "list[float]"  [arg-type]
+      app.py:20: error: Item "None" of "str | None" has no attribute "upper"  [union-attr]
+      ```
+
+      ```check
+      Q: A function returns `dict.get(key)` where values are str. What's the correct return annotation?
+      - str
+      * str | None
+      - Any
+      - dict
+      > get returns None when the key is missing.
+      ```
+
+      ```flashcards
+      x: int = 0 :: Variable annotation
+      def f(a: str) -> bool :: Parameter and return annotations
+      str | None :: Optional value (3.10+ union syntax)
+      Callable[[A, B], R] :: Type of a function
+      def f[T](x: T) -> T :: Generic function (3.12 syntax)
+      Protocol :: Structural interface — duck typing for type checkers
+      TypedDict :: Dict with a fixed set of typed keys
+      mypy --strict :: The strictest common type-checking mode
+      ```
+
+    quiz:
+      - q: "Does Python enforce type hints at runtime?"
+        options: ["Yes", "No — tools like mypy check them statically", "Only for int", "Only in strict mode"]
+        answer: 1
+        explain: "They're metadata."
+      - q: "How do you annotate 'a list of strings'?"
+        options: ["list", "list[str]", "[str]", "List(str)"]
+        answer: 1
+        explain: "Built-in generics since 3.9."
+      - q: "What does `int | None` mean?"
+        options: ["int or None", "int and None", "A bitwise OR", "Nullable list"]
+        answer: 0
+        explain: "Equivalent to Optional[int]."
+      - q: "Which hint fits 'a function taking a str and returning an int'?"
+        options: ["Function[str, int]", "Callable[[str], int]", "Callable[str, int]", "def[str] -> int"]
+        answer: 1
+        explain: "Argument types in a list."
+      - q: "Why accept `Iterable[int]` instead of `list[int]` for a parameter?"
+        options: ["Speed", "Callers can pass any iterable — tuples, sets, generators", "mypy requires it", "No reason"]
+        answer: 1
+        explain: "Be liberal in what you accept."
+      - q: "What does a Protocol enable?"
+        options: ["Runtime enforcement", "Structural typing: any class with matching methods fits", "Inheritance", "Network protocols"]
+        answer: 1
+        explain: "Static duck typing."
+      - q: "What is narrowing?"
+        options: ["Reducing list size", "A type checker refining a type after a check like `if x is None`", "Casting", "Slicing"]
+        answer: 1
+        explain: "After the check, x is known to be non-None."
+      - q: "Which annotation restricts a parameter to 'asc' or 'desc'?"
+        options: ["str", "Enum", "Literal['asc', 'desc']", "Final"]
+        answer: 2
+        explain: "Literal types."
+      - q: "What's a TypedDict for?"
+        options: ["Typed JSON-like dicts with known keys", "Any dict", "Database rows only", "Class replacement"]
+        answer: 0
+        explain: "Keys and value types are checked."
+      - q: "What does `mypy --strict` require?"
+        options: ["Nothing extra", "Complete annotations and no implicit Any, among other checks", "Python 2 syntax", "Unit tests"]
+        answer: 1
+        explain: "The strictest common configuration."
+
+  - slug: testing-pytest
+    title: Testing with pytest
+    summary: Tests, fixtures, parametrize, pytest.raises, tmp_path, monkeypatch, mocks and TDD.
+    minutes: 22
+    content: |
+      # Testing with pytest 🧪
+
+      Automated tests let you change code without fear. `pytest` finds files named `test_*.py` and
+      runs functions named `test_*`.
+
+      ```python
+      # inventory.py
+      def apply_discount(price: float, percent: float) -> float:
+          if not 0 <= percent <= 100:
+              raise ValueError("percent must be 0-100")
+          return round(price * (1 - percent / 100), 2)
+      ```
+
+      ```python
+      # test_inventory.py
+      import pytest
+      from inventory import apply_discount
+
+      def test_ten_percent():
+          assert apply_discount(100, 10) == 90.0
+
+      @pytest.mark.parametrize("price, percent, expected", [(50, 0, 50), (50, 100, 0), (19.99, 15, 16.99)])
+      def test_many(price, percent, expected):
+          assert apply_discount(price, percent) == expected
+
+      def test_invalid_percent():
+          with pytest.raises(ValueError, match="0-100"):
+              apply_discount(10, 120)
+      ```
+
+      ## Run pytest right here
+
+      ```python-run
+      import subprocess, sys, textwrap
+      from pathlib import Path
+
+      Path("inventory.py").write_text(textwrap.dedent('''
+          def apply_discount(price, percent):
+              if not 0 <= percent <= 100:
+                  raise ValueError("percent must be 0-100")
+              return round(price * (1 - percent / 100), 2)
+      '''))
+      Path("test_inventory.py").write_text(textwrap.dedent('''
+          import pytest
+          from inventory import apply_discount
+
+          @pytest.fixture
+          def base_price():
+              return 100
+
+          def test_ten_percent(base_price):
+              assert apply_discount(base_price, 10) == 90.0
+
+          @pytest.mark.parametrize("percent, expected", [(0, 100), (100, 0), (25, 75)])
+          def test_many(base_price, percent, expected):
+              assert apply_discount(base_price, percent) == expected
+
+          def test_invalid():
+              with pytest.raises(ValueError, match="0-100"):
+                  apply_discount(10, 120)
+      '''))
+      out = subprocess.run([sys.executable, "-m", "pytest", "-v", "--no-header", "-p", "no:cacheprovider"],
+                           capture_output=True, text=True)
+      print("\n".join(out.stdout.splitlines()[-8:]))
+      ```
+
+      ## Fixtures
+
+      Fixtures provide reusable setup, injected by parameter name; `yield` fixtures add teardown;
+      put shared ones in `conftest.py`:
+
+      ```python
+      @pytest.fixture
+      def inventory():
+          inv = Inventory()
+          inv.add(Item("pen", 1.5, 10))
+          return inv
+
+      def test_total(inventory):
+          assert inventory.total_value() == 15.0
+      ```
+
+      | Built-in fixture | Gives you |
+      |---|---|
+      | `tmp_path` | a fresh temporary directory (`pathlib.Path`) |
+      | `monkeypatch` | patch attributes, env vars, dict items — undone automatically |
+      | `capsys` | captured stdout/stderr |
+      | `caplog` | captured log records |
+
+      ## Mocks — replace collaborators
+
+      ```python-run
+      from unittest.mock import Mock, patch
+
+      def notify(user, mailer):
+          if user["email"]:
+              mailer.send(user["email"], "Welcome!")
+              return True
+          return False
+
+      mailer = Mock()
+      assert notify({"email": "a@x.com"}, mailer) is True
+      mailer.send.assert_called_once_with("a@x.com", "Welcome!")
+      print("send called with:", mailer.send.call_args)
+
+      import time
+      with patch("time.time", return_value=1_700_000_000):
+          print("frozen time:", time.time())
+      ```
+
+      Prefer simple **fakes** or dependency injection when you can; reach for `patch` when the
+      collaborator is hard-wired (time, network, randomness).
+
+      ## Test-driven development (TDD)
+
+      ```steps
+      ## Red
+      Write a small failing test for the next bit of behaviour.
+      ## Green
+      Write the simplest code that makes it pass.
+      ## Refactor
+      Clean up with the test as a safety net.
+      ## Repeat
+      Small steps keep you moving fast with confidence.
+      ```
+
+      ## Coverage
+
+      ```bash
+      pip install pytest-cov
+      pytest --cov=inventory --cov-report=term-missing
+      ```
+
+      ```check
+      Q: Which fixture should a test use to write temporary files?
+      - os.tmp
+      * tmp_path
+      - tempdir
+      - monkeypatch
+      > tmp_path gives each test its own fresh directory.
+      ```
+
+      ```flashcards
+      assert :: pytest shows both sides when it fails
+      @pytest.fixture :: Reusable setup injected by name
+      conftest.py :: Shared fixtures for a folder of tests
+      @pytest.mark.parametrize :: One test, many cases
+      pytest.raises :: Expect an exception
+      Mock / patch :: Replace collaborators and assert how they were called
+      TDD :: Red → Green → Refactor
+      ```
+
+    quiz:
+      - q: "How does pytest find tests?"
+        options: ["Files named test_*.py with functions named test_*", "Any .py file", "Only classes", "A tests.yaml file"]
+        answer: 0
+        explain: "Configurable, but that's the default."
+      - q: "How do you assert an exception is raised?"
+        options: ["try/except in the test", "with pytest.raises(ValueError):", "assert raises(ValueError)", "@pytest.raises"]
+        answer: 1
+        explain: "Optionally match= the message."
+      - q: "What does @pytest.mark.parametrize do?"
+        options: ["Runs tests in parallel", "Runs the same test with multiple argument sets", "Skips a test", "Times a test"]
+        answer: 1
+        explain: "Great for tables of cases."
+      - q: "Where do shared fixtures go?"
+        options: ["setup.py", "conftest.py", "pytest.ini", "__init__.py"]
+        answer: 1
+        explain: "Auto-discovered."
+      - q: "What does `mock.assert_called_once_with(a, b)` check?"
+        options: ["The mock returned a and b", "The mock was called exactly once with those arguments", "The mock exists", "Nothing"]
+        answer: 1
+        explain: "Verifies interactions."
+      - q: "Which fixture patches an environment variable for one test?"
+        options: ["tmp_path", "monkeypatch", "capsys", "caplog"]
+        answer: 1
+        explain: "monkeypatch.setenv(...)."
+      - q: "What is the TDD cycle?"
+        options: ["Code, test, ship", "Red, green, refactor", "Plan, build, deploy", "Write docs first"]
+        answer: 1
+        explain: "Failing test → pass → clean up."
+      - q: "Which fixture captures log records?"
+        options: ["capsys", "caplog", "logfix", "tmp_path"]
+        answer: 1
+        explain: "caplog.records / caplog.text."
+      - q: "What does `patch('time.time', return_value=0)` do?"
+        options: ["Deletes time.time", "Temporarily replaces time.time with a mock returning 0", "Slows time", "Nothing"]
+        answer: 1
+        explain: "Restored after the with block."
+      - q: "What does coverage measure?"
+        options: ["Correctness", "Which lines executed during tests", "Speed", "Type safety"]
+        answer: 1
+        explain: "Executed ≠ verified."
+
+  - slug: debugging-logging
+    title: Debugging & Logging
+    summary: Reading errors, breakpoint() and pdb, logging levels, configuration and loggers per module.
+    minutes: 18
+    content: |
+      # Debugging & logging 🔍
+
+      ## A debugging workflow
+
+      ```steps
+      ## Reproduce
+      Find the smallest input that triggers the bug. Write it as a test if you can.
+      ## Read the error
+      Traceback bottom line: exception type + message. Then walk up to *your* code.
+      ## Inspect state
+      f-string prints (`print(f"{x=}")`) or a debugger breakpoint.
+      ## Form a hypothesis, test it
+      Change one thing at a time.
+      ## Fix + keep the test
+      The test makes sure the bug never returns.
+      ```
+
+      ## breakpoint() and pdb
+
+      Put `breakpoint()` where you want to stop. Python opens **pdb**, the built-in debugger:
+
+      ```python
+      def average(values):
+          total = sum(values)
+          breakpoint()                 # execution pauses here
+          return total / len(values)
+      ```
+
+      | pdb command | Does |
+      |---|---|
+      | `p expr` | print an expression |
+      | `pp expr` | pretty-print |
+      | `l` / `ll` | list source around the current line / the whole function |
+      | `n` | next line (step over) |
+      | `s` | step into a call |
+      | `c` | continue until the next breakpoint |
+      | `w` | where — show the call stack |
+      | `u` / `d` | move up / down the stack |
+      | `q` | quit |
+
+      VS Code and PyCharm give you the same with clickable breakpoints and a variables panel.
+
+      ## Why logging instead of print?
+
+      | `print` | `logging` |
+      |---|---|
+      | always on | levels: turn DEBUG off in production |
+      | stdout only | console, files, JSON, log services |
+      | no context | timestamp, level, module, line number |
+      | you delete it later | stays in the code, configured centrally |
+
+      ## Logging in practice
+
+      ```python-run
+      import logging, sys
+
+      logging.basicConfig(                                  # configure ONCE, at program start
+          level=logging.INFO,
+          format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",
+          datefmt="%H:%M:%S",
+          stream=sys.stdout,
+      )
+
+      log = logging.getLogger("inventory")                  # one logger per module: getLogger(__name__)
+
+      def remove_stock(stock: dict, name: str, qty: int) -> None:
+          log.debug("removing %s x%d", name, qty)           # hidden at INFO level
+          stock[name] -= qty
+          if stock[name] < 5:
+              log.warning("low stock for %s: %d left", name, stock[name])
+          log.info("removed %d %s", qty, name)
+
+      stock = {"pen": 10}
+      remove_stock(stock, "pen", 7)
+
+      try:
+          1 / 0
+      except ZeroDivisionError:
+          log.exception("calculation failed")              # ERROR level + traceback
+      ```
+
+      ```tip
+      Pass values as arguments — `log.info("removed %d %s", qty, name)` — instead of f-strings. The
+      message is only formatted if that level is enabled, and log tools can group identical messages.
+      ```
+
+      | Level | When |
+      |---|---|
+      | `DEBUG` | detailed diagnostics |
+      | `INFO` | normal milestones |
+      | `WARNING` | unexpected but handled (default threshold) |
+      | `ERROR` | an operation failed |
+      | `CRITICAL` | the program can't continue |
+
+      ## Libraries vs applications
+
+      - **Libraries**: `log = logging.getLogger(__name__)` and just log. Never call `basicConfig`.
+      - **Applications**: configure logging once at startup (`basicConfig` or `logging.config.dictConfig`).
+
+      ## assert for invariants
+
+      ```python
+      def set_ratio(r: float) -> None:
+          assert 0 <= r <= 1, f"ratio out of range: {r}"
+      ```
+
+      `assert` documents assumptions during development — but it's removed with `python -O`, so never
+      use it to validate user input.
+
+      ```check
+      Q: Your library module wants to log. What should it do?
+      - Call logging.basicConfig(level=DEBUG)
+      * Use logging.getLogger(__name__) and let the application configure handlers
+      - Use print
+      - Write to a log file directly
+      > Configuration belongs to the application.
+      ```
+
+      ```flashcards
+      breakpoint() :: Pause execution and open the debugger
+      pdb n / s / c :: Next line / step into / continue
+      logging.getLogger(__name__) :: Per-module logger
+      basicConfig :: Configure logging once in the application
+      log.exception :: Log at ERROR level with the traceback
+      Levels :: DEBUG < INFO < WARNING < ERROR < CRITICAL
+      assert :: Development-time invariant; stripped by -O
+      ```
+
+    quiz:
+      - q: "What does `breakpoint()` do?"
+        options: ["Stops the program", "Pauses and opens the debugger (pdb)", "Logs a message", "Raises an exception"]
+        answer: 1
+        explain: "Interactive inspection."
+      - q: "In pdb, which command steps INTO a function call?"
+        options: ["n", "s", "c", "q"]
+        answer: 1
+        explain: "n steps over."
+      - q: "What's the default logging level threshold?"
+        options: ["DEBUG", "INFO", "WARNING", "ERROR"]
+        answer: 2
+        explain: "DEBUG and INFO are hidden by default."
+      - q: "Why pass arguments instead of f-strings to log calls?"
+        options: ["Required", "Formatting happens only if the level is enabled; messages group better", "f-strings are slow everywhere", "No reason"]
+        answer: 1
+        explain: "Lazy formatting."
+      - q: "Which call logs an error with the traceback?"
+        options: ["log.error_trace()", "log.exception(...) inside an except block", "log.critical(tb=True)", "print_exc"]
+        answer: 1
+        explain: "ERROR level plus traceback."
+      - q: "How should a library obtain a logger?"
+        options: ["logging.basicConfig()", "logging.getLogger(__name__)", "print", "logging.root"]
+        answer: 1
+        explain: "Named after the module."
+      - q: "Why not validate user input with assert?"
+        options: ["It's slow", "Asserts are removed with python -O", "It raises ValueError", "It's deprecated"]
+        answer: 1
+        explain: "Use explicit checks and exceptions."
+      - q: "What does `print(f'{x=}')` print for x = 5?"
+        options: ["5", "x=5", "{x=}", "x"]
+        answer: 1
+        explain: "Self-documenting expression."
+      - q: "What's the first step in debugging?"
+        options: ["Rewrite the code", "Reproduce the bug reliably with a minimal input", "Add logs everywhere", "Restart"]
+        answer: 1
+        explain: "Then inspect."
+      - q: "Which level fits 'low stock, reordering'?"
+        options: ["DEBUG", "WARNING", "CRITICAL", "ERROR"]
+        answer: 1
+        explain: "Unusual but handled."
+
+  - slug: code-quality
+    title: Code Quality & Tooling
+    summary: PEP 8, ruff, formatting, docstrings, pre-commit, pyproject.toml and project layout.
+    minutes: 16
+    content: |
+      # Code quality & tooling 🧹
+
+      Quality isn't about taste — it's about making code **easy to read, change and trust**.
+      Automate everything you can so reviews focus on design, not commas.
+
+      ## PEP 8 essentials
+
+      | Rule | Example |
+      |---|---|
+      | 4-space indentation | — |
+      | `snake_case` functions/variables, `PascalCase` classes, `UPPER_CASE` constants | `max_retries`, `HttpClient`, `TIMEOUT` |
+      | spaces around operators, after commas | `x = a + b` |
+      | max line length ~ 88–100 (team choice) | — |
+      | imports at the top: stdlib, third-party, local (separated) | — |
+      | two blank lines between top-level definitions | — |
+
+      ## The modern toolchain
+
+      ```steps
+      ## ruff — linter (and formatter)
+      Extremely fast; catches unused imports, undefined names, bad patterns, import order, many bug classes. `ruff check .` and `ruff check --fix .`
+      ## ruff format / black — formatter
+      Rewrites code into one consistent style. No more style debates.
+      ## mypy / pyright — type checker
+      Catches type errors statically.
+      ## pytest + coverage — tests
+      Prove behaviour.
+      ## pre-commit — run them automatically
+      Hooks run on every `git commit`, so bad code never lands.
+      ```
+
+      ```python-run
+      import ast
+
+      source = '''
+      import os, sys
+      def Calc(x,y) :
+          unused = 1
+          return x+y
+      '''
+      tree = ast.parse(source)
+      imported = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+      used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+      print("unused imports:", imported - used)
+      funcs = [n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]
+      print("non-snake_case functions:", [f for f in funcs if f != f.lower()])
+      print("(this is the kind of analysis linters like ruff do — thousands of rules, in milliseconds)")
+      ```
+
+      ## pyproject.toml — one config file
+
+      ```toml
+      [project]
+      name = "inventory"
+      version = "0.1.0"
+      requires-python = ">=3.12"
+      dependencies = ["httpx>=0.27"]
+
+      [project.optional-dependencies]
+      dev = ["pytest", "pytest-cov", "mypy", "ruff"]
+
+      [tool.ruff]
+      line-length = 100
+
+      [tool.ruff.lint]
+      select = ["E", "F", "I", "B", "UP"]     # pycodestyle, pyflakes, isort, bugbear, pyupgrade
+
+      [tool.mypy]
+      strict = true
+
+      [tool.pytest.ini_options]
+      testpaths = ["tests"]
+      ```
+
+      ## pre-commit
+
+      ```yaml
+      # .pre-commit-config.yaml
+      repos:
+        - repo: https://github.com/astral-sh/ruff-pre-commit
+          rev: v0.6.9
+          hooks:
+            - id: ruff
+              args: [--fix]
+            - id: ruff-format
+      ```
+
+      ```bash
+      pip install pre-commit && pre-commit install     # now runs on every commit
+      ```
+
+      ## Project layout
+
+      ```text
+      inventory/
+      ├── pyproject.toml
+      ├── README.md
+      ├── src/
+      │   └── inventory/
+      │       ├── __init__.py
+      │       ├── models.py
+      │       └── services.py
+      └── tests/
+          ├── conftest.py
+          └── test_services.py
+      ```
+
+      The `src/` layout ensures tests import the **installed** package, catching packaging mistakes.
+
+      ## Docstrings
+
+      ```python
+      def apply_discount(price: float, percent: float) -> float:
+          """Return the price after a percentage discount.
+
+          Args:
+              price: Original price, must be non-negative.
+              percent: Discount between 0 and 100.
+
+          Raises:
+              ValueError: If percent is outside 0–100.
+          """
+      ```
+
+      ```check
+      Q: What is a formatter's job?
+      - Find bugs
+      * Rewrite code into a single consistent style automatically
+      - Run tests
+      - Check types
+      > Formatting is automated so humans never argue about it.
+      ```
+
+      ```flashcards
+      PEP 8 :: Python's style guide
+      ruff :: Fast linter (and formatter) replacing flake8, isort and more
+      Formatter :: Rewrites code to a consistent style (ruff format / black)
+      pre-commit :: Runs checks automatically on git commit
+      pyproject.toml :: Central config for packaging and tools
+      src layout :: Package under src/ so tests use the installed package
+      ```
+
+    quiz:
+      - q: "What naming style does PEP 8 use for classes?"
+        options: ["snake_case", "PascalCase", "camelCase", "UPPER_CASE"]
+        answer: 1
+        explain: "e.g. HttpClient."
+      - q: "What does a linter like ruff do?"
+        options: ["Formats only", "Finds bugs, unused code and style issues by analysing source", "Runs tests", "Installs packages"]
+        answer: 1
+        explain: "Static analysis."
+      - q: "What does pre-commit do?"
+        options: ["Deploys code", "Runs configured checks automatically before each git commit", "Writes tests", "Formats commit messages"]
+        answer: 1
+        explain: "Stops bad code at the source."
+      - q: "Where should tool configuration usually live in modern projects?"
+        options: ["setup.cfg only", "pyproject.toml", "README.md", "requirements.txt"]
+        answer: 1
+        explain: "One file for many tools."
+      - q: "Why use the src/ layout?"
+        options: ["Required", "Tests import the installed package, catching packaging mistakes", "Faster imports", "Smaller wheels"]
+        answer: 1
+        explain: "Avoids accidentally importing from the working directory."
+      - q: "What's the order of import groups in PEP 8?"
+        options: ["Local, third-party, stdlib", "Stdlib, third-party, local", "Alphabetical only", "Any order"]
+        answer: 1
+        explain: "Separated by blank lines."
+      - q: "What does a good docstring include for a public function?"
+        options: ["The author's name", "Purpose, arguments, return value and raised exceptions", "The implementation", "Nothing"]
+        answer: 1
+        explain: "What callers need to know."
+      - q: "Why automate formatting?"
+        options: ["It's required by Python", "Consistency without debates; reviews focus on substance", "Faster code", "Smaller files"]
+        answer: 1
+        explain: "Machines are better at commas."
+      - q: "Which tool checks types?"
+        options: ["ruff format", "mypy", "black", "pre-commit"]
+        answer: 1
+        explain: "Or pyright."
+      - q: "What is `ruff check --fix` for?"
+        options: ["Running tests", "Automatically fixing fixable lint issues", "Formatting docs", "Type checking"]
+        answer: 1
+        explain: "e.g. removing unused imports."
+
+project:
+  title: Typed & Tested Inventory
+  summary: A fully type-annotated inventory module that passes mypy --strict, logs warnings, and ships with your own pytest suite.
+  deliverable: Upload a `.zip` containing `solution.py` and `test_solution.py`.
+  entrypoint: solution.py
+  pass_mark: 70
+  starter: |
+    """Typed & Tested Inventory — must pass `mypy --strict solution.py`."""
+    from __future__ import annotations
+
+    import logging
+    from collections.abc import Callable, Sequence
+    from dataclasses import dataclass
+    from typing import Protocol
+
+    logger = logging.getLogger("inventory")
+    LOW_STOCK = 5
+
+
+    @dataclass
+    class Item:
+        name: str
+        price: float
+        quantity: int
+
+
+    # TODO: parse_line, Inventory, first, PriceSource, reprice
+  brief: |
+    ## 🏷️ The mission
+
+    Write a small inventory module **professionally**: complete type hints that pass
+    **`mypy --strict`**, logging instead of prints, and **your own test suite**.
+
+    Upload a `.zip` with two files: `solution.py` and `test_solution.py`.
+
+    ## Spec (`solution.py`)
+    | Name | Behaviour |
+    |---|---|
+    | `Item` | dataclass `name: str, price: float, quantity: int` (in the starter) |
+    | `parse_line(line: str) -> Item` | `"pen, 1.50, 10"` → `Item("pen", 1.5, 10)`; wrong field count, non-numbers, negative price/quantity or empty name → `ValueError` |
+    | `Inventory()` | `.add(item)` (adding an existing name **adds to its quantity** and updates the price), `.total_value() -> float` (sum of price×quantity, rounded to 2), `.low_stock(threshold: int = 5) -> list[str]` (names with quantity **below** threshold, sorted), `.find(predicate: Callable[[Item], bool]) -> list[Item]`, `len(inventory)` |
+    | `Inventory.remove(name, qty)` | unknown name → `KeyError`; qty ≤ 0 or more than in stock → `ValueError`; if the remaining quantity drops below `LOW_STOCK`, log a **WARNING** on the `"inventory"` logger mentioning the item name |
+    | `first(items, default=None)` | generic: first element of a sequence or `default` — annotate with a `TypeVar`/`[T]` |
+    | `PriceSource` | a `Protocol` with `def get_price(self, name: str) -> float \| None` |
+    | `reprice(inventory, source) -> int` | update each item's price from `source` where it returns a number different from the current price; return how many changed |
+
+    ## Your tests (`test_solution.py`)
+    At least **5 passing tests**. Use fixtures and `pytest.raises`.
+
+    ## 🏁 Grading
+    Hidden tests for the spec, **mypy --strict** on `solution.py`, your test suite, and static checks
+    for `Protocol`, generics and `logging.getLogger`. Pass mark **70**.
+  criteria:
+    - id: parse
+      title: "parse_line parses and validates"
+      type: unit
+      category: Spec
+      points: 10
+      tests: |
+        import pytest
+        from solution import parse_line, Item
+        def test_ok():
+            assert parse_line("pen, 1.50, 10") == Item("pen", 1.5, 10)
+            assert parse_line("  mug,3,0 ") == Item("mug", 3.0, 0)
+        def test_bad():
+            for bad in ["pen,1.5", "pen,x,1", "pen,1,x", ",1,1", "pen,-1,1", "pen,1,-1", "a,1,1,1"]:
+                with pytest.raises(ValueError):
+                    parse_line(bad)
+    - id: inventory
+      title: "Inventory add / len / total_value / low_stock"
+      type: unit
+      category: Spec
+      points: 10
+      tests: |
+        from solution import Inventory, Item
+        def test_inventory():
+            inv = Inventory()
+            inv.add(Item("pen", 1.5, 10)); inv.add(Item("mug", 7.0, 2)); inv.add(Item("pen", 2.0, 5))
+            assert len(inv) == 2
+            assert inv.total_value() == 44.0
+            assert inv.low_stock() == ["mug"] and inv.low_stock(threshold=20) == ["mug", "pen"]
+    - id: remove
+      title: "remove validates and updates stock"
+      type: unit
+      category: Spec
+      points: 10
+      tests: |
+        import pytest
+        from solution import Inventory, Item
+        def test_remove():
+            inv = Inventory(); inv.add(Item("pen", 1.0, 10))
+            inv.remove("pen", 3)
+            assert inv.total_value() == 7.0
+            with pytest.raises(KeyError):
+                inv.remove("nope", 1)
+            for bad in (0, -1, 8):
+                with pytest.raises(ValueError):
+                    inv.remove("pen", bad)
+    - id: find
+      title: "find filters with a predicate"
+      type: unit
+      category: Spec
+      points: 5
+      tests: |
+        from solution import Inventory, Item
+        def test_find():
+            inv = Inventory(); inv.add(Item("pen", 1.0, 10)); inv.add(Item("lamp", 30.0, 1))
+            assert [i.name for i in inv.find(lambda i: i.price > 10)] == ["lamp"]
+            assert inv.find(lambda i: False) == []
+    - id: first
+      title: "first returns the first element or a default"
+      type: unit
+      category: Generics
+      points: 5
+      tests: |
+        from solution import first
+        def test_first():
+            assert first([3, 4]) == 3 and first([]) is None and first([], default="x") == "x" and first("ab") == "a"
+    - id: reprice
+      title: "reprice works with any object satisfying PriceSource"
+      type: unit
+      category: Protocols
+      points: 10
+      tests: |
+        from solution import Inventory, Item, reprice
+        class FakeSource:
+            def get_price(self, name):
+                return {"pen": 2.0, "mug": 7.0}.get(name)
+        def test_reprice():
+            inv = Inventory(); inv.add(Item("pen", 1.0, 1)); inv.add(Item("mug", 7.0, 1)); inv.add(Item("cup", 3.0, 1))
+            assert reprice(inv, FakeSource()) == 1
+            assert inv.total_value() == 12.0
+    - id: logging
+      title: "remove logs a WARNING when stock gets low"
+      type: unit
+      category: Logging
+      points: 10
+      tests: |
+        import logging
+        from solution import Inventory, Item
+        def test_warning(caplog):
+            inv = Inventory(); inv.add(Item("pen", 1.0, 10))
+            with caplog.at_level(logging.INFO, logger="inventory"):
+                inv.remove("pen", 2)
+                assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+                inv.remove("pen", 5)
+            warnings = [r for r in caplog.records if r.levelno == logging.WARNING and r.name == "inventory"]
+            assert warnings and "pen" in warnings[-1].getMessage()
+    - id: mypy
+      title: "solution.py passes mypy --strict"
+      type: mypy
+      category: Type hints
+      points: 15
+      args: ["--strict", "solution.py"]
+    - id: own-tests
+      title: "Your test_solution.py has ≥ 5 passing tests"
+      type: pytest
+      category: Testing
+      points: 15
+      min_tests: 5
+    - id: style
+      title: "Uses a Protocol, a generic type parameter and logging.getLogger"
+      type: static
+      category: Style
+      points: 10
+      patterns: ['class\s+\w+\s*\(\s*Protocol\s*\)', 'logging\.getLogger\(']
+      any: ['TypeVar\(', 'def\s+\w+\[\w+\]']

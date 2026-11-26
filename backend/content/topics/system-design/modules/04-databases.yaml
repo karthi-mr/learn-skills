@@ -1,0 +1,951 @@
+slug: databases
+title: "Databases, Replication & Sharding"
+subtitle: SQL vs NoSQL families, indexes and storage engines, ACID and isolation, replication and quorums, partitioning and consistent hashing, object storage
+icon: database
+color: "#22d38a"
+description: >
+  Data outlives code, so database choices are the hardest to undo. Learn the database families and what
+  each is good at, how indexes and storage engines (B-trees vs LSM-trees) shape performance, what ACID and
+  isolation levels really protect you from, how replication and quorums trade consistency for availability,
+  how to shard data and survive hot partitions, and where object storage fits — with examples from
+  Instagram, Discord, Amazon, Netflix and GitHub.
+outcomes:
+  - Choose between relational, key-value, document, wide-column, graph and search stores
+  - Explain B-tree vs LSM-tree storage and design useful indexes
+  - Pick isolation levels and locking strategies to prevent lost updates and double booking
+  - Design leader-follower and leaderless replication with quorums and read-your-writes
+  - Shard data by range, hash or directory and use consistent hashing with virtual nodes
+  - Store large files in object storage with metadata, presigned URLs and lifecycle rules
+
+sections:
+  - slug: sql-vs-nosql
+    title: "SQL vs NoSQL: Choosing a Database"
+    summary: Relational, key-value, document, wide-column, graph, time-series and search databases — and the access patterns each one serves.
+    minutes: 22
+    content: |
+      # SQL vs NoSQL 🗄️
+
+      ```definition
+      **Relational (SQL)** databases store rows in tables with a schema, support **joins** and **ACID
+      transactions** (PostgreSQL, MySQL). **NoSQL** is an umbrella for stores that relax some of that to scale
+      out or fit a data shape better: **key-value** (DynamoDB, Redis), **document** (MongoDB), **wide-column**
+      (Cassandra, ScyllaDB, Bigtable), **graph** (Neo4j), plus **time-series** (InfluxDB, TimescaleDB) and
+      **search** engines (Elasticsearch/OpenSearch).
+      ```
+
+      | Family | Shape | Great for | Weak at |
+      |---|---|---|---|
+      | Relational | tables + joins | money, orders, users, anything relational with integrity rules | massive write scale-out (needs sharding) |
+      | Key-value | key → value | sessions, carts, profiles by id, very high QPS | queries by anything but the key |
+      | Document | JSON documents | flexible product catalogues, content | cross-document transactions/joins (limited) |
+      | Wide-column | partition key → sorted rows | huge write-heavy time-ordered data (messages, events, IoT) | ad-hoc queries, joins |
+      | Graph | nodes + edges | friends-of-friends, fraud rings, recommendations | bulk analytics |
+      | Time-series | timestamped points | metrics, sensor data | general queries |
+      | Search | inverted index | full-text search, filtering, relevance | primary source of truth |
+
+      ```example
+      **Real choices at real companies.**
+      - **Instagram** stores core data in **sharded PostgreSQL** — relational, battle-tested, joins within a shard.
+      - **Amazon** built **DynamoDB** (inspired by its internal Dynamo paper) for the shopping cart: always
+        writable, predictable single-digit-ms latency at any scale. It handles enormous peaks on Prime Day.
+      - **Discord** stores trillions of messages in a **wide-column** store (Cassandra, later migrated to
+        ScyllaDB), partitioned by channel and time bucket, because messages are written constantly and read by
+        channel in time order.
+      - **Netflix** uses Cassandra heavily for viewing history; **LinkedIn** built graph systems for connections.
+      - Almost everyone also runs **Elasticsearch/OpenSearch** for search — fed *from* the primary database.
+      ```
+
+      ```recognize
+      Start relational unless you have a reason not to. Reasons: access is purely by key at huge scale
+      (key-value), data is a massive append-heavy time series per entity (wide-column), relationships *are* the
+      query (graph), or you need relevance-ranked text search (search engine). **Polyglot persistence** — several
+      stores, each for what it's best at — is normal in large systems.
+      ```
+
+      ```interview
+      Justify the choice from access patterns: "Messages are always fetched by channel, newest first, and we
+      write 1M/s — a wide-column store with partition key (channel_id, day) and clustering by message_id fits.
+      User accounts and billing stay in PostgreSQL."
+      ```
+
+      ```check
+      Q: You must store billions of chat messages, always read by conversation in time order, with very high write rates. Best fit?
+      - A single PostgreSQL table with no partitioning
+      * A wide-column store partitioned by conversation (and time bucket)
+      - A graph database
+      - A search engine as the primary store
+      > Partition by the access key, cluster by time.
+      ```
+
+    quiz:
+      - q: "A key strength of relational databases..."
+        options: ["Schemaless documents", "Joins and ACID transactions", "Graph traversal", "Unlimited write scale without sharding"]
+        answer: 1
+        explain: "Integrity and relations."
+      - q: "Key-value stores are best when data is accessed..."
+        options: ["By many ad-hoc filters", "By a known key at very high QPS", "Through joins", "By full-text search"]
+        answer: 1
+        explain: "Simple, fast."
+      - q: "Wide-column stores like Cassandra excel at..."
+        options: ["Complex joins", "Huge write-heavy data read by partition key in sorted order", "Graph queries", "Small datasets"]
+        answer: 1
+        explain: "Messages, events."
+      - q: "A graph database fits..."
+        options: ["Logs", "Friends-of-friends and relationship-heavy queries", "Video storage", "Caching"]
+        answer: 1
+        explain: "Edges are first-class."
+      - q: "Elasticsearch is usually..."
+        options: ["The primary source of truth", "A search index fed from the primary database", "A cache", "A queue"]
+        answer: 1
+        explain: "Secondary index."
+      - q: "Polyglot persistence means..."
+        options: ["One DB for everything", "Using different databases for different needs", "Many languages", "Replication"]
+        answer: 1
+        explain: "Right tool per job."
+      - q: "DynamoDB grew out of Amazon's need for..."
+        options: ["Video encoding", "An always-writable, predictable-latency store (e.g. the cart)", "Graph queries", "Search"]
+        answer: 1
+        explain: "Dynamo paper."
+      - q: "Instagram's core data lives in..."
+        options: ["MongoDB", "Sharded PostgreSQL", "Neo4j", "Redis only"]
+        answer: 1
+        explain: "Relational, sharded."
+      - q: "Document databases are good for..."
+        options: ["Flexible, nested records like product catalogues", "Bank ledgers with cross-record transactions", "Graph traversal", "Time-series only"]
+        answer: 0
+        explain: "JSON-shaped data."
+      - q: "Default choice when unsure..."
+        options: ["A graph DB", "A relational database", "A time-series DB", "A search engine"]
+        answer: 1
+        explain: "Flexible, safe."
+
+  - slug: indexes-engines
+    title: "Indexes & Storage Engines: B-trees vs LSM-trees"
+    summary: How indexes turn scans into lookups, composite and covering indexes, and why B-trees favour reads while LSM-trees favour writes.
+    minutes: 22
+    content: |
+      # Indexes & storage engines 🌲
+
+      ```definition
+      An **index** is an extra data structure that finds rows without scanning the whole table — like a
+      book's index. Most relational databases use **B-trees** (balanced trees of pages, updated in place: fast
+      reads and range scans). Many NoSQL stores use **LSM-trees** (log-structured merge trees: writes go to
+      memory and are flushed as sorted files, merged in the background by **compaction**: very fast writes,
+      reads may check several files).
+      ```
+
+      ```python-run
+      import bisect, random, time
+      random.seed(1)
+      rows = [{"id": i, "email": f"user{i}@example.com", "age": random.randint(18, 80)} for i in range(300_000)]
+      target = "user287654@example.com"
+
+      t = time.perf_counter()
+      hit = next(r for r in rows if r["email"] == target)          # full table scan
+      scan_ms = (time.perf_counter() - t) * 1000
+
+      index = sorted((r["email"], i) for i, r in enumerate(rows))   # build once (like CREATE INDEX)
+      keys = [k for k, _ in index]
+      t = time.perf_counter()
+      pos = bisect.bisect_left(keys, target)                       # O(log n) like a B-tree lookup
+      found = rows[index[pos][1]]
+      idx_ms = (time.perf_counter() - t) * 1000
+      print(f"scan: {scan_ms:.2f} ms   index lookup: {idx_ms:.4f} ms   (~{scan_ms / max(idx_ms, 1e-6):,.0f}× faster)")
+      ```
+
+      | | B-tree (PostgreSQL, MySQL InnoDB) | LSM-tree (Cassandra, RocksDB, ScyllaDB) |
+      |---|---|---|
+      | writes | update pages in place (random I/O) | append to memtable + sequential flushes |
+      | reads | one tree walk | may check memtable + several SSTables (Bloom filters help) |
+      | range scans | excellent | good |
+      | background work | vacuum / page splits | compaction (write amplification) |
+      | best for | read-heavy, transactional | write-heavy ingest |
+
+      ```recognize
+      Index the columns in your `WHERE`, `JOIN` and `ORDER BY`. A **composite index** `(user_id, created_at)`
+      serves "this user's posts, newest first" — column **order matters** (leftmost prefix). A **covering index**
+      contains every column the query needs, so the table isn't touched. Every index **slows writes** and uses
+      space — don't index everything.
+      ```
+
+      ```example
+      **Meta's RocksDB and MyRocks.** Meta built **RocksDB** (an LSM engine) and **MyRocks** to run MySQL on it,
+      cutting storage for some huge datasets roughly in half compared with InnoDB's B-trees thanks to better
+      compression and less write amplification. **Bloom filters** (Module 9) let LSM reads skip files that
+      can't contain a key.
+      ```
+
+      ```check
+      Q: Queries are "WHERE user_id = ? ORDER BY created_at DESC LIMIT 20". Best index?
+      - Separate indexes on created_at and user_id
+      * A composite index on (user_id, created_at)
+      - An index on created_at only
+      - No index; add more RAM
+      > Filter by the leading column, already sorted by the second.
+      ```
+
+    quiz:
+      - q: "An index mainly speeds up..."
+        options: ["Writes", "Finding rows without scanning the whole table", "Backups", "Replication"]
+        answer: 1
+        explain: "Lookup structure."
+      - q: "A cost of adding indexes..."
+        options: ["Faster writes", "Slower writes and more storage", "Less memory", "No cost"]
+        answer: 1
+        explain: "Maintained on every write."
+      - q: "B-trees are typically best for..."
+        options: ["Append-only firehose writes", "Read-heavy, transactional workloads with range scans", "Graphs", "Blobs"]
+        answer: 1
+        explain: "In-place pages."
+      - q: "LSM-trees are typically best for..."
+        options: ["Heavy write ingestion", "Tiny datasets", "Joins", "Graph traversal"]
+        answer: 0
+        explain: "Sequential writes."
+      - q: "Compaction in LSM-trees..."
+        options: ["Encrypts data", "Merges sorted files in the background", "Builds B-trees", "Deletes indexes"]
+        answer: 1
+        explain: "Reclaims space, reduces read amplification."
+      - q: "For WHERE a = ? AND b > ?, a composite index should be ordered..."
+        options: ["(b, a)", "(a, b)", "Either", "Neither"]
+        answer: 1
+        explain: "Equality first, range second."
+      - q: "A covering index..."
+        options: ["Covers all tables", "Contains every column the query needs", "Is a full scan", "Is a cache"]
+        answer: 1
+        explain: "Index-only scan."
+      - q: "Bloom filters help LSM reads by..."
+        options: ["Compressing data", "Skipping files that definitely don't contain the key", "Sorting", "Encrypting"]
+        answer: 1
+        explain: "Probabilistic membership."
+      - q: "RocksDB is..."
+        options: ["A B-tree engine", "An LSM-based storage engine from Meta", "A queue", "A CDN"]
+        answer: 1
+        explain: "Embedded KV."
+      - q: "Leftmost-prefix rule: an index on (a, b, c) can serve WHERE b = ? alone..."
+        options: ["Efficiently", "Generally not efficiently", "Always", "Only with joins"]
+        answer: 1
+        explain: "Needs the leading column."
+
+  - slug: transactions
+    title: "ACID, Isolation & Locking"
+    summary: What ACID guarantees, isolation anomalies (dirty reads, lost updates, write skew), and optimistic vs pessimistic concurrency control.
+    minutes: 24
+    content: |
+      # ACID, isolation & locking 🔒
+
+      ```definition
+      A **transaction** groups operations into one unit. **ACID**: **Atomicity** (all or nothing),
+      **Consistency** (invariants hold), **Isolation** (concurrent transactions don't see each other's partial
+      work — to a degree set by the **isolation level**), **Durability** (committed data survives crashes).
+      Weaker isolation is faster but allows **anomalies**.
+      ```
+
+      | Anomaly | What happens | Prevented by |
+      |---|---|---|
+      | dirty read | read uncommitted data that's later rolled back | Read Committed and above |
+      | non-repeatable read | same row read twice gives different values | Repeatable Read / Snapshot |
+      | **lost update** | two read-modify-writes, one overwrites the other | `SELECT … FOR UPDATE`, atomic `UPDATE x = x - 1`, optimistic version check |
+      | **write skew** | two transactions each check a condition, both write, invariant breaks | Serializable, or locking the checked rows |
+
+      ```python-run
+      import threading, time
+      stock = {"seats": 1}
+      version = {"v": 0}
+      sold = []
+
+      def buy_naive(user):
+          if stock["seats"] > 0:            # check …
+              time.sleep(0.01)              # … (another request sneaks in here)
+              stock["seats"] -= 1           # … then act
+              sold.append(user)
+
+      ts = [threading.Thread(target=buy_naive, args=(u,)) for u in ("ana", "ben")]
+      [t.start() for t in ts]; [t.join() for t in ts]
+      print("naive:", sold, "seats:", stock["seats"], "← double booking!")
+
+      # Optimistic concurrency: UPDATE seats SET n = n - 1, version = version + 1 WHERE version = :seen AND n > 0
+      stock, version, sold, lock = {"seats": 1}, {"v": 0}, [], threading.Lock()
+      def buy_optimistic(user):
+          seen = version["v"]
+          time.sleep(0.01)
+          with lock:                         # the database executes the conditional UPDATE atomically
+              if version["v"] == seen and stock["seats"] > 0:
+                  stock["seats"] -= 1; version["v"] += 1; sold.append(user)
+              else:
+                  print(f"{user}: conflict → retry or report 'sold out'")
+      ts = [threading.Thread(target=buy_optimistic, args=(u,)) for u in ("ana", "ben")]
+      [t.start() for t in ts]; [t.join() for t in ts]
+      print("optimistic:", sold, "seats:", stock["seats"])
+      ```
+
+      | | Pessimistic locking | Optimistic concurrency |
+      |---|---|---|
+      | how | lock rows first (`SELECT … FOR UPDATE`) | read a version, write `WHERE version = seen`, retry on conflict |
+      | best when | conflicts are frequent (hot rows) | conflicts are rare |
+      | risk | lock waits, deadlocks | retry storms under contention |
+
+      ```example
+      **Ticketing and bank transfers.** BookMyShow/Ticketmaster-style systems must never sell one seat twice:
+      they **hold** seats with a short expiry (a row lock or a conditional update `WHERE status = 'free'`) and
+      confirm after payment. Bank transfers debit and credit in **one transaction** so money is never created
+      or lost. Wikipedia's MediaWiki uses optimistic "edit conflict" detection: if someone saved the page after
+      you opened it, your save is rejected and you merge.
+      ```
+
+      ```warning
+      "Check then act" in application code (`if seats > 0: seats -= 1`) is a race without a transaction or an
+      atomic conditional update. Push the condition into the database statement.
+      ```
+
+      ```check
+      Q: Two users edit the same wiki page; conflicts are rare and you don't want to hold locks while people type. Best approach?
+      - Pessimistic row locks held during editing
+      * Optimistic concurrency with a version number checked on save
+      - Read Uncommitted isolation
+      - No concurrency control
+      > Detect the rare conflict at save time.
+      ```
+
+    quiz:
+      - q: "Atomicity means..."
+        options: ["Fast transactions", "All operations in a transaction succeed or none do", "Data is encrypted", "Single-threaded"]
+        answer: 1
+        explain: "All or nothing."
+      - q: "Durability guarantees..."
+        options: ["No conflicts", "Committed data survives crashes", "Fast reads", "Isolation"]
+        answer: 1
+        explain: "Write-ahead log."
+      - q: "A lost update happens when..."
+        options: ["A transaction rolls back", "Two read-modify-write cycles overwrite each other", "Data is deleted", "An index is missing"]
+        answer: 1
+        explain: "Classic race."
+      - q: "Write skew is prevented by..."
+        options: ["Read Committed", "Serializable isolation or locking the rows you checked", "Indexes", "Caching"]
+        answer: 1
+        explain: "Invariant across rows."
+      - q: "SELECT ... FOR UPDATE is..."
+        options: ["Optimistic", "Pessimistic locking", "A dirty read", "A cache"]
+        answer: 1
+        explain: "Locks rows."
+      - q: "Optimistic concurrency works best when..."
+        options: ["Conflicts are frequent", "Conflicts are rare", "Never", "There is no database"]
+        answer: 1
+        explain: "Retry rarely."
+      - q: "A dirty read is..."
+        options: ["Reading uncommitted data", "Reading stale cache", "Reading deleted rows", "Reading without index"]
+        answer: 0
+        explain: "Prevented by Read Committed."
+      - q: "Safest way to decrement stock..."
+        options: ["Read in app, subtract, write back", "UPDATE ... SET n = n - 1 WHERE n > 0 (check affected rows)", "Cache it", "Use a cron job"]
+        answer: 1
+        explain: "Atomic conditional update."
+      - q: "Higher isolation levels generally..."
+        options: ["Are faster", "Prevent more anomalies at a performance cost", "Remove durability", "Disable indexes"]
+        answer: 1
+        explain: "Trade-off."
+      - q: "Ticketing systems often 'hold' seats with..."
+        options: ["No expiry", "A short-lived reservation that expires if payment doesn't complete", "DNS", "A CDN"]
+        answer: 1
+        explain: "Time-boxed hold."
+
+  - slug: replication
+    title: "Replication: Leaders, Followers & Quorums"
+    summary: Leader-follower, synchronous vs asynchronous replication, lag and read-your-writes, failover, multi-leader and leaderless quorums (R + W > N).
+    minutes: 26
+    content: |
+      # Replication 🪞
+
+      ```definition
+      **Replication** keeps copies of data on several machines for availability, durability and read scale.
+      - **Leader-follower** (primary-replica): writes go to the leader, which streams changes to followers.
+        **Synchronous** replication waits for followers (safer, slower); **asynchronous** doesn't (faster, may
+        lose the last writes on failover and makes followers **lag**).
+      - **Multi-leader**: several leaders accept writes (e.g. one per region) and must resolve **conflicts**.
+      - **Leaderless** (Dynamo-style): clients write to **W** of **N** replicas and read from **R**; if
+        **R + W > N** the read set overlaps the latest write.
+      ```
+
+      ```diagram
+      flowchart LR
+        C["Client writes"] --> L[("Leader")]
+        L -->|"replication log"| F1[("Follower 1")]
+        L -->|"async, may lag"| F2[("Follower 2")]
+        R["Client reads"] --> F1 & F2
+      ```
+
+      ```python-run
+      def quorum(n, r, w):
+          return {
+              "reads see latest write": r + w > n,
+              "concurrent writes can't both succeed on disjoint sets": w > n / 2,
+              "nodes that can fail and still read": n - r,
+              "nodes that can fail and still write": n - w,
+          }
+      for n, r, w in [(3, 2, 2), (3, 1, 3), (3, 3, 1), (3, 1, 1), (5, 3, 3)]:
+          print(f"N={n} R={r} W={w}:", quorum(n, r, w))
+      ```
+
+      ## Replication lag problems
+
+      | Problem | Example | Fix |
+      |---|---|---|
+      | **read-your-writes** | you edit your bio, refresh, see the old bio (read hit a lagging follower) | read your own data from the leader for a while, or pass "min log position" |
+      | **monotonic reads** | refreshing shows new, then old, then new comments | stick a user to one replica |
+      | **failover data loss** | async leader dies before followers got the last writes | semi-sync replication, fencing, careful promotion |
+
+      ```example
+      **GitHub's 2018 outage.** A 43-second network partition between GitHub's US East Coast data center and
+      its primary database setup triggered an automated failover across regions. Some writes existed only on
+      the old primaries and some only on the new ones, and GitHub ran **degraded for about 24 hours** while
+      engineers reconciled data instead of losing it. **Amazon's Dynamo** (and Cassandra after it) chose the
+      other path: leaderless replication with **tunable quorums**, so the shopping cart stays writable during
+      failures and conflicting versions are merged later.
+      ```
+
+      ```recognize
+      - Read-heavy and can tolerate small lag → leader + async read replicas.
+      - Must not lose acknowledged writes → synchronous (or semi-sync) to at least one replica.
+      - Must stay writable in every region / during partitions → multi-leader or leaderless + conflict resolution.
+      ```
+
+      ```check
+      Q: N = 3 replicas. Which configuration guarantees reads overlap the latest successful write?
+      - R = 1, W = 1
+      - R = 1, W = 2
+      * R = 2, W = 2
+      - R = 2, W = 1
+      > R + W must be greater than N (2 + 2 > 3).
+      ```
+
+    quiz:
+      - q: "In leader-follower replication, writes go to..."
+        options: ["Any follower", "The leader", "The client cache", "The CDN"]
+        answer: 1
+        explain: "Single writer."
+      - q: "Asynchronous replication risks..."
+        options: ["Slow writes", "Losing the latest writes on failover and follower lag", "No reads", "Deadlocks"]
+        answer: 1
+        explain: "Not yet copied."
+      - q: "Synchronous replication's cost..."
+        options: ["Data loss", "Higher write latency (waits for replicas)", "No durability", "Stale reads"]
+        answer: 1
+        explain: "Wait for ack."
+      - q: "Read-your-writes consistency means..."
+        options: ["Everyone sees your write instantly", "You always see your own latest writes", "Writes are faster", "No replicas"]
+        answer: 1
+        explain: "Session guarantee."
+      - q: "With N=3, R=2, W=2..."
+        options: ["Reads may miss writes", "Reads overlap the latest write (R+W>N)", "No fault tolerance", "Writes need all nodes"]
+        answer: 1
+        explain: "Quorum overlap."
+      - q: "With N=3, W=3, R=1, writes fail if..."
+        options: ["Any one replica is down", "Two replicas are down only", "Never", "The client is slow"]
+        answer: 0
+        explain: "Need all three."
+      - q: "Multi-leader replication must handle..."
+        options: ["No conflicts", "Write conflicts between leaders", "Only reads", "DNS"]
+        answer: 1
+        explain: "Concurrent writes."
+      - q: "Dynamo/Cassandra use..."
+        options: ["A single leader", "Leaderless replication with tunable quorums", "No replication", "Graph replication"]
+        answer: 1
+        explain: "Tunable consistency."
+      - q: "GitHub's 2018 incident shows that automated cross-region failover..."
+        options: ["Is always safe", "Can split writes across sites and require long reconciliation", "Has no risk", "Is instant"]
+        answer: 1
+        explain: "Partitions are hard."
+      - q: "Monotonic reads prevent..."
+        options: ["Seeing data go back in time across refreshes", "Lost updates", "Dirty reads", "Deadlocks"]
+        answer: 0
+        explain: "Stick to one replica."
+
+  - slug: sharding
+    title: "Partitioning & Sharding"
+    summary: Range, hash and directory partitioning, consistent hashing with virtual nodes, logical shards, hot partitions, resharding and cross-shard queries.
+    minutes: 26
+    content: |
+      # Partitioning & sharding 🍕
+
+      ```definition
+      **Sharding** (partitioning) splits a dataset across machines so each holds a subset. The **shard key**
+      decides placement:
+      - **range** — `A–F` on shard 1, `G–M` on shard 2: great for range scans, risk of hot ranges;
+      - **hash** — `hash(key) % N`: even spread, but changing N moves almost every key;
+      - **consistent hashing** — nodes and keys on a ring; adding a node moves only ~1/N of keys;
+      - **directory / logical shards** — a lookup table maps keys (or thousands of logical shards) to machines.
+      ```
+
+      ```python-run
+      import hashlib, bisect
+      from collections import Counter
+
+      def h(s): return int(hashlib.md5(s.encode()).hexdigest(), 16)
+      keys = [f"user:{i}" for i in range(20_000)]
+
+      # Modulo hashing: going from 4 to 5 servers moves most keys
+      before = {k: h(k) % 4 for k in keys}
+      after = {k: h(k) % 5 for k in keys}
+      print(f"mod-N: {sum(before[k] != after[k] for k in keys) / len(keys):.0%} of keys moved")
+
+      # Consistent hashing with 100 virtual nodes per server
+      def ring(nodes, vnodes=100):
+          points = sorted((h(f"{n}#{i}"), n) for n in nodes for i in range(vnodes))
+          return [p for p, _ in points], [n for _, n in points]
+      def lookup(r, key):
+          pos, owners = r
+          return owners[bisect.bisect(pos, h(key)) % len(owners)]
+      r4, r5 = ring(["a", "b", "c", "d"]), ring(["a", "b", "c", "d", "e"])
+      moved = sum(lookup(r4, k) != lookup(r5, k) for k in keys) / len(keys)
+      print(f"consistent hashing: {moved:.0%} of keys moved (ideal ≈ 20%)")
+      print("load per node:", dict(Counter(lookup(r5, k) for k in keys)))
+      ```
+
+      ```diagram
+      flowchart LR
+        K["user 42"] -->|"42 % 4096 = 42"| LS["logical shard 42"]
+        LS -->|"directory"| P2[("Postgres server 2")]
+        LS2["logical shards 0–1023"] --> P1[("server 1")]
+        LS3["logical shards 1024–2047"] --> P2
+        LS4["…"] --> P3[("server 3 (added later)")]
+      ```
+
+      ```example
+      **Instagram's logical shards and Discord's buckets.** Instagram split its PostgreSQL data into
+      **thousands of logical shards** (schemas) mapped onto a handful of physical servers. Growing meant moving
+      whole logical shards to new machines — no rehashing of individual rows. Their IDs even embed the shard
+      number. **Discord** partitions messages by `(channel_id, time bucket)` so one busy channel's history is
+      spread across buckets instead of one ever-growing partition.
+      ```
+
+      ```recognize
+      Choosing a shard key:
+      - high **cardinality** and **even** spread (user_id ✅, country ❌);
+      - most queries should hit **one shard** (shard by user for "my posts", by channel for chat);
+      - avoid **monotonic** keys with range sharding (timestamps → all writes hit the last shard);
+      - plan for **hot keys** (celebrities): add a suffix to split them, or cache them.
+      ```
+
+      ```warning
+      Sharding has costs: **cross-shard queries** become scatter-gather, **joins and transactions across shards**
+      are hard, and **resharding** is a project. Exhaust vertical scaling, read replicas and caching first.
+      ```
+
+      ```check
+      Q: You use hash(key) % N across 10 cache servers and add an 11th. What happens?
+      - About 9% of keys move
+      * Roughly 90% of keys map to a different server (mass cache misses)
+      - Nothing moves
+      - Only new keys move
+      > Changing N reshuffles almost everything — that's why consistent hashing exists.
+      ```
+
+    quiz:
+      - q: "Range sharding is good for..."
+        options: ["Even spread of monotonic keys", "Range scans over the shard key", "Avoiding hot spots", "Random keys only"]
+        answer: 1
+        explain: "Ordered ranges."
+      - q: "Hash(key) % N's main problem..."
+        options: ["Uneven spread", "Changing N moves most keys", "Too slow", "Needs a directory"]
+        answer: 1
+        explain: "Rehashing."
+      - q: "Consistent hashing moves about ... of keys when adding a node to N nodes"
+        options: ["All", "1/(N+1)", "Half", "None"]
+        answer: 1
+        explain: "Only the new node's share."
+      - q: "Virtual nodes are used to..."
+        options: ["Encrypt keys", "Spread each server's load evenly around the ring", "Add replicas", "Speed up DNS"]
+        answer: 1
+        explain: "Smooth distribution."
+      - q: "Logical shards (many more than servers) make resharding..."
+        options: ["Impossible", "A matter of moving whole logical shards", "Require rehashing every row", "Unnecessary forever"]
+        answer: 1
+        explain: "Instagram's approach."
+      - q: "A poor shard key..."
+        options: ["user_id", "country (low cardinality, uneven)", "order_id", "hash of email"]
+        answer: 1
+        explain: "Skewed."
+      - q: "Monotonic timestamps with range sharding cause..."
+        options: ["Even writes", "All new writes hitting the last shard", "Faster reads", "Nothing"]
+        answer: 1
+        explain: "Hot tail."
+      - q: "Cross-shard queries usually require..."
+        options: ["Nothing", "Scatter-gather across shards", "A CDN", "One shard only"]
+        answer: 1
+        explain: "Fan-out."
+      - q: "Before sharding, you should first try..."
+        options: ["Nothing", "Vertical scaling, read replicas and caching", "Microservices", "A new language"]
+        answer: 1
+        explain: "Sharding is costly."
+      - q: "Discord partitions messages by..."
+        options: ["User country", "Channel and time bucket", "Message length", "Random"]
+        answer: 1
+        explain: "Access pattern."
+
+  - slug: object-storage
+    title: "Object Storage, Blobs & Data Lifecycle"
+    summary: Storing files in S3-style object storage, metadata in a database, presigned uploads, storage tiers, backups, RPO and RTO.
+    minutes: 18
+    content: |
+      # Object storage & data lifecycle 📦
+
+      ```definition
+      **Object storage** (Amazon S3, Google Cloud Storage, Azure Blob) stores files as **objects** in buckets
+      under keys, with huge durability (S3 is designed for 11 nines of durability), virtually unlimited size and
+      low cost — but no in-place edits or rich queries. The pattern: **bytes in object storage, metadata in a
+      database**, delivery through a **CDN**.
+      ```
+
+      ```diagram
+      sequenceDiagram
+        participant C as Client
+        participant A as API
+        participant S as Object storage
+        participant D as DB
+        C->>A: POST /uploads {name, size, type}
+        A->>D: INSERT upload (status = pending)
+        A-->>C: presigned PUT URL (valid 10 min)
+        C->>S: PUT bytes directly (no app server in the path)
+        S-->>A: event: object created
+        A->>D: status = ready, enqueue thumbnail job
+      ```
+
+      | Concept | Meaning |
+      |---|---|
+      | presigned URL | time-limited signed URL letting a client upload/download directly |
+      | multipart upload | big files uploaded in parallel chunks, resumable |
+      | storage tiers | hot (Standard) → infrequent access → archive (Glacier) via **lifecycle rules** |
+      | versioning | keep old object versions (protects against overwrite/delete mistakes) |
+      | RPO | **recovery point objective**: how much data you can afford to lose (e.g. 5 minutes) |
+      | RTO | **recovery time objective**: how fast you must be back (e.g. 1 hour) |
+
+      ```example
+      **YouTube, Instagram and Dropbox.** Video and photo bytes live in blob storage, with metadata (owner,
+      title, privacy, processing status) in databases and delivery via CDNs. **Dropbox** famously moved most of
+      its data off Amazon S3 into its own exabyte-scale storage system, **Magic Pocket**, to cut costs — a
+      build-vs-buy decision that only makes sense at enormous scale.
+      ```
+
+      ```recognize
+      Upload paths: never stream big uploads through your app servers — hand out **presigned URLs**. Process
+      asynchronously (thumbnails, transcoding) via a queue triggered by the storage event. Serve through a CDN.
+      Move old data to cheaper tiers automatically.
+      ```
+
+      ```check
+      Q: Users upload 2 GB videos and your app servers run out of memory and bandwidth. Best change?
+      - Bigger app servers
+      * Presigned URLs so clients upload directly to object storage (multipart)
+      - Store videos in the SQL database
+      - Use WebSockets
+      > Take the app servers out of the data path.
+      ```
+
+    quiz:
+      - q: "Object storage is ideal for..."
+        options: ["Row-level transactions", "Large files like images, video and backups", "Joins", "Counters"]
+        answer: 1
+        explain: "Blobs."
+      - q: "The common pattern for files is..."
+        options: ["Bytes in the SQL DB", "Bytes in object storage, metadata in a database", "Bytes in Redis", "Bytes in logs"]
+        answer: 1
+        explain: "Split concerns."
+      - q: "A presigned URL lets..."
+        options: ["Anyone forever", "A client upload/download directly for a limited time", "The DB replicate", "DNS resolve"]
+        answer: 1
+        explain: "Signed, expiring."
+      - q: "Multipart upload helps with..."
+        options: ["Small files", "Large files: parallel, resumable chunks", "Encryption only", "Caching"]
+        answer: 1
+        explain: "Big uploads."
+      - q: "Lifecycle rules can..."
+        options: ["Create users", "Move old objects to cheaper tiers or delete them", "Shard databases", "Resolve DNS"]
+        answer: 1
+        explain: "Cost management."
+      - q: "RPO describes..."
+        options: ["Time to recover", "Maximum acceptable data loss window", "Replication factor", "Request rate"]
+        answer: 1
+        explain: "Recovery point."
+      - q: "RTO describes..."
+        options: ["Maximum acceptable downtime to recover", "Data loss", "Read throughput", "Retention"]
+        answer: 0
+        explain: "Recovery time."
+      - q: "Object versioning protects against..."
+        options: ["Latency", "Accidental overwrites and deletes", "Hot keys", "DNS issues"]
+        answer: 1
+        explain: "Keep old versions."
+      - q: "Thumbnails for uploaded photos are best generated..."
+        options: ["Synchronously in the upload request", "Asynchronously by workers triggered by an event/queue", "By the browser only", "By the CDN DNS"]
+        answer: 1
+        explain: "Async processing."
+      - q: "Dropbox built Magic Pocket to..."
+        options: ["Replace DNS", "Store its data in-house at lower cost than S3 at its scale", "Replace CDNs", "Run SQL"]
+        answer: 1
+        explain: "Build vs buy at scale."
+
+project:
+  title: Storage Internals Lab
+  summary: Build a consistent-hash ring with virtual nodes and replica lists, quorum maths, a leader/follower store with replication lag and read-your-writes, range/hash partitioners and Instagram-style logical shards.
+  deliverable: Upload `storage.py`.
+  entrypoint: storage.py
+  pass_mark: 70
+  starter: |
+    """Storage Internals Lab — implement every class/function."""
+    import bisect
+    import hashlib
+    import zlib
+
+
+    def stable_hash(text: str) -> int:
+        """Use this everywhere: int(md5(text).hexdigest(), 16). (Python's hash() changes between runs.)"""
+        return int(hashlib.md5(text.encode()).hexdigest(), 16)
+
+
+    class ConsistentHashRing:
+        """Each node owns `vnodes` points on the ring at stable_hash(f"{node}#{i}") for i in range(vnodes).
+        A key belongs to the first point clockwise from stable_hash(key) (wrapping around)."""
+
+        def __init__(self, nodes: list[str] | None = None, vnodes: int = 100):
+            raise NotImplementedError
+
+        def add_node(self, node: str) -> None:
+            """ValueError if the node is already present."""
+            raise NotImplementedError
+
+        def remove_node(self, node: str) -> None:
+            """KeyError if the node isn't present."""
+            raise NotImplementedError
+
+        def get_node(self, key: str) -> str:
+            """LookupError on an empty ring."""
+            raise NotImplementedError
+
+        def get_nodes(self, key: str, count: int) -> list[str]:
+            """Preference list (Dynamo): walk clockwise from the key and collect the first `count` DISTINCT nodes.
+            If count exceeds the number of nodes, return all of them. LookupError on an empty ring."""
+            raise NotImplementedError
+
+        @property
+        def nodes(self) -> list[str]:
+            """Sorted node names."""
+            raise NotImplementedError
+
+
+    def quorum(n: int, r: int, w: int) -> dict:
+        """{'strong': r + w > n, 'read_failures_tolerated': n - r, 'write_failures_tolerated': n - w,
+            'single_writer_majority': w > n / 2}. ValueError unless 1 <= r <= n and 1 <= w <= n."""
+        raise NotImplementedError
+
+
+    class ReplicatedStore:
+        """Leader + asynchronous followers. Every write appends (key, value) to the leader's log (1-based index).
+        Followers apply log entries only when replicate() is called."""
+
+        def __init__(self, followers: list[str]):
+            raise NotImplementedError
+
+        def write(self, key: str, value) -> int:
+            """Apply on the leader, return the new log index."""
+            raise NotImplementedError
+
+        def replicate(self, follower: str, max_entries: int | None = None) -> int:
+            """Apply up to max_entries pending entries (all when None) to the follower; return how many were applied.
+            KeyError for an unknown follower."""
+            raise NotImplementedError
+
+        def lag(self, follower: str) -> int:
+            """Leader log length minus entries applied on the follower."""
+            raise NotImplementedError
+
+        def read(self, key: str, node: str = "leader", min_index: int = 0):
+            """Value of key on `node` ('leader' or a follower name), None if missing.
+            Read-your-writes: if a follower has applied fewer than min_index entries, read from the leader instead."""
+            raise NotImplementedError
+
+
+    class RangePartitioner:
+        """boundaries=['g', 'n', 't'] -> partition 0: key < 'g', 1: 'g' <= key < 'n', 2: 'n' <= key < 't', 3: key >= 't'.
+        Boundaries must be strictly increasing (ValueError otherwise)."""
+
+        def __init__(self, boundaries: list[str]):
+            raise NotImplementedError
+
+        def partition_for(self, key: str) -> int: raise NotImplementedError
+
+        @property
+        def partitions(self) -> int: raise NotImplementedError
+
+
+    def hash_partition(key: str, partitions: int) -> int:
+        """zlib.crc32(key.encode()) % partitions. ValueError if partitions < 1."""
+        raise NotImplementedError
+
+
+    class LogicalShardMap:
+        """Instagram-style: `logical` shards (e.g. 4096) spread over physical servers.
+        Initially logical shard s lives on servers[s % len(servers)]."""
+
+        def __init__(self, logical: int, servers: list[str]):
+            raise NotImplementedError
+
+        def logical_shard(self, entity_id: int) -> int:
+            """entity_id % logical"""
+            raise NotImplementedError
+
+        def server_for(self, entity_id: int) -> str: raise NotImplementedError
+
+        def move(self, logical_shard: int, server: str) -> None:
+            """Reassign one logical shard to a (possibly new) server. ValueError for an out-of-range shard."""
+            raise NotImplementedError
+
+        def shards_on(self, server: str) -> list[int]:
+            """Sorted logical shard numbers currently on `server`."""
+            raise NotImplementedError
+  brief: |
+    ## 🗄️ The mission
+
+    Implement the data-placement and replication mechanics used by Cassandra, DynamoDB, Redis Cluster and
+    Instagram's sharded Postgres:
+
+    ```python
+    ring = ConsistentHashRing(["db1", "db2", "db3"], vnodes=100)
+    ring.get_node("user:42");  ring.get_nodes("user:42", 3)     # owner + replicas
+    quorum(3, 2, 2)["strong"]                                    # True
+    store = ReplicatedStore(["f1"]); i = store.write("bio", "hi")
+    store.read("bio", node="f1")                 # None — follower lags
+    store.read("bio", node="f1", min_index=i)    # 'hi' — read-your-writes falls back to leader
+    shards = LogicalShardMap(4096, ["pg1", "pg2"]); shards.move(7, "pg3")
+    ```
+
+    Tests check exact placement rules, how few keys move when nodes join or leave, and load balance. Pass mark **70**.
+  criteria:
+    - id: ring
+      title: "Consistent hash ring: placement, minimal movement, balance"
+      type: unit
+      category: Partitioning
+      points: 25
+      tests: |
+        import bisect, pytest
+        from collections import Counter
+        from storage import ConsistentHashRing, stable_hash
+        keys = [f"key-{i}" for i in range(6000)]
+        def test_exact_placement():
+            ring = ConsistentHashRing(["a", "b"], vnodes=3)
+            pts = sorted((stable_hash(f"{n}#{i}"), n) for n in "ab" for i in range(3))
+            for k in keys[:300]:
+                i = bisect.bisect_right([p for p, _ in pts], stable_hash(k)) % len(pts)
+                assert ring.get_node(k) == pts[i][1]
+        def test_minimal_movement():
+            ring = ConsistentHashRing(["a", "b", "c"], vnodes=100)
+            before = {k: ring.get_node(k) for k in keys}
+            ring.add_node("d")
+            after = {k: ring.get_node(k) for k in keys}
+            moved = [k for k in keys if before[k] != after[k]]
+            assert all(after[k] == "d" for k in moved)
+            assert 0.15 < len(moved) / len(keys) < 0.35
+            ring.remove_node("d")
+            assert {k: ring.get_node(k) for k in keys} == before
+        def test_balance():
+            ring = ConsistentHashRing(["a", "b", "c", "d"], vnodes=150)
+            counts = Counter(ring.get_node(k) for k in keys)
+            assert min(counts.values()) > 0.7 * len(keys) / 4 and max(counts.values()) < 1.3 * len(keys) / 4
+        def test_errors_and_nodes():
+            ring = ConsistentHashRing()
+            with pytest.raises(LookupError): ring.get_node("x")
+            ring.add_node("z"); ring.add_node("m")
+            assert ring.nodes == ["m", "z"]
+            with pytest.raises(ValueError): ring.add_node("m")
+            with pytest.raises(KeyError): ring.remove_node("q")
+    - id: preference
+      title: "Preference lists (replica placement)"
+      type: unit
+      category: Replication
+      points: 10
+      tests: |
+        import pytest
+        from storage import ConsistentHashRing
+        def test_prefs():
+            ring = ConsistentHashRing(["a", "b", "c", "d"], vnodes=50)
+            for i in range(200):
+                k = f"k{i}"
+                prefs = ring.get_nodes(k, 3)
+                assert len(prefs) == 3 and len(set(prefs)) == 3 and prefs[0] == ring.get_node(k)
+            assert sorted(ring.get_nodes("k1", 10)) == ["a", "b", "c", "d"]
+            with pytest.raises(LookupError): ConsistentHashRing().get_nodes("x", 2)
+    - id: quorum
+      title: "Quorum maths"
+      type: unit
+      category: Replication
+      points: 10
+      tests: |
+        import pytest
+        from storage import quorum
+        def test_quorum():
+            assert quorum(3, 2, 2) == {"strong": True, "read_failures_tolerated": 1, "write_failures_tolerated": 1, "single_writer_majority": True}
+            assert quorum(3, 1, 1)["strong"] is False
+            assert quorum(5, 1, 5)["strong"] is True and quorum(5, 1, 5)["write_failures_tolerated"] == 0
+            assert quorum(4, 2, 2)["single_writer_majority"] is False and quorum(4, 2, 2)["strong"] is False
+            for bad in ((3, 0, 2), (3, 4, 1), (3, 2, 0)):
+                with pytest.raises(ValueError): quorum(*bad)
+    - id: replication
+      title: "ReplicatedStore: lag and read-your-writes"
+      type: unit
+      category: Replication
+      points: 25
+      tests: |
+        import pytest
+        from storage import ReplicatedStore
+        def test_lag_and_stale():
+            s = ReplicatedStore(["f1", "f2"])
+            assert s.write("bio", "v1") == 1 and s.write("bio", "v2") == 2 and s.write("name", "ada") == 3
+            assert s.read("bio") == "v2" and s.read("bio", node="f1") is None and s.lag("f1") == 3
+            assert s.replicate("f1", max_entries=1) == 1
+            assert s.read("bio", node="f1") == "v1" and s.lag("f1") == 2
+            assert s.replicate("f1") == 2 and s.replicate("f1") == 0
+            assert s.read("bio", node="f1") == "v2" and s.read("name", "f1") == "ada" and s.lag("f2") == 3
+        def test_read_your_writes():
+            s = ReplicatedStore(["f1"])
+            i = s.write("cart", ["book"])
+            assert s.read("cart", node="f1", min_index=i) == ["book"]
+            s.replicate("f1")
+            j = s.write("cart", ["book", "pen"])
+            assert s.read("cart", node="f1") == ["book"]
+            assert s.read("cart", node="f1", min_index=j) == ["book", "pen"]
+            assert s.read("missing", node="f1") is None
+        def test_unknown():
+            with pytest.raises(KeyError): ReplicatedStore(["f1"]).replicate("nope")
+    - id: partitioners
+      title: "Range and hash partitioners"
+      type: unit
+      category: Partitioning
+      points: 15
+      tests: |
+        import zlib, pytest
+        from storage import RangePartitioner, hash_partition
+        def test_range():
+            p = RangePartitioner(["g", "n", "t"])
+            assert p.partitions == 4
+            assert [p.partition_for(k) for k in ["apple", "g", "grape", "n", "nut", "t", "zebra"]] == [0, 1, 1, 2, 2, 3, 3]
+            with pytest.raises(ValueError): RangePartitioner(["n", "g"])
+            with pytest.raises(ValueError): RangePartitioner(["g", "g"])
+            assert RangePartitioner([]).partition_for("x") == 0
+        def test_hash():
+            assert hash_partition("user:42", 16) == zlib.crc32(b"user:42") % 16
+            assert all(0 <= hash_partition(f"k{i}", 7) < 7 for i in range(500))
+            with pytest.raises(ValueError): hash_partition("x", 0)
+    - id: logical
+      title: "Logical shard map with moves"
+      type: unit
+      category: Partitioning
+      points: 15
+      tests: |
+        import pytest
+        from storage import LogicalShardMap
+        def test_map():
+            m = LogicalShardMap(8, ["pg1", "pg2"])
+            assert m.logical_shard(42) == 2 and m.server_for(42) == "pg1" and m.server_for(13) == "pg2"
+            assert m.shards_on("pg1") == [0, 2, 4, 6]
+            m.move(2, "pg3"); m.move(6, "pg3")
+            assert m.server_for(42) == "pg3" and m.shards_on("pg3") == [2, 6] and m.shards_on("pg1") == [0, 4]
+            assert m.server_for(10) == "pg3"
+            with pytest.raises(ValueError): m.move(8, "pg1")
+            assert m.shards_on("unknown") == []

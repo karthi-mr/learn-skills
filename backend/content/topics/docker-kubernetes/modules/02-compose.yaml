@@ -1,0 +1,477 @@
+slug: compose
+title: "Networking, Storage & Docker Compose"
+subtitle: Container networks and DNS by service name, ports vs internal traffic, volumes vs bind mounts and data persistence, and running multi-container apps with Docker Compose (depends_on, healthchecks, env files, restart policies)
+icon: database
+color: "#38bdf8"
+description: >
+  Real apps are several containers — an API, a database, a cache, a worker — that must find each other and keep
+  their data. Learn how containers talk over networks, how volumes keep data alive when containers are replaced,
+  and how Docker Compose describes the whole stack in one file that every developer can start with one command.
+outcomes:
+  - Connect containers on user-defined networks and reach them by name
+  - Persist data with named volumes and use bind mounts for development
+  - Describe multi-container apps in compose.yaml and manage them with docker compose
+  - Use healthchecks, depends_on, env files and restart policies correctly
+
+sections:
+  - slug: networking
+    title: "Container Networking"
+    summary: Bridge networks, DNS by container/service name, published ports vs internal traffic, localhost inside a container, and network drivers.
+    minutes: 15
+    content: |
+      # Container networking 🌐
+
+      ```definition
+      Containers on the same **user-defined network** can reach each other **by name** — Docker runs an internal DNS:
+      the API connects to `db:5432`, not to an IP. **Publishing** a port (`-p 8080:80`) is only needed for traffic
+      from **outside** (your laptop, the internet). Inside a container, **`localhost` means that container itself**,
+      not your laptop and not other containers.
+      ```
+
+      ```bash
+      docker network create shop-net
+      docker run -d --name db  --network shop-net -e POSTGRES_PASSWORD=dev postgres:16
+      docker run -d --name api --network shop-net -p 8000:8000 \
+        -e DATABASE_URL=postgresql://postgres:dev@db:5432/postgres myorg/api:1.0
+      docker exec api getent hosts db        # → 172.18.0.2  db   (resolved by Docker's DNS)
+      ```
+
+      ```diagram
+      flowchart LR
+        U["Browser on laptop"] -->|"localhost:8000 (published)"| API["api container :8000"]
+        subgraph N["network: shop-net"]
+          API -->|"db:5432 (internal DNS)"| DB[("db container :5432<br/>not published")]
+        end
+      ```
+
+      | Driver | Use |
+      |---|---|
+      | `bridge` (user-defined) | default for single-host apps; DNS by name |
+      | `host` | container uses the host's network directly (Linux) |
+      | `none` | no networking (batch jobs, security) |
+      | `overlay` | spans several hosts (Swarm); Kubernetes uses its own CNI plugins |
+
+      ```example
+      **"Connection refused on localhost:5432".** The most common Docker networking question on Stack Overflow: an app
+      in a container tries `localhost:5432` for a database that runs in *another* container (or on the laptop). From
+      inside the container, localhost is the container itself. Use the service name (`db`), or
+      `host.docker.internal` to reach the host from Docker Desktop.
+      ```
+
+      ```check
+      Q: The db container has no -p flag. Can the api container on the same network connect to db:5432?
+      * Yes — publishing is only needed for traffic from outside Docker
+      - No — db must publish 5432
+      - Only with --link
+      - Only on Linux
+      > Internal traffic doesn't need published ports.
+      ```
+
+    quiz:
+      - q: "On a user-defined network, containers reach each other by..."
+        options: ["Random ports", "Container/service name via Docker's DNS", "MAC address", "They can't"]
+        answer: 1
+        explain: "Name resolution."
+      - q: "Inside a container, `localhost` refers to..."
+        options: ["Your laptop", "That container itself", "The database container", "The registry"]
+        answer: 1
+        explain: "Own network namespace."
+      - q: "Publishing a port (`-p`) is needed for..."
+        options: ["Container-to-container traffic", "Traffic from outside Docker (e.g. your browser)", "DNS", "Volumes"]
+        answer: 1
+        explain: "Ingress from host."
+      - q: "From Docker Desktop, a container reaches a service on your laptop via..."
+        options: ["localhost", "host.docker.internal", "db", "0.0.0.0"]
+        answer: 1
+        explain: "Special hostname."
+      - q: "`docker network create shop-net` creates..."
+        options: ["A VPN", "A user-defined bridge network", "A Kubernetes cluster", "A volume"]
+        answer: 1
+        explain: "Bridge by default."
+      - q: "Not publishing the database port is good because..."
+        options: ["It's faster", "The database isn't reachable from outside — smaller attack surface", "Required by Postgres", "It saves disk"]
+        answer: 1
+        explain: "Least exposure."
+      - q: "The `none` network driver..."
+        options: ["Gives full internet", "Disables networking for the container", "Shares the host network", "Spans hosts"]
+        answer: 1
+        explain: "Isolated."
+      - q: "An app logs 'connection refused localhost:5432' with Postgres in another container. Fix?"
+        options: ["Restart Docker", "Use the database container's name as host (e.g. db)", "Publish more ports", "Use port 80"]
+        answer: 1
+        explain: "Name, not localhost."
+      - q: "Two containers on different user-defined networks..."
+        options: ["Can always talk", "Can't reach each other unless connected to a shared network", "Share localhost", "Share volumes"]
+        answer: 1
+        explain: "Network isolation."
+      - q: "Kubernetes networking between nodes is provided by..."
+        options: ["Docker bridge", "CNI plugins (e.g. Calico, Cilium)", "Volumes", "Compose"]
+        answer: 1
+        explain: "Container Network Interface."
+
+  - slug: volumes
+    title: "Volumes, Bind Mounts & Persistent Data"
+    summary: Why container filesystems are ephemeral, named volumes for data, bind mounts for development, tmpfs, and backups.
+    minutes: 15
+    content: |
+      # Volumes & bind mounts 💾
+
+      ```definition
+      A container's writable layer is deleted with the container. To keep data, mount storage:
+      - **Named volume** (`-v pgdata:/var/lib/postgresql/data`) — managed by Docker, survives container removal;
+        the right choice for databases.
+      - **Bind mount** (`-v ./src:/app/src`) — a host folder mapped into the container; great for **live code
+        reload** in development, but ties you to the host's paths and permissions.
+      - **tmpfs** — in-memory only, for scratch or sensitive temporary files.
+      ```
+
+      ```bash
+      docker volume create pgdata
+      docker run -d --name db -v pgdata:/var/lib/postgresql/data -e POSTGRES_PASSWORD=dev postgres:16
+      docker rm -f db                                  # container gone…
+      docker run -d --name db -v pgdata:/var/lib/postgresql/data -e POSTGRES_PASSWORD=dev postgres:16
+      # …data is still there
+      docker run --rm -v ./src:/app/src -p 8000:8000 api:dev    # edit files on the laptop, see changes live
+      docker volume ls ; docker volume rm pgdata                 # removing the volume deletes the data
+      ```
+
+      ```example
+      **Upgrading Postgres without losing data.** Because the data lives in a named volume, upgrading from
+      `postgres:16.3` to `16.4` is "stop, remove, start with the new tag, same volume". Teams that forgot the volume
+      learned the hard way that `docker rm` of a database container deletes the database. Major versions (16 → 17)
+      still need `pg_upgrade` or a dump/restore — the file format changes.
+      ```
+
+      ```check
+      Q: You run Postgres without any volume, then docker rm -f db. What happens to the data?
+      - It's saved in the image
+      * It's gone with the container's writable layer
+      - It's moved to a volume automatically
+      - It's on Docker Hub
+      > Containers are ephemeral; volumes persist.
+      ```
+
+    quiz:
+      - q: "Data written to a container's filesystem without a volume..."
+        options: ["Persists forever", "Is lost when the container is removed", "Goes to the image", "Is backed up"]
+        answer: 1
+        explain: "Ephemeral."
+      - q: "The best storage for a database container is..."
+        options: ["The writable layer", "A named volume", "The image", "tmpfs"]
+        answer: 1
+        explain: "Managed, persistent."
+      - q: "A bind mount maps..."
+        options: ["A volume to a registry", "A host directory into the container", "Two containers", "RAM"]
+        answer: 1
+        explain: "Host path."
+      - q: "Bind mounts are popular in development because..."
+        options: ["They're encrypted", "Code edits on the laptop appear instantly in the container", "They're faster in production", "They avoid builds forever"]
+        answer: 1
+        explain: "Live reload."
+      - q: "`docker rm -f db` with a named volume attached..."
+        options: ["Deletes the volume", "Keeps the volume and its data", "Corrupts data", "Moves data to the image"]
+        answer: 1
+        explain: "Volumes outlive containers."
+      - q: "`docker volume rm pgdata` ..."
+        options: ["Detaches it only", "Deletes the volume and its data", "Backs it up", "Renames it"]
+        answer: 1
+        explain: "Data gone."
+      - q: "tmpfs mounts store data..."
+        options: ["On disk", "In memory only", "In the registry", "In a volume"]
+        answer: 1
+        explain: "Temporary."
+      - q: "Upgrading a Postgres minor version with a named volume..."
+        options: ["Loses data", "Is 'remove container, start the new tag with the same volume'", "Is impossible", "Needs a new volume"]
+        answer: 1
+        explain: "Data stays in the volume."
+      - q: "A `:ro` suffix on a mount (`-v ./config:/etc/app:ro`) means..."
+        options: ["Root owner", "Read-only inside the container", "Remote", "Rotating"]
+        answer: 1
+        explain: "Safer config mounts."
+      - q: "A downside of bind mounts in production is..."
+        options: ["They're too fast", "They depend on host paths and permissions", "They can't be read", "They delete data"]
+        answer: 1
+        explain: "Portability."
+
+  - slug: compose
+    title: "Docker Compose: Multi-Container Apps"
+    summary: compose.yaml services, build vs image, ports, environment and env files, networks and volumes created for you, and the everyday docker compose commands.
+    minutes: 17
+    content: |
+      # Docker Compose 🎼
+
+      ```definition
+      **Docker Compose** describes a multi-container app in `compose.yaml` (or `docker-compose.yml`): each **service**
+      has an image or a `build:` context, ports, environment, volumes and dependencies. `docker compose up` creates a
+      shared network (services reach each other **by service name**), named volumes and all containers.
+      ```
+
+      ```yaml
+      services:
+        api:
+          build: .
+          ports: ["8000:8000"]
+          env_file: .env                      # secrets stay out of the file (and out of Git)
+          environment:
+            DATABASE_URL: postgresql://app:${DB_PASSWORD}@db:5432/shop
+            REDIS_URL: redis://cache:6379/0
+          depends_on:
+            db: { condition: service_healthy }
+            cache: { condition: service_started }
+        worker:
+          build: .
+          command: ["celery", "-A", "tasks", "worker"]
+          depends_on: [db, cache]
+        db:
+          image: postgres:16
+          environment: { POSTGRES_USER: app, POSTGRES_PASSWORD: "${DB_PASSWORD}", POSTGRES_DB: shop }
+          volumes: [pgdata:/var/lib/postgresql/data]
+          healthcheck:
+            test: ["CMD-SHELL", "pg_isready -U app -d shop"]
+            interval: 5s
+        cache:
+          image: redis:7
+      volumes:
+        pgdata:
+      ```
+
+      ```bash
+      docker compose up -d --build     # build images if needed and start everything
+      docker compose ps                # status of each service
+      docker compose logs -f api       # follow one service's logs
+      docker compose exec db psql -U app shop
+      docker compose down              # stop and remove containers + network (volumes kept)
+      docker compose down -v           # …and delete named volumes (data!)
+      ```
+
+      ```example
+      **"Clone, then docker compose up".** Open-source projects like Sentry, Supabase and Mastodon ship a Compose file
+      so contributors get the API, database, cache and workers running with one command instead of a two-page setup
+      guide. Companies use the same trick for onboarding: a new developer's first day goes from "install Postgres 15,
+      Redis, Elasticsearch…" to one command.
+      ```
+
+      ```check
+      Q: Which command stops the stack but keeps the database data?
+      * docker compose down
+      - docker compose down -v
+      - docker volume prune
+      - docker compose rm -v
+      > -v deletes named volumes.
+      ```
+
+    quiz:
+      - q: "Docker Compose is used to..."
+        options: ["Build Kubernetes clusters", "Define and run multi-container apps from one file", "Replace Dockerfiles", "Host registries"]
+        answer: 1
+        explain: "Local stacks."
+      - q: "In Compose, the API reaches the database at..."
+        options: ["localhost:5432", "db:5432 (the service name)", "127.0.0.1", "host.docker.internal only"]
+        answer: 1
+        explain: "Service-name DNS."
+      - q: "`build: .` in a service means..."
+        options: ["Pull from Docker Hub", "Build an image from the Dockerfile in this folder", "Run tests", "Use cache only"]
+        answer: 1
+        explain: "Local build."
+      - q: "`docker compose down` ..."
+        options: ["Deletes volumes", "Stops and removes containers and the network, keeping named volumes", "Deletes images", "Pauses services"]
+        answer: 1
+        explain: "Data safe."
+      - q: "`docker compose down -v` also..."
+        options: ["Shows verbose logs", "Removes named volumes (deletes data)", "Rebuilds", "Validates the file"]
+        answer: 1
+        explain: "Careful!"
+      - q: "`docker compose up -d --build` ..."
+        options: ["Only builds", "Rebuilds images if needed and starts services in the background", "Deploys to Kubernetes", "Deletes old images"]
+        answer: 1
+        explain: "Everyday command."
+      - q: "`${DB_PASSWORD}` in compose.yaml is..."
+        options: ["A literal string", "Substituted from the environment or a .env file", "A Docker secret always", "An error"]
+        answer: 1
+        explain: "Variable substitution."
+      - q: "`docker compose logs -f api` ..."
+        options: ["Shows all images", "Follows the api service's logs", "Restarts api", "Deletes logs"]
+        answer: 1
+        explain: "Debugging."
+      - q: "A worker service can reuse the API's image by..."
+        options: ["Copying files", "Using the same build with a different `command:`", "Using Kubernetes", "Impossible"]
+        answer: 1
+        explain: "Same image, different process."
+      - q: "Compose files are great for onboarding because..."
+        options: ["They're encrypted", "One command starts the whole dependency stack", "They replace tests", "They run on mobile"]
+        answer: 1
+        explain: "Reproducible dev env."
+
+  - slug: health-config
+    title: "Healthchecks, Startup Order, Config & Restarts"
+    summary: depends_on vs readiness, healthchecks, restart policies, env files and secrets, profiles and override files, and Compose vs Kubernetes.
+    minutes: 13
+    content: |
+      # Healthchecks, startup order & config 🩺
+
+      ```definition
+      `depends_on: [db]` only waits for the db **container to start**, not for Postgres to accept connections.
+      Add a **healthcheck** to the database and use `condition: service_healthy` so the API starts only when the DB is
+      ready — and make the app **retry** connections anyway, because databases restart in production too.
+      **Restart policies**: `no` (default), `on-failure`, `always`, `unless-stopped`.
+      ```
+
+      | Need | Compose feature |
+      |---|---|
+      | wait for a dependency to be ready | `healthcheck` + `depends_on: {db: {condition: service_healthy}}` |
+      | auto-restart crashed containers | `restart: unless-stopped` |
+      | secrets out of Git | `.env` / `env_file` (git-ignored) or Compose `secrets:` |
+      | dev-only extras (mail catcher, admin UIs) | `profiles: ["debug"]` |
+      | per-environment changes | `compose.override.yaml` merged automatically |
+      | resource limits | `deploy.resources.limits` (cpus, memory) |
+
+      ```example
+      **Compose in production?** Plenty of small companies run a single VM with Docker Compose and
+      `restart: unless-stopped` — simple and cheap. When they need several machines, zero-downtime rolling updates,
+      autoscaling or self-healing across nodes, they graduate to a managed platform (Cloud Run, ECS) or Kubernetes —
+      which is where the next modules go.
+      ```
+
+      ```check
+      Q: The API crashes on startup with "database is starting up" even though it depends_on db. Best fix?
+      - Remove depends_on
+      * Add a db healthcheck + condition: service_healthy, and make the app retry
+      - Publish port 5432
+      - Use restart: no
+      > Started ≠ ready.
+      ```
+
+    quiz:
+      - q: "Plain `depends_on: [db]` waits until..."
+        options: ["Postgres accepts connections", "The db container has started", "The healthcheck passes", "Forever"]
+        answer: 1
+        explain: "Start order only."
+      - q: "`condition: service_healthy` waits for..."
+        options: ["The container to exist", "The dependency's healthcheck to pass", "A manual command", "The image to download"]
+        answer: 1
+        explain: "Readiness."
+      - q: "Apps should still retry DB connections because..."
+        options: ["Docker requires it", "Databases can restart or fail over at any time", "Compose is unreliable", "It's faster"]
+        answer: 1
+        explain: "Resilience."
+      - q: "`restart: unless-stopped` ..."
+        options: ["Never restarts", "Restarts the container unless you explicitly stopped it", "Restarts only on success", "Deletes it"]
+        answer: 1
+        explain: "Survives crashes and reboots."
+      - q: "Where should passwords for a Compose stack live?"
+        options: ["Hard-coded in compose.yaml in Git", "A git-ignored .env / env_file or Compose secrets", "The Dockerfile", "Image labels"]
+        answer: 1
+        explain: "Out of version control."
+      - q: "`profiles: [\"debug\"]` on a service means..."
+        options: ["It always runs", "It runs only when that profile is enabled", "It's deleted", "It runs in Kubernetes"]
+        answer: 1
+        explain: "Optional services."
+      - q: "`compose.override.yaml` ..."
+        options: ["Is ignored", "Is merged automatically on top of compose.yaml", "Replaces Dockerfiles", "Is for Kubernetes"]
+        answer: 1
+        explain: "Local overrides."
+      - q: "A healthcheck for Postgres commonly uses..."
+        options: ["curl /", "pg_isready", "ping", "ls"]
+        answer: 1
+        explain: "Readiness probe."
+      - q: "When does a team typically move from Compose to Kubernetes/managed platforms?"
+        options: ["Day one always", "When they need multiple machines, rolling updates, autoscaling and self-healing", "Never", "When they have 2 containers"]
+        answer: 1
+        explain: "Scale and resilience."
+      - q: "`restart: always` vs `unless-stopped`:"
+        options: ["Identical", "always also restarts containers you stopped manually when Docker restarts", "unless-stopped never restarts", "always only on failure"]
+        answer: 1
+        explain: "Subtle difference."
+
+test:
+  title: "Module 3 test: The Shop Stack"
+  summary: 15 questions on a Compose file for a web shop — networking, ports, volumes, startup order and everyday commands.
+  pass_mark: 70
+  intro: |
+    `compose.yaml` in the project `shop`:
+
+    ```yaml
+    services:
+      web:
+        build: .
+        ports: ["8000:8000"]
+        environment:
+          DATABASE_URL: postgresql://app:secret@db:5432/shop
+        depends_on:
+          db:
+            condition: service_healthy
+      db:
+        image: postgres:16
+        environment:
+          POSTGRES_USER: app
+          POSTGRES_PASSWORD: secret
+          POSTGRES_DB: shop
+        volumes:
+          - pgdata:/var/lib/postgresql/data
+        healthcheck:
+          test: ["CMD-SHELL", "pg_isready -U app -d shop"]
+          interval: 5s
+    volumes:
+      pgdata:
+    ```
+  questions:
+    - q: "Which hostname does `web` use to reach the database?"
+      options: ["localhost", "db", "postgres", "shop"]
+      answer: 1
+      explain: "The service name, via Compose's network DNS."
+    - q: "Can you connect a database GUI on your laptop to `localhost:5432`?"
+      options: ["Yes", "No — the db service publishes no ports", "Only on Linux", "Only after down"]
+      answer: 1
+      explain: "Add ports: [\"5432:5432\"] (dev only) to allow that."
+    - q: "Which URL opens the web app from your laptop?"
+      options: ["http://localhost:5432", "http://localhost:8000", "http://web", "http://db:8000"]
+      answer: 1
+      explain: "8000 is published."
+    - q: "When does the `web` container start?"
+      options: ["Immediately, in parallel with db", "After db's healthcheck (pg_isready) passes", "After you run a migration", "Never"]
+      answer: 1
+      explain: "condition: service_healthy."
+    - q: "You run `docker compose down`, then `up -d`. Are the orders in the database still there?"
+      options: ["No", "Yes — they're in the named volume pgdata", "Only the schema", "Only if web restarts first"]
+      answer: 1
+      explain: "down keeps named volumes."
+    - q: "Which command would delete the database data?"
+      options: ["docker compose down", "docker compose down -v", "docker compose stop", "docker compose restart db"]
+      answer: 1
+      explain: "-v removes named volumes."
+    - q: "A teammate changes DATABASE_URL to `…@localhost:5432/shop`. What happens?"
+      options: ["Works the same", "web fails to connect — localhost is the web container itself", "It connects faster", "Compose rewrites it"]
+      answer: 1
+      explain: "Use the service name."
+    - q: "You change the Dockerfile. Which command rebuilds and restarts the stack?"
+      options: ["docker compose up -d --build", "docker compose logs", "docker compose ps", "docker build db"]
+      answer: 0
+      explain: "--build rebuilds images."
+    - q: "How do you open a psql shell in the running database?"
+      options: ["docker compose exec db psql -U app shop", "docker run psql", "docker compose logs db psql", "psql localhost"]
+      answer: 0
+      explain: "exec into the db service."
+    - q: "What's the security problem in this file?"
+      options: ["Port 8000", "The database password is hard-coded and would be committed to Git", "The volume name", "The healthcheck"]
+      answer: 1
+      explain: "Use ${DB_PASSWORD} from a git-ignored .env or secrets."
+    - q: "You run `docker compose up -d --scale web=2`. What goes wrong?"
+      options: ["Nothing", "The second web container can't bind host port 8000 too", "db is duplicated", "The volume is deleted"]
+      answer: 1
+      explain: "Fixed host ports conflict; use a load balancer / no fixed host port."
+    - q: "Both containers are attached to which network by default?"
+      options: ["host", "shop_default (created by Compose)", "none", "bridge0 on the laptop only"]
+      answer: 1
+      explain: "<project>_default."
+    - q: "For live code reload during development, what would you add to `web`?"
+      options: ["A named volume for the database", "A bind mount like ./app:/app", "EXPOSE 8000", "restart: always"]
+      answer: 1
+      explain: "Host folder mapped into the container."
+    - q: "The db container crashes overnight. Which setting would bring it back automatically?"
+      options: ["depends_on", "restart: unless-stopped", "healthcheck interval", "ports"]
+      answer: 1
+      explain: "Restart policy."
+    - q: "Which command follows the web service's logs?"
+      options: ["docker compose logs -f web", "docker logs compose", "docker compose ps web", "docker compose top"]
+      answer: 0
+      explain: "-f = follow."

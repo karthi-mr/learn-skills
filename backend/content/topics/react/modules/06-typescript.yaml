@@ -1,0 +1,910 @@
+slug: typescript
+title: "Phase 6 · TypeScript with React"
+subtitle: Typing props, state, events and refs, generic components and hooks, API responses and reducers, and utility types (≈1–2 weeks)
+icon: shield-check
+color: "#3178c6"
+description: >
+  Add a type system to your React code. Learn the TypeScript you need for components — props, children,
+  state, events and refs — then write generic components and hooks, type API responses safely (with Zod
+  validation at the boundary) and reducers with discriminated unions, and use utility types to derive
+  types instead of duplicating them.
+outcomes:
+  - Set up a React + TypeScript project and read compiler errors
+  - Type props (incl. children and native element props), state, events and refs
+  - Write generic components and hooks with constraints
+  - Validate unknown API data and type reducers with discriminated unions and exhaustive checks
+  - Derive types with Pick, Omit, Partial, Record, ComponentProps, ReturnType and satisfies
+
+sections:
+  - slug: ts-setup
+    title: Why TypeScript & Setup
+    summary: What types buy you, a Vite react-ts project, tsconfig strictness, .ts vs .tsx, and reading errors.
+    minutes: 16
+    content: |
+      # Why TypeScript & setup 🛡️
+
+      ```definition
+      **TypeScript** adds **static types** to JavaScript. The compiler (`tsc`, or your editor) checks your code
+      *before it runs*: wrong prop names, missing fields, `undefined` where a value is required. Types are
+      **erased** at build time — the browser runs plain JavaScript. In React this means autocompleted props,
+      safe refactors and far fewer "cannot read properties of undefined" crashes.
+      ```
+
+      ```bash
+      npm create vite@latest my-app -- --template react-ts
+      npx tsc --noEmit        # type-check the whole project (CI should run this)
+      ```
+
+      ```json
+      // tsconfig.json — the settings that matter most
+      {
+        "compilerOptions": {
+          "strict": true,                    // the whole strict family: null checks, implicit any…
+          "noUncheckedIndexedAccess": true,  // arr[i] is T | undefined
+          "jsx": "react-jsx",
+          "moduleResolution": "bundler",
+          "skipLibCheck": true
+        }
+      }
+      ```
+
+      | File | Contains |
+      |---|---|
+      | `.ts` | TypeScript without JSX (utils, hooks, API code) |
+      | `.tsx` | TypeScript with JSX (components) |
+      | `.d.ts` | type declarations only |
+
+      ```tsx-run
+      type User = { id: number; name: string; email?: string };   // ? = optional
+
+      function greet(user: User): string {
+        // user.email.toUpperCase()   ← error: 'user.email' is possibly 'undefined'
+        return `Hi ${user.name}${user.email ? ` <${user.email.toLowerCase()}>` : ''}`;
+      }
+
+      const users: User[] = [{ id: 1, name: 'Ada', email: 'ADA@EXAMPLE.COM' }, { id: 2, name: 'Alan' }];
+
+      export default function App() {
+        return <ul>{users.map((u) => <li key={u.id}>{greet(u)}</li>)}</ul>;
+      }
+      ```
+
+      ```tip
+      Hover over anything in your editor to see its inferred type, and let TypeScript **infer** where it can:
+      annotate function parameters and public APIs; leave local variables to inference.
+      ```
+
+      ```warning
+      `any` turns the checker off for that value (and it spreads). Prefer `unknown` for "I don't know yet" —
+      it forces you to check before use.
+      ```
+
+      ```check
+      Q: Do TypeScript types exist at runtime in the browser?
+      - Yes
+      * No — they're erased when compiling to JavaScript
+      - Only interfaces
+      - Only in development
+      > That's why you still validate external data at runtime (Zod).
+      ```
+
+    quiz:
+      - q: "TypeScript types are checked..."
+        options: ["At runtime in the browser", "At compile time by tsc/the editor", "By React", "Never"]
+        answer: 1
+        explain: "Erased afterwards."
+      - q: "Components with JSX go in files ending..."
+        options: [".ts", ".tsx", ".jsx.ts", ".d.ts"]
+        answer: 1
+        explain: ".tsx."
+      - q: "`strict: true` enables..."
+        options: ["Faster builds", "A family of strict checks including null checks", "Linting", "Minification"]
+        answer: 1
+        explain: "Recommended."
+      - q: "`email?: string` means..."
+        options: ["email is a string", "email may be missing (string | undefined)", "email is nullable only", "email is required"]
+        answer: 1
+        explain: "Optional property."
+      - q: "Type-check a project without emitting files..."
+        options: ["tsc --watch", "tsc --noEmit", "vite build", "npm test"]
+        answer: 1
+        explain: "Use in CI."
+      - q: "Prefer for unknown external data..."
+        options: ["any", "unknown", "object", "never"]
+        answer: 1
+        explain: "Forces narrowing."
+      - q: "noUncheckedIndexedAccess makes `arr[0]` typed as..."
+        options: ["T", "T | undefined", "any", "never"]
+        answer: 1
+        explain: "Safer indexing."
+      - q: "When should you annotate types explicitly?"
+        options: ["Every variable", "Function parameters and public APIs; let locals be inferred", "Never", "Only JSX"]
+        answer: 1
+        explain: "Inference is good."
+      - q: "Does Vite type-check during `npm run dev`?"
+        options: ["Yes, blocking", "No — it strips types; run tsc separately (or in the editor/CI)", "Only .ts files", "Only in build"]
+        answer: 1
+        explain: "esbuild transpiles."
+      - q: "A `.d.ts` file contains..."
+        options: ["Components", "Type declarations only", "CSS", "Tests"]
+        answer: 1
+        explain: "No runtime code."
+
+  - slug: typing-components
+    title: Typing Props, State, Events & Refs
+    summary: Props types and interfaces, children, optional props and defaults, union props, useState generics, event handler types, and refs.
+    minutes: 26
+    content: |
+      # Typing props, state, events & refs ✍️
+
+      ```definition
+      Describe props with a **type alias** or **interface** and annotate the destructured parameter.
+      `ReactNode` types anything renderable (`children`). **Union** types restrict values
+      (`variant: 'primary' | 'danger'`). `useState` infers from the initial value — pass a generic when it
+      can't (`useState<User | null>(null)`). Event handlers use React's event types
+      (`React.ChangeEvent<HTMLInputElement>`), and DOM refs are `useRef<HTMLInputElement>(null)`.
+      ```
+
+      ```tsx-run
+      import { useRef, useState, type ChangeEvent, type FormEvent, type ReactNode, type ComponentProps } from 'react';
+
+      type Variant = 'primary' | 'secondary' | 'danger';
+
+      // Extend native <button> props so onClick, disabled, type… all work and are typed.
+      type ButtonProps = ComponentProps<'button'> & { variant?: Variant; icon?: ReactNode };
+
+      function Button({ variant = 'primary', icon, children, ...rest }: ButtonProps) {
+        const colors: Record<Variant, string> = { primary: '#7c5cff', secondary: '#888', danger: '#ff5c7a' };
+        return <button style={{ background: colors[variant], color: '#fff' }} {...rest}>{icon} {children}</button>;
+      }
+
+      interface CardProps { title: string; children: ReactNode; footer?: ReactNode }
+      const Card = ({ title, children, footer }: CardProps) => (
+        <section style={{ border: '1px solid #8886', borderRadius: 10, padding: 10 }}><h3>{title}</h3>{children}{footer && <footer>{footer}</footer>}</section>
+      );
+
+      type User = { name: string; age: number };
+
+      export default function App() {
+        const [user, setUser] = useState<User | null>(null);           // explicit: initial value is null
+        const [name, setName] = useState('');                           // inferred: string
+        const inputRef = useRef<HTMLInputElement>(null);
+
+        const onChange = (e: ChangeEvent<HTMLInputElement>) => setName(e.target.value);
+        const onSubmit = (e: FormEvent<HTMLFormElement>) => {
+          e.preventDefault();
+          if (!name.trim()) { inputRef.current?.focus(); return; }     // ref may be null → optional chaining
+          setUser({ name, age: 36 });
+        };
+
+        return (
+          <Card title="Typed components" footer={user ? `Saved ${user.name} (${user.age})` : 'Nothing saved'}>
+            <form onSubmit={onSubmit} style={{ display: 'flex', gap: 6 }}>
+              <input ref={inputRef} value={name} onChange={onChange} placeholder="name" />
+              <Button type="submit" icon="💾">Save</Button>
+              <Button variant="danger" type="button" onClick={() => setUser(null)}>Clear</Button>
+            </form>
+          </Card>
+        );
+      }
+      ```
+
+      | Need | Type |
+      |---|---|
+      | anything renderable | `ReactNode` |
+      | exactly one element | `ReactElement` |
+      | native element props | `ComponentProps<'input'>`, `ComponentPropsWithoutRef<'a'>` |
+      | another component's props | `ComponentProps<typeof Button>` |
+      | input change | `ChangeEvent<HTMLInputElement>` |
+      | form submit | `FormEvent<HTMLFormElement>` |
+      | click | `MouseEvent<HTMLButtonElement>` |
+      | key press | `KeyboardEvent<HTMLInputElement>` |
+      | handler prop | `onSelect: (id: string) => void` |
+      | DOM ref | `useRef<HTMLDivElement>(null)` |
+      | mutable value ref | `useRef<number | null>(null)` |
+      | style object | `CSSProperties` |
+
+      ```tip
+      `type` vs `interface`: both work for props. Interfaces can be extended/merged; type aliases can express
+      unions and mapped types. Pick one convention per codebase.
+      ```
+
+      ```check
+      Q: How should a Modal's `children` prop be typed to accept text, elements or lists?
+      - string
+      - JSX.Element
+      * ReactNode
+      - any
+      > ReactNode covers everything React can render.
+      ```
+
+    quiz:
+      - q: "Type for anything React can render..."
+        options: ["JSX.Element", "ReactNode", "string", "HTMLElement"]
+        answer: 1
+        explain: "Includes null, strings, arrays."
+      - q: "`useState(null)` without a generic infers..."
+        options: ["any", "null (you can't set a User later)", "User", "unknown"]
+        answer: 1
+        explain: "Use useState<User | null>(null)."
+      - q: "Typed input change handler..."
+        options: ["(e: Event)", "(e: ChangeEvent<HTMLInputElement>)", "(e: any)", "(e: InputEvent)"]
+        answer: 1
+        explain: "React's synthetic event types."
+      - q: "A DOM ref for an input..."
+        options: ["useRef<HTMLInputElement>(null)", "useRef<input>()", "useRef(HTMLInputElement)", "createRef<string>()"]
+        answer: 0
+        explain: "Starts as null."
+      - q: "Accept all native button props plus your own..."
+        options: ["Copy them by hand", "ComponentProps<'button'> & { variant?: … }", "any", "HTMLButtonElement"]
+        answer: 1
+        explain: "Then spread ...rest."
+      - q: "Restrict `size` to three values..."
+        options: ["size: string", "size: 'sm' | 'md' | 'lg'", "size: enum", "size: any"]
+        answer: 1
+        explain: "String literal union."
+      - q: "Get the props type of an existing component..."
+        options: ["typeof Button.props", "ComponentProps<typeof Button>", "PropsOf<Button>", "Button['props']"]
+        answer: 1
+        explain: "Utility from React types."
+      - q: "A callback prop that receives an id and returns nothing..."
+        options: ["onSelect: Function", "onSelect: (id: string) => void", "onSelect: any", "onSelect: () => id"]
+        answer: 1
+        explain: "Precise signature."
+      - q: "Why `inputRef.current?.focus()`?"
+        options: ["Style", "current is possibly null before mount", "Required by React", "Faster"]
+        answer: 1
+        explain: "Null check."
+      - q: "Inline style objects are typed as..."
+        options: ["CSSProperties", "string", "StyleSheet", "object"]
+        answer: 0
+        explain: "React's CSSProperties."
+
+  - slug: generics
+    title: Generic Components & Hooks
+    summary: Type parameters, generic List and Select components, generic hooks like useFetch<T> and useLocalStorage<T>, and constraints.
+    minutes: 22
+    content: |
+      # Generic components & hooks 🧬
+
+      ```definition
+      A **generic** is a type parameter — a placeholder filled in at the call site: `function first<T>(arr: T[]): T | undefined`.
+      Generic **components** (`<List<T>>`) and **hooks** (`useFetch<T>`) work with any item type while
+      keeping full type safety: `renderItem` knows the exact shape of each item. **Constraints**
+      (`T extends { id: string }`) require certain properties.
+      ```
+
+      ```tsx-run
+      import { useState, type ReactNode } from 'react';
+
+      type ListProps<T> = {
+        items: T[];
+        getKey: (item: T) => string | number;
+        renderItem: (item: T) => ReactNode;
+        empty?: ReactNode;
+      };
+
+      function List<T>({ items, getKey, renderItem, empty = <em>Nothing here</em> }: ListProps<T>) {
+        if (items.length === 0) return <>{empty}</>;
+        return <ul>{items.map((item) => <li key={getKey(item)}>{renderItem(item)}</li>)}</ul>;
+      }
+
+      // Constraint: T must have an id and a label
+      function Select<T extends { id: string; label: string }>({ options, value, onChange }: { options: T[]; value: T | null; onChange: (v: T) => void }) {
+        return (
+          <select value={value?.id ?? ''} onChange={(e) => { const found = options.find((o) => o.id === e.target.value); if (found) onChange(found); }}>
+            <option value="" disabled>Choose…</option>
+            {options.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+          </select>
+        );
+      }
+
+      type Book = { isbn: string; title: string; year: number };
+      type Country = { id: string; label: string; flag: string };
+
+      const BOOKS: Book[] = [{ isbn: '1', title: 'Dune', year: 1965 }, { isbn: '2', title: 'Neuromancer', year: 1984 }];
+      const COUNTRIES: Country[] = [{ id: 'pt', label: 'Portugal', flag: '🇵🇹' }, { id: 'jp', label: 'Japan', flag: '🇯🇵' }];
+
+      export default function App() {
+        const [country, setCountry] = useState<Country | null>(null);
+        return (
+          <div>
+            <List items={BOOKS} getKey={(b) => b.isbn} renderItem={(b) => `${b.title} (${b.year})`} />   {/* T inferred as Book */}
+            <List items={[] as string[]} getKey={(s) => s} renderItem={(s) => s} />
+            <Select options={COUNTRIES} value={country} onChange={setCountry} />
+            {country && <p>{country.flag} {country.label}</p>}   {/* typed as Country, not just {id,label} */}
+          </div>
+        );
+      }
+      ```
+
+      ## A generic hook
+
+      ```ts
+      type FetchState<T> =
+        | { status: 'loading' }
+        | { status: 'success'; data: T }
+        | { status: 'error'; error: Error };
+
+      export function useFetch<T>(url: string, parse: (raw: unknown) => T): FetchState<T> {
+        const [state, setState] = useState<FetchState<T>>({ status: 'loading' });
+        useEffect(() => {
+          const controller = new AbortController();
+          fetch(url, { signal: controller.signal })
+            .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<unknown>; })
+            .then((raw) => setState({ status: 'success', data: parse(raw) }))
+            .catch((e: unknown) => { if (!(e instanceof DOMException && e.name === 'AbortError')) setState({ status: 'error', error: e instanceof Error ? e : new Error(String(e)) }); });
+          return () => controller.abort();
+        }, [url, parse]);
+        return state;
+      }
+      // const users = useFetch('/api/users', parseUsers);  → FetchState<User[]>
+      ```
+
+      ```tip
+      In `.tsx` files, a generic **arrow** function needs a trailing comma (`const id = <T,>(x: T) => x`) so it
+      isn't parsed as JSX. Function declarations (`function List<T>()`) avoid the issue.
+      ```
+
+      ```check
+      Q: In <List items={books} renderItem={(b) => b.titel} />, what does TypeScript report?
+      * Property 'titel' does not exist on type 'Book'
+      - Nothing — renderItem is any
+      - A runtime error only
+      - That List isn't generic
+      > T is inferred from items, so renderItem's parameter is a Book.
+      ```
+
+    quiz:
+      - q: "A generic type parameter is..."
+        options: ["A runtime argument", "A placeholder type filled in at use", "A class", "A union"]
+        answer: 1
+        explain: "Like a function argument for types."
+      - q: "`<T extends { id: string }>` means..."
+        options: ["T is exactly { id }", "T must at least have an id string", "T has no id", "T is any"]
+        answer: 1
+        explain: "A constraint."
+      - q: "How is T usually determined for <List items={books} />?"
+        options: ["You must write <List<Book>>", "Inferred from the items prop", "It's any", "From the key"]
+        answer: 1
+        explain: "Inference."
+      - q: "A discriminated union state for fetching uses..."
+        options: ["Booleans isLoading/isError/data", "A `status` field with literal values", "any", "Classes"]
+        answer: 1
+        explain: "Impossible states become impossible."
+      - q: "Generic arrow functions in .tsx need..."
+        options: ["Nothing special", "<T,> (trailing comma) or extends", "A class", "A .ts file"]
+        answer: 1
+        explain: "Disambiguates from JSX."
+      - q: "useLocalStorage<T>(key, initial: T) returns..."
+        options: ["[any, any]", "[T, (v: T) => void]-like tuple", "T only", "string"]
+        answer: 1
+        explain: "Typed by the initial value."
+      - q: "`function first<T>(a: T[]): T | undefined` — why | undefined?"
+        options: ["Style", "The array may be empty", "Required by generics", "Never needed"]
+        answer: 1
+        explain: "Honest types."
+      - q: "Generic components help because..."
+        options: ["They're faster", "One component works for many item types with full type safety", "They avoid props", "They replace hooks"]
+        answer: 1
+        explain: "Reusable and safe."
+      - q: "`as Promise<unknown>` on r.json() is used to..."
+        options: ["Speed up parsing", "Avoid implicit any and force validation before use", "Cast to User", "Required"]
+        answer: 1
+        explain: "Parse at the boundary."
+      - q: "Narrowing a FetchState to access data..."
+        options: ["state.data!", "if (state.status === 'success') state.data", "state as any", "Not possible"]
+        answer: 1
+        explain: "Discriminant check."
+
+  - slug: typing-api-reducers
+    title: Typing API Responses & Reducers
+    summary: unknown at the boundary, Zod schemas and z.infer, narrowing, discriminated union actions, and exhaustive switches with never.
+    minutes: 24
+    content: |
+      # Typing API responses & reducers 🧾
+
+      ```definition
+      Data from the network is **untrusted**: TypeScript can't know its shape, so treat it as `unknown` and
+      **validate** it at the boundary — a **Zod** schema checks it at runtime *and* gives you the static type
+      with `z.infer<typeof schema>`. For reducers, model actions as a **discriminated union** (each action has
+      a literal `type`), and make the `switch` **exhaustive** by assigning the leftover case to `never` — adding
+      a new action then becomes a compile error until it's handled.
+      ```
+
+      ```tsx-run
+      import { useReducer } from 'react';
+      import { z } from 'zod';
+
+      // 1. Schema = runtime validation + static type
+      const ProductSchema = z.object({ id: z.number(), name: z.string(), price: z.number().nonnegative(), tags: z.array(z.string()).default([]) });
+      type Product = z.infer<typeof ProductSchema>;
+
+      const raw: unknown = JSON.parse('{"id": 1, "name": "Keyboard", "price": 49}');   // pretend this came from fetch
+      const product: Product = ProductSchema.parse(raw);                                  // throws if the shape is wrong
+      const bad = ProductSchema.safeParse({ id: 'x', name: 1 });                          // no throw: { success, data | error }
+
+      // 2. Discriminated union actions + exhaustive reducer
+      type CartItem = { product: Product; qty: number };
+      type CartAction =
+        | { type: 'add'; product: Product }
+        | { type: 'remove'; id: number }
+        | { type: 'setQty'; id: number; qty: number };
+
+      function cartReducer(state: CartItem[], action: CartAction): CartItem[] {
+        switch (action.type) {
+          case 'add': {
+            const existing = state.find((i) => i.product.id === action.product.id);
+            return existing ? state.map((i) => (i === existing ? { ...i, qty: i.qty + 1 } : i)) : [...state, { product: action.product, qty: 1 }];
+          }
+          case 'remove':
+            return state.filter((i) => i.product.id !== action.id);       // TS knows action has `id` here
+          case 'setQty':
+            return state.map((i) => (i.product.id === action.id ? { ...i, qty: Math.max(1, action.qty) } : i));
+          default: {
+            const unreachable: never = action;                             // compile error if a case is missing
+            return unreachable;
+          }
+        }
+      }
+
+      export default function App() {
+        const [cart, dispatch] = useReducer(cartReducer, []);
+        return (
+          <div>
+            <p>Parsed: {product.name} ${product.price} (tags: {product.tags.length})</p>
+            <p>safeParse of bad data → {bad.success ? 'ok' : `${bad.error.issues.length} issues: ${bad.error.issues.map((i) => i.path.join('.')).join(', ')}`}</p>
+            <button onClick={() => dispatch({ type: 'add', product })}>Add keyboard</button>{' '}
+            <button onClick={() => dispatch({ type: 'remove', id: product.id })}>Remove</button>
+            <ul>{cart.map((i) => <li key={i.product.id}>{i.product.name} × {i.qty}</li>)}</ul>
+          </div>
+        );
+      }
+      ```
+
+      ## Narrowing `unknown`
+
+      ```ts
+      function getMessage(err: unknown): string {
+        if (err instanceof Error) return err.message;          // instanceof narrowing
+        if (typeof err === 'string') return err;               // typeof narrowing
+        if (typeof err === 'object' && err && 'detail' in err) return String(err.detail);  // `in` narrowing
+        return 'Unknown error';
+      }
+      ```
+
+      ```warning
+      `const user = (await res.json()) as User` compiles but proves nothing — if the API changes, you get
+      `undefined` crashes far from the cause. Validate once at the edge, then trust the types inside.
+      ```
+
+      ```check
+      Q: You add `{ type: 'clear' }` to CartAction but forget the reducer case. What happens with the `never` check?
+      * TypeScript errors: Type '{ type: "clear" }' is not assignable to type 'never'
+      - Nothing until runtime
+      - The reducer returns undefined silently
+      - Zod throws
+      > Exhaustiveness checking catches it at compile time.
+      ```
+
+    quiz:
+      - q: "API data should be typed initially as..."
+        options: ["any", "unknown, then validated", "The expected type via `as`", "object"]
+        answer: 1
+        explain: "Validate at the boundary."
+      - q: "`z.infer<typeof Schema>` gives..."
+        options: ["A runtime validator", "The static TypeScript type", "JSON", "A promise"]
+        answer: 1
+        explain: "One source of truth."
+      - q: "`Schema.parse(data)` on invalid data..."
+        options: ["Returns undefined", "Throws a ZodError", "Logs a warning", "Fixes the data"]
+        answer: 1
+        explain: "safeParse doesn't throw."
+      - q: "A discriminated union needs..."
+        options: ["Classes", "A common literal property (like `type`) on every member", "Generics", "any"]
+        answer: 1
+        explain: "The discriminant."
+      - q: "Inside `case 'remove':` TypeScript knows..."
+        options: ["Nothing more", "action is the 'remove' member (has id)", "action is any", "action is never"]
+        answer: 1
+        explain: "Narrowing by discriminant."
+      - q: "`const x: never = action` in default is for..."
+        options: ["Performance", "Exhaustiveness checking", "Logging", "Throwing"]
+        answer: 1
+        explain: "Compile error on missing cases."
+      - q: "Why is `res.json() as User` risky?"
+        options: ["Slow", "It asserts without checking, so wrong data slips through", "Syntax error", "It's not"]
+        answer: 1
+        explain: "Assertions lie."
+      - q: "Narrow unknown to Error..."
+        options: ["err as Error", "if (err instanceof Error)", "typeof err === 'Error'", "err!"]
+        answer: 1
+        explain: "instanceof."
+      - q: "safeParse returns..."
+        options: ["The data or throws", "{ success: true, data } | { success: false, error }", "A promise", "boolean"]
+        answer: 1
+        explain: "Discriminated result."
+      - q: "z.array(z.string()).default([]) does what for a missing field?"
+        options: ["Errors", "Uses [] as the value", "Leaves undefined", "Removes the object"]
+        answer: 1
+        explain: "Defaults during parsing."
+
+  - slug: utility-types
+    title: Utility Types & Deriving Types
+    summary: Partial, Required, Pick, Omit, Record, ReturnType, Parameters, Awaited, keyof/typeof, as const and satisfies.
+    minutes: 20
+    content: |
+      # Utility types & deriving types 🧰
+
+      ```definition
+      **Utility types** transform existing types so you don't duplicate them: `Partial<T>` (all optional),
+      `Required<T>`, `Pick<T, K>`, `Omit<T, K>`, `Record<K, V>`, `ReturnType<F>`, `Parameters<F>`,
+      `Awaited<P>`, `NonNullable<T>`. Combine them with `keyof`, `typeof`, indexed access (`T['field']`),
+      **`as const`** (literal, readonly values) and **`satisfies`** (check a value against a type without
+      widening it).
+      ```
+
+      ```tsx-run
+      type User = { id: number; name: string; email: string; role: 'admin' | 'member'; createdAt: string };
+
+      type UserPreview = Pick<User, 'id' | 'name'>;                 // { id; name }
+      type NewUser = Omit<User, 'id' | 'createdAt'>;                // what a create form sends
+      type UserUpdate = Partial<Omit<User, 'id'>>;                  // PATCH body: everything optional, no id
+      type Role = User['role'];                                     // 'admin' | 'member'
+      type UsersById = Record<number, UserPreview>;
+
+      const ROUTES = { home: '/', users: '/users', settings: '/settings' } as const;   // literal + readonly
+      type RouteName = keyof typeof ROUTES;                          // 'home' | 'users' | 'settings'
+      type RoutePath = (typeof ROUTES)[RouteName];                   // '/' | '/users' | '/settings'
+
+      const THEME = {
+        primary: '#7c5cff',
+        danger: '#ff5c7a',
+      } satisfies Record<string, `#${string}`>;                      // checked, but keys stay specific
+
+      async function fetchUser(id: number): Promise<User> {
+        return { id, name: 'Ada', email: 'ada@example.com', role: 'admin', createdAt: '2024-01-01' };
+      }
+      type FetchedUser = Awaited<ReturnType<typeof fetchUser>>;      // User
+      type FetchArgs = Parameters<typeof fetchUser>;                  // [id: number]
+
+      const preview: UserPreview = { id: 1, name: 'Ada' };
+      const patch: UserUpdate = { email: 'new@example.com' };         // id would be an error here
+      const byId: UsersById = { [preview.id]: preview };
+      const go = (name: RouteName): RoutePath => ROUTES[name];
+
+      export default function App() {
+        const role: Role = 'admin';
+        return (
+          <ul>
+            <li>preview: {JSON.stringify(preview)}</li>
+            <li>patch: {JSON.stringify(patch)}</li>
+            <li>byId[1]: {byId[1]?.name}</li>
+            <li>go('users') → {go('users')}</li>
+            <li>theme.primary → <span style={{ color: THEME.primary }}>{THEME.primary}</span> · role {role}</li>
+          </ul>
+        );
+      }
+      ```
+
+      | Utility | Result |
+      |---|---|
+      | `Partial<T>` | every property optional |
+      | `Required<T>` | every property required |
+      | `Readonly<T>` | every property readonly |
+      | `Pick<T, 'a' \| 'b'>` | only those keys |
+      | `Omit<T, 'a'>` | all but those keys |
+      | `Record<K, V>` | object with keys K and values V |
+      | `ReturnType<typeof fn>` | what a function returns |
+      | `Awaited<P>` | the resolved type of a promise |
+      | `NonNullable<T>` | removes null and undefined |
+      | `ComponentProps<typeof C>` | a component's props |
+
+      ```tip
+      Derive, don't duplicate: write the **source** type once (often `z.infer` of a schema) and build the
+      variants (`Omit`, `Partial`, `Pick`) from it. When the source changes, everything updates.
+      ```
+
+      ```check
+      Q: Which type describes a PATCH body where every User field except id is optional?
+      - Partial<User>
+      * Partial<Omit<User, 'id'>>
+      - Omit<Partial<User>, 'name'>
+      - Pick<User, 'id'>
+      > Remove id, then make the rest optional.
+      ```
+
+    quiz:
+      - q: "`Partial<T>` makes properties..."
+        options: ["Required", "Optional", "Readonly", "Nullable"]
+        answer: 1
+        explain: "All optional."
+      - q: "Exclude `password` from a User type..."
+        options: ["Pick<User, 'password'>", "Omit<User, 'password'>", "Partial<User>", "Record<User>"]
+        answer: 1
+        explain: "Omit removes keys."
+      - q: "`Record<'a' | 'b', number>` is..."
+        options: ["An array", "{ a: number; b: number }", "A Map", "number"]
+        answer: 1
+        explain: "Keyed object."
+      - q: "`keyof typeof ROUTES` gives..."
+        options: ["The values", "A union of the object's keys", "The object type", "string"]
+        answer: 1
+        explain: "keyof of the value's type."
+      - q: "`as const` on an object..."
+        options: ["Freezes at runtime", "Makes literal, readonly types", "Converts to a class", "Nothing"]
+        answer: 1
+        explain: "Types only (Object.freeze is runtime)."
+      - q: "`satisfies` differs from a type annotation by..."
+        options: ["Nothing", "Checking the value without widening it to the annotated type", "Being runtime", "Allowing any"]
+        answer: 1
+        explain: "Keeps precise inference."
+      - q: "The resolved type of an async function's result..."
+        options: ["ReturnType<typeof f>", "Awaited<ReturnType<typeof f>>", "Promise<T>", "Parameters<f>"]
+        answer: 1
+        explain: "Unwraps the promise."
+      - q: "`User['role']` is called..."
+        options: ["Indexed access type", "Mapped type", "Generic", "Tuple"]
+        answer: 0
+        explain: "Look up a property's type."
+      - q: "`Parameters<typeof fn>` returns..."
+        options: ["The return type", "A tuple of parameter types", "The function name", "never"]
+        answer: 1
+        explain: "Useful for wrappers."
+      - q: "Best practice for related types..."
+        options: ["Copy-paste each variant", "Derive variants from one source type", "Use any", "Use classes"]
+        answer: 1
+        explain: "Single source of truth."
+
+project:
+  title: Typed Component Kit
+  summary: A strictly typed button, generic list, generic fetch hook, Zod-validated API types, an exhaustive reducer and derived utility types.
+  deliverable: Upload `typed.tsx`.
+  entrypoint: typed.tsx
+  pass_mark: 70
+  starter: |
+    // Phase 6 — Typed Component Kit. Must pass `tsc --strict` (with noUncheckedIndexedAccess).
+    import { useEffect, useState, type ComponentProps, type ReactNode } from 'react';
+    import { z } from 'zod';
+
+    // 1. Button: all native <button> props + variant ('primary' | 'secondary' | 'danger', default 'primary')
+    //    + size ('sm' | 'md', default 'md'). className = `btn btn-<variant> btn-<size>` (plus any className passed in).
+    export type ButtonProps = ComponentProps<'button'> & { variant?: never; size?: never };
+    export function Button(props: ButtonProps) {
+      return <button />;
+    }
+
+    // 2. Generic List<T>: { items: T[]; getKey: (item: T) => string | number; renderItem: (item: T) => ReactNode; empty?: ReactNode }
+    //    Renders <ul><li key=…>…</li></ul>, or `empty` (default: <p>No items</p>) when items is empty.
+    export function List(props: any) {
+      return null;
+    }
+
+    // 3. userSchema (zod): { id: number (int, > 0), name: string (min 1), email: string (email), role: 'admin' | 'member' }
+    //    export type User = z.infer<typeof userSchema>
+    //    parseUser(data: unknown): User — throws on invalid data.
+    export const userSchema = z.any();
+    export type User = any;
+    export function parseUser(data: unknown): any {
+      return data;
+    }
+
+    // 4. Derived types: UserPreview = only id and name; UserUpdate = every field except id, all optional.
+    export type UserPreview = any;
+    export type UserUpdate = any;
+
+    // 5. useFetch<T>(url: string, parse: (raw: unknown) => T): FetchState<T>
+    //    FetchState<T> = { status: 'loading' } | { status: 'success'; data: T } | { status: 'error'; error: Error }
+    //    Non-2xx responses and parse errors become { status: 'error' }.
+    export type FetchState<T> = any;
+    export function useFetch<T>(url: string, parse: (raw: unknown) => T): any {
+      return { status: 'loading' };
+    }
+
+    // 6. cartReducer with a discriminated union of actions and an exhaustive `never` check.
+    //    CartItem = { id: string; name: string; price: number; qty: number }
+    //    CartAction = { type: 'add'; item: Omit<CartItem, 'qty'> } (adds qty 1, or increments if present)
+    //               | { type: 'remove'; id: string } | { type: 'setQty'; id: string; qty: number } (qty < 1 removes it)
+    export type CartItem = any;
+    export type CartAction = any;
+    export function cartReducer(state: any, action: any): any {
+      return state;
+    }
+
+    // 7. formatPrice(cents: number, currency: Currency = 'USD') where Currency = 'USD' | 'EUR'
+    //    formatPrice(1999) -> '$19.99', formatPrice(500, 'EUR') -> '€5.00'
+    export type Currency = string;
+    export function formatPrice(cents: number, currency: Currency = 'USD'): string {
+      return '';
+    }
+  brief: |
+    ## 🛡️ The mission
+
+    Convert a small component kit into **strict TypeScript**. Your file is graded three ways:
+
+    1. **`tsc --strict`** (plus `noUncheckedIndexedAccess`) must report zero errors;
+    2. hidden **type-level tests** use `// @ts-expect-error` to check that wrong usages are rejected
+       (for example `<Button variant="ghost" />`, a reducer action with an unknown `type`, or an `id` in a
+       `UserUpdate`) — if your types are too loose (`any`!), those lines stop erroring and the test fails;
+    3. **runtime tests** (Vitest + Testing Library) check the behaviour.
+
+    ```tsx
+    <Button variant="danger" size="sm" onClick={handleDelete} disabled={busy}>Delete</Button>
+    <List items={users} getKey={(u) => u.id} renderItem={(u) => u.name} />
+    const state = useFetch('/api/user/1', parseUser);   // FetchState<User>
+    ```
+
+    `zod` is available. Avoid `any` — use `unknown` and narrowing.
+
+    Pass mark **70**.
+  criteria:
+    - id: tsc
+      title: "tsc --strict passes"
+      type: tsc
+      category: Types
+      points: 15
+      files: ["typed.tsx"]
+    - id: type-tests
+      title: "Types reject invalid usage"
+      type: tsc
+      category: Types
+      points: 25
+      files: ["typed.tsx"]
+      tests: |
+        import { Button, List, parseUser, cartReducer, formatPrice, useFetch, type User, type UserUpdate, type UserPreview, type CartItem, type FetchState } from '@submission/typed.tsx';
+
+        const ok1 = <Button variant="danger" size="sm" onClick={() => {}} disabled>Delete</Button>;
+        // @ts-expect-error — not a valid variant
+        const bad1 = <Button variant="ghost">x</Button>;
+        // @ts-expect-error — not a valid size
+        const bad2 = <Button size="xl">x</Button>;
+
+        type Book = { isbn: string; title: string };
+        const books: Book[] = [];
+        const ok2 = <List items={books} getKey={(b) => b.isbn} renderItem={(b) => b.title} />;
+        // @ts-expect-error — renderItem's parameter is a Book
+        const bad3 = <List items={books} getKey={(b) => b.isbn} renderItem={(b) => b.titel} />;
+
+        const u: User = parseUser({});
+        const email: string = u.email;
+        const role: 'admin' | 'member' = u.role;
+        // @ts-expect-error — role is a union, not any string
+        const role2: 'owner' = u.role;
+
+        const upd: UserUpdate = { name: 'x' };
+        // @ts-expect-error — id is not updatable
+        const upd2: UserUpdate = { id: 3 };
+        const prev: UserPreview = { id: 1, name: 'a' };
+        // @ts-expect-error — previews have no email
+        const prev2: UserPreview = { id: 1, name: 'a', email: 'e@x.io' };
+
+        const items: CartItem[] = cartReducer([], { type: 'add', item: { id: 'a', name: 'A', price: 1 } });
+        // @ts-expect-error — unknown action type
+        cartReducer([], { type: 'clear' });
+        // @ts-expect-error — setQty needs qty
+        cartReducer([], { type: 'setQty', id: 'a' });
+
+        formatPrice(100, 'EUR');
+        // @ts-expect-error — unsupported currency
+        formatPrice(100, 'GBP');
+
+        function Probe() {
+          const s: FetchState<User> = useFetch('/u', parseUser);
+          if (s.status === 'success') { const n: string = s.data.name; return <p>{n}</p>; }
+          // @ts-expect-error — data only exists on success
+          s.data;
+          return null;
+        }
+        export { ok1, bad1, bad2, ok2, bad3, email, role, role2, upd, upd2, prev, prev2, items, Probe };
+    - id: button
+      title: "Button classes and native props"
+      type: vitest
+      lang: tsx
+      category: Components
+      points: 10
+      tests: |
+        import { render, screen } from '@testing-library/react';
+        import userEvent from '@testing-library/user-event';
+        import { Button } from '@submission/typed.tsx';
+        test('button', async () => {
+          const onClick = vi.fn();
+          render(<><Button onClick={onClick} type="submit" aria-label="Save it">Save</Button><Button variant="danger" size="sm" className="wide" disabled>Del</Button></>);
+          const save = screen.getByRole('button', { name: 'Save it' });
+          expect(save).toHaveClass('btn', 'btn-primary', 'btn-md');
+          expect(save).toHaveAttribute('type', 'submit');
+          await userEvent.click(save);
+          expect(onClick).toHaveBeenCalledTimes(1);
+          const del = screen.getByRole('button', { name: 'Del' });
+          expect(del).toHaveClass('btn', 'btn-danger', 'btn-sm', 'wide');
+          expect(del).toBeDisabled();
+        });
+    - id: list
+      title: "Generic List"
+      type: vitest
+      lang: tsx
+      category: Generics
+      points: 10
+      tests: |
+        import { render, screen } from '@testing-library/react';
+        import { List } from '@submission/typed.tsx';
+        test('list', () => {
+          const { rerender } = render(<List items={[{ id: 1, n: 'a' }, { id: 2, n: 'b' }]} getKey={(x) => x.id} renderItem={(x) => <b>{x.n}</b>} />);
+          expect(screen.getAllByRole('listitem').map((li) => li.textContent)).toEqual(['a', 'b']);
+          rerender(<List items={[] as { id: number }[]} getKey={(x) => x.id} renderItem={() => null} />);
+          expect(screen.getByText('No items')).toBeInTheDocument();
+          rerender(<List items={[] as { id: number }[]} getKey={(x) => x.id} renderItem={() => null} empty={<i>Empty!</i>} />);
+          expect(screen.getByText('Empty!')).toBeInTheDocument();
+        });
+    - id: parse
+      title: "parseUser validates with Zod"
+      type: vitest
+      lang: tsx
+      category: API types
+      points: 10
+      tests: |
+        import { parseUser } from '@submission/typed.tsx';
+        test('parse', () => {
+          const u = { id: 7, name: 'Ada', email: 'ada@x.io', role: 'admin' };
+          expect(parseUser(u)).toEqual(u);
+          expect(() => parseUser({ ...u, email: 'nope' })).toThrow();
+          expect(() => parseUser({ ...u, role: 'owner' })).toThrow();
+          expect(() => parseUser({ ...u, id: 0 })).toThrow();
+          expect(() => parseUser(null)).toThrow();
+        });
+    - id: fetch
+      title: "useFetch states"
+      type: vitest
+      lang: tsx
+      category: Generics
+      points: 15
+      tests: |
+        import { renderHook, waitFor } from '@testing-library/react';
+        import { useFetch, parseUser } from '@submission/typed.tsx';
+        test('success', async () => {
+          vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ id: 1, name: 'A', email: 'a@b.co', role: 'member' }))));
+          const { result } = renderHook(() => useFetch('/api/user/1', parseUser));
+          expect(result.current.status).toBe('loading');
+          await waitFor(() => expect(result.current.status).toBe('success'));
+          expect(result.current).toEqual({ status: 'success', data: { id: 1, name: 'A', email: 'a@b.co', role: 'member' } });
+        });
+        test('http and parse errors', async () => {
+          vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 500 })));
+          const a = renderHook(() => useFetch('/x', parseUser));
+          await waitFor(() => expect(a.result.current.status).toBe('error'));
+          expect(a.result.current.error).toBeInstanceOf(Error);
+          vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ id: 'bad' }))));
+          const b = renderHook(() => useFetch('/y', parseUser));
+          await waitFor(() => expect(b.result.current.status).toBe('error'));
+        });
+    - id: reducer
+      title: "cartReducer"
+      type: vitest
+      lang: tsx
+      category: Reducers
+      points: 10
+      tests: |
+        import { cartReducer } from '@submission/typed.tsx';
+        test('cart', () => {
+          let s = cartReducer([], { type: 'add', item: { id: 'a', name: 'A', price: 300 } });
+          s = cartReducer(s, { type: 'add', item: { id: 'a', name: 'A', price: 300 } });
+          s = cartReducer(s, { type: 'add', item: { id: 'b', name: 'B', price: 100 } });
+          expect(s).toEqual([{ id: 'a', name: 'A', price: 300, qty: 2 }, { id: 'b', name: 'B', price: 100, qty: 1 }]);
+          s = cartReducer(s, { type: 'setQty', id: 'b', qty: 5 });
+          expect(s[1].qty).toBe(5);
+          s = cartReducer(s, { type: 'setQty', id: 'b', qty: 0 });
+          expect(s.map((i) => i.id)).toEqual(['a']);
+          expect(cartReducer(s, { type: 'remove', id: 'a' })).toEqual([]);
+        });
+    - id: price
+      title: "formatPrice"
+      type: vitest
+      lang: tsx
+      category: Utilities
+      points: 5
+      tests: |
+        import { formatPrice } from '@submission/typed.tsx';
+        test('price', () => {
+          expect(formatPrice(1999)).toBe('$19.99');
+          expect(formatPrice(500, 'EUR')).toBe('€5.00');
+          expect(formatPrice(0)).toBe('$0.00');
+        });

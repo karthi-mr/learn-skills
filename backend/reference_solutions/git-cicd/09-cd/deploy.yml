@@ -1,0 +1,76 @@
+# .github/workflows/deploy.yml — tag-driven release pipeline (reference solution)
+name: Deploy
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write          # push to GHCR with the built-in token
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:${{ github.ref_name }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy-staging:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: staging
+    permissions:
+      contents: read
+      id-token: write          # OIDC: short-lived cloud credentials, no stored keys
+    concurrency:
+      group: staging
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy image to staging
+        run: ./scripts/deploy.sh staging "$IMAGE:${{ github.sha }}"
+      - name: Smoke test
+        run: curl --fail --retry 5 --retry-delay 5 https://staging.example.com/healthz
+
+  deploy-production:
+    needs: deploy-staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production         # protection rules: required reviewers, tag-only
+      url: https://shop.example.com
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: production
+      cancel-in-progress: false   # never cancel a deploy halfway through
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy image to production
+        run: ./scripts/deploy.sh production "$IMAGE:${{ github.sha }}"
+      - name: Smoke test
+        run: curl --fail --retry 5 --retry-delay 5 https://shop.example.com/healthz

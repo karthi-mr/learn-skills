@@ -1,0 +1,1034 @@
+slug: pythonic
+title: Iterators, Generators & Decorators
+subtitle: The iteration protocol, lazy pipelines, itertools, decorators and context managers
+icon: flask
+color: "#22d38a"
+description: >
+  The features that make Python code elegant: how iteration really works, generators for lazy
+  and memory-friendly pipelines, the itertools toolbox, decorators that wrap behaviour around
+  functions, and context managers that guarantee cleanup.
+outcomes:
+  - Explain the iterator protocol and write custom iterators
+  - Write generator functions and build lazy data pipelines with yield and yield from
+  - Use itertools for counting, slicing, grouping, chaining and combinatorics
+  - Write decorators (with functools.wraps and arguments) for timing, retrying and caching
+  - Implement context managers with classes and with contextlib
+
+sections:
+  - slug: iterators-generators
+    title: Iterators & Generators
+    summary: iter/next and StopIteration, custom iterators, yield, generator expressions, pipelines and yield from.
+    minutes: 22
+    content: |
+      # Iterators & generators 🔁
+
+      ## What a for-loop really does
+
+      ```python
+      for x in [10, 20]:
+          print(x)
+      ```
+
+      is roughly:
+
+      ```python-run
+      it = iter([10, 20])          # 1. ask the ITERABLE for an ITERATOR
+      while True:
+          try:
+              x = next(it)         # 2. ask the iterator for the next item
+          except StopIteration:    # 3. the iterator signals "done"
+              break
+          print(x)
+      ```
+
+      ```steps
+      ## Iterable
+      Anything you can loop over: has `__iter__()` returning an iterator (lists, strings, dicts, files…).
+      ## Iterator
+      An object with `__next__()` that returns items one by one and raises `StopIteration` when exhausted. Iterators are also iterable (their `__iter__` returns themselves).
+      ## One-shot
+      An iterator is consumed as you go — once exhausted, it stays empty.
+      ```
+
+      ```python-run
+      nums = [1, 2, 3]
+      it = iter(nums)
+      print(next(it), next(it))
+      print(list(it))          # [3] — only what's left
+      print(list(it))          # [] — exhausted
+      print(list(nums))        # the list itself can be iterated again
+      ```
+
+      ## A custom iterator class
+
+      ```python-run
+      class Countdown:
+          def __init__(self, start: int):
+              self.current = start
+          def __iter__(self):
+              return self
+          def __next__(self):
+              if self.current <= 0:
+                  raise StopIteration
+              value = self.current
+              self.current -= 1
+              return value
+
+      print(list(Countdown(5)))
+      ```
+
+      ## Generators: iterators the easy way
+
+      A function containing `yield` returns a **generator** — an iterator whose state (local
+      variables and position) is frozen between items:
+
+      ```python-run
+      def countdown(start: int):
+          while start > 0:
+              yield start          # pause here, hand out a value
+              start -= 1           # resume here on the next next()
+
+      gen = countdown(3)
+      print(gen)
+      print(next(gen), next(gen), next(gen))
+      try:
+          next(gen)
+      except StopIteration:
+          print("exhausted")
+      ```
+
+      ## Laziness = memory efficiency (and infinite sequences)
+
+      ```python-run
+      import sys
+
+      squares_list = [n * n for n in range(1_000_000)]
+      squares_gen = (n * n for n in range(1_000_000))
+      print(f"list: {sys.getsizeof(squares_list):,} bytes   generator: {sys.getsizeof(squares_gen)} bytes")
+
+      def naturals():
+          n = 1
+          while True:              # infinite — fine, because values are produced on demand
+              yield n
+              n += 1
+
+      from itertools import islice
+      print(list(islice(naturals(), 5)))
+      ```
+
+      ## Pipelines
+
+      Chain generators like Unix pipes — each stage pulls one item at a time from the previous one:
+
+      ```python-run
+      LOG = """INFO start
+      ERROR disk full
+      INFO retry
+      ERROR disk full
+      WARNING slow
+      ERROR timeout""".splitlines()
+
+      def read_lines(lines):
+          for line in lines:
+              yield line.strip()
+
+      def only_errors(lines):
+          return (l for l in lines if l.startswith("ERROR"))
+
+      def messages(lines):
+          for l in lines:
+              yield l.split(" ", 1)[1]
+
+      pipeline = messages(only_errors(read_lines(LOG)))
+      for msg in pipeline:
+          print("→", msg)
+      ```
+
+      With a real file, `read_lines` would iterate over `open(...)` — the pipeline would then process a
+      10 GB log with constant memory.
+
+      ## yield from — delegate to another iterable
+
+      ```python-run
+      def flatten(nested):
+          for item in nested:
+              if isinstance(item, list):
+                  yield from flatten(item)     # yield every item of the sub-generator
+              else:
+                  yield item
+
+      print(list(flatten([1, [2, [3, 4]], 5])))
+      ```
+
+      ```check
+      Q: What happens when you call a function that contains `yield`?
+      * It returns a generator object without running the body yet
+      - It runs to the first yield and returns that value
+      - It runs completely and returns a list
+      - It raises StopIteration
+      > The body runs only as values are requested with next().
+      ```
+
+      ```flashcards
+      Iterable :: Object with __iter__ — can be looped over
+      Iterator :: Object with __next__ — produces items, raises StopIteration
+      iter(x) / next(it) :: Get an iterator / get the next item
+      yield :: Turns a function into a generator; pauses and resumes
+      Generator expression :: (expr for x in xs) — lazy
+      yield from :: Delegate yielding to another iterable
+      Pipeline :: Chained generators processing one item at a time
+      ```
+
+    quiz:
+      - q: "What signals that an iterator is exhausted?"
+        options: ["Returning None", "Raising StopIteration", "Returning False", "Raising IndexError"]
+        answer: 1
+        explain: "for-loops catch it for you."
+      - q: "What does `iter([1, 2])` return?"
+        options: ["The list", "A list_iterator object", "1", "A generator"]
+        answer: 1
+        explain: "An iterator over the list."
+      - q: "What does `list(it)` return the second time for the same exhausted iterator?"
+        options: ["The full list again", "[]", "None", "StopIteration is raised"]
+        answer: 1
+        explain: "Iterators are one-shot."
+      - q: "What does a generator function return when called?"
+        options: ["The first yielded value", "A generator object", "A list", "None"]
+        answer: 1
+        explain: "Execution starts on the first next()."
+      - q: "Why are generators memory-efficient?"
+        options: ["They compress data", "They produce values one at a time instead of storing them all", "They use C", "They cache results"]
+        answer: 1
+        explain: "Lazy evaluation."
+      - q: "What does `yield from sub` do?"
+        options: ["Returns sub", "Yields every item from sub", "Imports sub", "Creates a list"]
+        answer: 1
+        explain: "Delegation to another iterable/generator."
+      - q: "How do you take the first 5 items of an infinite generator?"
+        options: ["gen[:5]", "itertools.islice(gen, 5)", "list(gen)[:5]", "gen.take(5)"]
+        answer: 1
+        explain: "Slicing doesn't work on generators; list(gen) never ends."
+      - q: "Which methods make a class an iterator?"
+        options: ["__len__ and __getitem__", "__iter__ and __next__", "__enter__ and __exit__", "__call__"]
+        answer: 1
+        explain: "The iterator protocol."
+      - q: "What does this print?"
+        code: |
+          def g():
+              yield 1
+              yield 2
+          print(sum(g()) + sum(g()))
+        options: ["3", "6", "0", "Error"]
+        answer: 1
+        explain: "Each call creates a new generator: 3 + 3."
+      - q: "What's a generator pipeline good for?"
+        options: ["Sorting", "Processing large data streams stage by stage with constant memory", "Parallelism", "Recursion"]
+        answer: 1
+        explain: "Each stage pulls one item at a time."
+
+  - slug: itertools
+    title: The itertools Toolbox
+    summary: count, cycle, islice, chain, accumulate, groupby, pairwise, batched and combinatorics.
+    minutes: 18
+    content: |
+      # The itertools toolbox 🧰
+
+      `itertools` provides fast, memory-efficient building blocks for iteration. Learn them once and
+      many loops collapse into a line.
+
+      ## Infinite iterators
+
+      ```python-run
+      from itertools import count, cycle, repeat, islice
+
+      print(list(islice(count(start=10, step=5), 4)))        # 10, 15, 20, 25 …
+      print(list(islice(cycle("RGB"), 7)))                   # R G B R G B R …
+      print(list(repeat("x", 3)))
+      for i, colour in zip(count(1), ["red", "green"]):      # a counter alongside anything
+          print(i, colour)
+      ```
+
+      ## Slicing, chaining, accumulating
+
+      ```python-run
+      from itertools import islice, chain, accumulate, pairwise
+      import operator
+
+      print(list(islice(range(100), 10, 20, 3)))             # like slicing, for any iterator
+      print(list(chain([1, 2], (3, 4), "ab")))               # concatenate iterables
+      print(list(chain.from_iterable([[1, 2], [3], []])))    # flatten one level
+      print(list(accumulate([3, 1, 4, 1, 5])))               # running totals
+      print(list(accumulate([3, 1, 4, 1, 5], max)))          # running max
+      print(list(accumulate([1, 2, 3, 4], operator.mul)))    # running product
+      print(list(pairwise([1, 4, 9, 16])))                   # consecutive pairs (3.10+)
+      print([b - a for a, b in pairwise([1, 4, 9, 16])])     # differences
+      ```
+
+      ## Batching
+
+      ```python-run
+      from itertools import batched      # Python 3.12+
+      for batch in batched(range(10), 4):
+          print(batch)
+      ```
+
+      ## groupby — group CONSECUTIVE items
+
+      ```python-run
+      from itertools import groupby
+
+      sales = [("food", 5), ("travel", 40), ("food", 7), ("food", 2), ("rent", 900)]
+      sales.sort(key=lambda s: s[0])                 # ⚠️ groupby needs sorted input!
+      for category, group in groupby(sales, key=lambda s: s[0]):
+          items = list(group)
+          print(category, sum(amount for _, amount in items), items)
+
+      print([(k, len(list(g))) for k, g in groupby("aaabccdddd")])   # run-length encoding
+      ```
+
+      ```warning
+      `groupby` only groups **adjacent** equal keys. Sort by the same key first, or use a dict /
+      `defaultdict(list)` when the input isn't sorted.
+      ```
+
+      ## Combinatorics
+
+      ```python-run
+      from itertools import product, permutations, combinations, combinations_with_replacement
+
+      print(list(product("AB", [1, 2])))             # cartesian product (nested loops)
+      print(len(list(product(range(10), repeat=4))), "4-digit PINs")
+      print(list(permutations("abc", 2)))            # order matters
+      print(list(combinations("abcd", 2)))           # order doesn't matter
+      print(list(combinations_with_replacement("ab", 2)))
+      ```
+
+      ## Putting it together
+
+      ```python-run
+      from itertools import combinations
+
+      prices = {"pen": 3, "book": 12, "lamp": 25, "mug": 9, "plant": 15}
+      budget = 30
+      best = max(
+          (combo for r in range(1, len(prices) + 1) for combo in combinations(prices, r)
+           if sum(prices[i] for i in combo) <= budget),
+          key=lambda combo: sum(prices[i] for i in combo),
+      )
+      print(best, sum(prices[i] for i in best))
+      ```
+
+      ```check
+      Q: Why might `groupby` return the same key twice?
+      - It's a bug in Python
+      * The input wasn't sorted, so equal keys weren't adjacent
+      - Keys must be strings
+      - groupby always duplicates keys
+      > groupby groups only consecutive runs.
+      ```
+
+      ```flashcards
+      count(start, step) :: Infinite counter
+      islice(it, start, stop, step) :: Slice any iterator lazily
+      chain(a, b) :: Concatenate iterables
+      accumulate(xs, func) :: Running totals (or running max, product…)
+      groupby(sorted_xs, key) :: Group consecutive items with equal keys
+      pairwise(xs) :: (x0, x1), (x1, x2), …
+      product / permutations / combinations :: Combinatorics without nested loops
+      ```
+
+    quiz:
+      - q: "What does `list(islice(count(), 3))` give?"
+        options: ["[1, 2, 3]", "[0, 1, 2]", "Infinite loop", "[3]"]
+        answer: 1
+        explain: "count starts at 0 by default."
+      - q: "What does `chain([1], [2, 3])` produce?"
+        options: ["[[1], [2, 3]]", "1, 2, 3", "(1, [2, 3])", "Error"]
+        answer: 1
+        explain: "It concatenates lazily."
+      - q: "What is `list(accumulate([1, 2, 3]))`?"
+        options: ["[1, 2, 3]", "[1, 3, 6]", "6", "[6]"]
+        answer: 1
+        explain: "Running totals."
+      - q: "What must you usually do before groupby?"
+        options: ["Reverse the data", "Sort by the same key", "Convert to a set", "Nothing"]
+        answer: 1
+        explain: "It groups only adjacent equal keys."
+      - q: "How many items does `combinations('abcd', 2)` yield?"
+        options: ["4", "6", "12", "16"]
+        answer: 1
+        explain: "4 choose 2 = 6."
+      - q: "How many items does `permutations('abc', 2)` yield?"
+        options: ["3", "6", "9", "2"]
+        answer: 1
+        explain: "Order matters: 3 × 2."
+      - q: "What does `product('AB', repeat=2)` yield?"
+        options: ["AA AB BA BB", "AB BA", "A B", "AA BB"]
+        answer: 0
+        explain: "Like two nested loops."
+      - q: "What does `pairwise([1, 2, 3])` yield?"
+        options: ["(1, 2), (2, 3)", "(1, 2), (3,)", "[1, 2], [3]", "(1, 3)"]
+        answer: 0
+        explain: "Overlapping consecutive pairs."
+      - q: "Which function splits an iterable into tuples of size n (3.12+)?"
+        options: ["chunk", "batched", "split", "group"]
+        answer: 1
+        explain: "itertools.batched."
+      - q: "Why use itertools instead of hand-written loops?"
+        options: ["Required", "Fast, memory-efficient, well-tested building blocks", "They're the only lazy tools", "Better error messages"]
+        answer: 1
+        explain: "Implemented in C and lazy."
+
+  - slug: decorators
+    title: Decorators
+    summary: Wrapping functions, functools.wraps, decorators with arguments, stacking and real-world patterns.
+    minutes: 24
+    content: |
+      # Decorators 🎀
+
+      A **decorator** is a function that takes a function and returns a (usually wrapped) function.
+      The `@` syntax is just shorthand:
+
+      ```python
+      @timer
+      def build_report(): ...
+
+      # is exactly the same as
+      def build_report(): ...
+      build_report = timer(build_report)
+      ```
+
+      ## Your first decorator
+
+      ```python-run
+      import time
+      from functools import wraps
+
+      def timer(func):
+          @wraps(func)                                   # keep __name__, __doc__, etc.
+          def wrapper(*args, **kwargs):                  # accept ANY arguments
+              start = time.perf_counter()
+              result = func(*args, **kwargs)             # call the original
+              elapsed = (time.perf_counter() - start) * 1000
+              print(f"{func.__name__} took {elapsed:.1f} ms")
+              return result                              # don't forget to return it!
+          return wrapper
+
+      @timer
+      def slow_add(a, b):
+          """Add slowly."""
+          time.sleep(0.1)
+          return a + b
+
+      print(slow_add(2, 3))
+      print(slow_add.__name__, "|", slow_add.__doc__)
+      ```
+
+      ```steps
+      ## Decoration time
+      When Python defines `slow_add`, it immediately calls `timer(slow_add)` and binds the returned `wrapper` to the name `slow_add`.
+      ## Call time
+      `slow_add(2, 3)` actually calls `wrapper(2, 3)`.
+      ## The closure
+      `wrapper` remembers `func` (the original) from the enclosing scope.
+      ## @wraps
+      Copies the original's name, docstring and signature info onto the wrapper — without it every decorated function would be called "wrapper".
+      ```
+
+      ## Decorators that keep state
+
+      ```python-run
+      from functools import wraps
+
+      def count_calls(func):
+          @wraps(func)
+          def wrapper(*args, **kwargs):
+              wrapper.calls += 1                 # functions can carry attributes
+              return func(*args, **kwargs)
+          wrapper.calls = 0
+          return wrapper
+
+      @count_calls
+      def ping():
+          return "pong"
+
+      ping(); ping(); ping()
+      print(ping.calls)
+      ```
+
+      ## Decorators with arguments — one more layer
+
+      `@retry(times=3)` first **calls** `retry(times=3)`, which must return the actual decorator:
+
+      ```python-run
+      from functools import wraps
+
+      def retry(times: int = 3, exceptions: tuple = (Exception,)):
+          def decorator(func):
+              @wraps(func)
+              def wrapper(*args, **kwargs):
+                  for attempt in range(1, times + 1):
+                      try:
+                          return func(*args, **kwargs)
+                      except exceptions as exc:
+                          print(f"  attempt {attempt} failed: {exc}")
+                          if attempt == times:
+                              raise                    # give up: re-raise the last error
+              return wrapper
+          return decorator
+
+      calls = {"n": 0}
+
+      @retry(times=5, exceptions=(ConnectionError,))
+      def flaky_fetch():
+          calls["n"] += 1
+          if calls["n"] < 3:                       # fails twice, then succeeds
+              raise ConnectionError("network blip")
+          return "data!"
+
+      print(flaky_fetch())
+      ```
+
+      ```text
+      retry(times=5)            → returns decorator
+      decorator(flaky_fetch)    → returns wrapper
+      wrapper()                 → runs with retries
+      ```
+
+      ## Stacking
+
+      ```python
+      @timer          # applied LAST (outermost)
+      @retry(times=3) # applied FIRST (innermost)
+      def fetch(): ...
+      # fetch = timer(retry(times=3)(fetch))
+      ```
+
+      ## Decorators you already use
+
+      | Decorator | From |
+      |---|---|
+      | `@property`, `@classmethod`, `@staticmethod` | built-in |
+      | `@dataclass` | dataclasses (a **class** decorator) |
+      | `@lru_cache`, `@cache`, `@wraps`, `@total_ordering` | functools |
+      | `@app.get("/")` | FastAPI — registers the function as a route |
+      | `@pytest.fixture` | pytest |
+
+      ## A registry decorator (how frameworks route requests)
+
+      ```python-run
+      COMMANDS = {}
+
+      def command(name):
+          def decorator(func):
+              COMMANDS[name] = func      # register, return the function unchanged
+              return func
+          return decorator
+
+      @command("greet")
+      def greet(who): return f"Hello {who}"
+
+      @command("shout")
+      def shout(who): return f"HEY {who.upper()}!"
+
+      for name in ["greet", "shout"]:
+          print(COMMANDS[name]("ada"))
+      ```
+
+      ```check
+      Q: You forgot `return result` in a decorator's wrapper. What happens?
+      - Nothing, Python returns it automatically
+      * Every decorated function now returns None
+      - SyntaxError
+      - The decorator is skipped
+      > The wrapper's return value is what callers receive.
+      ```
+
+      ```flashcards
+      @decorator :: func = decorator(func)
+      wrapper(*args, **kwargs) :: Accept and forward any arguments
+      functools.wraps :: Copies name/docstring from the original onto the wrapper
+      Decorator factory :: Function taking arguments that returns a decorator
+      Stacking :: Bottom decorator is applied first
+      Registry decorator :: Records the function somewhere and returns it unchanged
+      ```
+
+    quiz:
+      - q: "What is `@d` above `def f(): ...` equivalent to?"
+        options: ["d = f(d)", "f = d(f)", "f(d)", "d.f()"]
+        answer: 1
+        explain: "The decorator's return value replaces f."
+      - q: "Why use `*args, **kwargs` in the wrapper?"
+        options: ["Required syntax", "So the wrapper accepts and forwards any arguments", "For speed", "To support classes"]
+        answer: 1
+        explain: "Decorators should work on any signature."
+      - q: "What does functools.wraps do?"
+        options: ["Caches results", "Copies metadata like __name__ and __doc__ to the wrapper", "Times the function", "Makes it async"]
+        answer: 1
+        explain: "Keeps introspection and debugging sane."
+      - q: "How many nested functions does a decorator WITH arguments typically need?"
+        options: ["1", "2", "3 (factory → decorator → wrapper)", "0"]
+        answer: 2
+        explain: "One extra layer for the arguments."
+      - q: "When does the decorator function itself run?"
+        options: ["Every time the decorated function is called", "Once, when the decorated function is defined", "Never", "At program exit"]
+        answer: 1
+        explain: "The wrapper runs on every call."
+      - q: "With @a above @b above def f, which is applied first?"
+        options: ["a", "b", "Both simultaneously", "Neither"]
+        answer: 1
+        explain: "f = a(b(f))."
+      - q: "What does a registry decorator usually return?"
+        options: ["None", "The original function unchanged", "A wrapper always", "A class"]
+        answer: 1
+        explain: "It just records the function."
+      - q: "Which is a class decorator?"
+        options: ["@lru_cache", "@dataclass", "@wraps", "@retry"]
+        answer: 1
+        explain: "It decorates a class definition."
+      - q: "In a retry decorator, how do you re-raise the last caught exception?"
+        options: ["raise exc()", "A bare `raise` inside the except block", "return exc", "throw"]
+        answer: 1
+        explain: "Bare raise preserves the traceback."
+      - q: "What does `@app.get('/')` in FastAPI do, conceptually?"
+        options: ["Calls the function now", "Registers the function as the handler for GET /", "Caches the response", "Times the request"]
+        answer: 1
+        explain: "A registry decorator with arguments."
+
+  - slug: context-managers
+    title: Context Managers
+    summary: The with protocol, __enter__/__exit__, exception handling, contextlib and ExitStack.
+    minutes: 18
+    content: |
+      # Context managers 🛡️
+
+      A **context manager** sets something up, lets your code run, and **always** cleans up —
+      even if an exception is raised. That's what `with` does:
+
+      ```python
+      with open("data.txt") as f:      # setup: open the file
+          process(f)                   # your code
+      # cleanup: f.close() — guaranteed
+      ```
+
+      Other examples: database transactions (commit/rollback), locks (`with lock:`), temporary
+      directories, timers, changing the working directory, patching in tests.
+
+      ## The protocol: __enter__ and __exit__
+
+      ```python-run
+      import time
+
+      class Timer:
+          def __enter__(self):
+              self.start = time.perf_counter()
+              return self                          # bound to the name after `as`
+
+          def __exit__(self, exc_type, exc, tb):
+              self.elapsed = time.perf_counter() - self.start
+              print(f"block took {self.elapsed * 1000:.1f} ms")
+              return False                         # don't swallow exceptions
+
+      with Timer() as t:
+          sum(range(1_000_000))
+      print("elapsed attribute:", round(t.elapsed, 4))
+
+      try:
+          with Timer():
+              raise ValueError("boom")
+      except ValueError as e:
+          print("exception still propagated:", e)
+      ```
+
+      ```steps
+      ## with expr as name
+      Python evaluates `expr` and calls its `__enter__()`; the return value is bound to `name`.
+      ## The block runs
+      Normally, or until an exception is raised.
+      ## __exit__(exc_type, exc, tb) always runs
+      On success all three are `None`; on error they describe the exception.
+      ## Returning True swallows the exception
+      Return a falsy value (the usual case) to let it propagate.
+      ```
+
+      ## contextlib.contextmanager — a generator-based shortcut
+
+      ```python-run
+      from contextlib import contextmanager
+      import os, tempfile
+
+      @contextmanager
+      def working_directory(path):
+          previous = os.getcwd()
+          os.chdir(path)                 # setup (before yield)
+          try:
+              yield path                 # the with-block runs here
+          finally:
+              os.chdir(previous)         # cleanup (after yield) — in finally so it ALWAYS runs
+
+      start = os.getcwd()
+      with tempfile.TemporaryDirectory() as tmp:
+          with working_directory(tmp):
+              print("inside:", os.getcwd() == os.path.realpath(tmp) or os.getcwd() == tmp)
+      print("restored:", os.getcwd() == start)
+      ```
+
+      ```warning
+      Wrap the `yield` in `try/finally`. Without it, an exception inside the `with` block skips your
+      cleanup code.
+      ```
+
+      ## Temporarily changing state
+
+      ```python-run
+      from contextlib import contextmanager
+
+      class Config:
+          debug = False
+
+      @contextmanager
+      def override(obj, name, value):
+          old = getattr(obj, name)
+          setattr(obj, name, value)
+          try:
+              yield
+          finally:
+              setattr(obj, name, old)
+
+      with override(Config, "debug", True):
+          print("inside:", Config.debug)
+      print("after:", Config.debug)
+      ```
+
+      ## Handy helpers in contextlib
+
+      ```python-run
+      from contextlib import suppress, ExitStack, redirect_stdout
+      import io, os
+
+      with suppress(FileNotFoundError):          # ignore one specific exception
+          os.remove("does-not-exist.tmp")
+      print("no crash")
+
+      buf = io.StringIO()
+      with redirect_stdout(buf):                  # capture print output
+          print("captured!")
+      print("got:", buf.getvalue().strip())
+
+      names = ["a.txt", "b.txt", "c.txt"]
+      with ExitStack() as stack:                  # a dynamic number of context managers
+          files = [stack.enter_context(open(n, "w", encoding="utf-8")) for n in names]
+          for f in files:
+              f.write("hi")
+      print(all(f.closed for f in files))
+      ```
+
+      ## Multiple managers in one with
+
+      ```python
+      with open("in.txt") as src, open("out.txt", "w") as dst:
+          dst.write(src.read())
+      ```
+
+      ```check
+      Q: In a @contextmanager generator, where should cleanup code go?
+      - Before the yield
+      * After the yield, inside a finally block
+      - In a separate __exit__ method
+      - Anywhere — Python runs it automatically
+      > try: yield … finally: cleanup guarantees it runs even on exceptions.
+      ```
+
+      ```flashcards
+      with :: Runs setup, the block, and guaranteed cleanup
+      __enter__ :: Setup; its return value is bound by `as`
+      __exit__(type, value, tb) :: Cleanup; return True to swallow the exception
+      @contextmanager :: Build a context manager from a generator with one yield
+      suppress(Exc) :: Ignore a specific exception inside the block
+      ExitStack :: Manage a dynamic number of context managers
+      ```
+
+    quiz:
+      - q: "Which methods make an object a context manager?"
+        options: ["__iter__ / __next__", "__enter__ / __exit__", "__open__ / __close__", "__init__ / __del__"]
+        answer: 1
+        explain: "The with protocol."
+      - q: "What does `as t` bind in `with Timer() as t:`?"
+        options: ["The Timer class", "The return value of __enter__", "The return value of __exit__", "None"]
+        answer: 1
+        explain: "Often self, but not necessarily."
+      - q: "Does __exit__ run if the block raises an exception?"
+        options: ["No", "Yes, always", "Only for ValueError", "Only if __enter__ returned True"]
+        answer: 1
+        explain: "That's the guarantee."
+      - q: "What happens if __exit__ returns True?"
+        options: ["The exception is re-raised", "The exception is suppressed", "The block re-runs", "Nothing"]
+        answer: 1
+        explain: "Use with great care."
+      - q: "In a @contextmanager function, what marks where the with-block runs?"
+        options: ["return", "yield", "await", "pass"]
+        answer: 1
+        explain: "Exactly one yield."
+      - q: "Why wrap the yield in try/finally?"
+        options: ["Required syntax", "So cleanup runs even when the block raises", "For speed", "To return a value"]
+        answer: 1
+        explain: "Otherwise the exception skips cleanup."
+      - q: "What does contextlib.suppress(FileNotFoundError) do?"
+        options: ["Logs the error", "Silently ignores that exception inside the block", "Creates the file", "Retries"]
+        answer: 1
+        explain: "A tidy replacement for try/except/pass."
+      - q: "When is ExitStack useful?"
+        options: ["Never", "When the number of context managers is only known at runtime", "For async code only", "To exit the program"]
+        answer: 1
+        explain: "e.g. opening N files."
+      - q: "Which is a typical context manager use?"
+        options: ["Sorting a list", "Database transactions: commit or roll back", "String formatting", "Defining a class"]
+        answer: 1
+        explain: "Setup and guaranteed cleanup."
+      - q: "What are the three arguments of __exit__?"
+        options: ["self, value, result", "exc_type, exc_value, traceback", "start, stop, step", "args, kwargs, result"]
+        answer: 1
+        explain: "All None when no exception occurred."
+
+project:
+  title: Pythonic Toolkit
+  summary: Generators, an iterator class, decorators (with and without arguments) and context managers.
+  deliverable: Upload a single `solution.py` file.
+  entrypoint: solution.py
+  pass_mark: 70
+  starter: |
+    """Pythonic Toolkit — implement every item."""
+    import time
+    from contextlib import contextmanager
+    from functools import wraps
+
+
+    def fibonacci_gen():
+        """Infinite generator: 0, 1, 1, 2, 3, 5, ..."""
+        raise NotImplementedError
+
+
+    def chunked(iterable, size: int):
+        """Lazily yield lists of up to `size` items. Must work on infinite iterators."""
+        raise NotImplementedError
+
+
+    def running_average(numbers):
+        """Yield the average of all numbers seen so far: [2, 4, 9] -> 2.0, 3.0, 5.0"""
+        raise NotImplementedError
+
+
+    class Countdown:
+        """Iterator class: list(Countdown(3)) == [3, 2, 1]. Implement __iter__ and __next__."""
+
+
+    def timer(func):
+        """Decorator: call func, store the duration in seconds on wrapper.last_duration, return the result.
+        Must preserve func.__name__ and __doc__."""
+        raise NotImplementedError
+
+
+    def count_calls(func):
+        """Decorator that counts calls in wrapper.calls (starting at 0)."""
+        raise NotImplementedError
+
+
+    def retry(times: int = 3, exceptions: tuple = (Exception,)):
+        """Decorator factory: call the function up to `times` times while it raises one of `exceptions`;
+        re-raise the last exception if all attempts fail. Other exceptions propagate immediately."""
+        raise NotImplementedError
+
+
+    class Timer:
+        """Context manager: `with Timer() as t: ...` then t.elapsed (seconds, float) is set.
+        Exceptions inside the block must propagate."""
+
+
+    @contextmanager
+    def temporary_attr(obj, name: str, value):
+        """Temporarily set obj.<name> = value; restore the old value afterwards (even on exceptions).
+        If the attribute didn't exist before, delete it afterwards."""
+        raise NotImplementedError
+        yield
+  brief: |
+    ## 🐍 The mission
+
+    Implement the tools that make Python code elegant. Each item in the starter is specified in its
+    docstring; the hidden tests check exact behaviour, laziness (some tests use infinite
+    iterators!) and metadata preservation.
+
+    ## 💡 Hints
+    - `fibonacci_gen`: `a, b = 0, 1` then loop forever yielding `a`.
+    - `chunked` must not call `list(iterable)` — iterate and yield when a batch is full, then yield the remainder.
+    - Decorators: `@wraps(func)` and `*args, **kwargs`; attach state with `wrapper.calls = 0`.
+    - `retry` needs three levels: factory → decorator → wrapper.
+    - `Timer.__exit__` should return `False`.
+    - `temporary_attr`: use `hasattr`/`getattr`, `try: yield` / `finally:` restore or `delattr`.
+
+    ## 🏁 Grading
+    Pass mark **70**.
+  criteria:
+    - id: fib
+      title: "fibonacci_gen is an infinite generator"
+      type: unit
+      category: Generators
+      points: 10
+      tests: |
+        import types
+        from itertools import islice
+        from solution import fibonacci_gen
+        def test_fib():
+            g = fibonacci_gen()
+            assert isinstance(g, types.GeneratorType)
+            assert list(islice(g, 10)) == [0, 1, 1, 2, 3, 5, 8, 13, 21, 34]
+            assert next(g) == 55
+    - id: chunked
+      title: "chunked is lazy and handles the remainder"
+      type: unit
+      category: Generators
+      points: 10
+      tests: |
+        from itertools import count, islice
+        from solution import chunked
+        def test_chunked():
+            assert list(chunked(range(7), 3)) == [[0, 1, 2], [3, 4, 5], [6]]
+            assert list(chunked([], 2)) == []
+            assert list(islice(chunked(count(), 2), 3)) == [[0, 1], [2, 3], [4, 5]]
+    - id: running-average
+      title: "running_average yields running means"
+      type: unit
+      category: Generators
+      points: 10
+      tests: |
+        from itertools import count, islice
+        from solution import running_average
+        def test_avg():
+            assert list(running_average([2, 4, 9])) == [2.0, 3.0, 5.0]
+            assert list(islice(running_average(count(1)), 3)) == [1.0, 1.5, 2.0]
+    - id: countdown
+      title: "Countdown implements the iterator protocol"
+      type: unit
+      category: Iterators
+      points: 10
+      tests: |
+        import pytest
+        from solution import Countdown
+        def test_countdown():
+            assert list(Countdown(3)) == [3, 2, 1] and list(Countdown(0)) == []
+            it = Countdown(1)
+            assert iter(it) is it and next(it) == 1
+            with pytest.raises(StopIteration):
+                next(it)
+    - id: timer-decorator
+      title: "timer records the duration and preserves metadata"
+      type: unit
+      category: Decorators
+      points: 10
+      tests: |
+        import time
+        from solution import timer
+        @timer
+        def nap(x):
+            """Sleep a bit."""
+            time.sleep(0.05)
+            return x * 2
+        def test_timer():
+            assert nap(21) == 42
+            assert 0.04 <= nap.last_duration < 1
+            assert nap.__name__ == "nap" and nap.__doc__ == "Sleep a bit."
+    - id: count-calls
+      title: "count_calls counts invocations"
+      type: unit
+      category: Decorators
+      points: 5
+      tests: |
+        from solution import count_calls
+        @count_calls
+        def f(a, b=1):
+            return a + b
+        def test_calls():
+            assert f.calls == 0
+            assert f(1) == 2 and f(1, b=5) == 6
+            assert f.calls == 2 and f.__name__ == "f"
+    - id: retry
+      title: "retry(times, exceptions) retries only the given exceptions"
+      type: unit
+      category: Decorators
+      points: 15
+      tests: |
+        import pytest
+        from solution import retry
+        def test_succeeds_eventually():
+            attempts = []
+            @retry(times=3, exceptions=(ConnectionError,))
+            def flaky():
+                attempts.append(1)
+                if len(attempts) < 3:
+                    raise ConnectionError("blip")
+                return "ok"
+            assert flaky() == "ok" and len(attempts) == 3 and flaky.__name__ == "flaky"
+        def test_gives_up():
+            calls = []
+            @retry(times=2)
+            def broken():
+                calls.append(1)
+                raise ValueError("nope")
+            with pytest.raises(ValueError):
+                broken()
+            assert len(calls) == 2
+        def test_other_exceptions_propagate():
+            calls = []
+            @retry(times=5, exceptions=(ConnectionError,))
+            def bad():
+                calls.append(1)
+                raise KeyError("x")
+            with pytest.raises(KeyError):
+                bad()
+            assert len(calls) == 1
+    - id: timer-cm
+      title: "Timer context manager sets elapsed and propagates exceptions"
+      type: unit
+      category: Context managers
+      points: 10
+      tests: |
+        import time
+        import pytest
+        from solution import Timer
+        def test_timer():
+            with Timer() as t:
+                time.sleep(0.03)
+            assert 0.02 <= t.elapsed < 1
+        def test_exception():
+            with pytest.raises(ZeroDivisionError):
+                with Timer() as t:
+                    1 / 0
+            assert t.elapsed >= 0
+    - id: temporary-attr
+      title: "temporary_attr restores state even on errors"
+      type: unit
+      category: Context managers
+      points: 10
+      tests: |
+        import pytest
+        from solution import temporary_attr
+        class Cfg:
+            debug = False
+        def test_restore():
+            with temporary_attr(Cfg, "debug", True):
+                assert Cfg.debug is True
+            assert Cfg.debug is False
+        def test_exception():
+            with pytest.raises(RuntimeError):
+                with temporary_attr(Cfg, "debug", True):
+                    raise RuntimeError("boom")
+            assert Cfg.debug is False
+        def test_new_attr():
+            with temporary_attr(Cfg, "level", 3):
+                assert Cfg.level == 3
+            assert not hasattr(Cfg, "level")
+    - id: style
+      title: "Uses yield, functools.wraps and @contextmanager"
+      type: static
+      category: Style
+      points: 10
+      patterns: ['\byield\b', '@wraps\(', '@contextmanager']

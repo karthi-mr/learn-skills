@@ -1,0 +1,924 @@
+slug: bash-intermediate
+title: Functions, Arrays & Robust Scripts
+subtitle: Functions and scope, indexed and associative arrays, parameter expansion, input and here-docs, error handling and traps
+icon: layers
+color: "#7c5cff"
+description: >
+  Level up from scripts that work to scripts that keep working. Organise code in functions with local
+  variables and return codes, store data in indexed and associative arrays, manipulate strings with
+  parameter expansion, read input safely and generate text with here-documents, and handle errors
+  with exit codes, strict mode and traps.
+outcomes:
+  - Write reusable functions with local variables, arguments and meaningful return codes
+  - Use indexed and associative arrays correctly with "${arr[@]}"
+  - Trim, replace, slice and change case of strings without external tools
+  - Read user input and files robustly; generate files with here-docs
+  - Make scripts fail safely with set -euo pipefail and clean up with trap
+
+sections:
+  - slug: functions
+    title: Functions
+    summary: Defining and calling functions, arguments, local variables, return vs output, and libraries you source.
+    minutes: 22
+    content: |
+      # Functions 🧩
+
+      ```definition
+      A **function** is a named group of commands: `name() { …; }`. It receives arguments as `$1`, `$2`,
+      `"$@"` (just like a script), communicates results by **printing** them (captured with
+      `$(name …)`) and reports success/failure with **`return N`** (0–255). Variables are **global by
+      default** — declare them `local` inside functions.
+      ```
+
+      ```bash-run
+      greet() {
+        local name="${1:-friend}"          # local: invisible outside the function
+        echo "Hello, $name!"
+      }
+      greet
+      greet "Ana"
+      message=$(greet "Ben")                # capture the output
+      echo "captured: $message"
+      ```
+
+      ## Returning data vs status
+
+      ```bash-run
+      is_even() { (( $1 % 2 == 0 )); }      # status only: 0 (true) or 1 (false)
+      square() { echo $(( $1 * $1 )); }     # data via stdout
+      for n in 3 4; do
+        if is_even "$n"; then echo "$n is even"; else echo "$n is odd"; fi
+      done
+      echo "7² = $(square 7)"
+      find_user() {
+        grep -q "^$1:" /etc/passwd || { echo "no such user: $1" >&2; return 1; }
+        grep "^$1:" /etc/passwd | cut -d: -f6
+      }
+      find_user root
+      find_user ghost || echo "find_user returned $?"
+      ```
+
+      ## Scope pitfalls
+
+      ```bash-run
+      counter=0
+      bump_global() { counter=$((counter + 1)); }
+      bump_local() { local counter=100; counter=$((counter + 1)); }
+      bump_global; bump_global; bump_local
+      echo "counter = $counter (local changes did not leak)"
+      result=$(bump_global; echo "$counter")      # $( ) runs in a SUBSHELL
+      echo "inside subshell it was $result, outside it is still $counter"
+      ```
+
+      ```definition
+      `$( … )` runs in a **subshell** — a copy of the shell. Changes to variables inside it are lost.
+      To return several values, print them (one per line, or `key=value`) or write into a variable whose
+      name is passed in (`local -n ref=$1`, bash 4.3+).
+      ```
+
+      ## Function libraries
+
+      ```bash
+      # lib/log.sh
+      log()  { printf '%s [INFO] %s\n'  "$(date +%T)" "$*" >&2; }
+      warn() { printf '%s [WARN] %s\n'  "$(date +%T)" "$*" >&2; }
+
+      # main.sh
+      source "$(dirname "$0")/lib/log.sh"
+      log "starting"
+      ```
+
+      ```tip
+      Keep functions small and single-purpose; put a `main` function at the bottom and call
+      `main "$@"`. Name helper functions with verbs (`backup_db`, `is_valid_port`).
+      ```
+
+      ```check
+      Q: How should a function report "not found" to an if statement?
+      - echo "false"
+      * return 1
+      - exit 1
+      - print an empty line
+      > if tests the exit status; exit would end the whole script.
+      ```
+
+    quiz:
+      - q: "Variables inside a bash function are by default..."
+        options: ["Local", "Global", "Read-only", "Exported"]
+        answer: 1
+        explain: "Use local."
+      - q: "A function sends data back to the caller by..."
+        options: ["return \"text\"", "Printing it and the caller capturing $(fn)", "Setting $?", "exit"]
+        answer: 1
+        explain: "return only carries 0-255 status."
+      - q: "`return 1` in a function..."
+        options: ["Ends the script", "Ends the function with status 1", "Prints 1", "Is invalid"]
+        answer: 1
+        explain: "exit ends the script."
+      - q: "Inside a function, $1 refers to..."
+        options: ["The script's first argument", "The function's first argument", "The exit code", "The function name"]
+        answer: 1
+        explain: "Functions have their own positional params."
+      - q: "Why don't variable changes inside $(fn) persist?"
+        options: ["Bug", "Command substitution runs in a subshell", "local is implied", "They do"]
+        answer: 1
+        explain: "A copy of the shell."
+      - q: "Load functions from lib.sh into the current script..."
+        options: ["bash lib.sh", "source lib.sh", "./lib.sh", "import lib.sh"]
+        answer: 1
+        explain: "Or . lib.sh."
+      - q: "`is_ready() { [[ -f /tmp/ready ]]; }` returns..."
+        options: ["Always 0", "The status of the test — usable directly in if", "A string", "An error"]
+        answer: 1
+        explain: "Last command's status."
+      - q: "Valid range of a function's return value..."
+        options: ["Any integer", "0-255", "0-1", "Strings"]
+        answer: 1
+        explain: "Like exit codes."
+      - q: "Pass a variable by name so a function can set it (bash 4.3+)..."
+        options: ["global ref", "local -n ref=\"$1\"", "export ref", "eval only"]
+        answer: 1
+        explain: "Nameref."
+      - q: "Good structure for larger scripts..."
+        options: ["All top-level code", "Small functions and a main \"$@\" call at the end", "One huge function", "Aliases"]
+        answer: 1
+        explain: "Readable and testable."
+
+  - slug: arrays
+    title: Indexed & Associative Arrays
+    summary: Creating, indexing, iterating, slicing and appending arrays; associative arrays as dictionaries; mapfile.
+    minutes: 24
+    content: |
+      # Indexed & associative arrays 📚
+
+      ```definition
+      An **indexed array** holds an ordered list: `files=(a.txt "b c.txt")`, accessed with
+      `"${files[0]}"`. An **associative array** (bash 4+) maps string keys to values like a dictionary:
+      `declare -A port=([http]=80 [https]=443)`. Always expand arrays as **`"${arr[@]}"`** — every element
+      as a separate, intact word.
+      ```
+
+      ```bash-run
+      servers=(web1 web2 "db primary")
+      servers+=(cache)                       # append
+      echo "count:  ${#servers[@]}"
+      echo "first:  ${servers[0]}"
+      echo "last:   ${servers[-1]}"
+      echo "slice:  ${servers[@]:1:2}"       # 2 elements from index 1
+      echo "indexes: ${!servers[@]}"
+      for s in "${servers[@]}"; do echo "  - $s"; done
+      unset 'servers[1]'                     # remove an element (indexes don't shift!)
+      echo "after unset: ${servers[*]} (indexes: ${!servers[@]})"
+      ```
+
+      ## Associative arrays
+
+      ```bash-run
+      declare -A port=([ssh]=22 [http]=80)
+      port[https]=443
+      port[postgres]=5432
+      echo "https uses ${port[https]}"
+      [[ -v port[redis] ]] || echo "redis not defined"
+      for svc in "${!port[@]}"; do echo "$svc=${port[$svc]}"; done | sort
+      echo "--- counting words with a dictionary:"
+      declare -A freq=()
+      for w in the cat and the hat and the bat; do (( freq[$w]++ )) || true; done
+      for w in "${!freq[@]}"; do echo "${freq[$w]} $w"; done | sort -k1,1rn -k2
+      ```
+
+      ## Filling arrays from commands
+
+      ```bash-run
+      printf 'alpha\nbeta gamma\ndelta\n' > list.txt
+      mapfile -t lines < list.txt            # one element per line (also: readarray)
+      echo "${#lines[@]} lines; second = [${lines[1]}]"
+      read -ra words <<< "split these into words"
+      echo "${#words[@]} words; last = ${words[-1]}"
+      IFS=, read -ra cols <<< "id,name,email"
+      printf 'column: %s\n' "${cols[@]}"
+      ```
+
+      | Syntax | Meaning |
+      |---|---|
+      | `arr=(a b c)` | create |
+      | `arr+=(d)` | append |
+      | `"${arr[@]}"` | all elements, each a separate word |
+      | `"${arr[*]}"` | all elements joined into one string (with first char of IFS) |
+      | `${#arr[@]}` | length |
+      | `${!arr[@]}` | indexes / keys |
+      | `${arr[@]:1:2}` | slice |
+      | `declare -A d` | make an associative array (required!) |
+      | `[[ -v d[key] ]]` | key exists? |
+
+      ```warning
+      Forgetting `declare -A` makes bash treat keys as arithmetic expressions in an *indexed* array —
+      every key silently becomes index 0. And `${arr}` without an index is just the first element.
+      ```
+
+      ```check
+      Q: Which loop visits every element of files, even ones containing spaces?
+      - for f in ${files[@]}
+      * for f in "${files[@]}"
+      - for f in "${files[*]}"
+      - for f in $files
+      > Quoted [@] keeps each element as one word.
+      ```
+
+    quiz:
+      - q: "Create an indexed array..."
+        options: ["arr=[a, b]", "arr=(a b)", "arr={a,b}", "declare arr a b"]
+        answer: 1
+        explain: "Parentheses."
+      - q: "Number of elements in arr..."
+        options: ["${#arr}", "${#arr[@]}", "len(arr)", "$arr.length"]
+        answer: 1
+        explain: "${#arr} is the length of the first element."
+      - q: "Append to an array..."
+        options: ["arr.push(x)", "arr+=(x)", "arr=arr+x", "append arr x"]
+        answer: 1
+        explain: "+= with parentheses."
+      - q: "Associative arrays must be declared with..."
+        options: ["declare -a", "declare -A", "local -i", "Nothing"]
+        answer: 1
+        explain: "Capital A."
+      - q: "List all keys of declare -A d..."
+        options: ["${d[@]}", "${!d[@]}", "${#d[@]}", "keys d"]
+        answer: 1
+        explain: "! gives indexes/keys."
+      - q: "`\"${arr[*]}\"` produces..."
+        options: ["Each element separately", "One string with all elements joined", "The count", "The last element"]
+        answer: 1
+        explain: "Joined with IFS's first char."
+      - q: "Read a file into an array, one line per element..."
+        options: ["arr=$(cat f)", "mapfile -t arr < f", "read arr < f", "arr=(<f)"]
+        answer: 1
+        explain: "-t strips newlines."
+      - q: "Last element of arr (bash 4.3+)..."
+        options: ["${arr[-1]}", "${arr[$]}", "${arr[last]}", "${arr:-1}"]
+        answer: 0
+        explain: "Negative index."
+      - q: "After `unset 'arr[1]'` the indexes..."
+        options: ["Shift down", "Keep a gap (arrays are sparse)", "Reset", "Error"]
+        answer: 1
+        explain: "Check with ${!arr[@]}."
+      - q: "Test whether key k exists in d..."
+        options: ["[[ -v d[k] ]]", "[[ d[k] ]]", "[[ -e d[k] ]]", "has d k"]
+        answer: 0
+        explain: "-v checks set-ness."
+
+  - slug: parameter-expansion
+    title: String Manipulation with Parameter Expansion
+    summary: Defaults, length, substrings, prefix/suffix removal, search and replace, and case conversion — no external tools.
+    minutes: 22
+    content: |
+      # String manipulation with parameter expansion ✂️
+
+      ```definition
+      **Parameter expansion** transforms a variable's value as it's expanded, inside `${ }`. It's built
+      into bash, so it's much faster than calling `sed`, `basename` or `cut` in a loop. The key families:
+      defaults, length, substrings, **pattern removal** (`#` `##` from the front, `%` `%%` from the back),
+      **replacement** (`/` and `//`) and **case conversion** (`^^` `,,`).
+      ```
+
+      | Expansion | Result for `path=/var/log/app/server.log.gz` |
+      |---|---|
+      | `${path#*/}` | `var/log/app/server.log.gz` (shortest prefix match removed) |
+      | `${path##*/}` | `server.log.gz` (longest prefix → **basename**) |
+      | `${path%/*}` | `/var/log/app` (shortest suffix → **dirname**) |
+      | `${path%.*}` | `/var/log/app/server.log` (strip last extension) |
+      | `${path%%.*}` | `/var/log/app/server` (strip all extensions) |
+      | `${path##*.}` | `gz` (last extension) |
+      | `${path/log/LOG}` | first match replaced |
+      | `${path//log/LOG}` | all matches replaced |
+      | `${#path}` | length |
+      | `${path:5:3}` | 3 characters from offset 5 |
+
+      ```bash-run
+      path=/var/log/app/server.log.gz
+      echo "basename:  ${path##*/}"
+      echo "dirname:   ${path%/*}"
+      echo "extension: ${path##*.}"
+      file=${path##*/}
+      echo "no ext:    ${file%.*}"
+      echo "replace:   ${path//log/LOG}"
+      name="Ada Lovelace"
+      echo "upper: ${name^^}  lower: ${name,,}"
+      word=hello; echo "first letter up: ${word^}"
+      echo "length of '$name': ${#name}; first 3: ${name:0:3}; last 4: ${name: -4}"
+      ```
+
+      ## Trimming whitespace
+
+      ```bash-run
+      raw="   padded value   "
+      trimmed="${raw#"${raw%%[![:space:]]*}"}"       # remove leading whitespace
+      trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"  # remove trailing whitespace
+      echo "[$raw] → [$trimmed]"
+      ```
+
+      ```definition
+      `${raw%%[![:space:]]*}` takes everything **up to the first non-space** (= the leading spaces), and
+      `${raw#…}` removes exactly that. Patterns here are **globs**, not regexes: `*`, `?`, `[…]`,
+      `[!…]` for negation.
+      ```
+
+      ## Batch renaming — a classic
+
+      ```bash-run
+      touch IMG_001.JPG IMG_002.JPG "Holiday Photo.JPG"
+      for f in *.JPG; do
+        new="${f%.JPG}.jpg"           # change the extension
+        new="${new// /_}"             # spaces → underscores
+        new="${new,,}"                # lower case
+        mv -- "$f" "$new"
+        echo "$f → $new"
+      done
+      ```
+
+      ```tip
+      Mnemonic: on a US keyboard `#` is left of `$` and `%` is right of it — `#` cuts from the **left**
+      (start), `%` from the **right** (end). Doubled (`##`, `%%`) means "as much as possible".
+      ```
+
+      ```check
+      Q: f=report.final.pdf. Which gives "report.final"?
+      - ${f%%.*}
+      * ${f%.*}
+      - ${f#*.}
+      - ${f##*.}
+      > % removes the shortest match of ".*" from the end.
+      ```
+
+    quiz:
+      - q: "${file##*/} is equivalent to..."
+        options: ["dirname", "basename", "realpath", "readlink"]
+        answer: 1
+        explain: "Remove the longest */ prefix."
+      - q: "${file%.*} does what?"
+        options: ["Removes the directory", "Removes the last extension", "Gets the extension", "Uppercases"]
+        answer: 1
+        explain: "Shortest suffix match."
+      - q: "Replace ALL occurrences of a with b in $s..."
+        options: ["${s/a/b}", "${s//a/b}", "${s%a%b}", "${s#a#b}"]
+        answer: 1
+        explain: "Double slash = all."
+      - q: "Uppercase the whole string..."
+        options: ["${s^^}", "${s,,}", "${s^}", "${s~~}"]
+        answer: 0
+        explain: ",, lowercases."
+      - q: "${#s} gives..."
+        options: ["Number of words", "String length", "First char", "Hash"]
+        answer: 1
+        explain: "Length."
+      - q: "${s:2:3} gives..."
+        options: ["Chars 2 and 3", "3 characters starting at offset 2", "The last 3", "An error"]
+        answer: 1
+        explain: "Substring."
+      - q: "Patterns in ${var#pattern} are..."
+        options: ["Regular expressions", "Shell globs", "Literal strings only", "awk patterns"]
+        answer: 1
+        explain: "* ? [ ]."
+      - q: "Why prefer parameter expansion over basename in a loop over 100k files?"
+        options: ["Readability", "No new process per call — much faster", "basename is wrong", "It's required"]
+        answer: 1
+        explain: "Builtin."
+      - q: "f=archive.tar.gz; ${f#*.} is..."
+        options: ["gz", "tar.gz", "archive", "archive.tar"]
+        answer: 1
+        explain: "Shortest prefix up to the first dot removed."
+      - q: "Last 4 characters of $s..."
+        options: ["${s:-4}", "${s: -4}", "${s:4}", "${s%4}"]
+        answer: 1
+        explain: "Space needed: :- is the default operator."
+
+  - slug: input-heredocs
+    title: Input, read & Here-Documents
+    summary: Prompting with read, IFS and -r, reading files and command output, here-docs and here-strings, process substitution.
+    minutes: 22
+    content: |
+      # Input, read & here-documents 📥
+
+      ```definition
+      **`read`** reads one line from stdin into variables, splitting on `IFS` (whitespace by default):
+      the last variable gets the rest of the line. Use `-r` (don't treat backslashes as escapes),
+      `-p "prompt"`, `-s` (silent, for passwords), `-t 5` (timeout), `-a arr` (into an array).
+      A **here-document** `<<EOF … EOF` feeds a block of text to a command's stdin.
+      ```
+
+      ```bash-run
+      read -r first rest <<< "alpha beta gamma"
+      echo "first=[$first] rest=[$rest]"
+      IFS=: read -r user _ uid _ <<< "$(grep '^root:' /etc/passwd)"
+      echo "user=$user uid=$uid"
+      echo "yes" | { read -r -p "Continue? " answer; echo; echo "answer was: $answer"; }
+      ```
+
+      ## Interactive prompts
+
+      ```bash
+      read -r -p "Deploy to production? [y/N] " reply
+      case "$reply" in
+        [yY]|[yY][eE][sS]) deploy ;;
+        *) echo "Aborted." ;;
+      esac
+
+      read -r -s -p "Password: " pw; echo   # -s hides typing
+      read -r -t 10 -p "Name (10s): " name || name="anonymous"
+      ```
+
+      ## Reading files and command output line by line
+
+      ```bash-run
+      cat > servers.txt <<'EOF'
+      # host       port   role
+      web1         8080   frontend
+      db1          5432   database
+
+      cache1       6379   cache
+      EOF
+      while read -r host port role; do
+        [[ -z $host || $host == \#* ]] && continue    # skip blanks and comments
+        printf '%-8s → %s:%s\n' "$role" "$host" "$port"
+      done < servers.txt
+      echo "--- from a command, keeping variables (process substitution):"
+      total=0
+      while read -r size _; do total=$((total + size)); done < <(du -sk /etc /usr/share/doc 2>/dev/null)
+      echo "total KiB: $total"
+      ```
+
+      ```definition
+      **Process substitution** `<(cmd)` gives a command's output a temporary file name (like
+      `/dev/fd/63`). `done < <(cmd)` feeds a loop **without a pipe**, so the loop runs in the current
+      shell and its variables survive. `diff <(sort a) <(sort b)` compares command outputs directly.
+      ```
+
+      ## Here-documents and here-strings
+
+      ```bash-run
+      name="web1"; port=8080
+      cat > nginx.conf <<EOF
+      server {
+          listen $port;
+          server_name $name.example.com;   # variables expand in <<EOF
+      }
+      EOF
+      cat nginx.conf
+      cat <<'EOF'
+      Literal: $HOME and $(date) are NOT expanded with a quoted 'EOF'.
+      EOF
+      cat <<-EOF
+      	With <<- leading TAB characters are stripped (for indented code).
+      	EOF
+      tr a-z A-Z <<< "here-string: a single line of input"
+      ```
+
+      | Form | Expands variables? | Use |
+      |---|---|---|
+      | `<<EOF` | ✅ | templates, config generation |
+      | `<<'EOF'` | ❌ | literal scripts/code |
+      | `<<-EOF` | ✅ (strips leading tabs) | indented blocks |
+      | `<<< "str"` | ✅ | one string as stdin |
+
+      ```check
+      Q: You need $HOME to appear literally (not expanded) in a generated script. Which here-doc?
+      - <<EOF
+      * <<'EOF'
+      - <<-EOF
+      - <<< EOF
+      > Quoting the delimiter disables expansion.
+      ```
+
+    quiz:
+      - q: "Why use read -r?"
+        options: ["Read faster", "Keep backslashes literal", "Read recursively", "Read a whole file"]
+        answer: 1
+        explain: "Almost always use -r."
+      - q: "`read -r a b <<< \"1 2 3\"` sets b to..."
+        options: ["2", "2 3", "3", "empty"]
+        answer: 1
+        explain: "The last variable gets the rest."
+      - q: "Read a password without echoing it..."
+        options: ["read -p", "read -s", "read -h", "read -x"]
+        answer: 1
+        explain: "Silent."
+      - q: "Split on colons when reading..."
+        options: ["read -d :", "IFS=: read -r a b c", "read -s :", "cut first"]
+        answer: 1
+        explain: "IFS for that command only."
+      - q: "`done < <(cmd)` instead of `cmd | while` keeps..."
+        options: ["Output sorted", "Variables set in the loop after it ends", "stderr", "Nothing"]
+        answer: 1
+        explain: "No subshell for the loop."
+      - q: "`diff <(sort a) <(sort b)` uses..."
+        options: ["Here-docs", "Process substitution", "Brace expansion", "Arrays"]
+        answer: 1
+        explain: "Outputs appear as files."
+      - q: "Variables expand inside..."
+        options: ["<<'EOF'", "<<EOF", "Neither", "Both"]
+        answer: 1
+        explain: "Quote the delimiter to disable."
+      - q: "<<-EOF strips..."
+        options: ["Spaces", "Leading tabs", "Comments", "Blank lines"]
+        answer: 1
+        explain: "Tabs only."
+      - q: "`read -t 5 x` does what if nobody types?"
+        options: ["Waits forever", "Times out after 5 s with non-zero status", "Sets x=5", "Errors immediately"]
+        answer: 1
+        explain: "Use || default."
+      - q: "A here-string is written..."
+        options: ["<< word", "<<< \"text\"", "< \"text\"", "<(text)"]
+        answer: 1
+        explain: "One string as stdin."
+
+  - slug: error-handling
+    title: Error Handling, Strict Mode & trap
+    summary: Checking statuses, set -e/-u/-o pipefail and their gotchas, die helpers, trap EXIT/ERR/INT for cleanup.
+    minutes: 26
+    content: |
+      # Error handling, strict mode & trap 🛡️
+
+      ```definition
+      By default bash **keeps going** after a command fails — a failed `cd` followed by `rm -rf *` is a
+      disaster. **Strict mode** changes that: **`set -e`** exits when a command fails, **`set -u`**
+      treats unset variables as errors, **`set -o pipefail`** makes a pipeline fail if **any** stage
+      fails. **`trap 'cmd' EXIT`** runs cleanup code however the script ends.
+      ```
+
+      ```bash
+      #!/usr/bin/env bash
+      set -euo pipefail
+      IFS=$'\n\t'           # optional: safer word splitting
+      ```
+
+      ```bash-run
+      cat > demo.sh <<'EOF'
+      #!/usr/bin/env bash
+      set -euo pipefail
+      echo "step 1"
+      false                        # a failing command…
+      echo "step 2 never runs"
+      EOF
+      bash demo.sh; echo "demo.sh exited with $?"
+      cat > unset.sh <<'EOF'
+      set -u
+      echo "value: $UNDEFINED_VAR"
+      EOF
+      bash unset.sh 2>&1; echo "unset.sh exited with $?"
+      ```
+
+      ## Where set -e does NOT trigger
+
+      | Situation | Why |
+      |---|---|
+      | `if cmd; then` / `while cmd` | the status is being **tested** |
+      | `cmd \|\| handle` / `cmd && next` | handled explicitly |
+      | `! cmd` | negated |
+      | non-last stage of a pipeline | unless `pipefail` |
+      | `local x=$(cmd)` | `local`'s own status (0) hides cmd's — declare and assign separately |
+
+      ```bash-run
+      set -euo pipefail
+      if grep -q nosuchuser /etc/passwd; then echo found; else echo "if-tested failure is fine"; fi
+      count=$(grep -c nosuchuser /etc/passwd || true)     # tolerate "no matches" explicitly
+      echo "matches: $count"
+      value="${OPTIONAL_SETTING:-default}"                # set -u friendly default
+      echo "setting: $value"
+      ```
+
+      ## A die helper
+
+      ```bash
+      die() { echo "error: $*" >&2; exit 1; }
+      [[ -r $config ]] || die "cannot read $config"
+      cd "$workdir" || die "cannot cd to $workdir"
+      ```
+
+      ## trap — cleanup and signals
+
+      ```bash-run
+      cat > work.sh <<'EOF'
+      #!/usr/bin/env bash
+      set -euo pipefail
+      tmp=$(mktemp -d)
+      cleanup() { rm -rf "$tmp"; echo "cleanup: removed $tmp"; }
+      trap cleanup EXIT                       # runs on normal exit, error exit, or Ctrl+C
+      trap 'echo "error on line $LINENO" >&2' ERR
+      echo "working in $tmp"
+      touch "$tmp/data"
+      false                                   # simulate a failure
+      echo "not reached"
+      EOF
+      bash work.sh; echo "work.sh exited with $?"
+      ```
+
+      | trap | Fires |
+      |---|---|
+      | `EXIT` | when the script exits for any reason — **put cleanup here** |
+      | `ERR` | when a command fails (with `set -e` semantics) |
+      | `INT` / `TERM` | on Ctrl+C / kill — e.g. finish the current item, then stop |
+      | `trap - EXIT` | remove a trap |
+
+      ```diagram
+      flowchart TD
+        S[script starts] --> T["trap cleanup EXIT"]
+        T --> W[do work]
+        W -->|success| E[exit 0]
+        W -->|command fails + set -e| F[exit 1]
+        W -->|Ctrl+C / kill| G[exit 130 / 143]
+        E --> C[cleanup runs]
+        F --> C
+        G --> C
+      ```
+
+      ```warning
+      `set -e` is a safety net, not a substitute for thinking: it has surprising exceptions (above). Still
+      check critical commands explicitly (`cd "$dir" || die …`) and test the failure paths of your scripts.
+      ```
+
+      ```check
+      Q: Which line guarantees a temporary directory is deleted even if the script fails halfway?
+      - rm -rf "$tmp" at the end of the script
+      * trap 'rm -rf "$tmp"' EXIT right after creating it
+      - set -e
+      - mktemp --cleanup
+      > The EXIT trap runs on every exit path.
+      ```
+
+    quiz:
+      - q: "`set -e` makes a script..."
+        options: ["Echo commands", "Exit when a command fails (outside tested contexts)", "Ignore errors", "Run faster"]
+        answer: 1
+        explain: "errexit."
+      - q: "`set -u` makes..."
+        options: ["Variables uppercase", "Use of unset variables an error", "Output unbuffered", "Users required"]
+        answer: 1
+        explain: "nounset."
+      - q: "Why add `-o pipefail`?"
+        options: ["Faster pipes", "A pipeline fails if any stage fails, not just the last", "Disables pipes", "Logs pipes"]
+        answer: 1
+        explain: "Catches upstream errors."
+      - q: "With set -e, `if grep -q x file; then …` when grep finds nothing..."
+        options: ["Exits the script", "Takes the else branch; no exit", "Errors", "Hangs"]
+        answer: 1
+        explain: "Tested contexts are exempt."
+      - q: "`trap cleanup EXIT` runs cleanup..."
+        options: ["Only on success", "Whenever the script exits", "Only on Ctrl+C", "Never automatically"]
+        answer: 1
+        explain: "All exit paths."
+      - q: "Why is `local out=$(cmd)` risky under set -e?"
+        options: ["It's not", "local's own success status masks cmd's failure", "local is slow", "It exports out"]
+        answer: 1
+        explain: "Declare, then assign."
+      - q: "Use a default for a possibly-unset variable under set -u..."
+        options: ["$VAR", "${VAR:-default}", "${VAR?}", "$(VAR)"]
+        answer: 1
+        explain: "Expansion with default."
+      - q: "Tolerate a command that may fail under set -e..."
+        options: ["cmd || true", "cmd; true", "set +x", "!cmd"]
+        answer: 0
+        explain: "Explicitly handled."
+      - q: "Which trap runs when the user presses Ctrl+C?"
+        options: ["ERR", "INT", "HUP", "QUIT only"]
+        answer: 1
+        explain: "SIGINT."
+      - q: "$LINENO inside an ERR trap gives..."
+        options: ["The number of lines", "The line where the error happened", "The exit code", "0"]
+        answer: 1
+        explain: "Handy for messages."
+
+project:
+  title: Shell Utility Library
+  summary: A sourced library of robust helpers — string handling, arrays, dictionaries, config parsing, retries and atomic writes.
+  deliverable: Upload `lib.sh`.
+  entrypoint: lib.sh
+  pass_mark: 70
+  starter: |
+    #!/usr/bin/env bash
+    # Module 8 — Shell Utility Library.
+    # This file is SOURCED by other scripts (it must not run anything at load time and must not `exit`).
+    # Every function must also work when the caller uses `set -euo pipefail`.
+
+    # 1. Print $1 with leading and trailing whitespace (spaces, tabs) removed.
+    trim() { :; }
+
+    # 2. Print a URL slug of $1: lowercase, every run of non-alphanumeric characters becomes ONE "-",
+    #    no leading/trailing "-".  "  Hello, World! 2024 " -> "hello-world-2024"
+    slugify() { :; }
+
+    # 3. Print the extension of file name/path $1 (text after the last dot of the BASENAME),
+    #    or nothing if there is none. Hidden files like ".bashrc" have no extension.
+    file_ext() { :; }
+
+    # 4. Join all arguments after the first using separator $1:  join_by , a b c -> a,b,c
+    join_by() { :; }
+
+    # 5. Return 0 if $1 equals any of the remaining arguments, otherwise 1. Print nothing.
+    contains() { :; }
+
+    # 6. Print "COUNT WORD" for each distinct word in file $1 (words = runs of letters, case-insensitive,
+    #    reported in lowercase), most frequent first; ties alphabetical.
+    word_freq() { :; }
+
+    # 7. Print the value of key $2 from config file $1 (lines "key = value" or "key=value";
+    #    ignore blank lines and lines starting with #; trim spaces around key and value).
+    #    Return 1 (printing nothing) if the key is missing.
+    config_get() { :; }
+
+    # 8. retry N CMD [ARGS...]: run the command up to N times until it succeeds.
+    #    Return 0 on the first success, otherwise the last exit status.
+    retry() { :; }
+
+    # 9. atomic_write FILE: read ALL of stdin and replace FILE with it atomically (write a temp file in
+    #    the same directory, then mv). If reading fails, leave FILE untouched and no temp files behind.
+    atomic_write() { :; }
+
+    # 10. require_vars NAME...: for every variable name that is unset or empty, print
+    #     "missing: NAME" to stderr. Return 1 if any are missing, otherwise 0.
+    require_vars() { :; }
+  brief: |
+    ## 🧰 The mission
+
+    Write a reusable **library**: other scripts will `source lib.sh` and call your functions, often
+    under `set -euo pipefail`. The grader does exactly that — including running callers in strict mode —
+    and checks output, return codes and side effects.
+
+    ```bash
+    source lib.sh
+    trim "   hi there  "                  # hi there
+    slugify "Hello, World! 2024"          # hello-world-2024
+    file_ext /tmp/archive.tar.gz          # gz
+    join_by ", " a b c                    # a, b, c
+    contains apple pear apple && echo yes
+    config_get app.conf port              # 8080
+    retry 3 curl -sf http://localhost/health
+    generate_report | atomic_write report.txt
+    require_vars DB_HOST DB_USER || exit 1
+    ```
+
+    Rules: use `local` for every variable; no `exit` in library functions (use `return`); quote
+    everything. Parameter expansion, arrays/associative arrays, `while IFS= read -r`, `mktemp` and
+    `${!name}` (indirect expansion) are your friends.
+
+    Pass mark **70**.
+  criteria:
+    - id: trim
+      title: "trim"
+      type: unit
+      category: Strings
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "lib.sh"
+        def sh(*a, cwd=None, inp=None, env=None):
+            return subprocess.run(["bash", "-c", 'set -euo pipefail; source "$0"; "$@"', str(LIB), *a], cwd=cwd, input=inp, env=env, capture_output=True, text=True, timeout=30)
+        def test_trim():
+            assert sh("trim", "   hi there  ").stdout == "hi there\n"
+            assert sh("trim", "\t tabbed\t").stdout == "tabbed\n"
+            assert sh("trim", "nochange").stdout == "nochange\n"
+            assert sh("trim", "  *  ").stdout == "*\n"
+    - id: slug
+      title: "slugify"
+      type: unit
+      category: Strings
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "lib.sh"
+        def sh(*a, cwd=None, inp=None, env=None):
+            return subprocess.run(["bash", "-c", 'set -euo pipefail; source "$0"; "$@"', str(LIB), *a], cwd=cwd, input=inp, env=env, capture_output=True, text=True, timeout=30)
+        def test_slug():
+            assert sh("slugify", "  Hello, World! 2024 ").stdout.strip() == "hello-world-2024"
+            assert sh("slugify", "Linux & Shell -- Scripting").stdout.strip() == "linux-shell-scripting"
+            assert sh("slugify", "already-a-slug").stdout.strip() == "already-a-slug"
+    - id: ext
+      title: "file_ext edge cases"
+      type: unit
+      category: Strings
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "lib.sh"
+        def sh(*a, cwd=None, inp=None, env=None):
+            return subprocess.run(["bash", "-c", 'set -euo pipefail; source "$0"; "$@"', str(LIB), *a], cwd=cwd, input=inp, env=env, capture_output=True, text=True, timeout=30)
+        def test_ext():
+            for p, want in [("/tmp/archive.tar.gz", "gz"), ("report.pdf", "pdf"), ("Makefile", ""), ("/home/ana/.bashrc", ""), ("/a.b/file", ""), ("my file.txt", "txt")]:
+                r = sh("file_ext", p)
+                assert r.returncode == 0 and r.stdout.strip() == want, p
+    - id: join
+      title: "join_by"
+      type: unit
+      category: Arrays
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "lib.sh"
+        def sh(*a, cwd=None, inp=None, env=None):
+            return subprocess.run(["bash", "-c", 'set -euo pipefail; source "$0"; "$@"', str(LIB), *a], cwd=cwd, input=inp, env=env, capture_output=True, text=True, timeout=30)
+        def test_join():
+            assert sh("join_by", ",", "a", "b", "c").stdout == "a,b,c\n"
+            assert sh("join_by", " | ", "one", "two words").stdout == "one | two words\n"
+            assert sh("join_by", ",", "solo").stdout == "solo\n"
+            assert sh("join_by", ",").stdout.strip() == ""
+    - id: contains
+      title: "contains returns a status"
+      type: unit
+      category: Arrays
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "lib.sh"
+        def sh(*a, cwd=None, inp=None, env=None):
+            return subprocess.run(["bash", "-c", 'set -euo pipefail; source "$0"; "$@"', str(LIB), *a], cwd=cwd, input=inp, env=env, capture_output=True, text=True, timeout=30)
+        def test_contains():
+            r = sh("contains", "apple", "pear", "apple", "fig"); assert r.returncode == 0 and r.stdout == ""
+            assert sh("contains", "app", "apple", "pear").returncode == 1
+            assert sh("contains", "two words", "one", "two words").returncode == 0
+            assert sh("contains", "x").returncode == 1
+            assert sh("contains", "*", "a", "b").returncode == 1
+    - id: freq
+      title: "word_freq with associative arrays"
+      type: unit
+      category: Arrays
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "lib.sh"
+        def sh(*a, cwd=None, inp=None, env=None):
+            return subprocess.run(["bash", "-c", 'set -euo pipefail; source "$0"; "$@"', str(LIB), *a], cwd=cwd, input=inp, env=env, capture_output=True, text=True, timeout=30)
+        def test_freq(tmp_path):
+            f = tmp_path / "t.txt"; f.write_text("The cat and the hat.\nTHE BAT, and a cat!\n")
+            rows = [l.split() for l in sh("word_freq", str(f)).stdout.strip().splitlines()]
+            assert rows == [["3", "the"], ["2", "and"], ["2", "cat"], ["1", "a"], ["1", "bat"], ["1", "hat"]]
+    - id: config
+      title: "config_get parses key = value files"
+      type: unit
+      category: Input
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "lib.sh"
+        def sh(*a, cwd=None, inp=None, env=None):
+            return subprocess.run(["bash", "-c", 'set -euo pipefail; source "$0"; "$@"', str(LIB), *a], cwd=cwd, input=inp, env=env, capture_output=True, text=True, timeout=30)
+        CONF = "# app settings\nhost = db.internal\nport=5432\n\n  user   =   app user  \n#port = 9999\nurl = http://x/?a=b\nporter = no\n"
+        def test_config(tmp_path):
+            f = tmp_path / "app.conf"; f.write_text(CONF)
+            assert sh("config_get", str(f), "host").stdout == "db.internal\n"
+            assert sh("config_get", str(f), "port").stdout == "5432\n"
+            assert sh("config_get", str(f), "user").stdout == "app user\n"
+            assert sh("config_get", str(f), "url").stdout == "http://x/?a=b\n"
+            r = sh("config_get", str(f), "missing")
+            assert r.returncode == 1 and r.stdout == ""
+    - id: retry
+      title: "retry until success"
+      type: unit
+      category: Errors
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "lib.sh"
+        def sh(*a, cwd=None, inp=None, env=None):
+            return subprocess.run(["bash", "-c", 'set -euo pipefail; source "$0"; "$@"', str(LIB), *a], cwd=cwd, input=inp, env=env, capture_output=True, text=True, timeout=30)
+        def test_retry(tmp_path):
+            counter = tmp_path / "count"; counter.write_text("0")
+            flaky = tmp_path / "flaky.sh"
+            flaky.write_text(f'n=$(cat "{counter}"); n=$((n + 1)); echo "$n" > "{counter}"; [ "$n" -ge 3 ]\n')
+            r = sh("retry", "5", "bash", str(flaky))
+            assert r.returncode == 0 and counter.read_text().strip() == "3"
+            counter.write_text("0")
+            r = sh("retry", "2", "bash", str(flaky))
+            assert r.returncode == 1 and counter.read_text().strip() == "2"
+            r = sh("retry", "3", "bash", "-c", "exit 7")
+            assert r.returncode == 7
+    - id: atomic
+      title: "atomic_write leaves no temp files"
+      type: unit
+      category: Errors
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "lib.sh"
+        def test_atomic(tmp_path):
+            target = tmp_path / "out file.txt"; target.write_text("old\n")
+            r = subprocess.run(["bash", "-c", 'set -euo pipefail; source "$0"; printf "new\\ncontent\\n" | atomic_write "$1"', str(LIB), str(target)], capture_output=True, text=True, timeout=30)
+            assert r.returncode == 0 and target.read_text() == "new\ncontent\n"
+            assert sorted(p.name for p in tmp_path.iterdir()) == ["out file.txt"]
+            r = subprocess.run(["bash", "-c", 'set -uo pipefail; source "$0"; atomic_write "$1" < /nonexistent/input; echo "rc=$?"', str(LIB), str(target)], capture_output=True, text=True, timeout=30)
+            assert target.read_text() == "new\ncontent\n"
+            assert sorted(p.name for p in tmp_path.iterdir()) == ["out file.txt"]
+    - id: require
+      title: "require_vars with indirect expansion"
+      type: unit
+      category: Errors
+      points: 10
+      tests: |
+        import os, pathlib, subprocess
+        LIB = pathlib.Path(os.environ["PYTHONPATH"]) / "lib.sh"
+        def sh(*a, cwd=None, inp=None, env=None):
+            return subprocess.run(["bash", "-c", 'set -euo pipefail; source "$0"; "$@"', str(LIB), *a], cwd=cwd, input=inp, env=env, capture_output=True, text=True, timeout=30)
+        def test_require():
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "DB_HOST": "db", "DB_USER": "", "TOKEN": "x y"}
+            r = sh("require_vars", "DB_HOST", "TOKEN", env=env)
+            assert r.returncode == 0 and r.stderr == ""
+            r = sh("require_vars", "DB_HOST", "DB_USER", "DB_PASS", env=env)
+            assert r.returncode == 1
+            assert sorted(l.strip() for l in r.stderr.strip().splitlines()) == ["missing: DB_PASS", "missing: DB_USER"]

@@ -1,0 +1,255 @@
+"""Course content registry.
+
+Content lives on disk as YAML so new topics can be added without touching code:
+
+    content/topics/<topic-slug>/topic.yaml
+    content/topics/<topic-slug>/modules/01-<anything>.yaml
+    content/topics/<topic-slug>/modules/02-<anything>.yaml
+
+Modules are ordered by filename. Each module holds its sections (lesson markdown +
+quiz) and ends with either a project with machine-checkable grading criteria or a module test
+(`test:` — a longer scenario quiz) for topics where uploading code doesn't fit.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import random
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class Question:
+    q: str
+    options: list[str]
+    answer: int
+    explain: str = ""
+    code: str | None = None
+    code_lang: str | None = None        # highlighting for `code` (default: python)
+
+
+@dataclass
+class Section:
+    slug: str
+    title: str
+    summary: str
+    minutes: int
+    content: str
+    quiz: list[Question]
+    problems: list[dict] = field(default_factory=list)
+
+
+@dataclass
+class Project:
+    title: str
+    summary: str
+    brief: str
+    deliverable: str
+    entrypoint: str
+    pass_mark: int
+    criteria: list[dict[str, Any]]
+    starter: str | None = None
+    starter_files: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class ModuleTest:
+    """End-of-module knowledge test used instead of a project."""
+    title: str
+    summary: str
+    intro: str                  # markdown shown above the questions (e.g. the dataset every question uses)
+    pass_mark: int              # percent of questions to get right
+    questions: list[Question]
+
+
+@dataclass
+class Module:
+    slug: str
+    title: str
+    subtitle: str
+    description: str
+    icon: str
+    color: str
+    sections: list[Section]
+    project: Project | None
+    outcomes: list[str] = field(default_factory=list)
+    test: ModuleTest | None = None
+
+
+@dataclass
+class Topic:
+    slug: str
+    title: str
+    tagline: str
+    description: str
+    icon: str
+    gradient: list[str]
+    level: str
+    modules: list[Module]
+    order: int = 100
+    tags: list[str] = field(default_factory=list)
+
+    def module(self, slug: str) -> Module | None:
+        return next((m for m in self.modules if m.slug == slug), None)
+
+
+class ContentError(ValueError):
+    pass
+
+
+def _load_yaml(path: Path) -> dict[str, Any]:
+    with path.open(encoding="utf-8") as fh:
+        data = yaml.safe_load(fh)
+    if not isinstance(data, dict):
+        raise ContentError(f"{path} must contain a mapping")
+    return data
+
+
+def _shuffle_options(question: Question, key: str) -> None:
+    """Shuffle answer options in a stable way (same order on every load), so the correct answer isn't
+    always in the position the author happened to write it. Opt out per question with `shuffle: false`."""
+    seed = int.from_bytes(hashlib.sha256(key.encode()).digest()[:8], "big")
+    order = list(range(len(question.options)))
+    random.Random(seed).shuffle(order)
+    question.options = [question.options[j] for j in order]
+    question.answer = order.index(question.answer)
+
+
+def _parse_module(path: Path, default_pass_mark: int) -> Module:
+    raw = _load_yaml(path)
+    def questions(items: list[dict], where: str) -> list[Question]:
+        out = []
+        for i, q in enumerate(items):
+            question = Question(
+                q=str(q["q"]),
+                options=[str(o) for o in q["options"]],
+                answer=int(q["answer"]),
+                explain=str(q.get("explain", "")),
+                code=q.get("code"),
+                code_lang=q.get("code_lang"),
+            )
+            if not 0 <= question.answer < len(question.options):
+                raise ContentError(f"{path.name}:{where} question {i + 1} has an invalid answer index")
+            if q.get("shuffle", True):
+                _shuffle_options(question, f"{path.name}:{where}:{i}:{question.q}")
+            out.append(question)
+        return out
+
+    sections: list[Section] = []
+    for s in raw.get("sections", []):
+        quiz = questions(s.get("quiz", []), s["slug"])
+        sections.append(
+            Section(
+                slug=s["slug"],
+                title=s["title"],
+                summary=s.get("summary", ""),
+                minutes=int(s.get("minutes", 10)),
+                content=s.get("content", ""),
+                quiz=quiz,
+                problems=[
+                    {"slug": pr["slug"], "title": pr.get("title", pr["slug"].replace("-", " ").title()),
+                     "difficulty": pr.get("difficulty", "Medium"), "hint": pr.get("hint", "")}
+                    for pr in s.get("problems", [])
+                ],
+            )
+        )
+
+    if ("project" in raw) == ("test" in raw):
+        raise ContentError(f"{path.name}: a module needs exactly one of `project:` or `test:`")
+    test = None
+    if "test" in raw:
+        t = raw["test"]
+        test = ModuleTest(
+            title=t.get("title", "Module test"),
+            summary=t.get("summary", ""),
+            intro=t.get("intro", ""),
+            pass_mark=int(t.get("pass_mark", 70)),
+            questions=questions(t["questions"], "test"),
+        )
+        if not test.questions:
+            raise ContentError(f"{path.name}: the module test has no questions")
+    return _module(raw, sections, test, path, default_pass_mark)
+
+
+def _module(raw: dict[str, Any], sections: list[Section], test: ModuleTest | None, path: Path, default_pass_mark: int) -> Module:
+    project = None
+    if test is None:
+        project = _project(raw, path, default_pass_mark)
+    return Module(
+        slug=raw["slug"],
+        title=raw["title"],
+        subtitle=raw.get("subtitle", ""),
+        description=raw.get("description", ""),
+        icon=raw.get("icon", "book"),
+        color=raw.get("color", "#7c5cff"),
+        sections=sections,
+        project=project,
+        outcomes=raw.get("outcomes", []),
+        test=test,
+    )
+
+
+def _project(raw: dict[str, Any], path: Path, default_pass_mark: int) -> Project:
+    p = raw["project"]
+    criteria = p.get("criteria", [])
+    total = sum(int(c.get("points", 0)) for c in criteria)
+    if total != 100:
+        raise ContentError(f"{path.name}: project criteria must sum to 100 points (got {total})")
+    return Project(
+        title=p["title"],
+        summary=p.get("summary", ""),
+        brief=p.get("brief", ""),
+        deliverable=p.get("deliverable", "Upload main.py"),
+        entrypoint=p.get("entrypoint", "main.py"),
+        pass_mark=int(p.get("pass_mark", default_pass_mark)),
+        criteria=criteria,
+        starter=p.get("starter"),
+        starter_files=p.get("starter_files") or {},
+    )
+
+
+class ContentRegistry:
+    def __init__(self) -> None:
+        self.topics: dict[str, Topic] = {}
+
+    def load(self, root: Path, default_pass_mark: int = 70) -> None:
+        topics: dict[str, Topic] = {}
+        if not root.exists():
+            log.warning("Content directory %s does not exist", root)
+        for topic_dir in sorted(p for p in root.iterdir() if p.is_dir()) if root.exists() else []:
+            meta_path = topic_dir / "topic.yaml"
+            if not meta_path.exists():
+                continue
+            meta = _load_yaml(meta_path)
+            modules = [
+                _parse_module(mp, default_pass_mark)
+                for mp in sorted((topic_dir / "modules").glob("*.yaml"))
+            ]
+            topic = Topic(
+                slug=meta["slug"],
+                title=meta["title"],
+                tagline=meta.get("tagline", ""),
+                description=meta.get("description", ""),
+                icon=meta.get("icon", "book"),
+                gradient=meta.get("gradient", ["#7c5cff", "#00d4ff"]),
+                level=meta.get("level", "Beginner → Advanced"),
+                modules=modules,
+                order=int(meta.get("order", 100)),
+                tags=meta.get("tags", []),
+            )
+            topics[topic.slug] = topic
+            log.info("Loaded topic %s with %d modules", topic.slug, len(modules))
+        self.topics = dict(sorted(topics.items(), key=lambda kv: kv[1].order))
+
+    def topic(self, slug: str) -> Topic | None:
+        return self.topics.get(slug)
+
+
+registry = ContentRegistry()

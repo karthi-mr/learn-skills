@@ -1,0 +1,622 @@
+slug: rewriting
+title: "Rebase, Rewriting History & Recovery"
+subtitle: Rebase vs merge and the golden rule, interactive rebase (squash, fixup, reword, drop, autosquash), cherry-pick, the reflog safety net, force-with-lease, and purging secrets with git filter-repo
+icon: refresh
+color: "#06b6d4"
+description: >
+  Polishing history before you share it is what makes a pull request a pleasure to review. Learn to rebase,
+  squash, reorder and reword commits, copy fixes between branches, and — most importantly — recover from any
+  mistake with the reflog. You'll also learn the rules that keep rewriting from hurting your team.
+outcomes:
+  - Rebase a branch onto an updated main and explain when not to
+  - Clean up commits with interactive rebase and --autosquash
+  - Cherry-pick fixes between branches (including backports)
+  - Recover "lost" commits and branches with the reflog
+  - Force-push safely and purge secrets from history
+
+sections:
+  - slug: rebase
+    title: "Rebase vs Merge & the Golden Rule"
+    summary: What rebase does (replays commits with new ids), linear history, conflicts during rebase, and never rebasing shared branches.
+    minutes: 20
+    content: |
+      # Rebase vs merge ♻️
+
+      ```definition
+      `git rebase main` (run on `feature`) **replays** feature's commits on top of the latest `main`, producing **new
+      commits with new ids** and a **linear** history. Merge preserves history exactly as it happened; rebase rewrites
+      it to look as if you started from today's `main`. **Golden rule:** never rebase commits that others have based
+      work on (shared branches like `main`) — only your own, unshared (or PR-only) branches.
+      ```
+
+      ```diagram
+      gitGraph
+        commit id: "A"
+        commit id: "B"
+        branch feature
+        checkout feature
+        commit id: "F1"
+        commit id: "F2"
+        checkout main
+        commit id: "C"
+        commit id: "D"
+      ```
+
+      After `git rebase main` on feature, F1 and F2 become **F1′, F2′** on top of D — new ids, same changes.
+
+      ```bash-run
+      git init -q r && cd r
+      c() { echo "$1" > "$1.txt"; git add .; git commit -qm "$1"; }
+      c A; c B
+      git switch -qc feature; c F1; c F2
+      old=$(git rev-parse --short HEAD)
+      git switch -q main; c C; c D
+      git switch -q feature && git rebase -q main
+      echo "F2 was $old, now $(git rev-parse --short HEAD) (new id: it has a new parent)"
+      git log --oneline --graph --all
+      ```
+
+      ```steps
+      1. During a rebase conflict, fix the files and `git add` them.
+      2. `git rebase --continue` moves to the next commit; `--skip` drops the current one.
+      3. `git rebase --abort` restores the branch exactly as before.
+      4. `git pull --rebase` (or `pull.rebase=true`) rebases your local commits on top of the remote's.
+      ```
+
+      ```example
+      **Linear history projects.** The Linux kernel accepts merges, but many companies (and projects like Git itself
+      for contributor patches) prefer rebased, linear branches: `git log` reads like a story and `git bisect` steps
+      through one commit at a time. GitHub's "Rebase and merge" button and merge queues do the replay for you on the
+      server.
+      ```
+
+      ```check
+      Q: Why is rebasing main (shared by your whole team) dangerous?
+      - Rebase is slow
+      * It rewrites commit ids others already have, forcing everyone to repair their history
+      - It deletes files
+      - It can't be undone
+      > The golden rule.
+      ```
+
+    quiz:
+      - q: "Rebase replays commits and gives them..."
+        options: ["The same ids", "New ids", "No ids", "Tag names"]
+        answer: 1
+        explain: "New parents → new ids."
+      - q: "The golden rule of rebasing..."
+        options: ["Always rebase main", "Don't rebase commits others have based work on", "Rebase daily", "Never rebase"]
+        answer: 1
+        explain: "Shared history."
+      - q: "A benefit of rebase over merge..."
+        options: ["Preserves exact history", "Linear, easy-to-read history", "Fewer conflicts always", "No new ids"]
+        answer: 1
+        explain: "Linear."
+      - q: "During a rebase conflict, after fixing files you run..."
+        options: ["git commit", "git add + git rebase --continue", "git merge", "git push"]
+        answer: 1
+        explain: "Continue."
+      - q: "`git rebase --abort` ..."
+        options: ["Skips a commit", "Restores the branch to its pre-rebase state", "Pushes", "Deletes the branch"]
+        answer: 1
+        explain: "Escape hatch."
+      - q: "`git pull --rebase` ..."
+        options: ["Merges", "Rebases local commits on top of fetched commits", "Force-pushes", "Clones"]
+        answer: 1
+        explain: "No merge bubbles."
+      - q: "Merge preserves..."
+        options: ["A linear story", "History as it actually happened", "Nothing", "Only the last commit"]
+        answer: 1
+        explain: "True topology."
+      - q: "`git rebase --onto new old` ..."
+        options: ["Merges", "Moves commits after old onto new", "Deletes old", "Tags"]
+        answer: 1
+        explain: "Transplant."
+      - q: "Rebasing your own PR branch onto main before review is..."
+        options: ["Forbidden", "Common and fine (others don't build on it)", "Impossible", "Dangerous always"]
+        answer: 1
+        explain: "Your branch."
+      - q: "After rebasing a pushed branch, pushing requires..."
+        options: ["Nothing", "A force-push (preferably --force-with-lease)", "A merge", "A new remote"]
+        answer: 1
+        explain: "History changed."
+
+  - slug: interactive
+    title: "Interactive Rebase: squash, fixup, reword, drop"
+    summary: The rebase todo list, squashing WIP commits, fixup! commits with --autosquash, rewording, reordering and dropping.
+    minutes: 22
+    content: |
+      # Interactive rebase ✂️
+
+      ```definition
+      `git rebase -i <base>` opens a **todo list** of commits after `<base>`. Change each line's verb: **pick**
+      (keep), **reword** (edit message), **squash** (meld into previous, combine messages), **fixup** (meld, discard
+      message), **drop** (remove), **edit** (stop to amend); reorder lines to reorder commits. `git commit
+      --fixup=<sha>` creates a `fixup! …` commit that `git rebase -i --autosquash` moves and melds automatically.
+      ```
+
+      ```bash-run
+      git init -q i && cd i
+      c() { echo "$2" >> "$1"; git add .; git commit -qm "$3"; }
+      c README.md "# shop" "init"
+      c cart.py "def total(): pass" "feat: cart total"
+      c api.py "routes" "feat: api routes"
+      c cart.py "# typo fixed" "wip"
+      target=$(git log --format=%h --grep='^feat: cart total$')
+      echo "def test_total(): ..." > test_cart.py && git add . && git commit -q --fixup="$target"   # forgot the test
+      echo "--- before ---"; git log --oneline
+      # Non-interactive: accept the todo list as generated (fixup! lines already moved by --autosquash)
+      GIT_SEQUENCE_EDITOR=: git rebase -q -i --autosquash HEAD~4
+      echo "--- after autosquash ---"; git log --oneline
+      echo "--- squash the last 2 commits into one ---"
+      git reset -q --soft HEAD~2 && git commit -qm "feat: api routes and cart cleanup" && git log --oneline
+      ```
+
+      ```example
+      **Review-friendly PRs.** On teams that review commit-by-commit (Git, Linux, many fintechs), you push "fixup!"
+      commits in response to review comments so reviewers see exactly what changed, then run
+      `git rebase -i --autosquash` before merge so `main` gets clean commits. Tools like `git absorb` even create the
+      fixup commits for you by finding which commit each staged hunk belongs to.
+      ```
+
+      ```recognize
+      `GIT_SEQUENCE_EDITOR=:` replaces the editor with the no-op `:` command — a handy trick for scripting
+      `rebase -i --autosquash` in CI or tools without opening an editor.
+      ```
+
+      ```check
+      Q: Which rebase verb melds a commit into the previous one and throws away its message?
+      - squash
+      * fixup
+      - reword
+      - drop
+      > squash combines messages; fixup discards.
+      ```
+
+    quiz:
+      - q: "`pick` in the todo list means..."
+        options: ["Delete", "Keep the commit as is", "Edit message", "Squash"]
+        answer: 1
+        explain: "Default."
+      - q: "`squash` ..."
+        options: ["Deletes the commit", "Melds into previous and combines messages", "Discards message", "Reorders"]
+        answer: 1
+        explain: "Combine."
+      - q: "`fixup` ..."
+        options: ["Melds into previous and discards this message", "Creates a branch", "Pushes", "Rewords"]
+        answer: 0
+        explain: "Silent meld."
+      - q: "`reword` lets you..."
+        options: ["Change file content", "Change only the commit message", "Drop the commit", "Merge"]
+        answer: 1
+        explain: "Message only."
+      - q: "`drop` ..."
+        options: ["Keeps the commit", "Removes the commit from history", "Squashes", "Tags"]
+        answer: 1
+        explain: "Delete."
+      - q: "`git commit --fixup=abc123` creates..."
+        options: ["A merge", "A commit titled 'fixup! <subject of abc123>'", "A tag", "A branch"]
+        answer: 1
+        explain: "Marker for autosquash."
+      - q: "`--autosquash` ..."
+        options: ["Squashes everything", "Moves fixup!/squash! commits next to their targets and marks them", "Pushes", "Aborts"]
+        answer: 1
+        explain: "Automatic placement."
+      - q: "Reordering lines in the todo list..."
+        options: ["Does nothing", "Reorders the commits", "Deletes them", "Duplicates them"]
+        answer: 1
+        explain: "Order = history."
+      - q: "An easy way to squash the last 3 commits non-interactively..."
+        options: ["git merge -3", "git reset --soft HEAD~3 && git commit", "git revert HEAD~3", "git stash"]
+        answer: 1
+        explain: "Soft reset + commit."
+      - q: "`GIT_SEQUENCE_EDITOR=:` ..."
+        options: ["Breaks rebase", "Accepts the generated todo list without opening an editor", "Sets vim", "Deletes the todo"]
+        answer: 1
+        explain: "Scripted rebases."
+
+  - slug: cherry-pick
+    title: "Cherry-pick & Backports"
+    summary: Copying commits between branches, -x provenance, ranges, conflicts, and backporting fixes to release branches.
+    minutes: 14
+    content: |
+      # Cherry-pick & backports 🍒
+
+      ```definition
+      `git cherry-pick <sha>` applies the **changes** of an existing commit as a **new commit** on the current branch.
+      `-x` appends "(cherry picked from commit …)" for provenance; `A..B` picks a range; `--no-commit` stages without
+      committing. Classic use: **backport** a fix from `main` to a supported `release/x.y` branch.
+      ```
+
+      ```bash-run
+      git init -q cp && cd cp
+      echo "v1" > app.txt && git add . && git commit -qm "release 1.0"
+      git branch release/1.x
+      echo "feature" > feature.txt && git add . && git commit -qm "feat: big new feature"
+      echo "v1-patched" > app.txt && git commit -qam "fix(security): escape HTML in comments"
+      fix=$(git rev-parse HEAD)
+      git switch -q release/1.x
+      git cherry-pick -x "$fix" >/dev/null
+      git log -1 --format='%s%n%b'
+      ls
+      ```
+
+      ```example
+      **Backports at scale.** Python, Kubernetes and Node.js maintain several release branches at once. Security fixes
+      land on `main` first, then bots (Kubernetes' cherry-pick robot, CPython's `miss-islington`) open cherry-pick PRs
+      to each supported branch — `-x` lines let anyone trace a release fix back to the original commit.
+      ```
+
+      ```check
+      Q: Release 2.3 is in production and a fix just merged to main. How do you ship only the fix in 2.3.1?
+      - Merge main into release/2.3
+      * Cherry-pick the fix commit onto release/2.3
+      - Rebase release/2.3 onto main
+      - Revert main
+      > Merging main would bring every unreleased feature too.
+      ```
+
+    quiz:
+      - q: "`git cherry-pick <sha>` ..."
+        options: ["Moves a branch", "Applies that commit's changes as a new commit here", "Deletes the commit", "Merges branches"]
+        answer: 1
+        explain: "Copy a change."
+      - q: "The cherry-picked commit has..."
+        options: ["The same id", "A new id", "No id", "The parent's id"]
+        answer: 1
+        explain: "New parent."
+      - q: "`-x` adds..."
+        options: ["Extra files", "A '(cherry picked from commit …)' line", "Signing", "A tag"]
+        answer: 1
+        explain: "Provenance."
+      - q: "A backport is..."
+        options: ["Deleting old code", "Applying a fix to an older supported release branch", "A new port number", "A revert"]
+        answer: 1
+        explain: "Release maintenance."
+      - q: "Why not merge main into a release branch for one fix?"
+        options: ["Impossible", "It brings unreleased features too", "It's slower", "It deletes tags"]
+        answer: 1
+        explain: "Only the fix."
+      - q: "`git cherry-pick A..B` picks..."
+        options: ["Only A", "Commits after A up to B", "All commits", "Only merges"]
+        answer: 1
+        explain: "Range (A excluded)."
+      - q: "On a cherry-pick conflict you..."
+        options: ["Lose work", "Resolve, git add, git cherry-pick --continue", "Must reclone", "Push"]
+        answer: 1
+        explain: "Same flow as rebase."
+      - q: "`--no-commit` ..."
+        options: ["Aborts", "Applies changes to the index without committing", "Pushes", "Tags"]
+        answer: 1
+        explain: "Combine several picks."
+      - q: "CPython's miss-islington bot..."
+        options: ["Runs tests", "Opens backport (cherry-pick) PRs", "Signs releases", "Closes issues"]
+        answer: 1
+        explain: "Automated backports."
+      - q: "Cherry-picking a merge commit needs..."
+        options: ["Nothing", "-m <parent-number>", "--hard", "A tag"]
+        answer: 1
+        explain: "Choose mainline."
+
+  - slug: reflog
+    title: "The Reflog: Git's Undo History"
+    summary: How the reflog records every HEAD and branch move, recovering after a bad reset, a botched rebase or a deleted branch, and expiry.
+    minutes: 18
+    content: |
+      # The reflog — your safety net 🪂
+
+      ```definition
+      The **reflog** is a local log of every position HEAD (and each branch) has pointed to: commits, resets,
+      rebases, checkouts, merges. `git reflog` shows `HEAD@{n}` entries; `git reset --hard HEAD@{2}` or
+      `git branch rescue <sha>` brings work back. Entries expire after ~90 days (30 for unreachable commits) and are
+      **local only** — they're never pushed.
+      ```
+
+      ```bash-run
+      git init -q rl && cd rl
+      c() { echo "$1" > "$1"; git add .; git commit -qm "$1"; }
+      c one; c two; c three
+      git reset -q --hard HEAD~2               # 😱 "lost" two commits
+      echo "--- after the bad reset ---"; git log --oneline
+      echo "--- reflog ---"; git reflog -n 4
+      git reset -q --hard 'HEAD@{1}'           # back to before the reset
+      echo "--- recovered ---"; git log --oneline
+      echo "--- a deleted branch ---"
+      git switch -qc experiment; c idea; git switch -q main; git branch -q -D experiment
+      tip=$(git reflog --format='%H %gs' | awk '/moving from experiment to/{getline; print $1; exit}')
+      git branch experiment "$tip" && git log --oneline -1 experiment
+      ```
+
+      ```example
+      **"I lost a day of work" → "no you didn't".** Support threads on Stack Overflow with the highest votes are about
+      exactly this: a mistaken `reset --hard`, a rebase gone wrong, a deleted branch. As long as the work was
+      **committed** at some point, the reflog almost always has it. Senior engineers commit early and often (even WIP)
+      precisely because commits are recoverable and uncommitted edits are not.
+      ```
+
+      ```check
+      Q: You rebased and the result is a mess. What's the quickest way back?
+      - Re-clone the repository
+      * git reflog to find the pre-rebase entry, then git reset --hard HEAD@{n} (or ORIG_HEAD)
+      - git revert everything
+      - Delete .git
+      > The reflog records the position before the rebase.
+      ```
+
+    quiz:
+      - q: "The reflog records..."
+        options: ["Remote pushes", "Every position HEAD and branches pointed to locally", "Only merges", "File contents"]
+        answer: 1
+        explain: "Local movement log."
+      - q: "Is the reflog pushed to the remote?"
+        options: ["Yes", "No, it's local only", "Only with --all", "Only tags"]
+        answer: 1
+        explain: "Local."
+      - q: "`HEAD@{2}` means..."
+        options: ["2 commits back", "Where HEAD was 2 moves ago", "The second branch", "A tag"]
+        answer: 1
+        explain: "Reflog position."
+      - q: "After an accidental `reset --hard HEAD~3`, recover with..."
+        options: ["git revert", "git reset --hard HEAD@{1}", "git stash pop", "Nothing possible"]
+        answer: 1
+        explain: "Previous position."
+      - q: "`ORIG_HEAD` is set by..."
+        options: ["Clone", "Dangerous operations like reset, rebase and merge (the previous HEAD)", "Push", "Fetch"]
+        answer: 1
+        explain: "Quick undo."
+      - q: "Can the reflog recover never-committed edits?"
+        options: ["Yes", "No — only committed states", "Sometimes", "With --force"]
+        answer: 1
+        explain: "Commit early."
+      - q: "Unreachable reflog entries expire after about..."
+        options: ["1 day", "30 days by default", "Never", "1 year"]
+        answer: 1
+        explain: "gc.reflogExpireUnreachable."
+      - q: "To restore a deleted branch..."
+        options: ["Impossible", "Find its last commit in the reflog and git branch name <sha>", "git revert", "git clone"]
+        answer: 1
+        explain: "Recreate the pointer."
+      - q: "`git reflog --format='%H %gs'` shows..."
+        options: ["Authors", "Commit id and the reflog subject (what moved HEAD)", "Diffs", "Tags"]
+        answer: 1
+        explain: "Scriptable reflog."
+      - q: "Why do seniors 'commit early and often'?"
+        options: ["Vanity", "Committed work is recoverable; uncommitted work isn't", "Faster CI", "Required"]
+        answer: 1
+        explain: "Safety net."
+
+  - slug: force-push-purge
+    title: "Force-Push Safely & Purging Secrets"
+    summary: --force vs --force-with-lease, when rewriting shared history is unavoidable, git filter-repo, BFG, and why rotation comes first.
+    minutes: 16
+    content: |
+      # Force-push safely & purge secrets 🧯
+
+      ```definition
+      After rewriting a pushed branch you must force-push. `--force` overwrites the remote **blindly** — destroying
+      any commits a teammate pushed meanwhile. **`--force-with-lease`** only overwrites if the remote is still where
+      you last saw it, otherwise it refuses. To remove a secret or giant file from **all** history, use
+      **`git filter-repo`** (recommended by the Git project; replaces the old `filter-branch`) or BFG — then everyone
+      must re-clone, and the secret must already be **rotated**.
+      ```
+
+      ```bash-run
+      git init -q --bare remote.git
+      git clone -q remote.git ada 2>/dev/null && cd ada
+      echo v1 > f && git add . && git commit -qm "v1" && git push -q origin HEAD:main
+      cd .. && git clone -q -b main remote.git grace && cd grace
+      echo "grace's work" > g && git add . && git commit -qm "grace: important" && git push -q origin main
+      cd ../ada && git commit -q --amend -m "v1 (reworded)"
+      echo "--- ada tries --force-with-lease (her view of origin/main is stale) ---"
+      git push --force-with-lease origin HEAD:main 2>&1 | grep -E 'rejected|stale' || true
+      echo "--- remote still has grace's commit ---"
+      git --git-dir=../remote.git log --oneline main
+      ```
+
+      ```example
+      **Rotate first, rewrite second.** When Uber's 2016 breach was traced to AWS credentials in a private GitHub
+      repo, the lesson the industry took was: a leaked secret is compromised the moment it's pushed. GitHub's own
+      guidance is to **revoke/rotate** the credential first; purging history with filter-repo is cleanup, and forks,
+      clones, CI caches and PR refs may still hold the old commits.
+      ```
+
+      ```recognize
+      Teach your muscle memory `git push --force-with-lease` (alias it as `git pushf`). Protect `main` on the server so
+      force-pushes are rejected outright.
+      ```
+
+      ```check
+      Q: Your teammate pushed to the PR branch while you were rebasing it. Which push protects their commit?
+      - git push --force
+      * git push --force-with-lease
+      - git push --all
+      - git push --tags
+      > The lease check fails because the remote moved.
+      ```
+
+    quiz:
+      - q: "`git push --force` ..."
+        options: ["Checks the remote first", "Overwrites the remote branch unconditionally", "Merges", "Fails always"]
+        answer: 1
+        explain: "Blind overwrite."
+      - q: "`--force-with-lease` overwrites only if..."
+        options: ["You're admin", "The remote is still at the commit you last fetched", "The branch is main", "Always"]
+        answer: 1
+        explain: "Safety check."
+      - q: "The Git project recommends which tool for rewriting whole history?"
+        options: ["filter-branch", "git filter-repo", "git stash", "git gc"]
+        answer: 1
+        explain: "Fast and safe."
+      - q: "After leaking a secret, the FIRST step is..."
+        options: ["filter-repo", "Rotate/revoke the secret", "Force-push", "Delete the repo"]
+        answer: 1
+        explain: "Assume compromised."
+      - q: "After a history purge, collaborators should..."
+        options: ["Pull normally", "Re-clone (or hard reset carefully)", "Do nothing", "Revert"]
+        answer: 1
+        explain: "Old commits linger otherwise."
+      - q: "BFG Repo-Cleaner is used to..."
+        options: ["Speed CI", "Remove large files/secrets from history", "Sign commits", "Merge"]
+        answer: 1
+        explain: "Alternative to filter-repo."
+      - q: "Why might a purged secret still be exposed?"
+        options: ["It can't", "Forks, clones, caches and PR refs may keep old commits", "Git restores it", "GitHub logs"]
+        answer: 1
+        explain: "Copies everywhere."
+      - q: "Protecting main on the server can..."
+        options: ["Speed pushes", "Reject force-pushes", "Delete branches", "Encrypt"]
+        answer: 1
+        explain: "Branch protection."
+      - q: "A bare repository (`--bare`) has..."
+        options: ["A working tree", "No working tree — just the .git contents (used as a remote)", "No objects", "No refs"]
+        answer: 1
+        explain: "Server-style repo."
+      - q: "When is force-pushing generally acceptable?"
+        options: ["On main anytime", "On your own feature/PR branch after rebasing", "Never", "On tags only"]
+        answer: 1
+        explain: "Your branch, with lease."
+
+project:
+  title: "History Surgeon"
+  summary: Write rewrite.sh — squash, autosquash a fixup, reword, drop a commit and recover deleted branches from the reflog.
+  deliverable: Upload `rewrite.sh`.
+  entrypoint: rewrite.sh
+  pass_mark: 70
+  starter: |
+    #!/usr/bin/env bash
+    # rewrite.sh — history surgery helpers. Usage: rewrite.sh <command> <dir> [args]
+    # No editor may open: every command must run non-interactively.
+    #
+    #   squash <dir> <n> <message>   Combine the last <n> commits (n >= 2) into one commit with <message>.
+    #                                If n < 2 or the branch has fewer than n+1 commits: exit 1, nothing changes.
+    #   fixup <dir> <sha>            Fold the currently STAGED changes into commit <sha> (which is not the root
+    #                                commit) and replay the later commits on top. Commit count stays the same.
+    #   reword <dir> <message>       Change the last commit's message; content stays identical.
+    #   drop <dir> <sha>             Remove commit <sha> from the current branch; later commits are kept.
+    #   recover <dir> <branch>       Recreate a deleted <branch> at the commit it pointed to when HEAD last moved
+    #                                away from it (use the HEAD reflog). Print "recovered <branch> at <7-char sha>".
+    #                                Not found: "error: no reflog entry for <branch>" on stderr, exit 1.
+    set -euo pipefail
+
+    echo "TODO" >&2
+    exit 1
+  brief: |
+    ## 🩺 The mission
+
+    Script the history surgery you'd otherwise do by hand in an interactive rebase:
+
+    ```bash
+    ./rewrite.sh squash . 3 "feat: checkout flow"      # three WIP commits → one
+    git add tests/ && ./rewrite.sh fixup . 3f9a1c2     # amend an OLDER commit
+    ./rewrite.sh reword . "fix(api): handle 429 retries"
+    ./rewrite.sh drop . 8c1e2aa                        # remove a bad commit
+    ./rewrite.sh recover . experiment                  # recovered experiment at 5b7d901
+    ```
+
+    Hidden tests check messages, trees and ancestry with Git. Nothing may open an editor (the grader has no
+    terminal). Pass mark **70**.
+  criteria:
+    - id: squash
+      title: "squash the last n commits"
+      type: unit
+      category: Rewrite
+      points: 20
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "rewrite.sh"
+        def run(*a): return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        def git(repo, *a): return subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()
+        def c(repo, n): (repo / n).write_text(n); git(repo, "add", "."); git(repo, "commit", "-qm", f"wip {n}")
+        def test_squash(tmp_path):
+            repo = tmp_path / "r"; repo.mkdir(); git(repo, "init", "-q", "-b", "main")
+            for n in "abcd": c(repo, n)
+            tree = git(repo, "rev-parse", "HEAD^{tree}")
+            r = run("squash", str(repo), "3", "feat: b, c and d")
+            assert r.returncode == 0, r.stderr
+            assert git(repo, "log", "--format=%s").splitlines() == ["feat: b, c and d", "wip a"]
+            assert git(repo, "rev-parse", "HEAD^{tree}") == tree
+            assert git(repo, "status", "--porcelain") == ""
+        def test_squash_invalid(tmp_path):
+            repo = tmp_path / "r"; repo.mkdir(); git(repo, "init", "-q", "-b", "main")
+            for n in "ab": c(repo, n)
+            head = git(repo, "rev-parse", "HEAD")
+            assert run("squash", str(repo), "1", "x").returncode == 1
+            assert run("squash", str(repo), "2", "x").returncode == 1
+            assert git(repo, "rev-parse", "HEAD") == head
+    - id: fixup
+      title: "fixup an older commit with autosquash"
+      type: unit
+      category: Rewrite
+      points: 25
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "rewrite.sh"
+        def run(*a): return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL, env={**os.environ, "EDITOR": "false", "GIT_EDITOR": "false"})
+        def git(repo, *a): return subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()
+        def test_fixup(tmp_path):
+            repo = tmp_path / "r"; repo.mkdir(); git(repo, "init", "-q", "-b", "main")
+            (repo / "README.md").write_text("r"); git(repo, "add", "."); git(repo, "commit", "-qm", "init")
+            (repo / "cart.py").write_text("def total(): ...\n"); git(repo, "add", "."); git(repo, "commit", "-qm", "feat: cart")
+            target = git(repo, "rev-parse", "HEAD")
+            (repo / "api.py").write_text("routes\n"); git(repo, "add", "."); git(repo, "commit", "-qm", "feat: api")
+            (repo / "test_cart.py").write_text("def test(): ...\n"); git(repo, "add", "test_cart.py")
+            r = run("fixup", str(repo), target)
+            assert r.returncode == 0, r.stderr
+            assert git(repo, "log", "--format=%s").splitlines() == ["feat: api", "feat: cart", "init"]
+            assert sorted(git(repo, "ls-tree", "--name-only", "HEAD~1").split()) == ["README.md", "cart.py", "test_cart.py"]
+            assert git(repo, "status", "--porcelain") == ""
+    - id: reword-drop
+      title: "reword and drop"
+      type: unit
+      category: Rewrite
+      points: 25
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "rewrite.sh"
+        def run(*a): return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL, env={**os.environ, "EDITOR": "false", "GIT_EDITOR": "false"})
+        def git(repo, *a): return subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()
+        def build(tmp_path):
+            repo = tmp_path / "r"; repo.mkdir(); git(repo, "init", "-q", "-b", "main")
+            for n in ("a", "bad", "c", "d"):
+                (repo / n).write_text(n); git(repo, "add", "."); git(repo, "commit", "-qm", f"add {n}")
+            return repo
+        def test_reword(tmp_path):
+            repo = build(tmp_path); tree = git(repo, "rev-parse", "HEAD^{tree}")
+            assert run("reword", str(repo), "feat: add d properly").returncode == 0
+            assert git(repo, "log", "-1", "--format=%s") == "feat: add d properly"
+            assert git(repo, "rev-parse", "HEAD^{tree}") == tree
+            assert git(repo, "rev-list", "--count", "HEAD") == "4"
+        def test_drop(tmp_path):
+            repo = build(tmp_path); bad = git(repo, "rev-parse", "HEAD~2")
+            r = run("drop", str(repo), bad)
+            assert r.returncode == 0, r.stderr
+            assert git(repo, "log", "--format=%s").splitlines() == ["add d", "add c", "add a"]
+            assert git(repo, "ls-tree", "--name-only", "HEAD").split() == ["a", "c", "d"]
+            assert git(repo, "branch", "--show-current") == "main"
+    - id: recover
+      title: "recover a deleted branch from the reflog"
+      type: unit
+      category: Recovery
+      points: 30
+      tests: |
+        import os, pathlib, subprocess
+        SCRIPT = pathlib.Path(os.environ["PYTHONPATH"]) / "rewrite.sh"
+        def run(*a): return subprocess.run(["bash", str(SCRIPT), *a], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        def git(repo, *a): return subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()
+        def c(repo, n): (repo / n).write_text(n); git(repo, "add", "."); git(repo, "commit", "-qm", n)
+        def test_recover(tmp_path):
+            repo = tmp_path / "r"; repo.mkdir(); git(repo, "init", "-q", "-b", "main"); c(repo, "base")
+            git(repo, "switch", "-qc", "experiment"); c(repo, "idea1")
+            git(repo, "switch", "-q", "main"); c(repo, "m1")
+            git(repo, "switch", "-q", "experiment"); c(repo, "idea2"); tip = git(repo, "rev-parse", "HEAD")
+            git(repo, "switch", "-q", "main"); c(repo, "m2")
+            git(repo, "switch", "-qc", "other"); git(repo, "switch", "-q", "main")
+            git(repo, "branch", "-q", "-D", "experiment")
+            r = run("recover", str(repo), "experiment")
+            assert r.returncode == 0, r.stderr
+            assert r.stdout.strip() == f"recovered experiment at {tip[:7]}"
+            assert git(repo, "rev-parse", "experiment") == tip
+        def test_missing(tmp_path):
+            repo = tmp_path / "r"; repo.mkdir(); git(repo, "init", "-q", "-b", "main"); c(repo, "base")
+            r = run("recover", str(repo), "never-existed")
+            assert r.returncode == 1 and "no reflog entry for never-existed" in r.stderr

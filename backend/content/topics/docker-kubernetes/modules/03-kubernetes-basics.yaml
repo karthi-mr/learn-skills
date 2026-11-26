@@ -1,0 +1,509 @@
+slug: kubernetes-basics
+title: "Kubernetes Fundamentals"
+subtitle: Why orchestration and how a cluster works (control plane, etcd, scheduler, kubelet), Pods and kubectl, Deployments, ReplicaSets and rolling updates, and Services, DNS and Ingress
+icon: cloud
+color: "#326ce5"
+description: >
+  Running one container is easy; running hundreds across many machines — restarting failures, rolling out new
+  versions without downtime, routing traffic — is what Kubernetes does. Learn the architecture, the core objects
+  you'll use every day, and the declarative "desired state" model that makes Kubernetes self-healing.
+outcomes:
+  - Explain what an orchestrator does and the main cluster components
+  - Create and inspect Pods with kubectl and YAML manifests
+  - Run apps with Deployments, scale them, roll out and roll back versions
+  - Expose apps with Services (ClusterIP, NodePort, LoadBalancer), DNS and Ingress
+
+sections:
+  - slug: architecture
+    title: "Why Orchestration & Cluster Architecture"
+    summary: What Kubernetes automates, desired state and reconciliation loops, control plane (API server, etcd, scheduler, controllers) and nodes (kubelet, runtime, kube-proxy).
+    minutes: 16
+    content: |
+      # Why Kubernetes? ☸️
+
+      ```definition
+      **Kubernetes (K8s)** is a container **orchestrator**: you declare the **desired state** ("3 copies of api:1.4,
+      reachable at `api`"), and controllers continuously **reconcile** the actual state toward it — scheduling
+      containers onto machines, restarting crashed ones, replacing failed nodes, rolling out new versions and routing
+      traffic. You describe *what*, Kubernetes works out *how*.
+      ```
+
+      ```diagram
+      flowchart LR
+        U["kubectl / CI / GitOps"] --> API["API server"]
+        subgraph CP["Control plane"]
+          API <--> E[("etcd<br/>cluster state")]
+          S["Scheduler"] --> API
+          C["Controller manager"] --> API
+        end
+        subgraph N1["Worker node"]
+          K1["kubelet"] --> R1["containerd"] --> P1["Pods"]
+          KP1["kube-proxy / CNI"]
+        end
+        subgraph N2["Worker node"]
+          K2["kubelet"] --> R2["containerd"] --> P2["Pods"]
+        end
+        API --> K1
+        API --> K2
+      ```
+
+      | Component | Job |
+      |---|---|
+      | **API server** | the front door — every change goes through it |
+      | **etcd** | key-value store holding the cluster's desired and current state |
+      | **scheduler** | picks a node for each new Pod (resources, constraints) |
+      | **controller manager** | reconciliation loops (Deployments, ReplicaSets, nodes…) |
+      | **kubelet** | agent on each node; starts/stops containers via the runtime |
+      | **kube-proxy / CNI** | Service routing and Pod networking |
+
+      ```example
+      **From Google's Borg to everyone.** Google ran billions of containers a week on its internal system **Borg**.
+      In 2014 Google open-sourced **Kubernetes**, inspired by Borg; v1.0 shipped in 2015 and it became the first
+      CNCF project. When **Pokémon GO** launched in 2016 on Google Kubernetes Engine, traffic hit about 50× the
+      planned target — and the game scaled by adding capacity to the cluster rather than rewriting the platform.
+      ```
+
+      ```check
+      Q: A node dies and takes two Pods of a 3-replica Deployment with it. What happens?
+      - Nothing until an engineer notices
+      * Controllers see 1 running vs 3 desired and the scheduler places 2 new Pods on healthy nodes
+      - The Deployment is deleted
+      - etcd restarts the node
+      > Reconciliation toward desired state.
+      ```
+
+    quiz:
+      - q: "Kubernetes is primarily..."
+        options: ["A container image format", "A container orchestrator", "A programming language", "A registry"]
+        answer: 1
+        explain: "Runs containers across machines."
+      - q: "'Desired state' means..."
+        options: ["What the app wants to eat", "You declare what should run; controllers make reality match", "A backup", "A log level"]
+        answer: 1
+        explain: "Declarative model."
+      - q: "etcd stores..."
+        options: ["Container images", "The cluster's state (objects and their status)", "Logs", "Metrics"]
+        answer: 1
+        explain: "Source of truth."
+      - q: "The scheduler..."
+        options: ["Runs cron jobs only", "Chooses which node runs each new Pod", "Builds images", "Stores secrets"]
+        answer: 1
+        explain: "Placement."
+      - q: "The kubelet runs..."
+        options: ["Only on the control plane", "On every node, starting and monitoring containers", "In the browser", "In etcd"]
+        answer: 1
+        explain: "Node agent."
+      - q: "All kubectl commands talk to..."
+        options: ["etcd directly", "The API server", "The kubelet directly", "Docker Hub"]
+        answer: 1
+        explain: "Front door."
+      - q: "Kubernetes was inspired by Google's internal system..."
+        options: ["Spanner", "Borg", "Colossus", "Dremel"]
+        answer: 1
+        explain: "Borg."
+      - q: "Kubernetes was open-sourced in..."
+        options: ["2010", "2014", "2018", "2021"]
+        answer: 1
+        explain: "v1.0 in 2015."
+      - q: "Reconciliation loops are run by..."
+        options: ["Controllers", "Images", "Volumes", "Ingress"]
+        answer: 0
+        explain: "Controller manager."
+      - q: "A common short name for Kubernetes is..."
+        options: ["KBS", "K8s", "Kube9", "KS"]
+        answer: 1
+        explain: "8 letters between K and s."
+
+  - slug: pods-kubectl
+    title: "Pods, YAML Manifests & kubectl"
+    summary: Pods as the smallest unit, multi-container pods and sidecars, labels, namespaces, the anatomy of a manifest, and essential kubectl commands.
+    minutes: 16
+    content: |
+      # Pods & kubectl 🫛
+
+      ```definition
+      A **Pod** is the smallest deployable unit: one or more containers that share a network namespace (same IP,
+      talk over `localhost`) and can share volumes. Usually one app container per Pod, sometimes plus a **sidecar**
+      (log shipper, proxy). Pods are **ephemeral** — you rarely create them directly; controllers like Deployments do.
+      Every object has `apiVersion`, `kind`, `metadata` (name, namespace, **labels**) and `spec`.
+      ```
+
+      ```yaml
+      apiVersion: v1
+      kind: Pod
+      metadata:
+        name: hello
+        namespace: default
+        labels: { app: hello, team: payments }
+      spec:
+        containers:
+          - name: web
+            image: nginx:1.27
+            ports: [{ containerPort: 80 }]
+      ```
+
+      ```bash
+      kubectl apply -f hello.yaml           # create or update (declarative)
+      kubectl get pods -o wide               # list with node and IP
+      kubectl describe pod hello             # details + Events (scheduling, pulls, crashes)
+      kubectl logs hello -f                  # container logs
+      kubectl exec -it hello -- sh           # shell inside
+      kubectl port-forward pod/hello 8080:80 # reach it from your laptop
+      kubectl get pods -l team=payments      # select by label
+      kubectl delete -f hello.yaml
+      ```
+
+      ```example
+      **Labels are how everything connects.** At companies running thousands of workloads, labels like
+      `app`, `team`, `env` and `cost-center` let a Service find its Pods, let dashboards group metrics, and let finance
+      split the cloud bill per team. A typo in a label is one of the most common reasons "the Service has no
+      endpoints".
+      ```
+
+      ```check
+      Q: Two containers in the same Pod need to talk. Which address works?
+      * localhost:<port>
+      - the other container's name
+      - the node's IP only
+      - they can't
+      > Shared network namespace.
+      ```
+
+    quiz:
+      - q: "The smallest deployable unit in Kubernetes is..."
+        options: ["A container", "A Pod", "A node", "A Deployment"]
+        answer: 1
+        explain: "Pod wraps containers."
+      - q: "Containers in one Pod share..."
+        options: ["Nothing", "Network namespace (IP) and can share volumes", "Images", "Nodes in different zones"]
+        answer: 1
+        explain: "localhost between them."
+      - q: "A sidecar is..."
+        options: ["A backup node", "A helper container in the same Pod (e.g. log shipper, proxy)", "A Service type", "A namespace"]
+        answer: 1
+        explain: "Pattern."
+      - q: "`kubectl apply -f file.yaml` ..."
+        options: ["Only deletes", "Creates or updates objects to match the file", "Builds an image", "Opens a shell"]
+        answer: 1
+        explain: "Declarative."
+      - q: "`kubectl describe pod x` is great for..."
+        options: ["Editing code", "Seeing details and Events like scheduling and image pull errors", "Deleting", "Scaling"]
+        answer: 1
+        explain: "Debugging."
+      - q: "Labels are used to..."
+        options: ["Encrypt Pods", "Select and group objects (Services, queries, dashboards)", "Name images", "Set CPU"]
+        answer: 1
+        explain: "Selectors."
+      - q: "`kubectl port-forward pod/hello 8080:80` ..."
+        options: ["Publishes to the internet", "Tunnels laptop port 8080 to the Pod's port 80", "Changes the container port", "Creates a Service"]
+        answer: 1
+        explain: "Local access."
+      - q: "Namespaces are used to..."
+        options: ["Store images", "Divide a cluster into logical groups (teams, environments)", "Run nodes", "Encrypt"]
+        answer: 1
+        explain: "Scoping."
+      - q: "Why don't you usually create bare Pods?"
+        options: ["They're illegal", "Nothing recreates them if they die — use a controller like a Deployment", "They can't run", "They have no IP"]
+        answer: 1
+        explain: "No self-healing."
+      - q: "Every manifest has `apiVersion`, `kind`, `metadata` and..."
+        options: ["image", "spec", "build", "volume"]
+        answer: 1
+        explain: "Desired state."
+
+  - slug: deployments
+    title: "Deployments, ReplicaSets & Rolling Updates"
+    summary: Replicas and self-healing, how Deployments manage ReplicaSets, scaling, rolling update settings (maxSurge/maxUnavailable), rollout status and rollback.
+    minutes: 17
+    content: |
+      # Deployments & rolling updates 🚀
+
+      ```definition
+      A **Deployment** declares *how many replicas of which Pod template* should run. It manages **ReplicaSets**
+      (one per template version), which keep the replica count. Changing the template (e.g. the image) triggers a
+      **rolling update**: new Pods start while old ones are removed gradually, governed by `maxSurge` (extra Pods
+      allowed) and `maxUnavailable` (Pods allowed to be down).
+      ```
+
+      ```yaml
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: { name: api }
+      spec:
+        replicas: 3
+        selector: { matchLabels: { app: api } }
+        strategy:
+          rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }     # never fewer than 3 ready Pods
+        template:
+          metadata: { labels: { app: api } }
+          spec:
+            containers:
+              - name: api
+                image: ghcr.io/acme/api:1.4.0
+      ```
+
+      ```bash
+      kubectl scale deployment/api --replicas=5
+      kubectl set image deployment/api api=ghcr.io/acme/api:1.5.0   # (or edit YAML + apply)
+      kubectl rollout status deployment/api
+      kubectl rollout history deployment/api
+      kubectl rollout undo deployment/api                           # back to the previous ReplicaSet
+      ```
+
+      ```example
+      **Zero-downtime deploys, many times a day.** Teams deploying frequently rely on rolling updates plus readiness
+      probes (Module 5): a new Pod only receives traffic once it reports ready, and the old one is removed only then.
+      A bad image? `kubectl rollout undo` switches back to the previous ReplicaSet in seconds because it's still there,
+      just scaled to zero.
+      ```
+
+      ```check
+      Q: replicas: 4, maxSurge: 1, maxUnavailable: 0. What's the most Pods that can exist during a rollout?
+      - 4
+      * 5
+      - 8
+      - 6
+      > 4 + maxSurge 1.
+      ```
+
+    quiz:
+      - q: "A Deployment manages..."
+        options: ["Nodes", "ReplicaSets, which keep a number of Pod replicas running", "Images", "Volumes"]
+        answer: 1
+        explain: "Hierarchy: Deployment → ReplicaSet → Pods."
+      - q: "If you delete one Pod of a 3-replica Deployment..."
+        options: ["You have 2 forever", "A replacement Pod is created", "The Deployment is deleted", "The node restarts"]
+        answer: 1
+        explain: "Self-healing."
+      - q: "Changing the container image in a Deployment triggers..."
+        options: ["Nothing", "A rolling update via a new ReplicaSet", "A cluster restart", "A new namespace"]
+        answer: 1
+        explain: "New template version."
+      - q: "`maxUnavailable: 0` guarantees..."
+        options: ["No new Pods", "Capacity never drops below the desired replicas during the rollout", "Faster rollouts", "No restarts"]
+        answer: 1
+        explain: "Safe rollout."
+      - q: "`maxSurge: 1` allows..."
+        options: ["One Pod down", "One extra Pod above the desired count during the rollout", "One node", "One restart"]
+        answer: 1
+        explain: "Surge."
+      - q: "`kubectl rollout undo deployment/api` ..."
+        options: ["Deletes the Deployment", "Rolls back to the previous ReplicaSet/version", "Restarts nodes", "Scales to zero"]
+        answer: 1
+        explain: "Fast rollback."
+      - q: "`kubectl scale deployment/api --replicas=5` ..."
+        options: ["Changes the image", "Sets the replica count to 5", "Adds 5 nodes", "Rolls back"]
+        answer: 1
+        explain: "Scaling."
+      - q: "Pod names like `api-7d9f8b6c5-2xkqp` contain..."
+        options: ["The node name", "The ReplicaSet's pod-template hash and a random suffix", "The image digest", "The IP"]
+        answer: 1
+        explain: "Deployment-RS-Pod."
+      - q: "Why does rollback take seconds?"
+        options: ["Images are tiny", "The old ReplicaSet still exists (scaled to 0) and is scaled back up", "Kubernetes caches containers", "It doesn't"]
+        answer: 1
+        explain: "Kept history."
+      - q: "The `selector` in a Deployment must match..."
+        options: ["The image name", "The labels in the Pod template", "The namespace", "The node"]
+        answer: 1
+        explain: "Ownership."
+
+  - slug: services-ingress
+    title: "Services, DNS & Ingress"
+    summary: Stable virtual IPs and DNS names for changing Pods, ClusterIP vs NodePort vs LoadBalancer, port vs targetPort, endpoints, and Ingress/Gateway for HTTP routing and TLS.
+    minutes: 17
+    content: |
+      # Services, DNS & Ingress 🔀
+
+      ```definition
+      Pods come and go with new IPs, so clients use a **Service**: a stable name and virtual IP that load-balances to
+      all **ready** Pods matching its **selector**. Inside the cluster it's reachable by DNS: `api` (same namespace) or
+      `api.shop.svc.cluster.local`. `port` is what clients call; `targetPort` is the container's port.
+      ```
+
+      | Type | Reachable from | Typical use |
+      |---|---|---|
+      | **ClusterIP** (default) | inside the cluster only | internal APIs, databases |
+      | **NodePort** | `<any node IP>:30000-32767` | quick tests, bare-metal setups |
+      | **LoadBalancer** | a cloud load balancer's public IP | exposing one service directly |
+      | **Ingress** / **Gateway API** (not a Service type) | HTTP(S) routing by host/path with TLS | many services behind one entry point |
+
+      ```yaml
+      apiVersion: v1
+      kind: Service
+      metadata: { name: api, namespace: shop }
+      spec:
+        selector: { app: api }
+        ports: [{ port: 80, targetPort: 8000 }]
+      ---
+      apiVersion: networking.k8s.io/v1
+      kind: Ingress
+      metadata: { name: shop, namespace: shop }
+      spec:
+        tls: [{ hosts: [shop.example.com], secretName: shop-tls }]
+        rules:
+          - host: shop.example.com
+            http:
+              paths:
+                - { path: /api, pathType: Prefix, backend: { service: { name: api, port: { number: 80 } } } }
+                - { path: /,    pathType: Prefix, backend: { service: { name: web, port: { number: 80 } } } }
+      ```
+
+      ```example
+      **One IP, many services.** An e-commerce site runs `web`, `api`, `search` and `checkout` services. Instead of four
+      cloud load balancers (four bills), one Ingress controller (NGINX, Traefik, or a cloud one) routes
+      `shop.example.com/api` to `api` and `/` to `web`, and cert-manager renews the Let's Encrypt TLS certificate
+      automatically.
+      ```
+
+      ```check
+      Q: A Service has selector app: api but the Pods are labelled app: api-v2. What do clients get?
+      - Traffic is routed anyway
+      * Nothing — the Service has no endpoints
+      - A 404 from Kubernetes
+      - The old Pods
+      > Selectors must match labels.
+      ```
+
+    quiz:
+      - q: "Why use a Service instead of Pod IPs?"
+        options: ["Pod IPs are faster", "Pods are replaced and change IPs; a Service gives a stable name/IP", "Services store data", "Required by Docker"]
+        answer: 1
+        explain: "Stable endpoint."
+      - q: "The default Service type is..."
+        options: ["LoadBalancer", "ClusterIP", "NodePort", "Ingress"]
+        answer: 1
+        explain: "Internal only."
+      - q: "A ClusterIP Service is reachable from..."
+        options: ["The internet", "Inside the cluster", "Only the node", "Nowhere"]
+        answer: 1
+        explain: "Internal."
+      - q: "`port: 80, targetPort: 8000` means..."
+        options: ["Clients call 8000", "Clients call the Service on 80; traffic goes to container port 8000", "Both 80", "Nothing"]
+        answer: 1
+        explain: "Port mapping."
+      - q: "From namespace `payments`, a Service `api` in namespace `shop` is reachable at..."
+        options: ["api", "api.shop (or api.shop.svc.cluster.local)", "localhost", "shop.api"]
+        answer: 1
+        explain: "Cross-namespace DNS."
+      - q: "A Service only sends traffic to Pods that..."
+        options: ["Are newest", "Match its selector and are Ready", "Run on node 1", "Have no labels"]
+        answer: 1
+        explain: "Endpoints."
+      - q: "A LoadBalancer Service typically..."
+        options: ["Is internal only", "Provisions a cloud load balancer with an external IP", "Is free", "Routes by URL path"]
+        answer: 1
+        explain: "External exposure."
+      - q: "Ingress is used for..."
+        options: ["Storage", "HTTP(S) routing by host and path, often with TLS, to many Services", "Pod scheduling", "Secrets"]
+        answer: 1
+        explain: "L7 routing."
+      - q: "An Ingress resource does nothing unless..."
+        options: ["You restart the cluster", "An Ingress controller (e.g. NGINX, Traefik) is installed", "It has 10 rules", "It's in kube-system"]
+        answer: 1
+        explain: "Controller required."
+      - q: "cert-manager is commonly used to..."
+        options: ["Build images", "Issue and renew TLS certificates (e.g. Let's Encrypt)", "Scale Pods", "Store logs"]
+        answer: 1
+        explain: "Automated TLS."
+
+test:
+  title: "Module 4 test: The API Deployment"
+  summary: 15 questions on a Deployment, its Service and kubectl output — self-healing, scaling, rollouts and service discovery.
+  pass_mark: 70
+  intro: |
+    Namespace `shop`. `api.yaml`:
+
+    ```yaml
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata: { name: api }
+    spec:
+      replicas: 3
+      selector: { matchLabels: { app: api } }
+      strategy:
+        rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+      template:
+        metadata: { labels: { app: api } }
+        spec:
+          containers:
+            - name: api
+              image: ghcr.io/acme/api:1.4.0
+              ports: [{ containerPort: 8000 }]
+    ---
+    apiVersion: v1
+    kind: Service
+    metadata: { name: api }
+    spec:
+      selector: { app: api }
+      ports: [{ port: 80, targetPort: 8000 }]
+    ```
+
+    ```text
+    $ kubectl get pods -n shop
+    NAME                  READY   STATUS    RESTARTS   AGE
+    api-7d9f8b6c5-2xkqp   1/1     Running   0          2d
+    api-7d9f8b6c5-8mwtz   1/1     Running   0          2d
+    api-7d9f8b6c5-qz4rn   1/1     Running   0          2d
+    ```
+  questions:
+    - q: "You run `kubectl delete pod api-7d9f8b6c5-2xkqp -n shop`. A minute later, how many api Pods are running?"
+      options: ["2", "3", "4", "0"]
+      answer: 1
+      explain: "The ReplicaSet creates a replacement to keep 3."
+    - q: "Another Pod in namespace `shop` wants to call the API. Which URL is correct?"
+      options: ["http://api:8000", "http://api (port 80)", "http://localhost:8000", "http://api-7d9f8b6c5-2xkqp"]
+      answer: 1
+      explain: "Service name on its port 80."
+    - q: "Which container port receives that traffic?"
+      options: ["80", "8000", "443", "30080"]
+      answer: 1
+      explain: "targetPort: 8000."
+    - q: "Can a browser on the internet reach this Service as defined?"
+      options: ["Yes", "No — it's a ClusterIP Service (internal only)", "Only on port 80", "Only via DNS"]
+      answer: 1
+      explain: "Needs an Ingress/Gateway or LoadBalancer."
+    - q: "A Pod in namespace `payments` should call it. Which hostname works?"
+      options: ["api", "api.shop.svc.cluster.local", "shop", "payments.api"]
+      answer: 1
+      explain: "Cross-namespace DNS (api.shop also works)."
+    - q: "You change the image to `api:1.5.0` and apply. What's the maximum number of api Pods during the rollout?"
+      options: ["3", "4", "6", "5"]
+      answer: 1
+      explain: "replicas 3 + maxSurge 1."
+    - q: "During that rollout, what's the minimum number of available Pods?"
+      options: ["0", "2", "3", "1"]
+      answer: 2
+      explain: "maxUnavailable: 0."
+    - q: "1.5.0 is broken. Fastest way back to 1.4.0?"
+      options: ["Delete the namespace", "kubectl rollout undo deployment/api -n shop", "Rebuild 1.4.0", "kubectl delete pods --all"]
+      answer: 1
+      explain: "The previous ReplicaSet is still there."
+    - q: "What is `7d9f8b6c5` in the Pod names?"
+      options: ["The node ID", "The ReplicaSet's pod-template hash", "The image digest", "A random password"]
+      answer: 1
+      explain: "Pods of one template version share it."
+    - q: "You run `kubectl scale deployment/api --replicas=5 -n shop`, then re-apply the unchanged api.yaml. How many replicas now?"
+      options: ["5", "3", "8", "0"]
+      answer: 1
+      explain: "The file says replicas: 3 — apply converges to the declared state."
+    - q: "A teammate deploys a new Deployment whose Pods are labelled `app: api-v2`. Does the `api` Service send them traffic?"
+      options: ["Yes", "No — the selector app: api doesn't match", "Only half", "Only after a restart"]
+      answer: 1
+      explain: "Selectors match labels exactly."
+    - q: "Which control-plane component chose the nodes for these Pods?"
+      options: ["etcd", "The scheduler", "kubelet", "kube-proxy"]
+      answer: 1
+      explain: "Placement."
+    - q: "Where is the desired state 'replicas: 3' stored?"
+      options: ["On each node's disk", "In etcd (via the API server)", "In the image", "In the Service"]
+      answer: 1
+      explain: "Cluster state store."
+    - q: "How would you quickly test the API from your laptop without exposing it publicly?"
+      options: ["kubectl port-forward svc/api 8080:80 -n shop", "Change it to LoadBalancer", "Edit /etc/hosts", "docker run"]
+      answer: 0
+      explain: "Tunnel through the API server."
+    - q: "To serve `shop.example.com/api` with HTTPS to this Service, what would you add?"
+      options: ["A second Deployment", "An Ingress (or Gateway) with a TLS secret, plus an Ingress controller", "A NodePort on 443", "A ConfigMap"]
+      answer: 1
+      explain: "L7 routing + TLS."

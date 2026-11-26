@@ -1,0 +1,650 @@
+slug: ci
+title: "Continuous Integration with GitHub Actions"
+subtitle: What CI is and why it works, GitHub Actions anatomy (events, jobs, steps, runners, actions), matrix builds, caching, artifacts and job dependencies, quality gates and fast feedback, and CI beyond GitHub
+icon: play
+color: "#10b981"
+description: >
+  Continuous Integration means every change is automatically built and tested the moment it's pushed — so "it
+  works on my machine" stops being an argument. Learn the principles, then write real GitHub Actions workflows with
+  matrices, caching, artifacts, job dependencies and the guard rails professional teams use.
+outcomes:
+  - Explain CI, the pipeline stages and why small frequent integration wins
+  - Write GitHub Actions workflows — triggers, jobs, steps, runners, actions
+  - Use matrices, caching, artifacts, services and job dependencies
+  - Design fast, reliable quality gates and required checks
+  - Map the same ideas to GitLab CI, Jenkins and others
+
+sections:
+  - slug: what-is-ci
+    title: "What CI Is & Why It Works"
+    summary: Integrating small changes continuously, the pipeline stages, fast feedback, keeping main green, and the DORA research.
+    minutes: 18
+    content: |
+      # What is Continuous Integration? 🔁
+
+      ```definition
+      **Continuous Integration (CI)** is the practice of merging everyone's work into the main branch **frequently**
+      (at least daily), with every push **automatically built and tested**. A **pipeline** is the automated sequence:
+      checkout → install → lint/static checks → tests → build artifact. If the pipeline fails, fixing it is the team's
+      top priority — **main must stay green** (always releasable).
+      ```
+
+      ```diagram
+      flowchart LR
+        P["git push / PR"] --> C["Checkout"] --> I["Install deps<br/>(cached)"]
+        I --> L["Lint & type-check"]
+        I --> T["Unit tests<br/>(matrix)"]
+        L --> B["Build artifact"]
+        T --> B
+        B --> R["✅ Status check on PR"]
+      ```
+
+      ```chart
+      {"type": "bar", "title": "Change failure rate by DORA performance band (approx., 2023 report)", "x": ["Elite", "High", "Medium", "Low"],
+       "xLabel": "performance band", "yLabel": "% of deployments causing failure", "series": [{"name": "change failure rate (%)", "data": [5, 10, 15, 64]}]}
+      ```
+
+      ```example
+      **The research behind CI/CD.** Google's DORA programme (the *Accelerate* book by Forsgren, Humble and Kim)
+      surveyed tens of thousands of professionals and found that elite teams deploy on demand with lead times under a
+      day **and** have lower change-failure rates — speed and stability go together. The four DORA metrics
+      (deployment frequency, lead time for changes, change failure rate, time to restore) are now the standard way
+      engineering orgs measure delivery. The chart shows approximate change-failure rates from the 2023 report: the teams that ship most often break production least.
+      ```
+
+      ```recognize
+      CI is a **practice**, not a tool. A Jenkins server running tests on a branch nobody merges for three weeks isn't
+      CI. Small batches + automated checks + fixing broken builds immediately = CI.
+      ```
+
+      ```check
+      Q: The main branch build is red. What does a team practicing CI do?
+      - Keep merging; someone will fix it
+      * Stop and fix (or revert) immediately — a green main is the top priority
+      - Disable the failing tests
+      - Wait for the weekly release
+      > Broken main blocks everyone.
+      ```
+
+    quiz:
+      - q: "Continuous Integration means..."
+        options: ["Using Jenkins", "Merging small changes frequently with automated build and test", "Deploying weekly", "Code review"]
+        answer: 1
+        explain: "Practice + automation."
+      - q: "How often should developers integrate into main in CI?"
+        options: ["Monthly", "At least daily", "At release time", "Never"]
+        answer: 1
+        explain: "Small batches."
+      - q: "A red main build should be..."
+        options: ["Ignored", "Fixed or reverted immediately", "Released", "Hidden"]
+        answer: 1
+        explain: "Stay green."
+      - q: "Which is NOT a DORA metric?"
+        options: ["Deployment frequency", "Lines of code per day", "Change failure rate", "Time to restore service"]
+        answer: 1
+        explain: "Output ≠ outcome."
+      - q: "DORA research found elite teams..."
+        options: ["Trade stability for speed", "Are both faster and more stable", "Deploy yearly", "Skip tests"]
+        answer: 1
+        explain: "Speed and stability together."
+      - q: "A typical pipeline order..."
+        options: ["Build → checkout → test", "Checkout → install → lint/test → build", "Deploy → test", "Test → checkout"]
+        answer: 1
+        explain: "Logical sequence."
+      - q: "Why are small batches safer?"
+        options: ["They aren't", "Smaller changes are easier to test, review and roll back", "Git requires it", "Faster CPUs"]
+        answer: 1
+        explain: "Less risk per change."
+      - q: "'Lead time for changes' measures..."
+        options: ["Meeting length", "Time from commit to running in production", "Build duration only", "Review count"]
+        answer: 1
+        explain: "Flow speed."
+      - q: "The book that popularised DORA research..."
+        options: ["Clean Code", "Accelerate", "The Pragmatic Programmer", "SICP"]
+        answer: 1
+        explain: "Forsgren, Humble, Kim."
+      - q: "A status check on a PR..."
+        options: ["Is a comment", "Reports CI pass/fail and can block merging", "Is a branch", "Deploys code"]
+        answer: 1
+        explain: "Gate."
+
+  - slug: actions-anatomy
+    title: "GitHub Actions Anatomy"
+    summary: Workflow files in .github/workflows, events (on), jobs, steps, runners, uses vs run, expressions and contexts.
+    minutes: 22
+    content: |
+      # GitHub Actions anatomy 🧬
+
+      ```definition
+      A **workflow** is a YAML file in `.github/workflows/`. **`on:`** lists the **events** that trigger it (`push`,
+      `pull_request`, `schedule`, `workflow_dispatch`…). A workflow has **jobs**; each job runs on a fresh **runner**
+      (`runs-on: ubuntu-latest`) and has **steps** that either **`uses:`** a reusable **action**
+      (`actions/checkout@v4`) or **`run:`** shell commands. Jobs run **in parallel** unless linked by **`needs:`**.
+      **Expressions** `${{ … }}` read **contexts** like `github`, `matrix`, `secrets`, `env`.
+      ```
+
+      ```bash-run
+      mkdir -p .github/workflows && cat > .github/workflows/ci.yml <<'EOF'
+      name: CI
+      on:
+        push:
+          branches: [main]
+        pull_request:
+      jobs:
+        test:
+          runs-on: ubuntu-latest
+          timeout-minutes: 15
+          steps:
+            - uses: actions/checkout@v4
+            - uses: actions/setup-python@v5
+              with:
+                python-version: "3.12"
+            - run: pip install -r requirements.txt
+            - run: pytest -q
+      EOF
+      python3 - <<'PY'
+      import yaml
+      wf = yaml.safe_load(open(".github/workflows/ci.yml"))
+      on = wf.get("on", wf.get(True))          # PyYAML reads the bare key `on` as the boolean True!
+      print("triggers:", list(on))
+      for name, job in wf["jobs"].items():
+          print(f"job {name!r} on {job['runs-on']}:")
+          for s in job["steps"]:
+              print("  -", "uses " + s["uses"] if "uses" in s else "run  " + s["run"])
+      PY
+      ```
+
+      ```example
+      **Why Actions took over.** Before 2019 most open-source projects used Travis CI; when GitHub launched Actions
+      with free minutes for public repos and a marketplace of 20,000+ reusable actions, the ecosystem moved within
+      a couple of years. The same YAML now builds everything from tiny libraries to Kubernetes itself (which also uses
+      Prow), and GitHub reports billions of Actions minutes per month.
+      ```
+
+      ```warning
+      YAML gotchas: indentation is meaning; `on` is parsed as `true` by YAML 1.1 parsers (GitHub handles it, your
+      scripts must too); quote versions like `"3.10"` or YAML reads the number `3.1`!
+      ```
+
+      ```check
+      Q: Two jobs `lint` and `test` have no `needs:`. How do they run?
+      - lint first, then test
+      * In parallel, on separate fresh runners
+      - In the same runner sequentially
+      - Only lint runs
+      > Jobs are parallel by default.
+      ```
+
+    quiz:
+      - q: "Workflow files live in..."
+        options: [".github/actions", ".github/workflows/", "ci/", ".git/hooks"]
+        answer: 1
+        explain: "Convention GitHub reads."
+      - q: "`on:` defines..."
+        options: ["Runners", "Events that trigger the workflow", "Steps", "Secrets"]
+        answer: 1
+        explain: "Triggers."
+      - q: "`runs-on: ubuntu-latest` chooses..."
+        options: ["The Docker image of steps", "The runner machine type", "The Python version", "The branch"]
+        answer: 1
+        explain: "Runner."
+      - q: "`uses: actions/checkout@v4` ..."
+        options: ["Runs a shell command", "Runs a reusable action (clones the repo)", "Defines a job", "Sets a secret"]
+        answer: 1
+        explain: "Action."
+      - q: "Jobs without `needs` run..."
+        options: ["Sequentially", "In parallel", "Never", "Only on main"]
+        answer: 1
+        explain: "Parallel."
+      - q: "Each job gets..."
+        options: ["The previous job's files", "A fresh runner (share data via artifacts)", "The developer's laptop", "No files"]
+        answer: 1
+        explain: "Isolation."
+      - q: "`${{ matrix.python-version }}` is..."
+        options: ["A shell variable", "An expression reading the matrix context", "A secret", "A comment"]
+        answer: 1
+        explain: "Expressions."
+      - q: "Why quote `\"3.10\"` in YAML?"
+        options: ["Style", "Unquoted 3.10 is parsed as the number 3.1", "Required by GitHub", "Faster"]
+        answer: 1
+        explain: "YAML numbers."
+      - q: "`workflow_dispatch` lets you..."
+        options: ["Run on every push", "Trigger the workflow manually", "Schedule it", "Delete it"]
+        answer: 1
+        explain: "Manual button."
+      - q: "`schedule:` uses..."
+        options: ["ISO dates", "cron syntax", "Seconds", "Git tags"]
+        answer: 1
+        explain: "Nightly builds."
+
+  - slug: matrix-cache-artifacts
+    title: "Matrix Builds, Caching, Artifacts & Job Dependencies"
+    summary: Strategy matrices with include/exclude and fail-fast, dependency caching, upload/download artifacts, needs graphs, and service containers.
+    minutes: 22
+    content: |
+      # Matrix, cache, artifacts & needs 🧩
+
+      ```definition
+      - **Matrix**: `strategy.matrix` runs a job once per combination (e.g. 3 Python versions × 2 OSes = 6 jobs);
+        `fail-fast: false` lets the others finish when one fails.
+      - **Cache**: reuse dependency downloads between runs (`actions/cache`, or `cache: pip` in setup-python) keyed
+        by a hash of the lockfile.
+      - **Artifacts**: files a job uploads (`actions/upload-artifact`) — test reports, builds — for download by later
+        jobs or humans.
+      - **`needs:`** builds a dependency graph; **service containers** run databases next to the job.
+      ```
+
+      ```python-run
+      import itertools, yaml
+
+      wf = yaml.safe_load("""
+      jobs:
+        lint:  {runs-on: ubuntu-latest}
+        test:
+          runs-on: ${{ matrix.os }}
+          strategy:
+            fail-fast: false
+            matrix:
+              os: [ubuntu-latest, windows-latest]
+              python: ["3.11", "3.12", "3.13"]
+              exclude:
+                - {os: windows-latest, python: "3.11"}
+        build:   {needs: [lint, test], runs-on: ubuntu-latest}
+        deploy:  {needs: build, runs-on: ubuntu-latest}
+      """)
+
+      m = wf["jobs"]["test"]["strategy"]["matrix"]
+      combos = [dict(zip(["os", "python"], c)) for c in itertools.product(m["os"], m["python"])]
+      combos = [c for c in combos if c not in m.get("exclude", [])]
+      print(f"test matrix → {len(combos)} jobs:", *[f"{c['os']}/py{c['python']}" for c in combos], sep="\n  ")
+
+      # Topological order of jobs by `needs` (each wave runs in parallel)
+      deps = {j: set([d] if isinstance(d := spec.get("needs", []), str) else d) for j, spec in wf["jobs"].items()}
+      wave = 1
+      while deps:
+          ready = sorted(j for j, d in deps.items() if not d)
+          print(f"wave {wave}: {ready}")
+          deps = {j: d - set(ready) for j, d in deps.items() if j not in ready}
+          wave += 1
+      ```
+
+      ```example
+      **Caching saves real money.** A Node or Python project that downloads 500 MB of dependencies on every run can cut
+      CI time by 50–80% with a lockfile-keyed cache. At companies running tens of thousands of jobs a day (Shopify,
+      Uber), build caching and remote caches (Bazel, Nx, Turborepo) are a dedicated platform team's job — CI minutes
+      are a significant cloud bill line.
+      ```
+
+      ```check
+      Q: A matrix has os: [ubuntu, macos] and node: [18, 20, 22]. How many jobs run?
+      - 2
+      - 3
+      - 5
+      * 6
+      > 2 × 3 combinations.
+      ```
+
+    quiz:
+      - q: "A matrix with 3 Python versions × 2 OSes runs..."
+        options: ["2 jobs", "3 jobs", "5 jobs", "6 jobs"]
+        answer: 3
+        explain: "Cartesian product."
+      - q: "`fail-fast: false` ..."
+        options: ["Stops on first failure", "Lets remaining matrix jobs finish even if one fails", "Disables tests", "Retries"]
+        answer: 1
+        explain: "See all failures."
+      - q: "`exclude:` in a matrix..."
+        options: ["Removes specific combinations", "Excludes files", "Skips steps", "Ignores secrets"]
+        answer: 0
+        explain: "Prune combos."
+      - q: "A good cache key includes..."
+        options: ["The date", "A hash of the lockfile", "The commit message", "Random"]
+        answer: 1
+        explain: "Invalidate when deps change."
+      - q: "Artifacts are used to..."
+        options: ["Store secrets", "Pass files between jobs or keep build outputs/reports", "Cache deps only", "Trigger workflows"]
+        answer: 1
+        explain: "Outputs."
+      - q: "`needs: [lint, test]` means the job..."
+        options: ["Runs first", "Waits for lint and test to succeed", "Runs in parallel", "Is skipped"]
+        answer: 1
+        explain: "Dependency."
+      - q: "Service containers are for..."
+        options: ["Running databases/caches next to the job", "Hosting websites", "Storing artifacts", "Secrets"]
+        answer: 0
+        explain: "e.g. postgres for tests."
+      - q: "`cache: pip` in setup-python..."
+        options: ["Disables caching", "Caches pip downloads automatically", "Installs pip", "Uploads artifacts"]
+        answer: 1
+        explain: "Built-in cache."
+      - q: "If `lint` fails, a job with `needs: lint` ..."
+        options: ["Runs anyway", "Is skipped (unless if: always())", "Fails the repo", "Retries lint"]
+        answer: 1
+        explain: "Dependency failed."
+      - q: "Remote build caches (Bazel, Nx, Turborepo) ..."
+        options: ["Slow CI", "Reuse build outputs across machines and runs", "Replace Git", "Store secrets"]
+        answer: 1
+        explain: "Monorepo speed."
+
+  - slug: quality-gates
+    title: "Quality Gates & Fast, Reliable Feedback"
+    summary: The test pyramid, keeping CI under ~10 minutes, flaky tests, required status checks, coverage, path filters and concurrency.
+    minutes: 18
+    content: |
+      # Quality gates & fast feedback ⏱️
+
+      ```definition
+      A **quality gate** is a check that must pass before merge: lint, type-check, unit tests, coverage threshold,
+      security scan. Mark them as **required status checks** in branch protection. Keep feedback **fast** (aim for
+      < 10 minutes): run cheap checks first, parallelise, cache, use **path filters**, and cancel outdated runs with
+      **`concurrency`**. **Flaky tests** (pass/fail randomly) destroy trust — quarantine and fix them.
+      ```
+
+      ```bash-run
+      # A local "pipeline" with fail-fast stages — the same idea CI runs remotely
+      mkdir -p app && cd app
+      printf 'def add(a, b):\n    return a + b\n' > calc.py
+      printf 'from calc import add\n\ndef test_add():\n    assert add(2, 3) == 5\n' > test_calc.py
+      stage() { local name=$1; shift; local t0=$(date +%s%N); if "$@" >/dev/null 2>&1; then echo "✅ $name ($(( ($(date +%s%N)-t0)/1000000 )) ms)"; else echo "❌ $name — pipeline stops"; return 1; fi; }
+      stage "syntax check"  python3 -m py_compile calc.py test_calc.py &&
+      stage "unit tests"    python3 -c "import test_calc; test_calc.test_add()" &&
+      stage "build"         tar czf app.tgz calc.py &&
+      echo "🎉 all gates passed — ready to merge"
+      ```
+
+      ```diagram
+      flowchart TB
+        E["🔺 few E2E tests<br/>slow, brittle, high confidence"] --- I["integration tests<br/>services, DB"] --- U["many unit tests<br/>fast, isolated"]
+      ```
+
+      ```example
+      **Flaky tests at Google.** Google reported that around 1.5% of all test runs were flaky and that ~16% of their
+      tests showed some flakiness — enough that engineers start ignoring red builds. Their answer (and most big
+      companies'): automatic flake detection, quarantining, and owners fixing flakes as bugs. GitHub's
+      `concurrency: cancel-in-progress` saves runners when you push three commits in a row.
+      ```
+
+      ```check
+      Q: Your CI takes 45 minutes. Which change helps MOST with feedback speed?
+      - Add more end-to-end tests
+      * Run fast checks first in parallel, cache deps, and split slow suites (sharding)
+      - Run CI only weekly
+      - Remove all tests
+      > Fast feedback keeps CI useful.
+      ```
+
+    quiz:
+      - q: "A required status check..."
+        options: ["Is optional", "Must pass before a PR can merge", "Runs after merge", "Is a comment"]
+        answer: 1
+        explain: "Branch protection."
+      - q: "The test pyramid suggests..."
+        options: ["Mostly E2E tests", "Many fast unit tests, fewer integration, few E2E", "Only manual tests", "Equal amounts"]
+        answer: 1
+        explain: "Cost/speed balance."
+      - q: "A flaky test..."
+        options: ["Always fails", "Passes or fails nondeterministically", "Is slow", "Is skipped"]
+        answer: 1
+        explain: "Erodes trust."
+      - q: "`concurrency` with `cancel-in-progress: true` ..."
+        options: ["Runs jobs twice", "Cancels older runs for the same group when a new one starts", "Disables CI", "Queues forever"]
+        answer: 1
+        explain: "Save runners."
+      - q: "Path filters (`paths:`) let you..."
+        options: ["Filter logs", "Run workflows only when relevant files change", "Hide files", "Ignore tests"]
+        answer: 1
+        explain: "Monorepos."
+      - q: "A good CI feedback target is..."
+        options: ["Hours", "Under ~10 minutes", "A day", "A week"]
+        answer: 1
+        explain: "Fast feedback."
+      - q: "Sharding tests means..."
+        options: ["Deleting tests", "Splitting a test suite across parallel machines", "Encrypting tests", "Running once"]
+        answer: 1
+        explain: "Parallelism."
+      - q: "Coverage thresholds..."
+        options: ["Guarantee correctness", "Fail the build if tested code proportion drops", "Speed up tests", "Replace review"]
+        answer: 1
+        explain: "A signal, not proof."
+      - q: "Best response to a flaky test..."
+        options: ["Retry until green forever", "Quarantine it and fix it as a bug", "Ignore red builds", "Delete CI"]
+        answer: 1
+        explain: "Restore trust."
+      - q: "Run cheap checks (lint) first because..."
+        options: ["Required", "They fail fast and save time and runner cost", "They're more important", "Random"]
+        answer: 1
+        explain: "Fail fast."
+
+  - slug: ci-landscape
+    title: "CI Beyond GitHub: GitLab, Jenkins & Reusable Pipelines"
+    summary: GitLab CI stages, Jenkinsfile, CircleCI/Buildkite, self-hosted runners, reusable workflows and composite actions.
+    minutes: 14
+    content: |
+      # CI beyond GitHub 🌍
+
+      | Concept | GitHub Actions | GitLab CI | Jenkins |
+      |---|---|---|---|
+      | config file | `.github/workflows/*.yml` | `.gitlab-ci.yml` | `Jenkinsfile` (Groovy) |
+      | unit of work | job → steps | job in a **stage** | stage → steps |
+      | ordering | `needs:` | `stages:` order / `needs:` | sequential stages |
+      | reuse | reusable workflows, actions | `include:`, templates, components | shared libraries |
+      | machines | GitHub-hosted / self-hosted runners | shared / self-managed runners | agents |
+
+      ```bash-run
+      cat > .gitlab-ci.yml <<'EOF'
+      stages: [lint, test, build]
+      lint:
+        stage: lint
+        image: python:3.12
+        script: [pip install ruff, ruff check .]
+      test:
+        stage: test
+        image: python:3.12
+        parallel:
+          matrix:
+            - PY: ["3.11", "3.12"]
+        script: [pip install -r requirements.txt, pytest -q]
+      build:
+        stage: build
+        script: [python -m build]
+        artifacts: {paths: [dist/]}
+        rules:
+          - if: $CI_COMMIT_BRANCH == "main"
+      EOF
+      python3 -c "
+      import yaml; c = yaml.safe_load(open('.gitlab-ci.yml'))
+      for s in c['stages']:
+          print(s, '→', [j for j, v in c.items() if isinstance(v, dict) and v.get('stage') == s])"
+      ```
+
+      ```example
+      **Same ideas, many tools.** NASA's open-source projects, banks and game studios still run large Jenkins
+      installations; GitLab is popular for self-hosted, all-in-one DevOps (Siemens, Goldman Sachs); Buildkite powers
+      CI at Shopify and Canva with self-hosted agents. Learn the concepts — triggers, jobs, dependencies, caching,
+      artifacts, secrets — and switching tools is just new syntax.
+      ```
+
+      ```check
+      Q: You copy the same 40-line test job into 30 repositories. What's the better approach in GitHub Actions?
+      - Keep copy-pasting
+      * Create a reusable workflow (workflow_call) or composite action and reference it
+      - Use one giant repo
+      - Disable CI in most repos
+      > DRY pipelines.
+      ```
+
+    quiz:
+      - q: "GitLab CI config lives in..."
+        options: ["Jenkinsfile", ".gitlab-ci.yml", ".github/workflows", "ci.json"]
+        answer: 1
+        explain: "Root file."
+      - q: "Jenkins pipelines are typically defined in..."
+        options: ["A Jenkinsfile (Groovy DSL)", "YAML only", "XML only", "Python"]
+        answer: 0
+        explain: "Pipeline as code."
+      - q: "In GitLab CI, jobs in the same stage run..."
+        options: ["Sequentially", "In parallel", "Never", "Randomly"]
+        answer: 1
+        explain: "Stages are sequential, jobs within are parallel."
+      - q: "A reusable workflow in GitHub is triggered by..."
+        options: ["push", "workflow_call", "schedule", "release"]
+        answer: 1
+        explain: "Called by other workflows."
+      - q: "Self-hosted runners are used for..."
+        options: ["Free minutes only", "Special hardware, private networks or cost control", "Faster Git", "Secrets"]
+        answer: 1
+        explain: "Your machines."
+      - q: "A composite action..."
+        options: ["Is a workflow", "Bundles several steps into one reusable action", "Is a runner", "Is a secret"]
+        answer: 1
+        explain: "Reusable steps."
+      - q: "Pipeline as code means..."
+        options: ["Clicking in a UI", "CI configuration versioned in the repository", "No CI", "Manual builds"]
+        answer: 1
+        explain: "Reviewable, versioned."
+      - q: "GitLab's `rules: - if:` controls..."
+        options: ["Merge rules", "When a job runs", "Branch protection", "Permissions"]
+        answer: 1
+        explain: "Conditions."
+      - q: "Self-hosted runners on public repos are risky because..."
+        options: ["They're slow", "Fork PRs could run untrusted code on your machines", "They cost more", "No risk"]
+        answer: 1
+        explain: "Security (Module 10)."
+      - q: "Switching CI tools is mostly..."
+        options: ["Impossible", "New syntax for the same concepts", "Rewriting all tests", "Changing Git"]
+        answer: 1
+        explain: "Concepts transfer."
+
+project:
+  title: "Production-Grade CI Workflow"
+  summary: Write a GitHub Actions ci.yml with proper triggers, least-privilege permissions, concurrency, a Python matrix with caching, a lint job and a main-only build job that uploads an artifact.
+  deliverable: Upload `ci.yml` (it would live at `.github/workflows/ci.yml`).
+  entrypoint: ci.yml
+  pass_mark: 70
+  starter: |
+    # .github/workflows/ci.yml — CI for a Python package
+    # Requirements (all checked by parsing this YAML):
+    #  1. name, triggers: push to main, pull_request (targeting main) and workflow_dispatch
+    #  2. top-level permissions: contents: read   (least privilege)
+    #  3. concurrency: group includes github.ref, cancel-in-progress: true
+    #  4. job "lint": checkout + setup-python + run ruff (e.g. `pip install ruff && ruff check .`)
+    #  5. job "test": matrix python-version "3.11", "3.12", "3.13" (quoted strings!), fail-fast: false,
+    #     checkout, setup-python with python-version from the matrix and cache: pip, a run step that
+    #     installs requirements and a run step that runs pytest
+    #  6. job "build": needs lint and test, runs only for pushes to main (an `if:` on github.ref or
+    #     github.event_name), builds (`python -m build`) and uploads dist/ with actions/upload-artifact
+    #  7. every job: runs-on ubuntu-*, timeout-minutes (<= 30)
+    name: CI
+    on:
+      push:
+    jobs: {}
+  brief: |
+    ## 🏭 The mission
+
+    Write the CI workflow you'd be proud to put in a production repository. The grader parses your YAML (no
+    GitHub needed) and checks structure, security defaults, speed features and job dependencies.
+
+    ```yaml
+    jobs:
+      lint:   …        # fast feedback
+      test:   …        # 3 Python versions, cached
+      build:           # only after lint + test, only on main
+        needs: [lint, test]
+    ```
+
+    Tip: `actions/checkout@v4`, `actions/setup-python@v5`, `actions/upload-artifact@v4`. Pass mark **70**.
+  criteria:
+    - id: triggers-security
+      title: "Triggers, permissions and concurrency"
+      type: unit
+      category: Workflow
+      points: 25
+      tests: |
+        import os, pathlib, yaml
+        WF = yaml.safe_load((pathlib.Path(os.environ["PYTHONPATH"]) / "ci.yml").read_text())
+        ON = WF.get("on", WF.get(True))
+        def as_list(x): return [x] if isinstance(x, str) else list(x or [])
+        def test_name(): assert WF.get("name")
+        def test_triggers():
+            assert isinstance(ON, dict), "use the mapping form of on:"
+            assert "main" in as_list((ON.get("push") or {}).get("branches"))
+            assert "pull_request" in ON
+            pr = ON.get("pull_request") or {}
+            assert not pr.get("branches") or "main" in as_list(pr["branches"])
+            assert "workflow_dispatch" in ON
+        def test_permissions():
+            assert WF.get("permissions") == {"contents": "read"}
+        def test_concurrency():
+            c = WF.get("concurrency") or {}
+            assert "github.ref" in str(c.get("group", "")) and c.get("cancel-in-progress") is True
+    - id: lint-job
+      title: "lint job"
+      type: unit
+      category: Jobs
+      points: 15
+      tests: |
+        import os, pathlib, yaml
+        WF = yaml.safe_load((pathlib.Path(os.environ["PYTHONPATH"]) / "ci.yml").read_text())
+        def test_lint():
+            job = WF["jobs"]["lint"]
+            uses = [s.get("uses", "") for s in job["steps"]]
+            runs = " ".join(s.get("run", "") for s in job["steps"])
+            assert any(u.startswith("actions/checkout@") for u in uses)
+            assert any(u.startswith("actions/setup-python@") for u in uses)
+            assert "ruff" in runs
+    - id: test-job
+      title: "test job: matrix, cache, pytest"
+      type: unit
+      category: Jobs
+      points: 30
+      tests: |
+        import os, pathlib, yaml
+        WF = yaml.safe_load((pathlib.Path(os.environ["PYTHONPATH"]) / "ci.yml").read_text())
+        JOB = WF["jobs"]["test"]
+        def test_matrix():
+            st = JOB["strategy"]
+            assert st.get("fail-fast") is False
+            assert st["matrix"]["python-version"] == ["3.11", "3.12", "3.13"], "versions must be quoted strings"
+        def test_setup_python():
+            sp = [s for s in JOB["steps"] if s.get("uses", "").startswith("actions/setup-python@")]
+            assert sp, "setup-python step missing"
+            w = sp[0].get("with", {})
+            assert "matrix.python-version" in str(w.get("python-version")) and w.get("cache") == "pip"
+        def test_steps():
+            uses = [s.get("uses", "") for s in JOB["steps"]]
+            runs = [s.get("run", "") for s in JOB["steps"]]
+            assert uses and uses[0].startswith("actions/checkout@"), "checkout first"
+            assert any("pip install" in r for r in runs) and any("pytest" in r for r in runs)
+    - id: build-job
+      title: "build job: needs, main-only, artifact"
+      type: unit
+      category: Jobs
+      points: 20
+      tests: |
+        import os, pathlib, yaml
+        WF = yaml.safe_load((pathlib.Path(os.environ["PYTHONPATH"]) / "ci.yml").read_text())
+        JOB = WF["jobs"]["build"]
+        def test_needs():
+            needs = JOB.get("needs"); needs = [needs] if isinstance(needs, str) else needs
+            assert set(needs) == {"lint", "test"}
+        def test_condition():
+            cond = str(JOB.get("if", ""))
+            assert ("github.ref" in cond and "refs/heads/main" in cond) or ("github.event_name" in cond and "push" in cond)
+        def test_artifact():
+            runs = " ".join(s.get("run", "") for s in JOB["steps"])
+            up = [s for s in JOB["steps"] if s.get("uses", "").startswith("actions/upload-artifact@")]
+            assert "python -m build" in runs and up
+            assert up[0].get("with", {}).get("name") and "dist" in str(up[0]["with"].get("path"))
+    - id: runners
+      title: "Every job: ubuntu runner and a timeout"
+      type: unit
+      category: Reliability
+      points: 10
+      tests: |
+        import os, pathlib, yaml
+        WF = yaml.safe_load((pathlib.Path(os.environ["PYTHONPATH"]) / "ci.yml").read_text())
+        def test_all_jobs():
+            assert len(WF["jobs"]) >= 3
+            for name, job in WF["jobs"].items():
+                assert str(job.get("runs-on", "")).startswith("ubuntu-"), name
+                assert 0 < int(job.get("timeout-minutes", 0)) <= 30, name

@@ -1,0 +1,1227 @@
+slug: deployment
+title: Deployment & Production
+subtitle: Docker, Gunicorn/Uvicorn, CI/CD, logging, monitoring & cloud
+icon: cloud
+color: "#3dd5ff"
+description: >
+  Ship it. Containerise your API, run it with the right process model, automate tests and
+  builds with CI/CD, emit structured logs, expose health checks and metrics, and deploy to the
+  cloud with confidence.
+outcomes:
+  - Write production Dockerfiles and docker-compose stacks
+  - Choose and configure Uvicorn workers / Gunicorn process managers
+  - Build CI/CD pipelines that test, build and deploy on every push
+  - Emit structured JSON logs with request ids
+  - Expose liveness/readiness checks and Prometheus metrics; know tracing basics
+  - Deploy to a cloud platform with secrets, migrations and zero-downtime rollouts
+
+sections:
+  - slug: deployment
+    title: Docker & Docker Compose
+    summary: Dockerfiles, workers, health checks and production checklists.
+    minutes: 18
+    content: |
+      # Deployment with Docker 🐳
+
+      "Works on my machine" ends here. A **Docker image** packages your code, Python and all
+      dependencies into one artifact that runs identically everywhere.
+
+      ## A production Dockerfile
+
+      ```dockerfile
+      FROM python:3.12-slim
+
+      ENV PYTHONDONTWRITEBYTECODE=1 \
+          PYTHONUNBUFFERED=1
+
+      WORKDIR /code
+
+      # 1) dependencies first → cached layer
+      COPY requirements.txt .
+      RUN pip install --no-cache-dir -r requirements.txt
+
+      # 2) then your code
+      COPY ./app ./app
+
+      # 3) don't run as root
+      RUN useradd -m appuser
+      USER appuser
+
+      EXPOSE 8000
+      CMD ["fastapi", "run", "app/main.py", "--port", "8000"]
+      ```
+
+      ```steps
+      ## Small base image
+      `python:3.12-slim` — fewer MBs, fewer vulnerabilities.
+      ## Layer caching
+      Copy `requirements.txt` and install **before** copying code: code changes don't reinstall packages.
+      ## Non-root user
+      Limits damage if the app is compromised.
+      ## Exec-form CMD
+      `["fastapi", "run", ...]` so signals (graceful shutdown) reach the server.
+      ```
+
+      ```bash
+      docker build -t inventory:1.0 .
+      docker run -p 8000:8000 -e APP_NAME="Inventory (prod)" inventory:1.0
+      ```
+
+      ## docker compose — app + database
+
+      ```yaml
+      services:
+        db:
+          image: postgres:16-alpine
+          environment:
+            POSTGRES_PASSWORD: secret
+          healthcheck:
+            test: ["CMD-SHELL", "pg_isready -U postgres"]
+        api:
+          build: .
+          environment:
+            DATABASE_URL: postgresql+psycopg://postgres:secret@db:5432/postgres
+          ports: ["8000:8000"]
+          depends_on:
+            db:
+              condition: service_healthy
+      ```
+
+      Inside compose, services reach each other by **service name** (`db`), not `localhost`.
+
+      ```check
+      Q: Inside docker compose, how does the api container reach Postgres?
+      - localhost:5432
+      * db:5432 (the service name)
+      - 127.0.0.1:5432
+      - postgres.local
+      > Compose creates a network where service names resolve via DNS.
+      ```
+
+      ## Workers & scaling
+
+      ```bash
+      fastapi run app/main.py --workers 4
+      # or
+      uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4
+      ```
+
+      Rule of thumb: about **one worker per CPU core**. In Kubernetes, prefer **1 worker per
+      container** and scale the number of containers instead.
+
+      ## Behind a proxy
+
+      In production, a reverse proxy (Nginx, Traefik, a cloud load balancer) terminates HTTPS and
+      forwards to Uvicorn. Run with `--proxy-headers` so FastAPI sees the real client scheme/IP,
+      and set `root_path` if the API is served under a sub-path.
+
+      ## Health checks
+
+      ```python
+      @app.get("/health")
+      def health():
+          return {"status": "ok", "app": settings.app_name, "version": settings.version}
+      ```
+
+      Orchestrators call it to decide when a container is *ready* and when to restart it.
+
+      ## Production checklist ✅
+
+      | ✔ | Item |
+      |---|---|
+      | 🔑 | Secrets from env, `DEBUG=False` |
+      | 🔒 | HTTPS at the proxy, strict CORS |
+      | 🗄️ | Alembic migrations run on deploy |
+      | 📈 | Structured logs with request IDs, metrics |
+      | ❤️ | `/health` endpoint + container healthcheck |
+      | 🧪 | Tests in CI before every deploy |
+      | 🐳 | Pinned dependency versions, non-root image |
+
+      ```flashcards
+      Docker image :: Immutable package of your app and its runtime
+      Layer caching :: Install requirements before copying code for faster builds
+      docker compose :: Define and run multi-container apps (api + db)
+      --workers N :: Run N server processes to use multiple CPU cores
+      Health check :: Endpoint orchestrators poll to know the app is alive
+      ```
+
+    quiz:
+      - q: "Why copy requirements.txt and install before copying the app code?"
+        options: ["Required syntax", "So Docker caches the dependency layer when only code changes", "Smaller image", "Security"]
+        answer: 1
+        explain: "Layer caching speeds up rebuilds."
+      - q: "Why run the container as a non-root user?"
+        options: ["Faster", "Limits damage if the app is compromised", "Required by Python", "To use port 80"]
+        answer: 1
+        explain: "Principle of least privilege."
+      - q: "Inside compose, which host does the API use to reach the `db` service?"
+        options: ["localhost", "db", "0.0.0.0", "host.docker.internal only"]
+        answer: 1
+        explain: "Service names are DNS names on the compose network."
+      - q: "What does `--workers 4` do?"
+        options: ["4 threads per request", "Runs 4 server processes", "4 databases", "4 retries"]
+        answer: 1
+        explain: "Multiple processes use multiple CPU cores."
+      - q: "In Kubernetes, the usual recommendation is..."
+        options: ["Many workers per container", "One worker per container and scale replicas", "No workers", "Run on the host"]
+        answer: 1
+        explain: "Let the orchestrator handle replication."
+      - q: "What is a /health endpoint for?"
+        options: ["Medical data", "Letting load balancers/orchestrators check the app is alive", "Logging in", "Docs"]
+        answer: 1
+        explain: "Readiness / liveness probes."
+      - q: "Which flag makes Uvicorn trust X-Forwarded-* headers from a proxy?"
+        options: ["--trust", "--proxy-headers", "--forwarded", "--behind-proxy"]
+        answer: 1
+        explain: "--proxy-headers (with --forwarded-allow-ips)."
+      - q: "Why use the exec form `CMD [\"fastapi\", \"run\", ...]`?"
+        options: ["Shorter", "So the server receives OS signals for graceful shutdown", "Required for Python", "Enables debug"]
+        answer: 1
+        explain: "Shell form wraps the process in /bin/sh, which may swallow signals."
+      - q: "What does `depends_on: condition: service_healthy` do?"
+        options: ["Nothing", "Starts the API only after the DB healthcheck passes", "Restarts the DB", "Links volumes"]
+        answer: 1
+        explain: "Avoids connection errors at startup."
+      - q: "Which belongs on a production checklist?"
+        options: ["DEBUG=True", "Secrets hard-coded in Dockerfile", "Run migrations and tests in CI before deploy", "allow_origins=['*'] with credentials"]
+        answer: 2
+        explain: "The others are anti-patterns."
+
+  - slug: gunicorn-uvicorn
+    title: Gunicorn & Uvicorn Workers
+    summary: Processes vs threads vs event loops, worker counts, timeouts, graceful shutdown and proxy headers.
+    minutes: 18
+    content: |
+      # Gunicorn & Uvicorn workers ⚙️
+
+      One Python process runs one event loop on one CPU core (the GIL). To use a 4-core machine you
+      run **multiple worker processes**, each a full copy of your app.
+
+      ```text
+                       ┌──────────────────────── container / VM ─────────────────────────┐
+      HTTP :8000  ───▶ │ manager process (Gunicorn or `uvicorn --workers`)                │
+                       │   ├── worker 1: event loop + thread pool + your app (lifespan) │
+                       │   ├── worker 2: …                                              │
+                       │   ├── worker 3: …                                              │
+                       │   └── worker 4: …                                              │
+                       └──────────────────────────────────────────────────────────────────┘
+      ```
+
+      ## Option A: Uvicorn's own workers
+
+      ```bash
+      uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4 --proxy-headers --forwarded-allow-ips="*"
+      # or, equivalently
+      fastapi run app/main.py --workers 4
+      ```
+
+      Recent Uvicorn versions supervise workers themselves (restarting crashed ones), which is enough
+      for most deployments.
+
+      ## Option B: Gunicorn managing Uvicorn workers
+
+      Gunicorn is a battle-tested process manager with rich configuration (timeouts, max requests,
+      hooks). It runs **Uvicorn workers** so your ASGI app still gets an event loop:
+
+      ```python
+      # gunicorn.conf.py
+      import multiprocessing
+
+      bind = "0.0.0.0:8000"
+      worker_class = "uvicorn.workers.UvicornWorker"    # or uvicorn_worker.UvicornWorker (newer package)
+      workers = multiprocessing.cpu_count() * 2 + 1      # classic rule; tune with load tests
+      timeout = 60                                       # kill workers stuck longer than 60s
+      graceful_timeout = 30                              # time to finish in-flight requests on shutdown
+      keepalive = 5
+      max_requests = 1000                                # recycle workers to contain memory leaks
+      max_requests_jitter = 100
+      accesslog = "-"                                    # log to stdout
+      ```
+
+      ```bash
+      gunicorn app.main:app -c gunicorn.conf.py
+      ```
+
+      ## How many workers?
+
+      | Workload | Starting point |
+      |---|---|
+      | Mostly async I/O | ~1 worker per core (each loop handles many concurrent requests) |
+      | Sync endpoints / blocking libs | `2 × cores + 1`, plus a bigger thread pool |
+      | Kubernetes / ECS / Cloud Run | **1–2 workers per container**, scale containers horizontally |
+      | Big ML model in memory | fewer workers — every worker holds its own copy of the model |
+
+      Always **load test** (Locust, k6, `hey`) to find the real number.
+
+      ```steps
+      ## Memory multiplies
+      4 workers = 4 copies of everything loaded in lifespan.
+      ## State isn't shared
+      In-memory caches, rate limits and WebSocket managers are per worker → use Redis.
+      ## Connection pools multiply
+      DB `pool_size=10` × 4 workers × 3 containers = 120 connections. Check your DB limit!
+      ```
+
+      ## Graceful shutdown
+
+      On deploy, the orchestrator sends **SIGTERM**. Uvicorn/Gunicorn stop accepting new
+      connections, finish in-flight requests (up to the graceful timeout), run lifespan shutdown and
+      exit. That's why:
+
+      - the Dockerfile uses **exec-form** `CMD ["gunicorn", ...]` so the signal reaches the server
+        (shell form wraps it in `/bin/sh`, which may swallow signals);
+      - long requests should be avoided (offload to queues), or they'll be cut at the timeout.
+
+      ## Behind a reverse proxy
+
+      Nginx, Traefik, a cloud load balancer or an ingress usually sits in front: it terminates TLS,
+      handles slow clients, compresses and routes. Tell Uvicorn to trust its headers:
+
+      ```bash
+      uvicorn app.main:app --proxy-headers --forwarded-allow-ips="10.0.0.0/8"
+      ```
+
+      Now `request.client.host` and `request.url.scheme` reflect the real client and `https`.
+      If the API is served under a path prefix (`/api`), set `root_path="/api"` so docs URLs work.
+
+      ```check
+      Q: You run 2 containers × 4 workers, each with a SQLAlchemy pool_size=10 (+ overflow 10). How many DB connections can you hit?
+      - 10
+      - 20
+      * Up to 160 (2 × 4 × 20)
+      - 8
+      > Every worker process has its own pool; plan DB max_connections accordingly or use PgBouncer.
+      ```
+
+      ```flashcards
+      Worker process :: A full copy of your app with its own event loop
+      UvicornWorker :: Gunicorn worker class that runs ASGI apps
+      2 × cores + 1 :: Classic starting point for sync-heavy worker counts
+      max_requests :: Recycle workers after N requests to contain leaks
+      graceful_timeout :: Time allowed for in-flight requests on shutdown
+      --proxy-headers :: Trust X-Forwarded-* from your proxy for real client info
+      ```
+
+    quiz:
+      - q: "Why run multiple worker processes?"
+        options: ["Python is single-threaded per process (GIL) — processes use multiple CPU cores", "To share memory", "Required by FastAPI", "For logging"]
+        answer: 0
+        explain: "One event loop per process per core."
+      - q: "Which worker class lets Gunicorn run a FastAPI app?"
+        options: ["sync", "gevent", "uvicorn.workers.UvicornWorker", "eventlet"]
+        answer: 2
+        explain: "ASGI apps need an ASGI worker."
+      - q: "What's the recommendation in Kubernetes?"
+        options: ["As many workers as possible per pod", "1–2 workers per container and scale replicas", "No workers", "Gunicorn is forbidden"]
+        answer: 1
+        explain: "Let the orchestrator scale horizontally."
+      - q: "What does `max_requests` do?"
+        options: ["Rate limits clients", "Restarts a worker after N requests to contain memory leaks", "Caps request size", "Limits connections"]
+        answer: 1
+        explain: "Add jitter so workers don't all restart together."
+      - q: "With 4 workers, how many copies of a model loaded in lifespan exist?"
+        options: ["1", "4", "0", "Shared via threads"]
+        answer: 1
+        explain: "Each process loads its own."
+      - q: "What happens on SIGTERM with a graceful server?"
+        options: ["Immediate kill", "Stop accepting new connections, finish in-flight requests, run shutdown, exit", "Restart", "Ignore it"]
+        answer: 1
+        explain: "Within graceful_timeout."
+      - q: "Why does `CMD [\"gunicorn\", ...]` (exec form) matter?"
+        options: ["Shorter", "Signals reach the server directly for graceful shutdown", "Required for Python", "Enables HTTPS"]
+        answer: 1
+        explain: "Shell form may swallow SIGTERM."
+      - q: "Behind a load balancer, request.client.host shows the LB's IP. Fix?"
+        options: ["Nothing", "Run Uvicorn with --proxy-headers and trusted --forwarded-allow-ips", "Use a different port", "Disable CORS"]
+        answer: 1
+        explain: "Trust X-Forwarded-For from your proxy only."
+      - q: "How should you find the right number of workers?"
+        options: ["Guess", "Start from a rule of thumb, then load test", "Always 1", "Always 64"]
+        answer: 1
+        explain: "Measure with k6/Locust."
+      - q: "Which setting is needed if the API is served under /api by the proxy?"
+        options: ["root_path='/api'", "prefix='/api' in Gunicorn", "docs_url=None", "port=80"]
+        answer: 0
+        explain: "Makes generated URLs (docs, redirects) correct."
+
+  - slug: ci-cd
+    title: CI/CD Pipelines
+    summary: GitHub Actions for lint, tests with Postgres, Docker builds, registries and automated deploys.
+    minutes: 20
+    content: |
+      # CI/CD pipelines 🔁🚀
+
+      **Continuous Integration** runs your checks on every push and pull request, so broken code
+      never reaches `main`. **Continuous Delivery/Deployment** builds an artifact (a Docker image) and
+      ships it automatically once checks pass.
+
+      ```steps
+      ## Push / open a PR
+      GitHub triggers the workflow.
+      ## Lint & type-check
+      Fast feedback: ruff, mypy.
+      ## Test
+      pytest against a real Postgres service container; publish coverage.
+      ## Build
+      `docker build`, tag with the commit SHA, push to a registry (GHCR, ECR, Docker Hub).
+      ## Deploy (main only)
+      Run migrations, roll out the new image, smoke-test `/health`.
+      ```
+
+      ## A complete GitHub Actions workflow
+
+      ```yaml
+      # .github/workflows/ci.yml
+      name: CI
+
+      on:
+        push:
+          branches: [main]
+        pull_request:
+
+      jobs:
+        test:
+          runs-on: ubuntu-latest
+          services:
+            postgres:
+              image: postgres:16-alpine
+              env:
+                POSTGRES_PASSWORD: postgres
+              ports: ["5432:5432"]
+              options: >-
+                --health-cmd "pg_isready -U postgres"
+                --health-interval 5s --health-retries 10
+          env:
+            DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/postgres
+          steps:
+            - uses: actions/checkout@v4
+            - uses: actions/setup-python@v5
+              with:
+                python-version: "3.12"
+                cache: pip
+            - run: pip install -r requirements.txt -r requirements-dev.txt
+            - run: ruff check .
+            - run: pytest -q --cov=app --cov-report=term-missing
+
+        build:
+          needs: test
+          if: github.ref == 'refs/heads/main'
+          runs-on: ubuntu-latest
+          permissions:
+            contents: read
+            packages: write
+          steps:
+            - uses: actions/checkout@v4
+            - uses: docker/login-action@v3
+              with:
+                registry: ghcr.io
+                username: ${{ github.actor }}
+                password: ${{ secrets.GITHUB_TOKEN }}
+            - uses: docker/build-push-action@v6
+              with:
+                push: true
+                tags: ghcr.io/${{ github.repository }}:${{ github.sha }}
+      ```
+
+      | Piece | Why |
+      |---|---|
+      | `on: push / pull_request` | run on every change |
+      | `services: postgres` | real database for integration tests |
+      | `cache: pip` | faster runs |
+      | `needs: test` | never build/deploy untested code |
+      | `if: github.ref == 'refs/heads/main'` | deploy only from main |
+      | `secrets.*` | credentials never live in the repo |
+      | tag = commit SHA | every image traceable to exact code; easy rollbacks |
+
+      ## Quality gates worth having
+
+      - **ruff** (lint + format check), **mypy** (types)
+      - **pytest** with a coverage threshold (`--cov-fail-under=80`)
+      - **pip-audit** for vulnerable dependencies
+      - container scan (Trivy) on the built image
+      - branch protection: PRs can't merge unless CI is green
+
+      ## Deployment strategies
+
+      | Strategy | How | Risk |
+      |---|---|---|
+      | Recreate | stop old, start new | downtime |
+      | **Rolling** | replace instances one by one | default on most platforms |
+      | **Blue/green** | run new stack alongside, switch traffic at once | easy instant rollback |
+      | **Canary** | small % of traffic to new version first | safest for risky changes |
+
+      Database migrations must be **backward compatible** during rolling deploys: old and new code
+      run at the same time, so add columns first, remove them in a later release
+      (the "expand → migrate → contract" pattern).
+
+      ```check
+      Q: Why tag Docker images with the git commit SHA instead of only `latest`?
+      - It's shorter
+      * Every deployed image maps to exact code, enabling reliable rollbacks and debugging
+      - Registries require it
+      - `latest` is forbidden
+      > `latest` is ambiguous; SHAs are immutable references.
+      ```
+
+      ```flashcards
+      CI :: Automatically lint and test every push/PR
+      CD :: Automatically build and deliver/deploy passing code
+      services: postgres :: Database container available to CI jobs
+      needs: :: Job dependency — build only after tests pass
+      Image tag = commit SHA :: Immutable, traceable artifacts
+      Expand → contract :: Backward-compatible migration pattern for rolling deploys
+      ```
+
+    quiz:
+      - q: "What does Continuous Integration primarily do?"
+        options: ["Deploys to production", "Runs automated checks (lint, tests) on every push/PR", "Writes code", "Monitors servers"]
+        answer: 1
+        explain: "Catch problems before merging."
+      - q: "Where do GitHub Actions workflows live?"
+        options: ["ci.yml in the root", ".github/workflows/*.yml", "Dockerfile", "setup.cfg"]
+        answer: 1
+        explain: "Any YAML file in .github/workflows."
+      - q: "How does a CI job get a real Postgres for tests?"
+        options: ["It can't", "A services: postgres container in the job", "SQLite only", "Production DB"]
+        answer: 1
+        explain: "Service containers run alongside the job."
+      - q: "What does `needs: test` on the build job ensure?"
+        options: ["Parallel runs", "Build runs only after tests succeed", "Tests are skipped", "Caching"]
+        answer: 1
+        explain: "Never ship untested code."
+      - q: "Where should registry passwords and cloud keys live?"
+        options: ["In the workflow YAML", "In the CI system's encrypted secrets", "In the Dockerfile", "In README"]
+        answer: 1
+        explain: "Referenced as ${{ secrets.NAME }}."
+      - q: "What's a blue/green deployment?"
+        options: ["Two log levels", "Run the new version alongside the old and switch traffic at once", "Colour-coded tests", "Gradual 5% rollout"]
+        answer: 1
+        explain: "Instant rollback by switching back."
+      - q: "During a rolling deploy, why must migrations be backward compatible?"
+        options: ["They needn't be", "Old and new app versions run simultaneously against the same DB", "Alembic requires it", "For speed"]
+        answer: 1
+        explain: "Expand, migrate, then contract."
+      - q: "Which tool scans Python dependencies for known vulnerabilities?"
+        options: ["pip-audit", "black", "uvicorn", "pytest-cov"]
+        answer: 0
+        explain: "Add it as a CI step."
+      - q: "What prevents merging a PR with failing CI?"
+        options: ["Nothing", "Branch protection rules requiring status checks", "Docker", "Ruff"]
+        answer: 1
+        explain: "Configure it on the repository."
+      - q: "What does `--cov-fail-under=80` do?"
+        options: ["Speeds tests", "Fails the run if coverage is below 80%", "Skips 80% of tests", "Nothing"]
+        answer: 1
+        explain: "A coverage quality gate."
+
+  - slug: logging
+    title: Structured Logging
+    summary: Log levels, JSON logs, request ids, access logs, what never to log, and correlating across services.
+    minutes: 18
+    content: |
+      # Structured logging 📜
+
+      When something breaks at 3 a.m., logs are your time machine. In production, logs from many
+      containers are shipped to a central system (CloudWatch, Loki, ELK, Datadog). **Structured**
+      (JSON) logs make them searchable: `level=ERROR AND path="/orders" AND user_id=42`.
+
+      ```text
+      # unstructured — hard to query
+      2025-06-01 10:15:03 ERROR payment failed for order 991 user 42
+
+      # structured — every field is queryable
+      {"ts": "2025-06-01T10:15:03Z", "level": "ERROR", "msg": "payment failed",
+       "order_id": 991, "user_id": 42, "request_id": "7f3c…", "logger": "app.payments"}
+      ```
+
+      ## Log levels
+
+      | Level | Use for |
+      |---|---|
+      | `DEBUG` | detailed diagnostics (off in production) |
+      | `INFO` | normal events: request completed, job finished |
+      | `WARNING` | something odd but handled: retrying, deprecated usage |
+      | `ERROR` | an operation failed: exception, 5xx |
+      | `CRITICAL` | the service can't function |
+
+      ## A JSON formatter with the standard library
+
+      ```python
+      # app/logging_config.py
+      import json, logging, sys, time
+
+      class JSONFormatter(logging.Formatter):
+          def format(self, record: logging.LogRecord) -> str:
+              payload = {
+                  "ts": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(record.created)),
+                  "level": record.levelname,
+                  "logger": record.name,
+                  "msg": record.getMessage(),
+              }
+              for key in ("request_id", "path", "method", "status", "duration_ms", "user_id"):
+                  if hasattr(record, key):
+                      payload[key] = getattr(record, key)
+              if record.exc_info:
+                  payload["exc"] = self.formatException(record.exc_info)
+              return json.dumps(payload)
+
+      def setup_logging(level: str = "INFO") -> None:
+          handler = logging.StreamHandler(sys.stdout)     # containers log to stdout
+          handler.setFormatter(JSONFormatter())
+          root = logging.getLogger()
+          root.handlers = [handler]
+          root.setLevel(level)
+      ```
+
+      Pass structured fields with `extra=`:
+
+      ```python
+      logger = logging.getLogger("app.orders")
+      logger.info("order created", extra={"order_id": order.id, "user_id": user.id})
+      ```
+
+      (Libraries like **structlog** or **python-json-logger** do the same with less code.)
+
+      ## Request-scoped context: request ids
+
+      ```python
+      import contextvars, uuid
+
+      request_id_var: contextvars.ContextVar[str] = contextvars.ContextVar("request_id", default="-")
+
+      class RequestIdFilter(logging.Filter):
+          def filter(self, record):
+              record.request_id = request_id_var.get()
+              return True
+
+      @app.middleware("http")
+      async def access_log(request: Request, call_next):
+          rid = request.headers.get("X-Request-ID") or uuid.uuid4().hex
+          token = request_id_var.set(rid)
+          start = time.perf_counter()
+          try:
+              response = await call_next(request)
+          finally:
+              request_id_var.reset(token)
+          response.headers["X-Request-ID"] = rid
+          logger.info("request", extra={"request_id": rid, "method": request.method, "path": request.url.path,
+                                        "status": response.status_code,
+                                        "duration_ms": round((time.perf_counter() - start) * 1000, 1)})
+          return response
+      ```
+
+      A `ContextVar` follows each request through async code, so **every** log line emitted while
+      handling it carries the same `request_id` — even from deep inside services. Forward the header to
+      downstream services to trace one request across your whole system.
+
+      ```playground
+      GET /orders/991
+      X-Request-ID: demo-123
+      ---
+      import io, json, logging, time, uuid
+      from fastapi import FastAPI, Request
+
+      STREAM = io.StringIO()
+      class JSONFormatter(logging.Formatter):
+          def format(self, r):
+              data = {"level": r.levelname, "logger": r.name, "msg": r.getMessage()}
+              for k in ("request_id", "path", "status", "duration_ms", "order_id"):
+                  if hasattr(r, k): data[k] = getattr(r, k)
+              return json.dumps(data)
+      handler = logging.StreamHandler(STREAM); handler.setFormatter(JSONFormatter())
+      logger = logging.getLogger("app"); logger.handlers = [handler]; logger.setLevel(logging.INFO)
+
+      app = FastAPI()
+
+      @app.middleware("http")
+      async def access_log(request: Request, call_next):
+          rid = request.headers.get("X-Request-ID") or uuid.uuid4().hex
+          request.state.rid = rid
+          t = time.perf_counter()
+          response = await call_next(request)
+          response.headers["X-Request-ID"] = rid
+          logger.info("request", extra={"request_id": rid, "path": request.url.path, "status": response.status_code,
+                                        "duration_ms": round((time.perf_counter() - t) * 1000, 2)})
+          return response
+
+      @app.get("/orders/{order_id}")
+      def get_order(order_id: int, request: Request):
+          logger.info("loading order", extra={"order_id": order_id, "request_id": request.state.rid})
+          return {"order_id": order_id, "log_lines": STREAM.getvalue().splitlines()}
+      ```
+
+      ```tip
+      The response only shows log lines written *before* it returned. Run it twice: the second
+      run also shows the access-log line from the first request.
+      ```
+
+      ## What never to log 🔒
+
+      Passwords, tokens, `Authorization` headers, full card numbers, secrets, and usually full
+      request bodies with personal data. Logs are copied to many systems and kept for a long time.
+
+      ## Uvicorn's own logs
+
+      Uvicorn logs to `uvicorn`, `uvicorn.error` and `uvicorn.access`. Either configure them with
+      the same JSON handler (`--log-config logging.json`) or disable `uvicorn.access`
+      (`--no-access-log`) and use your own access-log middleware as above.
+
+      ```check
+      Q: Why log to stdout in a container instead of to a file?
+      - Files are slower
+      * The platform collects stdout/stderr and ships it to central logging; files inside containers are lost
+      - Python can't write files
+      - JSON requires stdout
+      > Twelve-factor: treat logs as event streams.
+      ```
+
+      ```flashcards
+      Structured logging :: Logs as JSON objects with queryable fields
+      extra= :: Attach structured fields to a log record
+      Request id :: Correlates all log lines of one request (and across services)
+      ContextVar :: Per-request context that follows async code
+      stdout logging :: Containers' logs are collected from stdout/stderr
+      Never log :: Passwords, tokens, secrets, card numbers
+      ```
+
+    quiz:
+      - q: "Why use structured (JSON) logs?"
+        options: ["Smaller files", "Fields become searchable/filterable in log platforms", "Required by Python", "Faster CPUs"]
+        answer: 1
+        explain: "Query by request_id, user_id, status…"
+      - q: "Which level fits 'payment provider timed out, retrying'?"
+        options: ["DEBUG", "WARNING", "CRITICAL", "INFO only"]
+        answer: 1
+        explain: "Unusual but handled."
+      - q: "How do you attach custom fields to a log record?"
+        options: ["print()", "logger.info('msg', extra={...})", "logging.fields()", "Environment variables"]
+        answer: 1
+        explain: "A formatter then renders them."
+      - q: "What makes request_id available to every log line during a request in async code?"
+        options: ["A global variable", "A contextvars.ContextVar set by middleware", "A database", "Thread locals only"]
+        answer: 1
+        explain: "ContextVars are task-local."
+      - q: "Where should containerised apps write logs?"
+        options: ["/var/log files", "stdout/stderr", "A database table", "Email"]
+        answer: 1
+        explain: "The platform collects them."
+      - q: "Which should NEVER be logged?"
+        options: ["Request path", "Status code", "Authorization headers and passwords", "Duration"]
+        answer: 2
+        explain: "Logs spread far and live long."
+      - q: "What is DEBUG level for?"
+        options: ["Production alerts", "Detailed diagnostics, typically disabled in production", "Errors", "Audits"]
+        answer: 1
+        explain: "Too noisy and possibly sensitive."
+      - q: "Why forward X-Request-ID to downstream services?"
+        options: ["Authentication", "To trace one user request across services", "Caching", "Compression"]
+        answer: 1
+        explain: "End-to-end correlation."
+      - q: "Which libraries make structured logging easier?"
+        options: ["structlog / python-json-logger", "pytest / coverage", "pydantic / attrs", "celery / redis"]
+        answer: 0
+        explain: "Both emit JSON logs."
+      - q: "An access log line should typically include..."
+        options: ["The user's password", "method, path, status, duration and request id", "The full response body", "Environment variables"]
+        answer: 1
+        explain: "Enough to debug, nothing sensitive."
+
+  - slug: monitoring
+    title: Monitoring & Observability
+    summary: Liveness vs readiness, Prometheus metrics, the golden signals, dashboards, alerts, tracing and error tracking.
+    minutes: 22
+    content: |
+      # Monitoring & observability 📈
+
+      Logs tell you **what happened** to one request. Monitoring tells you **how the system is
+      doing** right now — and wakes you up when it isn't. The three pillars of observability:
+
+      | Pillar | Answers | Tools |
+      |---|---|---|
+      | **Metrics** | "how many / how fast / how often?" | Prometheus + Grafana, Datadog, CloudWatch |
+      | **Logs** | "what exactly happened in this request?" | Loki, ELK, CloudWatch Logs |
+      | **Traces** | "where did the time go across services?" | OpenTelemetry → Jaeger, Tempo, Honeycomb |
+
+      ## Health checks: liveness vs readiness
+
+      ```python
+      @app.get("/health", include_in_schema=False)          # liveness
+      def health():
+          return {"status": "ok"}
+
+      @app.get("/ready", include_in_schema=False)           # readiness
+      def ready(db: DbSession, response: Response):
+          checks = {}
+          try:
+              db.execute(text("SELECT 1"))
+              checks["database"] = "ok"
+          except Exception:
+              checks["database"] = "unavailable"
+          ok = all(v == "ok" for v in checks.values())
+          response.status_code = 200 if ok else 503
+          return {"status": "ready" if ok else "not_ready", "checks": checks}
+      ```
+
+      | Probe | Question | On failure |
+      |---|---|---|
+      | **Liveness** `/health` | is the process alive (not deadlocked)? | restart the container |
+      | **Readiness** `/ready` | can it serve traffic right now (DB reachable, model loaded)? | stop routing traffic to it, don't restart |
+
+      ```warning
+      Don't put database checks in the **liveness** probe: a DB outage would make the orchestrator
+      restart every healthy API container in a loop.
+      ```
+
+      ## The four golden signals
+
+      ```steps
+      ## Latency
+      How long requests take — track percentiles (p50, p95, p99), not just averages.
+      ## Traffic
+      Requests per second, per endpoint.
+      ## Errors
+      Rate of 5xx (and unexpected 4xx).
+      ## Saturation
+      How "full" you are: CPU, memory, DB connections, queue length.
+      ```
+
+      ## Prometheus metrics
+
+      Prometheus **scrapes** a `/metrics` endpoint every few seconds. The official client makes it
+      easy:
+
+      ```python
+      from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+
+      REQUESTS = Counter("http_requests_total", "Total HTTP requests", ["method", "path", "status"])
+      LATENCY = Histogram("http_request_duration_seconds", "Request latency", ["method", "path"])
+
+      @app.middleware("http")
+      async def metrics_middleware(request: Request, call_next):
+          start = time.perf_counter()
+          response = await call_next(request)
+          route = request.scope.get("route")                       # set by routing
+          path = route.path if route else "unmatched"              # low cardinality: /items/{item_id}
+          LATENCY.labels(request.method, path).observe(time.perf_counter() - start)
+          REQUESTS.labels(request.method, path, str(response.status_code)).inc()
+          return response
+
+      @app.get("/metrics", include_in_schema=False)
+      def metrics():
+          return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+      ```
+
+      ```playground
+      GET /metrics
+      ---
+      import time
+      from fastapi import FastAPI, Request, Response
+      from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Histogram, generate_latest
+
+      registry = CollectorRegistry()
+      REQUESTS = Counter("http_requests_total", "Total HTTP requests", ["method", "path", "status"], registry=registry)
+      LATENCY = Histogram("http_request_duration_seconds", "Latency", ["path"], registry=registry)
+
+      app = FastAPI()
+
+      @app.middleware("http")
+      async def metrics_mw(request: Request, call_next):
+          t = time.perf_counter()
+          response = await call_next(request)
+          route = request.scope.get("route")
+          path = route.path if route else "unmatched"
+          LATENCY.labels(path).observe(time.perf_counter() - t)
+          REQUESTS.labels(request.method, path, str(response.status_code)).inc()
+          return response
+
+      @app.get("/items/{item_id}")
+      def item(item_id: int):
+          return {"id": item_id}
+
+      @app.get("/metrics")
+      def metrics():
+          from fastapi.testclient import TestClient
+          c = TestClient(app)
+          for i in range(3):
+              c.get(f"/items/{i}")
+          c.get("/items/oops")                       # 422
+          text = generate_latest(registry).decode()
+          return Response("\n".join(l for l in text.splitlines() if l.startswith("http_requests_total")),
+                          media_type="text/plain")
+      ```
+
+      ```tip
+      Notice the label `path="/items/{item_id}"` — the **route template**, not `/items/1`, `/items/2`…
+      Using raw URLs as labels creates unbounded **cardinality** and can take down Prometheus.
+      ```
+
+      ## Dashboards & alerts
+
+      Graph the golden signals in **Grafana** per endpoint. Alert on **symptoms users feel**:
+
+      ```text
+      alert: HighErrorRate
+      expr: sum(rate(http_requests_total{status=~"5.."}[5m])) / sum(rate(http_requests_total[5m])) > 0.02
+      for: 10m
+      ```
+
+      Define **SLOs** ("99.5% of requests succeed and p95 < 300 ms over 30 days") and alert when you
+      burn the error budget too fast.
+
+      ## Tracing & error tracking
+
+      - **OpenTelemetry**: `opentelemetry-instrumentation-fastapi` auto-creates spans for every
+        request, DB query and outgoing HTTP call; view the waterfall in Jaeger/Tempo/Honeycomb.
+      - **Sentry** (or similar) captures exceptions with stack traces, request data and release
+        version: `sentry_sdk.init(dsn=..., traces_sample_rate=0.1)`.
+
+      ```check
+      Q: Your database is down for 2 minutes. What should happen to API containers?
+      - The liveness probe fails and they restart in a loop
+      * The readiness probe fails so traffic stops, but they aren't restarted; they recover when the DB returns
+      - Nothing reports anything
+      - They are deleted
+      > Dependencies belong in readiness, not liveness.
+      ```
+
+      ```flashcards
+      Liveness probe :: Is the process alive? Failure → restart
+      Readiness probe :: Can it serve traffic? Failure → stop routing
+      Golden signals :: Latency, traffic, errors, saturation
+      Counter / Histogram :: Prometheus metric types for counts and distributions
+      Cardinality :: Number of unique label combinations — keep it bounded
+      p95 latency :: 95% of requests are faster than this
+      OpenTelemetry :: Vendor-neutral tracing/metrics standard
+      ```
+
+    quiz:
+      - q: "What are the three pillars of observability?"
+        options: ["CPU, RAM, disk", "Metrics, logs, traces", "Docker, Kubernetes, Helm", "Unit, integration, e2e"]
+        answer: 1
+        explain: "Each answers different questions."
+      - q: "What should a failing readiness probe cause?"
+        options: ["Container restart", "Traffic stops being routed to that instance", "Deletion of the DB", "Nothing"]
+        answer: 1
+        explain: "Restarts are for liveness failures."
+      - q: "Why not check the database in the liveness probe?"
+        options: ["It's slow", "A DB outage would restart all healthy API containers repeatedly", "Prometheus forbids it", "No reason"]
+        answer: 1
+        explain: "Put dependencies in readiness."
+      - q: "Which are the four golden signals?"
+        options: ["Latency, traffic, errors, saturation", "CPU, memory, disk, network", "Logs, metrics, traces, alerts", "Users, revenue, churn, NPS"]
+        answer: 0
+        explain: "From Google's SRE book."
+      - q: "Why track p95/p99 latency instead of only the average?"
+        options: ["Averages hide slow tail requests that real users experience", "They're cheaper", "Prometheus can't average", "No reason"]
+        answer: 0
+        explain: "Tails matter."
+      - q: "Which Prometheus metric type fits request durations?"
+        options: ["Counter", "Histogram", "Info", "Enum"]
+        answer: 1
+        explain: "Histograms enable percentile queries."
+      - q: "Why use the route template (/items/{item_id}) as a label instead of the raw URL?"
+        options: ["Prettier", "Raw URLs create unbounded label cardinality", "Required syntax", "Faster HTTP"]
+        answer: 1
+        explain: "Each unique label set is a new time series."
+      - q: "How does Prometheus get metrics from your API?"
+        options: ["The API pushes to email", "It scrapes the /metrics endpoint periodically", "From logs", "From the database"]
+        answer: 1
+        explain: "Pull model."
+      - q: "What does OpenTelemetry tracing show?"
+        options: ["Only errors", "A timeline of spans across services, DB calls and HTTP calls for a request", "CPU temperature", "Git history"]
+        answer: 1
+        explain: "Where the time went."
+      - q: "What's a good alert?"
+        options: ["CPU > 10%", "5xx error ratio above 2% for 10 minutes", "Any single 404", "Every deploy"]
+        answer: 1
+        explain: "Alert on user-visible symptoms."
+
+  - slug: cloud-deploy
+    title: Deploying to the Cloud
+    summary: PaaS vs containers vs Kubernetes vs serverless, secrets, migrations on release, autoscaling and a launch checklist.
+    minutes: 20
+    content: |
+      # Deploying to the cloud ☁️
+
+      Your Docker image runs anywhere. The question is how much infrastructure you want to manage.
+
+      | Option | Examples | You manage | Great for |
+      |---|---|---|---|
+      | **PaaS** | Render, Railway, Fly.io, Heroku | almost nothing | side projects, startups, small teams |
+      | **Serverless containers** | Google Cloud Run, AWS App Runner, Azure Container Apps | image + config | most APIs: autoscaling, pay per use |
+      | **Container orchestration** | AWS ECS/Fargate, Kubernetes (EKS, GKE, AKS) | services, networking, scaling rules | larger systems, many services |
+      | **Functions** | AWS Lambda (+ Mangum adapter) | functions | spiky, low-traffic APIs |
+      | **VMs** | EC2, Droplets | everything | full control, legacy |
+
+      ## A typical production architecture
+
+      ```text
+       users ──HTTPS──▶ CDN / WAF ──▶ Load balancer (TLS) ──▶ API containers (N replicas, autoscaled)
+                                                                │        │         │
+                                                       managed Postgres  Redis   object storage (S3)
+                                                                │
+                                                       Celery workers (separate service)
+      ```
+
+      ## Deploying to Cloud Run (serverless containers) — end to end
+
+      ```steps
+      ## Build & push the image
+      `gcloud builds submit --tag europe-docker.pkg.dev/my-proj/api/catalog:$(git rev-parse --short HEAD)`
+      ## Create secrets
+      `echo -n "$DB_PASSWORD" | gcloud secrets create db-password --data-file=-`
+      ## Deploy
+      `gcloud run deploy catalog --image ...:abc123 --port 8000 --set-secrets DB_PASSWORD=db-password:latest --set-env-vars APP_ENVIRONMENT=production --min-instances 1 --max-instances 20`
+      ## Run migrations
+      A one-off job with the same image: `alembic upgrade head`.
+      ## Verify
+      Hit `/health` and `/ready`; watch logs and metrics.
+      ```
+
+      The same shape applies to ECS/Fargate (task definition + service), Fly.io (`fly deploy`) or
+      Render (connect repo → it builds the Dockerfile).
+
+      ## Configuration & secrets in the cloud
+
+      - Non-secret config → environment variables in the service definition.
+      - Secrets → the platform's secret manager, injected as env vars or files; **never** baked into
+        the image.
+      - One image, many environments: staging and production differ only in config.
+
+      ## Migrations on release
+
+      ```text
+      CI builds image ──▶ run "alembic upgrade head" once (release job / pre-deploy command)
+                       ──▶ roll out new containers (rolling / blue-green)
+      ```
+
+      Never run migrations from every container's startup in parallel — they race. Use a single
+      release step (Render "pre-deploy command", Fly `release_command`, a Kubernetes Job or ECS one-off task).
+
+      ## Autoscaling & cold starts
+
+      - Scale on CPU or concurrent requests; keep `min-instances ≥ 1` to avoid **cold starts** for
+        user-facing APIs.
+      - Heavy lifespan work (loading models) makes cold starts slower — another reason to keep
+        startup lean.
+      - Stateless containers scale freely: keep sessions, caches and files in Redis/DB/S3.
+
+      ## Zero-downtime checklist
+
+      - Readiness probe configured → new instances get traffic only when ready.
+      - Graceful shutdown (SIGTERM handling, exec-form CMD) → in-flight requests finish.
+      - Backward-compatible migrations → old and new versions coexist during rollout.
+      - Health-based rollback → the platform reverts if new instances fail health checks.
+
+      ## Launch checklist ✅
+
+      | Area | Check |
+      |---|---|
+      | Security | HTTPS only, secrets in a manager, debug off, strict CORS, rate limits |
+      | Data | managed DB with automated backups + tested restore; migrations in release step |
+      | Reliability | ≥ 2 instances, health/readiness probes, timeouts, graceful shutdown |
+      | Observability | JSON logs centralised, metrics + dashboards, alerts, error tracking |
+      | Delivery | CI tests on every PR, images tagged by SHA, one-click rollback |
+      | Cost | autoscaling limits, budgets and alerts |
+
+      ```check
+      Q: Where should `alembic upgrade head` run when deploying 6 containers?
+      - In every container's startup
+      * Once, in a release/pre-deploy step before the new containers take traffic
+      - Manually next week
+      - It shouldn't run in production
+      > Parallel migrations race; a single release step is safe.
+      ```
+
+      ```flashcards
+      PaaS :: Platform that runs your app with minimal ops (Render, Fly.io)
+      Serverless containers :: Run images with autoscaling and pay-per-use (Cloud Run)
+      Release step :: One-off command per deploy, e.g. migrations
+      Cold start :: Delay when a new instance starts serving
+      min-instances :: Keep warm instances to avoid cold starts
+      Stateless container :: Keeps no local state, so it can scale and be replaced freely
+      ```
+
+    quiz:
+      - q: "Which option needs the least infrastructure management?"
+        options: ["Kubernetes", "PaaS like Render or Fly.io", "VMs", "Bare metal"]
+        answer: 1
+        explain: "The platform handles most ops."
+      - q: "What's Cloud Run / App Runner?"
+        options: ["A database", "Serverless containers: run images with autoscaling", "A CI tool", "A log viewer"]
+        answer: 1
+        explain: "Pay per use, scale to zero (or a minimum)."
+      - q: "Where should production secrets live?"
+        options: ["Baked into the Docker image", "In the platform's secret manager, injected at runtime", "In git", "In logs"]
+        answer: 1
+        explain: "Never in images or repos."
+      - q: "Why shouldn't every container run migrations at startup?"
+        options: ["Too slow", "Parallel migrations can race and corrupt the schema version", "Alembic forbids it", "It's fine"]
+        answer: 1
+        explain: "Use one release step."
+      - q: "What's a cold start?"
+        options: ["A failed deploy", "The delay while a new instance starts and initialises", "A database restore", "A CPU throttle"]
+        answer: 1
+        explain: "Mitigate with min-instances and lean startup."
+      - q: "Why keep containers stateless?"
+        options: ["Smaller images", "They can be scaled, replaced and load-balanced freely", "Faster Python", "Required by Docker"]
+        answer: 1
+        explain: "Put state in managed services."
+      - q: "What enables zero-downtime rolling deploys?"
+        options: ["Big servers", "Readiness probes, graceful shutdown and backward-compatible migrations", "Disabling health checks", "One instance"]
+        answer: 1
+        explain: "All three together."
+      - q: "How can a FastAPI app run on AWS Lambda?"
+        options: ["It can't", "With an ASGI adapter like Mangum", "Only with Flask", "Through Celery"]
+        answer: 1
+        explain: "Mangum translates Lambda events to ASGI."
+      - q: "What should be true about backups?"
+        options: ["Optional", "Automated, and restores are tested", "Only before launches", "Kept on the same server"]
+        answer: 1
+        explain: "An untested backup isn't a backup."
+      - q: "Staging and production should differ in..."
+        options: ["Code", "Configuration only — same image", "Python version", "Framework"]
+        answer: 1
+        explain: "Build once, configure per environment."
+
+project:
+  title: Ship It — Production Readiness
+  summary: Package an API for production — Dockerfile, compose, CI workflow, process manager, JSON logs, health/readiness, Prometheus metrics and tests.
+  deliverable: Upload a `.zip` of your project folder (must contain `app/main.py`).
+  entrypoint: app/main.py
+  pass_mark: 70
+  brief: |
+    ## 🚢 The mission
+
+    Your API works on your laptop. Now make it **production-ready**: something a platform team
+    can deploy, scale, observe and roll back. The API itself is small — the grader focuses on
+    everything around it.
+
+    ## 📁 Required files (zip the project folder)
+    ```text
+    shipit/
+    ├── app/
+    │   ├── __init__.py
+    │   ├── main.py
+    │   ├── config.py          # Settings: version, git_sha, log_level
+    │   └── logging_config.py  # JSON logging
+    ├── tests/
+    │   └── test_app.py        # ≥ 3 passing tests
+    ├── Dockerfile
+    ├── docker-compose.yml     # api (+ any services you like)
+    ├── .dockerignore
+    ├── requirements.txt
+    └── .github/workflows/ci.yml
+    ```
+
+    ## 🐳 1. Dockerfile
+    - Base image **`python:3.x-slim`**.
+    - Install requirements **before** copying the code (layer caching).
+    - Run as a **non-root `USER`**.
+    - A **`HEALTHCHECK`** instruction.
+    - **Exec-form** `CMD [...]` starting **Gunicorn with Uvicorn workers** *or* Uvicorn/`fastapi run` with `--workers`.
+
+    ## 🔁 2. CI workflow (`.github/workflows/ci.yml`)
+    Triggered `on:` push/pull_request; uses `actions/checkout`; installs deps; runs **`pytest`**; builds the
+    Docker image (`docker build` or `docker/build-push-action`).
+
+    ## ❤️ 3. Endpoints
+    | Path | Response |
+    |---|---|
+    | `GET /health` | `{"status": "ok"}` (liveness — no dependency checks) |
+    | `GET /ready` | `{"status": "ready", "checks": {...}}` (readiness) |
+    | `GET /version` | `{"version": "1.0.0", "commit": "dev"}` from settings (`VERSION`, `GIT_SHA` env vars with those defaults) |
+    | `GET /metrics` | **Prometheus text format** (`text/plain`) including a counter named **`http_requests_total`** incremented by middleware |
+    | `GET /hello/{name}` | `{"message": "Hello, <name>!"}` |
+
+    ## 📜 4. Logging & request ids
+    - Configure **JSON** structured logging (a `logging.Formatter` that `json.dumps` records, python-json-logger or structlog).
+    - Middleware sets **`X-Request-ID`** on every response (echo the incoming one or generate one).
+
+    ## 🧪 5. Tests
+    At least **3 passing pytest tests** (`from app.main import app`).
+
+    ## 🏁 Grading
+    Pass mark **70**.
+  criteria:
+    - id: files
+      title: "Production file set present"
+      type: static
+      category: Packaging
+      points: 10
+      files: [app/main.py, Dockerfile, docker-compose.yml, .dockerignore, requirements.txt, .github/workflows/ci.yml]
+    - id: dockerfile
+      title: "Dockerfile: slim base, non-root USER, HEALTHCHECK, exec-form CMD"
+      type: static
+      category: Docker
+      points: 10
+      file: Dockerfile
+      patterns: ['(?mi)^FROM\s+python:3[\d.]*-slim', '(?mi)^USER\s+\S+', '(?mi)^HEALTHCHECK\s', '(?mi)^CMD\s*\[', '(?mi)COPY\s+requirements[^\n]*\n(.*\n)*?RUN\s+pip']
+      hint: "Use python:3.x-slim, COPY requirements.txt then RUN pip install, USER, HEALTHCHECK and CMD [...]."
+    - id: process-manager
+      title: "Runs with Gunicorn+UvicornWorker or multiple Uvicorn workers"
+      type: static
+      category: Docker
+      points: 5
+      file: Dockerfile
+      any: ['gunicorn', '--workers']
+    - id: ci
+      title: "CI workflow: triggers, checkout, pytest and docker build"
+      type: static
+      category: CI/CD
+      points: 10
+      file: .github/workflows/ci.yml
+      patterns: ['(?m)^on\s*:', 'actions/checkout', 'pytest']
+      any: ['docker build', 'docker/build-push-action']
+    - id: health
+      title: "GET /health and GET /ready"
+      type: http
+      category: Monitoring
+      points: 10
+      steps:
+        - path: /health
+          expect: {status: 200, json: {status: ok}}
+        - path: /ready
+          expect: {status: 200, json: {status: ready}, keys: [checks]}
+    - id: metrics
+      title: "GET /metrics exposes http_requests_total in Prometheus format"
+      type: http
+      category: Monitoring
+      points: 15
+      steps:
+        - path: /hello/grader
+          expect: {status: 200, json: {message: "Hello, grader!"}}
+        - path: /metrics
+          expect: {status: 200, header_equals: {content-type: text/plain}, contains: http_requests_total}
+    - id: request-id
+      title: "X-Request-ID echoed or generated"
+      type: http
+      category: Logging
+      points: 10
+      steps:
+        - path: /hello/ann
+          headers: {X-Request-ID: grader-req-42}
+          expect: {header_equals: {x-request-id: grader-req-42}}
+        - path: /health
+          expect: {headers: [x-request-id]}
+    - id: json-logging
+      title: "JSON structured logging configured"
+      type: static
+      category: Logging
+      points: 10
+      patterns: ['import logging|from logging']
+      any: ['json\.dumps', 'JsonFormatter', 'jsonlogger', 'structlog']
+    - id: version
+      title: "GET /version reads version & commit from settings"
+      type: http
+      category: Configuration
+      points: 5
+      steps:
+        - path: /version
+          expect: {status: 200, json: {version: "1.0.0", commit: dev}}
+    - id: tests
+      title: "Your pytest suite passes with ≥ 3 tests"
+      type: pytest
+      category: Testing
+      points: 15
+      min_tests: 3
