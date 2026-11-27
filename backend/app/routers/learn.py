@@ -18,7 +18,8 @@ from .. import insights as learner_insights
 from .. import review as daily_review
 from ..glossary import glossary as build_glossary
 from ..search import search as search_lessons
-from ..grader.service import SubmissionError, compile_react, grade, run_playground, run_python, run_shell, run_typescript
+from ..grader.service import (SubmissionError, compile_react, grade, run_javascript, run_playground, run_python, run_shell,
+                              run_typescript)
 from ..models import Certificate, LessonNote, TopicViewMode, ProblemProgress, ProjectSkip, ProjectSubmission, QuizAttempt, TopicPin, User
 from .. import attempts
 from ..attempts import EXAM_PASS_MARK, EXAM_SECONDS_PER_QUESTION, EXAM_SLUG, TEST_SLUG
@@ -635,12 +636,19 @@ def shell_playground(body: PythonRunIn, user: CurrentUser) -> dict[str, Any]:
 
 class TypeScriptRunIn(BaseModel):
     code: str = Field(max_length=30_000)
+    stdin: str = Field(default="", max_length=10_000)
 
 
 @router.post("/playground/typescript")
 def typescript_playground(body: TypeScriptRunIn, user: CurrentUser) -> dict[str, Any]:
-    """Type-check (tsc --strict) and run a TypeScript snippet (used by ```ts-run lesson blocks)."""
-    return run_typescript(body.code)
+    """Type-check (tsc --strict) and run a TypeScript snippet (```ts-run lesson blocks and the Playground)."""
+    return run_typescript(body.code, body.stdin)
+
+
+@router.post("/playground/javascript")
+def javascript_playground(body: TypeScriptRunIn, user: CurrentUser) -> dict[str, Any]:
+    """Run a JavaScript snippet with Node.js in the sandbox (the Playground's JavaScript tab)."""
+    return run_javascript(body.code, body.stdin)
 
 
 class ReactRunIn(BaseModel):

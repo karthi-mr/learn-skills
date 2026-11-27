@@ -1,8 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import Editor from 'react-simple-code-editor'
+import CodeEditor from '../components/CodeEditor'
 import { ChevronDown, ChevronRight, Database, History, KeyRound, Loader2, Play, RotateCcw, Sparkles, Table2 } from 'lucide-react'
-import { highlight } from '../components/CodeBlock'
-import { Crumbs, Page } from '../components/ui'
 import { ResultList, useSessionState } from '../components/widgets/SqlRunner'
 import { DATASETS } from '../lib/sqlDatasets'
 import { SqlSession } from '../lib/sqlClient'
@@ -91,7 +89,8 @@ function SchemaTree({ columns, onPick }) {
   )
 }
 
-export default function SqlPlaygroundPage() {
+// The PostgreSQL tab of the Playground page.
+export default function SqlPlayground() {
   const session = useMemo(() => new SqlSession({ timeLimit: 15_000 }), [])
   const state = useSessionState(session)
   const saved = useMemo(load, [])
@@ -100,6 +99,12 @@ export default function SqlPlaygroundPage() {
   const [history, setHistory] = useState(saved.history || [])
   const [out, setOut] = useState(null)
   const [columns, setColumns] = useState([])
+  // live schema → table/column suggestions in the editor (follows CREATE TABLE / DROP as you run them)
+  const schema = useMemo(() => {
+    const out = {}
+    for (const c of columns) (out[c.table_name] ||= []).push(c.column_name)
+    return out
+  }, [columns])
   const [running, setRunning] = useState(false)
 
   useEffect(() => () => session.stop(), [session])
@@ -130,13 +135,11 @@ export default function SqlPlaygroundPage() {
   }
 
   return (
-    <Page className="sql-playground-page">
-      <Crumbs items={[{ label: 'SQL & PostgreSQL', to: '/learn/sql-postgres' }, { label: 'SQL Playground' }]} />
+    <div className="sql-playground-page">
       <div className="sqlpg-head">
         <div>
           <p className="eyebrow"><Database size={14} /> Real PostgreSQL 18, running in your browser</p>
-          <h1 className="page-title">SQL Playground</h1>
-          <p className="muted">Your own private database: changes stay until you reset it, and nothing you run touches anyone else's data.</p>
+          <p className="muted">Your own private database with the ShopFlow sample data: changes stay until you reset it, and nothing you run touches anyone else's data.</p>
         </div>
         <div className="row gap-sm wrap">
           <select className="sqlpg-select" value={dataset} onChange={(e) => { setDataset(e.target.value); reset(e.target.value) }} aria-label="Dataset">
@@ -163,9 +166,9 @@ export default function SqlPlaygroundPage() {
         </aside>
         <section className="sqlpg-main">
           <div className="playground sqlrun">
-            <div className="pg-editor sqlpg-editor" onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); run() } }}>
-              <Editor value={code} onValueChange={setCode} highlight={(c) => highlight(c, 'sql')} padding={16} tabSize={2} insertSpaces
-                className="code-editor" textareaClassName="code-editor-ta" placeholder="SELECT * FROM customers;" />
+            <div className="pg-editor sqlpg-editor">
+              <CodeEditor value={code} onChange={setCode} lang="sql" tabSize={2} onRun={run} schema={schema} minHeight={200}
+                placeholder="SELECT * FROM customers;" label="SQL editor" />
             </div>
             <div className="pyrun-bar">
               <button className="btn btn-run" onClick={run} disabled={running}>{running ? <Loader2 size={16} className="spin" /> : <Play size={16} />} Run</button>
@@ -176,6 +179,6 @@ export default function SqlPlaygroundPage() {
           </div>
         </section>
       </div>
-    </Page>
+    </div>
   )
 }

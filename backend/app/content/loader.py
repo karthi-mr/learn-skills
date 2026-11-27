@@ -179,7 +179,15 @@ def _parse_module(path: Path, default_pass_mark: int) -> Module:
     return _module(raw, sections, test, path, default_pass_mark)
 
 
-def _module(raw: dict[str, Any], sections: list[Section], test: ModuleTest | None, path: Path, default_pass_mark: int) -> Module:
+def _as_text(item: Any) -> str:
+    """An unquoted list item like `- Do X: a, b` parses as the mapping {"Do X": "a, b"}; turn it back into text
+    (the frontend renders outcomes as strings, and an object there crashes the whole page)."""
+    if isinstance(item, dict):
+        return "; ".join(f"{k}: {v}" for k, v in item.items())
+    return str(item)
+
+
+def _module(raw: dict[str, Any],sections: list[Section], test: ModuleTest | None, path: Path, default_pass_mark: int) -> Module:
     project = None
     if test is None:
         project = _project(raw, path, default_pass_mark)
@@ -192,7 +200,7 @@ def _module(raw: dict[str, Any], sections: list[Section], test: ModuleTest | Non
         color=raw.get("color", "#7c5cff"),
         sections=sections,
         project=project,
-        outcomes=raw.get("outcomes", []),
+        outcomes=[_as_text(o) for o in raw.get("outcomes", [])],
         test=test,
     )
 

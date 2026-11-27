@@ -51,11 +51,15 @@ _DEFINING = re.compile(
 )
 
 
+_MATH_AFTER_TERM = re.compile(r"^\s*\$\$.{1,160}?\$\$", re.S)
+
+
 def _defines(text: str, m: re.Match) -> bool:
     before = text[: m.start()]
     if len(before) > 40 or "\n" in before.strip():
         return False
     after = text[m.end():]
+    after = _MATH_AFTER_TERM.sub("", after, count=1)    # "**Covariance** $$Cov(X, Y) = …$$ is positive when…"
     return bool(_DEFINING.match(after)) or after.lstrip().startswith((":", "—", "–", "="))
 
 

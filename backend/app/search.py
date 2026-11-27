@@ -15,7 +15,7 @@ from .content.loader import registry
 
 _FENCE = re.compile(r"^```(\S*)[^\n]*\n(.*?)^```[ \t]*$", re.M | re.S)
 _SKIP_BLOCKS = {"chart"}  # JSON data — only noise for search
-_MD_NOISE = re.compile(r"[#*_`>|]+|\[(?=[^\]]*\]\()|\]\([^)]*\)|<br\s*/?>")
+_MD_NOISE = re.compile(r"\$\$|[#*_`>|]+|\[(?=[^\]]*\]\()|\]\([^)]*\)|<br\s*/?>")
 _SPACE = re.compile(r"\s+")
 MAX_TERMS = 6
 MAX_RESULTS = 40

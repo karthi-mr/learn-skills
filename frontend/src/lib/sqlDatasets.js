@@ -232,6 +232,19 @@ INSERT INTO employees VALUES
 ANALYZE;
 `
 
+// Table → columns, for SQL autocomplete in lessons and challenges.
+export const SHOP_SCHEMA = {
+  customers: ['id', 'name', 'email', 'city', 'country', 'signup_date', 'referred_by'],
+  categories: ['id', 'name', 'parent_id'],
+  products: ['id', 'name', 'category_id', 'price', 'stock', 'active', 'tags'],
+  orders: ['id', 'customer_id', 'status', 'ordered_at', 'shipped_at', 'coupon'],
+  order_items: ['order_id', 'product_id', 'quantity', 'unit_price'],
+  reviews: ['id', 'product_id', 'customer_id', 'rating', 'body', 'created_at'],
+  events: ['id', 'customer_id', 'type', 'payload', 'at'],
+  wallets: ['customer_id', 'balance'],
+  employees: ['id', 'name', 'title', 'manager_id', 'department', 'salary', 'hired_on'],
+}
+
 export const DATASETS = {
   shop: { label: 'ShopFlow store', sql: SHOP_SQL },
   none: { label: 'Empty database', sql: '' },

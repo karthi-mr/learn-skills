@@ -83,6 +83,28 @@ Pass marks are configurable via env vars `QUIZ_PASS_MARK` / `PROJECT_PASS_MARK` 
 - Achievements: *Unstoppable* (30-day streak), *Consistent* (weekly goal 4 weeks in a row), *Exam ready*,
   *Against the clock* (timed exam) and *Certified*.
 
+## 🧪 Playground tab
+
+A scratchpad for trying code outside the lessons (`/playground`, tab in the top menu), one tab per language:
+
+| Tab | Runs where | Notes |
+|---|---|---|
+| **Python** | server sandbox (`POST /api/playground/python`) | Python 3.12 with the backend's libraries (numpy, pandas…), stdin box, 10 s limit |
+| **JavaScript** | server sandbox, Node.js (`POST /api/playground/javascript`) | ES modules, top-level `await`, `node:` built-ins, stdin, 10 s limit |
+| **TypeScript** | server sandbox (`POST /api/playground/typescript`) | `tsc --strict` type check + run with Node.js; type errors shown, code still runs; stdin |
+| **PostgreSQL** | the learner's browser (PGlite) | the former SQL Playground: ShopFlow dataset, schema browser, sample queries, history, reset (`/sql-playground` redirects here) |
+
+Each tab has starter examples, ⌘/Ctrl + Enter to run, and remembers your code in the browser.
+
+**Code editor (all editable code in the app — Playground, lesson runners, SQL blocks and challenges):** CodeMirror 6
+(MIT, free, runs in the browser; loaded on demand as one ≈ 190 KB gzipped file). It auto-closes brackets and quotes,
+auto-indents, matches brackets, and suggests completions as you type — Python keywords/built-ins/your own names,
+JavaScript/TypeScript keywords, snippets, globals (`console`, `Math`, `JSON`…) and your own names, and for SQL the
+**real table and column names** (the ShopFlow schema in lessons; the live schema in the Playground, updated as you
+create tables). Ctrl+Space opens suggestions, Tab indents, ⌘/Ctrl+F searches. JavaScript runs on
+the server because the app's Content-Security-Policy blocks evaluating code in the page; the sandbox is the same one
+that grades projects (separate user, no capabilities, process/file limits, timeouts).
+
 ## 🏠 Dashboard
 
 The dashboard is a "today" view (the topic catalogue lives in the **Topics** tab):
@@ -101,7 +123,7 @@ The dashboard is a "today" view (the topic catalogue lives in the **Topics** tab
 
 Every lesson has a **Bookmark** button and a private **My notes** box (autosaved; up to 10,000 characters;
 `GET/PUT /api/topics/{t}/modules/{m}/sections/{s}/note`, table `lesson_notes`). The **Notebook** tab lists your
-bookmarks and notes (`GET /api/me/notebook`) and a **glossary** of 300+ terms built automatically from every
+bookmarks and notes (`GET /api/me/notebook`) and a **glossary** of 400+ terms built automatically from every
 lesson's ` ```definition ` boxes (`GET /api/glossary`, `backend/app/glossary.py`): a box whose first bold phrase
 opens the definition ("A **container** is…") becomes an entry, and a box listing "- **Term** …" bullets becomes
 one entry per bullet. Search, filter by topic and jump A–Z; every entry links back to its lesson.
@@ -380,6 +402,32 @@ chatbot, the Bing "Sydney" prompt leak, Samsung's leaked source code, the "glue 
 company's swearing support bot. Code examples use Python with the Anthropic SDK (`claude-opus-5-5`,
 `messages.parse`, the tool runner, prompt caching, batches) plus `sentence-transformers` and pgvector for RAG; the
 ideas apply to any provider or open model. Prices change, so cost comparisons are relative.
+
+## ➗ The Maths for AI/ML & DSA course
+
+8 modules · 40 sections · 400 quiz questions · **8 module tests** (160 scenario questions) — no projects and no
+playground. Each module test draws 10 of its 20 scenario questions plus one question from **every** lesson in the
+module, so every attempt covers the whole module (and retakes get a fresh mix).
+
+| # | Module | Sections | Module test (scenario) |
+|---|---|---|---|
+| 1 | Numbers, Notation, Functions & Logarithms | binary/hex, overflow & floating point (0.1 + 0.2), reading Σ/Π/argmax, function shapes & activations, exponents & logarithms, modular arithmetic & hashing | The ShopFlow Data Bug Hunt |
+| 2 | Logic, Sets, Proofs, Counting & Graphs | Boolean algebra & bit tricks, sets/relations/functions, induction & loop invariants, permutations/combinations/pigeonhole/Catalan, graph theory (trees, DAGs, bipartite, Euler) | Building TravelMate |
+| 3 | The Maths of Algorithm Analysis | formal O/Ω/Θ, arithmetic/geometric/harmonic series, recurrences & the Master theorem, amortised & expected cost and the sorting lower bound, number theory (sieve, GCD, fast power, modular inverse, RSA) | Speeding Up PhotoVault |
+| 4 | Linear Algebra: Vectors, Matrices, PCA & SVD | vectors & embeddings, dot product/norms/cosine similarity, matrix multiplication as neural layers, transformations/determinants/inverses/least squares, eigenvectors, PageRank, PCA, SVD & LoRA | The StreamBox Recommender |
+| 5 | Calculus & Optimisation | derivatives & activation slopes, gradients, the chain rule & backpropagation by hand, gradient descent/momentum/Adam, convexity, saddle points & integrals | Training QuickBite's ETA Model |
+| 6 | Probability | rules & the birthday paradox, conditional probability & Bayes, expectation/variance & linearity, distributions (binomial, Poisson, normal…), LLN, CLT & Monte Carlo | Fraud Detection at PayLite |
+| 7 | Statistics, Information Theory & ML Metrics | describing data & percentiles, A/B testing (p-values, power, peeking), maximum likelihood → MSE & cross-entropy, entropy/KL/perplexity/softmax, precision/recall/ROC-AUC & bias–variance | FitTrack's Onboarding Test & Churn Model |
+| 8 | The Maths Inside ML Models | linear regression end to end, logistic regression & log-odds, a neural network by hand (XOR), attention softmax(QKᵀ/√d)V worked by hand, k-NN, k-means & vector search | Building HelpDesk AI |
+
+Real-world stories include the Gangnam Style view counter, the Ariane 5 and Patriot missile number bugs, Euler's
+bridges of Königsberg, HashDoS, PageRank, word2vec's king − man + woman ≈ queen, the Netflix Prize, ResNet, the
+"41 shades of blue" A/B test and Minsky & Papert's XOR result. Worked numbers in lessons and tests were checked by
+running them.
+
+**Maths formulas in lessons:** write LaTeX between double dollars — `$$\sum_{i=1}^{n} x_i$$` inside a sentence, or
+`$$` on its own lines around a display formula (a ` ```math ` block also works). They render with KaTeX (MIT,
+loaded only on pages that contain maths). A single `$` is never maths, so prices and shell variables are safe.
 
 ## 🏗️ The System Design course
 

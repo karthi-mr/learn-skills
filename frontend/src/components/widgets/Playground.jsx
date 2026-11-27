@@ -1,9 +1,8 @@
 import { useMemo, useState } from 'react'
-import Editor from 'react-simple-code-editor'
+import CodeEditor from '../CodeEditor'
 import { motion } from 'framer-motion'
 import { Loader2, Play, RotateCcw, Terminal } from 'lucide-react'
 import { api } from '../../api'
-import { highlight } from '../CodeBlock'
 import CodeBlock from '../CodeBlock'
 
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']
@@ -74,16 +73,7 @@ export default function Playground({ source }) {
         <button className="icon-btn" onClick={reset} title="Reset"><RotateCcw size={16} /></button>
       </div>
       <div className="pg-editor">
-        <Editor
-          value={code}
-          onValueChange={setCode}
-          highlight={(c) => highlight(c, 'python')}
-          padding={16}
-          tabSize={4}
-          insertSpaces
-          className="code-editor"
-          textareaClassName="code-editor-ta"
-        />
+        <CodeEditor value={code} onChange={setCode} lang="python" tabSize={4} onRun={run} label="FastAPI app code" />
       </div>
       <div className="pg-request">
         <select value={method} onChange={(e) => setMethod(e.target.value)} className={`method-select m-${method.toLowerCase()}`}>

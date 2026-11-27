@@ -1,9 +1,8 @@
 import { useState } from 'react'
-import Editor from 'react-simple-code-editor'
+import CodeEditor from '../CodeEditor'
 import { motion } from 'framer-motion'
 import { CheckCircle2, FileCode2, Loader2, Play, RotateCcw, SquareTerminal, XCircle } from 'lucide-react'
 import { api } from '../../api'
-import { highlight } from '../CodeBlock'
 
 export default function PythonRunner({ source, lang = 'python' }) {
   const isShell = lang === 'bash'
@@ -23,21 +22,17 @@ export default function PythonRunner({ source, lang = 'python' }) {
     }
   }
 
-  const onKeyDown = (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); run() }
-  }
-
   const ok = result && result.exit_code === 0
   return (
-    <div className="playground pyrun" onKeyDown={onKeyDown}>
+    <div className="playground pyrun">
       <div className="pg-head">
         <span className="pg-badge">{isTs ? <FileCode2 size={14} /> : <SquareTerminal size={14} />} {isShell ? 'Run in bash' : isTs ? 'Run TypeScript' : 'Run Python'}</span>
         <span className="muted small">Edit the code and press Run (⌘/Ctrl + Enter)</span>
         <button className="icon-btn" onClick={() => { setCode(source); setResult(null) }} title="Reset"><RotateCcw size={16} /></button>
       </div>
       <div className="pg-editor">
-        <Editor value={code} onValueChange={setCode} highlight={(c) => highlight(c, isShell ? 'bash' : isTs ? 'typescript' : 'python')} padding={16}
-          tabSize={isShell || isTs ? 2 : 4} insertSpaces className="code-editor" textareaClassName="code-editor-ta" />
+        <CodeEditor value={code} onChange={setCode} lang={isShell ? 'bash' : isTs ? 'typescript' : 'python'}
+          tabSize={isShell || isTs ? 2 : 4} onRun={run} />
       </div>
       <div className="pyrun-bar">
         <button className="btn btn-run" onClick={run} disabled={running}>

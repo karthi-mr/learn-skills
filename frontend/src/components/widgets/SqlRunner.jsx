@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
-import Editor from 'react-simple-code-editor'
+import CodeEditor from '../CodeEditor'
 import { motion } from 'framer-motion'
 import { CheckCircle2, Database, Eye, EyeOff, Lightbulb, Loader2, Play, RotateCcw, Target, XCircle } from 'lucide-react'
 import { highlight } from '../CodeBlock'
 import Markdown from '../Markdown'
 import { lessonSession } from '../../lib/sqlClient'
 import { compareTables, lastTable } from '../../lib/sqlEngine'
+import { SHOP_SCHEMA } from '../../lib/sqlDatasets'
 
 /* ---------------------------------------------------------------- shared bits */
 
@@ -87,11 +88,10 @@ export function parseMeta(source) {
   return { meta, code: lines.join('\n') }
 }
 
-function SqlEditor({ code, setCode, onRun }) {
+function SqlEditor({ code, setCode, onRun, db = 'shop' }) {
   return (
-    <div className="pg-editor" onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); onRun() } }}>
-      <Editor value={code} onValueChange={setCode} highlight={(c) => highlight(c, 'sql')} padding={16} tabSize={2} insertSpaces
-        className="code-editor" textareaClassName="code-editor-ta" />
+    <div className="pg-editor">
+      <CodeEditor value={code} onChange={setCode} lang="sql" tabSize={2} onRun={onRun} schema={db === 'none' ? undefined : SHOP_SCHEMA} />
     </div>
   )
 }
@@ -122,7 +122,7 @@ export default function SqlRunner({ source }) {
         <span className="muted small">{meta.db === 'none' ? 'Empty database' : 'ShopFlow database'} · edit and press Run (⌘/Ctrl + Enter) · every run starts fresh</span>
         <button className="icon-btn" onClick={() => { setCode(initial); setOut(null) }} title="Reset the code"><RotateCcw size={16} /></button>
       </div>
-      <SqlEditor code={code} setCode={setCode} onRun={run} />
+      <SqlEditor code={code} setCode={setCode} onRun={run} db={meta.db} />
       <div className="pyrun-bar">
         <button className="btn btn-run" onClick={run} disabled={running}>{running ? <Loader2 size={16} className="spin" /> : <Play size={16} />} Run</button>
         {running && <span className="muted small">{bootText(state)}</span>}
@@ -199,7 +199,7 @@ export function SqlChallenge({ source }) {
         <button className="icon-btn" onClick={() => { setCode(c.starter); setOut(null); setVerdict(null) }} title="Reset the code"><RotateCcw size={16} /></button>
       </div>
       <div className="sql-task"><Markdown>{c.task}</Markdown>{c.ordered && <div className="muted small">Row order matters for this one.</div>}</div>
-      <SqlEditor code={code} setCode={setCode} onRun={check} />
+      <SqlEditor code={code} setCode={setCode} onRun={check} db={c.db} />
       <div className="pyrun-bar">
         <button className="btn btn-run" onClick={check} disabled={running}>{running ? <Loader2 size={16} className="spin" /> : <Play size={16} />} Check answer</button>
         {running && <span className="muted small">{bootText(state)}</span>}

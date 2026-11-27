@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import Editor from 'react-simple-code-editor'
+import CodeEditor from '../CodeEditor'
 import { motion } from 'framer-motion'
 import { Atom, Loader2, Play, RotateCcw, Terminal } from 'lucide-react'
 import { api } from '../../api'
-import { highlight } from '../CodeBlock'
 
 /**
  * ```jsx-run / ```tsx-run lesson widget.
@@ -56,12 +55,8 @@ export default function ReactRunner({ source, lang = 'jsx' }) {
     }
   }
 
-  const onKeyDown = (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); run() }
-  }
-
   return (
-    <div className="playground pyrun reactrun" onKeyDown={onKeyDown}>
+    <div className="playground pyrun reactrun">
       <div className="pg-head">
         <span className="pg-badge"><Atom size={14} /> Run React{lang === 'tsx' ? ' (TypeScript)' : ''}</span>
         <span className="muted small">Edit the component and press Run (⌘/Ctrl + Enter)</span>
@@ -70,8 +65,7 @@ export default function ReactRunner({ source, lang = 'jsx' }) {
         </button>
       </div>
       <div className="pg-editor">
-        <Editor value={code} onValueChange={setCode} highlight={(c) => highlight(c, lang)} padding={16}
-          tabSize={2} insertSpaces className="code-editor" textareaClassName="code-editor-ta" />
+        <CodeEditor value={code} onChange={setCode} lang={lang} tabSize={2} onRun={run} />
       </div>
       <div className="pyrun-bar">
         <button className="btn btn-run" onClick={run} disabled={running}>

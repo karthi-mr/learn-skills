@@ -516,7 +516,7 @@ def run_python(code: str, stdin: str = "") -> dict[str, Any]:
 _TSC_LINE = re.compile(r"^main\.ts\((\d+),(\d+)\): error (TS\d+): (.*)$")
 
 
-def run_typescript(code: str) -> dict[str, Any]:
+def run_typescript(code: str, stdin: str = "") -> dict[str, Any]:
     """Type-check a lesson snippet with `tsc --strict`, then strip types (esbuild) and run it with Node.
 
     Like the real compiler, type errors don't stop the code from running — the learner sees both the
@@ -559,7 +559,7 @@ def run_typescript(code: str) -> dict[str, Any]:
             return {"stdout": "", "stderr": err.strip()[-4000:] or "Syntax error", "exit_code": 1, "type_errors": errors,
                     "typecheck_ms": typecheck_ms, "duration_ms": round((_time.perf_counter() - started) * 1000)}
         try:
-            run = _run(["node", "out.mjs"], cwd=tmp, env=_sandbox_env(tmp), timeout=10)
+            run = _run(["node", "out.mjs"], cwd=tmp, env=_sandbox_env(tmp), input=stdin, timeout=10)
             out, err, code_ = run.stdout, run.stderr, run.returncode
         except subprocess.TimeoutExpired as exc:
             out = (exc.stdout or b"").decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")
@@ -567,6 +567,32 @@ def run_typescript(code: str) -> dict[str, Any]:
         err = err.replace(str(tmp) + "/", "").replace("file://", "")
         return {"stdout": out[-20000:], "stderr": err[-8000:], "exit_code": code_, "type_errors": errors,
                 "typecheck_ms": typecheck_ms, "duration_ms": round((_time.perf_counter() - started) * 1000)}
+    finally:
+        _cleanup(tmp)
+
+
+def run_javascript(code: str, stdin: str = "") -> dict[str, Any]:
+    """Run a JavaScript snippet with Node.js (as an ES module, so `import` and top-level `await` work) in the sandbox."""
+    import time as _time
+
+    tmp = _new_tmp("js_")
+    try:
+        (tmp / "main.mjs").write_text(code, encoding="utf-8")
+        started = _time.perf_counter()
+        try:
+            proc = _run(["node", "main.mjs"], cwd=tmp, env=_sandbox_env(tmp), input=stdin, timeout=10)
+            out, err, code_ = proc.stdout, proc.stderr, proc.returncode
+        except subprocess.TimeoutExpired as exc:
+            out = (exc.stdout or b"").decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            err, code_ = "⏱️ Stopped after 10 seconds (infinite loop?)", -1
+        for prefix in sorted({str(tmp.resolve()), str(tmp)}, key=len, reverse=True):   # macOS: /tmp → /private/tmp
+            err = err.replace("file://" + prefix + "/", "").replace(prefix + "/", "")
+        return {
+            "stdout": out[-20000:],
+            "stderr": err[-8000:],
+            "exit_code": code_,
+            "duration_ms": round((_time.perf_counter() - started) * 1000),
+        }
     finally:
         _cleanup(tmp)
 
