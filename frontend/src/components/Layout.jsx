@@ -4,6 +4,8 @@ import { BarChart3, ClipboardList, Flame, LayoutDashboard, LogOut, Search, Spark
 import { useAuth } from '../auth'
 import { api } from '../api'
 import ThemeSwitch from './ThemeSwitch'
+import ErrorBoundary from './ErrorBoundary'
+import { FocusButton, FocusPanel } from './FocusTimer'
 import SearchBox from './SearchBox'
 import { APP_VERSION } from '../version'
 
@@ -46,6 +48,7 @@ export default function Layout({ children }) {
               <div className="chip chip-level" title="Level"><Flame size={15} /> Lv {stats.level}</div>
             </>
           )}
+          <FocusButton />
           <ThemeSwitch />
           <Link to="/account" className="avatar" title={`${user?.email} · Account settings`} aria-label="Account settings">{user?.name?.[0]?.toUpperCase() || '?'}</Link>
           <button className="icon-btn" onClick={logout} title="Log out"><LogOut size={18} /></button>
@@ -60,7 +63,8 @@ export default function Layout({ children }) {
         <NavLink to="/insights"><BarChart3 size={15} /> Insights</NavLink>
         <NavLink to="/summary"><ClipboardList size={15} /> Summary</NavLink>
       </nav>
-      <main className="main">{children}</main>
+      <main className="main"><ErrorBoundary variant="page" resetKey={location.pathname}>{children}</ErrorBoundary></main>
+      <FocusPanel />
       <footer className="footer">Built with FastAPI · React · PostgreSQL — learn by doing ⚡</footer>
     </div>
   )

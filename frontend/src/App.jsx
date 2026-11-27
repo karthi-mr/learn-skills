@@ -2,6 +2,7 @@ import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { AnimatePresence } from 'framer-motion'
 import { useAuth } from './auth'
 import Layout from './components/Layout'
+import ErrorBoundary from './components/ErrorBoundary'
 import { FullPageLoader } from './components/ui'
 import AuthPage from './pages/AuthPage'
 import Dashboard from './pages/Dashboard'
@@ -31,6 +32,8 @@ function Protected({ children }) {
 export default function App() {
   const location = useLocation()
   return (
+    // Outer safety net for pages outside the layout (login, certificate); pages inside it have their own boundary.
+    <ErrorBoundary variant="page" resetKey={location.pathname}>
     <AnimatePresence mode="wait">
       <Routes location={location} key={location.pathname}>
         <Route path="/login" element={<AuthPage />} />
@@ -55,5 +58,6 @@ export default function App() {
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </AnimatePresence>
+    </ErrorBoundary>
   )
 }

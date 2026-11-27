@@ -217,7 +217,8 @@ def grade(topic: Topic, refs: list[Ref], answers: list[int | None], with_source:
         correct = chosen == shown_answer
         score += int(correct)
         item = {"q": q.q, "code": q.code, "code_lang": q.code_lang, "options": [q.options[j] for j in ref.perm],
-                "chosen": chosen, "answer": shown_answer, "correct": correct, "explain": q.explain}
+                "chosen": chosen, "answer": shown_answer, "correct": correct, "explain": q.explain,
+                "working": q.working}
         if with_source:
             item["source"] = _source_label(topic, ref)
         if _needs_context(topic, ref, with_context):

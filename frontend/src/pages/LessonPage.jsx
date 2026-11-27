@@ -7,6 +7,7 @@ import ProblemList from '../components/ProblemList'
 import { BookmarkButton, NotesPanel, useLessonNote } from '../components/LessonNotes'
 import { clearHighlights, paintHighlights, searchTerms } from '../components/Highlight'
 import { Crumbs, ErrorState, Loader, Page } from '../components/ui'
+import { useFocus } from '../focus'
 
 export default function LessonPage() {
   const { topic, module, section } = useParams()
@@ -18,6 +19,15 @@ export default function LessonPage() {
   const highlight = params.get('q') || ''
   const [matches, setMatches] = useState(null)
   const note = useLessonNote(topic, module, section)
+  const focus = useFocus()
+  const setFocusLesson = focus?.setPageLesson
+
+  // tell the focus timer which lesson is on screen, so sessions and break recalls link to it
+  useEffect(() => {
+    if (!setFocusLesson || !data?.section) return undefined
+    setFocusLesson({ topic, module, section, title: data.section.title, topicTitle: data.topic.title })
+    return () => setFocusLesson(null)
+  }, [setFocusLesson, data, topic, module, section])
 
   useEffect(() => {
     setData(null); setError(null)

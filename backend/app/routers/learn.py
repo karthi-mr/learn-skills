@@ -1,6 +1,7 @@
 """Topics, modules, lessons, quizzes and projects."""
 
 import secrets
+from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from fastapi.responses import HTMLResponse, Response
@@ -14,8 +15,12 @@ from ..content.loader import Module, Section, Topic, registry
 from ..db import get_db
 from .. import react_preview
 from ..hints import build_hints, failure_counts
+from ..grader import notebook as nb_runner
+from ..ratelimit import limiter
 from .. import insights as learner_insights
 from .. import review as daily_review
+from .. import flashcards as flashcard_srs
+from .. import focus as focus_log
 from ..glossary import glossary as build_glossary
 from ..search import search as search_lessons
 from ..grader.service import (SubmissionError, compile_react, grade, run_javascript, run_playground, run_python, run_shell,
@@ -480,6 +485,8 @@ def _project_module(topic: Topic, module_slug: str) -> Module:
 
 
 def _hints(db: Session, user: User, topic: Topic, module: Module) -> dict[str, Any]:
+    if module.project.notebook:            # notebook tasks carry their own hints
+        return {}
     results = db.scalars(
         select(ProjectSubmission.results)
         .where(ProjectSubmission.user_id == user.id, ProjectSubmission.topic_slug == topic.slug, ProjectSubmission.module_slug == module.slug)
@@ -530,7 +537,61 @@ def get_project(topic_slug: str, module_slug: str, db: DB, user: CurrentUser) ->
         "submissions": [_submission_out(s) for s in subs],
         "module_locked": not mp["unlocked"],
         "hints": _hints(db, user, topic, module),
+        "notebook": _public_notebook(p.notebook, subs) if p.notebook else None,
     }
+
+
+def _public_notebook(notebook: dict[str, Any], subs: list[ProjectSubmission]) -> dict[str, Any]:
+    """Notebook cells without the hidden checks; solutions only once the learner has submitted at least once.
+    `answers` restores the learner's latest submitted code."""
+    cells = []
+    for c in notebook["cells"]:
+        if c["type"] == "task":
+            cells.append({k: c[k] for k in ("id", "type", "title", "points", "prompt", "starter", "hint")})
+        else:
+            cells.append(c)
+    latest = subs[0].results.get("answers", {}) if subs else {}
+    solutions = {c["id"]: c["solution"] for c in notebook["cells"] if c["type"] == "task" and c["solution"]} if subs else {}
+    return {"intro": notebook["intro"], "cells": cells, "answers": latest, "solutions": solutions}
+
+
+class NotebookIn(BaseModel):
+    answers: dict[str, str] = Field(default_factory=dict, max_length=60)
+    upto: str | None = Field(default=None, max_length=40)
+
+
+def _notebook_project(db: Session, user: User, topic_slug: str, module_slug: str, body: NotebookIn) -> tuple[Topic, Module, dict]:
+    topic = _topic(topic_slug)
+    module = _project_module(topic, module_slug)
+    if not module.project.notebook:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This module's project isn't a notebook.")
+    mp = _module_progress(topic_progress(db, user, topic), module_slug)
+    if not mp["project"]["unlocked"]:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Pass every section quiz in this module to unlock the notebook.")
+    if any(len(code) > 20000 for code in body.answers.values()):
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "A cell is too long (20,000 characters max).")
+    limiter.hit(f"notebook:{user.id}", 40, 60)
+    return topic, module, mp
+
+
+@router.post("/topics/{topic_slug}/modules/{module_slug}/project/notebook/run")
+def run_notebook(topic_slug: str, module_slug: str, body: NotebookIn, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Run the notebook up to a cell (practice — nothing is saved). Task cells report their check result."""
+    _, module, _ = _notebook_project(db, user, topic_slug, module_slug, body)
+    return nb_runner.run_upto(module.project.notebook, body.answers, body.upto)
+
+
+@router.post("/topics/{topic_slug}/modules/{module_slug}/project/notebook/submit")
+def submit_notebook(topic_slug: str, module_slug: str, body: NotebookIn, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Run the whole notebook, score the tasks and save the result as a project submission."""
+    _block_if_viewing(db, user, topic_slug)
+    topic, module, mp = _notebook_project(db, user, topic_slug, module_slug, body)
+    result = nb_runner.grade_notebook(module.project, body.answers)
+    task_ids = {c["id"] for c in module.project.criteria}
+    result["answers"] = {k: v for k, v in body.answers.items() if k in task_ids}
+    for cell in result.get("cells", []):          # plots are shown while running, not stored with the submission
+        cell.pop("images", None)
+    return _save_submission(db, user, topic, module, mp, "notebook", result)
 
 
 @router.post("/topics/{topic_slug}/modules/{module_slug}/project/submit")
@@ -541,6 +602,8 @@ def submit_project(topic_slug: str, module_slug: str, db: DB, user: CurrentUser,
     mp = _module_progress(topic_progress(db, user, topic), module_slug)
     if not mp["project"]["unlocked"]:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Pass every section quiz in this module to unlock the project.")
+    if module.project.notebook:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "This project is a notebook — complete it in the browser.")
     data = file.file.read(settings.max_upload_bytes + 1)
     if len(data) > settings.max_upload_bytes:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "File too large (2 MB max)")
@@ -550,6 +613,11 @@ def submit_project(topic_slug: str, module_slug: str, db: DB, user: CurrentUser,
     except SubmissionError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
 
+    return _save_submission(db, user, topic, module, mp, filename, result)
+
+
+def _save_submission(db: Session, user: User, topic: Topic, module: Module, mp: dict, filename: str, result: dict) -> dict[str, Any]:
+    module_slug = module.slug
     was_complete = mp["completed"]
     sub = ProjectSubmission(user_id=user.id, topic_slug=topic.slug, module_slug=module.slug, filename=filename, score=result["score"], results=result)
     db.add(sub)
@@ -887,6 +955,50 @@ def answer_daily_review(body: ReviewAnswer, db: DB, user: CurrentUser) -> dict[s
     if result is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Question not found or not unlocked yet.")
     return result
+
+
+# ---------------------------------------------------------------- flashcards (spaced repetition)
+@router.get("/me/flashcards")
+def my_flashcards(db: DB, user: CurrentUser, tz_offset: TzOffset = 0) -> dict[str, Any]:
+    """Today's flashcard session: due reviews first, then a few new cards from lessons you've passed."""
+    return flashcard_srs.session(db, user, tz_offset)
+
+
+class FlashcardGrade(BaseModel):
+    grade: Literal["again", "good", "easy"]
+
+
+@router.post("/me/flashcards/{card_id}")
+def grade_flashcard(card_id: str, body: FlashcardGrade, db: DB, user: CurrentUser, tz_offset: TzOffset = 0) -> dict[str, Any]:
+    """Record how well you remembered a card; returns its new box and next due date."""
+    result = flashcard_srs.grade(db, user, card_id[:32], body.grade, tz_offset)
+    if result is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Card not found, or its lesson isn't passed yet.")
+    return result
+
+
+# ---------------------------------------------------------------- focus timer (Pomodoro)
+class FocusIn(BaseModel):
+    minutes: int = Field(ge=1, le=180)
+    started_at: datetime | None = None
+    topic: str | None = Field(default=None, max_length=100)
+    module: str | None = Field(default=None, max_length=100)
+    section: str | None = Field(default=None, max_length=100)
+    label: str = Field(default="", max_length=120)
+
+
+@router.get("/me/focus")
+def my_focus(db: DB, user: CurrentUser, tz_offset: TzOffset = 0) -> dict[str, Any]:
+    """Pomodoro stats: today, the last 7 days, streak, totals, top topics this week and recent sessions."""
+    return focus_log.stats(db, user, tz_offset)
+
+
+@router.post("/me/focus", status_code=status.HTTP_201_CREATED)
+def log_focus(body: FocusIn, db: DB, user: CurrentUser, tz_offset: TzOffset = 0) -> dict[str, Any]:
+    """Record one completed focus block (sent by the browser timer when it finishes); returns updated stats."""
+    limiter.hit(f"focus:{user.id}", 30, 3600)
+    focus_log.record(db, user, body.minutes, body.started_at, body.topic, body.module, body.section, body.label)
+    return focus_log.stats(db, user, tz_offset)
 
 
 # ---------------------------------------------------------------- search

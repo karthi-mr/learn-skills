@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
@@ -12,7 +12,7 @@ from .. import mailer
 from ..config import get_settings
 from ..db import get_db
 from ..ratelimit import client_ip, limiter
-from ..models import (Certificate, LessonNote, ProblemProgress, ProjectSkip, ProjectSubmission, QuizAttempt, TopicPin,
+from ..models import (Certificate, FlashcardReview, FocusSession, LessonNote, ProblemProgress, ProjectSkip, ProjectSubmission, QuizAttempt, TopicPin,
                       TopicViewMode, User)
 from ..security import (create_access_token, create_reset_token, get_current_user, hash_password, user_from_reset_token,
                         verify_password)
@@ -180,7 +180,7 @@ def reset_password(body: ResetIn, request: Request, db: DB):
 
 
 USER_TABLES = (QuizAttempt, ProjectSubmission, ProblemProgress, TopicPin, ProjectSkip, LessonNote, Certificate,
-               TopicViewMode)
+               TopicViewMode, FlashcardReview, FocusSession)
 
 
 def _row(obj: Any, skip: tuple[str, ...] = ("id", "user_id")) -> dict[str, Any]:
@@ -189,7 +189,7 @@ def _row(obj: Any, skip: tuple[str, ...] = ("id", "user_id")) -> dict[str, Any]:
         if col.name in skip:
             continue
         value = getattr(obj, col.name)
-        out[col.name] = value.isoformat() if isinstance(value, datetime) else value
+        out[col.name] = value.isoformat() if isinstance(value, (datetime, date)) else value
     return out
 
 

@@ -1,6 +1,6 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
+from sqlalchemy import JSON, Date, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -139,4 +139,40 @@ class TopicViewMode(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     topic_slug: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class FlashcardReview(Base):
+    """Spaced-repetition state of one lesson flashcard for one learner (Leitner boxes: a right answer moves the card
+    up a box and spaces it further out; a miss sends it back to box 1, due tomorrow)."""
+
+    __tablename__ = "flashcard_reviews"
+    __table_args__ = (UniqueConstraint("user_id", "card_id", name="uq_flashcard_review"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    card_id: Mapped[str] = mapped_column(String(32))              # stable hash of topic/module/section/front
+    topic_slug: Mapped[str] = mapped_column(String(100))
+    box: Mapped[int] = mapped_column(Integer, default=1)
+    due: Mapped[date] = mapped_column(Date)                        # learner's local date
+    first_seen: Mapped[date] = mapped_column(Date)
+    reviews: Mapped[int] = mapped_column(Integer, default=0)
+    lapses: Mapped[int] = mapped_column(Integer, default=0)
+    last_reviewed: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class FocusSession(Base):
+    """One completed Pomodoro focus block (breaks aren't stored). Optionally tied to the lesson being studied."""
+
+    __tablename__ = "focus_sessions"
+    __table_args__ = (Index("ix_focus_user_started", "user_id", "started_at"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    minutes: Mapped[int] = mapped_column(Integer)
+    topic_slug: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    module_slug: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    section_slug: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    label: Mapped[str] = mapped_column(String(120), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

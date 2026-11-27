@@ -83,4 +83,4 @@ def check_answer(db: Session, user: User, topic_slug: str, module_slug: str, sec
     if not next(s for s in mp["sections"] if s["slug"] == section_slug)["unlocked"]:
         return None
     q = section.quiz[index]
-    return {"correct": choice == q.answer, "answer": q.answer, "explain": q.explain}
+    return {"correct": choice == q.answer, "answer": q.answer, "explain": q.explain, "working": q.working}

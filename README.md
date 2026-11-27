@@ -94,7 +94,7 @@ A scratchpad for trying code outside the lessons (`/playground`, tab in the top 
 | **TypeScript** | server sandbox (`POST /api/playground/typescript`) | `tsc --strict` type check + run with Node.js; type errors shown, code still runs; stdin |
 | **PostgreSQL** | the learner's browser (PGlite) | the former SQL Playground: ShopFlow dataset, schema browser, sample queries, history, reset (`/sql-playground` redirects here) |
 
-Each tab has starter examples, ⌘/Ctrl + Enter to run, and remembers your code in the browser.
+Each tab has starter examples, ⌘/Ctrl + Enter to run, and remembers your code in the browser. Code blocks, runners and editors follow the light/dark theme (`--code-*` and `--tk-*` colour tokens in `styles.css`).
 
 **Code editor (all editable code in the app — Playground, lesson runners, SQL blocks and challenges):** CodeMirror 6
 (MIT, free, runs in the browser; loaded on demand as one ≈ 190 KB gzipped file). It auto-closes brackets and quotes,
@@ -155,6 +155,34 @@ Progress for **all** topics is computed from one load of the learner's activity 
 queries per topic, and the dashboard fetches everything in one call (`GET /api/me/dashboard`). A dashboard load
 went from 187 queries over 3 requests to 12 queries in 1; the topics list from 45 to 5. `tests/test_performance.py`
 fails if query counts start growing with the number of topics again.
+
+## 🧩 Learning extras (v1.0.28)
+
+- **Error boundaries:** a page that fails to render shows "This page couldn't load" (navigation keeps working);
+  a broken lesson block shows a small notice while the rest of the lesson renders (`components/ErrorBoundary.jsx`).
+- **` ```explore ` blocks:** slider-driven maths visuals — `gradient-descent`, `softmax`, `normal`, `threshold`,
+  `birthday` (`components/widgets/Explore.jsx`).
+- **Spaced-repetition flashcards:** cards from lessons you've passed return on the dashboard on a Leitner schedule
+  (1 → 3 → 7 → 16 → 35 → 90 days, ≤ 10 new a day); `GET/POST /api/me/flashcards`, table `flashcard_reviews`.
+- **"Show the working":** quiz questions may have a `working:` (markdown steps) shown after answering, in quiz
+  reviews and the daily review; lesson ` ```check ` blocks take `>>` lines for the same.
+
+## 🍅 Focus timer (Pomodoro)
+
+A **Focus** button in the top bar opens a Pomodoro timer: 25-minute focus sessions, 5-minute short breaks and a
+15-minute long break every 4 sessions (all adjustable, with "Classic 25/5" and "Deep work 50/10" presets). It keeps
+running while you move between pages, survives reloads, stays in sync across tabs, counts down in the browser tab
+title, and can chime and show a desktop notification when a session ends (`frontend/src/focus.jsx`,
+`components/FocusTimer.jsx`).
+
+- **Linked to what you study:** a session started on a lesson page is linked to that lesson.
+- **Break coach:** each break suggests a real rest (stretch, water, the 20-20-20 eye rule, no social feeds) and a
+  **quick recall** prompt — write what you remember from memory and save it to that lesson's notes (retrieval practice).
+- **Tracked:** each finished focus session is stored (`POST /api/me/focus`, table `focus_sessions`, migration 0005);
+  `GET /api/me/focus` returns today, the last 7 days, the streak, totals and top topics. The dashboard's **Focus** card
+  shows today's 🍅 against your daily target, minutes, streak and a 7-day chart. Achievements: *In the zone* (first
+  session) and *Deep worker* (25 sessions). Skipped focus sessions aren't counted; sessions are included in the data
+  export and removed with the account.
 
 ## 📚 Topics tab
 
@@ -428,6 +456,79 @@ running them.
 **Maths formulas in lessons:** write LaTeX between double dollars — `$$\sum_{i=1}^{n} x_i$$` inside a sentence, or
 `$$` on its own lines around a display formula (a ` ```math ` block also works). They render with KaTeX (MIT,
 loaded only on pages that contain maths). A single `$` is never maths, so prices and shell variables are safe.
+
+## 🐼 The NumPy & pandas course
+
+6 modules · 24 sections · 240 quiz questions · **6 module notebooks** (36 graded tasks) — no playground; each module
+ends with an interactive Jupyter-style notebook instead of an upload project.
+
+| # | Module | Sections | Notebook |
+|---|---|---|---|
+| 1 | NumPy Foundations: Arrays | why NumPy & dtypes, shape/reshape/axes, indexing & views vs copies, boolean & fancy indexing | Weather Station Readings |
+| 2 | NumPy Computation | ufuncs & aggregations, broadcasting, random numbers & Monte Carlo, linear algebra, stats & performance | Pricing & Delivery Simulation |
+| 3 | pandas Foundations | Series/DataFrame/Index, reading & writing data, inspecting & selecting (loc/iloc/query), new columns & pandas 3 copy-on-write | Food Delivery Orders |
+| 4 | Cleaning Messy Data | missing data, types/strings/categories, dates & time zones, duplicates, outliers & validation | Cleaning Customer Sign-ups |
+| 5 | Transforming & Combining | groupby (agg/transform/filter), pivot tables & melt, merge/concat with `validate`, np.select, map & method chaining | Retail Chain Sales Report |
+| 6 | Time Series, Performance & Workflow | resample/rolling/shift, memory & speed, charts & reports, an end-to-end workflow and its pitfalls | Ride-Hailing Demand Analysis |
+
+Lessons target **NumPy 2 and pandas 3** (copy-on-write, the `str` dtype, `"ME"`/`"h"` frequency aliases). Every
+runnable lesson example and every notebook solution was executed to check it.
+
+### Module notebooks (` notebook: ` projects)
+
+A module's `project:` can be a notebook instead of an upload. Cells are markdown, read-only setup code, or **tasks**
+the learner writes. Running a cell (Run / ⌘+Enter) re-executes every code cell above it in one fresh sandboxed
+Python process with a shared namespace (`backend/app/grader/notebook.py`), so variables flow between cells like
+Jupyter but each run starts clean. After a task cell runs, its hidden `check` (assertions) reports pass/fail with a
+message. **Submit for grading** runs the whole notebook and stores a normal project submission (score = points of
+passed tasks), so progress, unlocking and certificates work unchanged. Code is saved in the browser as you type;
+reference solutions appear after the first submission. Endpoints: `POST …/project/notebook/run` (practice, rate
+limited) and `…/project/notebook/submit`. `tests/test_notebooks.py` checks every notebook: all reference solutions
+pass and untouched starter code scores 0.
+
+```yaml
+project:
+  title: "Notebook: …"
+  pass_mark: 70
+  notebook:
+    cells:
+      - markdown: "### Setup"
+      - code: |
+          import pandas as pd
+      - task: t1
+        title: "…"
+        points: 20            # task points must sum to 100
+        prompt: "…"
+        starter: "answer = ..."
+        hint: "…"
+        check: |
+          assert answer == 42, "message shown to the learner"
+        solution: "answer = 42"
+```
+
+## 📈 The Data Visualisation with Matplotlib & Seaborn course
+
+6 modules · 24 sections · 240 quiz questions · 39 rendered lesson charts · **6 plotting notebooks** (36 graded tasks)
+— no playground; each module ends with an interactive notebook whose cells show your plots.
+
+| # | Module | Sections | Notebook |
+|---|---|---|---|
+| 1 | Visualisation Foundations & First Plots | why visualise (Anscombe) & choosing charts, Figure/Axes model, line & scatter, bars & histograms | Café Sales — Your First Charts |
+| 2 | Customising Matplotlib Charts | labels, legends & annotations, colours/colormaps/styles, limits, log scales & ₹/%/date formatters, saving & house styles | Polishing a Start-up's Growth Charts |
+| 3 | Layouts & Multi-Plot Figures | subplot grids & shared axes, mosaic/GridSpec dashboards, twin/secondary axes & insets, small multiples | Building an Operations Dashboard |
+| 4 | Seaborn Fundamentals | tidy data & themes, distributions, categorical plots & error bars, relationships & regression | Food Delivery Insights with Seaborn |
+| 5 | Facets, Heatmaps & Honest Charts | relplot/displot/catplot facets, heatmaps & correlations & pair plots, customising seaborn, misleading charts | HR Analytics — Why Do People Leave? |
+| 6 | Visual Storytelling & Beyond | time-series stories, slope/waterfall/dumbbell/calendar charts, decluttering & accessibility, interactive tools & animation | The Monthly KPI Story |
+
+**Charts in lessons:** a ` ```python ` block whose first line is `# figure: <name>` shows the code and, under it,
+`frontend/public/figures/<name>.png`. Those PNGs are produced by running the exact code:
+`python scripts/render_figures.py matplotlib` (needs matplotlib + seaborn; it runs each lesson's examples in order,
+like a notebook). `tests/test_content_format.py` fails if a figure block has no rendered image.
+
+**Plots in notebooks:** the notebook runner captures every open matplotlib figure after a cell (after its check, so
+checks can inspect `ax.lines`, `ax.patches`, titles, legends…) and returns it as a PNG, like Jupyter's inline
+backend. Plot images are shown while running but not stored with submissions. The Docker image pre-builds
+matplotlib's font cache (`/opt/mplconfig`); each run gets a private copy so plotting starts fast.
 
 ## 🏗️ The System Design course
 

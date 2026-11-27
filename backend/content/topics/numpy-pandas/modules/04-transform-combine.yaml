@@ -1,0 +1,767 @@
+slug: transform-combine
+title: "Transforming & Combining Data"
+subtitle: groupby with agg, transform and filter, pivot tables, crosstab, melt and stack, merging and joining tables safely, and apply, map, np.select and readable method chains
+icon: network
+color: "#7c5cff"
+description: >
+  Most business questions are "per something": revenue per region, average rating per restaurant, share of sales per
+  store. This module covers split-apply-combine with groupby, reshaping between wide and long tables, joining data
+  from several sources without silently duplicating rows, and writing transformations as clean, readable pipelines.
+outcomes:
+  - Summarise data per group with groupby, named aggregations, transform and filter
+  - Build pivot tables and crosstabs, and move between wide and long formats with melt, pivot and stack
+  - Merge and concatenate tables with the right join type, and guard against row explosions with validate
+  - Choose between vectorised operations, map, np.select and apply, and write method chains with assign and pipe
+
+sections:
+  - slug: groupby-aggregation
+    title: "groupby: Split, Apply, Combine"
+    summary: Grouping by one or more keys, agg with several functions and named aggregations, size versus count, transform for group-wise values on every row, filter for whole groups, and as_index and observed.
+    minutes: 20
+    content: |
+      # groupby: split, apply, combine 🧩
+
+      ```example
+      **"Which region makes the most money, and which store is dragging it down?"** A retail chain's head office asks
+      this every Monday. With a table of transactions, `groupby` answers it in one line: split the rows by region,
+      add up the revenue in each group, and combine the results into a small summary table — the same idea as SQL's
+      `GROUP BY`.
+      ```
+
+      ```python
+      import pandas as pd
+      sales = pd.DataFrame({
+          "region":  ["South", "South", "North", "North", "South", "West"],
+          "store":   ["S1", "S2", "N1", "N1", "S1", "W1"],
+          "revenue": [1200, 800, 950, 400, 600, 1500],
+          "units":   [10, 6, 9, 3, 5, 12],
+      })
+      sales.groupby("region")["revenue"].sum()
+      # region
+      # North    1350
+      # South    2600
+      # West     1500
+      sales.groupby(["region", "store"])["revenue"].sum()     # two keys → a MultiIndex
+      ```
+
+      ```definition
+      **Split–apply–combine:** `groupby` splits the rows into groups by key, applies a function to each group, and
+      combines the results. An **aggregation** (`sum`, `mean`, `count`, `agg`) returns one row per group; a
+      **transformation** (`transform`) returns one value per original row; a **filter** keeps or drops whole groups.
+      ```
+
+      ## Named aggregations
+
+      ```python
+      summary = sales.groupby("region").agg(
+          orders=("revenue", "size"),
+          revenue=("revenue", "sum"),
+          avg_ticket=("revenue", "mean"),
+          units=("units", "sum"),
+      ).sort_values("revenue", ascending=False)
+      summary.loc["South"].tolist()     # [3.0, 2600.0, 866.666…, 21.0]
+      ```
+
+      | Function | Counts / returns |
+      |---|---|
+      | `size()` | rows per group, including missing values |
+      | `count()` | non-missing values per column per group |
+      | `nunique()` | distinct values per group (e.g. distinct customers) |
+      | `first()`, `last()`, `max()`, `idxmax()` | — |
+      | `agg(["sum", "mean"])` | several statistics at once |
+
+      ## transform: a group value on every row
+
+      ```python
+      sales["store_total"] = sales.groupby("store")["revenue"].transform("sum")
+      sales["share"] = (sales["revenue"] / sales["store_total"]).round(2)
+      sales["share"].tolist()       # [0.67, 1.0, 0.7, 0.3, 0.33, 1.0]
+      sales["vs_region_avg"] = sales["revenue"] - sales.groupby("region")["revenue"].transform("mean")
+      ```
+
+      ## filter: keep whole groups
+
+      ```python
+      sales.groupby("store").filter(lambda g: g["revenue"].sum() > 1000)["store"].unique().tolist()
+      # ['S1', 'N1', 'W1'] — stores with more than ₹1,000 in total
+      ```
+
+      ```tip
+      `as_index=False` (or `.reset_index()` afterwards) returns the group keys as normal columns — handy before
+      merging or plotting. For `category` keys, pass `observed=True` so empty categories don't produce empty rows.
+      ```
+
+      ```recognize
+      "per", "by", "for each", "average … of each" → groupby + aggregation. "Share of its group", "difference from
+      the group average", "rank within the group" → groupby + transform. "Only groups where…" → filter.
+      ```
+
+      ```check
+      Q: `df.groupby("city")["amount"].transform("mean")` returns an object with…
+      - One row per city
+      * The same number of rows as df
+      - A single number
+      - One column per city
+      > transform broadcasts each group's result back to its rows.
+      ```
+
+      ```flashcards
+      groupby(key)[col].sum() :: Total of col per group
+      Named aggregation :: agg(new_name=(column, function))
+      size vs count :: size counts rows; count skips missing values
+      transform :: Group result aligned to every original row
+      filter :: Keep or drop entire groups
+      as_index=False :: Group keys as columns, not the index
+      ```
+    quiz:
+      - q: "`df.groupby('region')['revenue'].sum()` returns..."
+        options: ["One total per region", "The total of all revenue", "A row per transaction", "The mean per region"]
+        answer: 0
+        explain: "An aggregation per group."
+      - q: "Which is a named aggregation?"
+        options: ["agg(total=('revenue', 'sum'))", "agg('revenue', 'sum', 'total')", "sum(name='total')", "agg({'total': 'revenue'})"]
+        answer: 0
+        explain: "new_name=(column, function)."
+      - q: "`size()` versus `count()` per group:"
+        options: ["size counts all rows; count ignores missing values", "They're identical", "count includes missing values", "size counts distinct values"]
+        answer: 0
+        explain: "Different when there are NaNs."
+      - q: "To compute each order's share of its store's total revenue, use..."
+        options: ["df['revenue'] / df.groupby('store')['revenue'].transform('sum')", "df.groupby('store')['revenue'].sum() / df['revenue']", "df['revenue'].sum()", "df.groupby('store').filter('sum')"]
+        answer: 0
+        explain: "transform aligns the totals to every row."
+      - q: "Grouping by two columns returns a result with..."
+        options: ["A MultiIndex of both keys", "Two separate DataFrames", "An error", "Only the first key"]
+        answer: 0
+        explain: "Use reset_index() for flat columns."
+      - q: "`df.groupby('store').filter(lambda g: len(g) >= 5)` keeps..."
+        options: ["All rows of stores with at least 5 transactions", "One row per store", "The first 5 rows of each store", "Stores with fewer than 5 rows"]
+        answer: 0
+        explain: "filter keeps or drops whole groups."
+      - q: "How many distinct customers per city?"
+        options: ["df.groupby('city')['customer_id'].nunique()", "df.groupby('city')['customer_id'].count()", "df['customer_id'].nunique()", "df.groupby('customer_id')['city'].size()"]
+        answer: 0
+        explain: "nunique counts distinct values."
+      - q: "`groupby(..., as_index=False)` returns the group keys as..."
+        options: ["Regular columns", "The index", "A list", "Nothing"]
+        answer: 0
+        explain: "Same as reset_index() afterwards."
+      - q: "Which returns the label of the best-selling product in each category?"
+        options: ["df.groupby('category')['sales'].idxmax() used to index product names", "df['sales'].max()", "df.groupby('category').max()['product'] always", "df.sort_values('sales').head()"]
+        answer: 0
+        explain: "idxmax gives the row label of the maximum per group."
+      - q: "`observed=True` in a groupby on a category column..."
+        options: ["Skips categories that don't appear in the data", "Sorts the groups", "Counts missing values", "Makes the groupby faster only for strings"]
+        answer: 0
+        explain: "Avoids empty groups."
+
+  - slug: reshaping
+    title: "Pivot Tables & Reshaping"
+    summary: pivot_table with index, columns, aggfunc, fill_value and margins, crosstab with normalize, melt from wide to long, pivot from long to wide, stack and unstack, and explode for list columns.
+    minutes: 18
+    content: |
+      # Pivot tables & reshaping 🔄
+
+      ```example
+      **The spreadsheet every manager wants.** Cities down the side, product categories across the top, revenue in
+      the cells, totals at the edges. That's an Excel pivot table — and `pd.pivot_table` builds it from raw
+      transactions in one call. The reverse trip, turning a wide "one column per month" sheet into long rows, is just
+      as common when data comes from spreadsheets.
+      ```
+
+      ## pivot_table
+
+      ```python
+      import pandas as pd
+      tx = pd.DataFrame({
+          "city":     ["Pune", "Pune", "Delhi", "Delhi", "Delhi", "Pune"],
+          "category": ["Food", "Toys", "Food", "Food", "Toys", "Food"],
+          "revenue":  [300, 150, 500, 200, 250, 100],
+      })
+      table = pd.pivot_table(tx, values="revenue", index="city", columns="category",
+                             aggfunc="sum", fill_value=0, margins=True, margins_name="Total")
+      # category  Food  Toys  Total
+      # city
+      # Delhi      700   250    950
+      # Pune       400   150    550
+      # Total     1100   400   1500
+      ```
+
+      | Argument | Does |
+      |---|---|
+      | `index` / `columns` | what goes down the side / across the top |
+      | `values` | the column to summarise |
+      | `aggfunc` | `"sum"`, `"mean"`, `"count"`, or a list of them |
+      | `fill_value=0` | show 0 instead of NaN for empty combinations |
+      | `margins=True` | add row and column totals |
+
+      ## crosstab: counting combinations
+
+      ```python
+      survey = pd.DataFrame({"plan": ["Basic", "Pro", "Basic", "Pro", "Basic"],
+                             "churned": [True, False, True, False, False]})
+      pd.crosstab(survey["plan"], survey["churned"], normalize="index").round(2)
+      # churned  False  True
+      # plan
+      # Basic     0.33  0.67     ← two-thirds of Basic users churned
+      # Pro       1.00  0.00
+      ```
+
+      ## Wide ↔ long
+
+      ```python
+      wide = pd.DataFrame({"store": ["S1", "S2"], "Jan": [100, 80], "Feb": [120, 90], "Mar": [130, 70]})
+      long = wide.melt(id_vars="store", var_name="month", value_name="sales")
+      long.shape                       # (6, 3): one row per store per month
+      back = long.pivot(index="store", columns="month", values="sales")   # long → wide again
+      ```
+
+      ```definition
+      **Long** (tidy) data has one row per observation and one column per variable — easy to filter, group and plot.
+      **Wide** data spreads one variable across many columns (Jan, Feb, Mar…) — easy for humans to read. `melt`
+      goes wide → long; `pivot` (unique pairs) or `pivot_table` (aggregates duplicates) goes long → wide.
+      ```
+
+      ```warning
+      `pivot` raises *"Index contains duplicate entries"* if a (row, column) pair appears twice. Use `pivot_table`
+      with an `aggfunc` to decide how duplicates combine.
+      ```
+
+      ## stack, unstack and explode
+
+      ```python
+      s = tx.groupby(["city", "category"])["revenue"].sum()
+      s.unstack()                      # the inner index level becomes columns (like a pivot)
+      s.unstack().stack()              # and back
+      tags = pd.DataFrame({"post": [1, 2], "tags": [["python", "pandas"], ["sql"]]})
+      tags.explode("tags")             # one row per tag: 3 rows
+      ```
+
+      ```recognize
+      "Cities by month", "a matrix of X against Y" → pivot_table. "How often does each combination occur / what
+      percentage" → crosstab. Monthly columns you need to filter or chart → melt first.
+      ```
+
+      ```check
+      Q: A wide table has columns store, Jan, Feb, Mar and 4 stores. How many rows after `melt(id_vars="store")`?
+      - 4
+      - 3
+      * 12
+      - 16
+      > One row per store per month: 4 × 3.
+      ```
+
+      ```flashcards
+      pivot_table :: Summarise values by index × columns with an aggfunc
+      margins=True :: Add totals
+      crosstab(normalize='index') :: Row percentages of combinations
+      melt :: Wide → long
+      pivot :: Long → wide (pairs must be unique)
+      explode :: One row per list element
+      ```
+    quiz:
+      - q: "Which builds a city × category table of summed revenue?"
+        options: ["pd.pivot_table(df, values='revenue', index='city', columns='category', aggfunc='sum')", "df.melt('city')", "df.groupby('revenue').sum()", "pd.crosstab(df.revenue, df.city)"]
+        answer: 0
+        explain: "index down the side, columns across the top."
+      - q: "`fill_value=0` in pivot_table..."
+        options: ["Shows 0 for combinations with no data", "Removes zero rows", "Fills the index", "Sets every value to 0"]
+        answer: 0
+        explain: "Instead of NaN."
+      - q: "`margins=True` adds..."
+        options: ["Row and column totals", "Borders", "Percentages", "Extra spacing"]
+        answer: 0
+        explain: "Named 'All' unless margins_name is set."
+      - q: "`pd.crosstab(df.plan, df.churned, normalize='index')` shows..."
+        options: ["The share of churned/not churned within each plan", "Raw counts", "Totals per column only", "The mean of plan"]
+        answer: 0
+        explain: "Each row sums to 1."
+      - q: "`melt` converts..."
+        options: ["Wide data to long data", "Long data to wide data", "Strings to numbers", "Rows to a list"]
+        answer: 0
+        explain: "Many columns → key/value rows."
+      - q: "`pivot` fails with 'Index contains duplicate entries'. The fix is..."
+        options: ["Use pivot_table with an aggfunc", "Use melt", "Drop the index", "Sort first"]
+        answer: 0
+        explain: "Decide how duplicates combine."
+      - q: "Long (tidy) data has..."
+        options: ["One row per observation, one column per variable", "One column per month", "Only one column", "No index"]
+        answer: 0
+        explain: "Easiest to group, filter and plot."
+      - q: "`series.unstack()` on a two-level index..."
+        options: ["Moves the inner level into columns", "Removes the index", "Sorts the values", "Adds a level"]
+        answer: 0
+        explain: "Like a pivot."
+      - q: "A column holds lists of tags. To get one row per tag, use..."
+        options: ["df.explode('tags')", "df.melt('tags')", "df.stack()", "df['tags'].str.split()"]
+        answer: 0
+        explain: "explode expands list elements into rows."
+      - q: "3 stores × 12 monthly columns, melted, gives how many rows?"
+        options: ["36", "12", "3", "15"]
+        answer: 0
+        explain: "One row per store-month."
+
+  - slug: merge-join-concat
+    title: "Merging, Joining & Concatenating"
+    summary: merge with inner, left, right and outer joins, keys with different names, suffixes, indicator for anti-joins, validate to catch duplicate keys, concat for stacking tables, and the row-explosion bug.
+    minutes: 20
+    content: |
+      # Merging, joining & concatenating 🔗
+
+      ```example
+      **The revenue that doubled overnight.** An analyst joined orders to a "customers" table to add each customer's
+      city. Revenue in the report jumped 30%. The customers table had a few duplicate rows, so those customers'
+      orders were counted twice. One argument — `validate="many_to_one"` — would have raised an error instead of
+      shipping a wrong number.
+      ```
+
+      ## merge: SQL joins in pandas
+
+      ```python
+      import pandas as pd
+      orders = pd.DataFrame({"order_id": [1, 2, 3, 4], "cust_id": [10, 11, 10, 99], "amount": [500, 300, 700, 250]})
+      customers = pd.DataFrame({"cust_id": [10, 11, 12], "city": ["Pune", "Delhi", "Goa"]})
+
+      pd.merge(orders, customers, on="cust_id", how="left")
+      #    order_id  cust_id  amount   city
+      # 0         1       10     500   Pune
+      # 1         2       11     300  Delhi
+      # 2         3       10     700   Pune
+      # 3         4       99     250    NaN    ← no matching customer
+      ```
+
+      | `how=` | Keeps | Like SQL |
+      |---|---|---|
+      | `"inner"` (default) | only keys in **both** | `INNER JOIN` |
+      | `"left"` | every row of the left table | `LEFT JOIN` — the usual choice for "add columns" |
+      | `"right"` | every row of the right table | `RIGHT JOIN` |
+      | `"outer"` | keys in **either** | `FULL OUTER JOIN` |
+
+      ```python
+      # illustration
+      pd.merge(orders, people, left_on="cust_id", right_on="customer_no")   # different key names: left_on/right_on
+      pd.merge(old_prices, new_prices, on="sku", suffixes=("_old", "_new"))  # clashing column names
+      ```
+
+      ## Anti-joins with indicator
+
+      ```python
+      m = pd.merge(customers, orders, on="cust_id", how="left", indicator=True)
+      m.loc[m["_merge"] == "left_only", "cust_id"].tolist()   # [12] — customers who never ordered
+      customers[~customers["cust_id"].isin(orders["cust_id"])]   # the same, more simply
+      ```
+
+      ## validate: catch duplicate keys
+
+      ```definition
+      If the key repeats on **both** sides, merge produces every combination — the **row explosion**. Pass
+      `validate="one_to_one"`, `"many_to_one"` or `"one_to_many"` to state what you expect; pandas raises a
+      `MergeError` if the data disagrees. After any merge, compare row counts before and after.
+      ```
+
+      ```python
+      dup_customers = pd.concat([customers, customers.iloc[[0]]])     # cust 10 appears twice
+      len(pd.merge(orders, dup_customers, on="cust_id"))              # 5, not 3 — orders for cust 10 doubled
+      # pd.merge(orders, dup_customers, on="cust_id", validate="many_to_one")  → MergeError
+      ```
+
+      ## concat: stacking tables
+
+      ```python
+      jan = pd.DataFrame({"store": ["S1", "S2"], "sales": [100, 80]})
+      feb = pd.DataFrame({"store": ["S1", "S2"], "sales": [120, 90]})
+      both = pd.concat([jan.assign(month="Jan"), feb.assign(month="Feb")], ignore_index=True)
+      both.shape          # (4, 3)
+      ```
+
+      | Need | Use |
+      |---|---|
+      | add columns from another table by key | `merge` (or `join` on the index) |
+      | add more rows with the same columns | `concat` (axis=0) |
+      | put tables side by side by index | `concat(axis=1)` or `join` |
+
+      ```warning
+      Keys must have the **same dtype** on both sides. Joining an `int64` customer ID to a `str` "10" matches
+      nothing (or raises an error) — convert first.
+      ```
+
+      ```check
+      Q: `orders` has 1,000 rows. After a left merge with a customer table, it has 1,140 rows. What happened?
+      - The merge added new orders
+      * Some customer IDs appear more than once in the customer table, duplicating orders
+      - 140 orders had no customer
+      - Left merges always add rows
+      > A left join keeps at most one row per left row only if right keys are unique.
+      ```
+
+      ```flashcards
+      merge(how='left') :: Keep all left rows, add matching right columns
+      inner join :: Only keys present in both tables
+      indicator=True :: Adds _merge: both / left_only / right_only
+      validate='many_to_one' :: Raise if right-side keys aren't unique
+      Row explosion :: Duplicate keys on both sides multiply rows
+      concat :: Stack tables with the same columns
+      ```
+
+      ```interview
+      **"How do you check a join didn't go wrong?"** — "I state the expected relationship with
+      `validate='many_to_one'`, compare row counts before and after, check how many rows found no match (with
+      `indicator=True`), and make sure the key dtypes match. A left join adding columns should never change the
+      number of rows."
+      ```
+    quiz:
+      - q: "Which merge keeps every order even if its customer is missing from the customer table?"
+        options: ["how='left' with orders on the left", "how='inner'", "how='right' with orders on the left", "concat"]
+        answer: 0
+        explain: "Left join keeps all left rows."
+      - q: "An inner join keeps..."
+        options: ["Only keys found in both tables", "All rows from both tables", "Only left rows", "Only unmatched rows"]
+        answer: 0
+        explain: "The intersection of keys."
+      - q: "The key is called 'cust_id' in one table and 'customer' in the other. Use..."
+        options: ["left_on='cust_id', right_on='customer'", "on=['cust_id', 'customer']", "suffixes", "concat"]
+        answer: 0
+        explain: "Different key names."
+      - q: "`indicator=True` adds a column showing..."
+        options: ["Whether each row matched in both, left only or right only", "Row numbers", "Duplicate counts", "The join type"]
+        answer: 0
+        explain: "Great for anti-joins and debugging."
+      - q: "Which finds customers who never placed an order?"
+        options: ["customers[~customers.cust_id.isin(orders.cust_id)]", "pd.merge(customers, orders, how='inner')", "customers.dropna()", "orders.drop_duplicates()"]
+        answer: 0
+        explain: "An anti-join."
+      - q: "`validate='many_to_one'` raises an error when..."
+        options: ["The right table's key has duplicates", "The left table's key has duplicates", "There are missing values", "The tables have different lengths"]
+        answer: 0
+        explain: "Right keys must be unique."
+      - q: "A key repeats 3 times on the left and 2 times on the right. An inner merge produces how many rows for it?"
+        options: ["6", "5", "3", "2"]
+        answer: 0
+        explain: "Every combination: 3 × 2."
+      - q: "To stack January and February tables with the same columns, use..."
+        options: ["pd.concat([jan, feb], ignore_index=True)", "pd.merge(jan, feb)", "jan.join(feb)", "jan.melt(feb)"]
+        answer: 0
+        explain: "concat adds rows."
+      - q: "Merging an int64 ID with a str ID column typically..."
+        options: ["Matches nothing or raises an error — convert dtypes first", "Works automatically", "Converts both to float", "Drops the key"]
+        answer: 0
+        explain: "Keys must share a dtype."
+      - q: "Both tables have a column 'price'. After merging, pandas names them..."
+        options: ["price_x and price_y (unless suffixes are given)", "price and price", "It raises an error", "price_left and price_right always"]
+        answer: 0
+        explain: "Default suffixes are _x and _y."
+
+  - slug: apply-map-chaining
+    title: "apply, map & Method Chaining"
+    summary: Choosing vectorised operations over apply, map for lookups, np.select for multi-way conditions, when row-wise apply is acceptable, and readable pipelines with method chaining, assign, query and pipe.
+    minutes: 16
+    content: |
+      # apply, map & method chaining ⛓️
+
+      ```example
+      **The 40-minute notebook.** An analyst labelled 2 million rows with `df.apply(my_function, axis=1)` — it took
+      40 minutes. Rewriting the same rules with `np.select` took under a second. `apply` is a Python loop in
+      disguise; knowing the vectorised alternatives is the biggest speed-up most pandas code ever gets.
+      ```
+
+      ## The ladder: fastest first
+
+      | Tool | Use for | Speed |
+      |---|---|---|
+      | column arithmetic, comparisons, `.str`, `.dt` | anything expressible on whole columns | ⚡⚡⚡ |
+      | `np.where`, `np.select`, `pd.cut` | conditional values | ⚡⚡⚡ |
+      | `Series.map(dict or Series)` | lookups / translations | ⚡⚡ |
+      | `Series.apply(func)` | a Python function per value | 🐢 |
+      | `DataFrame.apply(func, axis=1)` | a Python function per row | 🐢🐢 |
+      | `iterrows()` / `itertuples()` | last resort loops | 🐢🐢🐢 |
+
+      ## np.select for several conditions
+
+      ```python
+      import numpy as np
+      import pandas as pd
+      df = pd.DataFrame({"amount": [150, 640, 1800, 90, 5200], "is_member": [True, False, True, False, True]})
+      conditions = [df["amount"] >= 5000,
+                    (df["amount"] >= 1000) & df["is_member"],
+                    df["amount"] >= 500]
+      choices = ["VIP", "gold", "silver"]
+      df["tier"] = np.select(conditions, choices, default="standard")
+      df["tier"].tolist()       # ['standard', 'silver', 'gold', 'standard', 'VIP']
+      ```
+
+      Conditions are checked in order; the first match wins — exactly like an `if/elif/else` chain, but vectorised.
+
+      ## map for lookups
+
+      ```python
+      gst_rate = {"food": 0.05, "electronics": 0.18, "books": 0.0}
+      items = pd.DataFrame({"category": ["food", "books", "electronics"], "price": [200.0, 450.0, 1000.0]})
+      items["gst"] = items["price"] * items["category"].map(gst_rate)
+      items["gst"].tolist()     # [10.0, 0.0, 180.0]
+      ```
+
+      ## When apply is fine
+
+      ```python
+      items["label"] = items.apply(lambda r: f"{r['category'].title()} — ₹{r['price']:,.0f}", axis=1)
+      ```
+
+      Fine for small tables or genuinely complex per-row logic (calling a parser, formatting text). For anything
+      numeric on large data, look for the vectorised version first.
+
+      ## Method chaining
+
+      ```python
+      report = (
+          df
+          .query("amount > 100")
+          .assign(amount_k=lambda d: d["amount"] / 1000,
+                  tier=lambda d: np.select([d["amount"] >= 1000], ["big"], default="small"))
+          .groupby("tier", as_index=False)
+          .agg(orders=("amount", "size"), revenue=("amount", "sum"))
+          .sort_values("revenue", ascending=False)
+      )
+      ```
+
+      ```definition
+      **Method chaining** writes a transformation as one expression of steps — each method returns a new DataFrame
+      for the next. Combined with `assign` (new columns), `query` (filters) and `pipe(func)` (your own steps), it
+      reads top-to-bottom like a recipe, avoids half-finished temporary variables, and works naturally with pandas 3
+      copy-on-write.
+      ```
+
+      ```python
+      def add_gst(d, rate=0.18):
+          return d.assign(gst=d["amount"] * rate)
+      df.pipe(add_gst, rate=0.05).head()     # your own function as a chain step
+      ```
+
+      ```recognize
+      `apply(…, axis=1)` with if/elif inside → `np.select`. `apply(lambda x: lookup[x])` → `map(lookup)`.
+      `for i, row in df.iterrows()` building a list → a vectorised column expression.
+      ```
+
+      ```check
+      Q: You need to label 5 million rows "low", "mid" or "high" by amount thresholds. The best tool is…
+      - df.apply(func, axis=1)
+      - df.iterrows()
+      * np.select (or pd.cut)
+      - A for loop with .loc
+      > Vectorised conditions are orders of magnitude faster.
+      ```
+
+      ```flashcards
+      np.select(conds, choices, default) :: Vectorised if/elif/else
+      Series.map(dict) :: Translate values by lookup
+      apply(axis=1) :: A Python function per row — slow
+      Method chaining :: One readable expression of transformation steps
+      pipe(func) :: Use your own function inside a chain
+      iterrows :: Last-resort row loop
+      ```
+    quiz:
+      - q: "Which is usually fastest for 'if amount > 1000 then big else small' on a large DataFrame?"
+        options: ["np.where", "df.apply(..., axis=1)", "iterrows", "A list comprehension over rows"]
+        answer: 0
+        explain: "Vectorised."
+      - q: "`np.select` evaluates its conditions..."
+        options: ["In order; the first True condition wins", "All at once, last wins", "Randomly", "Only the first condition"]
+        answer: 0
+        explain: "Like if/elif."
+      - q: "Translating category codes to names with a dictionary is best done with..."
+        options: ["Series.map(dict)", "apply with a loop", "merge always", "astype"]
+        answer: 0
+        explain: "A vectorised lookup."
+      - q: "`DataFrame.apply(func, axis=1)` calls func..."
+        options: ["Once per row, in Python", "Once per column", "Once in total", "In compiled C"]
+        answer: 0
+        explain: "That's why it's slow on big data."
+      - q: "What does `pipe(func, x=1)` do in a chain?"
+        options: ["Calls func(df, x=1) and continues with its result", "Pipes output to a file", "Runs func in parallel", "Filters rows"]
+        answer: 0
+        explain: "Your own step in the chain."
+      - q: "Why does method chaining suit pandas 3?"
+        options: ["Each step returns a new object, matching copy-on-write semantics", "Chains run on the GPU", "Chains skip validation", "It's required syntax"]
+        answer: 0
+        explain: "No in-place surprises."
+      - q: "In `assign(b=lambda d: d['a'] * 2)`, `d` is..."
+        options: ["The DataFrame at that point in the chain", "The original DataFrame always", "A single row", "A dictionary"]
+        answer: 0
+        explain: "Lets you use columns created earlier in the chain."
+      - q: "`np.select(conds, ['A', 'B'], default='C')` gives 'C' when..."
+        options: ["No condition is True", "All conditions are True", "The first condition is True", "There's an error"]
+        answer: 0
+        explain: "The else branch."
+      - q: "`df.query('amount > 100')` inside a chain is equivalent to..."
+        options: ["df[df['amount'] > 100]", "df.loc['amount']", "df.amount.max()", "df.filter('amount')"]
+        answer: 0
+        explain: "A readable filter."
+      - q: "Replacing a 40-minute `apply` with `np.select` is typically..."
+        options: ["Hundreds of times faster", "Slightly slower", "The same speed", "Impossible"]
+        answer: 0
+        explain: "Compiled vectorised code vs a Python loop per row."
+
+project:
+  title: "Notebook: Retail Chain Sales Report"
+  summary: Six tasks combining three tables from a retail chain — merge safely, aggregate by region and store, build a pivot table, compute shares with transform and find inactive stores.
+  pass_mark: 70
+  brief: |
+    **UrbanMart** has stores in three regions. You have three tables: transactions, stores and products. Head
+    office wants a Monday report: revenue by region, a per-store summary, a city × category pivot, each sale's share
+    of its store's revenue, and a list of stores that sold nothing this period.
+
+    Solve each task, run it to check, and **Submit for grading** when you're done. You need **70/100** to complete the
+    module.
+  notebook:
+    intro: |
+      Run the setup cell first. Tasks build on each other, starting with the merged table `full`.
+    cells:
+      - code: |
+          import numpy as np
+          import pandas as pd
+
+          sales = pd.DataFrame({
+              "txn_id":     range(1, 19),
+              "store_id":   ["S1", "S1", "S2", "S3", "S1", "S2", "S4", "S3", "S4", "S2", "S1", "S3", "S4", "S4", "S2", "S1", "S3", "S2"],
+              "product_id": ["P1", "P3", "P2", "P1", "P4", "P3", "P2", "P4", "P1", "P1", "P2", "P3", "P4", "P3", "P4", "P1", "P2", "P2"],
+              "qty":        [2, 1, 3, 1, 4, 2, 1, 2, 5, 1, 2, 3, 1, 2, 3, 1, 2, 4],
+          })
+          stores = pd.DataFrame({
+              "store_id": ["S1", "S2", "S3", "S4", "S5"],
+              "city":     ["Chennai", "Bengaluru", "Delhi", "Mumbai", "Kochi"],
+              "region":   ["South", "South", "North", "West", "South"],
+          })
+          products = pd.DataFrame({
+              "product_id": ["P1", "P2", "P3", "P4"],
+              "name":       ["Rice 5kg", "Headphones", "Kettle", "Notebook pack"],
+              "category":   ["Grocery", "Electronics", "Home", "Stationery"],
+              "price":      [450.0, 1999.0, 1299.0, 240.0],
+          })
+          print(len(sales), "transactions,", len(stores), "stores,", len(products), "products")
+      - task: merge
+        title: "One table with everything"
+        points: 15
+        prompt: |
+          Create `full`: every transaction with its store's `city` and `region` and its product's `name`, `category`
+          and `price` added. Use left merges and `validate="many_to_one"` so duplicate keys would raise an error.
+          `full` must still have exactly one row per transaction.
+        starter: |
+          full = ...
+          full.head()
+        hint: "`sales.merge(stores, on='store_id', how='left', validate='many_to_one').merge(products, on='product_id', how='left', validate='many_to_one')`."
+        check: |
+          assert isinstance(full, pd.DataFrame), "full should be a DataFrame"
+          assert len(full) == len(sales), f"full should have {len(sales)} rows (one per transaction), got {len(full)}"
+          for col in ("city", "region", "name", "category", "price"):
+              assert col in full.columns, f"full is missing the column {col!r}"
+          assert full.sort_values("txn_id").set_index("txn_id").loc[7, "city"] == "Mumbai", "transaction 7 is from store S4 in Mumbai"
+        solution: |
+          full = (sales
+                  .merge(stores, on="store_id", how="left", validate="many_to_one")
+                  .merge(products, on="product_id", how="left", validate="many_to_one"))
+          full.head()
+      - task: region
+        title: "Revenue by region"
+        points: 15
+        prompt: |
+          Add a `revenue` column to `full` (qty × price). Then create `by_region`: a **Series** of total revenue per
+          region, sorted from highest to lowest.
+        starter: |
+          full["revenue"] = ...
+          by_region = ...
+          by_region
+        hint: "`full.groupby('region')['revenue'].sum().sort_values(ascending=False)`."
+        check: |
+          assert np.allclose(full["revenue"], full["qty"] * full["price"]), "revenue should be qty × price"
+          exp = full.groupby("region")["revenue"].sum().sort_values(ascending=False)
+          assert isinstance(by_region, pd.Series), "by_region should be a Series indexed by region"
+          assert list(by_region.index) == list(exp.index), f"regions should be ordered by revenue, highest first: {list(exp.index)}"
+          assert np.allclose(by_region.values, exp.values), "by_region values should be the summed revenue"
+        solution: |
+          full["revenue"] = full["qty"] * full["price"]
+          by_region = full.groupby("region")["revenue"].sum().sort_values(ascending=False)
+          by_region
+      - task: summary
+        title: "Per-store summary"
+        points: 20
+        prompt: |
+          Create `store_summary`, indexed by `store_id`, with these columns (named aggregations):
+
+          - `transactions` — number of transactions
+          - `units` — total qty
+          - `revenue` — total revenue
+          - `avg_ticket` — average revenue per transaction
+        starter: |
+          store_summary = full.groupby("store_id").agg(
+              transactions=...,
+          )
+          store_summary
+        hint: "Each named aggregation is `new_name=(column, function)`, e.g. `units=('qty', 'sum')`, `avg_ticket=('revenue', 'mean')`."
+        check: |
+          exp = full.groupby("store_id").agg(transactions=("txn_id", "size"), units=("qty", "sum"), revenue=("revenue", "sum"), avg_ticket=("revenue", "mean"))
+          assert isinstance(store_summary, pd.DataFrame), "store_summary should be a DataFrame"
+          assert list(store_summary.columns) == ["transactions", "units", "revenue", "avg_ticket"], f"columns should be ['transactions', 'units', 'revenue', 'avg_ticket'], got {list(store_summary.columns)}"
+          got = store_summary.sort_index()
+          assert list(got.index) == list(exp.index), "store_summary should be indexed by store_id (one row per store that had sales)"
+          assert np.allclose(got.to_numpy(dtype=float), exp.to_numpy(dtype=float)), "some values don't match — check each aggregation's column and function"
+        solution: |
+          store_summary = full.groupby("store_id").agg(
+              transactions=("txn_id", "size"),
+              units=("qty", "sum"),
+              revenue=("revenue", "sum"),
+              avg_ticket=("revenue", "mean"),
+          )
+          store_summary
+      - task: pivot
+        title: "City × category pivot table"
+        points: 15
+        prompt: |
+          Create `pivot`: total revenue with **cities as rows** and **categories as columns**, showing **0** where a
+          city sold nothing in a category.
+        starter: |
+          pivot = ...
+          pivot
+        hint: "`pd.pivot_table(full, values='revenue', index='city', columns='category', aggfunc='sum', fill_value=0)`."
+        check: |
+          exp = pd.pivot_table(full, values="revenue", index="city", columns="category", aggfunc="sum", fill_value=0)
+          assert isinstance(pivot, pd.DataFrame), "pivot should be a DataFrame"
+          got = pivot.loc[exp.index, exp.columns] if set(exp.index) <= set(pivot.index) and set(exp.columns) <= set(pivot.columns) else None
+          assert got is not None, f"rows should be cities {sorted(exp.index)} and columns categories {sorted(exp.columns)}"
+          assert not got.isna().any().any(), "use fill_value=0 so empty combinations show 0"
+          assert np.allclose(got.to_numpy(dtype=float), exp.to_numpy(dtype=float)), "pivot values should be summed revenue"
+        solution: |
+          pivot = pd.pivot_table(full, values="revenue", index="city", columns="category", aggfunc="sum", fill_value=0)
+          pivot
+      - task: share
+        title: "Each sale's share of its store"
+        points: 15
+        prompt: |
+          Add a column `store_share` to `full`: each transaction's revenue divided by its **store's total revenue**
+          (so the shares of each store add up to 1).
+        starter: |
+          full["store_share"] = ...
+          full.groupby("store_id")["store_share"].sum()
+        hint: "`full['revenue'] / full.groupby('store_id')['revenue'].transform('sum')`."
+        check: |
+          assert "store_share" in full.columns, "add a 'store_share' column to full"
+          exp = full["revenue"] / full.groupby("store_id")["revenue"].transform("sum")
+          assert np.allclose(full["store_share"], exp), "store_share should be revenue ÷ that store's total revenue"
+        solution: |
+          full["store_share"] = full["revenue"] / full.groupby("store_id")["revenue"].transform("sum")
+          full.groupby("store_id")["store_share"].sum()
+      - task: inactive
+        title: "Stores with no sales"
+        points: 20
+        prompt: |
+          Create `inactive_stores`: a **list** of the `store_id`s in `stores` that have **no transactions** in
+          `sales` (an anti-join).
+        starter: |
+          inactive_stores = ...
+          inactive_stores
+        hint: "`stores.loc[~stores['store_id'].isin(sales['store_id']), 'store_id'].tolist()` — or merge with `indicator=True` and keep 'left_only'."
+        check: |
+          exp = sorted(set(stores["store_id"]) - set(sales["store_id"]))
+          assert isinstance(inactive_stores, list), "inactive_stores should be a Python list (use .tolist())"
+          assert sorted(inactive_stores) == exp, f"expected {exp}, got {sorted(inactive_stores)}"
+        solution: |
+          inactive_stores = stores.loc[~stores["store_id"].isin(sales["store_id"]), "store_id"].tolist()
+          inactive_stores

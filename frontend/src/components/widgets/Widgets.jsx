@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { AlertTriangle, BookMarked, Brain, CheckCircle2, ChevronRight, Compass, Globe2, Info, Lightbulb, Mic, RotateCcw, StickyNote, XCircle, Zap } from 'lucide-react'
 import Markdown from '../Markdown'
+import Working from '../Working'
 import CodeBlock from '../CodeBlock'
 
 /* ---------------------------------------------------------------- Callout */
@@ -32,12 +33,13 @@ export function Callout({ kind, body }) {
 
 /* ---------------------------------------------------------------- Check (inline knowledge check) */
 function parseCheck(src) {
-  const out = { q: '', options: [], answer: -1, explain: '' }
+  const out = { q: '', options: [], answer: -1, explain: '', working: '' }
   for (const raw of src.split('\n')) {
     const line = raw.trimEnd()
     if (line.startsWith('Q:')) out.q = line.slice(2).trim()
     else if (line.startsWith('* ')) { out.answer = out.options.length; out.options.push(line.slice(2)) }
     else if (line.startsWith('- ')) out.options.push(line.slice(2))
+    else if (line.startsWith('>>')) out.working += (out.working ? '\n' : '') + line.slice(2).replace(/^ /, '')
     else if (line.startsWith('>')) out.explain += (out.explain ? ' ' : '') + line.slice(1).trim()
     else if (line.trim() && !out.options.length) out.q += ' ' + line.trim()
   }
@@ -71,6 +73,7 @@ export function Check({ source }) {
           <motion.div className="check-explain" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }}>
             <strong>{correct ? '🎉 Correct!' : '🤔 Not quite.'}</strong> <Markdown className="inline-md">{data.explain}</Markdown>
             {!correct && <button className="btn btn-ghost btn-sm" onClick={() => setChosen(null)}><RotateCcw size={14} /> Try again</button>}
+            <Working md={data.working} emphasise={!correct} />
           </motion.div>
         )}
       </AnimatePresence>
@@ -91,6 +94,7 @@ export function Flashcards({ source }) {
   return (
     <div className="flash-wrap">
       <div className="flash-title">🃏 Flashcards <span className="muted">— click a card to flip it</span></div>
+      <div className="muted small flash-srs-note">Pass this lesson's quiz and these cards join your spaced-repetition review on the dashboard.</div>
       <div className="flash-grid">
         {cards.map((c, i) => (
           <button key={i} className={`flash ${flipped[i] ? 'flipped' : ''}`} onClick={() => setFlipped((f) => ({ ...f, [i]: !f[i] }))}>

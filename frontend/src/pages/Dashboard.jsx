@@ -9,7 +9,10 @@ import { api } from '../api'
 import { useAuth } from '../auth'
 import CodeBlock from '../components/CodeBlock'
 import Markdown from '../components/Markdown'
+import Working from '../components/Working'
 import { ErrorState, Icon, Loader, Page, ProgressRing } from '../components/ui'
+import FlashcardReview from '../components/FlashcardReview'
+import FocusCard from '../components/FocusCard'
 
 const GOALS = [1, 2, 3, 5]
 const WEEKLY_GOALS = [1, 2, 3, 5, 7, 10]
@@ -102,6 +105,7 @@ function DailyReview() {
               </span>
             </div>
           )}
+          {result && <Working md={result.working} emphasise={!result.correct} />}
           <div className="row gap-sm wrap daily-actions">
             {result && <button type="button" className="btn btn-ghost btn-sm" onClick={() => setN((x) => x + 1)}><RefreshCw size={14} /> Another question</button>}
             <Link className="btn btn-ghost btn-sm" to={`/learn/${q.ref.topic}/${q.ref.module}/${q.ref.section}`}>Open the lesson <ArrowRight size={14} /></Link>
@@ -245,6 +249,10 @@ export default function Dashboard() {
           </section>
 
           <DailyReview />
+
+          <FlashcardReview />
+
+          <FocusCard />
 
           {weak.length > 0 && (
             <section className="card dash-card">

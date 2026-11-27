@@ -5,6 +5,7 @@ import { ArrowLeft, ArrowRight, Award, CheckCircle2, ClipboardCheck, FlaskConica
 import { api } from '../api'
 import CodeBlock from '../components/CodeBlock'
 import Markdown from '../components/Markdown'
+import Working from '../components/Working'
 import { Crumbs, ErrorState, Loader, Page, ProgressRing, celebrate } from '../components/ui'
 
 export default function QuizPage({ kind = 'quiz' }) {
@@ -175,6 +176,7 @@ export default function QuizPage({ kind = 'quiz' }) {
                 {r.chosen === null && <div className="muted small">You skipped this one.</div>}
               </div>
               {r.explain && <div className="review-explain">💡 <Markdown className="inline-md">{r.explain}</Markdown></div>}
+              <Working md={r.working} emphasise={!r.correct} />
             </motion.div>
           ))}
         </div>

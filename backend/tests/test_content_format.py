@@ -6,6 +6,7 @@ renders outcomes as text and crashed (blank page) on such an item. Quote list it
 
 from pathlib import Path
 
+import pytest
 import yaml
 
 TOPICS = Path(__file__).resolve().parents[1] / "content" / "topics"
@@ -27,3 +28,35 @@ def test_loader_turns_a_mapping_outcome_back_into_text():
 
     assert _as_text({"Run an A/B test": "p-values, power"}) == "Run an A/B test: p-values, power"
     assert _as_text("plain") == "plain"
+
+
+def test_working_is_loaded_and_returned_when_grading():
+    from app.attempts import Ref, grade
+    from app.config import get_settings
+    from app.content.loader import registry
+
+    registry.load(get_settings().content_dir)
+    topic = registry.topic("math-ai-dsa")
+    module = topic.modules[0]
+    section = module.sections[0]
+    i = next(n for n, q in enumerate(section.quiz) if q.working)
+    q = section.quiz[i]
+    ref = Ref(module.slug, section.slug, i, list(range(len(q.options))))
+    _, review, _ = grade(topic, [ref], [q.answer])
+    assert review[0]["correct"] and review[0]["working"] == q.working and "**" in q.working
+
+
+def test_every_lesson_figure_has_a_rendered_image():
+    """```python blocks starting with `# figure: name` show frontend/public/figures/<name>.png — run
+    scripts/render_figures.py after adding or changing one."""
+    import re
+
+    figures = Path(__file__).resolve().parents[2] / "frontend" / "public" / "figures"
+    if not figures.parent.exists():
+        pytest.skip("frontend not available (backend-only checkout/image)")
+    missing = []
+    for path in sorted(TOPICS.rglob("*.yaml")):
+        for name in re.findall(r"```python\n\s*# figure: ([a-z0-9-]+)", path.read_text(encoding="utf-8")):
+            if not (figures / f"{name}.png").exists():
+                missing.append(f"{path.relative_to(TOPICS)}: {name}")
+    assert not missing, "render these with scripts/render_figures.py:\n" + "\n".join(missing)

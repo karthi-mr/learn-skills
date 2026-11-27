@@ -19,6 +19,20 @@ export function useLessonNote(topic, module, section) {
     return () => { alive = false; clearTimeout(timer.current) }
   }, [topic, module, section])
 
+  // a note saved elsewhere (the focus timer's break recall) → show it here instead of overwriting it later
+  useEffect(() => {
+    const onUpdate = (e) => {
+      const d = e.detail || {}
+      const cur = latest.current
+      if (d.topic === cur.topic && d.module === cur.module && d.section === cur.section) {
+        clearTimeout(timer.current)
+        setState((st) => ({ ...st, note: d.note }))
+      }
+    }
+    window.addEventListener('skillforge:note-updated', onUpdate)
+    return () => window.removeEventListener('skillforge:note-updated', onUpdate)
+  }, [])
+
   const save = async (patch) => {
     const { topic: t, module: m, section: s } = latest.current
     setStatus('saving')

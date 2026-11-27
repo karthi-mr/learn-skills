@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from .config import get_settings
 from .content.loader import registry
-from .models import ProblemProgress, ProjectSubmission, QuizAttempt, User
+from .models import FocusSession, ProblemProgress, ProjectSubmission, QuizAttempt, User
 from .attempts import EXAM_PASS_MARK, EXAM_SLUG
 from .progress import TEST_SLUG, all_progress, quiz_passed, test_passed
 
@@ -342,6 +342,8 @@ ACHIEVEMENTS = [
     ("exam-passed", "Exam ready", "Pass a topic's final exam", "graduation"),
     ("timed-exam", "Against the clock", "Pass a final exam in timed mode", "timer"),
     ("certified", "Certified", "Earn a topic certificate", "award"),
+    ("focus-1", "In the zone", "Complete your first Pomodoro focus session", "timer"),
+    ("focus-25", "Deep worker", "Complete 25 Pomodoro focus sessions", "flame"),
 ]
 
 
@@ -425,6 +427,8 @@ def summary(db: Session, user: User, offset_min: int = 0, now: datetime | None =
     _, best_goal_streak, _ = _goal_weeks(_lesson_pass_dates(quizzes, offset_min), user.weekly_goal, today)
     exam_passes = [q for q in quizzes if q.module_slug == EXAM_SLUG and test_passed(q.score, q.total, EXAM_PASS_MARK)]
     certificates = sorted(p["exam"]["certificate"]["issued_at"] for p in progress.values() if p["exam"]["certificate"])
+    focus_dates = db.scalars(select(FocusSession.started_at).where(FocusSession.user_id == user.id)
+                             .order_by(FocusSession.started_at).limit(25)).all()
 
     def nth(dates, n):
         return dates[n - 1].isoformat() if len(dates) >= n else None
@@ -448,6 +452,8 @@ def summary(db: Session, user: User, offset_min: int = 0, now: datetime | None =
         "exam-passed": exam_passes[0].created_at.isoformat() if exam_passes else None,
         "timed-exam": next((q.created_at.isoformat() for q in exam_passes if (q.answers or {}).get("timed")), None),
         "certified": certificates[0] if certificates else None,
+        "focus-1": nth(list(focus_dates), 1),
+        "focus-25": nth(list(focus_dates), 25),
     }
     achievements = [{"id": aid, "title": title, "description": desc, "icon": icon,
                      "achieved": bool(earned[aid]), "achieved_at": earned[aid] if isinstance(earned[aid], str) else None}

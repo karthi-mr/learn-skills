@@ -14,43 +14,44 @@ import { sql, PostgreSQL } from '@codemirror/lang-sql'
 import { shell } from '@codemirror/legacy-modes/mode/shell'
 import { tags as t } from '@lezer/highlight'
 
-// Same palette as the lesson code blocks (Prism) so editors and examples look alike.
+// Same palette as the lesson code blocks: colours come from the --tk-* / --code-* CSS variables, so the editor follows
+// the light/dark theme (styles.css defines both palettes).
 const highlight = HighlightStyle.define([
-  { tag: [t.comment, t.lineComment, t.blockComment], color: '#6a739e', fontStyle: 'italic' },
-  { tag: [t.keyword, t.controlKeyword, t.operatorKeyword, t.definitionKeyword, t.moduleKeyword, t.modifier, t.self], color: '#c792ea' },
-  { tag: [t.string, t.special(t.string), t.regexp, t.docString], color: '#9ee6a8' },
-  { tag: [t.number, t.bool, t.null, t.atom], color: '#ffb86c' },
-  { tag: [t.function(t.variableName), t.function(t.propertyName), t.macroName], color: '#82aaff' },
-  { tag: [t.className, t.typeName, t.namespace, t.standard(t.typeName)], color: '#ffcb6b' },
-  { tag: [t.operator, t.punctuation, t.bracket, t.separator, t.derefOperator], color: '#89ddff' },
-  { tag: [t.propertyName, t.attributeName], color: '#82aaff' },
-  { tag: [t.definition(t.variableName)], color: '#f78c6c' },
-  { tag: [t.meta, t.annotation, t.processingInstruction], color: '#2fe0bf' },
-  { tag: t.invalid, color: '#ff5c7a' },
+  { tag: [t.comment, t.lineComment, t.blockComment], color: 'var(--tk-comment)', fontStyle: 'italic' },
+  { tag: [t.keyword, t.controlKeyword, t.operatorKeyword, t.definitionKeyword, t.moduleKeyword, t.modifier, t.self], color: 'var(--tk-keyword)' },
+  { tag: [t.string, t.special(t.string), t.regexp, t.docString], color: 'var(--tk-string)' },
+  { tag: [t.number, t.bool, t.null, t.atom], color: 'var(--tk-number)' },
+  { tag: [t.function(t.variableName), t.function(t.propertyName), t.macroName], color: 'var(--tk-function)' },
+  { tag: [t.className, t.typeName, t.namespace, t.standard(t.typeName)], color: 'var(--tk-class)' },
+  { tag: [t.operator, t.punctuation, t.bracket, t.separator, t.derefOperator], color: 'var(--tk-operator)' },
+  { tag: [t.propertyName, t.attributeName], color: 'var(--tk-property)' },
+  { tag: [t.definition(t.variableName)], color: 'var(--tk-variable)' },
+  { tag: [t.meta, t.annotation, t.processingInstruction], color: 'var(--tk-meta)' },
+  { tag: t.invalid, color: 'var(--tk-invalid)' },
 ])
 
 const theme = EditorView.theme({
-  '&': { color: '#d6dcff', backgroundColor: 'transparent', fontSize: '13.5px' },
+  '&': { color: 'var(--code-text)', backgroundColor: 'transparent', fontSize: '13.5px' },
   '&.cm-focused': { outline: 'none' },
   '.cm-scroller': { fontFamily: 'var(--mono)', lineHeight: '1.65' },
-  '.cm-content': { padding: '12px 0', caretColor: '#2fe0bf' },
-  '.cm-cursor, .cm-dropCursor': { borderLeftColor: '#2fe0bf', borderLeftWidth: '2px' },
-  '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': { backgroundColor: 'rgba(130, 170, 255, 0.28)' },
-  '.cm-gutters': { backgroundColor: 'transparent', color: '#4e5577', border: 'none', paddingLeft: '6px' },
-  '.cm-activeLineGutter': { backgroundColor: 'transparent', color: '#a8b0d8' },
-  '.cm-activeLine': { backgroundColor: 'rgba(255, 255, 255, 0.035)' },
-  '.cm-matchingBracket': { backgroundColor: 'rgba(47, 224, 191, 0.18)', outline: '1px solid rgba(47, 224, 191, 0.5)' },
-  '.cm-selectionMatch': { backgroundColor: 'rgba(255, 203, 107, 0.15)' },
-  '.cm-placeholder': { color: '#4e5577' },
-  '.cm-tooltip': { border: '1px solid #2c3352', backgroundColor: '#161a2e', color: '#d6dcff', borderRadius: '8px', overflow: 'hidden' },
+  '.cm-content': { padding: '12px 0', caretColor: 'var(--code-caret)' },
+  '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--code-caret)', borderLeftWidth: '2px' },
+  '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': { backgroundColor: 'var(--code-selection) !important' },
+  '.cm-gutters': { backgroundColor: 'transparent', color: 'var(--code-gutter)', border: 'none', paddingLeft: '6px' },
+  '.cm-activeLineGutter': { backgroundColor: 'transparent', color: 'var(--code-gutter-active)' },
+  '.cm-activeLine': { backgroundColor: 'var(--code-active-line)' },
+  '.cm-matchingBracket': { backgroundColor: 'var(--code-match)', outline: '1px solid var(--code-match-border)' },
+  '.cm-selectionMatch': { backgroundColor: 'var(--code-sel-match)' },
+  '.cm-placeholder': { color: 'var(--code-gutter)' },
+  '.cm-tooltip': { border: '1px solid var(--code-pop-border)', backgroundColor: 'var(--code-pop-bg)', color: 'var(--code-text)', borderRadius: '8px', overflow: 'hidden', boxShadow: '0 10px 30px -12px rgba(0, 0, 0, 0.35)' },
   '.cm-tooltip-autocomplete > ul': { fontFamily: 'var(--mono)', fontSize: '12.5px', maxHeight: '15em' },
   '.cm-tooltip-autocomplete > ul > li': { padding: '3px 10px 3px 6px' },
-  '.cm-tooltip-autocomplete > ul > li[aria-selected]': { backgroundColor: '#2d3a6b', color: '#fff' },
-  '.cm-completionDetail': { color: '#7d85ab', fontStyle: 'normal', marginLeft: '8px' },
+  '.cm-tooltip-autocomplete > ul > li[aria-selected]': { backgroundColor: 'var(--code-pop-active)', color: 'var(--code-pop-active-text)' },
+  '.cm-completionDetail': { color: 'var(--code-pop-muted)', fontStyle: 'normal', marginLeft: '8px' },
   '.cm-completionInfo': { padding: '6px 10px', fontSize: '12.5px' },
-  '.cm-panels': { backgroundColor: '#161a2e', color: '#d6dcff' },
+  '.cm-panels': { backgroundColor: 'var(--code-pop-bg)', color: 'var(--code-text)' },
   '.cm-panels input, .cm-panels button': { color: 'inherit' },
-}, { dark: true })
+})
 
 const jsGlobals = scopeCompletionSource(globalThis)
 

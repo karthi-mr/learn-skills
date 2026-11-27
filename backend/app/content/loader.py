@@ -33,6 +33,7 @@ class Question:
     explain: str = ""
     code: str | None = None
     code_lang: str | None = None        # highlighting for `code` (default: python)
+    working: str | None = None          # optional step-by-step solution (markdown), shown on request after answering
 
 
 @dataclass
@@ -57,6 +58,7 @@ class Project:
     criteria: list[dict[str, Any]]
     starter: str | None = None
     starter_files: dict[str, str] = field(default_factory=dict)
+    notebook: dict[str, Any] | None = None     # a Jupyter-style notebook instead of an upload (see grader/notebook.py)
 
 
 @dataclass
@@ -135,6 +137,7 @@ def _parse_module(path: Path, default_pass_mark: int) -> Module:
                 explain=str(q.get("explain", "")),
                 code=q.get("code"),
                 code_lang=q.get("code_lang"),
+                working=(str(q["working"]).strip() or None) if q.get("working") else None,
             )
             if not 0 <= question.answer < len(question.options):
                 raise ContentError(f"{path.name}:{where} question {i + 1} has an invalid answer index")
@@ -205,9 +208,50 @@ def _module(raw: dict[str, Any],sections: list[Section], test: ModuleTest | None
     )
 
 
+def _notebook(nb: dict[str, Any], path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Normalise notebook cells and derive the rubric (one criterion per task cell).
+
+    cells:
+      - markdown: "text"
+      - code: "setup code (runnable, read-only)"
+      - task: t1            # id
+        title: "…"
+        points: 20
+        prompt: "markdown"
+        starter: "code shown in the editor"
+        hint: "…"
+        check: "hidden assertions run after the learner's cell"
+        solution: "reference answer (revealed after a first submission; verified by tests)"
+    """
+    cells, criteria, ids = [], [], set()
+    for i, c in enumerate(nb.get("cells", [])):
+        if "markdown" in c:
+            cells.append({"id": f"m{i}", "type": "markdown", "text": str(c["markdown"])})
+        elif "code" in c:
+            cells.append({"id": f"c{i}", "type": "code", "code": str(c["code"]).rstrip()})
+        elif "task" in c:
+            tid = str(c["task"])
+            if tid in ids or not c.get("check"):
+                raise ContentError(f"{path.name}: notebook task {tid!r} is duplicated or has no check")
+            ids.add(tid)
+            cells.append({"id": tid, "type": "task", "title": str(c["title"]), "points": int(c["points"]),
+                          "prompt": str(c.get("prompt", "")), "starter": str(c.get("starter", "")).rstrip(),
+                          "hint": str(c.get("hint", "")), "check": str(c["check"]),
+                          "solution": str(c.get("solution", "")).rstrip()})
+            criteria.append({"id": tid, "title": str(c["title"]), "points": int(c["points"]), "type": "notebook",
+                             "category": "notebook", "hint": str(c.get("hint", ""))})
+        else:
+            raise ContentError(f"{path.name}: notebook cell {i + 1} must be markdown, code or task")
+    return {"intro": str(nb.get("intro", "")), "cells": cells}, criteria
+
+
 def _project(raw: dict[str, Any], path: Path, default_pass_mark: int) -> Project:
     p = raw["project"]
-    criteria = p.get("criteria", [])
+    notebook = None
+    if "notebook" in p:
+        notebook, criteria = _notebook(p["notebook"], path)
+    else:
+        criteria = p.get("criteria", [])
     total = sum(int(c.get("points", 0)) for c in criteria)
     if total != 100:
         raise ContentError(f"{path.name}: project criteria must sum to 100 points (got {total})")
@@ -215,12 +259,13 @@ def _project(raw: dict[str, Any], path: Path, default_pass_mark: int) -> Project
         title=p["title"],
         summary=p.get("summary", ""),
         brief=p.get("brief", ""),
-        deliverable=p.get("deliverable", "Upload main.py"),
+        deliverable=p.get("deliverable", "Complete the notebook" if notebook else "Upload main.py"),
         entrypoint=p.get("entrypoint", "main.py"),
         pass_mark=int(p.get("pass_mark", default_pass_mark)),
         criteria=criteria,
         starter=p.get("starter"),
         starter_files=p.get("starter_files") or {},
+        notebook=notebook,
     )
 
 
@@ -251,7 +296,7 @@ class ContentRegistry:
                 level=meta.get("level", "Beginner → Advanced"),
                 modules=modules,
                 order=int(meta.get("order", 100)),
-                tags=meta.get("tags", []),
+                tags=[_as_text(t) for t in meta.get("tags", [])],
                 playground=meta.get("playground"),
             )
             topics[topic.slug] = topic

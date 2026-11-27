@@ -82,6 +82,8 @@ export const api = {
   notebook: () => request('/me/notebook'),
   glossary: () => request('/glossary'),
   skipProject: (t, m) => request(`${base(t, m)}/project/skip`, { method: 'POST' }),
+  notebookRun: (t, m, body) => request(`${base(t, m)}/project/notebook/run`, { method: 'POST', body }),
+  notebookSubmit: (t, m, body) => request(`${base(t, m)}/project/notebook/submit`, { method: 'POST', body }),
   playground: (payload) => request('/playground/run', { method: 'POST', body: payload }),
   problemProgress: () => request('/problems/progress'),
   setProblem: (slug, done) => request(`/problems/${encodeURIComponent(slug)}`, { method: 'PUT', body: { done } }),
@@ -95,5 +97,9 @@ export const api = {
   summary: () => request(`/me/summary?tz_offset=${-new Date().getTimezoneOffset()}`),
   dailyReview: (n = 0) => request(`/me/review?tz_offset=${-new Date().getTimezoneOffset()}&n=${n}`),
   answerReview: (body) => request('/me/review', { method: 'POST', body }),
+  focusStats: () => request(`/me/focus?tz_offset=${-new Date().getTimezoneOffset()}`),
+  logFocus: (body) => request(`/me/focus?tz_offset=${-new Date().getTimezoneOffset()}`, { method: 'POST', body }),
+  flashcards: () => request(`/me/flashcards?tz_offset=${-new Date().getTimezoneOffset()}`),
+  gradeFlashcard: (id, grade) => request(`/me/flashcards/${id}?tz_offset=${-new Date().getTimezoneOffset()}`, { method: 'POST', body: { grade } }),
   search: (q, topic) => request(`/search?${new URLSearchParams({ q, ...(topic ? { topic } : {}) })}`),
 }

@@ -19,6 +19,10 @@ RUN apt-get update \
 COPY requirements.txt .
 RUN pip install --upgrade pip setuptools wheel && pip install -r requirements.txt
 
+# Pre-build matplotlib's font cache once (read-only); notebook runs copy it so plotting starts instantly.
+RUN MPLCONFIGDIR=/opt/mplconfig MPLBACKEND=Agg python -c "import matplotlib.pyplot as plt, seaborn; plt.figure(); print('matplotlib ok')" \
+ && chmod -R a+rX /opt/mplconfig
+
 # React toolkit: compiles lesson snippets (esbuild) and grades React projects (Vitest + Testing Library).
 # Owned by root, so it's read-only for the server and the sandbox user.
 COPY react-kit/package.json /opt/react-kit/package.json
