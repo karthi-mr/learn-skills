@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, NavLink, useLocation } from 'react-router-dom'
-import { BarChart3, ClipboardList, Flame, LayoutDashboard, LogOut, Search, Sparkles, Library, NotebookPen, SquareTerminal } from 'lucide-react'
+import { BarChart3, CalendarDays, ClipboardList, Flame, LayoutDashboard, LogOut, Search, Sparkles, Library, NotebookPen, SquareTerminal } from 'lucide-react'
 import { useAuth } from '../auth'
 import { api } from '../api'
 import ThemeSwitch from './ThemeSwitch'
@@ -34,6 +34,7 @@ export default function Layout({ children }) {
         <nav className="topnav">
           <NavLink to="/" end title="Dashboard" aria-label="Dashboard"><LayoutDashboard size={15} /><span className="nav-label">Dashboard</span></NavLink>
           <NavLink to="/topics" title="Topics" aria-label="Topics"><Library size={15} /><span className="nav-label">Topics</span></NavLink>
+          <NavLink to="/planner" title="Planner" aria-label="Planner"><CalendarDays size={15} /><span className="nav-label">Planner</span></NavLink>
           <NavLink to="/notebook" title="Notebook" aria-label="Notebook"><NotebookPen size={15} /><span className="nav-label">Notebook</span></NavLink>
           <NavLink to="/playground" title="Playground" aria-label="Playground"><SquareTerminal size={15} /><span className="nav-label">Playground</span></NavLink>
           <NavLink to="/insights" title="Insights" aria-label="Insights"><BarChart3 size={15} /><span className="nav-label">Insights</span></NavLink>
@@ -58,6 +59,7 @@ export default function Layout({ children }) {
       <nav className="mobile-tabs" aria-label="Sections">
         <NavLink to="/" end><LayoutDashboard size={15} /> Dashboard</NavLink>
         <NavLink to="/topics"><Library size={15} /> Topics</NavLink>
+        <NavLink to="/planner"><CalendarDays size={15} /> Planner</NavLink>
         <NavLink to="/notebook"><NotebookPen size={15} /> Notebook</NavLink>
         <NavLink to="/playground"><SquareTerminal size={15} /> Playground</NavLink>
         <NavLink to="/insights"><BarChart3 size={15} /> Insights</NavLink>

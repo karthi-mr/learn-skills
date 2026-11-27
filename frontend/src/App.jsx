@@ -20,6 +20,7 @@ import AccountPage from './pages/AccountPage'
 import CertificatePage from './pages/CertificatePage'
 import ResetPasswordPage from './pages/ResetPasswordPage'
 import PlaygroundPage from './pages/PlaygroundPage'
+import PlannerPage from './pages/PlannerPage'
 
 function Protected({ children }) {
   const { user, loading } = useAuth()
@@ -40,6 +41,7 @@ export default function App() {
         <Route path="/reset-password" element={<ResetPasswordPage />} />
         <Route path="/certificate/:code" element={<CertificatePage />} />
         <Route path="/account" element={<Protected><AccountPage /></Protected>} />
+        <Route path="/planner" element={<Protected><PlannerPage /></Protected>} />
         <Route path="/playground" element={<Protected><PlaygroundPage /></Protected>} />
         <Route path="/sql-playground" element={<Navigate to="/playground?lang=postgresql" replace />} />
         <Route path="/learn/:topic/exam" element={<Protected><QuizPage kind="exam" /></Protected>} />

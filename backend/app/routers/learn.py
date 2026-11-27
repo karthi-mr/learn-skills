@@ -1,7 +1,7 @@
 """Topics, modules, lessons, quizzes and projects."""
 
 import secrets
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Any, Literal
 
 from fastapi.responses import HTMLResponse, Response
@@ -21,9 +21,10 @@ from .. import insights as learner_insights
 from .. import review as daily_review
 from .. import flashcards as flashcard_srs
 from .. import focus as focus_log
+from .. import planner
 from ..glossary import glossary as build_glossary
 from ..search import search as search_lessons
-from ..grader.service import (SubmissionError, compile_react, grade, run_javascript, run_playground, run_python, run_shell,
+from ..grader.service import (PRACTICE_FILES, SAMPLE_DATA, SubmissionError, compile_react, grade, resource_files, run_javascript, run_playground, run_python, run_shell,
                               run_typescript)
 from ..models import Certificate, LessonNote, TopicViewMode, ProblemProgress, ProjectSkip, ProjectSubmission, QuizAttempt, TopicPin, User
 from .. import attempts
@@ -696,10 +697,57 @@ def python_playground(body: PythonRunIn, user: CurrentUser) -> dict[str, Any]:
     return run_python(body.code, body.stdin)
 
 
+class ShellRunIn(PythonRunIn):
+    practice: bool = Field(default=False, description="Start in a fresh copy of the practice files (the Playground's Bash tab)")
+
+
 @router.post("/playground/shell")
-def shell_playground(body: PythonRunIn, user: CurrentUser) -> dict[str, Any]:
-    """Run a bash snippet (used by ```bash-run lesson blocks) in a throwaway directory."""
-    return run_shell(body.code, body.stdin)
+def shell_playground(body: ShellRunIn, user: CurrentUser) -> dict[str, Any]:
+    """Run a bash snippet in a throwaway directory: empty for ```bash-run lesson blocks, the practice file tree for
+    the Playground. Every run starts from a fresh copy, so nothing a script changes is kept."""
+    return run_shell(body.code, body.stdin, practice=body.practice)
+
+
+@router.get("/playground/shell/files")
+def shell_practice_files(user: CurrentUser) -> dict[str, Any]:
+    """The practice files the Bash playground starts in (for the file browser)."""
+    return {"files": resource_files(PRACTICE_FILES)}
+
+
+class ScratchCell(BaseModel):
+    id: str = Field(max_length=40)
+    code: str = Field(default="", max_length=20_000)
+
+
+class ScratchNotebookIn(BaseModel):
+    cells: list[ScratchCell] = Field(max_length=60)
+    upto: str | None = Field(default=None, max_length=40)
+
+
+@router.post("/playground/notebook")
+def notebook_playground(body: ScratchNotebookIn, user: CurrentUser) -> dict[str, Any]:
+    """Run a scratch notebook's code cells (up to `upto`) in one fresh sandboxed process, sharing variables like
+    Jupyter. The sample datasets are available as data/*.csv; charts come back as PNG images."""
+    limiter.hit(f"notebook:{user.id}", 40, 60)
+    if sum(len(c.code) for c in body.cells) > 100_000:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "The notebook is too large to run (100 000 characters max).")
+    cells = []
+    for c in body.cells:
+        cells.append({"id": c.id, "code": c.code, "check": None})
+        if body.upto is not None and c.id == body.upto:
+            break
+    return nb_runner.execute(cells, sample_data=True)
+
+
+@router.get("/playground/notebook/datasets")
+def notebook_datasets(user: CurrentUser) -> dict[str, Any]:
+    """The sample CSVs the notebook playground can read, with their columns and first rows."""
+    out = []
+    for f in resource_files(SAMPLE_DATA, max_chars=1200):
+        lines = f["content"].splitlines()
+        out.append({"path": f"data/{f['path']}", "rows": f["lines"] - 1, "columns": lines[0].split(",") if lines else [],
+                    "preview": lines[:6], "bytes": f["bytes"]})
+    return {"datasets": out}
 
 
 class TypeScriptRunIn(BaseModel):
@@ -999,6 +1047,47 @@ def log_focus(body: FocusIn, db: DB, user: CurrentUser, tz_offset: TzOffset = 0)
     limiter.hit(f"focus:{user.id}", 30, 3600)
     focus_log.record(db, user, body.minutes, body.started_at, body.topic, body.module, body.section, body.label)
     return focus_log.stats(db, user, tz_offset)
+
+
+# ---------------------------------------------------------------- study planner
+class PlanIn(BaseModel):
+    target_date: date
+    study_days: list[int] = Field(min_length=1, max_length=7, description="Weekdays to study on, Monday = 0")
+
+
+class PlanPreviewIn(PlanIn):
+    topic: str = Field(max_length=100)
+
+
+@router.get("/me/plans")
+def my_plans(db: DB, user: CurrentUser, tz_offset: TzOffset = 0) -> dict[str, Any]:
+    """Every study plan with its pace (on track / ahead / behind / overdue / completed) and day-by-day schedule."""
+    return {"date": planner.local_today(tz_offset).isoformat(), "plans": planner.list_plans(db, user, tz_offset)}
+
+
+@router.post("/me/plans/preview")
+def preview_plan(body: PlanPreviewIn, db: DB, user: CurrentUser, tz_offset: TzOffset = 0) -> dict[str, Any]:
+    """What a plan would look like, without saving it."""
+    try:
+        return planner.preview(db, user, _topic(body.topic), body.target_date, planner.parse_days(body.study_days), tz_offset)
+    except planner.PlanError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e)) from e
+
+
+@router.put("/me/plans/{topic_slug}")
+def save_plan(topic_slug: str, body: PlanIn, db: DB, user: CurrentUser, tz_offset: TzOffset = 0) -> dict[str, Any]:
+    """Create or replace the plan for a topic; progress is measured from today."""
+    try:
+        return planner.save(db, user, _topic(topic_slug), body.target_date, planner.parse_days(body.study_days), tz_offset)
+    except planner.PlanError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e)) from e
+
+
+@router.delete("/me/plans/{topic_slug}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_plan(topic_slug: str, db: DB, user: CurrentUser) -> Response:
+    if not planner.delete(db, user, topic_slug):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No plan for this topic.")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 # ---------------------------------------------------------------- search

@@ -12,7 +12,7 @@ const storeKey = (t, m) => `skillforge.notebook.${t}.${m}`
 const load = (k) => { try { return JSON.parse(localStorage.getItem(k) || 'null') } catch { return null } }
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)) } catch { /* private mode */ } }
 
-function Output({ out, running }) {
+export function Output({ out, running }) {
   if (running) return <div className="nb-out running"><Loader2 size={14} className="spin" /> Running…</div>
   if (!out) return null
   const images = out.images || []

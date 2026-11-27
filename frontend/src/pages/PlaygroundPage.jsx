@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import CodeEditor from '../components/CodeEditor'
 import { motion } from 'framer-motion'
-import { CheckCircle2, ChevronDown, ChevronRight, Code2, Database, FileCode2, Keyboard, Loader2, Play, RotateCcw, SquareTerminal, XCircle } from 'lucide-react'
+import { CheckCircle2, ChevronDown, ChevronRight, Code2, Database, FileCode2, Keyboard, Loader2, NotebookPen, Play, RotateCcw, SquareTerminal, Terminal, XCircle } from 'lucide-react'
 import { api } from '../api'
 import { Page } from '../components/ui'
 import SqlPlayground from './SqlPlaygroundPage'
+import PracticeFiles from '../playground/PracticeFiles'
+import ScratchNotebook from '../playground/ScratchNotebook'
 
 const LANGS = {
   python: {
@@ -40,6 +42,21 @@ const LANGS = {
       ['Catch a type error', `interface User {\n  name: string\n  email?: string\n}\n\nfunction domain(user: User): string {\n  // ❌ email might be undefined — tsc --strict will flag this line\n  return user.email.split('@')[1]\n}\n\nconsole.log(domain({ name: 'Asha', email: 'asha@example.com' }))\n`],
       ['Generics', `function groupBy<T, K extends string>(items: T[], key: (item: T) => K): Record<K, T[]> {\n  const out = {} as Record<K, T[]>\n  for (const item of items) (out[key(item)] ??= []).push(item)\n  return out\n}\n\nconst people = [{ name: 'Asha', team: 'web' }, { name: 'Ben', team: 'data' }, { name: 'Chloé', team: 'web' }]\nconsole.log(groupBy(people, (p) => p.team))\n`],
       ['Discriminated unions', `type Shape =\n  | { kind: 'circle'; radius: number }\n  | { kind: 'rect'; width: number; height: number }\n\nfunction area(s: Shape): number {\n  switch (s.kind) {\n    case 'circle': return Math.PI * s.radius ** 2\n    case 'rect': return s.width * s.height\n  }\n}\n\nconsole.log(area({ kind: 'circle', radius: 2 }).toFixed(2), area({ kind: 'rect', width: 3, height: 4 }))\n`],
+    ],
+  },
+  notebook: { label: 'Python notebook', icon: NotebookPen },
+  bash: {
+    label: 'Bash', icon: Terminal, prism: 'bash', tab: 2, file: 'script.sh', files: true,
+    note: 'GNU bash with coreutils, grep, sed, awk, find, jq and friends, in an isolated sandbox · no network · 10 s limit',
+    run: (code, stdin) => api.runShell(code, stdin, true),
+    examples: [
+      ['Look around', `pwd\nls -la\necho\necho "Every file, with its line count:"\nfind . -type f | sort | xargs wc -l\n`],
+      ['grep & pipes', `# The first few errors\ngrep ERROR logs/app.log | head -n 5\n\necho\necho "Errors per service:"\ngrep ERROR logs/app.log | awk '{print $4}' | sort | uniq -c | sort -rn\n\necho\necho "Warnings and errors per hour:"\ngrep -E 'WARN|ERROR' logs/app.log | cut -c12-13 | sort | uniq -c\n`],
+      ['Access-log report', `log=logs/access.log\n\necho "Requests: $(wc -l < "$log" | tr -d ' ')"\necho\necho "Status codes:"\nawk '{print $9}' "$log" | sort | uniq -c | sort -rn\n\necho\necho "Top 3 IP addresses:"\nawk '{print $1}' "$log" | sort | uniq -c | sort -rn | head -n 3\n\necho\necho "Paths that failed (4xx/5xx):"\nawk '$9 >= 400 {print $9, $7}' "$log" | sort | uniq -c | sort -rn\n`],
+      ['CSV with awk', `# Revenue per city from data/sales.csv (qty × unit_price × (1 − discount))\nawk -F, 'NR > 1 { rev[$3] += $6 * $7 * (1 - $8) }\n  END { for (c in rev) printf "%-8s %9.2f\\n", c, rev[c] }' data/sales.csv | sort -k2 -rn\n\necho\necho "Orders per category:"\ntail -n +2 data/sales.csv | cut -d, -f5 | sort | uniq -c\n`],
+      ['Loops & functions', `#!/usr/bin/env bash\nset -euo pipefail\n\n# A function with a local variable and a return value via echo\ncount_lines() {\n  local file=$1\n  wc -l < "$file" | tr -d ' '\n}\n\nfor f in logs/*.log notes/*; do\n  n=$(count_lines "$f")\n  if (( n > 100 )); then size="big"; else size="small"; fi\n  printf "%-20s %5s lines  (%s)\\n" "$f" "$n" "$size"\ndone\n`],
+      ['sed, find & jq', `# Edit a copy of the config in place (the next run starts fresh again)\nsed -i 's/debug = false/debug = true/; s/port = 8080/port = 9000/' project/config.ini\ngrep -E 'debug|port' project/config.ini\n\necho\necho "TODOs left in the project:"\ngrep -rn TODO project notes\n\necho\necho "Busy servers (CPU > 70%):"\njq -r '.[] | select(.cpu > 70) | "\\(.name)\\t\\(.cpu)%"' data/servers.json\n\necho\necho "Python files and their sizes:"\nfind . -name '*.py' -exec wc -c {} +\n`],
+      ['Run a script', `cat scripts/backup.sh\necho "-----"\n./scripts/backup.sh\nls -R backup\n`],
     ],
   },
   postgresql: { label: 'PostgreSQL', icon: Database },
@@ -87,6 +104,7 @@ function CodePlayground({ lang }) {
         <span className="muted small">Examples:</span>
         {cfg.examples.map(([label, src]) => <button key={label} type="button" className="chip-btn" onClick={() => loadExample(src)}>{label}</button>)}
       </div>
+      {cfg.files && <PracticeFiles onInsert={(cmd) => setCode((c) => `${c.replace(/\s*$/, '')}${c.trim() ? '\n' : ''}${cmd}\n`)} />}
       <div className="playground pyrun pg-big">
         <div className="pg-head">
           <span className="pg-badge"><cfg.icon size={14} /> {cfg.file}</span>
@@ -94,14 +112,14 @@ function CodePlayground({ lang }) {
           <button className="icon-btn" onClick={() => { setCode(cfg.examples[0][1]); setStdin(''); setOut(null) }} title="Reset to the first example"><RotateCcw size={16} /></button>
         </div>
         <div className="pg-editor">
-          <CodeEditor value={code} onChange={setCode} lang={lang} tabSize={cfg.tab} onRun={run} minHeight={260} label={`${cfg.label} code`} />
+          <CodeEditor value={code} onChange={setCode} lang={lang === 'bash' ? 'bash' : lang} tabSize={cfg.tab} onRun={run} minHeight={260} label={`${cfg.label} code`} />
         </div>
         <button type="button" className="pg-stdin-toggle link-btn small" onClick={() => setShowInput((s) => !s)} aria-expanded={showInput}>
           {showInput ? <ChevronDown size={14} /> : <ChevronRight size={14} />} <Keyboard size={14} /> Program input (stdin){stdin ? ` · ${stdin.split('\n').length} line${stdin.split('\n').length === 1 ? '' : 's'}` : ''}
         </button>
         {showInput && (
           <textarea className="pg-stdin" value={stdin} onChange={(e) => setStdin(e.target.value)} rows={3} spellCheck={false}
-            placeholder={lang === 'python' ? 'Text your program reads with input(), one value per line' : 'Text your program reads from standard input'} />
+            placeholder={lang === 'python' ? 'Text your program reads with input(), one value per line' : lang === 'bash' ? 'Text your script reads with read or cat' : 'Text your program reads from standard input'} />
         )}
         <div className="pyrun-bar">
           <button className="btn btn-run" onClick={run} disabled={running}>{running ? <Loader2 size={16} className="spin" /> : <Play size={16} />} Run</button>
@@ -124,7 +142,7 @@ function CodePlayground({ lang }) {
             {lang === 'typescript' && typeErrors.length === 0 && <div className="ts-check ok"><div className="ts-check-head"><CheckCircle2 size={15} /> Type check passed (tsc --strict)</div></div>}
             {out.stdout && <pre className="out">{out.stdout}</pre>}
             {out.stderr && <pre className="err">{out.stderr}</pre>}
-            {!out.stdout && !out.stderr && <pre className="out muted">(no output — try {lang === 'python' ? 'print()' : 'console.log()'})</pre>}
+            {!out.stdout && !out.stderr && <pre className="out muted">(no output — try {lang === 'python' ? 'print()' : lang === 'bash' ? 'echo' : 'console.log()'})</pre>}
           </motion.div>
         )}
       </div>
@@ -147,7 +165,7 @@ export default function PlaygroundPage() {
           </button>
         ))}
       </div>
-      {lang === 'postgresql' ? <SqlPlayground /> : <CodePlayground key={lang} lang={lang} />}
+      {lang === 'postgresql' ? <SqlPlayground /> : lang === 'notebook' ? <ScratchNotebook /> : <CodePlayground key={lang} lang={lang} />}
     </Page>
   )
 }

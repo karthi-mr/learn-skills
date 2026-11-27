@@ -92,6 +92,29 @@ def _run(cmd: list[str], *, timeout: float, **kwargs: Any) -> subprocess.Complet
     return proc
 
 
+PRACTICE_FILES = Path(__file__).parent / "practice_files"    # the Bash playground's starting file tree
+SAMPLE_DATA = Path(__file__).parent / "sample_data"          # CSVs the notebook playground can read (data/*.csv)
+
+
+def copy_tree(src: Path, dst: Path) -> None:
+    """Copy a read-only resource tree into a run directory, writable by the sandbox user (so rm / sed -i work)."""
+    shutil.copytree(src, dst, dirs_exist_ok=True)
+    os.chmod(dst, 0o777)
+    for p in dst.rglob("*"):
+        os.chmod(p, 0o777 if p.is_dir() or os.access(p, os.X_OK) else 0o666)
+
+
+def resource_files(root: Path, max_chars: int = 6000) -> list[dict[str, Any]]:
+    """The files of a resource tree, for showing them in the Playground (text, truncated)."""
+    out = []
+    for p in sorted(root.rglob("*")):
+        if p.is_file() and not p.name.startswith("."):
+            text = p.read_text(encoding="utf-8", errors="replace")
+            out.append({"path": p.relative_to(root).as_posix(), "bytes": p.stat().st_size, "lines": text.count("\n"),
+                        "content": text[:max_chars], "truncated": len(text) > max_chars})
+    return out
+
+
 def _cleanup(path: Path) -> None:
     shutil.rmtree(path, ignore_errors=True)
     if SANDBOX and path.exists():  # learner code may have created files only the sandbox user can delete
@@ -597,14 +620,17 @@ def run_javascript(code: str, stdin: str = "") -> dict[str, Any]:
         _cleanup(tmp)
 
 
-def run_shell(code: str, stdin: str = "") -> dict[str, Any]:
-    """Execute a lesson shell snippet with bash in a throwaway directory."""
+def run_shell(code: str, stdin: str = "", practice: bool = False) -> dict[str, Any]:
+    """Execute a shell snippet with bash in a throwaway directory (the Playground starts it in a copy of the
+    practice file tree; lesson snippets start in an empty directory)."""
     import time as _time
 
     tmp = _new_tmp("sh_")
     try:
         work = tmp / "playground"
         work.mkdir()
+        if practice:
+            copy_tree(PRACTICE_FILES, work)
         (tmp / "main.sh").write_text(code, encoding="utf-8")
         env = {**_sandbox_env(tmp), "USER": "learner", "SHELL": "/bin/bash", "TERM": "dumb", "TZ": "UTC"}
         started = _time.perf_counter()

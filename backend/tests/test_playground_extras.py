@@ -1,0 +1,74 @@
+"""Playground: the Bash tab's practice file tree and the Python notebook tab (shared namespace, sample datasets)."""
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+from types import SimpleNamespace
+
+from app.grader import notebook as nb
+from app.grader.service import PRACTICE_FILES, SAMPLE_DATA, resource_files, run_shell
+from app.routers.learn import ScratchCell, ScratchNotebookIn, notebook_datasets, notebook_playground
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="bash not installed")
+def test_bash_playground_starts_in_a_fresh_copy_of_the_practice_files():
+    out = run_shell("ls\ngrep -c ERROR logs/app.log\nrm -r logs && echo removed", practice=True)
+    assert out["exit_code"] == 0, out["stderr"]
+    listing, count, removed = out["stdout"].split("\n", 1)[0], out["stdout"].splitlines()[-2], out["stdout"].splitlines()[-1]
+    assert "data" in out["stdout"] and "logs" in out["stdout"] and "project" in out["stdout"]
+    assert int(count) > 0 and removed == "removed"
+    again = run_shell("test -f logs/app.log && echo still-there", practice=True)          # every run starts fresh
+    assert again["stdout"].strip() == "still-there"
+    assert run_shell("ls | wc -l")["stdout"].strip() == "0"                                  # lesson snippets: empty dir
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="bash not installed")
+def test_practice_scripts_and_tools_work():
+    out = run_shell("./scripts/backup.sh && jq -r '.[] | select(.cpu > 70) | .name' data/servers.json", practice=True)
+    assert out["exit_code"] == 0, out["stderr"]
+    assert "Backed up 2 files" in out["stdout"] and "web-1\ndb-1" in out["stdout"]
+
+
+def test_resource_listing():
+    files = {f["path"]: f for f in resource_files(PRACTICE_FILES)}
+    assert {"logs/access.log", "logs/app.log", "data/sales.csv", "project/src/app.py", "scripts/backup.sh"} <= files.keys()
+    assert files["logs/access.log"]["truncated"] and len(files["logs/access.log"]["content"]) == 6000
+    datasets = {d["path"]: d for d in notebook_datasets(None)["datasets"]}
+    assert datasets["data/sales.csv"]["rows"] == 500 and "unit_price" in datasets["data/sales.csv"]["columns"]
+    assert {p.name for p in SAMPLE_DATA.glob("*.csv")} == {"sales.csv", "weather.csv", "bills.csv", "students.csv"}
+
+
+def test_scratch_notebook_shares_state_reads_datasets_and_stops_at_upto(monkeypatch):
+    pytest.importorskip("pandas")
+    monkeypatch.setattr("app.routers.learn.limiter.hit", lambda *a, **k: None)
+    body = ScratchNotebookIn(cells=[
+        ScratchCell(id="a", code="import pandas as pd\ndf = pd.read_csv('data/weather.csv')\nlen(df)"),
+        ScratchCell(id="b", code="df.groupby('city').temp_c.mean().round(1).idxmax()"),
+        ScratchCell(id="c", code="print('never')"),
+    ], upto="b")
+    out = notebook_playground(body, SimpleNamespace(id=1))
+    a, b = out["cells"]
+    assert a["display"] == "1095" and b["display"] == "'Mumbai'" and not a["error"]
+
+
+def test_scratch_notebook_rejects_huge_input(monkeypatch):
+    from fastapi import HTTPException
+    monkeypatch.setattr("app.routers.learn.limiter.hit", lambda *a, **k: None)
+    with pytest.raises(HTTPException):
+        notebook_playground(ScratchNotebookIn(cells=[ScratchCell(id=str(i), code="x" * 20_000) for i in range(6)]), SimpleNamespace(id=1))
+
+
+EXAMPLES = Path(__file__).resolve().parents[2] / "frontend" / "src" / "playground" / "notebook-examples.json"
+
+
+@pytest.mark.skipif(not EXAMPLES.exists(), reason="frontend sources not present")
+@pytest.mark.parametrize("example", json.loads(EXAMPLES.read_text()) if EXAMPLES.exists() else [], ids=lambda e: e["id"])
+def test_notebook_examples_run_cleanly(example):
+    pytest.importorskip("matplotlib")
+    pytest.importorskip("seaborn")
+    cells = [{"id": str(i), "code": c["source"], "check": None} for i, c in enumerate(example["cells"]) if c["type"] == "code"]
+    out = nb.execute(cells, sample_data=True)
+    errors = {c["id"]: c["error"] for c in out["cells"] if c["error"]}
+    assert not errors, errors
+    assert any(c["display"] or c["stdout"] or c["images"] for c in out["cells"])

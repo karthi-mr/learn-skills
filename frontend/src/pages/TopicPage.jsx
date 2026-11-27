@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { motion } from 'framer-motion'
-import { ArrowRight, Award, CheckCircle2, Circle, ClipboardCheck, Clock, Eye, FlaskConical, Database, GraduationCap, Lock, PlayCircle, Timer, Trophy } from 'lucide-react'
+import { ArrowRight, Award, CalendarDays, CheckCircle2, Circle, ClipboardCheck, Clock, Eye, FlaskConical, Database, GraduationCap, Lock, PlayCircle, Timer, Trophy } from 'lucide-react'
 import { api } from '../api'
 import { Bar, Crumbs, ErrorState, Icon, Loader, Page, ProgressRing } from '../components/ui'
 
@@ -52,6 +52,9 @@ export default function TopicPage() {
             )}
             {data.completed && <div className="trophy-banner"><Trophy size={20} /> You've mastered {data.title}! 🎉</div>}
             <ViewModeSwitch topic={topic} on={data.view_mode} onChange={(v) => setData((d) => ({ ...d, view_mode: v }))} />
+            {!data.completed && (
+              <Link className="btn btn-ghost topic-plan-btn" to={`/planner?topic=${topic}`}><CalendarDays size={16} /> Plan this topic</Link>
+            )}
             {data.playground && (
               <Link className="btn btn-ghost topic-playground-btn" to={data.playground.path}><Database size={16} /> {data.playground.label}</Link>
             )}

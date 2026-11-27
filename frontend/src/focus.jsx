@@ -154,6 +154,20 @@ export function FocusProvider({ children }) {
       setNow(t)                     // no stale countdown before the first tick
       setFinished(null)
     },
+    // start a focus block for a specific lesson (planner "Start focus"); a running timer is left alone
+    startWith: (lesson) => {
+      const s = stateRef.current
+      if (s.status === 'running') return false
+      unlockAudio()
+      const t = Date.now()
+      const fresh = s.mode !== 'focus' || s.status === 'idle'
+      const ms = fresh ? settings.focus * 60_000 : s.remainingMs
+      save({ ...s, mode: 'focus', status: 'running', startedAt: fresh ? t : s.startedAt, endsAt: t + ms,
+             remainingMs: ms, plannedMin: fresh ? settings.focus : s.plannedMin, lesson: lesson || pageLesson })
+      setNow(t)
+      setFinished(null)
+      return true
+    },
     pause: () => {
       const s = stateRef.current
       if (s.status === 'running') save({ ...s, status: 'paused', remainingMs: Math.max(0, s.endsAt - Date.now()), endsAt: null })

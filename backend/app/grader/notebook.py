@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .service import SANDBOX, _cleanup, _new_tmp, _run, _sandbox_env
+from .service import SAMPLE_DATA, SANDBOX, _cleanup, _new_tmp, _run, _sandbox_env, copy_tree
 
 TIMEOUT = 25            # seconds for the whole notebook run
 MAX_OUTPUT = 6000       # characters of stdout / display per cell
@@ -126,10 +126,13 @@ with open(RESULTS, "w", encoding="utf-8") as fh:
 '''
 
 
-def execute(cells: list[dict[str, Any]]) -> dict[str, Any]:
-    """Run cells [{id, code, check?}] in order in one sandboxed process. Returns {cells: [...], timed_out, ms}."""
+def execute(cells: list[dict[str, Any]], sample_data: bool = False) -> dict[str, Any]:
+    """Run cells [{id, code, check?}] in order in one sandboxed process. Returns {cells: [...], timed_out, ms}.
+    With sample_data, the Playground's CSVs are available as data/*.csv."""
     tmp = _new_tmp("nb_")
     try:
+        if sample_data:
+            copy_tree(SAMPLE_DATA, tmp / "data")
         results_name = f".r_{secrets.token_hex(8)}.json"
         (tmp / "cells.json").write_text(json.dumps(cells), encoding="utf-8")
         (tmp / "harness.py").write_text(HARNESS % {"max": MAX_OUTPUT}, encoding="utf-8")

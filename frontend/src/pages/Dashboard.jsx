@@ -13,6 +13,7 @@ import Working from '../components/Working'
 import { ErrorState, Icon, Loader, Page, ProgressRing } from '../components/ui'
 import FlashcardReview from '../components/FlashcardReview'
 import FocusCard from '../components/FocusCard'
+import PlanCard from '../components/PlanCard'
 
 const GOALS = [1, 2, 3, 5]
 const WEEKLY_GOALS = [1, 2, 3, 5, 7, 10]
@@ -247,6 +248,8 @@ export default function Dashboard() {
               </div>
             )}
           </section>
+
+          <PlanCard />
 
           <DailyReview />
 

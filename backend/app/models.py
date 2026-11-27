@@ -176,3 +176,21 @@ class FocusSession(Base):
     section_slug: Mapped[str | None] = mapped_column(String(100), nullable=True)
     label: Mapped[str] = mapped_column(String(120), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class StudyPlan(Base):
+    """A learner's goal to finish a topic by a date, studying on chosen weekdays. The schedule itself is derived
+    on every request from current progress; only the goal and the baseline (work left when it was set) are stored."""
+
+    __tablename__ = "study_plans"
+    __table_args__ = (UniqueConstraint("user_id", "topic_slug", name="uq_plan_user_topic"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    topic_slug: Mapped[str] = mapped_column(String(100))
+    start_date: Mapped[date] = mapped_column(Date)
+    target_date: Mapped[date] = mapped_column(Date)
+    study_days: Mapped[str] = mapped_column(String(7), default="0123456")      # weekday numbers, Monday = 0
+    initial_items: Mapped[int] = mapped_column(Integer, default=0)
+    initial_minutes: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
