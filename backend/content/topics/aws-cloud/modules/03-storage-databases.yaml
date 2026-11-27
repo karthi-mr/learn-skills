@@ -1,0 +1,581 @@
+slug: storage-databases
+title: "Storage & Databases"
+subtitle: S3 buckets, storage classes, lifecycle, versioning and security; EBS, EFS, FSx and AWS Backup; RDS, Aurora, Multi-AZ and read replicas; DynamoDB, ElastiCache, Redshift and Athena — and how to choose
+icon: database
+color: "#3f8624"
+description: >
+  Data outlives every server. Learn object storage with S3 (and how to never become a "public bucket" headline),
+  block and file storage for your instances, managed relational databases that fail over on their own, and the
+  purpose-built databases — key-value, cache, warehouse, query-in-place — that teams reach for when SQL alone
+  doesn't fit.
+outcomes:
+  - Store, protect and cost-optimise data in S3 (classes, lifecycle, versioning, Block Public Access, presigned URLs)
+  - Choose between EBS, instance store, EFS and FSx, and back them up with snapshots/AWS Backup
+  - Run relational data on RDS/Aurora with Multi-AZ for availability and read replicas for scale
+  - Pick DynamoDB, ElastiCache, Redshift or Athena for the right access pattern
+
+sections:
+  - slug: s3
+    title: "Amazon S3: Object Storage"
+    summary: Buckets and objects, 11 nines durability, storage classes, lifecycle rules, versioning and replication, Block Public Access and bucket policies, encryption, presigned URLs and static website hosting.
+    minutes: 19
+    content: |
+      # Amazon S3: object storage 🪣
+
+      ```example
+      **The deleted marketing archive.** An intern runs `aws s3 rm --recursive` on the wrong prefix and ten years of
+      campaign assets vanish. The team had turned on **versioning** a year earlier, so "deleted" objects were only
+      hidden behind delete markers — they restored everything in an afternoon. Without versioning, they'd have been
+      gone.
+      ```
+
+      ```definition
+      **Amazon S3** (Simple Storage Service) stores **objects** (files of any type, up to 5 TB each, with metadata) in
+      **buckets** (containers with globally unique names, created in a Region). It's designed for **99.999999999%
+      (11 nines) durability** by storing data redundantly across multiple AZs, scales without limits, and is read and
+      written over HTTPS APIs — not mounted like a disk.
+      ```
+
+      ```bash
+      aws s3 mb s3://shopflow-assets-prod --region ap-south-1
+      aws s3 cp banner.jpg s3://shopflow-assets-prod/campaigns/diwali/banner.jpg
+      aws s3 ls s3://shopflow-assets-prod/campaigns/ --recursive
+      aws s3 sync ./reports s3://shopflow-reports/2025/       # upload only what changed
+      ```
+
+      "Folders" are just key prefixes: `campaigns/diwali/banner.jpg` is one object key.
+
+      ## Storage classes: pay for how often you read
+
+      | Class | For | Retrieval |
+      |---|---|---|
+      | **S3 Standard** | frequently accessed data | instant |
+      | **S3 Intelligent-Tiering** | unknown or changing access patterns — moves objects between tiers automatically | instant (archive tiers optional) |
+      | **S3 Standard-IA** | infrequent access, needed fast (backups, older reports) | instant, per-GB retrieval fee |
+      | **S3 One Zone-IA** | re-creatable infrequent data — stored in **one AZ** | instant, cheaper, less resilient |
+      | **S3 Glacier Instant Retrieval** | archives read a few times a year, needed in ms | instant |
+      | **S3 Glacier Flexible Retrieval** | archives | minutes to hours |
+      | **S3 Glacier Deep Archive** | compliance archives kept 7–10 years | hours (cheapest storage) |
+      | **S3 Express One Zone** | very low-latency, high-request workloads (ML, analytics) | single-digit ms |
+
+      ```yaml
+      # Lifecycle rule (as you'd set it in the console or IaC)
+      Rules:
+        - ID: logs-tiering
+          Filter: { Prefix: "logs/" }
+          Transitions:
+            - { Days: 30,  StorageClass: STANDARD_IA }
+            - { Days: 90,  StorageClass: GLACIER_IR }
+            - { Days: 365, StorageClass: DEEP_ARCHIVE }
+          Expiration: { Days: 2555 }          # delete after ~7 years
+      ```
+
+      ## Protecting data
+
+      - **Versioning** keeps every version; deletes add a *delete marker*. Combine with lifecycle rules to expire old
+        versions, and **MFA Delete** or **Object Lock** (WORM — write once, read many) for ransomware-proof backups.
+      - **Replication** (same- or cross-Region) copies new objects to another bucket for DR or compliance.
+      - **Encryption at rest** is on by default (SSE-S3); use **SSE-KMS** for key control and audit.
+      - **Block Public Access** is on by default for new buckets — keep it on at the account level unless a bucket
+        truly must be public (and prefer CloudFront in front instead).
+      - **Bucket policies** (resource-based) and IAM policies control who can do what.
+
+      ```definition
+      A **presigned URL** grants time-limited access to one object using the signer's permissions — e.g. let a
+      browser upload a photo straight to S3, or download an invoice, for 10 minutes — without making anything public
+      or proxying files through your servers.
+      ```
+
+      ```python
+      url = boto3.client("s3").generate_presigned_url(
+          "get_object", Params={"Bucket": "shopflow-invoices", "Key": "inv-1001.pdf"}, ExpiresIn=600)
+      ```
+
+      ```tip
+      S3 can host a **static website** (HTML/CSS/JS). For production, put **CloudFront** in front: HTTPS with your
+      domain, caching at the edge, and the bucket stays private via Origin Access Control.
+      ```
+
+      ```check
+      Q: Compliance requires keeping audit logs 7 years; they're almost never read. Cheapest fitting class?
+      - S3 Standard
+      - S3 One Zone-IA
+      * S3 Glacier Deep Archive (via a lifecycle rule)
+      - EBS gp3
+      > Lowest storage cost, hours to retrieve.
+      ```
+
+      ```flashcards
+      Bucket :: A container for objects, globally unique name, lives in one Region
+      11 nines :: S3's designed durability: 99.999999999%
+      Versioning :: Keeps prior versions; deletes become delete markers
+      Lifecycle rule :: Transition or expire objects automatically by age/prefix
+      Presigned URL :: Temporary, signed access to a single object
+      ```
+    quiz:
+      - q: "S3 stores data as..."
+        options: ["Objects in buckets", "Blocks on a disk", "Rows in tables", "Files on an NFS share"]
+        answer: 0
+        explain: "Object storage via HTTPS APIs."
+      - q: "S3 bucket names must be..."
+        options: ["Globally unique", "Unique per Region only", "Unique per account only", "Numbers"]
+        answer: 0
+        explain: "Shared namespace."
+      - q: "S3 is designed for durability of..."
+        options: ["99.999999999% (11 nines)", "99%", "99.9%", "100% guaranteed"]
+        answer: 0
+        explain: "Redundancy across AZs."
+      - q: "Data with unknown or changing access patterns fits..."
+        options: ["S3 Intelligent-Tiering", "Glacier Deep Archive", "One Zone-IA", "EBS"]
+        answer: 0
+        explain: "Moves objects automatically."
+      - q: "S3 One Zone-IA is a poor fit for..."
+        options: ["The only copy of critical data", "Re-creatable thumbnails", "Secondary backup copies", "Temporary processing output"]
+        answer: 0
+        explain: "Stored in a single AZ."
+      - q: "With versioning enabled, deleting an object..."
+        options: ["Adds a delete marker; earlier versions can be restored", "Erases all versions permanently", "Is blocked", "Moves it to Glacier"]
+        answer: 0
+        explain: "Undo button."
+      - q: "Lifecycle rules can..."
+        options: ["Move objects to cheaper classes and expire them by age", "Resize EC2 instances", "Rotate passwords", "Create buckets"]
+        answer: 0
+        explain: "Automatic cost optimization."
+      - q: "A presigned URL..."
+        options: ["Gives time-limited access to one object without making it public", "Makes the bucket public", "Is permanent", "Requires the root user"]
+        answer: 0
+        explain: "Expires."
+      - q: "New S3 buckets have Block Public Access..."
+        options: ["Enabled by default", "Disabled by default", "Only in us-east-1", "Only for Glacier"]
+        answer: 0
+        explain: "Safe default — keep it."
+      - q: "Object Lock (WORM) helps against..."
+        options: ["Ransomware or accidental deletion of backups during a retention period", "High latency", "Cost", "DDoS"]
+        answer: 0
+        explain: "Immutable for the retention period."
+
+  - slug: block-file
+    title: "Block & File Storage: EBS, EFS, FSx and Backups"
+    summary: EBS volume types and snapshots, instance store, EFS shared file systems, FSx for Windows/Lustre/NetApp, Storage Gateway, and centralised AWS Backup.
+    minutes: 15
+    content: |
+      # Block & file storage 💽
+
+      ```example
+      **Three servers, one uploads folder.** An app scales from one to three EC2 instances and users start seeing
+      "file not found": each server saved uploads to its own EBS disk. The fix is shared storage — S3 for files, or
+      **EFS**, a file system all instances mount at once.
+      ```
+
+      | Storage | Type | Shared? | Scope | Use for |
+      |---|---|---|---|---|
+      | **EBS** | block (a disk) | one instance (Multi-Attach for special cases) | one AZ | boot disks, databases on EC2 |
+      | **Instance store** | block, physically attached | one instance | that host | caches, scratch — lost on stop |
+      | **EFS** | file (NFS) | **many** Linux instances, containers, Lambda | Regional (multi-AZ) | shared content, home dirs, CMS uploads |
+      | **FSx** | managed file systems | many | AZ or multi-AZ | Windows (SMB, AD), Lustre (HPC/ML), NetApp ONTAP, OpenZFS |
+      | **S3** | object | anyone with permission | Regional | files apps read/write via API, data lakes, backups |
+
+      ## EBS essentials
+
+      - **gp3** — the default general-purpose SSD; set IOPS and throughput independently of size.
+      - **io2 Block Express** — very high, consistent IOPS for critical databases.
+      - **st1 / sc1** — cheap throughput-oriented HDDs for big sequential data and cold data.
+      - **Snapshots** — incremental, point-in-time backups stored in S3; copy them to other Regions for DR; create new
+        volumes (in any AZ) from them.
+      - Volumes are AZ-scoped: to move one to another AZ, snapshot it and restore there.
+
+      ```bash
+      aws ec2 create-snapshot --volume-id vol-0abc --description "before upgrade"
+      aws ec2 copy-snapshot --source-region ap-south-1 --source-snapshot-id snap-0123 --region eu-west-1
+      ```
+
+      ## Backups at scale
+
+      **AWS Backup** applies one backup plan — "daily, keep 35 days, copy monthly to another Region, lock it" — across
+      EBS, EC2, RDS, Aurora, DynamoDB, EFS, FSx and S3, with **Vault Lock** to stop anyone (even admins) from deleting
+      backups early.
+
+      ```recognize
+      **Storage Gateway** connects on-premises systems to AWS storage (file shares backed by S3, virtual tape
+      libraries for old backup software). **AWS DataSync** moves large datasets online; the **Snow Family** ships
+      physical devices when the network would take months.
+      ```
+
+      ```check
+      Q: Five EC2 instances in different AZs must read and write the same files through a normal file system. Use…
+      - One EBS volume attached to all five
+      * Amazon EFS
+      - Instance store
+      - S3 Glacier
+      > EFS is a shared, multi-AZ NFS file system.
+      ```
+    quiz:
+      - q: "EBS is..."
+        options: ["Block storage for EC2, scoped to one AZ", "A shared NFS file system", "Object storage", "A database"]
+        answer: 0
+        explain: "Network-attached disk."
+      - q: "EBS snapshots are..."
+        options: ["Incremental point-in-time backups stored in S3", "Full copies each time on the instance", "Only for instance store", "Free forever"]
+        answer: 0
+        explain: "Copy across Regions for DR."
+      - q: "To move an EBS volume to another AZ you..."
+        options: ["Snapshot it and create a new volume from the snapshot in that AZ", "Detach and attach it there", "Change its AZ setting", "It's impossible"]
+        answer: 0
+        explain: "Volumes are AZ-bound."
+      - q: "Amazon EFS provides..."
+        options: ["A shared NFS file system many instances can mount across AZs", "Block storage for one instance", "Windows SMB only", "Archive storage"]
+        answer: 0
+        explain: "Elastic, multi-AZ."
+      - q: "A Windows app needs SMB shares integrated with Active Directory. Use..."
+        options: ["FSx for Windows File Server", "EFS", "Instance store", "S3 One Zone-IA"]
+        answer: 0
+        explain: "Managed Windows file server."
+      - q: "High-performance computing on large datasets often uses..."
+        options: ["FSx for Lustre", "EFS One Zone", "Glacier", "EBS sc1"]
+        answer: 0
+        explain: "Parallel file system."
+      - q: "The default general-purpose SSD volume type is..."
+        options: ["gp3", "sc1", "st1", "standard magnetic"]
+        answer: 0
+        explain: "Tune IOPS/throughput independently."
+      - q: "AWS Backup's Vault Lock helps by..."
+        options: ["Preventing anyone from deleting backups before their retention ends", "Encrypting EBS", "Speeding up restores", "Replacing snapshots"]
+        answer: 0
+        explain: "Immutable backups."
+      - q: "Moving 80 TB from an office with a slow link is often fastest with..."
+        options: ["An AWS Snow Family device", "Email attachments", "A NAT Gateway", "CloudFront"]
+        answer: 0
+        explain: "Ship the disks."
+      - q: "Which storage is lost when an instance stops?"
+        options: ["Instance store", "EBS", "EFS", "S3"]
+        answer: 0
+        explain: "Ephemeral."
+
+  - slug: relational
+    title: "Relational Databases: RDS & Aurora"
+    summary: What RDS manages for you, engines, Multi-AZ for high availability vs read replicas for read scaling, backups and point-in-time restore, Aurora's storage architecture and serverless option, and RDS Proxy.
+    minutes: 18
+    content: |
+      # Relational databases: RDS & Aurora 🗄️
+
+      ```example
+      **The 2 AM failover nobody did by hand.** The hardware under a production PostgreSQL database fails at 2 AM. With
+      **RDS Multi-AZ**, RDS detects it, promotes the synchronous standby in another AZ and repoints the database's DNS
+      name — typically within a minute or two. The app reconnects; the on-call engineer sleeps through it.
+      ```
+
+      ```definition
+      **Amazon RDS** (Relational Database Service) runs **PostgreSQL, MySQL, MariaDB, Oracle, SQL Server and Db2** for
+      you: provisioning, OS and engine patching, automated backups, point-in-time restore, monitoring and failover.
+      **Aurora** is AWS's cloud-native engine compatible with MySQL and PostgreSQL, with storage replicated six ways
+      across three AZs and faster failover.
+      ```
+
+      ## Multi-AZ vs read replicas: different problems
+
+      ```diagram
+      flowchart TB
+        APP[App] -->|reads + writes| PRI[(Primary<br/>AZ a)]
+        PRI -->|synchronous replication| STB[(Standby<br/>AZ b, not readable in classic Multi-AZ)]
+        PRI -->|asynchronous replication| RR1[(Read replica 1)]
+        PRI -->|asynchronous replication| RR2[(Read replica 2<br/>another Region)]
+        REP[Reports / dashboards] -->|reads| RR1
+      ```
+
+      | | **Multi-AZ** | **Read replicas** |
+      |---|---|---|
+      | Purpose | **high availability** — survive an AZ/instance failure | **scale reads**, offload reporting, cross-Region copies |
+      | Replication | synchronous | asynchronous (can lag) |
+      | Failover | automatic | manual promotion (can be used for DR) |
+      | Readable? | standby isn't (classic Multi-AZ); Multi-AZ *cluster* deployments have 2 readable standbys | yes |
+
+      ## Backups and restore
+
+      - **Automated backups** with a retention window (up to 35 days) + transaction logs → **point-in-time restore** to
+        any second in that window (restores create a **new** instance).
+      - **Manual snapshots** are kept until you delete them; copy them across Regions/accounts.
+
+      ## Aurora highlights
+
+      - Storage auto-grows and is shared by up to 15 low-lag replicas; failover typically in under a minute.
+      - **Aurora Serverless v2** scales capacity up and down in fine steps — good for variable or unpredictable load.
+      - **Global Database** replicates to other Regions with typically sub-second lag for DR and global reads.
+
+      ```tip
+      Many short-lived connections (Lambda, autoscaled containers) can exhaust a database's connection limit. **RDS
+      Proxy** pools and shares connections and speeds up failover handling.
+      ```
+
+      ```warning
+      Put databases in **private subnets**, allow access only from the app's security group, enable encryption (KMS)
+      at creation (you can't simply switch it on later for an existing unencrypted instance), and keep credentials in
+      Secrets Manager.
+      ```
+
+      ```check
+      Q: Dashboards slow down the production database every morning. Best fix?
+      - Enable Multi-AZ
+      * Add a read replica and point the dashboards at it
+      - Restore from a snapshot every morning
+      - Move to Glacier
+      > Read replicas offload read traffic; Multi-AZ is for availability.
+      ```
+
+      ```interview
+      **"Multi-AZ or read replicas?"** — "Different jobs. Multi-AZ keeps a synchronous standby in another AZ and fails
+      over automatically — that's availability. Read replicas are asynchronous copies you read from — that's
+      scalability, plus a DR option when cross-Region. Production usually has Multi-AZ and adds replicas if reads
+      demand it."
+      ```
+    quiz:
+      - q: "RDS Multi-AZ primarily provides..."
+        options: ["High availability with automatic failover to a standby in another AZ", "More read capacity", "Lower cost", "Cross-Region replication only"]
+        answer: 0
+        explain: "Synchronous standby."
+      - q: "Read replicas primarily provide..."
+        options: ["Read scaling (asynchronous copies you can query)", "Automatic failover", "Backups", "Encryption"]
+        answer: 0
+        explain: "Offload reads."
+      - q: "Read replica replication is..."
+        options: ["Asynchronous — replicas can lag slightly", "Synchronous", "Manual copies nightly", "Not possible"]
+        answer: 0
+        explain: "Design for slight staleness."
+      - q: "Point-in-time restore in RDS..."
+        options: ["Creates a new DB instance at the chosen time within the retention window", "Overwrites the live instance", "Only restores to midnight", "Requires Multi-AZ"]
+        answer: 0
+        explain: "Restore to a new instance, then switch."
+      - q: "Who patches the database engine on RDS?"
+        options: ["AWS, in your maintenance window", "You, via SSH", "Nobody", "The application"]
+        answer: 0
+        explain: "Managed."
+      - q: "Aurora's storage is replicated..."
+        options: ["Six ways across three AZs", "Once in one AZ", "Only in backups", "To every Region"]
+        answer: 0
+        explain: "Highly durable."
+      - q: "Aurora Serverless v2 fits..."
+        options: ["Variable or unpredictable database load", "A fixed 24/7 peak only", "Object storage", "Static websites"]
+        answer: 0
+        explain: "Scales capacity automatically."
+      - q: "RDS Proxy helps with..."
+        options: ["Pooling many short-lived connections (e.g. from Lambda)", "Encrypting S3", "DNS failover", "Cheaper storage"]
+        answer: 0
+        explain: "Connection management."
+      - q: "Where should an RDS database usually be placed?"
+        options: ["In private subnets, reachable only from the app's security group", "In a public subnet open to 0.0.0.0/0", "In an edge location", "In S3"]
+        answer: 0
+        explain: "Minimise exposure."
+      - q: "Maximum automated backup retention for RDS is..."
+        options: ["35 days", "7 days", "1 year", "Unlimited"]
+        answer: 0
+        explain: "Use snapshots/AWS Backup for longer."
+
+  - slug: purpose-built
+    title: "Purpose-Built Databases & Analytics"
+    summary: DynamoDB (keys, capacity modes, GSIs, single-digit ms at any scale), ElastiCache caching patterns, Redshift warehouses, Athena querying S3, other engines, and a decision guide.
+    minutes: 18
+    content: |
+      # Purpose-built databases & analytics 🧰
+
+      ```example
+      **The shopping cart at 10 million users.** During a mega-sale, a retailer's carts need millisecond reads and
+      writes for millions of users at once — but every access is "get/put the cart for user X". That's a perfect
+      **key-value** pattern: DynamoDB handles it at any scale with no servers or connection limits, while the
+      relational database keeps orders and inventory.
+      ```
+
+      ## DynamoDB: key-value at any scale
+
+      ```definition
+      **Amazon DynamoDB** is a serverless NoSQL key-value and document database with single-digit-millisecond
+      performance at any scale. Items are found by a **partition key** (optionally plus a **sort key**); you design
+      tables around your **access patterns**. Capacity is **on-demand** (pay per request) or **provisioned** (with
+      auto scaling).
+      ```
+
+      ```text
+      Table: Carts                         Table: Orders  (partition key: customer_id, sort key: order_date)
+      ┌──────────────┬───────────────────┐  ┌─────────────┬────────────┬────────┬────────┐
+      │ user_id (PK) │ items (map)       │  │ customer_id │ order_date │ total  │ status │
+      ├──────────────┼───────────────────┤  ├─────────────┼────────────┼────────┼────────┤
+      │ u-1001       │ {p-7: 2, p-9: 1}  │  │ c-42        │ 2025-06-01 │ 59.99  │ paid   │
+      │ u-1002       │ {p-3: 1}          │  │ c-42        │ 2025-06-14 │ 120.00 │ sent   │
+      └──────────────┴───────────────────┘  └─────────────┴────────────┴────────┴────────┘
+      Query: "orders of c-42 in June" = PK = c-42 AND order_date BETWEEN '2025-06-01' AND '2025-06-30'
+      ```
+
+      - **Global Secondary Indexes (GSIs)** support other access patterns (e.g. orders by status).
+      - **Streams** emit item changes to Lambda; **TTL** expires items automatically (sessions, carts).
+      - **Global Tables** replicate across Regions (multi-active).
+      - No joins and limited ad-hoc queries — that's the trade-off for predictable speed at scale.
+
+      ## ElastiCache: make reads fast
+
+      **ElastiCache** (Valkey/Redis OSS or Memcached) keeps hot data in memory — sub-millisecond. Typical patterns:
+      **cache-aside** (read cache → on miss read DB and fill cache), session storage, leaderboards, rate limiting.
+
+      ```python
+      def get_product(pid):
+          cached = cache.get(f"product:{pid}")
+          if cached:
+              return json.loads(cached)                      # cache hit: sub-millisecond
+          row = db.query("SELECT * FROM products WHERE id = %s", [pid])   # miss: go to the database
+          cache.setex(f"product:{pid}", 300, json.dumps(row))  # keep for 5 minutes
+          return row
+      ```
+
+      ## Analytics
+
+      - **Amazon Redshift** — a columnar **data warehouse** for SQL analytics over terabytes to petabytes (BI
+        dashboards, finance reporting). Serverless option available.
+      - **Amazon Athena** — run SQL **directly on files in S3** (CSV, JSON, Parquet), pay per data scanned; ideal for
+        logs and data lakes. Partition and use Parquet to scan (and pay for) less.
+      - **AWS Glue** — data catalog and ETL; **Kinesis** — real-time streams; **QuickSight** — dashboards.
+
+      ## Choosing a database 🧭
+
+      | Need | Choose |
+      |---|---|
+      | relational data, joins, transactions | **RDS / Aurora** |
+      | key-value or document access at massive scale, serverless | **DynamoDB** |
+      | microsecond/millisecond cache, sessions | **ElastiCache** (or DynamoDB DAX for DynamoDB) |
+      | SQL analytics on huge historical data | **Redshift** |
+      | ad-hoc SQL on files in S3 | **Athena** |
+      | graphs (social, fraud networks) | **Neptune** |
+      | MongoDB-compatible documents | **DocumentDB** |
+      | time series | **Timestream** |
+      | full-text search and log analytics | **OpenSearch Service** |
+
+      ```check
+      Q: The security team wants to run SQL once a week over 2 years of CloudTrail logs already stored in S3, without loading them anywhere. Use…
+      - RDS
+      - DynamoDB
+      * Athena
+      - ElastiCache
+      > Query in place, pay per scan.
+      ```
+
+      ```interview
+      **"When would you pick DynamoDB over PostgreSQL?"** — "When access patterns are known and key-based — carts,
+      sessions, user profiles, IoT events — and I need predictable millisecond latency at very large or spiky scale with
+      no servers or connection pools to manage. For complex queries, joins and evolving reporting needs I'd keep a
+      relational database, often alongside DynamoDB."
+      ```
+    quiz:
+      - q: "DynamoDB is..."
+        options: ["A serverless NoSQL key-value/document database", "A relational database", "A data warehouse", "A file system"]
+        answer: 0
+        explain: "Single-digit ms at any scale."
+      - q: "DynamoDB items are retrieved efficiently by..."
+        options: ["Partition key (and optional sort key)", "Any column with full scans", "SQL joins", "File path"]
+        answer: 0
+        explain: "Design for access patterns."
+      - q: "A GSI in DynamoDB..."
+        options: ["Supports queries by attributes other than the table's key", "Is a backup", "Encrypts data", "Joins tables"]
+        answer: 0
+        explain: "Alternate access pattern."
+      - q: "DynamoDB TTL..."
+        options: ["Deletes items automatically after a timestamp", "Sets query timeouts", "Limits throughput", "Is for SQL"]
+        answer: 0
+        explain: "Great for sessions/carts."
+      - q: "The cache-aside pattern means..."
+        options: ["Read from cache; on a miss read the DB and populate the cache", "Write only to cache", "Cache everything forever", "Bypass the cache"]
+        answer: 0
+        explain: "Lazy loading."
+      - q: "ElastiCache is mainly used to..."
+        options: ["Serve hot data from memory with very low latency", "Archive data", "Run SQL analytics", "Store objects"]
+        answer: 0
+        explain: "Caching, sessions, leaderboards."
+      - q: "A petabyte-scale SQL data warehouse on AWS is..."
+        options: ["Amazon Redshift", "Amazon DynamoDB", "Amazon EFS", "Amazon SQS"]
+        answer: 0
+        explain: "Columnar analytics."
+      - q: "Athena charges mainly by..."
+        options: ["Amount of data scanned", "Hours of a cluster", "Number of tables", "Users"]
+        answer: 0
+        explain: "Use Parquet and partitions."
+      - q: "A fraud system exploring relationships between accounts, devices and cards fits..."
+        options: ["Amazon Neptune (graph)", "Glacier", "ElastiCache Memcached", "Redshift only"]
+        answer: 0
+        explain: "Graph queries."
+      - q: "Which is a trade-off of DynamoDB?"
+        options: ["No joins and limited ad-hoc querying", "No scalability", "Requires managing servers", "Only one item per table"]
+        answer: 0
+        explain: "Model around access patterns."
+
+test:
+  title: "Module 4 test: The Data Platform at MediSched"
+  summary: 15 questions choosing storage and databases for a clinic-booking platform — durability, cost, availability and access patterns.
+  pass_mark: 70
+  intro: |
+    **MediSched** runs online appointment booking for 2,000 clinics.
+
+    - The booking app uses **PostgreSQL on a single EC2 instance** with the data on its **instance store** disk.
+      Backups are a weekly `pg_dump` copied to the same instance.
+    - Clinics upload scanned referral letters (PDFs). Today they're saved to the web servers' EBS disks; there are now
+      4 web servers and patients sometimes can't see their letters.
+    - Regulations require keeping referral letters for **10 years**; letters older than 3 months are almost never
+      opened.
+    - Every morning, the analytics team runs heavy reports on the production database, slowing bookings.
+    - The "available slots" page is read 50× more than it changes; it must be very fast.
+    - Application logs (300 GB/month) go to S3; the security team occasionally needs SQL over the last year of them.
+  questions:
+    - q: "What's the most dangerous problem with the current database setup?"
+      options: ["Data on instance store and backups on the same instance — a stop or host failure can lose everything", "PostgreSQL is outdated", "pg_dump is slow", "EC2 is too expensive"]
+      answer: 0
+      explain: "Ephemeral storage + co-located backups."
+    - q: "Best target for the booking database?"
+      options: ["Amazon RDS (or Aurora) for PostgreSQL with Multi-AZ and automated backups", "DynamoDB with a nightly export", "S3 Glacier", "PostgreSQL on a bigger instance store"]
+      answer: 0
+      explain: "Managed, HA, point-in-time restore."
+    - q: "How should the morning analytics reports be served?"
+      options: ["From a read replica (or a separate analytics store), not the primary", "By enabling Multi-AZ", "By restoring a snapshot each morning onto the primary", "From ElastiCache"]
+      answer: 0
+      explain: "Offload reads."
+    - q: "Where should referral letters be stored so all web servers see them?"
+      options: ["Amazon S3 (accessed via the app or presigned URLs)", "Each server's EBS disk", "Instance store", "ElastiCache"]
+      answer: 0
+      explain: "Shared, durable object storage."
+    - q: "How should patients download their letter securely without making objects public?"
+      options: ["Presigned URLs that expire after a few minutes", "Make the bucket public with long random names", "Email the PDFs", "Open the bucket to their IP"]
+      answer: 0
+      explain: "Time-limited, per-object access."
+    - q: "Which lifecycle plan fits 'keep 10 years, rarely read after 3 months'?"
+      options: ["Standard → Glacier Instant Retrieval (or Standard-IA) at 90 days → Glacier Deep Archive later; expire after 10 years", "Keep everything in S3 Standard forever", "Delete after 3 months", "Move to One Zone-IA immediately"]
+      answer: 0
+      explain: "Tier down with age, expire at the retention limit."
+    - q: "A clinic admin accidentally deletes 500 letters. What would have made recovery trivial?"
+      options: ["S3 versioning (plus Object Lock for retention)", "A bigger bucket", "Intelligent-Tiering", "CloudFront"]
+      answer: 0
+      explain: "Deletes become delete markers."
+    - q: "If the app needed a shared POSIX file system instead of S3 for the letters, use..."
+      options: ["Amazon EFS", "One EBS volume attached to all servers", "Instance store", "Redshift"]
+      answer: 0
+      explain: "Shared NFS across AZs."
+    - q: "The 'available slots' page is read 50× more than it changes. Add..."
+      options: ["A cache such as ElastiCache (cache-aside with a short TTL)", "More Multi-AZ standbys", "Glacier", "A NAT Gateway"]
+      answer: 0
+      explain: "Serve hot reads from memory."
+    - q: "The security team needs occasional SQL over a year of logs in S3. Cheapest fit?"
+      options: ["Athena (ideally with Parquet and partitions)", "Load them all into RDS", "A permanent Redshift cluster", "DynamoDB scans"]
+      answer: 0
+      explain: "Query in place, pay per scan."
+    - q: "If the primary database's AZ fails with RDS Multi-AZ, what happens?"
+      options: ["RDS fails over to the standby in another AZ and the endpoint DNS points to it", "Bookings stop until someone restores a snapshot", "The read replica is promoted automatically", "Nothing — AZs can't fail"]
+      answer: 0
+      explain: "Automatic failover."
+    - q: "A bug corrupts bookings at 14:31. How do you recover to 14:30?"
+      options: ["Point-in-time restore to a new instance at 14:30, then switch the app to it", "Fail over Multi-AZ", "Promote a read replica (it already has the corruption)", "Reboot the instance"]
+      answer: 0
+      explain: "PITR; replicas copy the corruption."
+    - q: "MediSched expands to clinics with spiky, unpredictable usage. Which database option scales capacity automatically?"
+      options: ["Aurora Serverless v2", "A fixed db.r7g.16xlarge", "EBS io2", "S3 Standard-IA"]
+      answer: 0
+      explain: "Fine-grained auto scaling."
+    - q: "A new feature stores 'patient reminder preferences', always fetched by patient ID, for millions of patients. A good fit:"
+      options: ["DynamoDB with patient_id as the partition key", "A CSV file in S3", "Redshift", "EFS"]
+      answer: 0
+      explain: "Key-value, known access pattern."
+    - q: "Which setting must be chosen when creating the RDS instance because it's hard to change later?"
+      options: ["Encryption at rest with KMS", "The instance's tag names", "The CloudWatch dashboard", "The maintenance window"]
+      answer: 0
+      explain: "Existing unencrypted instances need snapshot-copy-restore to encrypt."

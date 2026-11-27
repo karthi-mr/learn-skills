@@ -1,0 +1,576 @@
+slug: networking
+title: "Networking & Content Delivery"
+subtitle: VPCs, CIDR blocks, public and private subnets, route tables, Internet and NAT Gateways; security groups vs network ACLs; VPC endpoints, peering, Transit Gateway, VPN and Direct Connect; Route 53 routing policies and CloudFront
+icon: network
+color: "#8c4fff"
+description: >
+  Every resource you launch sits in a network you design. Build a VPC with public and private subnets the way
+  production teams do, control traffic with security groups and network ACLs, connect VPCs, offices and AWS
+  services privately, and deliver your app worldwide with Route 53 and CloudFront.
+outcomes:
+  - Design a VPC with public/private subnets across AZs, route tables, an Internet Gateway and NAT
+  - Use security groups (stateful) and network ACLs (stateless) correctly
+  - Connect privately with VPC endpoints, peering, Transit Gateway, Site-to-Site VPN and Direct Connect
+  - Route users with Route 53 policies and accelerate and protect content with CloudFront
+
+sections:
+  - slug: vpc-basics
+    title: "VPCs, Subnets & Routing"
+    summary: What a VPC is, CIDR planning, public vs private subnets per AZ, route tables, the Internet Gateway, NAT Gateways for outbound-only access, and the classic three-tier layout.
+    minutes: 19
+    content: |
+      # VPCs, subnets & routing 🕸️
+
+      ```example
+      **The database on the internet.** A start-up launches its MySQL server in the default VPC with a public IP
+      and port 3306 open "temporarily" for a contractor. Automated scanners find it within hours and brute-force the
+      password. In a well-designed VPC the database lives in a **private subnet** with no route from the internet at
+      all — there's nothing to scan.
+      ```
+
+      ```definition
+      A **VPC** (Virtual Private Cloud) is your own isolated network in an AWS Region, with an IP range you choose (a
+      **CIDR block** such as `10.0.0.0/16`). You divide it into **subnets**, each in **one AZ**. A subnet is **public**
+      if its route table sends internet traffic (`0.0.0.0/0`) to an **Internet Gateway**; otherwise it's **private**.
+      ```
+
+      ```diagram
+      flowchart TB
+        IGW["Internet Gateway"] --> PUBA
+        IGW --> PUBB
+        subgraph VPC["VPC 10.0.0.0/16 (ap-south-1)"]
+          direction TB
+          subgraph AZA["AZ a"]
+            PUBA["public 10.0.1.0/24<br/>ALB, NAT Gateway"]
+            APPA["private app 10.0.11.0/24<br/>EC2/ECS"]
+            DBA["private data 10.0.21.0/24<br/>RDS primary"]
+          end
+          subgraph AZB["AZ b"]
+            PUBB["public 10.0.2.0/24<br/>ALB, NAT Gateway"]
+            APPB["private app 10.0.12.0/24"]
+            DBB["private data 10.0.22.0/24<br/>RDS standby"]
+          end
+        end
+        PUBA --> APPA --> DBA
+        PUBB --> APPB --> DBB
+      ```
+
+      ## Route tables decide public vs private
+
+      ```text
+      Public subnet route table            Private app subnet route table (AZ a)
+      Destination     Target               Destination     Target
+      10.0.0.0/16     local                10.0.0.0/16     local
+      0.0.0.0/0       igw-0abc             0.0.0.0/0       nat-0aaa   (NAT Gateway in public subnet, AZ a)
+      ```
+
+      - **local** — every subnet in the VPC can reach every other (filtered by security groups/NACLs).
+      - **Internet Gateway (IGW)** — two-way internet access for resources with public IPs in public subnets.
+      - **NAT Gateway** — lets private instances make **outbound** connections (OS updates, calling payment APIs) while
+        nothing on the internet can connect **in**. Put one per AZ for resilience; it's billed per hour **and per GB
+        processed**.
+
+      ## CIDR planning
+
+      | CIDR | Addresses | Typical use |
+      |---|---|---|
+      | `10.0.0.0/16` | 65,536 | a whole VPC |
+      | `10.0.1.0/24` | 256 (AWS reserves 5 per subnet → 251 usable) | one subnet |
+      | `10.0.0.0/20` | 4,096 | a large subnet for containers/EKS pods |
+
+      ```warning
+      Pick **non-overlapping** CIDRs for every VPC and your office networks from day one. Overlapping ranges can't be
+      peered or routed together later — renumbering a production VPC is painful. Plan subnets big enough for growth
+      (containers and Lambda in VPCs consume many IPs).
+      ```
+
+      ```check
+      Q: What makes a subnet "public"?
+      - Its name contains "public"
+      - It has a NAT Gateway in it
+      * Its route table has a 0.0.0.0/0 route to an Internet Gateway
+      - It's in the first AZ
+      > Routing defines public vs private.
+      ```
+
+      ```flashcards
+      VPC :: Your isolated network in one Region, with a CIDR range you choose
+      Subnet :: A slice of the VPC's range in exactly one AZ
+      Internet Gateway :: Two-way internet access for a VPC's public subnets
+      NAT Gateway :: Outbound-only internet access for private subnets
+      Route table :: Rules sending traffic for a destination to a target
+      ```
+    quiz:
+      - q: "A VPC is..."
+        options: ["An isolated virtual network in one Region with your own IP range", "A physical data centre", "A global CDN", "A type of EC2 instance"]
+        answer: 0
+        explain: "Regional."
+      - q: "Each subnet lives in..."
+        options: ["Exactly one Availability Zone", "All AZs", "Multiple Regions", "An edge location"]
+        answer: 0
+        explain: "Create one per AZ per tier."
+      - q: "A private subnet's instances need to download OS updates. Use..."
+        options: ["A NAT Gateway in a public subnet", "An Internet Gateway route in the private subnet", "Public IPs on the instances", "CloudFront"]
+        answer: 0
+        explain: "Outbound only."
+      - q: "Can a client on the internet open a connection to an instance through a NAT Gateway?"
+        options: ["No — NAT Gateways only allow connections initiated from inside", "Yes, always", "Only on port 22", "Only with IPv6"]
+        answer: 0
+        explain: "Inbound isn't possible."
+      - q: "How many addresses does a /24 subnet have, and how many are usable on AWS?"
+        options: ["256 total, 251 usable", "256 usable", "24 total", "65,536 total"]
+        answer: 0
+        explain: "AWS reserves 5 per subnet."
+      - q: "The `local` route in every route table means..."
+        options: ["Traffic within the VPC CIDR is routed inside the VPC", "Traffic goes to the internet", "Traffic is blocked", "Traffic goes to on-premises"]
+        answer: 0
+        explain: "Intra-VPC routing."
+      - q: "Where should a production database usually go?"
+        options: ["A private subnet with no internet route", "A public subnet with a public IP", "An edge location", "The default VPC with port 3306 open"]
+        answer: 0
+        explain: "Nothing to scan."
+      - q: "Why one NAT Gateway per AZ?"
+        options: ["So an AZ failure doesn't cut outbound access for other AZs (and avoid cross-AZ charges)", "It's required by AWS", "NAT Gateways only serve one instance", "For IPv6 only"]
+        answer: 0
+        explain: "Resilience."
+      - q: "Overlapping CIDR ranges between two VPCs means..."
+        options: ["They can't be peered or routed together", "They get faster links", "Nothing", "They share an Internet Gateway"]
+        answer: 0
+        explain: "Plan unique ranges."
+      - q: "A NAT Gateway is billed..."
+        options: ["Per hour and per GB of data processed", "Free", "Per user", "Per instance"]
+        answer: 0
+        explain: "A common surprise cost."
+
+  - slug: traffic-security
+    title: "Security Groups vs Network ACLs"
+    summary: Stateful security groups as instance firewalls, referencing other security groups, stateless subnet-level NACLs with ordered allow/deny rules, ephemeral ports, and a layered design.
+    minutes: 15
+    content: |
+      # Security groups vs network ACLs 🚧
+
+      ```example
+      **The rule that blocked every reply.** An engineer adds a subnet **network ACL** allowing inbound HTTPS — and the
+      website still times out. NACLs are **stateless**: the responses go back to the client on random high
+      ("ephemeral") ports, and no outbound rule allowed them. Security groups remember connections; NACLs don't.
+      ```
+
+      | | **Security group** | **Network ACL** |
+      |---|---|---|
+      | Applies to | network interfaces (instances, RDS, ALB, Lambda in VPC) | a whole subnet |
+      | State | **stateful** — replies are automatically allowed | **stateless** — allow both directions explicitly |
+      | Rules | **allow only** | allow **and deny**, evaluated **in number order** |
+      | Default | deny all inbound, allow all outbound | default NACL allows all; custom NACLs deny all until you add rules |
+      | Typical use | the main, fine-grained firewall | coarse subnet guardrails, blocking specific IP ranges |
+
+      ## Chain security groups by reference
+
+      Instead of IP addresses, a rule can allow traffic **from another security group** — robust as instances come
+      and go:
+
+      ```text
+      sg-alb   inbound: 443 from 0.0.0.0/0
+      sg-app   inbound: 8080 from sg-alb          ← only the load balancer can reach the app
+      sg-db    inbound: 5432 from sg-app          ← only app instances can reach PostgreSQL
+      ```
+
+      ```diagram
+      flowchart TB
+        I[Internet] -->|443| ALB["ALB (sg-alb)"]
+        ALB -->|8080| APP["App instances (sg-app)"]
+        APP -->|5432| DB["RDS (sg-db)"]
+        I -.->|blocked: no rule| APP
+        I -.->|blocked: private subnet + no rule| DB
+      ```
+
+      ## NACL example: block an attacking network
+
+      ```text
+      Rule #   Type    Port range     Source            Allow/Deny
+      90       ALL     ALL            203.0.113.0/24    DENY      ← evaluated first
+      100      HTTPS   443            0.0.0.0/0         ALLOW
+      *        ALL     ALL            0.0.0.0/0         DENY      (implicit)
+      Outbound must ALSO allow 1024-65535 to 0.0.0.0/0 for replies (stateless!)
+      ```
+
+      ```check
+      Q: You need to block one specific IP range from reaching a subnet. Which tool can do it?
+      - A security group deny rule
+      * A network ACL deny rule
+      - An Internet Gateway
+      - A route to the NAT Gateway
+      > Security groups can't deny; NACLs can.
+      ```
+
+      ```interview
+      **"Security group or NACL?"** — "Security groups are the primary, stateful, allow-only firewall on each
+      resource; I chain them by referencing other groups — ALB to app to database. NACLs are stateless subnet-level
+      rules with explicit allow and deny; I use them sparingly for coarse guardrails like blocking a known-bad range,
+      remembering to allow ephemeral ports for return traffic."
+      ```
+    quiz:
+      - q: "Security groups are..."
+        options: ["Stateful and allow-only", "Stateless with allow and deny", "Subnet-level only", "Evaluated in number order"]
+        answer: 0
+        explain: "Replies are allowed automatically."
+      - q: "Network ACLs are..."
+        options: ["Stateless, subnet-level, with ordered allow and deny rules", "Stateful", "Instance-level only", "Allow-only"]
+        answer: 0
+        explain: "Both directions explicitly."
+      - q: "A new security group, by default, allows..."
+        options: ["No inbound traffic and all outbound traffic", "All inbound traffic", "Nothing at all in either direction", "Only SSH"]
+        answer: 0
+        explain: "Add inbound rules as needed."
+      - q: "Allowing port 5432 'from sg-app' means..."
+        options: ["Any resource with sg-app attached may connect on 5432", "Only one IP may connect", "Everyone may connect", "sg-app is deleted"]
+        answer: 0
+        explain: "Reference-based rules."
+      - q: "Why might a NACL allowing inbound 443 still break HTTPS?"
+        options: ["Outbound ephemeral ports for replies weren't allowed", "443 isn't HTTPS", "NACLs only work for UDP", "Security groups override NACLs"]
+        answer: 0
+        explain: "Stateless."
+      - q: "NACL rules are evaluated..."
+        options: ["In ascending rule-number order; the first match wins", "All together; deny wins", "Randomly", "By newest first"]
+        answer: 0
+        explain: "Order matters."
+      - q: "To block a specific attacker IP range, use..."
+        options: ["A NACL deny rule (or WAF for HTTP)", "A security group deny", "A route table", "IAM"]
+        answer: 0
+        explain: "SGs can't deny."
+      - q: "Security groups attach to..."
+        options: ["Network interfaces of resources (EC2, RDS, ALB…)", "Regions", "IAM users", "S3 buckets"]
+        answer: 0
+        explain: "Per resource."
+      - q: "Ephemeral ports are..."
+        options: ["High-numbered client ports used for return traffic", "Ports below 1024", "Only port 443", "IAM permissions"]
+        answer: 0
+        explain: "Typically 1024–65535."
+      - q: "Which layering is typical?"
+        options: ["Fine-grained SG rules per tier, coarse NACL guardrails if needed", "NACLs only", "Open everything, rely on IAM", "One SG allowing all ports for all tiers"]
+        answer: 0
+        explain: "Defence in depth."
+
+  - slug: connectivity
+    title: "Private Connectivity: Endpoints, Peering, Transit Gateway, VPN & Direct Connect"
+    summary: Gateway vs interface VPC endpoints (PrivateLink), VPC peering and its non-transitivity, Transit Gateway hubs, Site-to-Site VPN, Direct Connect, and the surprise NAT bill.
+    minutes: 16
+    content: |
+      # Private connectivity 🔌
+
+      ```example
+      **The $3,000 NAT bill.** A data team's EC2 instances in private subnets copy 60 TB a month to and from S3. Every
+      byte flows through the NAT Gateway, which charges per GB processed. A free **S3 gateway endpoint** — one route
+      table entry — sends that traffic to S3 privately, and the NAT line on the bill almost disappears.
+      ```
+
+      ## VPC endpoints: reach AWS services privately
+
+      | Type | Services | Cost | How |
+      |---|---|---|---|
+      | **Gateway endpoint** | S3 and DynamoDB | **free** | a route-table entry |
+      | **Interface endpoint** (PrivateLink) | most other services (SQS, Secrets Manager, ECR, KMS…) and partners' services | hourly + per GB | an ENI with a private IP in your subnet |
+
+      Endpoints keep traffic on the AWS network, remove the need for NAT for those services, and let you write
+      policies like "this bucket only accepts requests from our VPC endpoint".
+
+      ## Connecting VPCs
+
+      **VPC peering** — one-to-one links (A can't reach C through B):
+
+      ```diagram
+      flowchart LR
+        A1[VPC A] <-->|peering| B1[VPC B]
+        B1 <-->|peering| C1[VPC C]
+        A1 -.-x|no route| C1
+      ```
+
+      **Transit Gateway** — one hub that everything attaches to:
+
+      ```diagram
+      flowchart TB
+        TGW((Transit Gateway)) --- A2[VPC A]
+        TGW --- B2[VPC B]
+        TGW --- C2[VPC C]
+        TGW --- ON[On-premises via VPN / Direct Connect]
+      ```
+
+      ```definition
+      **VPC peering** connects two VPCs privately, but it's **not transitive**: if A peers with B and B with C, A
+      still can't reach C. With many VPCs that becomes a mesh of connections. A **Transit Gateway** is a regional hub:
+      every VPC, VPN and Direct Connect attaches once, and route tables on the hub decide who can talk to whom.
+      ```
+
+      ## Connecting your data centre or office
+
+      | Option | What | Set-up | Characteristics |
+      |---|---|---|---|
+      | **Site-to-Site VPN** | IPsec tunnels over the internet | minutes to hours | cheap, encrypted, internet-variable performance |
+      | **Direct Connect (DX)** | a dedicated private fibre connection to AWS | weeks | consistent latency, high bandwidth, lower transfer cost; add VPN or MACsec for encryption |
+      | **Client VPN** | laptops connecting to the VPC | quick | remote employees |
+
+      A common pattern: Direct Connect as the primary link with a Site-to-Site VPN as backup.
+
+      ```check
+      Q: VPC A is peered with B, and B with C. Can A reach C through B?
+      - Yes, automatically
+      * No — peering isn't transitive; peer A–C directly or use a Transit Gateway
+      - Only for S3 traffic
+      - Only with a NAT Gateway
+      > Non-transitive by design.
+      ```
+
+      ```interview
+      **"Private instances need S3 and Secrets Manager without internet access."** — "Add a free gateway endpoint for
+      S3 and an interface endpoint for Secrets Manager in the private subnets with private DNS enabled, restrict them
+      with endpoint and bucket policies, and you need no NAT for those calls — cheaper and more secure."
+      ```
+    quiz:
+      - q: "Which services use free gateway endpoints?"
+        options: ["S3 and DynamoDB", "All services", "EC2 and RDS", "SQS and SNS"]
+        answer: 0
+        explain: "Others use interface endpoints."
+      - q: "Interface endpoints are powered by..."
+        options: ["AWS PrivateLink", "Internet Gateways", "NAT Gateways", "CloudFront"]
+        answer: 0
+        explain: "ENIs with private IPs."
+      - q: "A big benefit of an S3 gateway endpoint for private subnets is..."
+        options: ["S3 traffic skips the NAT Gateway (and its per-GB charge)", "Faster EC2 boot", "Free EC2", "Global access"]
+        answer: 0
+        explain: "Private and cheaper."
+      - q: "VPC peering is..."
+        options: ["Point-to-point and not transitive", "Transitive across all VPCs", "Only within one AZ", "Over the public internet"]
+        answer: 0
+        explain: "A↔B and B↔C ≠ A↔C."
+      - q: "Connecting 40 VPCs and two data centres is simplest with..."
+        options: ["A Transit Gateway", "780 peering connections", "Public IPs", "CloudFront"]
+        answer: 0
+        explain: "Hub and spoke."
+      - q: "Site-to-Site VPN runs..."
+        options: ["Encrypted IPsec tunnels over the internet", "A private fibre line", "Inside S3", "Only between Regions"]
+        answer: 0
+        explain: "Quick and cheap."
+      - q: "Direct Connect provides..."
+        options: ["A dedicated private network connection with consistent performance", "Free internet", "A VPN client for laptops", "DNS"]
+        answer: 0
+        explain: "Weeks to provision."
+      - q: "Is Direct Connect traffic encrypted by default?"
+        options: ["No — add a VPN over it or MACsec if you need encryption", "Yes, always", "Only for S3", "Only on weekends"]
+        answer: 0
+        explain: "It's private, not encrypted."
+      - q: "A bucket policy can restrict access to requests coming through..."
+        options: ["A specific VPC endpoint (aws:SourceVpce)", "A specific AZ only", "CloudFront only", "A NAT Gateway ID"]
+        answer: 0
+        explain: "Lock data to your network."
+      - q: "Remote employees' laptops reaching a VPC fit..."
+        options: ["AWS Client VPN", "Direct Connect", "Transit Gateway alone", "A gateway endpoint"]
+        answer: 0
+        explain: "User-based VPN."
+
+  - slug: dns-cdn
+    title: "Route 53 & CloudFront: DNS and Global Delivery"
+    summary: Route 53 hosted zones, records and alias records, routing policies (simple, weighted, latency, failover, geolocation, geoproximity, multivalue) with health checks, CloudFront caching, origins, TTLs and invalidations, OAC, and Global Accelerator.
+    minutes: 18
+    content: |
+      # Route 53 & CloudFront 🌐
+
+      ```example
+      **The launch-day video.** A streaming service premieres a new show. Millions of viewers press Play in the same
+      minute. If every request hit the origin servers in one Region, they'd collapse. With **CloudFront**, the first
+      viewer in each city pulls a segment from the origin; every other viewer there gets it from a nearby **edge
+      cache** — milliseconds away, and the origin barely notices.
+      ```
+
+      ## Route 53: DNS with brains
+
+      ```definition
+      **Amazon Route 53** is AWS's DNS service: it registers domains, hosts **zones** of records (`A`, `AAAA`, `CNAME`,
+      `MX`, `TXT`…), runs **health checks**, and answers queries using **routing policies**. An **alias record** points
+      a name — even the zone apex like `example.com` — at an AWS resource (ALB, CloudFront, S3 website) and follows its
+      IP changes automatically, at no query charge.
+      ```
+
+      | Routing policy | Answers with… | Example |
+      |---|---|---|
+      | **Simple** | one record (or several, random) | a single website |
+      | **Weighted** | records in proportion to weights | send 10% to the new version (canary/blue-green) |
+      | **Latency** | the Region with the lowest latency for the user | `api.example.com` in Mumbai and Frankfurt |
+      | **Failover** | primary while healthy, secondary otherwise | DR: switch to a standby Region or a static S3 "sorry" page |
+      | **Geolocation** | by the user's country/continent | EU users → EU stack (data residency), localized content |
+      | **Geoproximity** | by distance, adjustable with a bias | shift more traffic to a bigger Region |
+      | **Multivalue answer** | up to 8 healthy records | simple client-side load spreading |
+
+      ## CloudFront: the CDN
+
+      ```diagram
+      flowchart TB
+        U1[Viewer in Chennai] --> E1["Edge Chennai<br/>(cache)"]
+        U2[Viewer in Delhi] --> E2["Edge Delhi<br/>(cache)"]
+        E1 -->|cache miss only| RC[Regional edge cache]
+        E2 -->|cache miss only| RC
+        RC --> O1["Origin: S3 bucket<br/>(private, OAC)"]
+        RC --> O2["Origin: ALB<br/>(dynamic /api/*)"]
+      ```
+
+      - **Origins**: S3 buckets, ALBs, any HTTP server; **behaviours** route paths (`/images/*` → S3, `/api/*` → ALB,
+        not cached).
+      - **TTLs** and `Cache-Control` headers decide how long edges keep objects; **invalidations** purge them (better:
+        versioned file names like `app.3f9a.js`).
+      - **Origin Access Control (OAC)** lets CloudFront read a **private** S3 bucket — users can't bypass the CDN.
+      - HTTPS with ACM certificates, HTTP/2 and HTTP/3, compression, **WAF** and **Shield** at the edge, signed URLs
+        and cookies for paid content, **CloudFront Functions / Lambda@Edge** for redirects and headers.
+
+      ```recognize
+      **Global Accelerator** is different: it gives you two static anycast IPs and carries TCP/UDP traffic over the AWS
+      backbone to the nearest healthy Regional endpoint — great for non-HTTP apps, gaming and fast Regional failover.
+      CloudFront caches content; Global Accelerator doesn't.
+      ```
+
+      ```check
+      Q: You want to send 5% of users to a new version of your site to test it. Which Route 53 policy?
+      - Latency
+      - Geolocation
+      * Weighted
+      - Multivalue
+      > Weights 95/5 split traffic proportionally.
+      ```
+
+      ```check
+      Q: An S3 bucket serves a site's images through CloudFront. How do you stop users fetching images directly from S3?
+      - Make the bucket public
+      * Keep the bucket private and allow only CloudFront via Origin Access Control in the bucket policy
+      - Use a NAT Gateway
+      - Use instance store
+      > The CDN becomes the only door.
+      ```
+
+      ```interview
+      **"How do you make a site fast globally?"** — "CloudFront in front of everything cacheable with long TTLs and
+      versioned assets, private S3 origins via OAC, compression and HTTP/3; dynamic APIs behind the same distribution
+      with caching off or short; Route 53 latency routing to multiple Regions if the backend itself must be close to
+      users; and WAF at the edge."
+      ```
+    quiz:
+      - q: "An alias record can point the zone apex `example.com` at..."
+        options: ["An ALB, CloudFront distribution or S3 website endpoint", "Only an IP address", "Another registrar", "An IAM role"]
+        answer: 0
+        explain: "CNAMEs can't be used at the apex; alias can."
+      - q: "Users should reach the Region that responds fastest for them. Use..."
+        options: ["Latency-based routing", "Simple routing", "Weighted routing", "Multivalue"]
+        answer: 0
+        explain: "Lowest latency Region."
+      - q: "EU users must be served by the EU deployment for data residency. Use..."
+        options: ["Geolocation routing", "Latency routing", "Weighted routing", "Simple routing"]
+        answer: 0
+        explain: "By user location."
+      - q: "Automatic switch to a standby site when the primary fails its health check is..."
+        options: ["Failover routing with health checks", "Weighted 50/50", "Geoproximity", "Simple routing"]
+        answer: 0
+        explain: "Active-passive DR."
+      - q: "CloudFront primarily..."
+        options: ["Caches content at edge locations close to users", "Runs databases", "Hosts DNS zones", "Issues IAM credentials"]
+        answer: 0
+        explain: "CDN."
+      - q: "A cache miss at a CloudFront edge means..."
+        options: ["The edge fetches the object from the origin (via regional caches) and caches it", "The user gets an error", "The object is deleted", "DNS fails"]
+        answer: 0
+        explain: "Subsequent viewers get the cached copy."
+      - q: "Origin Access Control (OAC) is used to..."
+        options: ["Let CloudFront read a private S3 bucket so users can't bypass it", "Encrypt EBS", "Route DNS", "Issue certificates"]
+        answer: 0
+        explain: "Private origin."
+      - q: "Instead of frequent invalidations after deploys, prefer..."
+        options: ["Versioned/hashed file names (app.3f9a.js) with long TTLs", "TTL of 0 for everything", "Disabling CloudFront", "Bigger origins"]
+        answer: 0
+        explain: "New name = new cache entry."
+      - q: "Global Accelerator differs from CloudFront because it..."
+        options: ["Provides static anycast IPs and routes TCP/UDP over AWS's backbone without caching", "Caches content", "Is a DNS registrar", "Only serves S3"]
+        answer: 0
+        explain: "Network acceleration, not caching."
+      - q: "Where is AWS WAF commonly attached for a global website?"
+        options: ["To the CloudFront distribution", "To an EBS volume", "To an IAM group", "To a NAT Gateway"]
+        answer: 0
+        explain: "Block attacks at the edge."
+
+test:
+  title: "Module 5 test: Network Review for StreamLearn"
+  summary: 15 questions on a real VPC design review — subnets, routing, firewalls, private connectivity, DNS and CDN.
+  pass_mark: 70
+  intro: |
+    **StreamLearn**, an online video-course platform, asks you to review its network before launching in Europe.
+
+    Current VPC `10.0.0.0/16` in **ap-south-1** (Mumbai):
+
+    ```text
+    Subnet          CIDR            AZ   Route table
+    web-a           10.0.1.0/24     a    0.0.0.0/0 → igw-1
+    app-a           10.0.11.0/24    a    0.0.0.0/0 → igw-1      (!)
+    db-a            10.0.21.0/24    a    local only
+    ```
+
+    - App servers in `app-a` have public IPs; their security group allows **port 8080 from 0.0.0.0/0**.
+    - The RDS security group allows **5432 from 10.0.0.0/16**.
+    - Workers in a private subnet download course videos from S3 — **40 TB/month through a NAT Gateway**.
+    - Course videos are served straight from a **public S3 bucket**; European students complain videos buffer.
+    - The company's office network uses `10.0.0.0/16` too and must connect to the VPC.
+    - Europe launch: an EU deployment in `eu-central-1`; EU students' data must be served by the EU stack.
+  questions:
+    - q: "Why is `app-a` effectively a public subnet?"
+      options: ["Its route table sends 0.0.0.0/0 to the Internet Gateway", "Its name", "It's in AZ a", "It has a /24 CIDR"]
+      answer: 0
+      explain: "Routing decides public vs private."
+    - q: "What's the problem with app servers allowing 8080 from 0.0.0.0/0 with public IPs?"
+      options: ["Anyone on the internet can bypass the load balancer and hit the app directly", "8080 is too slow", "Nothing — security groups are stateful", "It breaks DNS"]
+      answer: 0
+      explain: "Only the ALB should reach the app."
+    - q: "What should the app tier's design be?"
+      options: ["Private subnets (default route to a NAT Gateway), no public IPs, SG allowing 8080 only from the ALB's SG", "Keep public IPs but use a NACL", "Move the app into the db subnet", "Use one bigger public instance"]
+      answer: 0
+      explain: "Classic three-tier."
+    - q: "The RDS rule allows 5432 from the whole VPC. A tighter rule is..."
+      options: ["5432 from the app tier's security group only", "5432 from 0.0.0.0/0", "All ports from the VPC", "No rule — RDS doesn't need one"]
+      answer: 0
+      explain: "Reference security groups."
+    - q: "Everything is in AZ a. What's missing for availability?"
+      options: ["Matching subnets in at least one more AZ (and a Multi-AZ database)", "Another Region only", "A bigger NAT Gateway", "More IAM users"]
+      answer: 0
+      explain: "Multi-AZ."
+    - q: "How can StreamLearn cut the cost of the 40 TB/month workers ↔ S3 traffic?"
+      options: ["Add an S3 gateway endpoint to the private subnets' route tables", "Add a second NAT Gateway", "Move workers to public subnets with public IPs and no controls", "Use Direct Connect"]
+      answer: 0
+      explain: "Free, private, skips NAT."
+    - q: "The office also uses 10.0.0.0/16. What's the consequence?"
+      options: ["Overlapping CIDRs can't be routed together — one side must be re-addressed (or NAT'd)", "Nothing", "Traffic gets faster", "VPN encrypts the overlap away"]
+      answer: 0
+      explain: "Plan unique ranges."
+    - q: "For the office connection, the quickest secure option to start with is..."
+      options: ["A Site-to-Site VPN (with Direct Connect later if needed)", "Direct Connect only", "VPC peering with the office", "A public IP on the database"]
+      answer: 0
+      explain: "Minutes to set up, encrypted."
+    - q: "How should videos be delivered to fix buffering in Europe?"
+      options: ["CloudFront in front of the bucket, with caching at edge locations", "Copy videos to every student", "A bigger S3 bucket", "A NAT Gateway in Europe"]
+      answer: 0
+      explain: "CDN."
+    - q: "After adding CloudFront, how should the bucket be protected?"
+      options: ["Make it private and allow only CloudFront via Origin Access Control", "Keep it public", "Add a NACL to S3", "Delete the bucket policy"]
+      answer: 0
+      explain: "Users can't bypass the CDN."
+    - q: "Paid course videos should only be playable by enrolled students. Use..."
+      options: ["CloudFront signed URLs or signed cookies", "Public URLs", "Route 53 weighted records", "Security groups"]
+      answer: 0
+      explain: "Time-limited, per-user access."
+    - q: "EU students must be served by the eu-central-1 stack for data residency. Which Route 53 policy?"
+      options: ["Geolocation routing", "Latency routing", "Weighted routing", "Simple routing"]
+      answer: 0
+      explain: "Latency might send some EU users elsewhere; geolocation is explicit."
+    - q: "If the Mumbai stack fails, Indian users should see a static 'we'll be right back' page from S3. Use..."
+      options: ["Failover routing with a health check on the primary", "Multivalue answers", "Geoproximity", "A bigger ALB"]
+      answer: 0
+      explain: "Active-passive."
+    - q: "The EU and India VPCs must exchange data privately. With just two VPCs, the simplest option is..."
+      options: ["Inter-Region VPC peering (CIDRs must not overlap)", "A Transit Gateway in every Region", "Public IPs", "Direct Connect"]
+      answer: 0
+      explain: "Two VPCs → peering is enough."
+    - q: "A teammate adds a NACL on the web subnet allowing inbound 443 only; the site stops responding. Why?"
+      options: ["NACLs are stateless — outbound ephemeral ports for the replies must be allowed too", "443 is blocked by IAM", "Security groups and NACLs can't coexist", "CloudFront requires port 80"]
+      answer: 0
+      explain: "Return traffic needs explicit rules."

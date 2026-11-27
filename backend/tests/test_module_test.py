@@ -37,7 +37,7 @@ def _pass_quizzes(db, u, module):
     db.commit()
 
 
-@pytest.mark.parametrize("slug", ["spreadsheets", "docker-kubernetes", "networking-security", "sql-postgres"])
+@pytest.mark.parametrize("slug", ["spreadsheets", "docker-kubernetes", "networking-security", "sql-postgres", "aws-cloud"])
 def test_test_only_topics_have_a_test_per_module_and_no_projects(slug):
     registry.load(get_settings().content_dir)
     topic = registry.topic(slug)

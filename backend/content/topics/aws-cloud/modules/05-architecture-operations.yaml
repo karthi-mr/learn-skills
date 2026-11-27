@@ -1,0 +1,602 @@
+slug: architecture-operations
+title: "Architecture, Operations & Cost"
+subtitle: Decoupling with SQS, SNS, EventBridge, API Gateway and Step Functions; CloudWatch, X-Ray and infrastructure as code (CloudFormation, CDK, Terraform); the Well-Architected Framework, high availability and disaster recovery; pricing, budgets and cost optimization; certification and interview prep
+icon: dashboard
+color: "#e7157b"
+description: >
+  Putting it all together. Design systems whose parts can fail independently, see what's happening inside them,
+  rebuild whole environments from code, recover from disasters within agreed targets, and keep the bill under
+  control — the skills that separate "it works on AWS" from "it runs well on AWS".
+outcomes:
+  - Decouple systems with queues, topics, events, API Gateway and Step Functions
+  - Monitor with CloudWatch metrics, logs, alarms and X-Ray traces, and manage infrastructure as code
+  - Apply the Well-Architected pillars and pick a DR strategy from RTO/RPO
+  - Understand AWS pricing and cut costs with tagging, budgets, right-sizing, commitments and architecture
+
+sections:
+  - slug: decoupling
+    title: "Decoupled & Event-Driven Architecture"
+    summary: Tight vs loose coupling, SQS queues (standard vs FIFO, visibility timeout, DLQs), SNS fan-out, EventBridge event buses and schedules, API Gateway, and Step Functions workflows.
+    minutes: 19
+    content: |
+      # Decoupled & event-driven architecture 📬
+
+      ```example
+      **Checkout that waits for email.** An online store's "Place order" button calls payment, inventory, invoice PDF
+      generation and the email service one after another. When the email provider slows down, checkout takes 30
+      seconds and customers abandon their carts. Decoupled, checkout records the order and publishes "OrderPlaced";
+      invoices and emails happen in the background — and if email is down, messages simply wait in a queue.
+      ```
+
+      ```diagram
+      flowchart TB
+        API[API Gateway] --> ORD[Order service]
+        ORD -->|OrderPlaced| SNS((SNS topic))
+        SNS --> Q1[SQS: invoices] --> L1[Lambda: PDF]
+        SNS --> Q2[SQS: emails] --> L2[Lambda: email]
+        SNS --> Q3[SQS: analytics] --> W[Worker]
+        Q1 -.->|after 5 failures| DLQ[(Dead-letter queue)]
+      ```
+
+      | Service | Pattern | Key facts |
+      |---|---|---|
+      | **SQS** | queue — one consumer group processes each message | Standard: near-unlimited throughput, at-least-once, best-effort order; **FIFO**: exactly-once processing, strict order |
+      | **SNS** | pub/sub — one message to many subscribers | push to SQS, Lambda, HTTP, email, SMS; **fan-out** with SNS → several SQS queues |
+      | **EventBridge** | event bus with routing rules | events from your apps, AWS services and SaaS; filter by content; schedules (cron) |
+      | **API Gateway** | managed front door for APIs | REST/HTTP/WebSocket APIs, auth (Cognito/JWT/IAM), throttling, usage plans |
+      | **Step Functions** | workflow orchestration | state machine with retries, branches, waits, human approval — "saga" for multi-step processes |
+
+      ```definition
+      **Loose coupling** means components communicate through intermediaries (queues, topics, events) instead of
+      calling each other directly and waiting. A slow or failed consumer then can't take the producer down, each part
+      scales independently, and bursts are absorbed by the queue.
+      ```
+
+      ## SQS details that bite
+
+      - **Visibility timeout**: a received message is hidden while one consumer works on it; if it isn't deleted in
+        time, it reappears and another consumer may process it → make consumers **idempotent**.
+      - **Dead-letter queue (DLQ)**: messages that fail N times move aside for inspection instead of blocking the queue.
+      - **Long polling** (`WaitTimeSeconds` up to 20) cuts empty responses and cost.
+      - Queue depth (`ApproximateNumberOfMessagesVisible`) is a great **auto-scaling signal** for workers.
+
+      ```python
+      # A worker: receive → process → delete (idempotent: safe if a message arrives twice)
+      while True:
+          resp = sqs.receive_message(QueueUrl=Q, MaxNumberOfMessages=10, WaitTimeSeconds=20)
+          for m in resp.get("Messages", []):
+              order = json.loads(m["Body"])
+              if not invoice_exists(order["id"]):
+                  create_invoice(order)
+              sqs.delete_message(QueueUrl=Q, ReceiptHandle=m["ReceiptHandle"])
+      ```
+
+      ```check
+      Q: Each "OrderPlaced" event must trigger invoicing, email and analytics independently. Best pattern?
+      - One SQS queue read by all three services
+      * SNS topic fanning out to three SQS queues (or EventBridge rules)
+      - The order service calls all three synchronously
+      - A cron job every hour
+      > Fan-out gives each consumer its own copy and buffer.
+      ```
+
+      ```interview
+      **"How would you make checkout resilient to a slow email provider?"** — "Decouple: the order service commits the
+      order and publishes an event; email is handled asynchronously by a consumer reading an SQS queue with retries, a
+      DLQ and idempotent processing. Checkout latency no longer depends on email, and messages wait safely during an
+      outage."
+      ```
+    quiz:
+      - q: "SQS is best described as..."
+        options: ["A managed message queue that buffers work between producers and consumers", "A pub/sub fan-out service", "A database", "A CDN"]
+        answer: 0
+        explain: "Queue."
+      - q: "SNS delivers one message to..."
+        options: ["Many subscribers (pub/sub)", "Exactly one consumer", "Only email", "Only S3"]
+        answer: 0
+        explain: "Fan-out."
+      - q: "Strict ordering and exactly-once processing in SQS require..."
+        options: ["A FIFO queue", "A standard queue", "A DLQ", "Long polling"]
+        answer: 0
+        explain: "Standard is at-least-once, best-effort order."
+      - q: "Messages that keep failing are moved to..."
+        options: ["A dead-letter queue", "Glacier", "CloudTrail", "The root user"]
+        answer: 0
+        explain: "Inspect them without blocking."
+      - q: "Why must SQS consumers be idempotent?"
+        options: ["A message can be delivered more than once (e.g. after a visibility timeout)", "SQS deletes messages randomly", "It's faster", "FIFO requires it"]
+        answer: 0
+        explain: "Safe re-processing."
+      - q: "EventBridge is used to..."
+        options: ["Route events from apps, AWS services and SaaS using rules, and run schedules", "Store files", "Encrypt keys", "Resolve DNS"]
+        answer: 0
+        explain: "Event bus."
+      - q: "API Gateway provides..."
+        options: ["A managed API front door with auth, throttling and routing to Lambda/HTTP backends", "A database", "A message queue", "Block storage"]
+        answer: 0
+        explain: "Front door."
+      - q: "A multi-step order workflow with retries, waits and compensation fits..."
+        options: ["Step Functions", "A single 15-minute Lambda", "Route 53", "EBS"]
+        answer: 0
+        explain: "State machines."
+      - q: "A good metric for auto-scaling queue workers is..."
+        options: ["The number of messages waiting in the queue", "The bucket size", "The number of IAM users", "DNS TTL"]
+        answer: 0
+        explain: "Scale with backlog."
+      - q: "Loose coupling mainly improves..."
+        options: ["Resilience and independent scaling of components", "Disk space", "Password strength", "DNS speed"]
+        answer: 0
+        explain: "Failures stay contained."
+
+  - slug: observability-iac
+    title: "Monitoring, Logging & Infrastructure as Code"
+    summary: CloudWatch metrics, logs, alarms and dashboards, X-Ray tracing, CloudTrail vs CloudWatch, Systems Manager, and CloudFormation, CDK and Terraform with CI/CD pipelines and drift.
+    minutes: 18
+    content: |
+      # Monitoring, logging & infrastructure as code 📈🧾
+
+      ```example
+      **"It worked when I clicked it in the console."** A company's production was built by hand over three years. When
+      a Region-level incident forces them to rebuild in another Region, nobody remembers half the settings — it takes
+      four days. Their competitor, with everything in **infrastructure as code**, deploys a full copy in 40 minutes.
+      ```
+
+      ## Observability on AWS
+
+      | Tool | Answers | Example |
+      |---|---|---|
+      | **CloudWatch Metrics** | how is it performing? | CPUUtilization, ALB TargetResponseTime, SQS queue depth, custom business metrics |
+      | **CloudWatch Alarms** | tell me when it's wrong | p99 latency > 1 s for 5 min → SNS → pager/Slack; also trigger Auto Scaling |
+      | **CloudWatch Logs** (+ Logs Insights) | what happened? | app logs, Lambda logs, VPC Flow Logs; query them with a SQL-like language |
+      | **X-Ray / OpenTelemetry tracing** | where is time spent across services? | a request's path through API Gateway → Lambda → DynamoDB |
+      | **CloudTrail** | who changed what? | "who deleted the security group?" (API audit, not performance) |
+      | **Systems Manager** | operate the fleet | patching, Run Command, Session Manager, Parameter Store |
+
+      ```text
+      # CloudWatch Logs Insights: the slowest API routes in the last hour
+      fields @timestamp, route, latency_ms
+      | filter status >= 200
+      | stats avg(latency_ms) as avg_ms, pct(latency_ms, 99) as p99_ms, count(*) as requests by route
+      | sort p99_ms desc
+      | limit 10
+      ```
+
+      ```tip
+      Alarm on **symptoms users feel** (error rate, p99 latency, queue age) rather than every CPU blip, and give each
+      alarm a runbook link. Use structured (JSON) logs so you can filter by fields like `order_id`.
+      ```
+
+      ## Infrastructure as Code (IaC)
+
+      ```definition
+      **Infrastructure as code** defines cloud resources in version-controlled files that a tool turns into real
+      infrastructure — repeatable, reviewable in pull requests, and easy to recreate in another account or Region.
+      **CloudFormation** is AWS's native IaC (YAML/JSON templates deployed as **stacks**); the **CDK** generates
+      CloudFormation from TypeScript/Python code; **Terraform** is a popular multi-cloud alternative.
+      ```
+
+      ```yaml
+      # CloudFormation: a versioned, encrypted, private bucket
+      AWSTemplateFormatVersion: "2010-09-09"
+      Resources:
+        InvoicesBucket:
+          Type: AWS::S3::Bucket
+          Properties:
+            VersioningConfiguration: { Status: Enabled }
+            BucketEncryption:
+              ServerSideEncryptionConfiguration:
+                - ServerSideEncryptionByDefault: { SSEAlgorithm: aws:kms }
+            PublicAccessBlockConfiguration:
+              BlockPublicAcls: true
+              BlockPublicPolicy: true
+              IgnorePublicAcls: true
+              RestrictPublicBuckets: true
+      Outputs:
+        BucketName: { Value: !Ref InvoicesBucket }
+      ```
+
+      ```python
+      # The same in AWS CDK (Python) — synthesised into CloudFormation
+      from aws_cdk import Stack, aws_s3 as s3
+      class StorageStack(Stack):
+          def __init__(self, scope, id, **kw):
+              super().__init__(scope, id, **kw)
+              s3.Bucket(self, "Invoices", versioned=True, encryption=s3.BucketEncryption.KMS,
+                        block_public_access=s3.BlockPublicAccess.BLOCK_ALL)
+      ```
+
+      ```steps
+      ## Write
+      Define infrastructure in templates/code next to the app.
+      ## Review
+      Pull request + automated checks (cfn-lint, cfn-guard/checkov for security rules) + a change set/plan preview.
+      ## Deploy
+      A CI/CD pipeline (CodePipeline, GitHub Actions with OIDC) deploys to dev → staging → prod.
+      ## Detect drift
+      CloudFormation drift detection / terraform plan shows manual console changes — fix them in code.
+      ```
+
+      ```check
+      Q: "Who deleted the production security group yesterday?" Which service answers this?
+      - CloudWatch Metrics
+      - X-Ray
+      * CloudTrail
+      - CloudFront
+      > CloudTrail logs API calls with the identity that made them.
+      ```
+    quiz:
+      - q: "CloudWatch Alarms can..."
+        options: ["Notify via SNS and trigger actions like Auto Scaling when a metric crosses a threshold", "Store objects", "Issue certificates", "Create IAM users"]
+        answer: 0
+        explain: "Metric → action."
+      - q: "To query application logs for the slowest routes, use..."
+        options: ["CloudWatch Logs Insights", "CloudTrail Lake only", "Route 53", "Glacier"]
+        answer: 0
+        explain: "Query language over logs."
+      - q: "Distributed tracing of a request across services is provided by..."
+        options: ["AWS X-Ray (or OpenTelemetry)", "AWS Budgets", "AWS Config", "S3"]
+        answer: 0
+        explain: "Find where time goes."
+      - q: "CloudTrail vs CloudWatch:"
+        options: ["CloudTrail audits API activity (who did what); CloudWatch monitors performance metrics and logs", "They're the same", "CloudWatch audits; CloudTrail monitors CPU", "Both are CDNs"]
+        answer: 0
+        explain: "Audit vs operations."
+      - q: "Infrastructure as code mainly provides..."
+        options: ["Repeatable, reviewable, version-controlled infrastructure", "Cheaper EC2 prices", "Faster DNS", "Unlimited storage"]
+        answer: 0
+        explain: "Rebuild anywhere."
+      - q: "AWS CDK..."
+        options: ["Lets you define infrastructure in programming languages and synthesises CloudFormation", "Is a database", "Replaces IAM", "Is a monitoring tool"]
+        answer: 0
+        explain: "Code → templates."
+      - q: "A CloudFormation stack is..."
+        options: ["A set of resources created and managed together from a template", "A queue", "A VPC", "An AMI"]
+        answer: 0
+        explain: "Unit of deployment."
+      - q: "Drift detection finds..."
+        options: ["Manual changes that differ from the IaC definition", "Spot interruptions", "Slow queries", "Expired certificates"]
+        answer: 0
+        explain: "Bring them back into code."
+      - q: "Good alarms are based on..."
+        options: ["Symptoms users feel, like error rate and p99 latency", "Every metric at default thresholds", "Disk free on every server only", "Nothing — just dashboards"]
+        answer: 0
+        explain: "Actionable, user-centric."
+      - q: "Systems Manager Run Command lets you..."
+        options: ["Run commands across many instances without SSH", "Register domains", "Encrypt S3", "Create Regions"]
+        answer: 0
+        explain: "Fleet operations."
+
+  - slug: reliability-dr
+    title: "Well-Architected, High Availability & Disaster Recovery"
+    summary: The six Well-Architected pillars, designing for failure, RTO and RPO, the four DR strategies (backup & restore, pilot light, warm standby, multi-site active/active), and chaos engineering.
+    minutes: 19
+    content: |
+      # Well-Architected, high availability & DR 🏛️
+
+      ```example
+      **"Everything fails, all the time."** Amazon's CTO Werner Vogels' famous line is the starting point of cloud
+      architecture. Netflix took it literally with **Chaos Monkey**, a tool that randomly terminates production
+      instances during working hours — so engineers build services that survive it, and real failures become
+      non-events.
+      ```
+
+      ## The Well-Architected Framework: six pillars
+
+      | Pillar | Key question | Example practices |
+      |---|---|---|
+      | **Operational excellence** | can we run and improve it? | IaC, small frequent changes, runbooks, post-incident reviews |
+      | **Security** | is it protected? | least privilege, encryption, traceability, automate security |
+      | **Reliability** | does it recover from failure? | Multi-AZ, auto healing, backups, tested recovery, quotas |
+      | **Performance efficiency** | does it use resources well? | right services, serverless, caching, CDN, measure |
+      | **Cost optimization** | does it avoid waste? | right-size, commitments, Spot, turn off idle, tagging |
+      | **Sustainability** | does it minimise environmental impact? | efficient instances (Graviton), right-sizing, data lifecycle |
+
+      The free **Well-Architected Tool** in the console walks a workload through these questions and lists risks.
+
+      ## RTO and RPO
+
+      ```definition
+      **RTO** (Recovery Time Objective) is how long the business can tolerate the system being down. **RPO** (Recovery
+      Point Objective) is how much data — measured in time — it can afford to lose. "RTO 1 hour, RPO 5 minutes" means:
+      back within an hour, losing at most the last five minutes of data. Lower RTO/RPO costs more.
+      ```
+
+      ## Four disaster-recovery strategies
+
+      ```chart
+      {"type": "bar", "title": "DR strategies: typical recovery time vs relative cost", "x": ["Backup & restore", "Pilot light", "Warm standby", "Multi-site active/active"], "xLabel": "strategy", "yLabel": "relative scale (higher = more)", "series": [{"name": "recovery time (RTO)", "data": [10, 6, 3, 1]}, {"name": "running cost", "data": [1, 3, 6, 10]}]}
+      ```
+
+      | Strategy | What runs in the DR Region | Typical RTO / RPO |
+      |---|---|---|
+      | **Backup & restore** | only backups (snapshots, S3 replication) | hours / hours |
+      | **Pilot light** | core data replicated live (e.g. database replica), servers off or minimal | tens of minutes / minutes |
+      | **Warm standby** | a scaled-down but fully working copy | minutes / seconds–minutes |
+      | **Multi-site active/active** | full production in two+ Regions serving traffic | near zero / near zero |
+
+      ```steps
+      ## Design for failure
+      Multi-AZ by default; no single points of failure; stateless compute.
+      ## Back up and replicate
+      AWS Backup plans, cross-Region copies, versioned and locked backups.
+      ## Automate recovery
+      Health checks, Auto Scaling, Route 53 failover, IaC to rebuild environments.
+      ## Test it
+      Game days and restore drills; AWS Fault Injection Service for controlled chaos experiments.
+      ## Watch quotas and dependencies
+      Service quotas in the DR Region, and third-party/Region-wide dependencies (like us-east-1 control planes).
+      ```
+
+      ```warning
+      **Replication isn't backup.** A bad `DELETE`, a corrupting bug or ransomware replicates to your replica in
+      seconds. Keep point-in-time backups (and immutable copies) in addition to replicas.
+      ```
+
+      ```check
+      Q: A business can be down 12 hours and lose a day of data, and wants the cheapest DR. Which strategy?
+      - Multi-site active/active
+      - Warm standby
+      * Backup and restore
+      - Pilot light
+      > Generous RTO/RPO → cheapest strategy.
+      ```
+
+      ```interview
+      **"How do you choose a DR strategy?"** — "Start from the business's RTO and RPO per system and the cost of
+      downtime. Backup-and-restore for hours, pilot light for tens of minutes, warm standby for minutes, active/active
+      for near zero. Then automate failover, keep immutable backups since replication spreads mistakes, and test the
+      plan regularly with game days."
+      ```
+    quiz:
+      - q: "Which is one of the six Well-Architected pillars?"
+        options: ["Sustainability", "Marketing", "Branding", "Hiring"]
+        answer: 0
+        explain: "Plus OpEx, security, reliability, performance, cost."
+      - q: "RTO measures..."
+        options: ["How long the system can be down before recovery", "How much data can be lost", "Monthly cost", "Request latency"]
+        answer: 0
+        explain: "Time to recover."
+      - q: "RPO measures..."
+        options: ["The maximum acceptable data loss, measured in time", "Downtime", "Number of Regions", "Backup cost"]
+        answer: 0
+        explain: "Data loss window."
+      - q: "The cheapest DR strategy with the longest recovery is..."
+        options: ["Backup and restore", "Multi-site active/active", "Warm standby", "Pilot light"]
+        answer: 0
+        explain: "Only backups exist in DR."
+      - q: "Keeping the database replicating to the DR Region but app servers off is..."
+        options: ["Pilot light", "Warm standby", "Active/active", "Backup and restore"]
+        answer: 0
+        explain: "Core lit, rest off."
+      - q: "A smaller but fully running copy of production in another Region is..."
+        options: ["Warm standby", "Pilot light", "Backup and restore", "Cold storage"]
+        answer: 0
+        explain: "Scale it up on failover."
+      - q: "Why isn't a replica enough as a backup?"
+        options: ["Deletes, corruption and ransomware replicate to it too", "Replicas are slower", "Replicas are illegal", "Replicas can't be read"]
+        answer: 0
+        explain: "Keep point-in-time and immutable backups."
+      - q: "Chaos engineering on AWS can be done with..."
+        options: ["AWS Fault Injection Service", "AWS Budgets", "ACM", "Route 53 alias records"]
+        answer: 0
+        explain: "Controlled experiments."
+      - q: "The Well-Architected Tool..."
+        options: ["Reviews a workload against the pillars and lists risks", "Deploys servers", "Is a paid consultant", "Replaces CloudFormation"]
+        answer: 0
+        explain: "Free self-review."
+      - q: "Near-zero RTO and RPO generally require..."
+        options: ["Multi-site active/active", "Weekly backups", "One AZ", "Pilot light"]
+        answer: 0
+        explain: "Most expensive."
+
+  - slug: cost-next
+    title: "Cost Optimization, Certification & Next Steps"
+    summary: How AWS bills (compute, storage, requests, data transfer), common bill surprises, tagging, Budgets, Cost Explorer and anomaly detection, the optimization playbook, support plans, certifications and interview questions.
+    minutes: 18
+    content: |
+      # Cost optimization & what's next 💰🎓
+
+      ```example
+      **The bill that doubled overnight.** A team turns on detailed VPC Flow Logs to debug an issue, ships them to
+      CloudWatch Logs, and forgets them. Ingesting terabytes of logs costs more than their EC2 fleet; nobody notices for
+      three weeks. **Cost Anomaly Detection** would have emailed them on day one, and **tags** would have shown which
+      team owned the spend.
+      ```
+
+      ## How AWS charges you
+
+      | Dimension | Examples |
+      |---|---|
+      | **Compute time** | EC2 per second, Lambda GB-seconds, Fargate vCPU/GB-hours |
+      | **Storage** | per GB-month (S3 class, EBS provisioned size — even if empty, snapshots) |
+      | **Requests / operations** | S3 PUT/GET, DynamoDB reads/writes, API Gateway calls |
+      | **Data transfer** | **out** to the internet, between Regions, between AZs; in from the internet is free |
+      | **Managed hours** | NAT Gateways, load balancers, RDS instances, idle Elastic IPs (public IPv4 addresses are billed) |
+
+      ## Common bill surprises 😱
+
+      - NAT Gateway data processing (use VPC endpoints for S3/DynamoDB).
+      - Cross-AZ and inter-Region data transfer from chatty architectures.
+      - Unattached EBS volumes and old snapshots; forgotten test environments.
+      - Log ingestion and retention set to "never expire".
+      - Over-provisioned databases and instances running at 5% CPU.
+
+      ## Visibility and control 🔦
+
+      ```steps
+      ## Tag everything
+      Activate cost allocation tags like team, environment, project — enforce them with IaC, SCPs or tag policies.
+      ## Budgets and alerts
+      AWS Budgets per account/team, Cost Anomaly Detection for sudden spikes.
+      ## Analyse
+      Cost Explorer (by service, tag, account), the Cost and Usage Report for detail, Compute Optimizer and Trusted Advisor for recommendations.
+      ## Optimise
+      Right-size → turn off idle → Spot for interruptible → Savings Plans for the baseline → storage lifecycles → architecture changes (serverless, caching, CDN, Graviton).
+      ## Review monthly
+      A FinOps habit: engineers see their own costs and own them.
+      ```
+
+      ```chart
+      {"type": "bar", "title": "Illustrative savings from a cost review (% of original monthly bill)", "x": ["Right-sizing", "Stop idle dev/test", "Savings Plans", "Spot for batch", "S3 lifecycle", "VPC endpoints"], "xLabel": "action", "yLabel": "% saved", "series": [{"name": "saving", "data": [12, 8, 15, 6, 3, 4]}]}
+      ```
+
+      ## Support plans (short version)
+
+      **Basic** (free: billing support, docs, Trusted Advisor core checks) → **Developer** → **Business** (24/7 phone,
+      production-system response times, full Trusted Advisor) → **Enterprise On-Ramp / Enterprise** (a Technical Account
+      Manager, critical-incident response in minutes).
+
+      ## Certifications 🎓
+
+      | Exam | For |
+      |---|---|
+      | **Cloud Practitioner** | foundational — this course covers it |
+      | **Solutions Architect – Associate** | designing architectures — this course gives you a strong head start |
+      | Developer / SysOps / Data Engineer – Associate | building, operating, data pipelines |
+      | Professional & Specialty | advanced architecture, DevOps, security, networking, ML |
+
+      ```flashcards
+      Cost Explorer :: Visualise and analyse spend by service, account and tag
+      AWS Budgets :: Alerts on actual or forecast cost and usage thresholds
+      Cost Anomaly Detection :: ML alerts for unusual spend spikes
+      Trusted Advisor :: Checks for cost, security, fault tolerance, performance and limits
+      Cost allocation tags :: Tags activated so the bill can be grouped by team/project
+      ```
+
+      ```interview
+      **"Walk me through a three-tier web app on AWS."** — "Route 53 and CloudFront with WAF at the edge; an ALB
+      across two or three AZs in public subnets; an Auto Scaling group or ECS Fargate service in private subnets with
+      IAM roles; RDS or Aurora Multi-AZ in isolated subnets with KMS encryption and Secrets Manager credentials;
+      ElastiCache for hot reads; S3 for files with presigned URLs; SQS for background jobs; CloudWatch alarms,
+      CloudTrail, GuardDuty; all defined in CloudFormation or Terraform and deployed by a pipeline; Budgets and tags
+      for cost."
+      ```
+
+      ```check
+      Q: Which is usually free?
+      - Data transferred out to the internet
+      - Data transferred between Regions
+      * Data transferred into AWS from the internet
+      - NAT Gateway processing
+      > Ingress is free; egress and cross-Region/AZ transfer cost money.
+      ```
+    quiz:
+      - q: "Which tool shows spending broken down by service and tag?"
+        options: ["Cost Explorer", "CloudTrail", "IAM", "Route 53"]
+        answer: 0
+        explain: "Visual cost analysis."
+      - q: "Cost allocation tags let you..."
+        options: ["Group and report costs by team, project or environment", "Encrypt data", "Speed up EC2", "Avoid all charges"]
+        answer: 0
+        explain: "Activate them in Billing."
+      - q: "Cost Anomaly Detection..."
+        options: ["Alerts on unusual spending spikes using machine learning", "Blocks API calls", "Creates budgets automatically for free EC2", "Is a WAF feature"]
+        answer: 0
+        explain: "Catch surprises early."
+      - q: "An unattached EBS volume..."
+        options: ["Still costs money for its provisioned size", "Is free", "Is deleted automatically", "Moves to Glacier"]
+        answer: 0
+        explain: "Clean up."
+      - q: "A sensible order for cost optimization is..."
+        options: ["Right-size and remove idle first, then commit with Savings Plans", "Buy 3-year commitments first, then right-size", "Move everything to Dedicated Hosts", "Disable monitoring"]
+        answer: 0
+        explain: "Don't commit to waste."
+      - q: "Which AWS Support plan includes a Technical Account Manager?"
+        options: ["Enterprise (and Enterprise On-Ramp)", "Basic", "Developer", "None"]
+        answer: 0
+        explain: "Higher tiers."
+      - q: "Trusted Advisor provides..."
+        options: ["Recommendations on cost, security, fault tolerance, performance and service limits", "Free EC2 instances", "DNS hosting", "Code reviews"]
+        answer: 0
+        explain: "Best-practice checks."
+      - q: "Chatty traffic between instances in different AZs..."
+        options: ["Incurs inter-AZ data transfer charges", "Is always free", "Is blocked", "Is faster than same-AZ"]
+        answer: 0
+        explain: "Design for it."
+      - q: "The foundational AWS certification is..."
+        options: ["AWS Certified Cloud Practitioner", "Solutions Architect Professional", "Security Specialty", "Advanced Networking Specialty"]
+        answer: 0
+        explain: "Then Associate level."
+      - q: "Graviton instances can reduce cost because they..."
+        options: ["Often give better price-performance for compatible (ARM) workloads", "Are free", "Never need patching", "Include Savings Plans"]
+        answer: 0
+        explain: "Also more energy-efficient."
+
+test:
+  title: "Module 6 test: Architecture Review Board"
+  summary: 15 questions from an architecture review of a food-delivery platform — decoupling, observability, DR and cost.
+  pass_mark: 70
+  intro: |
+    **QuickBite**, a food-delivery platform in three countries, presents its architecture to the review board.
+
+    - **Ordering**: the order API (on ECS Fargate) calls payment, restaurant notification, rider assignment, receipt
+      email and analytics **synchronously**. When the SMS provider for restaurant notifications is slow, orders time
+      out.
+    - **Operations**: infrastructure was built by hand in the console; there are no alarms — customers report outages
+      on social media first.
+    - **DR**: everything runs in one Region. Business targets: **RTO 30 minutes, RPO 5 minutes** for ordering;
+      **RTO 24 hours, RPO 24 hours** for the analytics warehouse.
+    - **Cost**: the bill rose 40% last month. Untagged resources make it impossible to tell which team caused it.
+      Findings include a NAT Gateway processing 50 TB/month (mostly S3 traffic), 120 unattached EBS volumes, dev
+      environments running 24/7, and log groups set to never expire.
+  questions:
+    - q: "How should the order API stop depending on the slow SMS provider?"
+      options: ["Publish an OrderPlaced event (SNS/EventBridge) and let a consumer send SMS from an SQS queue with retries and a DLQ", "Increase the API timeout to 60 seconds", "Call the SMS provider twice", "Move the API to a bigger instance"]
+      answer: 0
+      explain: "Asynchronous, buffered, retried."
+    - q: "Receipts, analytics and rider assignment should each react to every order independently. Use..."
+      options: ["Fan-out: an SNS topic (or EventBridge rules) delivering to a queue per consumer", "One shared SQS queue for all three", "A nightly batch job", "Direct synchronous calls"]
+      answer: 0
+      explain: "Each consumer gets its own copy."
+    - q: "The SMS consumer occasionally receives the same message twice. The fix is..."
+      options: ["Make processing idempotent (e.g. record sent notification IDs)", "Switch off retries", "Use a bigger queue", "Use the root user"]
+      answer: 0
+      explain: "At-least-once delivery."
+    - q: "Messages that fail 5 times should..."
+      options: ["Go to a dead-letter queue with an alarm on its depth", "Retry forever", "Be deleted silently", "Be emailed to customers"]
+      answer: 0
+      explain: "Inspect without blocking."
+    - q: "How should QuickBite learn about outages before customers do?"
+      options: ["CloudWatch alarms on error rate, p99 latency and queue age, routed to on-call via SNS", "Check Twitter more often", "Enable CloudTrail only", "Weekly manual reviews"]
+      answer: 0
+      explain: "Symptom-based alerting."
+    - q: "To trace why some orders take 8 seconds across API → payment → database, use..."
+      options: ["X-Ray / OpenTelemetry distributed tracing", "AWS Budgets", "Route 53 health checks", "S3 lifecycle rules"]
+      answer: 0
+      explain: "See the slow hop."
+    - q: "The console-built infrastructure should move to..."
+      options: ["Infrastructure as code (CloudFormation/CDK or Terraform) deployed by a pipeline", "A wiki page of screenshots", "A single huge EC2 instance", "Manual changes with approvals"]
+      answer: 0
+      explain: "Repeatable and reviewable — essential for DR too."
+    - q: "Which DR strategy fits ordering (RTO 30 min, RPO 5 min) at reasonable cost?"
+      options: ["Pilot light or warm standby in a second Region, with continuous database replication", "Backup & restore from daily snapshots", "No DR — Multi-AZ is enough", "Multi-site active/active in five Regions"]
+      answer: 0
+      explain: "Replicated data keeps RPO low; minimal compute ready to scale."
+    - q: "Which DR strategy fits the analytics warehouse (RTO 24 h, RPO 24 h)?"
+      options: ["Backup & restore with cross-Region copies", "Active/active", "Warm standby", "Pilot light with synchronous replication"]
+      answer: 0
+      explain: "Cheapest strategy that meets generous targets."
+    - q: "Why aren't database replicas alone enough for ordering's DR?"
+      options: ["A bad deploy deleting orders replicates too — keep point-in-time and immutable backups", "Replicas can't be promoted", "Replicas cost nothing", "Replicas are in the same AZ"]
+      answer: 0
+      explain: "Replication spreads mistakes."
+    - q: "What should QuickBite do first to find out which team caused the 40% increase?"
+      options: ["Tag resources (team, environment) and activate cost allocation tags, then use Cost Explorer", "Buy a Savings Plan", "Delete random resources", "Move to another Region"]
+      answer: 0
+      explain: "Visibility before optimization."
+    - q: "The NAT Gateway processes 50 TB/month, mostly S3 traffic. Fix?"
+      options: ["Add an S3 gateway endpoint", "Add more NAT Gateways", "Use Direct Connect", "Move S3 to another Region"]
+      answer: 0
+      explain: "Free, private path to S3."
+    - q: "What about the 120 unattached EBS volumes?"
+      options: ["Snapshot any that might be needed, then delete them — they bill for provisioned size", "Leave them — unattached volumes are free", "Attach them all to one instance", "Convert them to instance store"]
+      answer: 0
+      explain: "Pure waste otherwise."
+    - q: "Dev environments run 24/7 but are used 50 hours a week. Best action?"
+      options: ["Schedule them to stop outside working hours (or rebuild on demand from IaC)", "Buy 3-year Reserved Instances for them", "Move them to production", "Double their size"]
+      answer: 0
+      explain: "Pay only for used hours."
+    - q: "Which alert would have caught last month's 40% jump early?"
+      options: ["AWS Budgets thresholds plus Cost Anomaly Detection", "CloudTrail Insights only", "A Route 53 health check", "An S3 lifecycle rule"]
+      answer: 0
+      explain: "Cost alerts, not just monthly bills."

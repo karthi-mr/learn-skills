@@ -1,0 +1,648 @@
+slug: iam-security
+title: "Identity, Access & Security"
+subtitle: IAM users, groups, roles and policies, how policy evaluation works, temporary credentials with STS, IAM Identity Center, AWS Organizations and SCPs, and the security services (KMS, Secrets Manager, CloudTrail, GuardDuty, Config, WAF, Shield)
+icon: key
+color: "#dd344c"
+description: >
+  Most cloud breaches aren't clever hacks — they're the wrong person or program holding too much permission. Learn
+  how AWS decides "allow or deny" for every API call, how to give apps and people exactly the access they need
+  with short-lived credentials, how to govern many accounts at once, and which services detect and stop attacks.
+outcomes:
+  - Use IAM users, groups, roles and policies, and apply least privilege
+  - Read JSON policies and predict the result of policy evaluation (explicit deny wins)
+  - Prefer roles and temporary credentials; use IAM Identity Center and Organizations with SCPs
+  - Pick the right security service: KMS, Secrets Manager, CloudTrail, GuardDuty, Config, WAF, Shield, Inspector
+
+sections:
+  - slug: iam-basics
+    title: "IAM: Users, Groups, Roles & Least Privilege"
+    summary: Principals and how they authenticate, users vs groups vs roles, console passwords vs access keys, MFA, least privilege, and the IAM best-practice list.
+    minutes: 16
+    content: |
+      # IAM: who can do what 🪪
+
+      ```example
+      **The intern with admin rights.** A company gives every engineer `AdministratorAccess` "to keep things simple".
+      An intern runs a cleanup script against the wrong account and deletes the production database's snapshots. With
+      **least privilege**, that script would have failed with *AccessDenied* — an annoying error instead of a disaster.
+      ```
+
+      ```definition
+      **IAM** (Identity and Access Management) controls **who** (a *principal*) can perform **which actions** on
+      **which resources**, under **which conditions**. It's global, free, and every AWS API call is checked against it.
+      **Least privilege** means granting only the permissions needed for the task — and nothing more.
+      ```
+
+      | Identity | What it is | Credentials | Use for |
+      |---|---|---|---|
+      | **IAM user** | a long-lived identity for one person or app | password (console) and/or access keys (API) | legacy cases; prefer Identity Center for people |
+      | **IAM group** | a collection of users | none — groups only hold policies | give a team the same permissions |
+      | **IAM role** | an identity anyone *trusted* can **assume** temporarily | short-lived credentials from STS | EC2/Lambda/ECS apps, cross-account access, SSO users |
+      | **Root user** | the account owner | email + password (+ MFA!) | almost nothing |
+
+      ```diagram
+      flowchart TB
+        subgraph G["Group: Developers"]
+          direction LR
+          U1[Asha] --- U2[Ben]
+        end
+        P1["Policy: DeveloperAccess"] --> G
+        R["Role: OrderProcessorRole"] -->|assumed by| L[Lambda function]
+        P2["Policy: read orders table, write to invoices bucket"] --> R
+      ```
+
+      ## Roles: the most important idea in IAM
+
+      An application on EC2 or Lambda should **never** carry access keys. Instead you attach a **role**; the service
+      fetches temporary credentials that rotate automatically. Nothing to leak in Git, nothing to rotate by hand.
+
+      ```python
+      import boto3
+      # On EC2/Lambda/ECS with a role attached: no keys anywhere in code or config
+      boto3.client("s3").put_object(Bucket="shopflow-invoices", Key="inv-1001.pdf", Body=pdf_bytes)
+      ```
+
+      ## IAM best practices ✅
+
+      ```steps
+      ## Use federation / Identity Center for humans
+      People sign in through SSO with temporary credentials instead of IAM users with passwords and keys.
+      ## Use roles for workloads
+      EC2 instance profiles, Lambda execution roles, ECS task roles — never keys in code.
+      ## Require MFA
+      For the root user and every human identity.
+      ## Least privilege
+      Start small, add permissions as needed; use IAM Access Analyzer to generate policies from real activity and find unused access.
+      ## Rotate and remove
+      Remove unused users, roles and keys; rotate any long-lived keys that must exist.
+      ## Guardrails
+      Permission boundaries and Organizations SCPs cap what anyone can be granted.
+      ```
+
+      ```check
+      Q: A Lambda function needs to write to an S3 bucket. The right approach?
+      - Put an IAM user's access key in an environment variable
+      * Give the function an execution role whose policy allows s3:PutObject on that bucket
+      - Make the bucket public
+      - Use the root user's keys
+      > Roles provide temporary, automatically rotated credentials.
+      ```
+
+      ```flashcards
+      Principal :: Who makes the request — a user, a role (session) or a service
+      IAM role :: An identity with no permanent credentials, assumed temporarily by trusted principals
+      IAM group :: A set of users sharing policies (groups can't be assumed or log in)
+      Least privilege :: Only the permissions needed, nothing more
+      ```
+    quiz:
+      - q: "IAM controls..."
+        options: ["Who can perform which actions on which resources", "Server CPU size", "Billing currency", "Network speed"]
+        answer: 0
+        explain: "Authentication and authorization."
+      - q: "An IAM group..."
+        options: ["Holds policies for a set of users; it has no credentials of its own", "Can be assumed like a role", "Is a type of root user", "Contains other groups"]
+        answer: 0
+        explain: "Groups can't nest or log in."
+      - q: "An IAM role..."
+        options: ["Is assumed by trusted principals and provides temporary credentials", "Has a permanent password", "Is only for the root user", "Is a group of users"]
+        answer: 0
+        explain: "STS issues short-lived keys."
+      - q: "How should an app on EC2 get AWS permissions?"
+        options: ["An IAM role attached through an instance profile", "Access keys in the AMI", "The root user's keys", "A shared IAM user's password"]
+        answer: 0
+        explain: "Keys rotate automatically."
+      - q: "Least privilege means..."
+        options: ["Grant only the permissions required for the task", "Give everyone admin to avoid errors", "Deny everything always", "Use the root user"]
+        answer: 0
+        explain: "Limits damage from mistakes and compromise."
+      - q: "Which tool helps generate least-privilege policies from actual usage and find unused access?"
+        options: ["IAM Access Analyzer", "CloudFront", "S3 Glacier", "Route 53"]
+        answer: 0
+        explain: "Policy generation and findings."
+      - q: "For human access to many accounts, AWS recommends..."
+        options: ["IAM Identity Center (SSO) with temporary credentials", "One IAM user per person per account", "Sharing the root password", "Access keys emailed to staff"]
+        answer: 0
+        explain: "Central sign-on."
+      - q: "IAM is..."
+        options: ["A global service with no extra charge", "Regional and billed per user", "Only available in us-east-1 for EC2", "A paid add-on"]
+        answer: 0
+        explain: "Free and global."
+      - q: "Access keys are used for..."
+        options: ["Programmatic (CLI/SDK/API) access", "Console login", "SSH into EC2", "Opening the billing page"]
+        answer: 0
+        explain: "Console uses a password (+ MFA)."
+      - q: "MFA should be required for..."
+        options: ["The root user and all human identities", "Only interns", "Only Lambda functions", "Nobody"]
+        answer: 0
+        explain: "Stops password-only compromise."
+
+  - slug: policies
+    title: "IAM Policies & How AWS Decides"
+    summary: JSON policy anatomy (Effect, Action, Resource, Condition), identity- vs resource-based policies, managed vs inline, wildcards, and the evaluation logic where an explicit deny always wins.
+    minutes: 19
+    content: |
+      # IAM policies & how AWS decides ⚖️
+
+      ```example
+      **"Why can't I read my own bucket?!"** A developer has `s3:*` on everything, yet gets *AccessDenied* on one
+      bucket. The answer is in the bucket's policy: `"Effect": "Deny"` for anyone not coming through the corporate
+      VPN. In AWS, **an explicit Deny anywhere beats any number of Allows** — and knowing the evaluation order turns
+      permission mysteries into 2-minute fixes.
+      ```
+
+      ## Anatomy of a policy
+
+      ```json
+      {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "ReadOrderFiles",
+            "Effect": "Allow",
+            "Action": ["s3:GetObject", "s3:ListBucket"],
+            "Resource": [
+              "arn:aws:s3:::shopflow-orders",
+              "arn:aws:s3:::shopflow-orders/*"
+            ]
+          },
+          {
+            "Sid": "NeverDeleteOrders",
+            "Effect": "Deny",
+            "Action": "s3:DeleteObject",
+            "Resource": "arn:aws:s3:::shopflow-orders/*"
+          },
+          {
+            "Sid": "WriteInvoicesFromIndiaOnly",
+            "Effect": "Allow",
+            "Action": "s3:PutObject",
+            "Resource": "arn:aws:s3:::shopflow-invoices/*",
+            "Condition": { "StringEquals": { "aws:RequestedRegion": "ap-south-1" } }
+          }
+        ]
+      }
+      ```
+
+      | Element | Meaning |
+      |---|---|
+      | `Effect` | `Allow` or `Deny` |
+      | `Action` | API operations, e.g. `s3:GetObject`; wildcards like `s3:Get*` or `*` |
+      | `Resource` | ARNs the statement applies to (note: `ListBucket` acts on the **bucket** ARN, `GetObject` on **object** ARNs `bucket/*`) |
+      | `Condition` | extra rules: source IP, MFA present, tags, Region, time, VPC endpoint… |
+      | `Principal` | only in **resource-based** policies: *who* the policy applies to |
+
+      ## Identity-based vs resource-based
+
+      - **Identity-based** policies attach to a user, group or role: "what can *this identity* do?"
+      - **Resource-based** policies attach to a resource (S3 bucket policy, SQS queue policy, KMS key policy, Lambda
+        permission): "who can do what *to this resource*?" They include a `Principal` and enable **cross-account**
+        access.
+      - **AWS managed** policies (e.g. `ReadOnlyAccess`) are convenient but broad; **customer managed** policies you
+        write and reuse; **inline** policies are embedded in one identity.
+
+      ## The evaluation logic 🧠
+
+      ```steps
+      ## 1. Start with implicit deny
+      By default, everything is denied.
+      ## 2. Any explicit Deny?
+      If any applicable policy (identity, resource, SCP, permission boundary, session policy) says Deny → **DENY**. Nothing can override it.
+      ## 3. Guardrails allow it?
+      Organizations SCPs and permission boundaries must allow the action (they only *limit*, they never grant).
+      ## 4. Any Allow?
+      An identity-based or resource-based policy must explicitly Allow it.
+      ## 5. Otherwise
+      Implicit deny → **DENY**.
+      ```
+
+      ```definition
+      **Explicit deny wins**: AWS evaluates all applicable policies together; a matching `Deny` overrides every
+      `Allow`. If nothing allows the request, it's **implicitly denied**. So permissions are the intersection of the
+      guardrails (SCPs, boundaries) with the union of the allows — minus any denies.
+      ```
+
+      ```check
+      Q: A role's policy allows s3:* on all resources. The bucket policy denies s3:DeleteObject to everyone. Can the role delete objects?
+      - Yes, the identity policy allows it
+      * No — the explicit deny wins
+      - Only with MFA
+      - Only from the console
+      > Explicit deny overrides any allow.
+      ```
+
+      ```check
+      Q: A new IAM user has no policies attached. What can they do?
+      - Everything in their own account
+      - Read-only access
+      * Nothing — every action is implicitly denied
+      - Only IAM actions
+      > Default is deny.
+      ```
+
+      ```warning
+      `"Action": "*", "Resource": "*"` (full admin) attached to an application role is the cloud equivalent of
+      running everything as root. Scope actions **and** resources — `s3:GetObject` on `arn:aws:s3:::reports/*`, not
+      `s3:*` on `*`.
+      ```
+
+      ```interview
+      **"How does AWS evaluate a request?"** — "Everything starts denied. If any applicable policy explicitly denies
+      it, it's denied. Otherwise the request must be within the guardrails — SCPs and permission boundaries — and
+      explicitly allowed by an identity-based or resource-based policy. Explicit deny beats allow; no allow means
+      implicit deny."
+      ```
+    quiz:
+      - q: "Which policy element lists API operations?"
+        options: ["Action", "Effect", "Principal", "Version"]
+        answer: 0
+        explain: "e.g. s3:GetObject."
+      - q: "If one policy allows an action and another explicitly denies it, the result is..."
+        options: ["Deny", "Allow", "Whichever policy is newer", "A prompt for MFA"]
+        answer: 0
+        explain: "Explicit deny always wins."
+      - q: "With no policy allowing an action, the request is..."
+        options: ["Implicitly denied", "Allowed", "Allowed read-only", "Queued"]
+        answer: 0
+        explain: "Default deny."
+      - q: "A resource-based policy (e.g. an S3 bucket policy) contains a..."
+        options: ["Principal element naming who it applies to", "Password", "Region list", "Instance type"]
+        answer: 0
+        explain: "Identity policies don't need Principal."
+      - q: "Cross-account access to an S3 bucket is commonly granted with..."
+        options: ["A bucket policy naming the other account's principal", "Sharing root credentials", "Making the bucket public", "A NAT Gateway"]
+        answer: 0
+        explain: "Resource-based policy."
+      - q: "`s3:ListBucket` applies to which resource ARN?"
+        options: ["arn:aws:s3:::bucket-name", "arn:aws:s3:::bucket-name/*", "arn:aws:iam::*", "Any"]
+        answer: 0
+        explain: "Object actions use bucket-name/*."
+      - q: "A Condition with `aws:MultiFactorAuthPresent` lets you..."
+        options: ["Allow an action only when the caller used MFA", "Create MFA devices", "Disable MFA", "Count requests"]
+        answer: 0
+        explain: "Context-aware permissions."
+      - q: "AWS managed policies like `AdministratorAccess` are..."
+        options: ["Convenient but usually broader than least privilege", "Always least privilege", "Deny-only", "Region-specific"]
+        answer: 0
+        explain: "Write customer managed policies for apps."
+      - q: "SCPs and permission boundaries..."
+        options: ["Limit the maximum permissions; they never grant anything by themselves", "Grant admin rights", "Replace identity policies", "Only apply to the root user"]
+        answer: 0
+        explain: "Guardrails."
+      - q: "`\"Action\": \"*\", \"Resource\": \"*\"` on an application role is..."
+        options: ["Full admin — a serious least-privilege violation", "Read-only", "Denied by default", "Required by Lambda"]
+        answer: 0
+        explain: "Scope actions and resources."
+
+  - slug: roles-federation
+    title: "Roles, Temporary Credentials & Multi-Account"
+    summary: STS and AssumeRole, trust policies vs permission policies, cross-account roles, IAM Identity Center, AWS Organizations, OUs and Service Control Policies, and Control Tower.
+    minutes: 17
+    content: |
+      # Roles, temporary credentials & multi-account 🏢
+
+      ```example
+      **One account for everything.** A company runs dev, test and production in a single AWS account. A developer
+      testing a cleanup script in "dev" deletes production resources with similar names, and the dev bill can't be
+      separated from production. The standard fix is **many accounts** — one per environment and team — governed
+      centrally, with people switching into them through roles.
+      ```
+
+      ## How assuming a role works
+
+      ```diagram
+      sequenceDiagram
+        participant Dev as Developer (or service)
+        participant STS as AWS STS
+        participant Prod as Prod account role
+        Dev->>STS: AssumeRole(arn:aws:iam::222222222222:role/ReadOnlyAuditor)
+        STS->>Prod: Is the caller trusted? (trust policy)
+        STS-->>Dev: temporary access key + secret + session token (e.g. 1 hour)
+        Dev->>Prod: API calls with those credentials, limited by the role's permission policy
+      ```
+
+      A role has **two** policies:
+
+      - a **trust policy** — *who* may assume it (another account, a service like `lambda.amazonaws.com`, an SSO
+        provider, GitHub Actions via OIDC);
+      - **permission policies** — *what* the role can do once assumed.
+
+      ```json
+      {
+        "Version": "2012-10-17",
+        "Statement": [{
+          "Effect": "Allow",
+          "Principal": { "AWS": "arn:aws:iam::111111111111:root" },
+          "Action": "sts:AssumeRole",
+          "Condition": { "Bool": { "aws:MultiFactorAuthPresent": "true" } }
+        }]
+      }
+      ```
+
+      This trust policy lets principals in account `111111111111` assume the role — but only with MFA.
+
+      ```definition
+      **AWS STS** (Security Token Service) issues **temporary credentials** — an access key, secret key and session
+      token that expire (minutes to hours). Roles, SSO and federated logins all use STS, so nothing long-lived exists
+      to leak. CI/CD systems like GitHub Actions can assume a role through **OIDC federation**, so no AWS keys are
+      stored in the pipeline at all.
+      ```
+
+      ## Many accounts, one organization
+
+      ```diagram
+      flowchart TB
+        M["Management account<br/>(billing, Organizations)"] --> S["OU: Security<br/>log archive, audit"]
+        M --> W["OU: Workloads"]
+        W --> D["OU: Dev"]
+        W --> P["OU: Prod"]
+        D --> D1["dev account"]
+        P --> P1["prod account"]
+        SCP["SCP on Prod OU:<br/>deny leaving the org,<br/>deny disabling CloudTrail,<br/>allow only ap-south-1"] -.-> P
+      ```
+
+      - **AWS Organizations** groups accounts into **OUs** (organizational units), with **consolidated billing**
+        (one bill, volume discounts pooled).
+      - **SCPs** (Service Control Policies) set the **maximum** permissions for every identity in the accounts below —
+        even account admins. Classic SCPs: deny turning off CloudTrail/GuardDuty, deny Regions you don't use, deny
+        leaving the organization.
+      - **IAM Identity Center** gives people one login and lets them pick an account + permission set (role).
+      - **AWS Control Tower** sets all of this up as a best-practice "landing zone" with guardrails.
+
+      ```check
+      Q: Account admins in the Prod OU try to create resources in us-west-2, but an SCP allows only ap-south-1. Result?
+      - Allowed — they're admins
+      * Denied — SCPs cap permissions even for admins
+      - Allowed with MFA
+      - Allowed only for the root user
+      > SCPs apply to every identity in member accounts (except the management account).
+      ```
+
+      ```interview
+      **"How do you let a CI pipeline deploy to AWS without storing keys?"** — "Configure OIDC federation: the CI
+      provider issues a signed token, an IAM role's trust policy accepts tokens only from our repository and branch,
+      and the pipeline calls AssumeRoleWithWebIdentity to get short-lived credentials scoped to deploy permissions."
+      ```
+    quiz:
+      - q: "STS provides..."
+        options: ["Temporary security credentials", "Permanent passwords", "Storage", "DNS"]
+        answer: 0
+        explain: "Key + secret + session token that expire."
+      - q: "A role's trust policy defines..."
+        options: ["Who may assume the role", "What the role can do", "The role's password", "The Region"]
+        answer: 0
+        explain: "Permission policies define what."
+      - q: "Cross-account access is typically done by..."
+        options: ["Assuming a role in the target account that trusts the source account", "Copying IAM users between accounts", "Sharing root passwords", "VPC peering"]
+        answer: 0
+        explain: "sts:AssumeRole."
+      - q: "Why use multiple AWS accounts?"
+        options: ["Isolation of environments/teams (blast radius), clearer billing and security boundaries", "Accounts are free gifts", "IAM only works with many accounts", "To get more Regions"]
+        answer: 0
+        explain: "Account = hard boundary."
+      - q: "AWS Organizations provides..."
+        options: ["Central account management, OUs, SCPs and consolidated billing", "A CDN", "A database", "Encryption keys"]
+        answer: 0
+        explain: "Multi-account governance."
+      - q: "An SCP..."
+        options: ["Sets the maximum permissions for identities in member accounts; it grants nothing", "Grants admin rights", "Applies only to the root user of the management account", "Encrypts data"]
+        answer: 0
+        explain: "Guardrail."
+      - q: "A common SCP is..."
+        options: ["Deny disabling CloudTrail and deny unused Regions", "Allow everything", "Grant S3 access to everyone", "Create users automatically"]
+        answer: 0
+        explain: "Protect security controls."
+      - q: "IAM Identity Center lets employees..."
+        options: ["Sign in once and choose an account and permission set", "Create root users", "Avoid MFA", "Share access keys"]
+        answer: 0
+        explain: "Central SSO."
+      - q: "GitHub Actions deploying without stored AWS keys uses..."
+        options: ["OIDC federation to assume a role", "A root access key secret", "An IAM user per workflow", "Public S3 buckets"]
+        answer: 0
+        explain: "AssumeRoleWithWebIdentity."
+      - q: "AWS Control Tower..."
+        options: ["Sets up a governed multi-account landing zone with guardrails", "Is an EC2 instance type", "Is a load balancer", "Replaces IAM"]
+        answer: 0
+        explain: "Best-practice setup."
+
+  - slug: security-services
+    title: "Security Services: Encrypt, Detect, Protect"
+    summary: Encryption with KMS, secrets in Secrets Manager and Parameter Store, auditing with CloudTrail and Config, threat detection with GuardDuty, Inspector and Macie, edge protection with WAF and Shield, and Security Hub.
+    minutes: 18
+    content: |
+      # Security services: encrypt, detect, protect 🛡️
+
+      ```example
+      **The database password in Git history.** A team removes a hard-coded RDS password from their code — but it's
+      still in the repository's history, and a former contractor still has a clone. Storing it in **Secrets Manager**
+      (fetched at runtime, rotated automatically) means the next rotation makes every leaked copy useless.
+      ```
+
+      ## Encryption and secrets 🔑
+
+      | Service | Does what | Example |
+      |---|---|---|
+      | **KMS** (Key Management Service) | creates and controls encryption keys; most services encrypt with KMS keys in one click | S3, EBS, RDS encryption at rest; key policies and audit of every key use |
+      | **Secrets Manager** | stores secrets and **rotates** them automatically | RDS passwords, third-party API keys |
+      | **SSM Parameter Store** | config values and secrets (SecureString), cheaper, no built-in rotation | feature flags, endpoints |
+      | **ACM** (Certificate Manager) | free public TLS certificates, auto-renewed | HTTPS on load balancers and CloudFront |
+
+      ```definition
+      **Encryption at rest** protects stored data (disks, buckets, backups) — usually AES-256 with keys managed in
+      **KMS**. **Encryption in transit** protects data moving over networks — TLS/HTTPS. KMS keys never leave KMS in
+      plaintext; services ask KMS to encrypt or decrypt **data keys** ("envelope encryption"), and every use is logged
+      in CloudTrail.
+      ```
+
+      ## Audit and compliance 📜
+
+      - **CloudTrail** — every API call: who, what, when, from which IP. Send it to a locked-down log-archive account.
+      - **AWS Config** — the configuration history of resources and **rules** that flag drift ("S3 bucket is public",
+        "EBS volume not encrypted"), with optional auto-remediation.
+      - **AWS Artifact** — AWS's own compliance reports (SOC, ISO, PCI) for your auditors.
+
+      ## Detection 🕵️
+
+      | Service | Finds |
+      |---|---|
+      | **GuardDuty** | threats from logs and network activity: crypto-mining, credential use from unusual places, malicious IPs |
+      | **Inspector** | software vulnerabilities (CVEs) in EC2, container images and Lambda |
+      | **Macie** | sensitive data (PII, credit-card numbers) in S3 buckets |
+      | **Security Hub** | one dashboard aggregating findings and checking best-practice standards |
+      | **Detective** | investigation graphs to trace what an attacker did |
+
+      ## Protection at the edge 🧱
+
+      - **AWS WAF** — web application firewall rules on CloudFront, ALB and API Gateway: block SQL injection/XSS
+        patterns, rate-limit abusive IPs, managed rule sets.
+      - **AWS Shield Standard** — automatic, free DDoS protection for all customers at the network/transport layer.
+        **Shield Advanced** (paid) adds tailored protection, 24/7 response team and cost protection for scaling
+        during attacks.
+
+      ```diagram
+      flowchart TB
+        U[Users and attackers] --> CF[CloudFront + Shield + WAF]
+        CF --> ALB[Load balancer]
+        ALB --> APP[App on EC2/ECS]
+        APP -->|secrets| SM[Secrets Manager]
+        APP -->|data| DB[(RDS encrypted with KMS)]
+        CT[CloudTrail + Config + GuardDuty] -.->|watch everything| APP
+      ```
+
+      ```check
+      Q: You need RDS passwords rotated automatically every 30 days. Which service?
+      - KMS
+      * Secrets Manager
+      - CloudFront
+      - Shield
+      > Secrets Manager has built-in rotation for RDS and more.
+      ```
+
+      ```check
+      Q: Which service would alert you that an EC2 instance is talking to a known crypto-mining pool?
+      - Macie
+      - AWS Config
+      * GuardDuty
+      - ACM
+      > GuardDuty analyses network and API activity for threats.
+      ```
+
+      ```flashcards
+      KMS :: Create, control and audit encryption keys
+      Secrets Manager :: Store and automatically rotate secrets
+      GuardDuty :: Threat detection from logs and network activity
+      Macie :: Finds sensitive data (PII) in S3
+      AWS Config :: Resource configuration history and compliance rules
+      Shield Standard :: Free automatic DDoS protection
+      ```
+    quiz:
+      - q: "Which service manages encryption keys used by S3, EBS and RDS?"
+        options: ["KMS", "ACM", "GuardDuty", "Route 53"]
+        answer: 0
+        explain: "Key Management Service."
+      - q: "Automatic rotation of database credentials is a feature of..."
+        options: ["Secrets Manager", "CloudTrail", "S3", "CloudFront"]
+        answer: 0
+        explain: "Parameter Store has no built-in rotation."
+      - q: "Free TLS certificates for a load balancer come from..."
+        options: ["AWS Certificate Manager (ACM)", "KMS", "Shield Advanced", "IAM"]
+        answer: 0
+        explain: "Auto-renewed."
+      - q: "Which records every API call in your account?"
+        options: ["CloudTrail", "CloudWatch dashboards", "AWS Config rules only", "Inspector"]
+        answer: 0
+        explain: "Audit trail."
+      - q: "AWS Config is best described as..."
+        options: ["Resource configuration history plus compliance rules", "A firewall", "A DDoS service", "A CDN"]
+        answer: 0
+        explain: "e.g. flag public buckets."
+      - q: "GuardDuty detects..."
+        options: ["Threats such as compromised credentials and crypto-mining from logs/network data", "PII in S3", "Unpatched CVEs only", "Expired certificates"]
+        answer: 0
+        explain: "Intelligent threat detection."
+      - q: "Macie is used to..."
+        options: ["Discover sensitive data like PII in S3", "Patch EC2", "Encrypt traffic", "Rotate passwords"]
+        answer: 0
+        explain: "Data classification."
+      - q: "Blocking SQL-injection patterns before they reach your ALB is a job for..."
+        options: ["AWS WAF", "AWS Shield Standard", "KMS", "Inspector"]
+        answer: 0
+        explain: "Layer-7 rules."
+      - q: "Shield Standard is..."
+        options: ["Automatic and free for all AWS customers", "A paid add-on only", "A WAF rule set", "Only for EC2"]
+        answer: 0
+        explain: "Advanced is the paid tier."
+      - q: "Envelope encryption means..."
+        options: ["Data is encrypted with a data key, which is itself encrypted by a KMS key", "Emails are encrypted", "Two passwords are required", "Data is stored twice"]
+        answer: 0
+        explain: "KMS keys never leave KMS in plaintext."
+
+test:
+  title: "Module 2 test: The Security Review at PayLane"
+  summary: 15 questions from a security review — read the policies, predict allow/deny, fix the weak spots.
+  pass_mark: 70
+  intro: |
+    **PayLane**, a payments start-up, asks you to review its AWS setup before a bank partnership audit.
+
+    Findings so far:
+
+    - Everything runs in **one AWS account**; 12 engineers each have an **IAM user** with `AdministratorAccess`, 4 of
+      them without MFA.
+    - The payment API runs on EC2 and reads its database password from a file `/opt/app/.env` baked into the AMI.
+    - A reporting Lambda uses an IAM user's **access key** stored in an environment variable.
+    - Nobody knows whether CloudTrail is enabled.
+
+    The role used by the reporting Lambda would have this policy (`reports-role`):
+
+    ```json
+    {
+      "Version": "2012-10-17",
+      "Statement": [
+        { "Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"], "Resource": "arn:aws:s3:::paylane-reports/*" },
+        { "Effect": "Allow", "Action": "s3:ListBucket", "Resource": "arn:aws:s3:::paylane-reports" },
+        { "Effect": "Deny",  "Action": "s3:DeleteObject", "Resource": "*" }
+      ]
+    }
+    ```
+
+    and the bucket `paylane-reports` has a bucket policy that **denies every request not made over HTTPS**
+    (`aws:SecureTransport` = false).
+  questions:
+    - q: "With `reports-role`, can the Lambda download `s3://paylane-reports/2025/june.csv` over HTTPS?"
+      options: ["Yes — GetObject is allowed on paylane-reports/* and nothing denies it", "No — ListBucket is required first", "No — the bucket policy denies it", "Only with MFA"]
+      answer: 0
+      explain: "Allowed by the identity policy; the HTTPS condition is satisfied."
+    - q: "Can it delete `s3://paylane-reports/2025/june.csv`?"
+      options: ["No — there's no allow, and an explicit deny besides", "Yes — PutObject implies delete", "Yes — it can list the bucket", "Only from the console"]
+      answer: 0
+      explain: "Explicit deny wins regardless."
+    - q: "Can it read `s3://paylane-invoices/inv-1.pdf` (a different bucket)?"
+      options: ["No — implicitly denied; no statement allows that resource", "Yes — GetObject is allowed", "Yes — the Deny only covers deletes", "Only if the bucket is public"]
+      answer: 0
+      explain: "Resources are scoped to paylane-reports."
+    - q: "A script calls `GetObject` on `paylane-reports` over plain HTTP using an admin user. Result?"
+      options: ["Denied — the bucket policy's explicit deny applies even to admins", "Allowed — admins bypass bucket policies", "Allowed — HTTP is fine inside AWS", "Redirected to HTTPS automatically"]
+      answer: 0
+      explain: "Explicit deny in the resource policy."
+    - q: "What should replace the reporting Lambda's access key?"
+      options: ["An execution role (reports-role) attached to the function", "A new access key rotated monthly", "The root user's key", "A key stored in the code instead"]
+      answer: 0
+      explain: "Roles = temporary, auto-rotated credentials."
+    - q: "Where should the payment API's database password live?"
+      options: ["AWS Secrets Manager, fetched at runtime via the instance's role, with rotation", "In the AMI, encrypted with base64", "In a public S3 bucket", "In the Git repository"]
+      answer: 0
+      explain: "Rotate and remove it from images."
+    - q: "How should the 12 engineers sign in?"
+      options: ["IAM Identity Center (SSO) with MFA and least-privilege permission sets", "Keep IAM users with AdministratorAccess", "Share one admin user", "Use the root user"]
+      answer: 0
+      explain: "Temporary credentials, central control."
+    - q: "To separate production from development safely, PayLane should..."
+      options: ["Use AWS Organizations with separate dev and prod accounts", "Use two IAM groups in one account", "Use two Regions in one account", "Name resources carefully"]
+      answer: 0
+      explain: "Accounts are the strongest boundary."
+    - q: "Which guardrail stops even account admins in prod from disabling CloudTrail?"
+      options: ["A Service Control Policy on the prod OU", "An IAM group", "A security group", "A bucket policy"]
+      answer: 0
+      explain: "SCPs cap everyone in member accounts."
+    - q: "The auditors ask 'who changed this security group last Tuesday?'. You need..."
+      options: ["CloudTrail (enable an organization trail to a log-archive account)", "CloudFront logs", "Macie", "Shield Advanced"]
+      answer: 0
+      explain: "API audit log."
+    - q: "Which service would flag a public S3 bucket or an unencrypted EBS volume continuously?"
+      options: ["AWS Config rules (surfaced in Security Hub)", "Amazon Inspector", "ACM", "STS"]
+      answer: 0
+      explain: "Configuration compliance."
+    - q: "One engineer's credentials are used from an IP in a country PayLane has no staff in. Which service is designed to notice?"
+      options: ["GuardDuty", "AWS Budgets", "KMS", "Route 53"]
+      answer: 0
+      explain: "Anomalous API activity."
+    - q: "The bank requires card data in S3 to be scanned for accidental PII exposure. Use..."
+      options: ["Amazon Macie", "Amazon Inspector", "AWS WAF", "CloudTrail"]
+      answer: 0
+      explain: "Sensitive data discovery."
+    - q: "The payment API is behind an ALB. Bots are trying SQL injection. Add..."
+      options: ["AWS WAF on the ALB with managed rules and rate limiting", "A bigger EC2 instance", "Shield Standard only", "An extra Region"]
+      answer: 0
+      explain: "Layer-7 protection."
+    - q: "Which statement about the 4 engineers without MFA is right?"
+      options: ["Enforce MFA — a stolen password alone currently gives full admin access", "MFA isn't needed for IAM users", "MFA only matters for the root user", "MFA slows down AWS"]
+      answer: 0
+      explain: "Admin + password-only is a critical risk."

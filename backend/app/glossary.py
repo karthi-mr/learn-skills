@@ -45,7 +45,8 @@ def _entries_from_block(block: str) -> list[tuple[str, str]]:
 # The bold phrase must open the definition ("A **container** is…", "**DNS** turns…"), not be mid-sentence emphasis.
 _DEFINING = re.compile(
     r"^\s*(\([^)]{1,40}\)\s*)?(is|are|means|=|:|—|–|-|lets|gives|turns|describes|records|holds|uses|creates|runs|"
-    r"decides|changes|stores|controls|splits|maps|proves|returns|uses|grants|adds|asks|computes|limits|has|combines)\b",
+    r"decides|changes|stores|controls|splits|maps|proves|returns|uses|grants|adds|asks|computes|limits|has|combines|"
+    r"provides|issues|connects|spreads|defines|protects|use)\b",
 )
 
 

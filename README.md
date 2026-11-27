@@ -341,6 +341,25 @@ stopped by restarting the worker. The ~5 MB engine downloads only when a SQL blo
 `cd frontend && npm run test:sql` runs every sql-run block, every challenge (the solution must return rows and the
 starter must not already be correct) and every `check_sql` against real PostgreSQL. CI runs it on every push.
 
+## ☁️ The AWS Cloud Fundamentals course
+
+A short course: 6 modules · 24 sections · 240 quiz questions · **6 module tests** (90 architecture-scenario
+questions) — no projects and no playground (nothing here needs an AWS account).
+
+| # | Module | Sections | Module test (15 questions on a scenario) |
+|---|---|---|---|
+| 1 | Cloud & AWS Foundations | what cloud is (elasticity, CapEx→OpEx, IaaS/PaaS/SaaS), Regions/AZs/edge, shared responsibility, safe account setup (root, MFA, budgets, CLI, ARNs) | Moving FreshCart to the Cloud |
+| 2 | Identity, Access & Security | IAM users/groups/roles, JSON policies & evaluation (explicit deny wins), STS/roles/Organizations/SCPs/Identity Center, KMS/Secrets Manager/CloudTrail/Config/GuardDuty/WAF/Shield | The Security Review at PayLane (real policies) |
+| 3 | Compute | EC2 (AMIs, families, EBS, user data, IMDSv2), On-Demand/Savings Plans/Spot, ALB/NLB + Auto Scaling, Lambda/ECS/Fargate/EKS | Black Friday at TrendKart |
+| 4 | Storage & Databases | S3 (classes, lifecycle, versioning, presigned URLs), EBS/EFS/FSx/AWS Backup, RDS/Aurora (Multi-AZ vs read replicas), DynamoDB/ElastiCache/Redshift/Athena | The Data Platform at MediSched |
+| 5 | Networking & Content Delivery | VPC/subnets/route tables/IGW/NAT, security groups vs NACLs, endpoints/peering/Transit Gateway/VPN/Direct Connect, Route 53 policies & CloudFront | Network Review for StreamLearn (real route tables) |
+| 6 | Architecture, Operations & Cost | SQS/SNS/EventBridge/API Gateway/Step Functions, CloudWatch/X-Ray/IaC, Well-Architected, RTO/RPO & DR strategies, pricing and cost optimization, certifications | Architecture Review Board (QuickBite) |
+
+Real-world stories include the leaked-key crypto-mining bill, the 2017 S3 and October 2025 us-east-1 outages,
+Capital One, public-bucket leaks, the surprise NAT Gateway bill and Netflix's Chaos Monkey. It covers the AWS Cloud
+Practitioner exam and gives a head start on Solutions Architect – Associate. Prices change, so lessons give
+relative comparisons ("up to ~90% off") rather than exact figures.
+
 ## 🏗️ The System Design course
 
 12 modules · 72 sections · 720 quiz questions · 12 graded projects · every lesson explains ideas through real companies
