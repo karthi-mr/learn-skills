@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowRight, Pin, PinOff } from 'lucide-react'
+import { ArrowRight, Eye, EyeOff, Pin, PinOff } from 'lucide-react'
 import { api } from '../api'
 import { Bar, Icon, ProgressRing } from './ui'
 
@@ -37,13 +37,45 @@ export function useTopicPins(setTopics) {
   return [togglePin, pinError]
 }
 
-export default function TopicCard({ topic: t, onTogglePin, compact = false }) {
+// Optimistic view-mode toggle with roll-back; returns [toggleView, viewError].
+export function useTopicViewModes(setTopics) {
+  const [viewError, setViewError] = useState('')
+  const toggleView = async (e, topic) => {
+    e.preventDefault()
+    e.stopPropagation()
+    const value = !topic.view_mode
+    const update = (list, v) => list.map((t) => (t.slug === topic.slug ? { ...t, view_mode: v } : t))
+    setTopics((list) => update(list, value))
+    setViewError('')
+    try {
+      await api.setViewMode(topic.slug, value)
+    } catch (err) {
+      setTopics((list) => update(list, !value))
+      setViewError(err.message)
+    }
+  }
+  return [toggleView, viewError]
+}
+
+export default function TopicCard({ topic: t, onTogglePin, onToggleView, compact = false }) {
   return (
     <Link to={`/learn/${t.slug}`} className={`topic-card card ${t.pinned ? 'is-pinned' : ''} ${compact ? 'compact' : ''}`} style={{ '--g1': t.gradient[0], '--g2': t.gradient[1] }}>
       <div className="topic-glow" />
       <div className="topic-top">
         <div className="topic-icon"><Icon name={t.icon} size={compact ? 24 : 28} /></div>
         <div className="topic-top-right">
+          {onToggleView && (
+            <button
+              type="button"
+              className={`pin-btn view-btn ${t.view_mode ? 'on' : ''}`}
+              onClick={(e) => onToggleView(e, t)}
+              aria-pressed={!!t.view_mode}
+              aria-label={t.view_mode ? `Turn off view mode for ${t.title}` : `Turn on view mode for ${t.title}`}
+              title={t.view_mode ? 'View mode on — click to go back to quizzes and projects' : 'View mode: read every lesson, quizzes and projects paused'}
+            >
+              {t.view_mode ? <EyeOff size={16} /> : <Eye size={16} />}
+            </button>
+          )}
           <button
             type="button"
             className={`pin-btn ${t.pinned ? 'on' : ''}`}
@@ -57,7 +89,12 @@ export default function TopicCard({ topic: t, onTogglePin, compact = false }) {
           <ProgressRing percent={t.percent} size={compact ? 58 : 70} stroke={compact ? 6 : 7} color={t.gradient[0]} />
         </div>
       </div>
-      {t.pinned && <span className="pinned-badge"><Pin size={12} /> Pinned</span>}
+      {(t.pinned || t.view_mode) && (
+        <div className="card-badges">
+          {t.pinned && <span className="pinned-badge"><Pin size={12} /> Pinned</span>}
+          {t.view_mode && <span className="pinned-badge view-badge"><Eye size={12} /> View mode</span>}
+        </div>
+      )}
       <h3>{t.title}</h3>
       <p className="muted">{t.tagline}</p>
       <div className="tag-row">{(compact ? t.tags.slice(0, 5) : t.tags).map((tag) => <span key={tag} className="tag">{tag}</span>)}</div>

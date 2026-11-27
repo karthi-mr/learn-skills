@@ -51,6 +51,7 @@ export default function TopicPage() {
               </div>
             )}
             {data.completed && <div className="trophy-banner"><Trophy size={20} /> You've mastered {data.title}! 🎉</div>}
+            <ViewModeSwitch topic={topic} on={data.view_mode} onChange={(v) => setData((d) => ({ ...d, view_mode: v }))} />
             {data.playground && (
               <Link className="btn btn-ghost topic-playground-btn" to={data.playground.path}><Database size={16} /> {data.playground.label}</Link>
             )}
@@ -99,9 +100,9 @@ export default function TopicPage() {
                   </span>
                 )}
               </div>
-              {m.unlocked ? (
+              {m.unlocked || data.view_mode ? (
                 <Link className="road-cta" to={`/learn/${topic}/${m.slug}`}>
-                  {m.completed ? 'Review module' : 'Open module'} <ArrowRight size={16} />
+                  {m.completed ? 'Review module' : !m.unlocked ? <><Eye size={15} /> Read module</> : 'Open module'} <ArrowRight size={16} />
                 </Link>
               ) : (
                 <div className="road-locked-row">
@@ -113,12 +114,36 @@ export default function TopicPage() {
           </motion.div>
         ))}
       </div>
-      {data.exam && <FinalExam topic={topic} exam={data.exam} title={data.title} onClaim={(cert) => setData({ ...data, exam: { ...data.exam, certificate: cert } })} />}
+      {data.exam && <FinalExam topic={topic} exam={data.exam} title={data.title} viewMode={data.view_mode} onClaim={(cert) => setData({ ...data, exam: { ...data.exam, certificate: cert } })} />}
     </Page>
   )
 }
 
-function FinalExam({ topic, exam, title, onClaim }) {
+function ViewModeSwitch({ topic, on, onChange }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const flip = async () => {
+    setBusy(true); setError('')
+    try { await api.setViewMode(topic, !on); onChange(!on) } catch (e) { setError(e.message) } finally { setBusy(false) }
+  }
+  return (
+    <div className={`view-mode ${on ? 'on' : ''}`}>
+      <button type="button" role="switch" aria-checked={!!on} className="switch" onClick={flip} disabled={busy} aria-label="View mode">
+        <span className="switch-knob" />
+      </button>
+      <div>
+        <strong><Eye size={15} /> View mode {on ? 'on' : 'off'}</strong>
+        <div className="muted small">
+          {on ? 'Every lesson in every module is open to read. Quizzes, module tests, projects and the final exam are paused — your progress is kept.'
+            : 'Turn on to read every lesson in every module without unlocking them. Quizzes, tests and projects pause while it’s on.'}
+        </div>
+        {error && <div className="form-error small">{error}</div>}
+      </div>
+    </div>
+  )
+}
+
+function FinalExam({ topic, exam, title, onClaim, viewMode }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const claim = async () => {
@@ -145,13 +170,15 @@ function FinalExam({ topic, exam, title, onClaim }) {
           <Link className="btn btn-primary" to={`/certificate/${cert.code}`}><Award size={16} /> View certificate</Link>
         ) : exam.certificate_ready ? (
           <button className="btn btn-primary" onClick={claim} disabled={busy}><Award size={16} /> Get your certificate</button>
+        ) : viewMode ? (
+          <span className="muted small"><Eye size={13} /> Paused in view mode</span>
         ) : exam.unlocked ? (
           <div className="row gap-sm">
             <Link className="btn btn-primary" to={`/learn/${topic}/exam`}><GraduationCap size={16} /> {exam.attempts ? 'Retake the exam' : 'Take the exam'}</Link>
             <Link className="btn btn-ghost" to={`/learn/${topic}/exam?timed=1`} title={`${exam.questions} questions in ${Math.round(exam.questions * 1.5)} minutes — the clock starts when the exam opens`}><Timer size={16} /> Timed · {Math.round(exam.questions * 1.5)} min</Link>
           </div>
         ) : null}
-        {cert && (
+        {cert && !viewMode && (
           <span className="small">
             <Link className="link-btn" to={`/learn/${topic}/exam`}>Retake for a better score</Link>
             {!cert.timed && <> · <Link className="link-btn" to={`/learn/${topic}/exam?timed=1`}><Timer size={12} /> Try it timed</Link></>}

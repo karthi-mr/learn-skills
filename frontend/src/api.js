@@ -51,6 +51,7 @@ export const api = {
   stats: () => request('/me/stats'),
   topics: () => request('/topics'),
   setTopicPin: (slug, pinned) => request(`/topics/${slug}/pin`, { method: 'PUT', body: { pinned } }),
+  setViewMode: (slug, enabled) => request(`/topics/${slug}/view-mode`, { method: 'PUT', body: { enabled } }),
   topic: (t) => request(`/topics/${t}`),
   module: (t, m) => request(base(t, m)),
   section: (t, m, s) => request(`${base(t, m)}/sections/${s}`),

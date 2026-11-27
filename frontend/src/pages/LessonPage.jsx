@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, ArrowRight, CheckCircle2, ClipboardCheck, Clock, FlaskConical, Lock, Search, Trophy, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, CheckCircle2, ClipboardCheck, Clock, Eye, FlaskConical, Lock, Search, Trophy, X } from 'lucide-react'
 import { api } from '../api'
 import Markdown from '../components/Markdown'
 import ProblemList from '../components/ProblemList'
@@ -69,7 +69,7 @@ export default function LessonPage() {
           <Link to={base} className="back-link"><ArrowLeft size={15} /> {data.module.title}</Link>
           <div className="lesson-nav-list">
             {data.sections.map((x, i) => (
-              x.unlocked ? (
+              x.unlocked || data.view_mode ? (
                 <Link key={x.slug} to={`${base}/${x.slug}`} className={`lnav ${x.slug === s.slug ? 'active' : ''} ${x.passed ? 'done' : ''}`} style={{ '--mc': data.module.color }}>
                   <span className="lnav-dot">{x.passed ? <CheckCircle2 size={15} /> : i + 1}</span>{x.title}
                 </Link>
@@ -81,7 +81,7 @@ export default function LessonPage() {
               const fin = data.project || data.test
               const isTest = data.final === 'test'
               const label = isTest ? 'Module test' : 'Project'
-              return fin.unlocked ? (
+              return fin.unlocked && !data.view_mode ? (
                 <Link to={`${base}/${isTest ? 'test' : 'project'}`} className={`lnav ${fin.passed ? 'done' : ''}`}>
                   <span className="lnav-dot">{isTest ? <ClipboardCheck size={14} /> : <FlaskConical size={14} />}</span>{label}
                 </Link>
@@ -113,6 +113,15 @@ export default function LessonPage() {
 
           <NotesPanel note={note} />
 
+          {data.view_mode ? (
+            <div className="quiz-cta view-mode-cta">
+              <div className="quiz-cta-icon"><Eye size={28} /></div>
+              <div className="grow">
+                <h3>View mode is on</h3>
+                <p className="muted">This lesson's quiz is paused. Turn view mode off on the <Link to={`/learn/${topic}`}>topic page</Link> when you're ready to take quizzes and unlock the next sections.</p>
+              </div>
+            </div>
+          ) : (
           <div className="quiz-cta" style={{ '--mc': data.module.color }}>
             <div className="quiz-cta-icon"><Trophy size={30} /></div>
             <div className="grow">
@@ -121,10 +130,11 @@ export default function LessonPage() {
             </div>
             <Link className="btn btn-primary btn-lg" to={`${base}/${s.slug}/quiz`}>{prog.passed ? 'Retake quiz' : 'Take the quiz'} <ArrowRight size={18} /></Link>
           </div>
+          )}
 
           <div className="lesson-pager">
             {data.prev ? <Link className="btn btn-ghost" to={`${base}/${data.prev}`}><ArrowLeft size={16} /> Previous</Link> : <span />}
-            {data.next && data.sections[data.index]?.unlocked && <Link className="btn btn-ghost" to={`${base}/${data.next}`}>Next <ArrowRight size={16} /></Link>}
+            {data.next && (data.view_mode || data.sections[data.index]?.unlocked) && <Link className="btn btn-ghost" to={`${base}/${data.next}`}>Next <ArrowRight size={16} /></Link>}
           </div>
         </article>
       </div>

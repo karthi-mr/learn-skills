@@ -127,3 +127,16 @@ class Certificate(Base):
     exam_total: Mapped[int] = mapped_column(Integer)
     details: Mapped[dict] = mapped_column(JSON, default=dict)    # modules, project/test scores, hours
     issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class TopicViewMode(Base):
+    """A topic the learner switched to view-only mode: every lesson is readable, but quizzes, module tests,
+    projects and the final exam are blocked until they switch it off."""
+
+    __tablename__ = "topic_view_modes"
+    __table_args__ = (UniqueConstraint("user_id", "topic_slug", name="uq_topic_view_mode"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    topic_slug: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

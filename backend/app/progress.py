@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 from .config import get_settings
 from .content.loader import Topic, registry
 from .attempts import EXAM_PASS_MARK, EXAM_QUESTIONS, EXAM_SLUG, TEST_SLUG, module_test_size
-from .models import Certificate, ProblemProgress, ProjectSkip, ProjectSubmission, QuizAttempt, User
+from .models import Certificate, ProblemProgress, ProjectSkip, ProjectSubmission, QuizAttempt, TopicViewMode, User
 
 settings = get_settings()
 
@@ -46,6 +46,7 @@ class Activity:
     skipped: set[tuple[str, str]]                                    # (topic, module) projects deferred
     solved: set[str]                                                 # practice-problem slugs
     certificates: dict[str, Certificate]                             # topic → certificate earned
+    view_modes: set[str]                                             # topics in view-only mode
 
 
 def load_activity(db: Session, user: User) -> Activity:
@@ -69,12 +70,14 @@ def load_activity(db: Session, user: User) -> Activity:
     skipped = db.execute(select(ProjectSkip.topic_slug, ProjectSkip.module_slug).where(ProjectSkip.user_id == user.id)).all()
     solved = db.scalars(select(ProblemProgress.slug).where(ProblemProgress.user_id == user.id)).all()
     certificates = db.scalars(select(Certificate).where(Certificate.user_id == user.id)).all()
+    view_modes = db.scalars(select(TopicViewMode.topic_slug).where(TopicViewMode.user_id == user.id)).all()
     return Activity(
         quiz_best={(t, m, s): (best, total, n) for t, m, s, best, total, n in quiz_rows},
         proj_best={(t, m): (best, n) for t, m, best, n in proj_rows},
         skipped={(t, m) for t, m in skipped},
         solved=set(solved),
         certificates={c.topic_slug: c for c in certificates},
+        view_modes=set(view_modes),
     )
 
 
@@ -218,6 +221,7 @@ def topic_progress(db: Session, user: User, topic: Topic, activity: Activity | N
         "level": topic.level,
         "tags": topic.tags,
         "playground": topic.playground,
+        "view_mode": topic.slug in activity.view_modes,
         "modules": modules,
         "modules_completed": done,
         "projects_deferred": sum(1 for m in modules if m["project"] and m["project"]["skipped"]),

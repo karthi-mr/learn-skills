@@ -47,9 +47,9 @@ def test_query_counts_do_not_grow_with_topics(env):
     n_topics, _ = _queries(counter, lambda: learn.list_topics(db, u))
     n_dash, dash = _queries(counter, lambda: learn.my_dashboard(db, u))
     n_insights, _ = _queries(counter, lambda: ins.insights(db, u))
-    assert n_topics <= 7, n_topics
-    assert n_dash <= 16, n_dash
-    assert n_insights <= 11, n_insights
+    assert n_topics <= 8, n_topics
+    assert n_dash <= 17, n_dash
+    assert n_insights <= 12, n_insights
     assert set(dash) == {"stats", "insights", "summary"}
 
 

@@ -3,16 +3,16 @@ import { AnimatePresence, motion } from 'framer-motion'
 import { Library, Pin, Search, X } from 'lucide-react'
 import { api } from '../api'
 import { ErrorState, Loader, Page } from '../components/ui'
-import TopicCard, { matchesTopic, sortTopics, useTopicPins } from '../components/TopicCard'
+import TopicCard, { matchesTopic, sortTopics, useTopicPins, useTopicViewModes } from '../components/TopicCard'
 
-function TopicGrid({ items, onTogglePin, delayBase = 0 }) {
+function TopicGrid({ items, onTogglePin, onToggleView, delayBase = 0 }) {
   return (
     <div className="topics-grid">
       <AnimatePresence initial={false}>
         {items.map((t, i) => (
           <motion.div key={t.slug} layout initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.97 }}
             transition={{ delay: delayBase + i * 0.05, layout: { duration: 0.35 } }}>
-            <TopicCard topic={t} onTogglePin={onTogglePin} compact />
+            <TopicCard topic={t} onTogglePin={onTogglePin} onToggleView={onToggleView} compact />
           </motion.div>
         ))}
       </AnimatePresence>
@@ -26,6 +26,7 @@ export default function TopicsPage() {
   const [query, setQuery] = useState('')
   const searchRef = useRef(null)
   const [togglePin, pinError] = useTopicPins(setTopics)
+  const [toggleView, viewError] = useTopicViewModes(setTopics)
 
   useEffect(() => { api.topics().then((t) => setTopics(sortTopics(t))).catch(setError) }, [])
 
@@ -77,7 +78,7 @@ export default function TopicsPage() {
           <kbd className="kbd">/</kbd>
         )}
       </label>
-      {pinError && <p className="pin-error small">{pinError}</p>}
+      {(pinError || viewError) && <p className="pin-error small">{pinError || viewError}</p>}
 
       <section className="topics-section" aria-labelledby="pinned-heading">
         <div className="tracks-head">
@@ -85,7 +86,7 @@ export default function TopicsPage() {
           <span className="muted small">{pinned.length}{query ? ` of ${totalPinned}` : ''}</span>
         </div>
         {pinned.length > 0 ? (
-          <TopicGrid items={pinned} onTogglePin={togglePin} />
+          <TopicGrid items={pinned} onTogglePin={togglePin} onToggleView={toggleView} />
         ) : (
           <div className="card topics-empty">
             <Pin size={20} className="muted" />
@@ -102,7 +103,7 @@ export default function TopicsPage() {
           <span className="muted small">{others.length}{query ? ` of ${topics.length - totalPinned}` : ''}</span>
         </div>
         {others.length > 0 ? (
-          <TopicGrid items={others} onTogglePin={togglePin} delayBase={0.05} />
+          <TopicGrid items={others} onTogglePin={togglePin} onToggleView={toggleView} delayBase={0.05} />
         ) : (
           <div className="card topics-empty">
             <Search size={20} className="muted" />

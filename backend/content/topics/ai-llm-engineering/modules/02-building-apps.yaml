@@ -1,0 +1,594 @@
+slug: building-apps
+title: "Building LLM Applications"
+subtitle: The Messages API, streaming, tool use / function calling and the agent loop, conversation state and memory, prompt caching, batching, retries, rate limits, timeouts, fallbacks and cost control
+icon: code
+color: "#10b981"
+description: >
+  Turn prompts into product features. Call models from code, stream answers as they're written, let the model call
+  your functions to fetch live data and take actions, keep conversations coherent without exploding costs, and make
+  the whole thing fast, cheap and resilient when the API is slow, rate-limited or briefly down.
+outcomes:
+  - Call an LLM API with system prompts and message history, and stream responses
+  - Implement tool use (function calling) and the request → tool → result loop safely
+  - Manage conversation state and memory within context and cost limits
+  - Use caching, batching, retries, timeouts and fallbacks to make LLM features fast, cheap and reliable
+
+sections:
+  - slug: llm-apis
+    title: "Calling Models from Code: Messages & Streaming"
+    summary: The messages format (system, user, assistant), stateless requests, reading responses and usage, stop reasons, streaming tokens to the UI, multimodal input, and keeping API keys safe.
+    minutes: 16
+    content: |
+      # Calling models from code 📞
+
+      ```example
+      **The spinner that killed engagement.** A writing assistant waited for the full answer — 12 seconds — before
+      showing anything. Users assumed it was broken and left. Switching to **streaming**, the first words appeared in
+      under a second and the same 12-second answer felt fast. Same model, same cost, completely different experience.
+      ```
+
+      ```python
+      import anthropic
+
+      client = anthropic.Anthropic()            # reads ANTHROPIC_API_KEY (or an `ant auth login` profile)
+
+      response = client.messages.create(
+          model="claude-opus-5-5",
+          max_tokens=1024,
+          system="You are a concise travel assistant.",
+          messages=[
+              {"role": "user", "content": "Best month to visit Kyoto?"},
+              {"role": "assistant", "content": "Late March–early April for cherry blossoms, or November for autumn leaves."},
+              {"role": "user", "content": "Which is less crowded?"},
+          ],
+      )
+      for block in response.content:            # a list of blocks: text, tool_use, thinking…
+          if block.type == "text":
+              print(block.text)
+      print(response.stop_reason, response.usage.input_tokens, response.usage.output_tokens)
+      ```
+
+      ```definition
+      LLM APIs are **stateless**: every request carries the **whole conversation** you want the model to see —
+      system prompt plus the list of user/assistant messages. The model remembers nothing between calls; "memory" is
+      whatever your application chooses to send.
+      ```
+
+      | `stop_reason` | Meaning | Your code should… |
+      |---|---|---|
+      | `end_turn` | finished normally | show the answer |
+      | `max_tokens` | hit your output cap | raise the cap or ask for shorter output |
+      | `tool_use` | wants to call a tool | run the tool and send the result (next section) |
+      | `refusal` | declined for safety reasons | show a graceful message (and consider a fallback) |
+
+      ## Streaming
+
+      ```python
+      with client.messages.stream(
+          model="claude-opus-5-5",
+          max_tokens=4096,
+          messages=[{"role": "user", "content": "Write a 3-day Kyoto itinerary."}],
+      ) as stream:
+          for text in stream.text_stream:
+              send_to_browser(text)              # e.g. via Server-Sent Events or a WebSocket
+          final = stream.get_final_message()      # full message + usage when done
+      ```
+
+      Streaming improves **perceived** latency (time to first token) and avoids HTTP timeouts on long outputs. On the
+      web, forward chunks with Server-Sent Events (`text/event-stream`) or WebSockets.
+
+      ## Images and documents
+
+      Most current models are **multimodal**: send images (screenshots, charts, photos of receipts) or PDFs as content
+      blocks next to your text, e.g. `{"type": "image", "source": {"type": "url", "url": "https://…/receipt.png"}}`.
+
+      ```warning
+      **Never call the LLM API directly from a browser or mobile app with your API key** — anyone can extract it.
+      Calls go through your backend, which authenticates the user, applies limits and holds the key (in a secrets
+      manager, not in code).
+      ```
+
+      ```check
+      Q: A user says "and the second one?" — how does the model know what "the second one" refers to?
+      - It remembers from the last request
+      * Your app sends the earlier messages again in this request
+      - The provider stores the chat automatically
+      - It guesses
+      > Stateless API: context is what you send.
+      ```
+    quiz:
+      - q: "LLM chat APIs are typically..."
+        options: ["Stateless — each request must include the conversation to consider", "Stateful — they remember every user", "Only for single questions", "Browser-only"]
+        answer: 0
+        explain: "Your app manages history."
+      - q: "The messages list alternates..."
+        options: ["user and assistant turns (with a separate system prompt)", "Only user messages", "Only system messages", "Random roles"]
+        answer: 0
+        explain: "Conversation structure."
+      - q: "Streaming mainly improves..."
+        options: ["Perceived latency (time to first token)", "Total cost", "Accuracy", "Context window size"]
+        answer: 0
+        explain: "Users see words immediately."
+      - q: "`stop_reason == \"tool_use\"` means..."
+        options: ["The model wants your code to run a tool", "The model finished", "An error occurred", "The key expired"]
+        answer: 0
+        explain: "Run it, return the result."
+      - q: "Why not call the API from the browser with your key?"
+        options: ["The key would be exposed to anyone", "Browsers can't do HTTP", "It's slower", "It's free"]
+        answer: 0
+        explain: "Proxy through your backend."
+      - q: "`response.usage` tells you..."
+        options: ["Input and output token counts for billing/monitoring", "The user's IP", "The model's weights", "The prompt version"]
+        answer: 0
+        explain: "Track cost per request."
+      - q: "To forward a stream to a web page you commonly use..."
+        options: ["Server-Sent Events or WebSockets", "Email", "FTP", "Cron jobs"]
+        answer: 0
+        explain: "Push chunks as they arrive."
+      - q: "A multimodal model can accept..."
+        options: ["Images and documents alongside text", "Only text", "Only audio files", "Only JSON"]
+        answer: 0
+        explain: "Receipts, screenshots, PDFs."
+      - q: "API keys should be stored..."
+        options: ["In a secrets manager / environment on the server", "In frontend JavaScript", "In the system prompt", "In Git"]
+        answer: 0
+        explain: "Never in code."
+      - q: "`stop_reason == \"refusal\"` should be handled by..."
+        options: ["Showing a graceful message (and optionally a fallback path)", "Crashing", "Retrying forever", "Ignoring it"]
+        answer: 0
+        explain: "Always check stop_reason."
+
+  - slug: tool-use
+    title: "Tool Use (Function Calling)"
+    summary: Why models need tools, defining tools with JSON schemas, the request → tool_use → tool_result loop, the SDK tool runner, parallel calls, errors, and safety rules for tools that take actions.
+    minutes: 19
+    content: |
+      # Tool use (function calling) 🛠️
+
+      ```example
+      **"Where's my order?"** A model can't know that order 1042 shipped this morning — that lives in your database.
+      With **tool use**, the model asks your code to call `get_order_status(order_id="1042")`, reads the result, and
+      answers: "It left our warehouse at 9:14 and should arrive Thursday." The model decides *when* to call; your code
+      decides *what actually happens*.
+      ```
+
+      ```definition
+      **Tool use** (function calling) lets a model request that **your application** run a function. You describe
+      tools with a name, a description and a JSON Schema for the inputs. When useful, the model replies with a
+      `tool_use` block containing arguments; your code executes it and sends back a `tool_result`; the model then
+      continues. The model never runs anything itself.
+      ```
+
+      ```diagram
+      sequenceDiagram
+        participant U as User
+        participant App as Your app
+        participant M as Model
+        participant DB as Orders DB
+        U->>App: Where's order 1042?
+        App->>M: messages + tool definitions
+        M-->>App: tool_use get_order_status(order_id 1042)
+        App->>DB: SELECT status ... WHERE id = 1042
+        DB-->>App: shipped, ETA Thursday
+        App->>M: tool_result (shipped, ETA Thursday)
+        M-->>App: It shipped this morning and arrives Thursday
+        App-->>U: answer
+      ```
+
+      ## The easy way: the SDK's tool runner
+
+      ```python
+      import anthropic
+      from anthropic import beta_tool
+
+      client = anthropic.Anthropic()
+
+      @beta_tool
+      def get_order_status(order_id: str) -> str:
+          """Look up the shipping status of a ShopFlow order.
+
+          Args:
+              order_id: The numeric order ID, e.g. "1042".
+          """
+          order = db.fetch_order(order_id)          # your code, your permission checks
+          return f"{order.status}, ETA {order.eta}" if order else "No such order"
+
+      runner = client.beta.messages.tool_runner(
+          model="claude-opus-5-5",
+          max_tokens=4096,
+          tools=[get_order_status],
+          messages=[{"role": "user", "content": "Where's my order 1042?"}],
+      )
+      for message in runner:                        # loops: model → tool → model … until done
+          print(message.content)
+      ```
+
+      ## What the loop does (manual version)
+
+      ```python
+      messages = [{"role": "user", "content": question}]
+      while True:
+          response = client.messages.create(model="claude-opus-5-5", max_tokens=4096, tools=tools, messages=messages)
+          if response.stop_reason != "tool_use":
+              break                                             # final answer
+          messages.append({"role": "assistant", "content": response.content})
+          results = []
+          for block in response.content:
+              if block.type == "tool_use":
+                  output = run_tool(block.name, block.input)    # validate inputs + permissions first!
+                  results.append({"type": "tool_result", "tool_use_id": block.id, "content": output})
+          messages.append({"role": "user", "content": results}) # all results in ONE user message
+      ```
+
+      ## Designing good tools
+
+      | Do | Why |
+      |---|---|
+      | clear names and **descriptions** saying when to use the tool | the description is the model's only manual |
+      | small, typed input schemas (enums, required fields) | fewer malformed calls; use strict schema validation where available |
+      | return concise, useful results (and clear error text with `is_error`) | the model reasons over what you return |
+      | enforce **permissions in your code** (whose order is this?) | never trust the model to enforce access control |
+      | require **confirmation** for destructive or costly actions (refunds, emails, deletes) | humans stay in control |
+
+      ```warning
+      The model chooses tool **arguments** from text that may include user input or retrieved documents — treat them
+      as untrusted. Validate, authorise, and rate-limit every tool exactly as you would a public API endpoint.
+      ```
+
+      ```check
+      Q: Who executes the SQL query when the model calls get_order_status?
+      - The model, inside the provider's servers
+      * Your application code
+      - The user's browser
+      - Nobody — the model guesses the result
+      > The model only requests; your code runs (and authorises) it.
+      ```
+
+      ```interview
+      **"How does function calling work?"** — "We describe tools with names, descriptions and JSON schemas. The model
+      returns a tool_use block with arguments when it needs one; our code validates and executes it, returns a
+      tool_result, and the model continues until it produces a final answer. Access control, validation and
+      confirmations for side effects live in our code, not in the prompt."
+      ```
+    quiz:
+      - q: "With tool use, who actually executes the function?"
+        options: ["Your application", "The model provider", "The model itself", "The end user"]
+        answer: 0
+        explain: "The model only requests calls."
+      - q: "A tool is described to the model with..."
+        options: ["A name, description and JSON Schema for inputs", "Python source code only", "A URL", "An image"]
+        answer: 0
+        explain: "Schema + docs."
+      - q: "After running a tool, your app sends..."
+        options: ["A tool_result block referencing the tool_use id", "Nothing", "A new system prompt", "An email"]
+        answer: 0
+        explain: "IDs must match."
+      - q: "When the model makes several tool calls in one turn, return the results..."
+        options: ["All together in a single user message", "One per request, spread over turns", "Only the first", "In a system message"]
+        answer: 0
+        explain: "Keeps parallel calls working."
+      - q: "The most important part of a tool definition for the model is..."
+        options: ["A clear description of what it does and when to use it", "The function's line count", "The programming language", "Its author"]
+        answer: 0
+        explain: "It's the model's manual."
+      - q: "Access control for tools (e.g. 'only your own orders') must be enforced..."
+        options: ["In your code", "In the prompt only", "By the model's judgement", "By the user"]
+        answer: 0
+        explain: "Never rely on the model."
+      - q: "A refund tool should..."
+        options: ["Require confirmation and have limits checked in code", "Run automatically for any amount", "Be callable by anonymous users", "Skip logging"]
+        answer: 0
+        explain: "Human in the loop for side effects."
+      - q: "When a tool fails, you should return..."
+        options: ["A tool_result with is_error and a helpful message", "Nothing", "A fake success", "A crash"]
+        answer: 0
+        explain: "Let the model recover."
+      - q: "The SDK tool runner..."
+        options: ["Automates the call → execute → return loop for tools you define", "Runs tools on the provider's servers", "Removes the need for tools", "Is a database"]
+        answer: 0
+        explain: "Less boilerplate."
+      - q: "Tool arguments generated by the model should be treated as..."
+        options: ["Untrusted input — validate and authorise them", "Always safe", "Encrypted", "Read-only"]
+        answer: 0
+        explain: "They can be influenced by injected text."
+
+  - slug: conversations-memory
+    title: "Conversation State, Memory & Context Management"
+    summary: Storing chat history, trimming and summarising long conversations, long-term memory (profiles, facts, vector memory), server-side compaction and context editing, and what not to remember.
+    minutes: 15
+    content: |
+      # Conversation state & memory 🧠💾
+
+      ```example
+      **The assistant that forgot your name — and the one that remembered too much.** One team's chatbot forgets
+      everything after 20 messages because history is cut off blindly. Another stores every message forever and
+      injects it into every prompt — costs climb, answers slow down, and it cheerfully repeats a customer's old address
+      after they moved. Good memory is deliberate: what to keep, for how long, and when to send it.
+      ```
+
+      ## Three kinds of memory
+
+      | Kind | Lives in | Example |
+      |---|---|---|
+      | **Working memory** | the current context window | this conversation's messages |
+      | **Session/history** | your database | past chats a user can reopen |
+      | **Long-term memory** | profile fields, a notes store or a vector index | "prefers vegetarian recipes", "works in Berlin office" |
+
+      ## Keeping long conversations in budget
+
+      ```steps
+      ## Trim
+      Keep the system prompt and the last N turns; drop the oldest.
+      ## Summarise
+      Replace old turns with a running summary ("So far: user is planning a 5-day Japan trip, budget €2k…").
+      ## Compact server-side
+      Some APIs offer automatic compaction or context editing that summarises or clears old content (e.g. old tool results) for you.
+      ## Retrieve, don't resend
+      Store facts and documents elsewhere and fetch only what's relevant per turn (Module 4).
+      ```
+
+      ```python
+      def build_messages(history, user_msg, summary=None, keep_last=10):
+          recent = history[-keep_last:]
+          prefix = [{"role": "user", "content": f"<conversation_summary>{summary}</conversation_summary>"},
+                    {"role": "assistant", "content": "Understood."}] if summary else []
+          return prefix + recent + [{"role": "user", "content": user_msg}]
+      ```
+
+      ## Long-term memory done carefully
+
+      - Extract **durable facts** ("dietary preference: vegetarian") rather than storing raw transcripts.
+      - Let users **see, edit and delete** what's remembered; respect data-retention and privacy law (GDPR "right to be
+        forgotten").
+      - Timestamp memories and prefer recent ones; outdated facts cause confident wrong answers.
+      - Never store secrets, payment data or sensitive categories without a clear reason and consent.
+
+      ```check
+      Q: A support chat reaches 200 turns and requests get slow and expensive. Best first fix?
+      - Send all 200 turns every time
+      * Keep recent turns plus a running summary (or use server-side compaction)
+      - Start a new account
+      - Increase max_tokens
+      > Bound the context deliberately.
+      ```
+    quiz:
+      - q: "Working memory of an LLM is..."
+        options: ["Whatever is in the current context window", "Its training data", "A hard drive", "The user's browser"]
+        answer: 0
+        explain: "Per-request context."
+      - q: "Blindly truncating old messages can cause..."
+        options: ["The assistant to forget important facts from earlier", "Lower accuracy only for images", "Faster typing", "Nothing"]
+        answer: 0
+        explain: "Summarise instead."
+      - q: "A running summary helps by..."
+        options: ["Keeping key facts while dropping verbose old turns", "Increasing cost", "Removing the system prompt", "Encrypting messages"]
+        answer: 0
+        explain: "Compress history."
+      - q: "Server-side compaction or context editing..."
+        options: ["Summarises or clears old context automatically when conversations grow long", "Deletes the user", "Trains the model", "Disables tools"]
+        answer: 0
+        explain: "Provider-managed context control."
+      - q: "Long-term memory is best stored as..."
+        options: ["Durable, timestamped facts the user can view and delete", "Every raw transcript forever", "Inside the model's weights", "In cookies only"]
+        answer: 0
+        explain: "Deliberate and transparent."
+      - q: "Why timestamp memories?"
+        options: ["Outdated facts cause confident wrong answers; prefer recent ones", "For billing", "Timestamps improve tokenization", "It's required by HTTP"]
+        answer: 0
+        explain: "Freshness."
+      - q: "Privacy law may require that users can..."
+        options: ["See and delete what the assistant remembers", "Never log in", "Edit the model", "Disable HTTPS"]
+        answer: 0
+        explain: "Right to erasure."
+      - q: "Instead of resending all documents each turn, you can..."
+        options: ["Retrieve only the relevant pieces per turn", "Send them twice", "Remove the documents", "Use a bigger model"]
+        answer: 0
+        explain: "RAG."
+      - q: "Storing payment card numbers in chatbot memory is..."
+        options: ["A bad idea without a strong reason, consent and protection", "Recommended", "Required", "Harmless"]
+        answer: 0
+        explain: "Minimise sensitive data."
+      - q: "Session history (past chats a user can reopen) lives in..."
+        options: ["Your database", "The model", "The provider automatically", "DNS"]
+        answer: 0
+        explain: "Your app owns it."
+
+  - slug: production-reliability
+    title: "Latency, Cost & Reliability in Production"
+    summary: Prompt caching, batch processing, choosing model and effort per route, retries with backoff, rate limits, timeouts, fallbacks and graceful degradation, idempotency, and a cost dashboard.
+    minutes: 18
+    content: |
+      # Latency, cost & reliability 🚦
+
+      ```example
+      **Launch day 429s.** A new AI feature goes viral. Requests jump 30×, the provider starts returning **429 Too Many
+      Requests**, the app has no retries, and users see raw error pages. The fix list is boring and essential:
+      retries with backoff, timeouts, queueing, caching, a fallback model and a friendly degraded mode.
+      ```
+
+      ## Make it cheaper and faster
+
+      | Lever | What it does |
+      |---|---|
+      | **Prompt caching** | repeated prefixes (system prompt, documents, tool definitions) are read from cache at a fraction of the price and faster |
+      | **Right-size per route** | small/fast model or low effort for simple routes; big model only where evals show it's needed |
+      | **Shorter outputs** | ask for exactly the length you need — output tokens are the expensive ones |
+      | **Batch API** | non-urgent bulk jobs run asynchronously at a large discount (typically about half price) |
+      | **Response caching** | identical questions (FAQ) can reuse a stored answer |
+      | **Streaming** | lower *perceived* latency |
+
+      ```python
+      # Prompt caching: mark the stable prefix (here: a long policy document)
+      response = client.messages.create(
+          model="claude-opus-5-5",
+          max_tokens=1024,
+          system=[{"type": "text", "text": LONG_POLICY_TEXT, "cache_control": {"type": "ephemeral"}}],
+          messages=[{"role": "user", "content": question}],
+      )
+      print(response.usage.cache_read_input_tokens)     # > 0 on later calls = cache hit
+
+      # Batch: 10,000 product descriptions overnight
+      batch = client.messages.batches.create(requests=[
+          {"custom_id": f"product-{p.id}",
+           "params": {"model": "claude-opus-5-5", "max_tokens": 512,
+                      "messages": [{"role": "user", "content": describe_prompt(p)}]}}
+          for p in products
+      ])
+      # later: poll client.messages.batches.retrieve(batch.id) until processing_status == "ended",
+      # then iterate client.messages.batches.results(batch.id) and match results by custom_id
+      ```
+
+      ## Make it reliable
+
+      ```steps
+      ## Timeouts
+      Set them deliberately; stream long outputs so they don't hit HTTP timeouts.
+      ## Retries with exponential backoff
+      Retry 429, 5xx and network errors (official SDKs do a few retries by default); never retry 400s blindly.
+      ## Respect rate limits
+      Queue and smooth bursts; read retry-after headers; request higher limits ahead of launches.
+      ## Fallbacks
+      A second model or provider for outages; a cached or rule-based answer; or a polite "try again in a minute".
+      ## Idempotency for actions
+      If a tool sends an email or charges money, make retries safe (idempotency keys) so a retry doesn't do it twice.
+      ## Observe
+      Log latency, tokens, cost, errors and stop reasons per route and prompt version (Module 6).
+      ```
+
+      ```chart
+      {"type": "bar", "title": "Illustrative monthly cost of the same feature (relative)", "x": ["Big model, no caching", "+ prompt caching", "+ small model for easy routes", "+ batch for nightly jobs"], "xLabel": "optimization", "yLabel": "relative cost", "series": [{"name": "cost", "data": [100, 55, 30, 24]}]}
+      ```
+
+      ```check
+      Q: Rewriting 50,000 product descriptions by Monday morning — no user is waiting. Best approach?
+      - 50,000 real-time requests as fast as possible
+      * The Batch API (asynchronous, discounted), matching results by custom_id
+      - One giant prompt with all products
+      - Do it by hand
+      > Non-urgent bulk work fits batches.
+      ```
+
+      ```interview
+      **"How would you cut an LLM feature's cost by half without hurting quality?"** — "Measure first: tokens and cost
+      per route. Then the free wins — prompt caching for stable prefixes, trimming context, shorter outputs, batch for
+      offline jobs — and only then trade-offs like smaller models or lower effort on routes where the evaluation set
+      shows quality holds. Judge cost per completed task, not per request."
+      ```
+    quiz:
+      - q: "Prompt caching saves money when..."
+        options: ["Requests share a long, identical prefix (system prompt, documents, tools)", "Every request is completely different", "Outputs are long", "You use streaming"]
+        answer: 0
+        explain: "Prefix reuse."
+      - q: "`cache_read_input_tokens > 0` tells you..."
+        options: ["Part of the input was served from cache", "The request failed", "Output was cached", "The key is invalid"]
+        answer: 0
+        explain: "Cache hit."
+      - q: "The Batch API is ideal for..."
+        options: ["Large non-urgent jobs at a discount", "Live chat", "Real-time voice", "Login pages"]
+        answer: 0
+        explain: "Asynchronous processing."
+      - q: "Batch results should be matched by..."
+        options: ["custom_id", "Position in the list", "Timestamp", "Token count"]
+        answer: 0
+        explain: "Results can arrive in any order."
+      - q: "A 429 response means..."
+        options: ["Rate limited — back off and retry", "Bad request — fix it", "Success", "Unauthorised"]
+        answer: 0
+        explain: "Too many requests."
+      - q: "Which errors are generally safe to retry?"
+        options: ["429, 5xx and network errors", "400 validation errors", "401 unauthorised", "404 not found"]
+        answer: 0
+        explain: "Transient failures."
+      - q: "Idempotency keys on action tools prevent..."
+        options: ["Retries from performing an action (charge, email) twice", "Rate limits", "Hallucinations", "Caching"]
+        answer: 0
+        explain: "Safe retries."
+      - q: "A graceful fallback during a provider outage could be..."
+        options: ["A second model/provider or a friendly 'try again' message", "A raw stack trace", "Silently dropping requests", "Retrying forever"]
+        answer: 0
+        explain: "Degrade gracefully."
+      - q: "Output tokens are usually the expensive part, so..."
+        options: ["Ask for exactly the length you need", "Always request maximum length", "Never use system prompts", "Disable streaming"]
+        answer: 0
+        explain: "Concise outputs save money."
+      - q: "Cost should ideally be judged per..."
+        options: ["Completed task (including retries and extra turns)", "Request only", "Character typed", "Month only"]
+        answer: 0
+        explain: "Cheap requests that need retries aren't cheap."
+
+test:
+  title: "Module 3 test: Scaling TravelMate"
+  summary: 15 questions about taking a travel-planning assistant from prototype to production — APIs, tools, memory, cost and reliability.
+  pass_mark: 70
+  intro: |
+    **TravelMate** is a trip-planning chatbot. The prototype:
+
+    - The **mobile app calls the LLM API directly** with an API key bundled in the app.
+    - Users wait ~15 seconds staring at a spinner before the full itinerary appears.
+    - To check live flight prices, the model is told "use your knowledge of current flight prices".
+    - A `book_flight(flight_id, card_token)` tool exists and runs immediately whenever the model calls it.
+    - Chats keep every message forever and send all of it on every turn; long chats cost 10× more than short ones.
+    - The same 8,000-token system prompt (rules + destination guide) is sent with every request.
+    - Each night, 30,000 hotel descriptions are rewritten one by one in real time.
+    - On the last holiday weekend, the provider returned **429** errors and users saw raw error pages.
+  questions:
+    - q: "What's the most urgent security problem?"
+      options: ["The API key is bundled in the mobile app — anyone can extract it; route calls through the backend", "The system prompt is long", "Users wait 15 seconds", "Hotel descriptions"]
+      answer: 0
+      explain: "Keys live server-side only."
+    - q: "How do you fix the 15-second spinner without changing the model?"
+      options: ["Stream the response so text appears as it's generated", "Add a longer spinner", "Raise max_tokens", "Use batch"]
+      answer: 0
+      explain: "Time to first token."
+    - q: "How should TravelMate get current flight prices?"
+      options: ["A tool that queries the flights API; the model calls it and uses the result", "Rely on the model's training data", "Raise effort", "Ask users to paste prices"]
+      answer: 0
+      explain: "Models don't know live data."
+    - q: "When the model calls the flight-search tool, who calls the flights API?"
+      options: ["TravelMate's backend code", "The model provider", "The user's phone directly", "Nobody"]
+      answer: 0
+      explain: "Your code executes tools."
+    - q: "What's wrong with `book_flight` running immediately?"
+      options: ["Bookings spend money — require explicit user confirmation, validate inputs and enforce limits in code", "Nothing", "It's too slow", "It uses too many tokens"]
+      answer: 0
+      explain: "Human in the loop for side effects."
+    - q: "If a `book_flight` request times out and is retried, what prevents double bookings?"
+      options: ["An idempotency key for the booking", "Higher temperature", "A bigger model", "Streaming"]
+      answer: 0
+      explain: "Safe retries."
+    - q: "The flights API returns an error. What should the tool return to the model?"
+      options: ["A tool_result with is_error and a short explanation", "A made-up price", "Nothing", "The full stack trace to the user"]
+      answer: 0
+      explain: "Let the model recover gracefully."
+    - q: "How should long chats be kept affordable?"
+      options: ["Recent turns plus a running summary (or server-side compaction); retrieve old details only when needed", "Send everything forever", "Delete chats after 3 turns", "Use the biggest model"]
+      answer: 0
+      explain: "Bound context."
+    - q: "The same 8,000-token prefix goes out with every request. Use…"
+      options: ["Prompt caching on the stable system prompt", "Batch API", "Higher temperature", "A shorter model name"]
+      answer: 0
+      explain: "Cached prefix reads are cheaper and faster."
+    - q: "How should the nightly 30,000 hotel rewrites run?"
+      options: ["Through the Batch API, matching results by custom_id", "30,000 sequential real-time calls", "One prompt with all hotels", "On users' phones"]
+      answer: 0
+      explain: "Discounted asynchronous processing."
+    - q: "What should the backend do on a 429 response?"
+      options: ["Retry with exponential backoff (respecting retry-after) and queue bursts", "Show the raw error", "Retry instantly in a tight loop", "Give up silently"]
+      answer: 0
+      explain: "Rate-limit handling."
+    - q: "If the provider is fully down during peak season, a good fallback is..."
+      options: ["A secondary model/provider or a friendly degraded mode", "Crash the app", "Show HTML error pages", "Disable logins"]
+      answer: 0
+      explain: "Graceful degradation."
+    - q: "Simple questions like 'What's the time difference to Tokyo?' should use..."
+      options: ["A smaller/faster model or lower effort (if evals pass) — or a plain tool", "The largest model at max effort", "Batch API", "No model ever"]
+      answer: 0
+      explain: "Right-size per route."
+    - q: "To answer 'which change saved money?', TravelMate needs..."
+      options: ["Per-route logging of tokens, cache hits, latency and cost by prompt version", "A bigger budget", "Fewer users", "Screenshots"]
+      answer: 0
+      explain: "Observability."
+    - q: "A user uploads a photo of their passport page to check visa needs. Which statement is right?"
+      options: ["A multimodal model can read it, but sensitive data must be minimised, protected and not stored in memory without consent", "Images can't be sent to LLMs", "Store it in long-term memory by default", "Put it in the system prompt"]
+      answer: 0
+      explain: "Capability with care."

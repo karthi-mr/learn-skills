@@ -19,7 +19,7 @@ from .. import review as daily_review
 from ..glossary import glossary as build_glossary
 from ..search import search as search_lessons
 from ..grader.service import SubmissionError, compile_react, grade, run_playground, run_python, run_shell, run_typescript
-from ..models import Certificate, LessonNote, ProblemProgress, ProjectSkip, ProjectSubmission, QuizAttempt, TopicPin, User
+from ..models import Certificate, LessonNote, TopicViewMode, ProblemProgress, ProjectSkip, ProjectSubmission, QuizAttempt, TopicPin, User
 from .. import attempts
 from ..attempts import EXAM_PASS_MARK, EXAM_SECONDS_PER_QUESTION, EXAM_SLUG, TEST_SLUG
 from ..progress import all_progress, load_activity, quiz_passed, test_passed, topic_progress
@@ -56,6 +56,16 @@ def _section(module: Module, slug: str) -> Section:
 
 def _module_progress(progress: dict, module_slug: str) -> dict:
     return next(m for m in progress["modules"] if m["slug"] == module_slug)
+
+
+VIEW_MODE_BLOCKED = ("View mode is on for this topic — lessons are read-only and quizzes, tests and projects are "
+                     "paused. Turn view mode off on the topic page to take them.")
+
+
+def _block_if_viewing(db: Session, user: User, topic_slug: str) -> None:
+    """Quizzes, module tests, project submissions and the final exam are closed while a topic is in view mode."""
+    if db.scalar(select(TopicViewMode.id).where(TopicViewMode.user_id == user.id, TopicViewMode.topic_slug == topic_slug)):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, VIEW_MODE_BLOCKED)
 
 
 def _require_section_unlocked(mp: dict, section_slug: str) -> dict:
@@ -99,6 +109,25 @@ class PinToggle(BaseModel):
     pinned: bool
 
 
+class ViewModeToggle(BaseModel):
+    enabled: bool
+
+
+@router.put("/topics/{topic_slug}/view-mode")
+def set_view_mode(topic_slug: str, body: ViewModeToggle, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """View mode: read every lesson of the topic (even in locked modules) while quizzes, module tests, projects and
+    the final exam stay closed. Progress isn't changed — switching it off returns to the normal path."""
+    _topic(topic_slug)
+    existing = db.scalar(select(TopicViewMode).where(TopicViewMode.user_id == user.id, TopicViewMode.topic_slug == topic_slug))
+    if body.enabled and existing is None:
+        db.add(TopicViewMode(user_id=user.id, topic_slug=topic_slug))
+        db.commit()
+    elif not body.enabled and existing is not None:
+        db.delete(existing)
+        db.commit()
+    return {"slug": topic_slug, "view_mode": body.enabled}
+
+
 @router.put("/topics/{topic_slug}/pin")
 def set_topic_pin(topic_slug: str, body: PinToggle, db: DB, user: CurrentUser) -> dict[str, Any]:
     """Pin or unpin a topic on the learner's dashboard."""
@@ -133,6 +162,7 @@ def get_module(topic_slug: str, module_slug: str, db: DB, user: CurrentUser) -> 
         "previous": {"slug": previous["slug"], "title": previous["title"], "index": previous["index"], "percent": previous["percent"]} if previous else None,
         "topic": {"slug": topic.slug, "title": topic.title, "gradient": topic.gradient},
         "modules_total": len(topic.modules),
+        "view_mode": progress["view_mode"],
     }
 
 
@@ -141,10 +171,15 @@ def get_section(topic_slug: str, module_slug: str, section_slug: str, db: DB, us
     topic = _topic(topic_slug)
     module = _module(topic, module_slug)
     section = _section(module, section_slug)
-    mp = _module_progress(topic_progress(db, user, topic), module_slug)
-    sp = _require_section_unlocked(mp, section_slug)
+    progress = topic_progress(db, user, topic)
+    mp = _module_progress(progress, module_slug)
+    if progress["view_mode"]:           # view mode: every lesson is readable, even in locked modules
+        sp = next(s for s in mp["sections"] if s["slug"] == section_slug)
+    else:
+        sp = _require_section_unlocked(mp, section_slug)
     idx = [s.slug for s in module.sections].index(section_slug)
     return {
+        "view_mode": progress["view_mode"],
         "topic": {"slug": topic.slug, "title": topic.title},
         "module": {"slug": module.slug, "title": module.title, "color": module.color, "index": mp["index"]},
         "section": {"slug": section.slug, "title": section.title, "summary": section.summary, "minutes": section.minutes,
@@ -163,6 +198,7 @@ def get_section(topic_slug: str, module_slug: str, section_slug: str, db: DB, us
 # ---------------------------------------------------------------- quiz
 @router.get("/topics/{topic_slug}/modules/{module_slug}/sections/{section_slug}/quiz")
 def get_quiz(topic_slug: str, module_slug: str, section_slug: str, db: DB, user: CurrentUser) -> dict[str, Any]:
+    _block_if_viewing(db, user, topic_slug)
     topic = _topic(topic_slug)
     module = _module(topic, module_slug)
     section = _section(module, section_slug)
@@ -185,6 +221,7 @@ class QuizSubmission(BaseModel):
 
 @router.post("/topics/{topic_slug}/modules/{module_slug}/sections/{section_slug}/quiz")
 def submit_quiz(topic_slug: str, module_slug: str, section_slug: str, body: QuizSubmission, db: DB, user: CurrentUser) -> dict[str, Any]:
+    _block_if_viewing(db, user, topic_slug)
     topic = _topic(topic_slug)
     module = _module(topic, module_slug)
     section = _section(module, section_slug)
@@ -229,6 +266,7 @@ def _test_module(topic_slug: str, module_slug: str) -> tuple[Topic, Module]:
 
 @router.get("/topics/{topic_slug}/modules/{module_slug}/test")
 def get_module_test(topic_slug: str, module_slug: str, db: DB, user: CurrentUser) -> dict[str, Any]:
+    _block_if_viewing(db, user, topic_slug)
     topic, module = _test_module(topic_slug, module_slug)
     mp = _module_progress(topic_progress(db, user, topic), module_slug)
     if not mp["test"]["unlocked"]:
@@ -249,6 +287,7 @@ def get_module_test(topic_slug: str, module_slug: str, db: DB, user: CurrentUser
 
 @router.post("/topics/{topic_slug}/modules/{module_slug}/test")
 def submit_module_test(topic_slug: str, module_slug: str, body: QuizSubmission, db: DB, user: CurrentUser) -> dict[str, Any]:
+    _block_if_viewing(db, user, topic_slug)
     topic, module = _test_module(topic_slug, module_slug)
     mp_before = _module_progress(topic_progress(db, user, topic), module_slug)
     if not mp_before["test"]["unlocked"]:
@@ -297,6 +336,7 @@ EXAM_INTRO = (
 @router.get("/topics/{topic_slug}/exam")
 def get_exam(topic_slug: str, db: DB, user: CurrentUser, timed: bool = False) -> dict[str, Any]:
     """A fresh exam paper. `timed=true` starts a clock (90 s per question); the server checks it on submit."""
+    _block_if_viewing(db, user, topic_slug)
     topic = _topic(topic_slug)
     exam = topic_progress(db, user, topic)["exam"]
     if not exam["unlocked"]:
@@ -370,6 +410,7 @@ def _certificate_out(c: Certificate) -> dict[str, Any]:
 
 @router.post("/topics/{topic_slug}/exam")
 def submit_exam(topic_slug: str, body: QuizSubmission, db: DB, user: CurrentUser) -> dict[str, Any]:
+    _block_if_viewing(db, user, topic_slug)
     topic = _topic(topic_slug)
     before = topic_progress(db, user, topic)
     if not before["exam"]["unlocked"]:
@@ -493,6 +534,7 @@ def get_project(topic_slug: str, module_slug: str, db: DB, user: CurrentUser) ->
 
 @router.post("/topics/{topic_slug}/modules/{module_slug}/project/submit")
 def submit_project(topic_slug: str, module_slug: str, db: DB, user: CurrentUser, file: Annotated[UploadFile, File()]) -> dict[str, Any]:
+    _block_if_viewing(db, user, topic_slug)
     topic = _topic(topic_slug)
     module = _project_module(topic, module_slug)
     mp = _module_progress(topic_progress(db, user, topic), module_slug)
@@ -532,6 +574,7 @@ def submit_project(topic_slug: str, module_slug: str, db: DB, user: CurrentUser,
 def skip_project(topic_slug: str, module_slug: str, db: DB, user: CurrentUser) -> dict[str, Any]:
     """Do this module's project later: once every quiz is passed, the next module unlocks without it.
     The project stays open — passing it later completes the module and clears the deferral."""
+    _block_if_viewing(db, user, topic_slug)
     topic = _topic(topic_slug)
     module = _project_module(topic, module_slug)
     mp = _module_progress(topic_progress(db, user, topic), module_slug)

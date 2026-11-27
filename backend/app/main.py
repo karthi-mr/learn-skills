@@ -53,7 +53,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=f"{settings.app_name} API",
-    version="1.0.21",
+    version="1.0.23",
     lifespan=lifespan,
     docs_url="/api/docs",
     redoc_url="/api/redoc",

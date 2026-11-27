@@ -45,6 +45,7 @@ cd ../frontend && npm install && npm run dev    # http://localhost:5173
 | Module N+1 unlocks after module N is complete — **or** once all of module N's quizzes are passed and its project is **skipped for now** | same |
 | **Skip project for now**: available on every topic's project page once all section quizzes pass (`POST …/project/skip`). The project is marked *deferred* (roadmap badge, Insights reminder) and stays open; passing it later completes the module. Deferred projects don't count as completed, so the topic isn't mastered until they're done | `progress.py`, `project_skips` table |
 | Quiz answers never reach the browser before you submit | `routers/learn.py` |
+| **View mode (per topic):** a switch on the topic page and an 👁 button on each card in the Topics tab. While it's on, every lesson in every module of that topic can be read (even locked modules), and section quizzes, module tests, project submissions/skips and the final exam are **blocked by the server** (403). Project briefs stay readable. Turning it off returns to the normal path; progress is never changed | `topic_view_modes` table, `PUT /api/topics/{t}/view-mode` |
 | **Fresh retakes:** every attempt shuffles the question order and each question's options. A module test draws **10 of its 15 scenario questions + 5 from the module's lesson quizzes** (spread across sections), so a retake is a different paper. What was served is signed into an `attempt` token sent back with the answers and graded server-side; stored answers are mapped back to the authored positions so Insights' "most missed" stays accurate | `backend/app/attempts.py` |
 | **Final exam:** each topic ends with a 30-question exam drawn evenly from every module (lesson quizzes + module-test questions). It unlocks when every module is cleared; pass with 70% | `attempts.py`, `routers/learn.py` |
 | **Timed final exam (optional):** 90 seconds per question (45 min for 30). The clock starts when the exam opens and the page submits itself at zero; the server checks the time too (30 s grace). A late submission is still graded but counts as untimed. Passing in timed mode puts a *“passed in timed mode”* badge on the certificate, and a better retake later updates the certificate | `attempts.py`, `routers/learn.py` |
@@ -359,6 +360,26 @@ Real-world stories include the leaked-key crypto-mining bill, the 2017 S3 and Oc
 Capital One, public-bucket leaks, the surprise NAT Gateway bill and Netflix's Chaos Monkey. It covers the AWS Cloud
 Practitioner exam and gives a head start on Solutions Architect – Associate. Prices change, so lessons give
 relative comparisons ("up to ~90% off") rather than exact figures.
+
+## 🤖 The AI & LLM Engineering course
+
+A short course: 6 modules · 24 sections · 240 quiz questions · **6 module tests** (90 scenario questions) — no
+projects and no playground (no API key needed to learn).
+
+| # | Module | Sections | Module test (15 questions on a scenario) |
+|---|---|---|---|
+| 1 | How LLMs Work | next-token prediction, transformers & training (pre-training, instruction tuning, RLHF), tokens/context/cost, sampling & reasoning effort, hallucinations & choosing a model | Launching AskHR |
+| 2 | Prompt Engineering & Structured Outputs | anatomy of a good prompt, few-shot/XML structure/chaining, structured JSON with schemas + Pydantic, managing prompts like code (versioning, caching-friendly order) | Fixing InvoiceBot |
+| 3 | Building LLM Applications | Messages API & streaming, tool use and the agent loop, conversation state & memory, caching/batching/retries/rate limits/fallbacks | Scaling TravelMate |
+| 4 | Retrieval-Augmented Generation | embeddings & semantic search, chunking/metadata/pgvector, hybrid search/reranking/query rewriting, grounding, citations & RAG evaluation | The DocsBot Rescue |
+| 5 | Agents, MCP, Fine-Tuning & Open Models | agents vs workflows, workflow patterns & MCP, guardrails/budgets/human approval, fine-tuning vs RAG, LoRA, distillation, self-hosting & quantization | Designing OpsPilot |
+| 6 | Evaluation, Safety & LLMOps | eval sets, code graders & LLM judges, prompt injection & the OWASP LLM Top 10, privacy/fairness/EU AI Act, tracing, cost, model upgrades, incidents, launch checklist | Launch Review for ShopAssist |
+
+Real-world stories include *Mata v. Avianca*'s invented court cases, the Air Canada chatbot ruling, the $1 SUV
+chatbot, the Bing "Sydney" prompt leak, Samsung's leaked source code, the "glue on pizza" AI answer and a parcel
+company's swearing support bot. Code examples use Python with the Anthropic SDK (`claude-opus-5-5`,
+`messages.parse`, the tool runner, prompt caching, batches) plus `sentence-transformers` and pgvector for RAG; the
+ideas apply to any provider or open model. Prices change, so cost comparisons are relative.
 
 ## 🏗️ The System Design course
 

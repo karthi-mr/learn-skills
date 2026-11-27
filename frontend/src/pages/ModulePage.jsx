@@ -37,7 +37,17 @@ export default function ModulePage() {
         <ProgressRing percent={data.percent} size={120} stroke={10} color={data.color} sub="module" />
       </section>
 
-      {data.locked && (
+      {data.view_mode && (
+        <div className="preview-banner card view-mode-banner" role="note">
+          <div className="empty-icon"><Eye size={22} /></div>
+          <div className="grow">
+            <h2>View mode — read every lesson</h2>
+            <p className="muted">All lessons in this topic are open to read. Quizzes, the module {data.test ? 'test' : 'project'} and the final exam are paused until you turn view mode off on the <Link to={`/learn/${topic}`}>topic page</Link>. Your progress is kept.</p>
+          </div>
+        </div>
+      )}
+
+      {data.locked && !data.view_mode && (
         <div className="preview-banner card" role="note">
           <div className="empty-icon locked"><Eye size={22} /></div>
           <div className="grow">
@@ -74,7 +84,12 @@ export default function ModulePage() {
                     {s.attempts > 0 && <span className="muted">{s.attempts} attempt{s.attempts > 1 ? 's' : ''}</span>}
                   </div>
                 </div>
-                {s.unlocked ? (
+                {data.view_mode ? (
+                  <div className="section-actions">
+                    <Link className="btn btn-ghost btn-sm" to={`/learn/${topic}/${module}/${s.slug}`}><Eye size={14} /> Read</Link>
+                    <span className="muted small lock-note">Quiz paused</span>
+                  </div>
+                ) : s.unlocked ? (
                   <div className="section-actions">
                     <Link className="btn btn-ghost btn-sm" to={`/learn/${topic}/${module}/${s.slug}`}><BookOpen size={14} /> {s.passed ? 'Review' : 'Learn'}</Link>
                     <Link className="btn btn-primary btn-sm" to={`/learn/${topic}/${module}/${s.slug}/quiz`}>
@@ -105,7 +120,9 @@ export default function ModulePage() {
                     </div>
                   </div>
                 )}
-                {data.test.unlocked ? (
+                {data.view_mode ? (
+                  <div className="road-locked"><Eye size={14} /> Paused in view mode</div>
+                ) : data.test.unlocked ? (
                   <Link className="btn btn-primary" to={`/learn/${topic}/${module}/test`}>
                     {data.test.passed ? 'Retake the test' : data.test.attempts ? 'Try the test again' : 'Take the module test'} <ArrowRight size={16} />
                   </Link>
@@ -130,7 +147,12 @@ export default function ModulePage() {
               </div>
             )}
             {p.skipped && <div className="skip-box deferred small">You chose to do this project later — the next module is unlocked. Come back any time.</div>}
-            {p.unlocked ? (
+            {data.view_mode ? (
+              <>
+                <div className="road-locked"><Eye size={14} /> Submissions paused in view mode</div>
+                <Link className="btn btn-ghost btn-sm" to={`/learn/${topic}/${module}/project`}><Eye size={14} /> Read the brief &amp; rubric</Link>
+              </>
+            ) : p.unlocked ? (
               <Link className="btn btn-primary" to={`/learn/${topic}/${module}/project`}>
                 {p.skipped ? 'Do the project now' : p.best_score != null ? 'Open project' : 'Start the project'} <ArrowRight size={16} />
               </Link>
