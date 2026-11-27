@@ -687,24 +687,26 @@ Review the generated file in `backend/migrations/versions/`. CI runs `alembic ch
 A red ❌ on the commit (or the badge at the top) means: don't run `./scripts/publish.sh` yet. Open the
 failing job on GitHub's **Actions** tab to see which test broke.
 
-## 🐳 Sharing via Docker Hub (private repo)
+## 🐳 Sharing with others (Docker Hub)
 
 **Full step-by-step guide (your side and theirs, plus disk/memory numbers): [SHARING.md](SHARING.md).**
 
-Both images go into **one** private repository (fits the free plan) as tags
+Both images go into **one** Docker Hub repository, `karthi222/skillforge` (currently **public**), as tags
 `backend-<version>`, `frontend-<version>` and `backend-latest`, `frontend-latest`.
 
 ```bash
-docker login                                   # once
-./scripts/publish.sh <dockerhub-user>/skillforge   # first time; afterwards just ./scripts/publish.sh
+docker login -u karthi222                      # once, with a Read & Write access token
+./scripts/publish.sh                           # builds amd64 + arm64 and pushes the current version
 ```
 
 The script reads the version from `frontend/package.json` (must match `backend/app/main.py`),
 refuses to overwrite a version that's already published (`--force` to override), and builds for
 `linux/amd64` + `linux/arm64`. `--dry-run` prints the commands; `--local` builds without pushing.
 
-Send people the `share/` folder (`docker-compose.yml`, `.env.example`, `README.md`). They run
-`docker compose up -d`, and update with `docker compose pull && docker compose up -d`.
+Send people `skillforge-share.zip` (made from the `share/` folder: `README.md`, `docker-compose.yml`,
+`.env.example`). They set two secrets in `.env`, run `docker compose up -d`, and update with
+`docker compose pull && docker compose up -d`. Upgrading an old install (tested from 1.0.4) migrates its
+database automatically.
 
 ## 🛡️ Security model
 

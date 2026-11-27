@@ -1,76 +1,90 @@
 # SkillForge — how to run it
 
-You only need **Docker Desktop** (Windows/macOS) or Docker Engine with the compose plugin (Linux),
-and access to the private Docker Hub repository (the owner adds you as a collaborator).
+SkillForge is an interactive learning platform: courses on Python, FastAPI, DSA, React, TypeScript, Linux,
+Git & CI/CD, Excel, Docker & Kubernetes, Networking & Security, SQL & PostgreSQL, AWS, AI & LLM engineering and
+system design — with quizzes, auto-graded projects, module tests, final exams and certificates.
 
-## What it needs
+It runs entirely on **your own computer** with Docker. Your account and progress stay on your machine; nothing is
+sent to the person who shared it with you.
+
+## What you need
 
 | | |
 |---|---|
-| Download (first time) | ≈ 0.4 GB |
-| Disk space | ≈ 2 GB for the app + a few MB for your progress |
-| Memory | ≈ 125 MB idle, ≈ 300 MB while you use it — any computer with 4 GB RAM works (8 GB comfortable) |
-| Updates | usually tens of MB each; `docker image prune` removes old versions |
-| Docker | Docker Desktop on Windows 10/11 (uses WSL 2) or macOS; Docker Engine + compose on Linux |
+| Software | **Docker Desktop** (Windows 10/11 or macOS) or Docker Engine + the compose plugin (Linux) — <https://docs.docker.com/get-docker/> |
+| Download (first start) | ≈ 0.5 GB |
+| Disk space | ≈ 2.5 GB |
+| Memory | ≈ 200 MB idle, up to ≈ 500 MB while a project is graded — any computer with 4 GB RAM works (8 GB is comfortable) |
+| Browser | any current Chrome, Edge, Firefox or Safari |
+| Docker Hub account | **not needed** — the images are public |
 
-Your accounts and progress stay on **your** computer — nothing is sent back to the owner.
+## First start (about 10 minutes, mostly downloading)
 
-## First time
+1. **Install Docker Desktop** and start it. Wait until it says *Docker Desktop is running*.
+   (Windows: the installer sets up WSL 2 — accept and restart if asked.)
+2. **Unzip** this folder somewhere permanent, e.g. `Documents/skillforge`.
+3. **Create your settings file** in that folder:
+   - copy `.env.example` to `.env`
+   - open `.env` in a text editor and replace the two placeholder secrets (`POSTGRES_PASSWORD`, `JWT_SECRET`)
+     with long random text. To generate one, run this in a terminal (works on every OS with Docker):
 
-1. Put `docker-compose.yml` and `.env.example` from this folder into an empty folder, e.g. `skillforge`.
-2. In that folder, copy `.env.example` to `.env` and edit it (on Windows, hidden files may not show in
-   Explorer — use *View → Show → Hidden items*, or in a terminal `copy .env.example .env` then `notepad .env`):
-   - `SKILLFORGE_REPO` — the repository name you were given (e.g. `ana/skillforge`)
-   - `POSTGRES_PASSWORD` and `JWT_SECRET` — two different long random strings
-     (the command to generate one is in the file)
-3. Open a terminal in that folder (Windows: right-click the folder → *Open in Terminal*; macOS:
-   right-click → *New Terminal at Folder*) and sign in to Docker Hub with **your** account:
+     ```bash
+     docker run --rm alpine sh -c "head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'"
+     ```
 
-   ```bash
-   docker login
-   ```
+     Run it twice — use one result for each secret. **Keep `.env` safe and don't change `POSTGRES_PASSWORD` later**
+     (the database is created with it).
 
-4. Start everything (the first start downloads ≈ 0.4 GB, later starts are instant):
+   Windows tip: files starting with a dot can be hidden in Explorer — use *View → Show → Hidden items*, or in a
+   terminal: `copy .env.example .env` then `notepad .env`.
+4. **Open a terminal in that folder** (Windows: right-click the folder → *Open in Terminal*; macOS: right-click →
+   *New Terminal at Folder*; Linux: `cd` into it) and start SkillForge:
 
    ```bash
    docker compose up -d
    ```
 
-5. Open <http://localhost:8080>, click **Create account**, and start learning.
-   The version is shown at the top right of every page.
+5. Open **<http://localhost:8080>**, click **Create account**, and start learning. The version is shown at the top
+   right of every page.
 
-## Updating to a new version
+## Everyday use
 
-When you're told a new version is out:
-
-```bash
-docker compose pull
-```
-
-```bash
-docker compose up -d
-```
-
-Your account and progress are kept — they live in the `pgdata` Docker volume, not in the images.
-
-## Everyday commands
-
-| Task | Command |
+| Task | Command (run in the SkillForge folder) |
 |---|---|
-| Stop the app | `docker compose stop` |
-| Start it again | `docker compose up -d` |
-| See status | `docker compose ps` |
-| See logs | `docker compose logs -f backend` |
-| Go back to a specific version | set `SKILLFORGE_VERSION=1.0.1` in `.env`, then `docker compose up -d` |
-| Remove the app **and all progress** | `docker compose down -v` (careful: `-v` deletes the database) |
+| Stop it | `docker compose stop` |
+| Start it again | `docker compose up -d` (or press ▶ on the containers in Docker Desktop) |
+| Check it's running | `docker compose ps` — all three services should be `running` / `healthy` |
+| **Update** when told a new version is out | `docker compose pull` then `docker compose up -d` |
+| Free disk space after updates | `docker image prune` |
+| Remove the app **and all progress** | `docker compose down -v` (⚠️ `-v` deletes the database) |
+
+Your accounts and progress live in a Docker volume, so stopping, restarting, rebooting and updating never lose
+them — only `docker compose down -v` does.
+
+## Forgot your password?
+
+On the login page click **Forgot password?** and enter your email. This copy of SkillForge doesn't send email, so the
+reset link is written to the app's log instead. Get it with:
+
+```bash
+docker compose logs backend | grep reset-password
+```
+
+Open the last link shown (it works once, for 30 minutes) and choose a new password.
 
 ## Troubleshooting
 
-- **`pull access denied` / `repository does not exist`** — run `docker login` with the account that
-  was given access, and check `SKILLFORGE_REPO` in `.env` (it's case-sensitive).
-- **`port is already allocated`** — something else uses 8080: set `APP_PORT=8090` in `.env`, run
-  `docker compose up -d` again and open <http://localhost:8090>.
-- **`Set POSTGRES_PASSWORD in .env`** — the `.env` file is missing or not in the same folder as
-  `docker-compose.yml`.
-- **Page doesn't load right after starting** — the backend needs ~20 seconds on first start;
-  check `docker compose ps` until all three services show `healthy`/`running`.
+| You see | Fix |
+|---|---|
+| `required variable … is missing a value` / `Set POSTGRES_PASSWORD in .env` | `.env` is missing, still named `.env.example`, or not in the same folder as `docker-compose.yml` |
+| `port is already allocated` | another program uses port 8080: set `APP_PORT=8090` in `.env`, run `docker compose up -d`, open <http://localhost:8090> |
+| `Cannot connect to the Docker daemon` | Docker Desktop isn't running — start it and wait until it's ready |
+| The page doesn't load right after starting | the first start takes ~30 seconds; check `docker compose ps` until everything is `healthy` |
+| `no space left on device` | free disk space, or run `docker system prune` |
+| Everyone got logged out after an update | expected only if `JWT_SECRET` changed — keep the same `.env` |
+
+## Using it from other devices (optional)
+
+By default only this computer can open SkillForge. To use it from a phone or another computer **on the same
+trusted network**, set `APP_BIND=0.0.0.0` in `.env`, run `docker compose up -d`, and open
+`http://<this-computer's-IP>:8080`. Don't do this on public Wi-Fi.
