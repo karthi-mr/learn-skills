@@ -31,7 +31,9 @@ NEEDS_DOCKER = {
 }
 CASES = [
     pytest.param(t, m, marks=pytest.mark.skipif(NEEDS_DOCKER.get(t.slug, False), reason="run inside the Docker image"))
-    for t in registry.topics.values() for m in t.modules if m.project is not None   # test-only modules have no project
+    for t in registry.topics.values() for m in t.modules
+    # test-only modules have no project; notebook projects keep their solutions in the YAML (see test_notebooks.py)
+    if m.project is not None and not m.project.notebook
 ]
 
 
