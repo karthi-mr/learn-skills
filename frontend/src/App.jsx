@@ -1,33 +1,35 @@
+import { lazy, Suspense } from 'react'
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { AnimatePresence } from 'framer-motion'
 import { useAuth } from './auth'
 import Layout from './components/Layout'
 import ErrorBoundary from './components/ErrorBoundary'
-import { FullPageLoader } from './components/ui'
+import { FullPageLoader, Loader } from './components/ui'
 import AuthPage from './pages/AuthPage'
 import Dashboard from './pages/Dashboard'
-import TopicPage from './pages/TopicPage'
-import ModulePage from './pages/ModulePage'
-import LessonPage from './pages/LessonPage'
-import QuizPage from './pages/QuizPage'
-import ProjectPage from './pages/ProjectPage'
-import SearchPage from './pages/SearchPage'
-import TopicsPage from './pages/TopicsPage'
-import NotebookPage from './pages/NotebookPage'
-import InsightsPage from './pages/InsightsPage'
-import SummaryPage from './pages/SummaryPage'
-import AccountPage from './pages/AccountPage'
-import CertificatePage from './pages/CertificatePage'
-import ResetPasswordPage from './pages/ResetPasswordPage'
-import PlaygroundPage from './pages/PlaygroundPage'
-import PlannerPage from './pages/PlannerPage'
+const TopicPage = lazy(() => import('./pages/TopicPage'))
+const ModulePage = lazy(() => import('./pages/ModulePage'))
+const LessonPage = lazy(() => import('./pages/LessonPage'))
+const QuizPage = lazy(() => import('./pages/QuizPage'))
+const ProjectPage = lazy(() => import('./pages/ProjectPage'))
+const SearchPage = lazy(() => import('./pages/SearchPage'))
+const TopicsPage = lazy(() => import('./pages/TopicsPage'))
+const NotebookPage = lazy(() => import('./pages/NotebookPage'))
+const InsightsPage = lazy(() => import('./pages/InsightsPage'))
+const SummaryPage = lazy(() => import('./pages/SummaryPage'))
+const AccountPage = lazy(() => import('./pages/AccountPage'))
+const CertificatePage = lazy(() => import('./pages/CertificatePage'))
+const ResetPasswordPage = lazy(() => import('./pages/ResetPasswordPage'))
+const PlaygroundPage = lazy(() => import('./pages/PlaygroundPage'))
+const PlannerPage = lazy(() => import('./pages/PlannerPage'))
 
 function Protected({ children }) {
   const { user, loading } = useAuth()
   const location = useLocation()
   if (loading) return <FullPageLoader />
   if (!user) return <Navigate to="/login" replace state={{ from: location.pathname }} />
-  return <Layout>{children}</Layout>
+  // pages are loaded on demand (smaller first download); the layout stays up while one arrives
+  return <Layout><Suspense fallback={<Loader />}>{children}</Suspense></Layout>
 }
 
 export default function App() {
@@ -35,6 +37,7 @@ export default function App() {
   return (
     // Outer safety net for pages outside the layout (login, certificate); pages inside it have their own boundary.
     <ErrorBoundary variant="page" resetKey={location.pathname}>
+    <Suspense fallback={<FullPageLoader />}>
     <AnimatePresence mode="wait">
       <Routes location={location} key={location.pathname}>
         <Route path="/login" element={<AuthPage />} />
@@ -60,6 +63,7 @@ export default function App() {
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </AnimatePresence>
+    </Suspense>
     </ErrorBoundary>
   )
 }

@@ -1,13 +1,15 @@
 // The Playground docked beside lessons: open it from a lesson ("Playground" button, or any "Open in Playground"),
 // keep reading on the left while you experiment on the right. It stays open — with your code — as you move between
 // lessons, can be resized by dragging its left edge, and is hidden during quizzes, module tests and exams.
-import { useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { Maximize2, SquareTerminal, X } from 'lucide-react'
 import { useAuth } from '../auth'
-import { PlaygroundTabs } from '../pages/PlaygroundPage'
 import { putHandoff } from './handoff'
 import { SidePlaygroundContext } from './sideContext'
+
+// loaded only when the panel is first opened, so lessons don't download every playground up front
+const PlaygroundTabs = lazy(() => import('../pages/PlaygroundPage').then((m) => ({ default: m.PlaygroundTabs })))
 
 const STORE = 'skillforge.sidePlayground'
 const MIN_W = 380
@@ -67,7 +69,9 @@ export function SidePlaygroundProvider({ children }) {
             <button type="button" className="icon-btn" onClick={value.close} aria-label="Close the playground panel"><X size={15} /></button>
           </div>
           <div className="side-pg-body">
-            <PlaygroundTabs lang={cfg.lang} onLang={(lang) => setCfg((c) => ({ ...c, lang }))} register={() => {}} reload={reload} />
+            <Suspense fallback={<p className="muted small">Loading the playground…</p>}>
+              <PlaygroundTabs lang={cfg.lang} onLang={(lang) => setCfg((c) => ({ ...c, lang }))} register={() => {}} reload={reload} />
+            </Suspense>
           </div>
         </aside>
       )}

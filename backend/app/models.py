@@ -209,3 +209,16 @@ class SharedPlayground(Base):
     payload: Mapped[dict] = mapped_column(JSON)
     views: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PlaygroundNotebook(Base):
+    """A notebook saved in the Playground's Python notebook tab — its cells (code and Markdown), not the outputs."""
+
+    __tablename__ = "playground_notebooks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(120), default="")
+    cells: Mapped[list] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

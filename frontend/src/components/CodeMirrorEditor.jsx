@@ -99,7 +99,7 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
   keysRef.current = keys
   onFocusRef.current = onFocus
   const gutterConf = useRef(new Compartment())
-  const custom = (key) => () => { const fn = keysRef.current?.[key]; if (!fn) return false; fn(); return true }
+  const custom = (key) => (view) => { const fn = keysRef.current?.[key]; if (!fn) return false; fn(view); return true }
 
   useEffect(() => {
     const state = EditorState.create({
@@ -121,10 +121,13 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
         indentUnit.of(' '.repeat(tabSize)),
         Prec.highest(keymap.of([
           { key: 'Mod-Enter', run: () => { onRunRef.current?.(); return true } },
+          { key: 'Ctrl-Enter', run: () => { onRunRef.current?.(); return true } },   // Jupyter runs on Ctrl+Enter on a Mac too
           { key: 'Tab', run: acceptCompletion },     // Tab takes the highlighted suggestion; with no list open it indents
           { key: 'Shift-Enter', run: custom('Shift-Enter') },
           { key: 'Alt-Enter', run: custom('Alt-Enter') },
-          { key: 'Escape', run: (v) => (completionStatus(v.state) ? false : custom('Escape')()) },
+          { key: 'Ctrl-Shift--', run: custom('Split') },          // Jupyter: split the cell at the cursor
+          { key: 'Ctrl-_', run: custom('Split') },                // (the same keys, reported as the shifted character)
+          { key: 'Escape', run: (v) => (completionStatus(v.state) ? false : custom('Escape')(v)) },
         ])),
         EditorView.updateListener.of((u) => { if (u.focusChanged && u.view.hasFocus) onFocusRef.current?.() }),
         keymap.of([...closeBracketsKeymap, ...completionKeymap, ...searchKeymap, ...historyKeymap, ...defaultKeymap, indentWithTab]),

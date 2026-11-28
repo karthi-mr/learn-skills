@@ -11,6 +11,24 @@ export default defineConfig({
   // PGlite (PostgreSQL in WebAssembly) loads its .wasm/.data files itself — don't pre-bundle it.
   optimizeDeps: { exclude: ['@electric-sql/pglite'] },
   worker: { format: 'es' },
+  build: {
+    // the largest file left is the Python autocomplete data (~530 kB), fetched only when a Python editor opens
+    chunkSizeWarningLimit: 600,
+    rollupOptions: {
+      output: {
+        // big libraries in their own files: they change less often than the app, so browsers keep them cached
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined
+          if (/[\\/](react|react-dom|react-router|react-router-dom|scheduler)[\\/]/.test(id)) return 'react'
+          if (id.includes('framer-motion')) return 'motion'
+          if (/[\\/](katex|react-markdown|remark-|rehype-|micromark|mdast-|hast-|unified|vfile|unist-)/.test(id)) return 'markdown'
+          if (id.includes('prismjs')) return 'prism'
+          if (id.includes('lucide-react')) return 'icons'
+          return undefined
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     proxy: { '/api': { target: process.env.VITE_API_PROXY || 'http://localhost:8000', changeOrigin: true } },

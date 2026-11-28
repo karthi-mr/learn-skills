@@ -17,6 +17,7 @@ from .. import react_preview
 from ..hints import build_hints, failure_counts
 from ..grader import notebook as nb_runner
 from ..grader import gitbox
+from ..grader.kernel import kernels as nb_kernels
 from ..ratelimit import limiter
 from .. import insights as learner_insights
 from .. import review as daily_review
@@ -24,6 +25,7 @@ from .. import flashcards as flashcard_srs
 from .. import focus as focus_log
 from .. import planner
 from .. import shares as playground_shares
+from .. import saved_notebooks
 from ..glossary import glossary as build_glossary
 from ..search import search as search_lessons
 from ..grader.service import (PRACTICE_FILES, SAMPLE_DATA, SubmissionError, compile_react, grade, resource_files, run_javascript, run_playground, run_python, run_shell,
@@ -777,6 +779,70 @@ def my_playground_shares(db: DB, user: CurrentUser) -> dict[str, Any]:
     return {"shares": playground_shares.mine(db, user)}
 
 
+class SavedNotebookIn(BaseModel):
+    title: str | None = Field(default=None, max_length=120)
+    cells: list[dict[str, Any]] | None = Field(default=None, max_length=201)
+
+
+def _notebook_error(e: saved_notebooks.NotebookError) -> HTTPException:
+    return HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e))
+
+
+@router.get("/playground/notebooks")
+def list_saved_notebooks(db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Your saved Playground notebooks, most recently changed first (titles only)."""
+    return {"notebooks": saved_notebooks.listing(db, user), "max": saved_notebooks.MAX_PER_USER}
+
+
+@router.post("/playground/notebooks", status_code=status.HTTP_201_CREATED)
+def create_saved_notebook(body: SavedNotebookIn, db: DB, user: CurrentUser) -> dict[str, Any]:
+    limiter.hit(f"nb-save:{user.id}", 60, 3600)
+    try:
+        return saved_notebooks.create(db, user, body.title, body.cells or [])
+    except saved_notebooks.NotebookError as e:
+        raise _notebook_error(e) from e
+
+
+@router.get("/playground/notebooks/{nb_id}")
+def get_saved_notebook(nb_id: int, db: DB, user: CurrentUser) -> dict[str, Any]:
+    found = saved_notebooks.get(db, user, nb_id)
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such notebook of yours.")
+    return found
+
+
+@router.put("/playground/notebooks/{nb_id}")
+def update_saved_notebook(nb_id: int, body: SavedNotebookIn, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Rename and/or save the cells (the Playground autosaves a moment after you stop typing)."""
+    limiter.hit(f"nb-autosave:{user.id}", 600, 3600)
+    try:
+        found = saved_notebooks.update(db, user, nb_id, body.title, body.cells)
+    except saved_notebooks.NotebookError as e:
+        raise _notebook_error(e) from e
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such notebook of yours.")
+    return found
+
+
+@router.post("/playground/notebooks/{nb_id}/duplicate", status_code=status.HTTP_201_CREATED)
+def duplicate_saved_notebook(nb_id: int, db: DB, user: CurrentUser) -> dict[str, Any]:
+    try:
+        found = saved_notebooks.duplicate(db, user, nb_id)
+    except saved_notebooks.NotebookError as e:
+        raise _notebook_error(e) from e
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such notebook of yours.")
+    return found
+
+
+@router.delete("/playground/notebooks/{nb_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_saved_notebook(nb_id: int, db: DB, user: CurrentUser) -> Response:
+    if not saved_notebooks.delete(db, user, nb_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such notebook of yours.")
+    nb_kernels.shutdown(user.id, f"saved-{nb_id}")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.get("/playground/shell/files")
 def shell_practice_files(user: CurrentUser) -> dict[str, Any]:
     """The practice files the Bash playground starts in (for the file browser)."""
@@ -806,6 +872,52 @@ def notebook_playground(body: ScratchNotebookIn, user: CurrentUser) -> dict[str,
         if body.upto is not None and c.id == body.upto:
             break
     return nb_runner.execute(cells, sample_data=True)
+
+
+class KernelRunIn(BaseModel):
+    nb: str = Field(min_length=1, max_length=40)
+    kernel_id: str | None = Field(default=None, max_length=40)
+    setup: list[ScratchCell] = Field(default_factory=list, max_length=60)   # replayed quietly if the kernel is new
+    cells: list[ScratchCell] = Field(min_length=1, max_length=60)
+
+
+class KernelIn(BaseModel):
+    nb: str = Field(min_length=1, max_length=40)
+
+
+class KernelInspectIn(KernelIn):
+    name: str = Field(min_length=1, max_length=200)
+
+
+@router.post("/playground/kernel/run")
+def kernel_run(body: KernelRunIn, user: CurrentUser) -> dict[str, Any]:
+    """Run cells in the notebook's live kernel (variables stay between runs, like Jupyter). When the kernel is new —
+    first run, or it was closed while idle — the `setup` cells (those above) are replayed first, quietly."""
+    limiter.hit(f"notebook:{user.id}", 40, 60)
+    if sum(len(c.code) for c in [*body.setup, *body.cells]) > 100_000:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "The notebook is too large to run (100 000 characters max).")
+    try:
+        return nb_kernels.run(user.id, body.nb, body.kernel_id, [c.model_dump() for c in body.setup], [c.model_dump() for c in body.cells])
+    except SubmissionError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
+
+
+@router.post("/playground/kernel/interrupt")
+def kernel_interrupt(body: KernelIn, user: CurrentUser) -> dict[str, Any]:
+    """Stop the cell that is running (KeyboardInterrupt) — the kernel and its variables survive."""
+    return {"interrupted": nb_kernels.interrupt(user.id, body.nb)}
+
+
+@router.post("/playground/kernel/restart")
+def kernel_restart(body: KernelIn, user: CurrentUser) -> dict[str, Any]:
+    """Throw the kernel away (all variables are forgotten); the next run starts a fresh one."""
+    return {"stopped": nb_kernels.shutdown(user.id, body.nb) > 0}
+
+
+@router.post("/playground/kernel/inspect")
+def kernel_inspect(body: KernelInspectIn, user: CurrentUser) -> dict[str, Any]:
+    """A closer look at one variable (a DataFrame's first rows and column types, a list's contents…)."""
+    return nb_kernels.inspect(user.id, body.nb, body.name)
 
 
 @router.get("/playground/notebook/datasets")

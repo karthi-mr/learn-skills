@@ -12,6 +12,7 @@ from .content.loader import registry
 from .db import engine, wait_for_db
 from .migrate import run_migrations
 from .grader.service import sandbox_self_check
+from .grader.kernel import kernels as nb_kernels
 from .models import User
 from .routers import auth, learn
 from .security import get_current_user
@@ -49,11 +50,12 @@ async def lifespan(app: FastAPI):
     log.info("database schema at revision %s", run_migrations(engine))
     registry.load(settings.content_dir, settings.project_pass_mark)
     yield
+    nb_kernels.shutdown_all()
 
 
 app = FastAPI(
     title=f"{settings.app_name} API",
-    version="1.0.54",
+    version="1.0.55",
     lifespan=lifespan,
     docs_url="/api/docs",
     redoc_url="/api/redoc",

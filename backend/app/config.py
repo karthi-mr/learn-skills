@@ -31,6 +31,10 @@ class Settings(BaseSettings):
     sandbox_tmp: Path = Path("/tmp/skillforge-runs")
     sandbox_max_procs: int = 256                  # per sandbox user, across all concurrent runs
     sandbox_max_file_bytes: int = 100 * 1024 * 1024
+    # Notebook playground kernels: one live Python process per open notebook, closed when idle
+    notebook_kernels_max: int = 8                 # across all users (each holds pandas/matplotlib in memory)
+    notebook_kernel_idle_seconds: int = 600
+    notebook_kernel_lifetime_seconds: int = 3 * 3600
 
     # Node toolkit for React lessons and grading (installed in the Docker image)
     react_kit: Path = Path("/opt/react-kit")

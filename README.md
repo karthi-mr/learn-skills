@@ -94,21 +94,41 @@ A scratchpad for trying code outside the lessons (`/playground`, tab in the top 
 | **TypeScript** | server sandbox (`POST /api/playground/typescript`) | `tsc --strict` type check + run with Node.js; type errors shown, code still runs; stdin |
 | **React** | compiled with esbuild in the server sandbox (`POST /api/playground/react`), rendered in an isolated iframe | editor and live preview side by side, auto-run as you type, JSX or TSX, console panel, open the preview in a new tab |
 | **Spreadsheet** | the learner's browser (the course's formula engine, `src/lib/formula.js`) | Excel / Google Sheets-style grid: formulas in cells, dynamic arrays that spill, formula bar with function suggestions, paste from Excel, undo, CSV import/export |
-| **Python notebook** | server sandbox (`POST /api/playground/notebook`) | Jupyter-style scratchpad: code + Markdown cells, shared variables, tables and Matplotlib/Seaborn charts inline, sample datasets, open/download `.ipynb`, 25 s per run |
+| **Python notebook** | live kernel in the server sandbox (`POST /api/playground/kernel/run`) | Jupyter-style notebook: code + Markdown cells, variables kept in memory between runs, variable inspector, contents and folding, find & replace, Jupyter shortcuts, notebooks saved to your account, tables and Matplotlib/Seaborn charts inline, sample datasets, open/download `.ipynb`, 25 s per run |
 | **Git** | server sandbox (`POST /api/playground/git`); the repository travels with each request | a real throwaway repository: run git commands in a terminal, watch a live commit-history diagram, edit files, guided scenarios (merge, conflict, rebase, undo) |
 | **Bash** | server sandbox (`POST /api/playground/shell` with `practice: true`) | bash + coreutils, grep, sed, awk, find, jq…, started in a fresh copy of a practice file tree each run; file browser; stdin, 10 s limit |
 | **PostgreSQL** | the learner's browser (PGlite) | the former SQL Playground: ShopFlow dataset, schema browser, sample queries, history, reset (`/sql-playground` redirects here) |
 
 Each tab has starter examples, ⌘/Ctrl + Enter to run, and remembers your code in the browser.
 
-**Python notebook tab** (`frontend/src/playground/ScratchNotebook.jsx`): *New blank notebook* starts an empty notebook (one empty code cell; it asks first if you'd lose work). Add, move and delete code or Markdown cells
-(double-click Markdown to edit). Running a cell re-runs every code cell above it in a fresh sandbox (the same runner
-as the module notebooks, `backend/app/grader/notebook.py`), so results never depend on hidden state. **Datasets**
-shows the sample CSVs in `data/` — `sales.csv` (500 orders), `weather.csv` (a year of daily weather in 3 cities),
-`bills.csv` (restaurant bills and tips) and `students.csv` (study hours vs scores) — with a one-click "load in a new
-cell". Examples: pandas basics, Matplotlib charts, Seaborn, NumPy regression (`playground/notebook-examples.json`,
-each one run by a backend test). **Download** saves a real `.ipynb` with outputs (opens in Jupyter, VS Code or
-Colab); **Open** loads one.
+**Python notebook tab** (`frontend/src/playground/ScratchNotebook.jsx`, panels in `notebookParts.jsx`):
+
+- **Live kernel** (`backend/app/grader/kernel.py`). Each open notebook gets one sandboxed Python process that keeps
+  its variables, so running a cell runs only that cell, as in Jupyter. **Stop** (or `I, I`) interrupts a running
+  cell and keeps the variables; a run past 25 s is interrupted the same way, and code that ignores the interrupt
+  gets its kernel killed. **Restart** (or `0, 0`) forgets every variable; the Run menu also has *Run all above*,
+  *Run the selected cell and all below* and *Restart & run all*. Kernels close after 10 idle minutes
+  (`NOTEBOOK_KERNEL_IDLE_SECONDS`) and at most 8 run at once (`NOTEBOOK_KERNELS_MAX`, the least recently used idle
+  one is closed first; two per learner). When a run lands on a new kernel, the browser sends the cells above as
+  `setup` and they're replayed quietly first, so nothing breaks after a restart of the server. Endpoints:
+  `POST /api/playground/kernel/{run,interrupt,restart,inspect}`.
+- **Variables** panel: name, type, size (`500 × 7` for a DataFrame, shape and dtype for arrays) and a short value;
+  click one for a closer look (a DataFrame's first rows and column types).
+- **Contents** panel: the Markdown `#` headings, click to jump. Headings fold the cells under them (the arrow by
+  the cell, or `←` / `→`).
+- **Saved notebooks**: *New notebook*, the examples and *Open .ipynb* each create a notebook in your account
+  (table `playground_notebooks`, `GET/POST /api/playground/notebooks`, `GET/PUT/DELETE …/{id}`, `POST …/{id}/duplicate`,
+  30 per learner, autosaved a moment after you stop typing). The menu by the title switches, renames, duplicates
+  and deletes; the *scratch notebook* stays in this browser and *Save to my account* keeps it. Only cells are saved
+  — outputs come back when you run them.
+- **Editing like Jupyter**: command mode (blue) / edit mode (green); `Shift+J/K` or Shift-click selects several
+  cells to delete, copy, cut, merge (`Shift+M`), run or move (`⌘/Ctrl+Shift+↑/↓`); `Ctrl+Shift+−` splits a cell at
+  the cursor; `F` finds and replaces in every cell; each run shows how long the cell took. `H` lists every shortcut.
+- **Datasets** shows the sample CSVs in `data/` — `sales.csv` (500 orders), `weather.csv` (a year of daily weather
+  in 3 cities), `bills.csv` (restaurant bills and tips) and `students.csv` (study hours vs scores) — with a one-click
+  "load in a new cell". Examples: pandas basics, Matplotlib charts, Seaborn, NumPy regression
+  (`playground/notebook-examples.json`, each one run by a backend test). **Download** saves a real `.ipynb` with
+  outputs (opens in Jupyter, VS Code or Colab); **Open** loads one.
 
 **React tab** (`frontend/src/playground/ReactPlayground.jsx`): write a component that `export default`s, and the
 preview updates about a second after you stop typing (or press Run; auto-run can be switched off). Available libraries
