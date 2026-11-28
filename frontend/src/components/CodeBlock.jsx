@@ -11,6 +11,7 @@ import 'prismjs/components/prism-tsx'
 import 'prismjs/components/prism-excel-formula'
 import 'prismjs/components/prism-sql'
 import { Check, Copy } from 'lucide-react'
+import { OpenInPlayground } from '../playground/HandoffBanner'
 
 const ALIASES = { sh: 'bash', shell: 'bash', py: 'python', dockerfile: 'docker', yml: 'yaml', js: 'javascript', ts: 'typescript', mjs: 'javascript', html: 'markup', xml: 'markup', excel: 'excel-formula', formula: 'excel-formula', sheets: 'excel-formula', xlsx: 'excel-formula', postgres: 'sql', postgresql: 'sql', psql: 'sql', plpgsql: 'sql', pgsql: 'sql' }
 
@@ -25,7 +26,7 @@ function escapeHtml(s) {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
-export default function CodeBlock({ code, lang = 'text', title, compact = false }) {
+export default function CodeBlock({ code, lang = 'text', title, compact = false, playground = false }) {
   const [copied, setCopied] = useState(false)
   const copy = async () => {
     try {
@@ -39,6 +40,7 @@ export default function CodeBlock({ code, lang = 'text', title, compact = false 
       <div className="codeblock-head">
         <span className="dots"><i /><i /><i /></span>
         <span className="codeblock-lang">{title || lang}</span>
+        {playground && <OpenInPlayground lang={lang} code={code} />}
         <button className="copy-btn" onClick={copy} title="Copy code">
           {copied ? <><Check size={14} /> Copied</> : <><Copy size={14} /> Copy</>}
         </button>

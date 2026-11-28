@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import CodeEditor from '../components/CodeEditor'
 import { motion } from 'framer-motion'
@@ -7,12 +7,15 @@ import { api } from '../api'
 import { Page } from '../components/ui'
 import SqlPlayground from './SqlPlaygroundPage'
 import PracticeFiles from '../playground/PracticeFiles'
+import { HandoffBanner, useHandoff } from '../playground/HandoffBanner'
+import { putHandoff } from '../playground/handoff'
+import ShareControls from '../playground/ShareControls'
 import ScratchNotebook from '../playground/ScratchNotebook'
 import ReactPlayground from '../playground/ReactPlayground'
 import SpreadsheetPlayground from '../playground/SpreadsheetPlayground'
 import GitPlayground from '../playground/GitPlayground'
 
-const LANGS = {
+export const LANGS = {
   python: {
     label: 'Python', icon: SquareTerminal, prism: 'python', tab: 4, file: 'main.py',
     note: 'Python 3.12 on the server, in an isolated sandbox · 10 s limit · standard library plus numpy, pandas and more',
@@ -72,9 +75,10 @@ const key = (lang) => `skillforge.playground.${lang}`
 const load = (lang) => { try { return JSON.parse(localStorage.getItem(key(lang))) } catch { return null } }
 const save = (lang, value) => { try { localStorage.setItem(key(lang), JSON.stringify(value)) } catch { /* not remembered */ } }
 
-function CodePlayground({ lang }) {
+function CodePlayground({ lang, onShareData }) {
   const cfg = LANGS[lang]
-  const saved = load(lang)
+  const { handoff, backup, close } = useHandoff(lang, load(lang))
+  const saved = handoff ? { code: handoff.payload.code, stdin: handoff.payload.stdin || '' } : load(lang)
   const [code, setCode] = useState(saved?.code ?? cfg.examples[0][1])
   const [stdin, setStdin] = useState(saved?.stdin ?? '')
   const [showInput, setShowInput] = useState(Boolean(saved?.stdin))
@@ -82,6 +86,7 @@ function CodePlayground({ lang }) {
   const [running, setRunning] = useState(false)
 
   useEffect(() => { save(lang, { code, stdin }) }, [lang, code, stdin])
+  useEffect(() => { onShareData?.(() => ({ code, stdin })) })
 
   const run = async () => {
     setRunning(true)
@@ -103,8 +108,10 @@ function CodePlayground({ lang }) {
 
   const ok = out && out.exit_code === 0
   const typeErrors = out?.type_errors || []
+  const canRestore = backup?.code != null && backup.code !== handoff?.payload.code
   return (
     <div className="pg-lang">
+      <HandoffBanner info={handoff} onClose={close} onRestore={canRestore ? () => { setCode(backup.code); setStdin(backup.stdin || ''); setOut(null) } : null} />
       <p className="muted small pg-note">{cfg.note}</p>
       <div className="pg-examples">
         <span className="muted small">Examples:</span>
@@ -158,20 +165,64 @@ function CodePlayground({ lang }) {
 
 export default function PlaygroundPage() {
   const [params, setParams] = useSearchParams()
+  const shareId = params.get('share')
+  const [opening, setOpening] = useState(null)        // null | 'loading' | error message
+  const shareData = useRef(null)
   const lang = LANGS[params.get('lang')] ? params.get('lang') : 'python'
+
+  // /playground?share=<id>: fetch the shared copy, hand it to its tab, then show that tab
+  useEffect(() => {
+    if (!shareId) return
+    setOpening('loading')
+    api.openShare(shareId)
+      .then((s) => { putHandoff(s.kind, s.payload, { kind: 'share', title: s.title, author: s.mine ? null : s.author }); setOpening(null); setParams({ lang: s.kind }, { replace: true }) })
+      .catch((e) => setOpening(e.message))
+  }, [shareId]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const register = (fn) => { shareData.current = fn }
+  if (shareId) {
+    return (
+      <Page className="playground-page">
+        <h1 className="page-title">Playground</h1>
+        {opening === 'loading' || opening === null
+          ? <p className="muted"><Loader2 size={14} className="spin" /> Opening the shared playground…</p>
+          : <div className="form-error">{opening} <button type="button" className="link-btn" onClick={() => setParams({ lang: 'python' }, { replace: true })}>Go to the Playground</button></div>}
+      </Page>
+    )
+  }
   return (
     <Page className="playground-page">
       <p className="eyebrow"><SquareTerminal size={14} /> Write code, press Run</p>
-      <h1 className="page-title">Playground</h1>
+      <div className="pg-title-row">
+        <h1 className="page-title">Playground</h1>
+        <ShareControls kind={lang} getPayload={() => shareData.current?.()} />
+      </div>
+      <PlaygroundTabs lang={lang} onLang={(id) => setParams({ lang: id }, { replace: true })} register={register} />
+    </Page>
+  )
+}
+
+// The tab strip and the selected tab — used by this page and by the panel docked beside lessons.
+export function PlaygroundTabs({ lang, onLang, register, reload = 0 }) {
+  return (
+    <>
       <div className="pg-tabs" role="tablist" aria-label="Language">
         {Object.entries(LANGS).map(([id, l]) => (
-          <button key={id} role="tab" aria-selected={lang === id} className={`pg-tab ${lang === id ? 'on' : ''}`}
-            onClick={() => setParams({ lang: id }, { replace: true })}>
+          <button key={id} role="tab" aria-selected={lang === id} className={`pg-tab ${lang === id ? 'on' : ''}`} onClick={() => onLang(id)}>
             <l.icon size={15} /> {l.label}
           </button>
         ))}
       </div>
-      {lang === 'postgresql' ? <SqlPlayground /> : lang === 'notebook' ? <ScratchNotebook /> : lang === 'react' ? <ReactPlayground /> : lang === 'spreadsheet' ? <SpreadsheetPlayground /> : lang === 'git' ? <GitPlayground /> : <CodePlayground key={lang} lang={lang} />}
-    </Page>
+      <PlaygroundTab key={`${lang}-${reload}`} lang={lang} register={register} />
+    </>
   )
+}
+
+function PlaygroundTab({ lang, register }) {
+  if (lang === 'postgresql') return <SqlPlayground onShareData={register} />
+  if (lang === 'notebook') return <ScratchNotebook onShareData={register} />
+  if (lang === 'react') return <ReactPlayground onShareData={register} />
+  if (lang === 'spreadsheet') return <SpreadsheetPlayground onShareData={register} />
+  if (lang === 'git') return <GitPlayground onShareData={register} />
+  return <CodePlayground lang={lang} onShareData={register} />
 }

@@ -4,6 +4,7 @@ import { ChevronDown, ChevronRight, Database, History, KeyRound, Loader2, Play, 
 import { ResultList, useSessionState } from '../components/widgets/SqlRunner'
 import { DATASETS } from '../lib/sqlDatasets'
 import { SqlSession } from '../lib/sqlClient'
+import { HandoffBanner, useHandoff } from '../playground/HandoffBanner'
 
 const STORE = 'skillforge.sqlPlayground'
 const load = () => { try { return JSON.parse(localStorage.getItem(STORE)) || {} } catch { return {} } }
@@ -90,10 +91,11 @@ function SchemaTree({ columns, onPick }) {
 }
 
 // The PostgreSQL tab of the Playground page.
-export default function SqlPlayground() {
+export default function SqlPlayground({ onShareData }) {
   const session = useMemo(() => new SqlSession({ timeLimit: 15_000 }), [])
   const state = useSessionState(session)
-  const saved = useMemo(load, [])
+  const { handoff, backup, close } = useHandoff('postgresql', load())
+  const saved = useMemo(() => (handoff ? { ...load(), code: handoff.payload.code, ...(handoff.payload.dataset ? { dataset: handoff.payload.dataset } : {}) } : load()), [])   // eslint-disable-line react-hooks/exhaustive-deps
   const [dataset, setDataset] = useState(saved.dataset || 'shop')
   const [code, setCode] = useState(saved.code || SAMPLES[1][1])
   const [history, setHistory] = useState(saved.history || [])
@@ -109,6 +111,7 @@ export default function SqlPlayground() {
 
   useEffect(() => () => session.stop(), [session])
   useEffect(() => { save({ dataset, code, history }) }, [dataset, code, history])
+  useEffect(() => { onShareData?.(() => ({ code, dataset })) })
 
   const refreshSchema = async (ds = dataset) => {
     const r = await session.schema(ds)
@@ -136,6 +139,7 @@ export default function SqlPlayground() {
 
   return (
     <div className="sql-playground-page">
+      <HandoffBanner info={handoff} onClose={close} onRestore={backup?.code && backup.code !== handoff?.payload.code ? () => { setCode(backup.code); setOut(null) } : null} />
       <div className="sqlpg-head">
         <div>
           <p className="eyebrow"><Database size={14} /> Real PostgreSQL 18, running in your browser</p>

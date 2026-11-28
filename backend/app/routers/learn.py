@@ -23,6 +23,7 @@ from .. import review as daily_review
 from .. import flashcards as flashcard_srs
 from .. import focus as focus_log
 from .. import planner
+from .. import shares as playground_shares
 from ..glossary import glossary as build_glossary
 from ..search import search as search_lessons
 from ..grader.service import (PRACTICE_FILES, SAMPLE_DATA, SubmissionError, compile_react, grade, resource_files, run_javascript, run_playground, run_python, run_shell,
@@ -715,6 +716,8 @@ class GitRunIn(BaseModel):
     scenario: str | None = Field(default=None, max_length=40, description="Start from this scenario (when there's no state)")
     write_path: str | None = Field(default=None, max_length=200)
     write_content: str | None = Field(default=None, max_length=100_000)
+    setup: str | None = Field(default=None, max_length=8_000, description="A lesson lab's setup script (when there's no state)")
+    checks: list[str] | None = Field(default=None, max_length=12, description="A lesson lab's checks — shell tests run after the command")
 
 
 @router.get("/playground/git/scenarios")
@@ -730,9 +733,48 @@ def git_playground(body: GitRunIn, user: CurrentUser) -> dict[str, Any]:
     limiter.hit(f"git:{user.id}", 60, 60)
     write = {"path": body.write_path, "content": body.write_content or ""} if body.write_path else None
     try:
-        return gitbox.run(body.command, body.state, body.scenario, write)
+        if body.checks and any(len(c) > 1000 for c in body.checks):
+            raise gitbox.GitBoxError("A check is too long.")
+        return gitbox.run(body.command, body.state, body.scenario, write, body.setup, body.checks)
     except gitbox.GitBoxError as e:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e)) from e
+
+
+class ShareIn(BaseModel):
+    kind: str = Field(max_length=20)
+    title: str = Field(default="", max_length=120)
+    payload: dict[str, Any]
+
+
+@router.post("/playground/shares", status_code=status.HTTP_201_CREATED)
+def share_playground(body: ShareIn, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Save a copy of a Playground tab behind an unguessable link (/playground?share=<id>)."""
+    limiter.hit(f"share:{user.id}", 30, 3600)
+    try:
+        return playground_shares.create(db, user, body.kind, body.title, body.payload)
+    except playground_shares.ShareError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e)) from e
+
+
+@router.get("/playground/shares/{share_id}")
+def open_playground_share(share_id: str, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Open a shared playground (anyone signed in with the link gets their own copy)."""
+    found = playground_shares.open_share(db, user, share_id[:32])
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That shared link doesn't exist — it may have been deleted.")
+    return found
+
+
+@router.delete("/playground/shares/{share_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_playground_share(share_id: str, db: DB, user: CurrentUser) -> Response:
+    if not playground_shares.delete(db, user, share_id[:32]):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such link of yours.")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/me/shares")
+def my_playground_shares(db: DB, user: CurrentUser) -> dict[str, Any]:
+    return {"shares": playground_shares.mine(db, user)}
 
 
 @router.get("/playground/shell/files")

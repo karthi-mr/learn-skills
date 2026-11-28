@@ -101,7 +101,7 @@ A scratchpad for trying code outside the lessons (`/playground`, tab in the top 
 
 Each tab has starter examples, ⌘/Ctrl + Enter to run, and remembers your code in the browser.
 
-**Python notebook tab** (`frontend/src/playground/ScratchNotebook.jsx`): add, move and delete code or Markdown cells
+**Python notebook tab** (`frontend/src/playground/ScratchNotebook.jsx`): *New blank notebook* starts an empty notebook (one empty code cell; it asks first if you'd lose work). Add, move and delete code or Markdown cells
 (double-click Markdown to edit). Running a cell re-runs every code cell above it in a fresh sandbox (the same runner
 as the module notebooks, `backend/app/grader/notebook.py`), so results never depend on hidden state. **Datasets**
 shows the sample CSVs in `data/` — `sales.csv` (500 orders), `weather.csv` (a year of daily weather in 3 cities),
@@ -191,6 +191,47 @@ repository you drive from a terminal-style prompt.
 
   `backend/tests/test_gitbox.py` builds every scenario and runs merges, a conflict resolved through the editor, a
   rebase, and the path and symlink guards.
+
+**Playground beside lessons** (`frontend/src/playground/SidePlayground.jsx`): *Playground beside* on a lesson docks
+the whole Playground on the right.
+- The lesson reflows into the space on the left, and the module menu folds away (Previous / Next remain at the bottom).
+- Drag the panel's left edge to resize it; double-click the edge to reset the width.
+- It stays open, with your work, as you move between lessons and module pages, and it survives reloads.
+- It's hidden on quiz, module test and exam pages.
+- While you're on a lesson, *Open in Playground* loads the example into the panel instead of leaving the page.
+- *Full page* opens the regular Playground, which also has sharing.
+
+**Editor suggestions:** in every code editor, **Tab accepts the highlighted suggestion** (with no list open, Tab
+indents). Python editors (Playground, notebooks, lesson runners) also suggest:
+- module names after `import` / `from`;
+- a module's functions, classes and constants with their signatures after `math.`, `np.`, `pd.`, `plt.`,
+  `datetime.`… Aliases (`import numpy as np`) and `from x import y` are followed.
+- methods of common objects: `df.` after `df = pd.read_csv(…)` or `.groupby(…)`, `df["col"].` (a Series), strings,
+  lists, dicts, `Counter`, `Path`, `ax.` after `fig, ax = plt.subplots()`, and more.
+
+Python's own keyword and word suggestions are left out after `import` and `x.`, so they don't crowd the list there.
+The data covers 81 modules (the common standard library plus numpy, pandas, matplotlib, seaborn, scipy, scikit-learn
+and requests) and 32 classes. It is generated from the sandbox's own Python by `scripts/make_python_completions.py`
+into `src/lib/pythonCompletions.json`, which is loaded only the first time a Python editor needs it (~120 KB
+compressed). The logic is in `src/lib/pythonComplete.js`, with tests.
+
+**Open in Playground** (`frontend/src/playground/handoff.js`, `HandoffBanner.jsx`): lesson code blocks and runnable
+examples have an *Open in Playground* button that loads the code into the matching tab.
+- Python, JavaScript, TypeScript, React (when the code has a component), PostgreSQL and Bash go to their tabs;
+  shell blocks made only of `git` commands go to the Git tab as clickable commands; live spreadsheet examples go to
+  the Spreadsheet tab with their formulas.
+- The tab shows a banner with *Back to the lesson* and *Restore my previous work*, because the work you had in that
+  tab is kept, not lost.
+
+**Shareable links** (`backend/app/shares.py`, table `shared_playgrounds`, migration 0007): *Share* on the Playground
+page saves a copy of the current tab behind an unguessable link (`/playground?share=…`).
+- What's saved: the code, a whole sheet with formats, notebook cells, or a Git repository with its full history.
+- Anyone signed in who opens the link gets their own copy, attributed to you, and can restore what they had before.
+  Later edits on your side aren't included; share again for a newer version.
+- *My links* lists your links with how often others opened them, and lets you copy or delete them.
+- Limits: 50 links per person, 3 MB each, 30 new links an hour. Links are part of the data export and are deleted
+  with the account.
+- API: `POST /api/playground/shares`, `GET` and `DELETE /api/playground/shares/{id}`, `GET /api/me/shares`.
 
 **Bash tab:** every run starts in a fresh copy of `backend/app/grader/practice_files/` — `logs/access.log` and
 `logs/app.log`, `data/*.csv` and `servers.json`, a small `project/` with source, tests and a config file, `notes/`
@@ -329,6 +370,15 @@ The top bar lines up with the page column (1240 px). Its section tabs are icons 
 Everything is computed from the learner's own quiz attempts, submissions and solved problems
 (`backend/app/insights.py`); days and hours use the browser's time zone.
 
+## 💬 Dialogs
+
+Every yes/no question and alert is an in-app dialog (`frontend/src/components/Dialog.jsx`), centred over a dimmed
+page and styled like the rest of the app. The browser's own `confirm()` / `alert()` boxes are not used anywhere.
+- Code calls `await confirmDialog({ title, message, confirmLabel, danger })`, which resolves to true or false, or
+  `await alertDialog({ title, message })`.
+- Destructive actions get a red button and start with focus on *Cancel*.
+- Esc or a click outside cancels, Tab stays inside the dialog, and focus returns to where you were afterwards.
+
 ## 🎨 Themes
 
 A **System / Light / Dark** switch sits in the top bar (and on the login page). The default is
@@ -432,6 +482,21 @@ The backend image includes `git`, and the sandbox gives every snippet and grader
 uploaded as a single `.sh`/`.py`/`.yml` file (`.yml`/`.yaml` are accepted as single-file uploads) or, for the
 capstone, a zip. Like the Linux course, their reference tests run only on Linux — run them in the container.
 
+**Git labs** (` ```git-lab ` blocks): ten hands-on exercises in real sandboxed repositories, in the Fundamentals,
+Everyday Git, Branching & Merging and Rewriting History modules:
+- commit only one file; fix the last commit message; revert a leaked secret safely; stash, hotfix and pop;
+- merge with `--no-ff`; resolve a conflict; delete merged branches;
+- rebase then fast-forward; cherry-pick a fix onto a release; rescue commits with the reflog.
+
+How they work:
+- Each lab has a `--- setup` script that builds the starting repository and `--- checks` (`description :: shell test`)
+  that inspect your final repository — branches, commits, file contents — after every command. They show as a
+  checklist (neutral until you run something).
+- The lab uses the Git playground's terminal, history diagram and file editor (`playground/gitParts.jsx`).
+- A `--- solution` section is hidden behind *Show a solution*. `backend/tests/test_gitbox.py` runs every lab and
+  checks it isn't already solved at the start and that its solution passes every check.
+- Progress is kept in your browser per lesson; labs don't affect course progress.
+
 ## 📊 The Excel & Google Sheets course
 
 A short course: 6 modules · 25 sections · 250 quiz questions · **6 module tests** (90 scenario questions) — no projects.
@@ -447,6 +512,16 @@ A short course: 6 modules · 25 sections · 250 quiz questions · **6 module tes
 
 Lessons use ` ```excel ` code blocks (Excel-formula highlighting; aliases `formula`, `sheets`). Every formula
 works in Excel 365 and Google Sheets, with differences called out.
+
+**Spreadsheet challenges** (` ```sheet-challenge ` blocks): ten exercises where you write one formula — tax with an
+absolute reference, pass/fail with IF, build an email address, end-of-month due dates, a two-condition SUMIFS, a
+lookup that never breaks, cleaning messy names, a sorted FILTER that spills, a word count, and an EMI with PMT.
+- Your formula and the reference solution both run on the data shown **and on hidden variations** (`--- variants`:
+  cells changed, such as another SKU, a different rate, an empty cell). Typing the answer in, or a formula that only
+  works for the visible numbers, fails. Any correct approach passes.
+- Results show expected vs. what you got for each variation, with a hint, and a solution after your first try.
+- Grading runs in the browser with the course's formula engine (`playground/sheetChallenge.js`);
+  `npm run test:formula` checks every challenge: the solution passes, and typed answers and wrong formulas fail.
 
 ## 🐳 The Docker & Kubernetes course
 

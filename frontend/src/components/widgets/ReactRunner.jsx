@@ -3,6 +3,7 @@ import CodeEditor from '../CodeEditor'
 import { motion } from 'framer-motion'
 import { Atom, Loader2, Play, RotateCcw, Terminal } from 'lucide-react'
 import { api } from '../../api'
+import { OpenInPlayground } from '../../playground/HandoffBanner'
 
 /**
  * ```jsx-run / ```tsx-run lesson widget.
@@ -59,6 +60,7 @@ export default function ReactRunner({ source, lang = 'jsx' }) {
     <div className="playground pyrun reactrun">
       <div className="pg-head">
         <span className="pg-badge"><Atom size={14} /> Run React{lang === 'tsx' ? ' (TypeScript)' : ''}</span>
+        <OpenInPlayground lang={lang} code={code} />
         <span className="muted small">Edit the component and press Run (⌘/Ctrl + Enter)</span>
         <button className="icon-btn" onClick={() => { setCode(source); setPreviewId(null); setLogs([]); setCompileError('') }} title="Reset">
           <RotateCcw size={16} />

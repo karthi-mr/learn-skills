@@ -189,6 +189,31 @@ commit Ben "Plan search"
 }
 
 
+def parse_lab(source: str) -> dict[str, Any]:
+    """A lesson's ```git-lab block: `title:` / `goal:` lines, then `--- setup`, `--- checks` (`label :: test`) and
+    `--- solution` sections. The browser parses the same format (components/widgets/GitLab.jsx)."""
+    lab: dict[str, Any] = {"title": "", "goal": "", "setup": "", "checks": [], "solution": []}
+    section = None
+    lines: dict[str, list[str]] = {"setup": [], "checks": [], "solution": []}
+    for line in source.split("\n"):
+        head = line.strip()
+        if head.startswith("--- ") and head[4:].strip() in lines:
+            section = head[4:].strip()
+        elif section:
+            lines[section].append(line)
+        elif head.lower().startswith("title:"):
+            lab["title"] = head[6:].strip()
+        elif head.lower().startswith("goal:"):
+            lab["goal"] = head[5:].strip()
+    lab["setup"] = "\n".join(lines["setup"]).strip("\n")
+    for line in lines["checks"]:
+        if " :: " in line:
+            label, test = line.split(" :: ", 1)
+            lab["checks"].append({"label": label.strip(), "test": test.strip()})
+    lab["solution"] = [x.strip() for x in lines["solution"] if x.strip()]
+    return lab
+
+
 def scenarios() -> list[dict[str, Any]]:
     return [{"id": k, "title": v["title"], "summary": v["summary"], "steps": v["steps"]} for k, v in SCENARIOS.items()]
 
@@ -287,11 +312,17 @@ def _read_nofollow(path: Path, limit: int) -> bytes | None:
         os.close(fd)
 
 
-def run(command: str = "", state: str | None = None, scenario: str | None = None,
-        write: dict[str, str] | None = None) -> dict[str, Any]:
-    """Run one command line (may be empty) against the repository in `state` (or a fresh `scenario`).
+MAX_CHECKS = 12
 
-    Returns {stdout, stderr, exit_code, duration_ms, state, graph} — `state` is the new packed repository."""
+
+def run(command: str = "", state: str | None = None, scenario: str | None = None,
+        write: dict[str, str] | None = None, setup: str | None = None, checks: list[str] | None = None) -> dict[str, Any]:
+    """Run one command line (may be empty) against the repository in `state` — or a fresh one built from a lesson
+    lab's `setup` script or a playground `scenario`. A lab's `checks` (shell tests; exit 0 = passed) run afterwards.
+
+    Returns {stdout, stderr, exit_code, duration_ms, state, graph, checks} — `state` is the new packed repository."""
+    if checks and len(checks) > MAX_CHECKS:
+        raise GitBoxError(f"A lab can have at most {MAX_CHECKS} checks.")
     tmp = _new_tmp("git_")
     try:
         repo = tmp / "repo"
@@ -317,10 +348,14 @@ def run(command: str = "", state: str | None = None, scenario: str | None = None
             if proc.returncode != 0:
                 raise GitBoxError("The saved repository couldn't be opened — reset the playground.")
         else:
-            spec = SCENARIOS.get(scenario or "basics")
-            if spec is None:
-                raise GitBoxError(f"Unknown scenario “{scenario}”.")
-            proc = _run(["bash", "-c", _PRELUDE + spec["setup"]], cwd=repo, env=env, timeout=TIMEOUT)
+            if setup is not None:
+                script = setup
+            else:
+                spec = SCENARIOS.get(scenario or "basics")
+                if spec is None:
+                    raise GitBoxError(f"Unknown scenario “{scenario}”.")
+                script = spec["setup"]
+            proc = _run(["bash", "-c", _PRELUDE + script], cwd=repo, env=env, timeout=TIMEOUT)
             if proc.returncode != 0:
                 raise GitBoxError("The scenario failed to build: " + (proc.stderr or proc.stdout)[-300:])
         # 2. a file saved from the editor: copied in by the sandbox user, so links can't point it elsewhere
@@ -344,7 +379,13 @@ def run(command: str = "", state: str | None = None, scenario: str | None = None
                 out = exc.stdout if isinstance(exc.stdout, str) else (exc.stdout or b"").decode(errors="replace")
                 err, code = f"⏱️ Stopped after {TIMEOUT} seconds — was the command waiting for input?", -1
         duration = round((time.perf_counter() - started) * 1000)
-        # 4. report + pack
+        # 4. lab checks, report, pack
+        results = None
+        if checks:
+            script = "\n".join(f'( {c}\n) >/dev/null 2>&1 </dev/null && echo "CHK{i}=1" || echo "CHK{i}=0"' for i, c in enumerate(checks))
+            out_c = _run(["bash", "-c", script], cwd=repo, env=env, timeout=TIMEOUT).stdout
+            passed = {line.split("=")[0]: line.endswith("=1") for line in out_c.splitlines() if line.startswith("CHK")}
+            results = [passed.get(f"CHK{i}", False) for i in range(len(checks))]
         report = _run(["bash", "-c", REPORT], cwd=repo, env=env, timeout=TIMEOUT)
         packed = f".out_{secrets.token_hex(8)}.tgz"
         proc = _run(["tar", "-czf", f"../{packed}", "."], cwd=repo, env=env, timeout=TIMEOUT)
@@ -353,7 +394,7 @@ def run(command: str = "", state: str | None = None, scenario: str | None = None
             raise GitBoxError("The repository grew past 2 MB — that command was undone. Delete big files, or reset.")
         return {
             "stdout": out[-20000:], "stderr": err[-8000:], "exit_code": code, "duration_ms": duration,
-            "state": base64.b64encode(blob).decode(), "graph": _parse_report(report.stdout),
+            "state": base64.b64encode(blob).decode(), "graph": _parse_report(report.stdout), "checks": results,
         }
     finally:
         _cleanup(tmp)

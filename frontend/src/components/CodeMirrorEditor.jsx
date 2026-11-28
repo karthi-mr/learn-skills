@@ -5,10 +5,11 @@ import {
   EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, placeholder as cmPlaceholder, tooltips,
 } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
-import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete'
-import { bracketMatching, indentOnInput, indentUnit, syntaxHighlighting, HighlightStyle, StreamLanguage } from '@codemirror/language'
+import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete'
+import { bracketMatching, indentOnInput, indentUnit, syntaxHighlighting, syntaxTree, HighlightStyle, StreamLanguage } from '@codemirror/language'
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
-import { python } from '@codemirror/lang-python'
+import { python, localCompletionSource, globalCompletion } from '@codemirror/lang-python'
+import { contextAt, makePythonCompletions } from '../lib/pythonComplete'
 import { javascript, javascriptLanguage, typescriptLanguage, scopeCompletionSource } from '@codemirror/lang-javascript'
 import { sql, PostgreSQL } from '@codemirror/lang-sql'
 import { shell } from '@codemirror/legacy-modes/mode/shell'
@@ -54,6 +55,16 @@ const theme = EditorView.theme({
 })
 
 const jsGlobals = scopeCompletionSource(globalThis)
+const pythonModules = makePythonCompletions(syntaxTree)   // import / np. / df. suggestions (data loads on first use)
+// Python's own word/keyword suggestions, except where module suggestions apply (after `import`, `from … import`, `x.`):
+// there they'd only add noise — `map`/`max` after `import ma`, or the half-typed name itself.
+const beforeCursor = (ctx) => { const line = ctx.state.doc.lineAt(ctx.pos); return line.text.slice(0, ctx.pos - line.from) }
+const unlessModuleContext = (source) => (ctx) => (contextAt(beforeCursor(ctx)) ? null : source(ctx))
+const completionFor = (lang) => autocompletion({
+  activateOnTyping: true,
+  icons: false,
+  ...(lang === 'python' ? { override: [pythonModules, unlessModuleContext(localCompletionSource), unlessModuleContext(globalCompletion)] } : {}),
+})
 
 function languageFor(lang, schema) {
   switch (lang) {
@@ -78,6 +89,7 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
   const onChangeRef = useRef(onChange)
   const onRunRef = useRef(onRun)
   const langConf = useRef(new Compartment())
+  const completionConf = useRef(new Compartment())
   onChangeRef.current = onChange
   onRunRef.current = onRun
 
@@ -92,7 +104,7 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
         indentOnInput(),
         bracketMatching(),
         closeBrackets(),
-        autocompletion({ activateOnTyping: true, icons: false }),
+        completionConf.current.of(completionFor(lang)),
         tooltips({ parent: document.body }),     // render suggestion popups at page level so card edges can't clip them
         highlightActiveLine(),
         highlightSelectionMatches(),
@@ -100,7 +112,10 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
         theme,
         EditorState.tabSize.of(tabSize),
         indentUnit.of(' '.repeat(tabSize)),
-        Prec.highest(keymap.of([{ key: 'Mod-Enter', run: () => { onRunRef.current?.(); return true } }])),
+        Prec.highest(keymap.of([
+          { key: 'Mod-Enter', run: () => { onRunRef.current?.(); return true } },
+          { key: 'Tab', run: acceptCompletion },     // Tab takes the highlighted suggestion; with no list open it indents
+        ])),
         keymap.of([...closeBracketsKeymap, ...completionKeymap, ...searchKeymap, ...historyKeymap, ...defaultKeymap, indentWithTab]),
         langConf.current.of(languageFor(lang, schema)),
         placeholder ? cmPlaceholder(placeholder) : [],
@@ -114,7 +129,7 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
 
   // language or SQL schema changed → reconfigure without losing the text or undo history
   useEffect(() => {
-    view.current?.dispatch({ effects: langConf.current.reconfigure(languageFor(lang, schema)) })
+    view.current?.dispatch({ effects: [langConf.current.reconfigure(languageFor(lang, schema)), completionConf.current.reconfigure(completionFor(lang))] })
   }, [lang, schema])
 
   // external value changes (Reset, examples) → replace the document

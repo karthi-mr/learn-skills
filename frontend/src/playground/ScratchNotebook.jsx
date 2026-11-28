@@ -10,6 +10,8 @@ import CodeEditor from '../components/CodeEditor'
 import Markdown from '../components/Markdown'
 import { Output } from '../components/Notebook'
 import EXAMPLES from './notebook-examples.json'
+import { HandoffBanner, useHandoff } from './HandoffBanner'
+import { confirmDialog } from '../components/Dialog'
 
 const STORE = 'skillforge.playground.notebook'
 let seq = 0
@@ -96,8 +98,9 @@ function MarkdownCell({ cell, editing, setEditing, onChange }) {
   )
 }
 
-export default function ScratchNotebook() {
-  const [cells, setCells] = useState(loadCells)
+export default function ScratchNotebook({ onShareData }) {
+  const { handoff, backup, close: closeHandoff } = useHandoff('notebook', loadCells())
+  const [cells, setCells] = useState(() => (handoff?.payload?.cells ? withIds(handoff.payload.cells) : loadCells()))
   const [outputs, setOutputs] = useState({})
   const [counts, setCounts] = useState({})
   const [running, setRunning] = useState(null)     // cell id or '__all__'
@@ -109,6 +112,7 @@ export default function ScratchNotebook() {
   const fileInput = useRef(null)
 
   useEffect(() => { try { localStorage.setItem(STORE, JSON.stringify(cells)) } catch { /* not remembered */ } }, [cells])
+  useEffect(() => { onShareData?.(() => ({ cells: cells.map((c) => ({ type: c.type, source: c.source })) })) })
 
   const update = (id, source) => setCells((cs) => cs.map((c) => (c.id === id ? { ...c, source } : c)))
   const insert = (index, type, source = '') => {
@@ -168,12 +172,17 @@ export default function ScratchNotebook() {
   const busy = !!running
   return (
     <div className="pg-lang snb">
+      <HandoffBanner info={handoff} onClose={closeHandoff} onRestore={backup ? () => reset(backup) : null} />
       <p className="muted small pg-note">Python 3.12 with numpy, pandas, matplotlib and seaborn, in an isolated sandbox · running a cell re-runs the cells above it from scratch · 25 s per run · your notebook is saved in this browser</p>
       <div className="pg-examples">
+        <button type="button" className="chip-btn snb-blank" onClick={async () => {
+          const hasWork = cells.some((c) => c.source.trim())
+          if (!hasWork || await confirmDialog({ title: 'Start a blank notebook?', message: 'It replaces the cells in your notebook. Download your notebook first (.ipynb) if you want to keep it.', confirmLabel: 'Start blank', danger: true })) reset([{ id: newId(), type: 'code', source: '' }])
+        }}><Plus size={13} /> New blank notebook</button>
         <span className="muted small">Examples:</span>
         {EXAMPLES.map((ex) => (
           <button key={ex.id} type="button" className="chip-btn"
-            onClick={() => { if (window.confirm(`Replace your notebook with the “${ex.label}” example?`)) reset(withIds(ex.cells)) }}>{ex.label}</button>
+            onClick={async () => { if (await confirmDialog({ title: `Open the “${ex.label}” example?`, message: 'It replaces the cells in your notebook. Download your notebook first (.ipynb) if you want to keep it.', confirmLabel: 'Replace notebook', danger: true })) reset(withIds(ex.cells)) }}>{ex.label}</button>
         ))}
       </div>
       <section className="card notebook snb-card">

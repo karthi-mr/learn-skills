@@ -7,6 +7,7 @@ import Markdown from '../Markdown'
 import { lessonSession } from '../../lib/sqlClient'
 import { compareTables, lastTable } from '../../lib/sqlEngine'
 import { SHOP_SCHEMA } from '../../lib/sqlDatasets'
+import { OpenInPlayground } from '../../playground/HandoffBanner'
 
 /* ---------------------------------------------------------------- shared bits */
 
@@ -119,6 +120,7 @@ export default function SqlRunner({ source }) {
     <div className="playground sqlrun">
       <div className="pg-head">
         <span className="pg-badge"><Database size={14} /> {meta.title || 'Run SQL'}</span>
+        <OpenInPlayground lang="sql" code={code} />
         <span className="muted small">{meta.db === 'none' ? 'Empty database' : 'ShopFlow database'} · edit and press Run (⌘/Ctrl + Enter) · every run starts fresh</span>
         <button className="icon-btn" onClick={() => { setCode(initial); setOut(null) }} title="Reset the code"><RotateCcw size={16} /></button>
       </div>

@@ -7,13 +7,15 @@ import { Atom, ExternalLink, Loader2, Play, RotateCcw, Terminal, Trash2 } from '
 import { api } from '../api'
 import CodeEditor from '../components/CodeEditor'
 import EXAMPLES from './react-examples.json'
+import { HandoffBanner, useHandoff } from './HandoffBanner'
 
 const STORE = 'skillforge.playground.react'
 const AUTO_DELAY = 900
 const load = () => { try { return JSON.parse(localStorage.getItem(STORE) || 'null') } catch { return null } }
 
-export default function ReactPlayground() {
-  const saved = load()
+export default function ReactPlayground({ onShareData }) {
+  const { handoff, backup, close } = useHandoff('react', load())
+  const saved = handoff ? { ...(load() || {}), ...handoff.payload } : load()
   const [lang, setLang] = useState(saved?.lang || EXAMPLES[0].lang)
   const [code, setCode] = useState(saved?.code || EXAMPLES[0].code)
   const [auto, setAuto] = useState(saved?.auto ?? true)
@@ -27,6 +29,7 @@ export default function ReactPlayground() {
   const lastRun = useRef('')
 
   useEffect(() => { try { localStorage.setItem(STORE, JSON.stringify({ lang, code, auto })) } catch { /* not remembered */ } }, [lang, code, auto])
+  useEffect(() => { onShareData?.(() => ({ code, lang })) })
 
   useEffect(() => {
     const onMessage = (e) => {
@@ -80,6 +83,7 @@ export default function ReactPlayground() {
 
   return (
     <div className="pg-lang rx">
+      <HandoffBanner info={handoff} onClose={close} onRestore={backup?.code && backup.code !== handoff?.payload.code ? () => { setLang(backup.lang || 'jsx'); setCode(backup.code); run(backup.code, backup.lang || 'jsx') } : null} />
       <p className="muted small pg-note">
         React 19 with react-router-dom, react-hook-form + zod, zustand and @tanstack/react-query · your file must
         <code> export default</code> a component · the preview is isolated with no network access · your code is saved in this browser

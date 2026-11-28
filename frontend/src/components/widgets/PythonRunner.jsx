@@ -3,6 +3,7 @@ import CodeEditor from '../CodeEditor'
 import { motion } from 'framer-motion'
 import { CheckCircle2, FileCode2, Loader2, Play, RotateCcw, SquareTerminal, XCircle } from 'lucide-react'
 import { api } from '../../api'
+import { OpenInPlayground } from '../../playground/HandoffBanner'
 
 export default function PythonRunner({ source, lang = 'python' }) {
   const isShell = lang === 'bash'
@@ -27,6 +28,7 @@ export default function PythonRunner({ source, lang = 'python' }) {
     <div className="playground pyrun">
       <div className="pg-head">
         <span className="pg-badge">{isTs ? <FileCode2 size={14} /> : <SquareTerminal size={14} />} {isShell ? 'Run in bash' : isTs ? 'Run TypeScript' : 'Run Python'}</span>
+        <OpenInPlayground lang={lang} code={code} />
         <span className="muted small">Edit the code and press Run (⌘/Ctrl + Enter)</span>
         <button className="icon-btn" onClick={() => { setCode(source); setResult(null) }} title="Reset"><RotateCcw size={16} /></button>
       </div>

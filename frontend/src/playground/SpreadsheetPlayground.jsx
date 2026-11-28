@@ -11,6 +11,8 @@ import {
 import { DateNum, FUNCTIONS, GridSheet, XErr, colName, display, formatText } from '../lib/formula'
 import { SHEET_EXAMPLES } from './sheet-examples'
 import { adjustDelete, adjustInsert, fillValue, refsIn, shiftFormula } from './sheetOps'
+import { HandoffBanner, useHandoff } from './HandoffBanner'
+import { alertDialog, confirmDialog } from '../components/Dialog'
 
 const STORE = 'skillforge.playground.sheet'
 const MIN_ROWS = 30
@@ -123,8 +125,14 @@ function textWidth(text, bold) {
   return measureCtx.measureText(text).width
 }
 
-export default function SpreadsheetPlayground() {
-  const [doc, setDoc] = useState(loadSaved)
+export default function SpreadsheetPlayground({ onShareData }) {
+  const { handoff, backup, close: closeHandoff } = useHandoff('spreadsheet', loadSaved())
+  const [doc, setDoc] = useState(() => {
+    const p = handoff?.payload
+    if (p?.doc) return sized(p.doc, p.doc.cells?.length || 0, p.doc.cells?.[0]?.length || 0)
+    if (p?.rows) return docFromRows(p.rows)
+    return loadSaved()
+  })
   const [sel, setSel] = useState({ r: 0, c: 0 })
   const [anchor, setAnchor] = useState(null)               // other corner of a range selection
   const [editing, setEditing] = useState(null)             // null | { where: 'cell' | 'bar', mode: 'enter' | 'edit' }
@@ -148,6 +156,7 @@ export default function SpreadsheetPlayground() {
 
   const { cells, fmts, widths } = doc
   useEffect(() => { try { localStorage.setItem(STORE, JSON.stringify(doc)) } catch { /* not remembered */ } }, [doc])
+  useEffect(() => { onShareData?.(() => ({ doc })) })
   const sheet = useMemo(() => new GridSheet(cells).computeAll(), [cells])
   const nRows = cells.length
   const nCols = cells[0]?.length || MIN_COLS
@@ -609,8 +618,8 @@ export default function SpreadsheetPlayground() {
   }, [menu])
 
   // ---- toolbar actions
-  const loadExample = (ex) => {
-    if (cells.some((row) => row.some((v) => v !== '')) && !window.confirm(`Replace the current sheet with “${ex.label}”? (Undo brings it back.)`)) return
+  const loadExample = async (ex) => {
+    if (cells.some((row) => row.some((v) => v !== '')) && !await confirmDialog({ title: `Open “${ex.label}”?`, message: 'It replaces the current sheet. Undo (⌘/Ctrl + Z) brings your sheet back.', confirmLabel: 'Replace sheet' })) return
     editingRef.current = false
     commitDoc(docFromRows(ex.rows)); setSel({ r: 0, c: 0 }); setAnchor(null); setEditing(null); setCopied(null)
   }
@@ -626,7 +635,7 @@ export default function SpreadsheetPlayground() {
   }
   const importCsv = (file) => {
     if (!file) return
-    if (file.size > 1_000_000) { window.alert('That file is over 1 MB — too large for the playground sheet.'); return }
+    if (file.size > 1_000_000) { alertDialog({ title: 'That file is too large', message: 'CSV files up to 1 MB can be opened in the playground sheet.' }); return }
     file.text().then((text) => { commitDoc(docFromRows(parseDelimited(text.replace(/\n$/, '')).slice(0, MAX_ROWS - 10))); setSel({ r: 0, c: 0 }); setAnchor(null) })
   }
 
@@ -661,6 +670,7 @@ export default function SpreadsheetPlayground() {
 
   return (
     <div className="pg-lang ss">
+      <HandoffBanner info={handoff} onClose={closeHandoff} onRestore={backup ? () => { commitDoc(backup); setSel({ r: 0, c: 0 }); setAnchor(null) } : null} />
       <p className="muted small pg-note">
         A spreadsheet in your browser with {FUNCTIONS.length} Excel / Google Sheets functions — type numbers, text, dates
         (2025-03-31) or formulas starting with =. Drag the square at the corner of the selection to fill, right-click for
@@ -696,7 +706,7 @@ export default function SpreadsheetPlayground() {
           <button type="button" className="icon-btn" onClick={() => fileInput.current?.click()} title="Import a CSV file" aria-label="Import a CSV file"><FileUp size={15} /></button>
           <input ref={fileInput} type="file" accept=".csv,.tsv,.txt,text/csv" hidden onChange={(e) => { importCsv(e.target.files?.[0]); e.target.value = '' }} />
           <button type="button" className="icon-btn" onClick={exportCsv} title="Download the values as CSV" aria-label="Download as CSV"><Download size={15} /></button>
-          <button type="button" className="icon-btn" onClick={() => { if (window.confirm('Clear the whole sheet? (Undo brings it back.)')) { commitDoc(sized({}, MIN_ROWS, MIN_COLS)); setSel({ r: 0, c: 0 }); setAnchor(null) } }} title="Clear the sheet" aria-label="Clear the sheet"><Trash2 size={15} /></button>
+          <button type="button" className="icon-btn" onClick={async () => { if (await confirmDialog({ title: 'Clear the whole sheet?', message: 'Every cell, format and column width is removed. Undo (⌘/Ctrl + Z) brings it back.', confirmLabel: 'Clear sheet', danger: true })) { commitDoc(sized({}, MIN_ROWS, MIN_COLS)); setSel({ r: 0, c: 0 }); setAnchor(null) } }} title="Clear the sheet" aria-label="Clear the sheet"><Trash2 size={15} /></button>
         </div>
 
         {showFns && (

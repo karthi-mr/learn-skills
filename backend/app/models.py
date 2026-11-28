@@ -194,3 +194,18 @@ class StudyPlan(Base):
     initial_items: Mapped[int] = mapped_column(Integer, default=0)
     initial_minutes: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SharedPlayground(Base):
+    """A copy of a Playground tab (code, sheet, notebook, git repository…) behind an unguessable link. Anyone signed in
+    with the link can open their own copy of it; only the owner can delete it."""
+
+    __tablename__ = "shared_playgrounds"
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(20))
+    title: Mapped[str] = mapped_column(String(120), default="")
+    payload: Mapped[dict] = mapped_column(JSON)
+    views: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

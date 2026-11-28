@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, ArrowRight, CheckCircle2, ClipboardCheck, Clock, Eye, FlaskConical, Lock, Search, Trophy, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, CheckCircle2, ClipboardCheck, Clock, Eye, FlaskConical, Lock, Search, SquareTerminal, Trophy, X } from 'lucide-react'
 import { api } from '../api'
 import Markdown from '../components/Markdown'
 import ProblemList from '../components/ProblemList'
@@ -8,6 +8,7 @@ import { BookmarkButton, NotesPanel, useLessonNote } from '../components/LessonN
 import { clearHighlights, paintHighlights, searchTerms } from '../components/Highlight'
 import { Crumbs, ErrorState, Loader, Page } from '../components/ui'
 import { useFocus } from '../focus'
+import { useSidePlayground } from '../playground/sideContext'
 
 export default function LessonPage() {
   const { topic, module, section } = useParams()
@@ -109,6 +110,7 @@ export default function LessonPage() {
             <span className="muted small"><Clock size={13} /> {s.minutes} min read</span>
             {prog.passed && <span className="score-pill ok">Quiz passed · {prog.best_score}/10</span>}
             <BookmarkButton note={note} />
+            <SidePlaygroundToggle />
           </div>
           {highlight && (
             <div className="search-banner small" role="status">
@@ -149,5 +151,17 @@ export default function LessonPage() {
         </article>
       </div>
     </Page>
+  )
+}
+
+// Opens the Playground docked beside the lesson (the panel itself lives in playground/SidePlayground.jsx).
+function SidePlaygroundToggle() {
+  const side = useSidePlayground()
+  if (!side?.available) return null
+  return (
+    <button type="button" className={`btn btn-ghost btn-xs side-pg-toggle ${side.visible ? 'on' : ''}`} onClick={side.toggle}
+      aria-pressed={side.visible} title={side.visible ? 'Close the Playground beside this lesson' : 'Open the Playground beside this lesson'}>
+      <SquareTerminal size={13} /> {side.visible ? 'Hide playground' : 'Playground beside'}
+    </button>
   )
 }

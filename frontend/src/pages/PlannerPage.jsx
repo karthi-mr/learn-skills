@@ -7,6 +7,7 @@ import { api } from '../api'
 import { useFocus } from '../focus'
 import { ErrorState, Loader, Page } from '../components/ui'
 import { PaceLine, PlanItem, PlanProgress, StatusBadge, TodayList, fmtDate, fmtMinutes, pomodoros, useStartFocus } from '../components/PlanCard'
+import { confirmDialog } from '../components/Dialog'
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']      // index = Python weekday (Monday = 0)
 const PRESETS = [['2 weeks', 14], ['1 month', 30], ['2 months', 61], ['3 months', 91]]
@@ -192,7 +193,7 @@ export default function PlannerPage() {
   }
   const onEdit = (slug) => { editRef.current(slug); editorEl.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }
   const onDelete = async (plan) => {
-    if (!window.confirm(`Remove the plan for ${plan.topic.title}? Your progress in the topic isn't affected.`)) return
+    if (!await confirmDialog({ title: `Remove the plan for ${plan.topic.title}?`, message: 'Only the plan goes — your progress in the topic isn’t affected.', confirmLabel: 'Remove plan', danger: true })) return
     await api.deletePlan(plan.topic.slug).catch(() => {})
     setPlans((ps) => ps.filter((p) => p.topic.slug !== plan.topic.slug))
   }

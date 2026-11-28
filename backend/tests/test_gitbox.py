@@ -86,3 +86,39 @@ def test_writes_stay_inside_the_repository_and_links_are_not_read():
 def test_editors_and_pagers_never_hang():
     out = gitbox.run("git commit --allow-empty && git log", gitbox.run("", None, "basics")["state"])
     assert out["exit_code"] != 0 and out["duration_ms"] < 5000          # empty message → aborted, not waiting for vim
+
+
+def _labs():
+    import re
+    from app.config import get_settings
+    from app.content.loader import registry
+    registry.load(get_settings().content_dir)
+    found = []
+    for t in registry.topics.values():
+        for m in t.modules:
+            for s in m.sections:
+                for block in re.findall(r"```git-lab\n(.*?)\n```", s.content, re.S):
+                    lab = gitbox.parse_lab(block)
+                    found.append(pytest.param(lab, id=f"{t.slug}/{s.slug}/{lab['title']}"))
+    return found
+
+
+LABS = _labs()
+
+
+def test_the_git_course_has_labs():
+    assert len(LABS) >= 10
+
+
+@pytest.mark.parametrize("lab", LABS)
+def test_lab_starts_unsolved_and_its_solution_passes(lab):
+    assert lab["title"] and lab["goal"] and lab["setup"] and lab["checks"] and lab["solution"]
+    tests = [c["test"] for c in lab["checks"]]
+    start = gitbox.run("", None, setup=lab["setup"], checks=tests)
+    assert not all(start["checks"]), "the lab is already solved before you start"
+    state = start["state"]
+    for cmd in lab["solution"]:
+        state = gitbox.run(cmd, state, checks=tests)["state"]
+    final = gitbox.run("", state, checks=tests)
+    failing = [c["label"] for c, ok in zip(lab["checks"], final["checks"]) if not ok]
+    assert not failing, f"the reference solution fails: {failing}"

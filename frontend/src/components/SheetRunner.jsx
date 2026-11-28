@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Eye, EyeOff, Plus, RotateCcw, Sigma, Table2, X } from 'lucide-react'
 import { Sheet, colName, display, run } from '../lib/formula'
+import { OpenInPlayground } from '../playground/HandoffBanner'
 
 // ```sheet-run fences:   [title: …]   rows of cells separated by |   ---   one formula per line
 export function parseSheetSource(source) {
@@ -73,6 +74,7 @@ export default function SheetRunner({ source }) {
         <span className="sr-actions">
           <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowFormulas((s) => !s)}>{showFormulas ? <EyeOff size={14} /> : <Eye size={14} />} {showFormulas ? 'Show values' : 'Show formulas'}</button>
           <button type="button" className="btn btn-ghost btn-sm" onClick={reset}><RotateCcw size={14} /> Reset</button>
+          <OpenInPlayground tab="spreadsheet" payload={{ rows: [...cells, [], ...formulas.filter((f) => f.trim()).map((f) => [`'${f}`, f])] }} />
         </span>
       </div>
       <div className="sr-grid-wrap">
