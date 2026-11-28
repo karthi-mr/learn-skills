@@ -31,6 +31,7 @@ const ALIASES = {
   jsx: 'react', tsx: 'react',
   sql: 'postgresql', postgres: 'postgresql', postgresql: 'postgresql', psql: 'postgresql', pgsql: 'postgresql', plpgsql: 'postgresql',
   bash: 'bash', sh: 'bash', shell: 'bash', zsh: 'bash', console: 'bash',
+  html: 'web', htm: 'web', css: 'web',
 }
 
 // Which Playground tab can run this code block (or null). Shell blocks made only of git commands go to the Git tab;
@@ -51,5 +52,6 @@ export function payloadFor(tab, lang, code) {
   if (tab === 'git') return { commands: code.split('\n').map((l) => l.trim().replace(/^\$ /, '')).filter((l) => l && !l.startsWith('#')) }
   if (tab === 'react') return { code, lang: lang === 'tsx' ? 'tsx' : 'jsx' }
   if (tab === 'bash') return { code: code.split('\n').map((l) => l.replace(/^\$ /, '')).join('\n') }
+  if (tab === 'web') return lang === 'css' ? { css: code } : { html: code }        // the other editor keeps what's there
   return { code }
 }

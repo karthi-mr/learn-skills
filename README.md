@@ -95,6 +95,7 @@ A scratchpad for trying code outside the lessons (`/playground`, tab in the top 
 | **React** | compiled with esbuild in the server sandbox (`POST /api/playground/react`), rendered in an isolated iframe | editor and live preview side by side, auto-run as you type, JSX or TSX, console panel, open the preview in a new tab |
 | **Spreadsheet** | the learner's browser (the course's formula engine, `src/lib/formula.js`) | Excel / Google Sheets-style grid: formulas in cells, dynamic arrays that spill, formula bar with function suggestions, paste from Excel, undo, CSV import/export |
 | **Python notebook** | live kernel in the server sandbox (`POST /api/playground/kernel/run`) | Jupyter-style notebook: code + Markdown cells, variables kept in memory between runs, variable inspector, contents and folding, find & replace, Jupyter shortcuts, notebooks saved to your account, tables and Matplotlib/Seaborn charts inline, sample datasets, open/download `.ipynb`, 25 s per run |
+| **HTML & CSS** | the learner's browser, in a sandboxed runner page (`GET /api/preview/web-runner`) | HTML and CSS editors with a live preview; Fit / Mobile 375 / Tablet 768 / Laptop 1280 widths; examples (profile card, flexbox navbar, responsive grid, sign-up form, animation); scripts don't run, links and forms report what they'd do; download as one `.html` file; share |
 | **Git** | server sandbox (`POST /api/playground/git`); the repository travels with each request | a real throwaway repository: run git commands in a terminal, watch a live commit-history diagram, edit files, guided scenarios (merge, conflict, rebase, undo) |
 | **Bash** | server sandbox (`POST /api/playground/shell` with `practice: true`) | bash + coreutils, grep, sed, awk, find, jq…, started in a fresh copy of a practice file tree each run; file browser; stdin, 10 s limit |
 | **PostgreSQL** | the learner's browser (PGlite) | the former SQL Playground: ShopFlow dataset, schema browser, sample queries, history, reset (`/sql-playground` redirects here) |
@@ -425,6 +426,45 @@ are CSS tokens in `frontend/src/styles.css`; code blocks and playgrounds stay da
 
 Python lessons use ` ```python-run ` blocks: an editable snippet with a **Run** button that executes
 it on the server and shows stdout/stderr.
+
+## 🌐 The HTML & CSS course
+
+12 modules · 48 sections · 480 quiz questions · 41 lesson challenges · 12 hands-on skills tests (60 tasks) — every
+lesson has editable ` ```web-run ` examples, and every module ends with an HTML & CSS skills test.
+
+| # | Module | Sections | Skills test |
+|---|---|---|---|
+| 1 | How the Web Works & Your First Page | how the web works, tools & DevTools, the document skeleton, syntax details (whitespace, entities, global attributes) | Your First Web Page |
+| 2 | Text Content & Semantic HTML | headings & block text, inline semantics, lists, page structure & landmarks | A Semantic Recipe Page |
+| 3 | Links, Images & Media | links & URLs, images & alt text, responsive images (srcset/sizes/picture), audio/video/embeds/SVG/favicons | A Travel Blog Post |
+| 4 | Tables & Forms | data tables, forms & input types, select/textarea/fieldset/buttons, validation & native widgets | Registration Form & Price Table |
+| 5 | CSS Fundamentals | how CSS works, selectors & pseudo-classes, cascade/specificity/inheritance, units/colours/custom properties | Style a Blog Article |
+| 6 | Box Model, Typography & Colour | box model, display/sizing/overflow, typography & web fonts, colour/backgrounds/borders/shadows | A Pricing Card |
+| 7 | Positioning & Flexbox | positioning & stacking, floats, the flex container, flex items & patterns | Navbar & Feature Row |
+| 8 | CSS Grid Layout | tracks & fr, placement & areas, responsive grids & alignment, grid vs flex layouts | A Dashboard Layout |
+| 9 | Responsive Design | mobile-first, media queries & preferences, fluid type & logical properties, container queries | A Responsive Product Page |
+| 10 | Transforms, Transitions & Animation | transforms, transitions, keyframes & reduced motion, filters/clip-path/scroll snap | Interactive Buttons & a Loader |
+| 11 | Modern CSS & Architecture | :is/:where/:has & nesting, @layer/@supports/new functions, BEM/tokens/theming, Sass/PostCSS/Tailwind | A Themeable Component Library |
+| 12 | Accessibility, SEO, Performance & Publishing | accessibility in practice, SEO & metadata, Core Web Vitals, debugging & deploying | Capstone: an accessible, responsive landing page |
+
+**How pages are checked.** Learner HTML and CSS render in a sandboxed runner page served by the backend
+(`backend/app/web_runner.py`, `GET /api/preview/web-runner`): its own Content-Security-Policy gives it an opaque
+origin (`sandbox allow-scripts allow-forms`), no network access and only its own nonce'd script, so a learner's
+`<script>` and `onclick` never run. Checks are JavaScript expressions evaluated in that page against the real layout
+and computed styles, with helpers — `count`, `exists`, `text`, `attr`, `has`, `css(sel, prop, pseudo)`, `px`,
+`rect`, `color`/`sameColor`, `matches`, `all`, `some`, `cssHas`, `htmlHas`, `vw`. A check prefixed with `@375`
+(any width 280–1920) runs with the viewport at that width; the rest run at 1200 px. Checks run in a hidden,
+invisible frame (`frontend/src/lib/webRunner.js`).
+
+**Skills tests (` web: ` projects).** A module's `project:` can be `web:` with `intro` and five `tasks` (`id`,
+`title`, `points`, `prompt`, starter `html`/`css`, `hint`, `checks`, `solution_html`/`solution_css`). The browser
+runs every check and posts the answers with the per-check results to
+`POST …/project/web/submit`; the server scores each task in proportion to its passing checks (a task left at its
+starter earns nothing) and stores it as a normal project submission. Because layout needs a browser, grading runs
+client-side — fine for self-paced learning, but the score could be faked by someone determined. Reference solutions
+appear after the first submission. `tests/test_web_course.py` checks the course's shape, every challenge's syntax,
+the grading and the runner's security headers; that each solution passes its checks and each starter fails one was
+verified in the browser across all 101 challenges and tasks.
 
 ## 🐧 The Linux & Shell Scripting course
 
@@ -872,6 +912,8 @@ Sections are Markdown with special fenced blocks:
 | ` ```trace ` | step-through array trace: `title:`, `array: a b c`, then one frame per line like `L=0 R=3 window=0..3 found=1,2 set=2:x \| note` |
 | ` ```chart ` | JSON `{type: line\|bar, title, x, xLabel, yLabel, series: [{name, data}], note}` |
 | ` ```diagram ` | Mermaid diagram (flowchart, graph, state, sequence, gitGraph, gantt), theme-aware |
+| ` ```web-run ` | **live HTML & CSS example**: optional `title:` / `height:` lines, then `--- html` and `--- css` parts; editable, with a live preview and *Open in Playground* |
+| ` ```web-challenge ` | **HTML & CSS challenge** checked in the browser: `title:`, `task:`, `hint:`, then `--- html`, `--- css`, `--- checks` (one `[@width] expression :: message` per line), `--- solution-html` / `--- solution-css` |
 
 Sections may also list `problems:` (`{slug, title, difficulty, hint}`) which render as a LeetCode checklist.
 

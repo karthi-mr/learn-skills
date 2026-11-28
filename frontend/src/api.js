@@ -84,6 +84,7 @@ export const api = {
   skipProject: (t, m) => request(`${base(t, m)}/project/skip`, { method: 'POST' }),
   notebookRun: (t, m, body) => request(`${base(t, m)}/project/notebook/run`, { method: 'POST', body }),
   notebookSubmit: (t, m, body) => request(`${base(t, m)}/project/notebook/submit`, { method: 'POST', body }),
+  webSubmit: (t, m, body) => request(`${base(t, m)}/project/web/submit`, { method: 'POST', body }),
   playground: (payload) => request('/playground/run', { method: 'POST', body: payload }),
   problemProgress: () => request('/problems/progress'),
   setProblem: (slug, done) => request(`/problems/${encodeURIComponent(slug)}`, { method: 'PUT', body: { done } }),

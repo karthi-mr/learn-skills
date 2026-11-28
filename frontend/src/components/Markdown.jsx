@@ -14,6 +14,7 @@ import { Chart, Diagram, Trace } from './widgets/Visuals'
 import Explore from './widgets/Explore'
 import GitLab from './widgets/GitLab'
 import SheetChallenge from './widgets/SheetChallenge'
+import WebRunner, { WebChallenge } from './widgets/WebRunner'
 
 const Tex = lazy(() => import('./Tex'))
 
@@ -39,7 +40,7 @@ function Pre({ node }) {
   return <ErrorBoundary variant="block" label={BLOCK_LABELS[lang] || lang}><Block node={node} lang={lang} /></ErrorBoundary>
 }
 
-const BLOCK_LABELS = { 'git-lab': 'Git lab', 'sheet-challenge': 'spreadsheet challenge', math: 'formula', 'sql-run': 'SQL', 'sql-challenge': 'SQL challenge', 'python-run': 'Python', 'jsx-run': 'React', explore: 'interactive' }
+const BLOCK_LABELS = { 'git-lab': 'Git lab', 'sheet-challenge': 'spreadsheet challenge', math: 'formula', 'sql-run': 'SQL', 'sql-challenge': 'SQL challenge', 'python-run': 'Python', 'jsx-run': 'React', explore: 'interactive', 'web-run': 'HTML & CSS', 'web-challenge': 'HTML & CSS challenge' }
 
 function langOf(node) {
   const code = node?.children?.[0]
@@ -71,6 +72,8 @@ function Block({ node, lang }) {
   if (lang === 'explore') return <Explore source={text} />
   if (lang === 'git-lab') return <GitLab source={text} />
   if (lang === 'sheet-challenge') return <SheetChallenge source={text} />
+  if (lang === 'web-run') return <WebRunner source={text} />
+  if (lang === 'web-challenge') return <WebChallenge source={text} />
   const fig = /^# figure: ([a-z0-9-]+)\s*\n/.exec(text)
   if (fig) {    // a plotting example: show the code, then the chart it produces (rendered by scripts/render_figures.py)
     return (

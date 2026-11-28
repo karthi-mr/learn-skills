@@ -124,7 +124,7 @@ def work_items(db: Session, user: User, topic: Topic, offset_min: int = 0, progr
                               mp["test"]["unlocked"], (dates.get(key) or fallback) if mp["test"]["passed"] else None))
         else:
             key = f"{m.slug}/project"
-            minutes = NOTEBOOK_MINUTES if m.project.notebook else PROJECT_MINUTES
+            minutes = NOTEBOOK_MINUTES if (m.project.notebook or m.project.web) else PROJECT_MINUTES
             items.append(Item(key, "project", m.project.title, m.title, minutes, f"/learn/{topic.slug}/{m.slug}/project",
                               mp["project"]["unlocked"], (dates.get(key) or fallback) if mp["project"]["passed"] else None))
     exam = progress["exam"]

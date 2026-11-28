@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 import random
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -59,6 +60,7 @@ class Project:
     starter: str | None = None
     starter_files: dict[str, str] = field(default_factory=dict)
     notebook: dict[str, Any] | None = None     # a Jupyter-style notebook instead of an upload (see grader/notebook.py)
+    web: dict[str, Any] | None = None          # an HTML & CSS skills test: tasks checked in the browser (see _web)
 
 
 @dataclass
@@ -245,11 +247,65 @@ def _notebook(nb: dict[str, Any], path: Path) -> tuple[dict[str, Any], list[dict
     return {"intro": str(nb.get("intro", "")), "cells": cells}, criteria
 
 
+CHECK_RE = re.compile(r"^(?:@(\d{3,4})\s+)?(.+?)\s+::\s+(.+)$")
+
+
+def parse_check(line: str, where: str) -> dict[str, Any]:
+    """One check of an HTML & CSS task: `[@width] <JavaScript expression> :: <message shown when it fails>`.
+    The expression runs in the learner's page (helpers: count, css, rect, text, attr… — see app/web_runner.py)."""
+    m = CHECK_RE.match(line.strip())
+    if not m:
+        raise ContentError(f"{where}: a check must look like `expression :: message` (got {line!r})")
+    width = int(m.group(1)) if m.group(1) else None
+    if width is not None and not 280 <= width <= 1920:
+        raise ContentError(f"{where}: check width {width} is out of range (280–1920)")
+    return {"test": m.group(2).strip(), "message": m.group(3).strip(), "width": width}
+
+
+def _web(web: dict[str, Any], path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """An HTML & CSS skills test: tasks the learner solves in an editor with a live preview.
+
+    web:
+      intro: "markdown"
+      tasks:
+        - id: t1
+          title: "…"
+          points: 20
+          prompt: "markdown"
+          html: "starter HTML"        css: "starter CSS"
+          hint: "…"
+          checks: ["count('li') >= 3 :: Add at least three items", "@375 rect('nav').height < 80 :: …"]
+          solution_html: "…"          solution_css: "…"   (revealed after a first submission; verified by a test)
+    """
+    tasks, criteria, ids = [], [], set()
+    for i, t in enumerate(web.get("tasks", [])):
+        tid = str(t.get("id") or "")
+        where = f"{path.name}: web task {tid or i + 1}"
+        if not tid or tid in ids:
+            raise ContentError(f"{where} has a missing or duplicate id")
+        ids.add(tid)
+        checks = [parse_check(str(c), where) for c in t.get("checks") or []]
+        if not checks:
+            raise ContentError(f"{where} has no checks")
+        if not (t.get("solution_html") or t.get("solution_css")):
+            raise ContentError(f"{where} has no solution")
+        tasks.append({"id": tid, "title": str(t["title"]), "points": int(t["points"]), "prompt": str(t.get("prompt", "")),
+                      "html": str(t.get("html", "")), "css": str(t.get("css", "")), "hint": str(t.get("hint", "")),
+                      "checks": checks, "solution_html": str(t.get("solution_html", "")), "solution_css": str(t.get("solution_css", ""))})
+        criteria.append({"id": tid, "title": str(t["title"]), "points": int(t["points"]), "type": "web",
+                         "category": "web", "hint": str(t.get("hint", ""))})
+    if not tasks:
+        raise ContentError(f"{path.name}: a web project needs tasks")
+    return {"intro": str(web.get("intro", "")), "tasks": tasks}, criteria
+
+
 def _project(raw: dict[str, Any], path: Path, default_pass_mark: int) -> Project:
     p = raw["project"]
-    notebook = None
+    notebook = web = None
     if "notebook" in p:
         notebook, criteria = _notebook(p["notebook"], path)
+    elif "web" in p:
+        web, criteria = _web(p["web"], path)
     else:
         criteria = p.get("criteria", [])
     total = sum(int(c.get("points", 0)) for c in criteria)
@@ -259,13 +315,14 @@ def _project(raw: dict[str, Any], path: Path, default_pass_mark: int) -> Project
         title=p["title"],
         summary=p.get("summary", ""),
         brief=p.get("brief", ""),
-        deliverable=p.get("deliverable", "Complete the notebook" if notebook else "Upload main.py"),
+        deliverable=p.get("deliverable", "Complete the notebook" if notebook else "Complete the tasks in the browser" if web else "Upload main.py"),
         entrypoint=p.get("entrypoint", "main.py"),
         pass_mark=int(p.get("pass_mark", default_pass_mark)),
         criteria=criteria,
         starter=p.get("starter"),
         starter_files=p.get("starter_files") or {},
         notebook=notebook,
+        web=web,
     )
 
 

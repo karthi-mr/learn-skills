@@ -4,7 +4,7 @@ import { Check, Copy, Link2, Loader2, Share2, Trash2, X } from 'lucide-react'
 import { api } from '../api'
 import { confirmDialog } from '../components/Dialog'
 
-const KIND_LABEL = { python: 'Python', javascript: 'JavaScript', typescript: 'TypeScript', react: 'React', bash: 'Bash', postgresql: 'PostgreSQL', spreadsheet: 'Spreadsheet', notebook: 'Python notebook', git: 'Git' }
+const KIND_LABEL = { python: 'Python', javascript: 'JavaScript', typescript: 'TypeScript', react: 'React', bash: 'Bash', postgresql: 'PostgreSQL', spreadsheet: 'Spreadsheet', notebook: 'Python notebook', git: 'Git', web: 'HTML & CSS' }
 const fullUrl = (url) => `${window.location.origin}${url}`
 
 function CopyField({ url }) {

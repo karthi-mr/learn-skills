@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import CodeEditor from '../components/CodeEditor'
 import { motion } from 'framer-motion'
-import { Atom, CheckCircle2, FileSpreadsheet, GitBranch, ChevronDown, ChevronRight, Code2, Database, FileCode2, Keyboard, Loader2, NotebookPen, Play, RotateCcw, SquareTerminal, Terminal, XCircle } from 'lucide-react'
+import { Globe, Atom, CheckCircle2, FileSpreadsheet, GitBranch, ChevronDown, ChevronRight, Code2, Database, FileCode2, Keyboard, Loader2, NotebookPen, Play, RotateCcw, SquareTerminal, Terminal, XCircle } from 'lucide-react'
 import { api } from '../api'
 import { Page } from '../components/ui'
 import SqlPlayground from './SqlPlaygroundPage'
@@ -14,6 +14,7 @@ import ScratchNotebook from '../playground/ScratchNotebook'
 import ReactPlayground from '../playground/ReactPlayground'
 import SpreadsheetPlayground from '../playground/SpreadsheetPlayground'
 import GitPlayground from '../playground/GitPlayground'
+import WebPlayground from '../playground/WebPlayground'
 
 export const LANGS = {
   python: {
@@ -50,6 +51,7 @@ export const LANGS = {
       ['Discriminated unions', `type Shape =\n  | { kind: 'circle'; radius: number }\n  | { kind: 'rect'; width: number; height: number }\n\nfunction area(s: Shape): number {\n  switch (s.kind) {\n    case 'circle': return Math.PI * s.radius ** 2\n    case 'rect': return s.width * s.height\n  }\n}\n\nconsole.log(area({ kind: 'circle', radius: 2 }).toFixed(2), area({ kind: 'rect', width: 3, height: 4 }))\n`],
     ],
   },
+  web: { label: 'HTML & CSS', icon: Globe },
   react: { label: 'React', icon: Atom },
   notebook: { label: 'Python notebook', icon: NotebookPen },
   spreadsheet: { label: 'Spreadsheet', icon: FileSpreadsheet },
@@ -224,5 +226,6 @@ function PlaygroundTab({ lang, register }) {
   if (lang === 'react') return <ReactPlayground onShareData={register} />
   if (lang === 'spreadsheet') return <SpreadsheetPlayground onShareData={register} />
   if (lang === 'git') return <GitPlayground onShareData={register} />
+  if (lang === 'web') return <WebPlayground onShareData={register} />
   return <CodePlayground lang={lang} onShareData={register} />
 }

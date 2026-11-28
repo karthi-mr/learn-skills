@@ -14,6 +14,7 @@ from ..config import get_settings
 from ..content.loader import Module, Section, Topic, registry
 from ..db import get_db
 from .. import react_preview
+from .. import web_runner
 from ..hints import build_hints, failure_counts
 from ..grader import notebook as nb_runner
 from ..grader import gitbox
@@ -490,7 +491,7 @@ def _project_module(topic: Topic, module_slug: str) -> Module:
 
 
 def _hints(db: Session, user: User, topic: Topic, module: Module) -> dict[str, Any]:
-    if module.project.notebook:            # notebook tasks carry their own hints
+    if module.project.notebook or module.project.web:     # notebook and web tasks carry their own hints
         return {}
     results = db.scalars(
         select(ProjectSubmission.results)
@@ -543,6 +544,7 @@ def get_project(topic_slug: str, module_slug: str, db: DB, user: CurrentUser) ->
         "module_locked": not mp["unlocked"],
         "hints": _hints(db, user, topic, module),
         "notebook": _public_notebook(p.notebook, subs) if p.notebook else None,
+        "web": _public_web(p.web, subs) if p.web else None,
     }
 
 
@@ -558,6 +560,72 @@ def _public_notebook(notebook: dict[str, Any], subs: list[ProjectSubmission]) ->
     latest = subs[0].results.get("answers", {}) if subs else {}
     solutions = {c["id"]: c["solution"] for c in notebook["cells"] if c["type"] == "task" and c["solution"]} if subs else {}
     return {"intro": notebook["intro"], "cells": cells, "answers": latest, "solutions": solutions}
+
+
+def _public_web(web: dict[str, Any], subs: list[ProjectSubmission]) -> dict[str, Any]:
+    """The HTML & CSS skills test: tasks with their checks (they run in the learner's browser), the latest submitted
+    answers, and the reference solutions once the learner has submitted at least once."""
+    tasks = [{k: t[k] for k in ("id", "title", "points", "prompt", "html", "css", "hint", "checks")} for t in web["tasks"]]
+    latest = subs[0].results.get("answers", {}) if subs else {}
+    solutions = {t["id"]: {"html": t["solution_html"], "css": t["solution_css"]} for t in web["tasks"]} if subs else {}
+    return {"intro": web["intro"], "tasks": tasks, "answers": latest, "solutions": solutions}
+
+
+class WebAnswer(BaseModel):
+    html: str = Field(default="", max_length=60_000)
+    css: str = Field(default="", max_length=60_000)
+
+
+class WebResult(BaseModel):
+    passed: list[bool] = Field(default_factory=list, max_length=60)     # one per check, in order
+    messages: list[str] = Field(default_factory=list, max_length=60)
+
+
+class WebSubmitIn(BaseModel):
+    answers: dict[str, WebAnswer] = Field(default_factory=dict, max_length=30)
+    results: dict[str, WebResult] = Field(default_factory=dict, max_length=30)
+
+
+def grade_web(project: Any, body: WebSubmitIn) -> dict[str, Any]:
+    """Score an HTML & CSS skills test from the checks the browser ran: each task earns its points in proportion to
+    the checks that passed. A task left at its starter code earns nothing."""
+    by_id = {t["id"]: t for t in project.web["tasks"]}
+    results, score = [], 0
+    for c in project.criteria:
+        task = by_id[c["id"]]
+        answer = body.answers.get(c["id"])
+        r = body.results.get(c["id"])
+        n = len(task["checks"])
+        untouched = answer is None or (answer.html.strip() == task["html"].strip() and answer.css.strip() == task["css"].strip())
+        passed = [bool(x) for x in (r.passed if r else [])][:n] if not untouched else []
+        ok_count = sum(passed) if len(passed) == n else 0
+        points = int(c["points"])
+        earned = round(points * ok_count / n)
+        score += earned
+        failing = [task["checks"][i]["message"] for i in range(n) if i >= len(passed) or not passed[i]]
+        msg = None if ok_count == n else ("You haven't changed the starter code yet." if untouched
+                                         else f"{ok_count}/{n} checks pass — " + "; ".join(failing[:3]))
+        results.append({"id": c["id"], "title": c["title"], "category": "web", "points": points, "earned": earned,
+                        "passed": ok_count == n, "message": msg, "hint": None if ok_count == n else c.get("hint")})
+    return {"score": score, "passed": score >= project.pass_mark, "pass_mark": project.pass_mark, "criteria": results,
+            "import_error": None, "files": [],
+            "answers": {k: v.model_dump() for k, v in body.answers.items() if k in by_id}}
+
+
+@router.post("/topics/{topic_slug}/modules/{module_slug}/project/web/submit")
+def submit_web(topic_slug: str, module_slug: str, body: WebSubmitIn, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Save an HTML & CSS skills test: the browser runs each task's checks against the learner's page (real layout and
+    computed styles need a browser) and sends the answers with the results; the score is worked out here."""
+    _block_if_viewing(db, user, topic_slug)
+    topic = _topic(topic_slug)
+    module = _project_module(topic, module_slug)
+    if not module.project.web:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This module's project isn't an HTML & CSS skills test.")
+    mp = _module_progress(topic_progress(db, user, topic), module_slug)
+    if not mp["project"]["unlocked"]:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Pass every section quiz in this module to unlock the skills test.")
+    limiter.hit(f"websubmit:{user.id}", 30, 3600)
+    return _save_submission(db, user, topic, module, mp, "web", grade_web(module.project, body))
 
 
 class NotebookIn(BaseModel):
@@ -607,8 +675,8 @@ def submit_project(topic_slug: str, module_slug: str, db: DB, user: CurrentUser,
     mp = _module_progress(topic_progress(db, user, topic), module_slug)
     if not mp["project"]["unlocked"]:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Pass every section quiz in this module to unlock the project.")
-    if module.project.notebook:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "This project is a notebook — complete it in the browser.")
+    if module.project.notebook or module.project.web:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "This project is completed in the browser, not uploaded.")
     data = file.file.read(settings.max_upload_bytes + 1)
     if len(data) > settings.max_upload_bytes:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "File too large (2 MB max)")
@@ -962,6 +1030,19 @@ def react_playground(body: ReactRunIn, user: CurrentUser) -> dict[str, Any]:
     if not result["ok"]:
         return {"ok": False, "error": result["error"]}
     return {"ok": True, "preview_id": react_preview.save(result["js"]), "bytes": len(result["js"])}
+
+
+@router.get("/preview/web-runner", include_in_schema=False)
+def web_runner_page() -> Response:
+    """The HTML & CSS runner page (lessons, the Playground and the skills tests show learner pages in it). Static, so
+    no login — an iframe can't send one; isolated by its own CSP sandbox like the React previews."""
+    page, nonce = web_runner.page()
+    return HTMLResponse(page, headers={
+        "Content-Security-Policy": web_runner.csp(nonce),
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+    })
 
 
 @router.get("/preview/{preview_id}", include_in_schema=False)

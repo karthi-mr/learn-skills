@@ -6,6 +6,7 @@ import { api } from '../api'
 import CodeBlock from '../components/CodeBlock'
 import Markdown from '../components/Markdown'
 import Notebook from '../components/Notebook'
+import WebLab from '../components/WebLab'
 import { Crumbs, ErrorState, Loader, Page, ProgressRing, celebrate } from '../components/ui'
 
 const GRADING_STEPS = ['Unpacking your files…', 'Inspecting your source code…', 'Running your code…', 'Firing requests & hidden tests…', 'Checking every criterion…', 'Calculating your score…']
@@ -191,12 +192,12 @@ export default function ProjectPage() {
 
   return (
     <Page>
-      <Crumbs items={[{ label: data.topic.title, to: `/learn/${topic}` }, { label: `Module ${data.module.index}`, to: base }, { label: data.notebook ? 'Notebook' : 'Project' }]} />
+      <Crumbs items={[{ label: data.topic.title, to: `/learn/${topic}` }, { label: `Module ${data.module.index}`, to: base }, { label: data.notebook ? 'Notebook' : data.web ? 'Skills test' : 'Project' }]} />
       <section className="project-hero card" style={{ '--mc': data.module.color }}>
         <div className="module-hero-glow" />
         <div className="module-icon"><FlaskConical size={34} /></div>
         <div className="grow">
-          <p className="eyebrow">Module {data.module.index} {data.notebook ? 'notebook lab' : 'capstone project'}</p>
+          <p className="eyebrow">Module {data.module.index} {data.notebook ? 'notebook lab' : data.web ? 'HTML & CSS skills test' : 'capstone project'}</p>
           <h1 className="page-title">{data.title}</h1>
           <p className="lead">{data.summary}</p>
           <div className="hero-stats">
@@ -225,6 +226,17 @@ export default function ProjectPage() {
         <AnimatePresence mode="wait">
           {result ? (
             <Results key="res" r={result} onClose={() => { setResult(null); setFile(null) }} base={base} topic={topic} module={module} hints={result.hints || data.hints} />
+          ) : data.web ? (
+            <motion.div key="web" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+              <WebLab data={data} topic={topic} module={module} onSubmitted={(r) => {
+                setResult(r)
+                window.dispatchEvent(new Event('skillforge:progress'))
+                if (r.module_newly_completed) celebrate(true)
+                else if (r.passed) celebrate(false)
+                window.scrollTo({ top: 0, behavior: 'smooth' })
+                load()
+              }} />
+            </motion.div>
           ) : data.notebook ? (
             <motion.div key="nb" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
               <Notebook data={data} topic={topic} module={module} onSubmitted={(r) => {
@@ -339,7 +351,7 @@ export default function ProjectPage() {
               <h4>{cat}</h4>
               {items.map((c) => (
                 <div key={c.id} className="rubric-row">
-                  <span className={`rubric-type t-${c.type}`}>{c.type === 'notebook' ? 'Notebook task' : c.type === 'http' ? 'HTTP test' : c.type === 'pytest' ? 'pytest' : c.type === 'unit' || c.type === 'vitest' ? 'Hidden tests' : c.type === 'mypy' ? 'mypy' : c.type === 'tsc' ? 'Type check' : 'Code check'}</span>
+                  <span className={`rubric-type t-${c.type}`}>{c.type === 'notebook' ? 'Notebook task' : c.type === 'web' ? 'Skills check' : c.type === 'http' ? 'HTTP test' : c.type === 'pytest' ? 'pytest' : c.type === 'unit' || c.type === 'vitest' ? 'Hidden tests' : c.type === 'mypy' ? 'mypy' : c.type === 'tsc' ? 'Type check' : 'Code check'}</span>
                   <span className="grow">{c.title}</span>
                   <span className="crit-pts">{c.points} pts</span>
                 </div>

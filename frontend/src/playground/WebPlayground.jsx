@@ -1,0 +1,95 @@
+// Playground → HTML & CSS: two editors and a live preview, with Mobile / Tablet / Laptop widths to test
+// responsive layouts. Runs in the sandboxed web runner (scripts don't run; links and forms stay in the preview).
+// Saved in this browser; lessons can open their examples here; Share sends a copy; Download saves one .html file.
+import { useEffect, useMemo, useState } from 'react'
+import { Code2, Download, Monitor, Paintbrush, Plus, Smartphone, Tablet, Maximize } from 'lucide-react'
+import CodeEditor from '../components/CodeEditor'
+import WebPreview, { previewNote } from '../components/WebPreview'
+import { HandoffBanner, useHandoff } from './HandoffBanner'
+import { confirmDialog } from '../components/Dialog'
+import { toHtmlFile } from '../lib/webRunner'
+import { BLANK, WEB_EXAMPLES } from './web-examples'
+
+const STORE = 'skillforge.playground.web'
+const loadSaved = () => { try { const s = JSON.parse(localStorage.getItem(STORE) || 'null'); return s && typeof s.html === 'string' ? s : null } catch { return null } }
+const DEVICE_BUTTONS = [
+  ['fit', 'Fit', Maximize], ['mobile', 'Mobile · 375', Smartphone], ['tablet', 'Tablet · 768', Tablet], ['laptop', 'Laptop · 1280', Monitor],
+]
+
+export default function WebPlayground({ onShareData }) {
+  const stored = useMemo(loadSaved, [])
+  const { handoff, backup, close } = useHandoff('web', stored)
+  const first = (() => {
+    const base = stored || BLANK
+    const p = handoff?.payload
+    if (!p) return base
+    return { html: p.html ?? base.html, css: p.css ?? (p.html != null ? '' : base.css) }
+  })()
+  const [html, setHtml] = useState(first.html)
+  const [css, setCss] = useState(first.css)
+  const [device, setDevice] = useState(() => { try { return localStorage.getItem(`${STORE}.device`) || 'fit' } catch { return 'fit' } })
+  const [note, setNote] = useState('')
+  const [layout, setLayout] = useState('split')       // 'split' (editors left, preview right) | 'stack'
+
+  useEffect(() => { try { localStorage.setItem(STORE, JSON.stringify({ html, css })) } catch { /* not remembered */ } }, [html, css])
+  useEffect(() => { try { localStorage.setItem(`${STORE}.device`, device) } catch { /* not remembered */ } }, [device])
+  useEffect(() => { onShareData?.(() => ({ html, css })) })
+  useEffect(() => { if (!note) return undefined; const t = setTimeout(() => setNote(''), 6000); return () => clearTimeout(t) }, [note])
+
+  const replace = async (next, title) => {
+    const changed = html !== (stored?.html ?? BLANK.html) || css !== (stored?.css ?? BLANK.css)
+    if ((html.trim() || css.trim()) && changed && !await confirmDialog({ title, message: 'It replaces the HTML and CSS in the editors. Download your page first if you want to keep it.', confirmLabel: 'Replace' })) return
+    setHtml(next.html); setCss(next.css)
+  }
+  const download = () => {
+    const blob = new Blob([toHtmlFile(html, css)], { type: 'text/html' })
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob)
+    a.download = 'my-page.html'
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+  }
+
+  return (
+    <div className="pg-lang wp">
+      <HandoffBanner info={handoff} onClose={close} onRestore={backup?.html != null ? () => { setHtml(backup.html); setCss(backup.css ?? '') } : null} />
+      <p className="muted small pg-note">
+        Write HTML on the left and CSS below it — the preview updates as you type. Switch the preview to Mobile, Tablet
+        or Laptop width to test responsive layouts. Scripts don't run here (this is for HTML &amp; CSS); links and forms
+        show what they would do instead of leaving the page. Your page is saved in this browser.
+      </p>
+      <div className="pg-examples">
+        <button type="button" className="chip-btn snb-blank" onClick={() => replace(BLANK, 'Start a new page?')}><Plus size={13} /> New page</button>
+        <span className="muted small">Examples:</span>
+        {WEB_EXAMPLES.map((ex) => <button key={ex.id} type="button" className="chip-btn" onClick={() => replace(ex, `Open the “${ex.label}” example?`)}>{ex.label}</button>)}
+      </div>
+      <div className={`wp-grid ${layout}`}>
+        <div className="wp-editors">
+          <section className="card wp-pane">
+            <div className="wp-pane-head"><Code2 size={14} /> <strong>HTML</strong><span className="grow" /><span className="muted small">{html.split('\n').length} lines</span></div>
+            <div className="pg-editor"><CodeEditor value={html} onChange={setHtml} lang="html" tabSize={2} minHeight={layout === 'split' ? 260 : 200} label="HTML" /></div>
+          </section>
+          <section className="card wp-pane">
+            <div className="wp-pane-head"><Paintbrush size={14} /> <strong>CSS</strong><span className="grow" /><span className="muted small">{css.split('\n').length} lines</span></div>
+            <div className="pg-editor"><CodeEditor value={css} onChange={setCss} lang="css" tabSize={2} minHeight={layout === 'split' ? 220 : 180} label="CSS" /></div>
+          </section>
+        </div>
+        <section className="card wp-pane wp-out">
+          <div className="wp-pane-head">
+            <strong>Preview</strong>
+            <div className="wp-devices" role="group" aria-label="Preview width">
+              {DEVICE_BUTTONS.map(([id, label, Icon]) => (
+                <button key={id} type="button" className={device === id ? 'on' : ''} aria-pressed={device === id} onClick={() => setDevice(id)} title={label}><Icon size={14} /> <span>{label}</span></button>
+              ))}
+            </div>
+            <span className="grow" />
+            <button type="button" className="btn btn-ghost btn-xs" onClick={() => setLayout((l) => (l === 'split' ? 'stack' : 'split'))} title="Preview beside or below the code">{layout === 'split' ? 'Preview below' : 'Preview beside'}</button>
+            <button type="button" className="icon-btn" onClick={download} title="Download as one .html file" aria-label="Download as an .html file"><Download size={15} /></button>
+          </div>
+          <WebPreview html={html} css={css} device={device} height={layout === 'split' ? 560 : 480} onEvent={(m) => setNote(previewNote(m))} />
+          {note && <p className="muted small web-note">{note}</p>}
+        </section>
+      </div>
+    </div>
+  )
+}

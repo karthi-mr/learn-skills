@@ -1,7 +1,7 @@
 import { motion } from 'framer-motion'
 import { Link } from 'react-router-dom'
 import confetti from 'canvas-confetti'
-import { Atom, Binary, BookOpen, Compass, Terminal, Brain, ChevronRight, Cloud, Code2, Database, FlaskConical, Gauge, Layers, Lock, Rocket, Server, ShieldCheck, Trophy, Zap, AlertTriangle, Table2, BarChart3, Filter, Sigma, Search, Users, Wand2, LayoutDashboard, Shield, Network, KeyRound, Siren, Globe, Flame, Target, GraduationCap, Timer, Award } from 'lucide-react'
+import { Atom, Binary, BookOpen, Compass, Terminal, Brain, ChevronRight, Cloud, Code2, Database, FlaskConical, Gauge, Layers, Lock, Rocket, Server, ShieldCheck, Trophy, Zap, AlertTriangle, Table2, BarChart3, Filter, Sigma, Search, Users, Wand2, LayoutDashboard, Shield, Network, KeyRound, Siren, Globe, Flame, Target, GraduationCap, Timer, Award, Palette, LayoutGrid, Image as ImageIcon, TextCursorInput, Type as TypeIcon, Smartphone, Sparkles, Accessibility, FileCode2, Columns3, Box, Heading1 } from 'lucide-react'
 
 const ICONS = {
   rocket: Rocket, 'shield-check': ShieldCheck, layers: Layers, database: Database, lock: Lock, server: Server,
@@ -9,6 +9,8 @@ const ICONS = {
   table: Table2, chart: BarChart3, filter: Filter, sigma: Sigma, search: Search, users: Users, wand: Wand2, dashboard: LayoutDashboard,
   shield: Shield, network: Network, key: KeyRound, siren: Siren, globe: Globe,
   flame: Flame, target: Target, graduation: GraduationCap, timer: Timer, award: Award,
+  palette: Palette, 'layout-grid': LayoutGrid, image: ImageIcon, 'form-input': TextCursorInput, type: TypeIcon, smartphone: Smartphone,
+  sparkles: Sparkles, accessibility: Accessibility, 'file-code': FileCode2, columns: Columns3, box: Box, heading: Heading1,
 }
 
 export function Icon({ name, size = 22, ...rest }) {

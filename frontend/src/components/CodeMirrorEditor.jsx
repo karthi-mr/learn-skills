@@ -9,6 +9,8 @@ import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, c
 import { bracketMatching, indentOnInput, indentUnit, syntaxHighlighting, syntaxTree, HighlightStyle, StreamLanguage } from '@codemirror/language'
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
 import { python, localCompletionSource, globalCompletion } from '@codemirror/lang-python'
+import { html as htmlLang } from '@codemirror/lang-html'
+import { css as cssLang } from '@codemirror/lang-css'
 import { contextAt, makePythonCompletions } from '../lib/pythonComplete'
 import { javascript, javascriptLanguage, typescriptLanguage, scopeCompletionSource } from '@codemirror/lang-javascript'
 import { sql, PostgreSQL } from '@codemirror/lang-sql'
@@ -75,6 +77,8 @@ function languageFor(lang, schema) {
     case 'tsx': return [javascript({ typescript: true, jsx: true }), typescriptLanguage.data.of({ autocomplete: jsGlobals })]
     case 'sql': return sql({ dialect: PostgreSQL, schema: schema || undefined, upperCaseKeywords: true })
     case 'bash': case 'shell': return StreamLanguage.define(shell)
+    case 'html': return htmlLang({ autoCloseTags: true, matchClosingTags: true })
+    case 'css': return cssLang()
     default: return []
   }
 }
