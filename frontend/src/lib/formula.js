@@ -74,6 +74,10 @@ function tokenize(src) {
       }
       t.push({ type: 'str', v: str }); i = j + 1; continue
     }
+    if (c === '#') {                                   // error literals, e.g. =#REF!+1 after a referenced row is deleted
+      const m = src.slice(i).match(/^#(REF!|N\/A|DIV\/0!|VALUE!|NAME\?|NUM!|CALC!|SPILL!)/i)
+      if (m) { t.push({ type: 'err', v: m[0].toUpperCase() }); i += m[0].length; continue }
+    }
     const two = src.slice(i, i + 2)
     if (OPS2.includes(two)) { t.push({ type: 'op', v: two }); i += 2; continue }
     if ('+-*/^&=<>%(),;{}:'.includes(c)) { t.push({ type: c === '(' || c === ')' || c === ',' || c === ';' || c === '{' || c === '}' || c === ':' ? c : 'op', v: c }); i++; continue }
@@ -111,6 +115,7 @@ export function parse(src) {
     if (!tk) throw new SyntaxError('Formula ends too early')
     if (tk.type === 'num') return { k: 'num', v: tk.v }
     if (tk.type === 'str') return { k: 'str', v: tk.v }
+    if (tk.type === 'err') return { k: 'err', code: tk.v }
     if (tk.type === 'op' && (tk.v === '-' || tk.v === '+')) return { k: 'unary', op: tk.v, e: expr(6) }
     if (tk.type === '(') { const e = expr(0); expect(')'); return callSuffix(e) }
     if (tk.type === '{') return arrayConst()
@@ -370,6 +375,7 @@ function ev(n, ctx) {
     case 'str': return n.v
     case 'bool': return n.v
     case 'missing': return null
+    case 'err': return new XErr(n.code, n.code === '#REF!' ? 'This formula refers to a cell that was deleted' : '')
     case 'array': return n.v.map((r) => [...r])
     case 'ref': return ctx.sheet.cell(n.row, n.col)
     case 'range': return ctx.sheet.range(n.r1, n.c1, n.r2, n.c2)

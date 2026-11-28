@@ -16,6 +16,7 @@ from ..db import get_db
 from .. import react_preview
 from ..hints import build_hints, failure_counts
 from ..grader import notebook as nb_runner
+from ..grader import gitbox
 from ..ratelimit import limiter
 from .. import insights as learner_insights
 from .. import review as daily_review
@@ -706,6 +707,32 @@ def shell_playground(body: ShellRunIn, user: CurrentUser) -> dict[str, Any]:
     """Run a bash snippet in a throwaway directory: empty for ```bash-run lesson blocks, the practice file tree for
     the Playground. Every run starts from a fresh copy, so nothing a script changes is kept."""
     return run_shell(body.code, body.stdin, practice=body.practice)
+
+
+class GitRunIn(BaseModel):
+    command: str = Field(default="", max_length=2000)
+    state: str | None = Field(default=None, max_length=3_000_000, description="The packed repository from the last run")
+    scenario: str | None = Field(default=None, max_length=40, description="Start from this scenario (when there's no state)")
+    write_path: str | None = Field(default=None, max_length=200)
+    write_content: str | None = Field(default=None, max_length=100_000)
+
+
+@router.get("/playground/git/scenarios")
+def git_scenarios(user: CurrentUser) -> dict[str, Any]:
+    """Starting repositories for the Git playground, each with a short task."""
+    return {"scenarios": gitbox.scenarios()}
+
+
+@router.post("/playground/git")
+def git_playground(body: GitRunIn, user: CurrentUser) -> dict[str, Any]:
+    """Run one command in the learner's throwaway repository (sent back and forth as `state`) and return the output,
+    the new state and the commit graph for the history diagram."""
+    limiter.hit(f"git:{user.id}", 60, 60)
+    write = {"path": body.write_path, "content": body.write_content or ""} if body.write_path else None
+    try:
+        return gitbox.run(body.command, body.state, body.scenario, write)
+    except gitbox.GitBoxError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e)) from e
 
 
 @router.get("/playground/shell/files")

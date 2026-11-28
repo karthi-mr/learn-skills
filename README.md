@@ -95,6 +95,7 @@ A scratchpad for trying code outside the lessons (`/playground`, tab in the top 
 | **React** | compiled with esbuild in the server sandbox (`POST /api/playground/react`), rendered in an isolated iframe | editor and live preview side by side, auto-run as you type, JSX or TSX, console panel, open the preview in a new tab |
 | **Spreadsheet** | the learner's browser (the course's formula engine, `src/lib/formula.js`) | Excel / Google Sheets-style grid: formulas in cells, dynamic arrays that spill, formula bar with function suggestions, paste from Excel, undo, CSV import/export |
 | **Python notebook** | server sandbox (`POST /api/playground/notebook`) | Jupyter-style scratchpad: code + Markdown cells, shared variables, tables and Matplotlib/Seaborn charts inline, sample datasets, open/download `.ipynb`, 25 s per run |
+| **Git** | server sandbox (`POST /api/playground/git`); the repository travels with each request | a real throwaway repository: run git commands in a terminal, watch a live commit-history diagram, edit files, guided scenarios (merge, conflict, rebase, undo) |
 | **Bash** | server sandbox (`POST /api/playground/shell` with `practice: true`) | bash + coreutils, grep, sed, awk, find, jq…, started in a fresh copy of a practice file tree each run; file browser; stdin, 10 s limit |
 | **PostgreSQL** | the learner's browser (PGlite) | the former SQL Playground: ShopFlow dataset, schema browser, sample queries, history, reset (`/sql-playground` redirects here) |
 
@@ -120,26 +121,76 @@ todo list, sort and filter with `useMemo`, effects and custom hooks, a react-hoo
 zustand, routing, and typed generic props (`playground/react-examples.json`, each compiled by a backend test in the
 Docker image). Compiles are limited to 60 a minute per user.
 
-**Spreadsheet tab** (`frontend/src/playground/SpreadsheetPlayground.jsx`): a grid (A–L × 30 rows to start; up to
-52 columns × 300 rows) that runs the same formula engine as the Excel & Google Sheets course's live examples, now
-with 105 functions. MAXIFS, MINIFS, XMATCH, LARGE, SMALL, HSTACK, DROP and CHOOSEROWS were added for it.
+**Spreadsheet tab** (`frontend/src/playground/SpreadsheetPlayground.jsx`, editing logic in `playground/sheetOps.js`):
+a grid (A–L × 30 rows to start; up to 52 columns × 300 rows) that runs the same formula engine as the Excel & Google
+Sheets course's live examples, with 105 functions.
 - **Formulas live in cells** and recalculate as you edit. Dynamic arrays (FILTER, SORT, UNIQUE, SEQUENCE, a whole-row
   XLOOKUP…) **spill** into the cells below and to the right, shaded blue. If a value is in the way, the formula shows
-  `#SPILL!`, and the status bar names the blocking cell. Other formulas can read spilled cells (`GridSheet` in
-  `formula.js`).
-- **Like Excel:** a name box and formula bar; typing on a cell starts editing; Enter/Tab/arrows move;
-  F2 or double-click edits. While typing a formula, clicking a cell inserts its address. Function names autocomplete
-  (Tab inserts the top suggestion), and a syntax hint shows the arguments of the function you're inside.
-- **Selection:** Shift+click, Shift+arrows or drag to select a range. The status bar shows Count, Sum, Average, Min and
-  Max. Delete clears the range. Copy, cut and paste use tab-separated text, so ranges paste straight from Excel or
-  Google Sheets.
-- **Other tools:** undo/redo (⌘/Ctrl+Z, ⌘/Ctrl+Shift+Z), *Show formulas* (⌘/Ctrl+`), a list of every function, +10
-  rows / +2 columns, CSV import, CSV export (values), and Clear.
-- **Examples** (`playground/sheet-examples.js`): lookups (XLOOKUP, INDEX/MATCH, VLOOKUP, XMATCH), a SUMIFS report,
-  FILTER/SORT/UNIQUE with MAP + LAMBDA, text and dates, and a loan calculator with an amortisation schedule.
-  `npm run test:formula` recalculates every example and checks key answers.
+  `#SPILL!`, and the status bar names the blocking cell.
+- **Fill handle:** drag the square at the bottom-right of the selection, down, up, left or right.
+  - Series continue: 1, 2 → 3, 4; 10%, 20% → 30%; a date → the next day (two dates keep their gap; same day of the
+    month steps by months); Jan → Feb; Monday → Tuesday; "Item 1" → "Item 2".
+  - Other text repeats, and a single number is copied, as in Excel.
+  - Formulas move their relative references (`A1`) but not absolute ones (`$A$1`).
+  - Double-click the handle to fill down as far as the column next to it has data. ⌘/Ctrl+D and ⌘/Ctrl+R fill down
+    and right.
+- **Copy, cut and paste** like Excel: pasted formulas have their references shifted, while cut-and-paste moves cells
+  unchanged. A dashed outline marks the copied range. Ranges paste to and from Excel and Google Sheets (tab-separated
+  text). Right-click → *Paste values only*.
+- **Right-click menu** on a cell, row number or column letter:
+  - insert rows above or below, columns left or right; delete rows or columns. Every formula in the sheet is updated:
+    references move, ranges grow or shrink, and references to deleted cells become `#REF!`;
+  - sort the selected rows A→Z or Z→A by the active column (a header row is detected and kept);
+  - fill down / right, and clear contents or formatting.
+- **Formatting:** bold and italic (⌘/Ctrl+B / I), left/centre/right alignment, and number formats: whole number, 2
+  decimals, thousands, percent, ₹ / $ / €, three date styles.
+- **Columns:** drag a column letter's right edge to resize; double-click it to fit the contents.
+- **Like Excel:**
+  - a name box and formula bar; typing on a cell starts editing; Enter/Tab/arrows move; F2 or double-click edits;
+  - ⌘/Ctrl+arrow jumps to the edge of the data, ⌘/Ctrl+Home / End go to the first / last cell;
+  - AutoSum (Alt+= or the toolbar) proposes `=SUM()` over the numbers above or to the left, or totals each selected
+    column;
+  - while typing a formula, clicking a cell inserts its address, and each referenced range gets a coloured outline;
+  - function names autocomplete (Tab inserts the top one), and a syntax hint shows the arguments.
+- **Selection:** Shift+click, Shift+arrows or drag. The status bar shows Count, Sum, Average, Min and Max.
+- **Other tools:** undo/redo (formats, column widths and structure included), *Show formulas* (⌘/Ctrl+`), a list of
+  every function, CSV import, CSV export (values), and Clear. A *Shortcuts & tips* panel lists everything.
+- **Examples** (`playground/sheet-examples.js`): lookups, a SUMIFS report, FILTER/SORT/UNIQUE with MAP + LAMBDA, text
+  and dates, and a loan calculator. `npm run test:formula` recalculates every example and tests the editing logic
+  (reference shifting, insert/delete, fill series).
 
-The sheet is saved in this browser.
+The sheet, its formats and its column widths are saved in this browser.
+
+**Git tab** (`frontend/src/playground/GitPlayground.jsx`, server side in `backend/app/grader/gitbox.py`): a real git
+repository you drive from a terminal-style prompt.
+- **Commands:** every command (`git commit`, `branch`, `switch`, `merge`, `rebase`, `reset`, `revert`, `stash`,
+  `cherry-pick`… plus shell commands like `echo`, `cat` and `ls`) runs in the same sandbox as the other playgrounds,
+  with a 10-second limit and 60 commands a minute.
+  - Editors and pagers are switched off (`GIT_EDITOR=true`, `GIT_PAGER=cat`), so nothing waits for vim or less. Use
+    `commit -m`.
+  - ↑/↓ recall earlier commands; `clear` and `reset` work as you'd expect.
+- **Repository storage:** the repository travels with each request as a gzipped tar. The browser keeps it (it
+  survives reloads) and sends it back with the next command, so nothing is stored on the server.
+  - Unpacking and packing run inside the sandbox as the sandbox user, who also creates the folder (git refuses folders
+    owned by someone else).
+  - The server reads the packed result through a random file name with `O_NOFOLLOW`, and limits it to 2 MB.
+- **History diagram:** a live diagram of every branch, laid out in lanes like `git log --graph` (`playground/gitGraph.js`,
+  with tests).
+  - Branch and tag labels, with `HEAD → branch` (or a detached HEAD) marked; merge commits are drawn hollow.
+  - Click a commit to put its short hash into the command line.
+  - A banner explains an in-progress merge, rebase, cherry-pick or revert, and the prompt shows `(main|MERGING)`.
+- **Files panel:** every file with its git status (staged, not staged, untracked, conflict). Click a text file to edit
+  it; saving writes it into the repository, where the sandbox user copies it in so links can't redirect the write.
+  Conflict markers get a how-to-resolve tip.
+- **Scenarios**, each with clickable steps:
+  - Your first commits; Start from scratch;
+  - Branch and merge (merge commit, fast-forward);
+  - Fix a merge conflict;
+  - Rebase a branch;
+  - Undo mistakes (revert, restore, reset, reflog).
+
+  `backend/tests/test_gitbox.py` builds every scenario and runs merges, a conflict resolved through the editor, a
+  rebase, and the path and symlink guards.
 
 **Bash tab:** every run starts in a fresh copy of `backend/app/grader/practice_files/` — `logs/access.log` and
 `logs/app.log`, `data/*.csv` and `servers.json`, a small `project/` with source, tests and a config file, `notes/`

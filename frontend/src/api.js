@@ -92,6 +92,8 @@ export const api = {
   runJavaScript: (code, stdin = '') => request('/playground/javascript', { method: 'POST', body: { code, stdin } }),
   runShell: (code, stdin = '', practice = false) => request('/playground/shell', { method: 'POST', body: { code, stdin, practice } }),
   shellFiles: () => request('/playground/shell/files'),
+  gitScenarios: () => request('/playground/git/scenarios'),
+  gitRun: (body) => request('/playground/git', { method: 'POST', body }),
   runScratchNotebook: (cells, upto) => request('/playground/notebook', { method: 'POST', body: { cells, upto } }),
   notebookDatasets: () => request('/playground/notebook/datasets'),
   runReact: (code, lang = 'jsx') => request('/playground/react', { method: 'POST', body: { code, lang } }),
