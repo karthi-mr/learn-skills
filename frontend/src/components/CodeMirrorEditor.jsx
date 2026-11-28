@@ -5,7 +5,7 @@ import {
   EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, placeholder as cmPlaceholder, tooltips,
 } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
-import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete'
+import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, completionStatus } from '@codemirror/autocomplete'
 import { bracketMatching, indentOnInput, indentUnit, syntaxHighlighting, syntaxTree, HighlightStyle, StreamLanguage } from '@codemirror/language'
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
 import { python, localCompletionSource, globalCompletion } from '@codemirror/lang-python'
@@ -82,8 +82,10 @@ function languageFor(lang, schema) {
 /**
  * Props: value, onChange(text), lang ('python' | 'javascript' | 'typescript' | 'jsx' | 'tsx' | 'sql' | 'bash'),
  * onRun() for ⌘/Ctrl+Enter, schema ({table: [columns]}) for SQL completion, tabSize, placeholder, minHeight, label.
+ * Optional (the Python notebook uses them for Jupyter-style keys): keys {'Shift-Enter' | 'Alt-Enter' | 'Escape': fn}
+ * — Escape still closes an open suggestion list first —, onFocus(), lineNumbers (default true).
  */
-export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema, tabSize = 4, placeholder, minHeight = 120, label = 'Code editor' }) {
+export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema, tabSize = 4, placeholder, minHeight = 120, label = 'Code editor', keys, onFocus, lineNumbers: showLineNumbers = true }) {
   const host = useRef(null)
   const view = useRef(null)
   const onChangeRef = useRef(onChange)
@@ -92,13 +94,18 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
   const completionConf = useRef(new Compartment())
   onChangeRef.current = onChange
   onRunRef.current = onRun
+  const keysRef = useRef(keys)
+  const onFocusRef = useRef(onFocus)
+  keysRef.current = keys
+  onFocusRef.current = onFocus
+  const gutterConf = useRef(new Compartment())
+  const custom = (key) => () => { const fn = keysRef.current?.[key]; if (!fn) return false; fn(); return true }
 
   useEffect(() => {
     const state = EditorState.create({
       doc: value ?? '',
       extensions: [
-        lineNumbers(),
-        highlightActiveLineGutter(),
+        gutterConf.current.of(showLineNumbers ? [lineNumbers(), highlightActiveLineGutter()] : []),
         history(),
         drawSelection(),
         indentOnInput(),
@@ -115,7 +122,11 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
         Prec.highest(keymap.of([
           { key: 'Mod-Enter', run: () => { onRunRef.current?.(); return true } },
           { key: 'Tab', run: acceptCompletion },     // Tab takes the highlighted suggestion; with no list open it indents
+          { key: 'Shift-Enter', run: custom('Shift-Enter') },
+          { key: 'Alt-Enter', run: custom('Alt-Enter') },
+          { key: 'Escape', run: (v) => (completionStatus(v.state) ? false : custom('Escape')()) },
         ])),
+        EditorView.updateListener.of((u) => { if (u.focusChanged && u.view.hasFocus) onFocusRef.current?.() }),
         keymap.of([...closeBracketsKeymap, ...completionKeymap, ...searchKeymap, ...historyKeymap, ...defaultKeymap, indentWithTab]),
         langConf.current.of(languageFor(lang, schema)),
         placeholder ? cmPlaceholder(placeholder) : [],
@@ -131,6 +142,10 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
   useEffect(() => {
     view.current?.dispatch({ effects: [langConf.current.reconfigure(languageFor(lang, schema)), completionConf.current.reconfigure(completionFor(lang))] })
   }, [lang, schema])
+
+  useEffect(() => {
+    view.current?.dispatch({ effects: gutterConf.current.reconfigure(showLineNumbers ? [lineNumbers(), highlightActiveLineGutter()] : []) })
+  }, [showLineNumbers])
 
   // external value changes (Reset, examples) → replace the document
   useEffect(() => {
