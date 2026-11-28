@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { AnimatePresence, motion } from 'framer-motion'
-import { ArrowLeft, ArrowRight, Award, CheckCircle2, ClipboardCheck, FlaskConical, GraduationCap, Loader2, RotateCcw, Send, Shuffle, Table2, Timer, Trophy, XCircle } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Award, CheckCircle2, ClipboardCheck, Flag, FlaskConical, GraduationCap, ListChecks, Loader2, RotateCcw, Send, Shuffle, Table2, Timer, Trophy, XCircle } from 'lucide-react'
 import { api } from '../api'
 import CodeBlock from '../components/CodeBlock'
 import Markdown from '../components/Markdown'
@@ -22,6 +22,9 @@ export default function QuizPage({ kind = 'quiz' }) {
   const [dir, setDir] = useState(1)
   const [result, setResult] = useState(null)
   const [submitting, setSubmitting] = useState(false)
+  const [flags, setFlags] = useState([])             // questions marked to come back to
+  const [reviewing, setReviewing] = useState(false)  // the check-before-submit screen
+  const [reviewFilter, setReviewFilter] = useState('all')
   const idxRef = useRef(0)
   useEffect(() => { idxRef.current = idx }, [idx])
   const [left, setLeft] = useState(null)              // timed exam: seconds remaining
@@ -30,6 +33,7 @@ export default function QuizPage({ kind = 'quiz' }) {
 
   const load = () => {
     setQuiz(null); setResult(null); setIdx(0); idxRef.current = 0; setLeft(null); endAt.current = null
+    setFlags([]); setReviewing(false); setReviewFilter('all')
     const req = isExam ? api.exam(topic, timed) : isTest ? api.moduleTest(topic, module) : api.quiz(topic, module, section)
     req.then((q) => {
       setQuiz(q); setAnswers(Array(q.questions.length).fill(null))
@@ -52,10 +56,22 @@ export default function QuizPage({ kind = 'quiz' }) {
   useEffect(() => {
     if (!quiz || result) return
     const onKey = (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || document.querySelector('.dlg-overlay')) return
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName || '')) return
+      if (reviewing) {
+        if (e.key === 'Escape') { e.preventDefault(); setReviewing(false) }
+        return
+      }
       const n = parseInt(e.key, 10)
       if (n >= 1 && n <= quiz.questions[idxRef.current].options.length) choose(n - 1)
       if (e.key === 'ArrowRight') go(1)
       if (e.key === 'ArrowLeft') go(-1)
+      if (e.key === 'f' || e.key === 'F') { e.preventDefault(); toggleFlag(idxRef.current) }
+      if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) {
+        e.preventDefault()
+        if (idxRef.current < quiz.questions.length - 1) go(1)
+        else setReviewing(true)
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -74,6 +90,15 @@ export default function QuizPage({ kind = 'quiz' }) {
   function choose(i) {
     const at = idxRef.current
     setAnswers((a) => a.map((v, j) => (j === at ? i : v)))
+  }
+  function toggleFlag(i) {
+    setFlags((f) => (f.includes(i) ? f.filter((x) => x !== i) : [...f, i]))
+  }
+  function jump(i) {
+    setDir(i > idxRef.current ? 1 : -1)
+    idxRef.current = i
+    setIdx(i)
+    setReviewing(false)
   }
   function go(d) {
     setDir(d)
@@ -153,10 +178,20 @@ export default function QuizPage({ kind = 'quiz' }) {
           </div>
         </motion.section>
 
-        <h2 className="section-title">Answer review</h2>
+        <div className="review-bar">
+          <h2 className="section-title">Answer review</h2>
+          <span className="review-count ok"><CheckCircle2 size={15} /> {result.review.filter((r) => r.correct).length} correct</span>
+          <span className="review-count bad"><XCircle size={15} /> {result.review.filter((r) => !r.correct && r.chosen !== null).length} wrong</span>
+          {result.review.some((r) => r.chosen === null) && <span className="review-count muted">{result.review.filter((r) => r.chosen === null).length} skipped</span>}
+          <span className="grow" />
+          <div className="seg" role="group" aria-label="Show">
+            <button type="button" className={reviewFilter === 'all' ? 'on' : ''} aria-pressed={reviewFilter === 'all'} onClick={() => setReviewFilter('all')}>All</button>
+            <button type="button" className={reviewFilter === 'wrong' ? 'on' : ''} aria-pressed={reviewFilter === 'wrong'} onClick={() => setReviewFilter('wrong')} disabled={result.review.every((r) => r.correct)}>Only mistakes</button>
+          </div>
+        </div>
         <div className="review-list">
-          {result.review.map((r, i) => (
-            <motion.div key={i} className={`review card ${r.correct ? 'ok' : 'bad'}`} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.04 }}>
+          {result.review.map((r, i) => (reviewFilter === 'wrong' && r.correct) ? null : (
+            <motion.div key={i} className={`review card ${r.correct ? 'ok' : 'bad'}`} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: Math.min(i, 8) * 0.03 }}>
               <div className="review-head">
                 {r.correct ? <CheckCircle2 size={20} /> : <XCircle size={20} />}
                 <span className="muted small">Question {i + 1}</span>
@@ -200,17 +235,46 @@ export default function QuizPage({ kind = 'quiz' }) {
       </div>
       <div className="quiz-dots">
         {quiz.questions.map((_, i) => (
-          <button key={i} className={`qdot ${i === idx ? 'cur' : ''} ${answers[i] !== null ? 'ans' : ''}`} onClick={() => { setDir(i > idx ? 1 : -1); setIdx(i) }} style={{ '--mc': quiz.module.color }}>{i + 1}</button>
+          <button key={i} type="button" className={`qdot ${i === idx && !reviewing ? 'cur' : ''} ${answers[i] !== null ? 'ans' : ''} ${flags.includes(i) ? 'flag' : ''}`}
+            onClick={() => jump(i)} style={{ '--mc': quiz.module.color }}
+            aria-label={`Question ${i + 1}${answers[i] !== null ? ', answered' : ', not answered'}${flags.includes(i) ? ', flagged' : ''}`}
+            aria-current={i === idx && !reviewing ? 'step' : undefined}>{i + 1}</button>
         ))}
+        <button type="button" className={`qdot qdot-review ${reviewing ? 'cur' : ''}`} onClick={() => setReviewing(true)} title="Review all answers before submitting"><ListChecks size={14} /></button>
       </div>
 
-      {isTest && quiz.intro && (
+      {isTest && quiz.intro && !reviewing && (
         <details className="test-intro card" open={idx === 0}>
           <summary>{isExam ? <><GraduationCap size={16} /> About the final exam</> : <><Table2 size={16} /> Scenario &amp; data used by the questions</>}</summary>
           <Markdown>{quiz.intro}</Markdown>
         </details>
       )}
 
+      {reviewing ? (
+        <section className="card quiz-review" aria-labelledby="quiz-review-title">
+          <h2 id="quiz-review-title">Check your answers before submitting</h2>
+          <p className="muted">
+            {answered} of {total} answered{total - answered > 0 ? ` · ${total - answered} unanswered` : ''}{flags.length ? ` · ${flags.length} flagged` : ''}.
+            Click a question to go back to it.
+          </p>
+          <div className="quiz-review-grid">
+            {quiz.questions.map((qq, i) => (
+              <button key={i} type="button" className={`qr-item ${answers[i] === null ? 'empty' : 'done'} ${flags.includes(i) ? 'flag' : ''}`} onClick={() => jump(i)}>
+                <span className="qr-num">{i + 1}</span>
+                <span className="qr-state">{answers[i] === null ? 'Not answered' : `Answer ${String.fromCharCode(65 + answers[i])}`}</span>
+                {flags.includes(i) && <Flag size={13} className="qr-flag" aria-label="flagged" />}
+              </button>
+            ))}
+          </div>
+          <div className="quiz-foot">
+            <button type="button" className="btn btn-ghost" onClick={() => setReviewing(false)}><ArrowLeft size={16} /> Back to the questions</button>
+            <button type="button" className="btn btn-primary btn-lg" onClick={() => submit()} disabled={submitting} autoFocus>
+              {submitting ? <Loader2 size={18} className="spin" /> : <Send size={18} />} Submit {isExam ? 'exam' : isTest ? 'test' : 'quiz'}{answered < total ? ` (${total - answered} unanswered)` : ''}
+            </button>
+          </div>
+        </section>
+      ) : (
+      <>
       <div className="quiz-stage">
         <AnimatePresence mode="wait" custom={dir}>
           <motion.div key={idx} className="question card" custom={dir}
@@ -233,16 +297,21 @@ export default function QuizPage({ kind = 'quiz' }) {
       </div>
 
       <div className="quiz-foot">
-        <button className="btn btn-ghost" disabled={idx === 0} onClick={() => go(-1)}><ArrowLeft size={16} /> Back</button>
+        <button type="button" className="btn btn-ghost" disabled={idx === 0} onClick={() => go(-1)}><ArrowLeft size={16} /> Back</button>
+        <button type="button" className={`btn btn-ghost flag-btn ${flags.includes(idx) ? 'on' : ''}`} onClick={() => toggleFlag(idx)} aria-pressed={flags.includes(idx)} title="Flag this question to come back to it (F)">
+          <Flag size={15} /> {flags.includes(idx) ? 'Flagged' : 'Flag'}
+        </button>
         {idx < total - 1 ? (
-          <button className="btn btn-primary" onClick={() => go(1)}>{answers[idx] === null ? 'Skip' : 'Next'} <ArrowRight size={16} /></button>
+          <button type="button" className="btn btn-primary" onClick={() => go(1)}>{answers[idx] === null ? 'Skip' : 'Next'} <ArrowRight size={16} /></button>
         ) : (
-          <button className="btn btn-primary btn-lg" onClick={() => submit()} disabled={submitting}>
-            {submitting ? <Loader2 size={18} className="spin" /> : <Send size={18} />} Submit {answered < total ? `(${total - answered} unanswered)` : isExam ? 'exam' : isTest ? 'test' : 'quiz'}
+          <button type="button" className="btn btn-primary btn-lg" onClick={() => setReviewing(true)}>
+            <ListChecks size={18} /> Review &amp; submit
           </button>
         )}
       </div>
-      <p className="muted small center">Tip: press 1–4 to answer and ← → to navigate. <span className="nowrap"><Shuffle size={12} /> Every attempt gets a fresh {what === 'quiz' ? 'order' : 'mix of questions'}.</span></p>
+      </>
+      )}
+      <p className="muted small center quiz-keys"><kbd>1</kbd>–<kbd>4</kbd> answer · <kbd>Enter</kbd> next · <kbd>F</kbd> flag · <kbd>←</kbd> <kbd>→</kbd> move · <span className="nowrap"><Shuffle size={12} /> Every attempt gets a fresh {what === 'quiz' ? 'order' : 'mix of questions'}.</span></p>
       <button className="link-btn center-block" onClick={() => navigate(lessonLink)}>← Back to the {isExam ? 'track' : isTest ? 'module' : 'lesson'}</button>
     </Page>
   )

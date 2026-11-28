@@ -8,6 +8,7 @@ import { api } from '../api'
 import CodeEditor from '../components/CodeEditor'
 import EXAMPLES from './react-examples.json'
 import { HandoffBanner, useHandoff } from './HandoffBanner'
+import SplitPane from '../components/SplitPane'
 
 const STORE = 'skillforge.playground.react'
 const AUTO_DELAY = 900
@@ -92,7 +93,8 @@ export default function ReactPlayground({ onShareData }) {
         <span className="muted small">Examples:</span>
         {EXAMPLES.map((ex) => <button key={ex.id} type="button" className="chip-btn" onClick={() => loadExample(ex)}>{ex.label}</button>)}
       </div>
-      <div className="rx-grid">
+      <SplitPane id="react-playground" stackBelow={860} className="rx-grid" label="Resize the code and preview"
+        left={(
         <div className="playground pyrun rx-editor">
           <div className="pg-head">
             <span className="pg-badge"><Atom size={14} /> App.{lang}</span>
@@ -116,6 +118,8 @@ export default function ReactPlayground({ onShareData }) {
           </div>
         </div>
 
+        )}
+        right={(
         <div className="rx-side">
           <div className="rx-preview-head">
             <strong>Preview</strong>
@@ -140,7 +144,7 @@ export default function ReactPlayground({ onShareData }) {
             {logs.map((l, i) => <pre key={i} className={`log log-${l.type}`}>{l.text}</pre>)}
           </div>
         </div>
-      </div>
+        )} />
     </div>
   )
 }

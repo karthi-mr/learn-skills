@@ -12,6 +12,7 @@ import { useMemo, useState } from 'react'
 import { CheckCircle2, Code2, Eye, Lightbulb, Paintbrush, RotateCcw, Target, XCircle } from 'lucide-react'
 import CodeEditor from '../CodeEditor'
 import WebPreview, { previewNote } from '../WebPreview'
+import SplitPane from '../SplitPane'
 import Markdown from '../Markdown'
 import { gradeWeb, parseBlock, parseCheck } from '../../lib/webRunner'
 import { OpenInPlayground } from '../../playground/HandoffBanner'
@@ -21,9 +22,10 @@ export function WebEditors({ html, css, onHtml, onCss, hasHtml = true, hasCss = 
   const [tab, setTab] = useState(hasHtml ? 'html' : 'css')
   return (
     <div className="web-editors">
-      <div className="web-tabs" role="tablist">
-        {hasHtml && <button type="button" role="tab" aria-selected={tab === 'html'} className={tab === 'html' ? 'on' : ''} onClick={() => setTab('html')}><Code2 size={13} /> HTML</button>}
-        {hasCss && <button type="button" role="tab" aria-selected={tab === 'css'} className={tab === 'css' ? 'on' : ''} onClick={() => setTab('css')}><Paintbrush size={13} /> CSS</button>}
+      <div className="web-tabs" role="tablist" aria-label="Code"
+        onKeyDown={(e) => { if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && hasHtml && hasCss) { e.preventDefault(); setTab((t) => (t === 'html' ? 'css' : 'html')) } }}>
+        {hasHtml && <button type="button" role="tab" aria-selected={tab === 'html'} tabIndex={tab === 'html' ? 0 : -1} className={tab === 'html' ? 'on' : ''} onClick={() => setTab('html')}><Code2 size={13} /> HTML</button>}
+        {hasCss && <button type="button" role="tab" aria-selected={tab === 'css'} tabIndex={tab === 'css' || !hasHtml ? 0 : -1} className={tab === 'css' ? 'on' : ''} onClick={() => setTab('css')}><Paintbrush size={13} /> CSS</button>}
       </div>
       <div className="pg-editor web-editor">
         {tab === 'html'
@@ -49,13 +51,14 @@ export default function WebRunner({ source }) {
         {changed && <button type="button" className="btn btn-ghost btn-xs" onClick={() => { setHtml(start.html); setCss(start.css) }}><RotateCcw size={12} /> Reset</button>}
         <OpenInPlayground tab="web" payload={{ html, css }} />
       </div>
-      <div className="web-run-grid">
-        <WebEditors html={html} css={css} onHtml={setHtml} onCss={setCss} hasHtml={parts.html !== undefined} hasCss={parts.css !== undefined || parts.html === undefined} />
-        <div className="web-run-out">
-          <WebPreview html={html} css={css} autoHeight height={Number(meta.height) || 180} maxHeight={Number(meta.height) ? Math.max(Number(meta.height), 420) : 420} onEvent={(m) => setNote(previewNote(m))} />
-          {note && <p className="muted small web-note">{note}</p>}
-        </div>
-      </div>
+      <SplitPane id="web-lesson" stackBelow={620} label="Resize the code and preview"
+        left={<WebEditors html={html} css={css} onHtml={setHtml} onCss={setCss} hasHtml={parts.html !== undefined} hasCss={parts.css !== undefined || parts.html === undefined} />}
+        right={(
+          <div className="web-run-out">
+            <WebPreview html={html} css={css} autoHeight height={Number(meta.height) || 180} maxHeight={Number(meta.height) ? Math.max(Number(meta.height), 420) : 420} onEvent={(m) => setNote(previewNote(m))} />
+            {note && <p className="muted small web-note">{note}</p>}
+          </div>
+        )} />
       <p className="muted small web-run-tip">Edit the code — the preview updates as you type.</p>
     </div>
   )
@@ -116,13 +119,14 @@ export function WebChallenge({ source }) {
         <OpenInPlayground tab="web" payload={{ html, css }} />
       </div>
       <div className="sc-task"><Markdown className="inline-md">{meta.task || ''}</Markdown></div>
-      <div className="web-run-grid">
-        <WebEditors html={html} css={css} onHtml={edit(setHtml, 'html')} onCss={edit(setCss, 'css')} hasHtml={parts.html !== undefined} hasCss={parts.css !== undefined} onRun={check} />
-        <div className="web-run-out">
-          <WebPreview html={html} css={css} autoHeight height={Number(meta.height) || 180} maxHeight={420} onEvent={(m) => setNote(previewNote(m))} />
-          {note && <p className="muted small web-note">{note}</p>}
-        </div>
-      </div>
+      <SplitPane id="web-lesson" stackBelow={620} label="Resize the code and preview"
+        left={<WebEditors html={html} css={css} onHtml={edit(setHtml, 'html')} onCss={edit(setCss, 'css')} hasHtml={parts.html !== undefined} hasCss={parts.css !== undefined} onRun={check} />}
+        right={(
+          <div className="web-run-out">
+            <WebPreview html={html} css={css} autoHeight height={Number(meta.height) || 180} maxHeight={420} onEvent={(m) => setNote(previewNote(m))} />
+            {note && <p className="muted small web-note">{note}</p>}
+          </div>
+        )} />
       <div className="web-check-bar">
         <button type="button" className="btn btn-primary btn-sm" onClick={check} disabled={busy}>{busy ? 'Checking…' : 'Check my page'}</button>
         <span className="muted small">{checks.length} automatic check{checks.length === 1 ? '' : 's'}{checks.some((c) => c.width) ? ', some at phone or tablet width' : ''} · ⌘/Ctrl + Enter</span>

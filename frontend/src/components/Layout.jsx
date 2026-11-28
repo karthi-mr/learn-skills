@@ -23,6 +23,7 @@ export default function Layout({ children }) {
 
   return (
     <div className="app-shell">
+      <a className="skip-link" href="#main-content">Skip to main content</a>
       <div className="bg-blobs" aria-hidden>
         <span className="blob b1" /><span className="blob b2" /><span className="blob b3" />
       </div>
@@ -32,7 +33,7 @@ export default function Layout({ children }) {
           <span className="brand-mark">⚡</span>
           <span>Skill<span className="grad-text">Forge</span></span>
         </Link>
-        <nav className="topnav">
+        <nav className="topnav" aria-label="Main">
           <NavLink to="/" end title="Dashboard" aria-label="Dashboard"><LayoutDashboard size={15} /><span className="nav-label">Dashboard</span></NavLink>
           <NavLink to="/topics" title="Topics" aria-label="Topics"><Library size={15} /><span className="nav-label">Topics</span></NavLink>
           <NavLink to="/planner" title="Planner" aria-label="Planner"><CalendarDays size={15} /><span className="nav-label">Planner</span></NavLink>
@@ -54,7 +55,7 @@ export default function Layout({ children }) {
           <FocusButton />
           <ThemeSwitch />
           <Link to="/account" className="avatar" title={`${user?.email} · Account settings`} aria-label="Account settings">{user?.name?.[0]?.toUpperCase() || '?'}</Link>
-          <button className="icon-btn" onClick={logout} title="Log out"><LogOut size={18} /></button>
+          <button type="button" className="icon-btn" onClick={logout} title="Log out" aria-label="Log out"><LogOut size={18} /></button>
         </div>
         </div>
       </header>
@@ -67,7 +68,7 @@ export default function Layout({ children }) {
         <NavLink to="/insights"><BarChart3 size={15} /> Insights</NavLink>
         <NavLink to="/summary"><ClipboardList size={15} /> Summary</NavLink>
       </nav>
-      <main className="main"><ErrorBoundary variant="page" resetKey={location.pathname}>{children}</ErrorBoundary></main>
+      <main className="main" id="main-content" tabIndex={-1}><ErrorBoundary variant="page" resetKey={location.pathname}>{children}</ErrorBoundary></main>
       <FocusPanel />
       <footer className="footer">Built with FastAPI · React · PostgreSQL — learn by doing ⚡ <span className="version-badge" title={`SkillForge version ${APP_VERSION}`}>v{APP_VERSION}</span></footer>
     </div>

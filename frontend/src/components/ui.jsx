@@ -22,10 +22,9 @@ export function Page({ children, className = '' }) {
   return (
     <motion.div
       className={`page ${className}`}
-      initial={{ opacity: 0, y: 14 }}
+      initial={{ opacity: 0, y: 4 }}
       animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -10 }}
-      transition={{ duration: 0.28, ease: 'easeOut' }}
+      transition={{ duration: 0.15, ease: 'easeOut' }}
     >
       {children}
     </motion.div>
@@ -72,8 +71,24 @@ export function FullPageLoader() {
   )
 }
 
-export function Loader() {
-  return <div className="loader-wrap"><div className="spinner" /></div>
+// Placeholder shapes in the layout of a typical page while its data loads (instead of a lone spinner).
+export function Loader({ variant = 'page' }) {
+  if (variant === 'inline') return <div className="loader-wrap"><div className="spinner" /></div>
+  return (
+    <div className="skeleton-page" aria-busy="true" aria-live="polite">
+      <span className="visually-hidden">Loading…</span>
+      <div className="sk sk-crumb" />
+      <div className="sk sk-title" />
+      <div className="sk sk-line" />
+      <div className="sk sk-line short" />
+      <div className="sk-grid">
+        <div className="sk sk-card" /><div className="sk sk-card" /><div className="sk sk-card" />
+      </div>
+      <div className="sk sk-line" />
+      <div className="sk sk-line" />
+      <div className="sk sk-line short" />
+    </div>
+  )
 }
 
 export function ErrorState({ error, back }) {

@@ -14,6 +14,7 @@ import { ErrorState, Icon, Loader, Page, ProgressRing } from '../components/ui'
 import FlashcardReview from '../components/FlashcardReview'
 import FocusCard from '../components/FocusCard'
 import PlanCard from '../components/PlanCard'
+import { ContinueCard, Welcome, shouldWelcome } from '../components/DashboardStart'
 
 const GOALS = [1, 2, 3, 5]
 const WEEKLY_GOALS = [1, 2, 3, 5, 7, 10]
@@ -122,6 +123,7 @@ export default function Dashboard() {
   const [data, setData] = useState(null)
   const [error, setError] = useState(null)
   const [goals, setGoalsState] = useState(null)
+  const [welcomeOpen, setWelcomeOpen] = useState(null)   // null: decide from the data
 
   useEffect(() => {
     api.dashboard().then((d) => {                     // one request: stats + insights + summary
@@ -196,6 +198,10 @@ export default function Dashboard() {
           </div>
         </div>
       </section>
+
+      {(welcomeOpen ?? shouldWelcome(summary))
+        ? <Welcome goal={goals.daily} onGoal={changeGoal} onDone={() => setWelcomeOpen(false)} />
+        : steps[0] && <ContinueCard step={steps[0]} link={stepLink(steps[0])} />}
 
       <section className="tiles">
         {tiles.map((t, i) => (

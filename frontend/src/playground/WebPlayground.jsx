@@ -7,6 +7,7 @@ import CodeEditor from '../components/CodeEditor'
 import WebPreview, { previewNote } from '../components/WebPreview'
 import { HandoffBanner, useHandoff } from './HandoffBanner'
 import { confirmDialog } from '../components/Dialog'
+import SplitPane from '../components/SplitPane'
 import { toHtmlFile } from '../lib/webRunner'
 import { BLANK, WEB_EXAMPLES } from './web-examples'
 
@@ -63,7 +64,39 @@ export default function WebPlayground({ onShareData }) {
         <span className="muted small">Examples:</span>
         {WEB_EXAMPLES.map((ex) => <button key={ex.id} type="button" className="chip-btn" onClick={() => replace(ex, `Open the “${ex.label}” example?`)}>{ex.label}</button>)}
       </div>
-      <div className={`wp-grid ${layout}`}>
+      {layout === 'split' ? (
+        <SplitPane id="web-playground" initial={0.46} min={0.25} max={0.75} stackBelow={860} className="wp-split" label="Resize the code and preview"
+          left={(
+        <div className="wp-editors">
+          <section className="card wp-pane">
+            <div className="wp-pane-head"><Code2 size={14} /> <strong>HTML</strong><span className="grow" /><span className="muted small">{html.split('\n').length} lines</span></div>
+            <div className="pg-editor"><CodeEditor value={html} onChange={setHtml} lang="html" tabSize={2} minHeight={layout === 'split' ? 260 : 200} label="HTML" /></div>
+          </section>
+          <section className="card wp-pane">
+            <div className="wp-pane-head"><Paintbrush size={14} /> <strong>CSS</strong><span className="grow" /><span className="muted small">{css.split('\n').length} lines</span></div>
+            <div className="pg-editor"><CodeEditor value={css} onChange={setCss} lang="css" tabSize={2} minHeight={layout === 'split' ? 220 : 180} label="CSS" /></div>
+          </section>
+        </div>
+          )}
+          right={(
+        <section className="card wp-pane wp-out">
+          <div className="wp-pane-head">
+            <strong>Preview</strong>
+            <div className="wp-devices" role="group" aria-label="Preview width">
+              {DEVICE_BUTTONS.map(([id, label, Icon]) => (
+                <button key={id} type="button" className={device === id ? 'on' : ''} aria-pressed={device === id} onClick={() => setDevice(id)} title={label}><Icon size={14} /> <span>{label}</span></button>
+              ))}
+            </div>
+            <span className="grow" />
+            <button type="button" className="btn btn-ghost btn-xs" onClick={() => setLayout((l) => (l === 'split' ? 'stack' : 'split'))} title="Preview beside or below the code">{layout === 'split' ? 'Preview below' : 'Preview beside'}</button>
+            <button type="button" className="icon-btn" onClick={download} title="Download as one .html file" aria-label="Download as an .html file"><Download size={15} /></button>
+          </div>
+          <WebPreview html={html} css={css} device={device} height={layout === 'split' ? 560 : 480} onEvent={(m) => setNote(previewNote(m))} />
+          {note && <p className="muted small web-note">{note}</p>}
+        </section>
+          )} />
+      ) : (
+        <div className="wp-grid stack">
         <div className="wp-editors">
           <section className="card wp-pane">
             <div className="wp-pane-head"><Code2 size={14} /> <strong>HTML</strong><span className="grow" /><span className="muted small">{html.split('\n').length} lines</span></div>
@@ -89,7 +122,8 @@ export default function WebPlayground({ onShareData }) {
           <WebPreview html={html} css={css} device={device} height={layout === 'split' ? 560 : 480} onEvent={(m) => setNote(previewNote(m))} />
           {note && <p className="muted small web-note">{note}</p>}
         </section>
-      </div>
+        </div>
+      )}
     </div>
   )
 }

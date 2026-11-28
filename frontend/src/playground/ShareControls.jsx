@@ -28,6 +28,12 @@ export default function ShareControls({ kind, getPayload }) {
 
   useEffect(() => { setMade(null); setError(''); setTitle('') }, [kind])
   useEffect(() => { if (open === 'mine') api.myShares().then((r) => setList(r.shares)).catch((e) => setError(e.message)) }, [open])
+  useEffect(() => {
+    if (!open) return undefined
+    const esc = (e) => { if (e.key === 'Escape' && !document.querySelector('.dlg-overlay')) setOpen(null) }
+    window.addEventListener('keydown', esc)
+    return () => window.removeEventListener('keydown', esc)
+  }, [open])
 
   const create = async () => {
     const payload = getPayload?.()

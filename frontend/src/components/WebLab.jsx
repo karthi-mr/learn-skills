@@ -9,6 +9,7 @@ import WebPreview, { DEVICES, previewNote } from './WebPreview'
 import { CheckList, WebEditors } from './widgets/WebRunner'
 import { gradeWeb } from '../lib/webRunner'
 import { confirmDialog } from './Dialog'
+import SplitPane from './SplitPane'
 
 const storeKey = (t, m) => `skillforge.weblab.${t}.${m}`
 const load = (k) => { try { return JSON.parse(localStorage.getItem(k) || 'null') } catch { return null } }
@@ -32,8 +33,9 @@ function Task({ task, index, answer, onChange, result, onCheck, checking, soluti
       {open && (
         <div className="weblab-body">
           <Markdown className="weblab-prompt">{task.prompt}</Markdown>
-          <div className="web-run-grid weblab-grid">
-            <WebEditors html={answer.html} css={answer.css} onHtml={(v) => onChange({ ...answer, html: v })} onCss={(v) => onChange({ ...answer, css: v })} minHeight={220} onRun={onCheck} />
+          <SplitPane id="web-lab" stackBelow={700} label="Resize the code and preview"
+            left={<WebEditors html={answer.html} css={answer.css} onHtml={(v) => onChange({ ...answer, html: v })} onCss={(v) => onChange({ ...answer, css: v })} minHeight={220} onRun={onCheck} />}
+            right={(
             <div className="web-run-out">
               <div className="wp-devices small" role="group" aria-label="Preview width">
                 {DEVICES.map((d) => <button key={d.id} type="button" className={device === d.id ? 'on' : ''} aria-pressed={device === d.id} onClick={() => setDevice(d.id)}>{d.label}{d.width ? ` ${d.width}` : ''}</button>)}
@@ -41,7 +43,7 @@ function Task({ task, index, answer, onChange, result, onCheck, checking, soluti
               <WebPreview html={answer.html} css={answer.css} device={device} height={300} autoHeight={device === 'fit'} maxHeight={520} onEvent={(m) => setNote(previewNote(m))} />
               {note && <p className="muted small web-note">{note}</p>}
             </div>
-          </div>
+            )} />
           <div className="web-check-bar">
             <button type="button" className="btn btn-ghost btn-sm" onClick={onCheck} disabled={checking}>{checking ? <Loader2 size={14} className="spin" /> : <Target size={14} />} Check this task</button>
             <span className="muted small">{task.checks.length} automatic checks{widths.length ? ` · some at ${widths.join(' / ')}px wide` : ''} · ⌘/Ctrl + Enter</span>

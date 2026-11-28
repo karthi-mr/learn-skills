@@ -618,8 +618,10 @@ function RunMenu({ disabled, onAbove, onBelow, onRestartAll, atTop }) {
   useEffect(() => {
     if (!open) return undefined
     const close = (e) => { if (!box.current?.contains(e.target)) setOpen(false) }
+    const esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); setOpen(false) } }
     document.addEventListener('mousedown', close)
-    return () => document.removeEventListener('mousedown', close)
+    document.addEventListener('keydown', esc, true)
+    return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', esc, true) }
   }, [open])
   const pick = (fn) => () => { setOpen(false); fn() }
   return (

@@ -9,6 +9,7 @@ import { clearHighlights, paintHighlights, searchTerms } from '../components/Hig
 import { Crumbs, ErrorState, Loader, Page } from '../components/ui'
 import { useFocus } from '../focus'
 import { useSidePlayground } from '../playground/sideContext'
+import { LessonDock, OnThisPage, useHeadings, useScrollMemory } from '../components/LessonAids'
 
 export default function LessonPage() {
   const { topic, module, section } = useParams()
@@ -35,6 +36,8 @@ export default function LessonPage() {
     api.section(topic, module, section).then(setData).catch(setError)
     window.scrollTo(0, 0)
   }, [topic, module, section])
+  const headings = useHeadings(articleRef, data ? `${topic}/${module}/${section}` : null)
+  useScrollMemory(`${topic}/${module}/${section}`, !!data, !!highlight)
 
   useEffect(() => {
     const onScroll = () => {
@@ -71,6 +74,8 @@ export default function LessonPage() {
   const base = `/learn/${topic}/${module}`
   const s = data.section
   const prog = data.progress
+  const prevLink = data.prev ? `${base}/${data.prev}` : null
+  const nextLink = data.next && (data.view_mode || data.sections[data.index]?.unlocked) ? `${base}/${data.next}` : null
 
   return (
     <Page className="lesson-page">
@@ -101,6 +106,8 @@ export default function LessonPage() {
               )
             })()}
           </div>
+          <OnThisPage items={headings.items} active={headings.active} />
+          <p className="muted small lesson-keys"><kbd>J</kbd> next lesson · <kbd>K</kbd> previous</p>
         </aside>
 
         <article className="lesson card" ref={articleRef}>
@@ -150,6 +157,7 @@ export default function LessonPage() {
           </div>
         </article>
       </div>
+      <LessonDock read={read} minutes={s.minutes} prev={prevLink} next={nextLink} color={data.module.color} />
     </Page>
   )
 }

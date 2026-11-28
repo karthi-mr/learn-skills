@@ -205,14 +205,43 @@ export default function PlaygroundPage() {
 }
 
 // The tab strip and the selected tab — used by this page and by the panel docked beside lessons.
+// Tabs grouped by what they're for; ← → (and Home/End) move between tabs like any tab list.
+const TAB_GROUPS = [
+  ['Code', ['python', 'javascript', 'typescript', 'bash']],
+  ['Web', ['web', 'react']],
+  ['Data', ['notebook', 'spreadsheet', 'postgresql']],
+  ['Tools', ['git']],
+]
+const TAB_ORDER = TAB_GROUPS.flatMap(([, ids]) => ids).filter((id) => LANGS[id])
+
 export function PlaygroundTabs({ lang, onLang, register, reload = 0 }) {
+  const onKey = (e) => {
+    const i = TAB_ORDER.indexOf(lang)
+    const to = e.key === 'ArrowRight' ? i + 1 : e.key === 'ArrowLeft' ? i - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? TAB_ORDER.length - 1 : null
+    if (to == null) return
+    e.preventDefault()
+    const next = TAB_ORDER[(to + TAB_ORDER.length) % TAB_ORDER.length]
+    onLang(next)
+    setTimeout(() => document.getElementById(`pg-tab-${next}`)?.focus(), 0)
+  }
   return (
     <>
-      <div className="pg-tabs" role="tablist" aria-label="Language">
-        {Object.entries(LANGS).map(([id, l]) => (
-          <button key={id} role="tab" aria-selected={lang === id} className={`pg-tab ${lang === id ? 'on' : ''}`} onClick={() => onLang(id)}>
-            <l.icon size={15} /> {l.label}
-          </button>
+      <div className="pg-tabs grouped" role="tablist" aria-label="Playground" onKeyDown={onKey}>
+        {TAB_GROUPS.map(([group, ids]) => (
+          <div key={group} className="pg-tab-group" role="presentation">
+            <span className="pg-tab-group-label" aria-hidden="true">{group}</span>
+            <div className="pg-tab-group-tabs" role="presentation">
+              {ids.filter((id) => LANGS[id]).map((id) => {
+                const l = LANGS[id]
+                return (
+                  <button key={id} id={`pg-tab-${id}`} type="button" role="tab" aria-selected={lang === id} tabIndex={lang === id ? 0 : -1}
+                    className={`pg-tab ${lang === id ? 'on' : ''}`} onClick={() => onLang(id)}>
+                    <l.icon size={15} /> {l.label}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
         ))}
       </div>
       <PlaygroundTab key={`${lang}-${reload}`} lang={lang} register={register} />

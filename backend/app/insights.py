@@ -264,17 +264,20 @@ def insights(db: Session, user: User, offset_min: int = 0, now: datetime | None 
     next_steps = []
     for topic in registry.topics.values():
         prog = progress[topic.slug]
-        if prog["completed"] or prog["percent"] == 0:
+        tried = any(s.get("attempts") for m in prog["modules"] for s in m["sections"])
+        if prog["completed"] or (prog["percent"] == 0 and not tried):     # a first quiz attempt counts as started
             continue
         for m in prog["modules"]:
             if not m["unlocked"] or m["completed"] or (m["project"] and m["project"]["skipped"]):
                 continue
             target = next((s for s in m["sections"] if s["unlocked"] and not s["passed"]), None)
             if target:
+                mod = topic.module(m["slug"])
+                sec = next((x for x in mod.sections if x.slug == target["slug"]), None) if mod else None
                 next_steps.append({"topic": {"slug": topic.slug, "title": topic.title},
                                    "module": {"slug": m["slug"], "title": m["title"], "index": m["index"]},
                                    "kind": "quiz" if target["attempts"] else "lesson",
-                                   "section": {"slug": target["slug"], "title": target["title"]},
+                                   "section": {"slug": target["slug"], "title": target["title"], "minutes": sec.minutes if sec else None},
                                    "percent": prog["percent"]})
             elif (m["project"] or m["test"])["unlocked"]:
                 next_steps.append({"topic": {"slug": topic.slug, "title": topic.title},
