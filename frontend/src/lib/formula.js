@@ -268,6 +268,96 @@ export class Sheet {
   }
 }
 
+// A full worksheet (the Playground's Spreadsheet tab): formula cells that return arrays SPILL into the cells
+// below/right of them, like Excel 365 and Google Sheets. A spill that would cover a non-empty cell (or another
+// spill) shows #SPILL! instead. Spilled values are real cell values: other formulas and ranges can read them.
+export class GridSheet extends Sheet {
+  constructor(rows) {
+    super(rows)
+    this.anchors = []                               // formula cells, row-major
+    this.raw.forEach((r, i) => r.forEach((c, j) => { if (c.trim().startsWith('=')) this.anchors.push([i, j]) }))
+    this.spilled = new Map()                        // "r,c" → { value, anchor: "r,c" }
+    this.extent = new Map()                         // anchor "r,c" → { rows, cols } of its spill
+    this.errors = new Map()                         // "r,c" → hint for error values
+    this.speculative = 0                            // >0 while running formulas early to find spills
+    this.cycles = 0                                 // circular hits so far (results of a speculative run that hit one aren't kept)
+  }
+  rawAt(row, col) { return this.raw[row]?.[col] ?? '' }
+  cell(row, col) {
+    const key = `${row},${col}`
+    if (this.cache.has(key)) return this.cache.get(key)
+    const raw = this.rawAt(row, col)
+    if (raw.trim().startsWith('=')) {
+      if (this.evaluating.has(key)) { this.cycles++; return E.REF('Circular reference — this formula depends on its own result') }
+      const cyclesBefore = this.cycles
+      this.evaluating.add(key)
+      let full
+      try { full = evaluate(raw, this, { row, col }) } catch (e) { full = e instanceof SyntaxError ? E.NAME(e.message) : E.VALUE(String(e.message || e)) }
+      this.evaluating.delete(key)
+      // run early (to find spills) while another formula was mid-way: if it touched that formula, try again later
+      if (this.speculative && this.cycles > cyclesBefore) return isArr(full) ? scalar(full) : full
+      let value = full
+      if (isArr(full)) {
+        const rows = full.length, cols = full[0]?.length || 0
+        if (rows === 0 || cols === 0) value = E.CALC('The formula returned an empty array')
+        else if (rows === 1 && cols === 1) value = full[0][0]
+        else {
+          const blocked = []
+          for (let i = 0; i < rows; i++) {
+            for (let j = 0; j < cols; j++) {
+              if (!i && !j) continue
+              const k = `${row + i},${col + j}`
+              if (this.rawAt(row + i, col + j).trim() !== '' || this.spilled.has(k)) blocked.push(`${colName(col + j)}${row + i + 1}`)
+            }
+          }
+          if (blocked.length) {
+            value = E.SPILL(`The result is ${rows}×${cols} but ${blocked.slice(0, 3).join(', ')}${blocked.length > 3 ? '…' : ''} ${blocked.length === 1 ? 'is' : 'are'} not empty — clear ${blocked.length === 1 ? 'it' : 'them'} to let it spill`)
+          } else {
+            for (let i = 0; i < rows; i++) {
+              for (let j = 0; j < cols; j++) {
+                if (i || j) this.spilled.set(`${row + i},${col + j}`, { value: full[i][j], anchor: key })
+              }
+            }
+            this.extent.set(key, { rows, cols })
+            value = full[0][0]
+          }
+        }
+      }
+      if (value instanceof Lambda) value = E.CALC('A LAMBDA needs to be called, e.g. =LAMBDA(x, x*2)(21)')
+      if (isErr(value) && value.hint) this.errors.set(key, value.hint)
+      this.cache.set(key, value)
+      return value
+    }
+    if (raw.trim() === '') {
+      // an empty cell may be covered by a spill: make sure every formula that could spill here has run
+      for (const [r, c] of this.anchors) {
+        if (r > row || c > col) continue
+        const k = `${r},${c}`
+        if (!this.cache.has(k) && !this.evaluating.has(k)) { this.speculative++; try { this.cell(r, c) } finally { this.speculative-- } }
+      }
+      const hit = this.spilled.get(key)
+      if (hit) {
+        if (isErr(hit.value) && hit.value.hint) this.errors.set(key, hit.value.hint)
+        if (!this.evaluating.size) this.cache.set(key, hit.value)
+        return hit.value
+      }
+      if (!this.evaluating.size) this.cache.set(key, null)
+      return null
+    }
+    const value = parseLiteral(raw)
+    this.cache.set(key, value)
+    return value
+  }
+  // Evaluate everything once (so spills are known before rendering).
+  computeAll() { for (const [r, c] of this.anchors) this.cell(r, c); return this }
+  spillAnchor(row, col) { return this.spilled.get(`${row},${col}`)?.anchor || null }
+  errorHint(row, col) {
+    const v = this.cell(row, col)
+    if (!isErr(v)) return ''
+    return this.errors.get(`${row},${col}`) || ERROR_HINTS[v.code] || ''
+  }
+}
+
 // ------------------------------------------------------------------------------------------ evaluator
 export function evaluate(formula, sheet, at = null) {
   const ast = typeof formula === 'string' ? parse(formula) : formula
@@ -573,6 +663,10 @@ function aggregateIfs(kind, sumRange, pairs) {
   })
   if (kind === 'count') return count
   if (kind === 'sum') return sum
+  if (kind === 'max' || kind === 'min') {
+    const hits = mask.map((hit, i) => (hit && isNum(vals[i]) ? toNum(vals[i]) : null)).filter((x) => x != null)
+    return hits.length ? (kind === 'max' ? Math.max(...hits) : Math.min(...hits)) : 0
+  }
   return count ? sum / count : E.DIV0('No cells matched the criteria')
 }
 
@@ -694,6 +788,10 @@ const FN = {
   SUMIFS: (sumRange, ...rest) => { return pairsOrErr(rest, (p) => aggregateIfs('sum', sumRange, p)) },
   COUNTIFS: (...rest) => { return pairsOrErr(rest, (p) => aggregateIfs('count', null, p)) },
   AVERAGEIFS: (avgRange, ...rest) => { return pairsOrErr(rest, (p) => aggregateIfs('avg', avgRange, p)) },
+  MAXIFS: (maxRange, ...rest) => { return pairsOrErr(rest, (p) => aggregateIfs('max', maxRange, p)) },
+  MINIFS: (minRange, ...rest) => { return pairsOrErr(rest, (p) => aggregateIfs('min', minRange, p)) },
+  LARGE: (arr, k) => { const ns = numbersFrom([arr]); const n = toNum(scalar(k)); if (anyErr(ns, n)) return anyErr(ns, n); const s = [...ns].sort((a, b) => b - a); return n >= 1 && n <= s.length ? s[Math.floor(n) - 1] : E.NUM(`k must be between 1 and ${s.length}`) },
+  SMALL: (arr, k) => { const ns = numbersFrom([arr]); const n = toNum(scalar(k)); if (anyErr(ns, n)) return anyErr(ns, n); const s = [...ns].sort((a, b) => a - b); return n >= 1 && n <= s.length ? s[Math.floor(n) - 1] : E.NUM(`k must be between 1 and ${s.length}`) },
   // lookups
   VLOOKUP: (v, table, col, approx) => hvlookup(v, table, col, approx, false),
   HLOOKUP: (v, table, row, approx) => hvlookup(v, table, row, approx, true),
@@ -708,6 +806,11 @@ const FN = {
     if (vertical) { if (i >= R.length) return E.VALUE('Return array is shorter than the lookup array'); return R[0].length === 1 ? R[i][0] : [R[i]] }
     if (i >= R[0].length) return E.VALUE('Return array is shorter than the lookup array')
     return R.length === 1 ? R[0][i] : R.map((r) => [r[i]])
+  },
+  XMATCH: (v, arr, matchMode) => {
+    const A = as2d(arr); const vec = A.length >= A[0].length ? A.map((r) => r[0]) : A[0]
+    const i = lookupIndex(v, vec, argNum(matchMode, 0))
+    return i < 0 ? E.NA(`${toStr(scalar(v))} wasn't found`) : i + 1
   },
   MATCH: (v, arr, type) => {
     const A = as2d(arr); const vec = A.length >= A[0].length ? A.map((r) => r[0]) : A[0]
@@ -768,6 +871,23 @@ const FN = {
   TAKE: (arr, rows, cols) => { let A = as2d(arr); const r = argNum(rows, A.length), c = argNum(cols, A[0].length); A = r >= 0 ? A.slice(0, r) : A.slice(r); return A.map((x) => (c >= 0 ? x.slice(0, c) : x.slice(c))) },
   CHOOSECOLS: (arr, ...cs) => { const A = as2d(arr); return A.map((r) => cs.map((c) => r[toNum(scalar(c)) - 1])) },
   VSTACK: (...a) => { return a.flatMap(as2d) },
+  HSTACK: (...a) => {
+    const parts = a.map(as2d); const rows = Math.max(...parts.map((p) => p.length))
+    return Array.from({ length: rows }, (_, i) => parts.flatMap((p) => (p[i] ? p[i] : Array(p[0].length).fill(E.NA('HSTACK pads shorter arrays with #N/A')))))
+  },
+  DROP: (arr, rows, cols) => {
+    let A = as2d(arr); const r = argNum(rows, 0), c = argNum(cols, 0)
+    if (anyErr(r, c)) return anyErr(r, c)
+    A = r >= 0 ? A.slice(r) : A.slice(0, r)
+    A = A.map((x) => (c >= 0 ? x.slice(c) : x.slice(0, c)))
+    return A.length && A[0].length ? A : E.CALC('DROP removed everything')
+  },
+  CHOOSEROWS: (arr, ...rs) => {
+    const A = as2d(arr)
+    const out = []
+    for (const r of rs.flatMap(flat)) { const n = toNum(r); if (isErr(n)) return n; const i = n < 0 ? A.length + n : n - 1; if (i < 0 || i >= A.length) return E.VALUE(`Row ${n} is outside the array`); out.push(A[i]) }
+    return out
+  },
   MAP: (arr, fn) => (fn instanceof Lambda ? as2d(arr).map((r) => r.map((v) => scalar(applyLambda(fn, [v])))) : E.VALUE('MAP needs a LAMBDA')),
   BYROW: (arr, fn) => (fn instanceof Lambda ? as2d(arr).map((r) => [scalar(applyLambda(fn, [[r]]))]) : E.VALUE('BYROW needs a LAMBDA')),
   BYCOL: (arr, fn) => (fn instanceof Lambda ? [as2d(arr)[0].map((_, j) => scalar(applyLambda(fn, [as2d(arr).map((r) => [r[j]])])))] : E.VALUE('BYCOL needs a LAMBDA')),

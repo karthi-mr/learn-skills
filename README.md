@@ -93,6 +93,7 @@ A scratchpad for trying code outside the lessons (`/playground`, tab in the top 
 | **JavaScript** | server sandbox, Node.js (`POST /api/playground/javascript`) | ES modules, top-level `await`, `node:` built-ins, stdin, 10 s limit |
 | **TypeScript** | server sandbox (`POST /api/playground/typescript`) | `tsc --strict` type check + run with Node.js; type errors shown, code still runs; stdin |
 | **React** | compiled with esbuild in the server sandbox (`POST /api/playground/react`), rendered in an isolated iframe | editor and live preview side by side, auto-run as you type, JSX or TSX, console panel, open the preview in a new tab |
+| **Spreadsheet** | the learner's browser (the course's formula engine, `src/lib/formula.js`) | Excel / Google Sheets-style grid: formulas in cells, dynamic arrays that spill, formula bar with function suggestions, paste from Excel, undo, CSV import/export |
 | **Python notebook** | server sandbox (`POST /api/playground/notebook`) | Jupyter-style scratchpad: code + Markdown cells, shared variables, tables and Matplotlib/Seaborn charts inline, sample datasets, open/download `.ipynb`, 25 s per run |
 | **Bash** | server sandbox (`POST /api/playground/shell` with `practice: true`) | bash + coreutils, grep, sed, awk, find, jq…, started in a fresh copy of a practice file tree each run; file browser; stdin, 10 s limit |
 | **PostgreSQL** | the learner's browser (PGlite) | the former SQL Playground: ShopFlow dataset, schema browser, sample queries, history, reset (`/sql-playground` redirects here) |
@@ -118,6 +119,27 @@ event but can't send data anywhere). TSX is compiled, not type-checked. Examples
 todo list, sort and filter with `useMemo`, effects and custom hooks, a react-hook-form + zod form, shared state with
 zustand, routing, and typed generic props (`playground/react-examples.json`, each compiled by a backend test in the
 Docker image). Compiles are limited to 60 a minute per user.
+
+**Spreadsheet tab** (`frontend/src/playground/SpreadsheetPlayground.jsx`): a grid (A–L × 30 rows to start; up to
+52 columns × 300 rows) that runs the same formula engine as the Excel & Google Sheets course's live examples, now
+with 105 functions. MAXIFS, MINIFS, XMATCH, LARGE, SMALL, HSTACK, DROP and CHOOSEROWS were added for it.
+- **Formulas live in cells** and recalculate as you edit. Dynamic arrays (FILTER, SORT, UNIQUE, SEQUENCE, a whole-row
+  XLOOKUP…) **spill** into the cells below and to the right, shaded blue. If a value is in the way, the formula shows
+  `#SPILL!`, and the status bar names the blocking cell. Other formulas can read spilled cells (`GridSheet` in
+  `formula.js`).
+- **Like Excel:** a name box and formula bar; typing on a cell starts editing; Enter/Tab/arrows move;
+  F2 or double-click edits. While typing a formula, clicking a cell inserts its address. Function names autocomplete
+  (Tab inserts the top suggestion), and a syntax hint shows the arguments of the function you're inside.
+- **Selection:** Shift+click, Shift+arrows or drag to select a range. The status bar shows Count, Sum, Average, Min and
+  Max. Delete clears the range. Copy, cut and paste use tab-separated text, so ranges paste straight from Excel or
+  Google Sheets.
+- **Other tools:** undo/redo (⌘/Ctrl+Z, ⌘/Ctrl+Shift+Z), *Show formulas* (⌘/Ctrl+`), a list of every function, +10
+  rows / +2 columns, CSV import, CSV export (values), and Clear.
+- **Examples** (`playground/sheet-examples.js`): lookups (XLOOKUP, INDEX/MATCH, VLOOKUP, XMATCH), a SUMIFS report,
+  FILTER/SORT/UNIQUE with MAP + LAMBDA, text and dates, and a loan calculator with an amortisation schedule.
+  `npm run test:formula` recalculates every example and checks key answers.
+
+The sheet is saved in this browser.
 
 **Bash tab:** every run starts in a fresh copy of `backend/app/grader/practice_files/` — `logs/access.log` and
 `logs/app.log`, `data/*.csv` and `servers.json`, a small `project/` with source, tests and a config file, `notes/`

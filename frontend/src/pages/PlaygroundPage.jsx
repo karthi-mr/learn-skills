@@ -2,13 +2,14 @@ import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import CodeEditor from '../components/CodeEditor'
 import { motion } from 'framer-motion'
-import { Atom, CheckCircle2, ChevronDown, ChevronRight, Code2, Database, FileCode2, Keyboard, Loader2, NotebookPen, Play, RotateCcw, SquareTerminal, Terminal, XCircle } from 'lucide-react'
+import { Atom, CheckCircle2, FileSpreadsheet, ChevronDown, ChevronRight, Code2, Database, FileCode2, Keyboard, Loader2, NotebookPen, Play, RotateCcw, SquareTerminal, Terminal, XCircle } from 'lucide-react'
 import { api } from '../api'
 import { Page } from '../components/ui'
 import SqlPlayground from './SqlPlaygroundPage'
 import PracticeFiles from '../playground/PracticeFiles'
 import ScratchNotebook from '../playground/ScratchNotebook'
 import ReactPlayground from '../playground/ReactPlayground'
+import SpreadsheetPlayground from '../playground/SpreadsheetPlayground'
 
 const LANGS = {
   python: {
@@ -47,6 +48,7 @@ const LANGS = {
   },
   react: { label: 'React', icon: Atom },
   notebook: { label: 'Python notebook', icon: NotebookPen },
+  spreadsheet: { label: 'Spreadsheet', icon: FileSpreadsheet },
   bash: {
     label: 'Bash', icon: Terminal, prism: 'bash', tab: 2, file: 'script.sh', files: true,
     note: 'GNU bash with coreutils, grep, sed, awk, find, jq and friends, in an isolated sandbox · no network · 10 s limit',
@@ -167,7 +169,7 @@ export default function PlaygroundPage() {
           </button>
         ))}
       </div>
-      {lang === 'postgresql' ? <SqlPlayground /> : lang === 'notebook' ? <ScratchNotebook /> : lang === 'react' ? <ReactPlayground /> : <CodePlayground key={lang} lang={lang} />}
+      {lang === 'postgresql' ? <SqlPlayground /> : lang === 'notebook' ? <ScratchNotebook /> : lang === 'react' ? <ReactPlayground /> : lang === 'spreadsheet' ? <SpreadsheetPlayground /> : <CodePlayground key={lang} lang={lang} />}
     </Page>
   )
 }

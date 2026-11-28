@@ -225,3 +225,130 @@ test('TEXT formatting', () => {
   assert.equal(formatText(-1234.567, '#,##0.0'), '-1,234.6')
   assert.equal(formatText(0.5, '0%'), '50%')
 })
+
+// ------------------------------------------------------------------ GridSheet: spilling (Playground → Spreadsheet)
+import { GridSheet, display } from './formula.js'
+
+const grid = (text) => new GridSheet(text.trim().split('\n').map((l) => l.split('|').map((c) => c.trim()))).computeAll()
+const at = (g, a1) => {
+  const m = a1.match(/^([A-Z]+)(\d+)$/)
+  const col = [...m[1]].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1
+  return display(g.cell(Number(m[2]) - 1, col))
+}
+
+test('grid: dynamic arrays spill into empty cells and can be read by other formulas', () => {
+  const g = grid(`
+Region | Sales | | Filtered |       | Total
+North  | 120   | | =FILTER(A2:B5, B2:B5>100) | | =SUM(E2:E4)
+South  | 80    | |          |       |
+East   | 150   | |          |       |
+West   | 101   | |          |       |
+`)
+  assert.equal(at(g, 'D2'), 'North')
+  assert.equal(at(g, 'E2'), '120')
+  assert.equal(at(g, 'D3'), 'East')
+  assert.equal(at(g, 'E4'), '101')
+  assert.equal(at(g, 'D5'), '')
+  assert.equal(at(g, 'F2'), '371')                             // reads the spilled column
+  assert.equal(g.spillAnchor(2, 4), '1,3')                      // E3 belongs to D2's spill
+  assert.equal(g.extent.get('1,3').rows, 3)
+})
+
+test('grid: a blocked spill shows #SPILL! with the blocking cell in the hint', () => {
+  const g = grid(`
+=SEQUENCE(3)
+   
+x
+`)
+  assert.equal(at(g, 'A1'), '#SPILL!')
+  assert.match(g.errorHint(0, 0), /A3/)
+  assert.equal(at(g, 'A2'), '')
+})
+
+test('grid: formula that reads a later formula spill, single values, circular refs, lambdas', () => {
+  const g = grid(`
+=SUM(B1:B3) | =SEQUENCE(3,1,10,10)
+=A1*2       |
+=A3         |
+`)
+  assert.equal(at(g, 'A1'), '60')                               // B2:B3 come from B1's spill
+  assert.equal(at(g, 'A2'), '120')
+  assert.equal(at(g, 'A3'), '#REF!')
+  assert.equal(display(new GridSheet([['=LAMBDA(x, x*2)']]).computeAll().cell(0, 0)), '#CALC!')
+  assert.equal(display(new GridSheet([['=LAMBDA(x, x*2)(21)']]).computeAll().cell(0, 0)), '42')
+})
+
+test('grid: XLOOKUP, SUMIFS and SORT/UNIQUE work inside cells', () => {
+  const g = grid(`
+Product | Category | Price | | =XLOOKUP("Lamp", A2:A5, C2:C5, "missing") | =SUMIFS(C2:C5, B2:B5, "Home")
+Kettle  | Kitchen  | 59.99 | | =SORT(UNIQUE(B2:B5))
+Lamp    | Home     | 35    | |
+Rug     | Home     | 120   | |
+Toaster | Kitchen  | 34.5  | |
+`)
+  assert.equal(at(g, 'E1'), '35')
+  assert.equal(at(g, 'F1'), '155')
+  assert.equal(at(g, 'E2'), 'Home')
+  assert.equal(at(g, 'E3'), 'Kitchen')
+})
+
+test('new functions: MAXIFS, MINIFS, XMATCH, LARGE, SMALL, HSTACK, DROP, CHOOSEROWS', () => {
+  const s = sheetFrom(`
+Name | Team | Score
+Asha | A    | 90
+Ben  | B    | 72
+Cara | A    | 85
+Dev  | B    | 64
+`)
+  assert.equal(val(s, '=MAXIFS(C2:C5, B2:B5, "B")'), '72')
+  assert.equal(val(s, '=MINIFS(C2:C5, B2:B5, "A")'), '85')
+  assert.equal(val(s, '=MAXIFS(C2:C5, B2:B5, "Z")'), '0')
+  assert.equal(val(s, '=XMATCH("Cara", A2:A5)'), '3')
+  assert.equal(val(s, '=XMATCH(80, C2:C5, -1)'), '2')            // exact match or the next smaller value: 72, in position 2
+  assert.equal(val(s, '=LARGE(C2:C5, 2)'), '85')
+  assert.equal(val(s, '=SMALL(C2:C5, 1)'), '64')
+  assert.equal(val(s, '=LARGE(C2:C5, 9)'), '#NUM!')
+  assert.deepEqual(val(s, '=HSTACK(A2:A3, C2:C3)'), [['Asha', '90'], ['Ben', '72']])
+  assert.deepEqual(val(s, '=DROP(A1:C5, 3, 2)'), [['85'], ['64']])
+  assert.deepEqual(val(s, '=CHOOSEROWS(A2:A5, 1, -1)'), [['Asha'], ['Dev']])
+})
+
+import { SHEET_EXAMPLES } from '../playground/sheet-examples.js'
+
+test('every Playground spreadsheet example calculates without errors', () => {
+  for (const ex of SHEET_EXAMPLES) {
+    const g = new GridSheet(ex.rows).computeAll()
+    const errors = []
+    ex.rows.forEach((row, r) => row.forEach((raw, c) => {
+      if (raw.trim().startsWith('=')) { const v = display(g.cell(r, c)); if (v.startsWith('#')) errors.push(`${String.fromCharCode(65 + c)}${r + 1} ${raw} → ${v} (${g.errorHint(r, c)})`) }
+    }))
+    assert.deepEqual(errors, [], ex.label)
+  }
+})
+
+test('example spot checks: the numbers are right', () => {
+  const ex = (id) => new GridSheet(SHEET_EXAMPLES.find((e) => e.id === id).rows).computeAll()
+  const lookups = ex('lookups')
+  assert.equal(at(lookups, 'H3'), 'USB Hub')
+  assert.equal(at(lookups, 'H4'), '45')
+  assert.equal(at(lookups, 'H5'), '23')
+  assert.equal(at(lookups, 'H6'), '4')
+  assert.equal(at(lookups, 'H7'), 'not found')
+  assert.equal(at(lookups, 'H8'), '35')
+  assert.equal(at(lookups, 'H10'), 'USB Hub')
+  assert.equal(at(lookups, 'K10'), '23')                         // the row spills across H10:K10
+  const sumifs = ex('sumifs')
+  assert.equal(at(sumifs, 'I2'), '569.85')                        // North: 179.97 + 180 + 119.98 + 89.9
+  assert.equal(at(sumifs, 'J5'), '12')
+  assert.equal(at(sumifs, 'I8'), '119.98')
+  assert.equal(at(sumifs, 'I11'), '1357.24')                      // Q1 revenue: the nine orders dated Jan–Mar
+  const dyn = ex('dynamic')
+  assert.equal(at(dyn, 'F2'), 'Chloe')
+  assert.equal(at(dyn, 'H2'), '105000')
+  assert.equal(at(dyn, 'F10'), 'Design')
+  assert.equal(at(dyn, 'G11'), '4')                               // Engineering headcount
+  const loan = ex('loan')
+  assert.equal(Number(at(loan, 'B5')).toFixed(2), '10379.18')    // 500 000 at 9% over 60 months (Python: 10379.1776)
+  const balance = Number(at(loan, 'H13')), repaid = Number(at(loan, 'B10'))
+  assert.ok(Math.abs(500000 - repaid - balance) < 0.1, `balance ${balance} should be 500000 − ${repaid}`)
+})
