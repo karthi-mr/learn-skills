@@ -27,6 +27,7 @@ export default function Layout({ children }) {
         <span className="blob b1" /><span className="blob b2" /><span className="blob b3" />
       </div>
       <header className="topbar">
+        <div className="topbar-inner">
         <Link to="/" className="brand">
           <span className="brand-mark">⚡</span>
           <span>Skill<span className="grad-text">Forge</span></span>
@@ -45,15 +46,16 @@ export default function Layout({ children }) {
         <div className="topbar-right">
           {stats && (
             <>
-              <div className="chip chip-xp" title="Experience points"><Sparkles size={15} /> {stats.xp.toLocaleString()} XP</div>
-              <div className="chip chip-level" title="Level"><Flame size={15} /> Lv {stats.level}</div>
+              <div className="chip chip-xp topbar-progress" title={`Level ${stats.level} · ${stats.xp.toLocaleString()} experience points`}>
+                <Flame size={15} /> Lv {stats.level} <span className="topbar-progress-sep" aria-hidden>·</span> <Sparkles size={14} /> {stats.xp.toLocaleString()} XP
+              </div>
             </>
           )}
           <FocusButton />
           <ThemeSwitch />
           <Link to="/account" className="avatar" title={`${user?.email} · Account settings`} aria-label="Account settings">{user?.name?.[0]?.toUpperCase() || '?'}</Link>
           <button className="icon-btn" onClick={logout} title="Log out"><LogOut size={18} /></button>
-          <span className="version-badge" title={`SkillForge version ${APP_VERSION}`}>v{APP_VERSION}</span>
+        </div>
         </div>
       </header>
       <nav className="mobile-tabs" aria-label="Sections">
@@ -67,7 +69,7 @@ export default function Layout({ children }) {
       </nav>
       <main className="main"><ErrorBoundary variant="page" resetKey={location.pathname}>{children}</ErrorBoundary></main>
       <FocusPanel />
-      <footer className="footer">Built with FastAPI · React · PostgreSQL — learn by doing ⚡</footer>
+      <footer className="footer">Built with FastAPI · React · PostgreSQL — learn by doing ⚡ <span className="version-badge" title={`SkillForge version ${APP_VERSION}`}>v{APP_VERSION}</span></footer>
     </div>
   )
 }

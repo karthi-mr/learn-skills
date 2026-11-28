@@ -92,6 +92,7 @@ A scratchpad for trying code outside the lessons (`/playground`, tab in the top 
 | **Python** | server sandbox (`POST /api/playground/python`) | Python 3.12 with the backend's libraries (numpy, pandas…), stdin box, 10 s limit |
 | **JavaScript** | server sandbox, Node.js (`POST /api/playground/javascript`) | ES modules, top-level `await`, `node:` built-ins, stdin, 10 s limit |
 | **TypeScript** | server sandbox (`POST /api/playground/typescript`) | `tsc --strict` type check + run with Node.js; type errors shown, code still runs; stdin |
+| **React** | compiled with esbuild in the server sandbox (`POST /api/playground/react`), rendered in an isolated iframe | editor and live preview side by side, auto-run as you type, JSX or TSX, console panel, open the preview in a new tab |
 | **Python notebook** | server sandbox (`POST /api/playground/notebook`) | Jupyter-style scratchpad: code + Markdown cells, shared variables, tables and Matplotlib/Seaborn charts inline, sample datasets, open/download `.ipynb`, 25 s per run |
 | **Bash** | server sandbox (`POST /api/playground/shell` with `practice: true`) | bash + coreutils, grep, sed, awk, find, jq…, started in a fresh copy of a practice file tree each run; file browser; stdin, 10 s limit |
 | **PostgreSQL** | the learner's browser (PGlite) | the former SQL Playground: ShopFlow dataset, schema browser, sample queries, history, reset (`/sql-playground` redirects here) |
@@ -106,6 +107,17 @@ shows the sample CSVs in `data/` — `sales.csv` (500 orders), `weather.csv` (a 
 cell". Examples: pandas basics, Matplotlib charts, Seaborn, NumPy regression (`playground/notebook-examples.json`,
 each one run by a backend test). **Download** saves a real `.ipynb` with outputs (opens in Jupyter, VS Code or
 Colab); **Open** loads one.
+
+**React tab** (`frontend/src/playground/ReactPlayground.jsx`): write a component that `export default`s, and the
+preview updates about a second after you stop typing (or press Run; auto-run can be switched off). Available libraries
+are the React toolkit's: React 19, react-router-dom (use `MemoryRouter`), react-hook-form + zod, zustand and
+@tanstack/react-query. A compile error keeps the last working preview on screen, faded. `console.log` output and
+runtime errors appear in the console panel. The preview page has its own strict Content-Security-Policy: an opaque
+origin (no access to SkillForge's storage or login), no network, and `form-action 'none'` (forms fire their submit
+event but can't send data anywhere). TSX is compiled, not type-checked. Examples: state and events, a `useReducer`
+todo list, sort and filter with `useMemo`, effects and custom hooks, a react-hook-form + zod form, shared state with
+zustand, routing, and typed generic props (`playground/react-examples.json`, each compiled by a backend test in the
+Docker image). Compiles are limited to 60 a minute per user.
 
 **Bash tab:** every run starts in a fresh copy of `backend/app/grader/practice_files/` — `logs/access.log` and
 `logs/app.log`, `data/*.csv` and `servers.json`, a small `project/` with source, tests and a config file, `notes/`
@@ -233,7 +245,7 @@ share the same card component (`frontend/src/components/TopicCard.jsx`).
 
 ## 📊 Insights & Summary tabs
 
-The top bar has three tabs (icons only on narrower screens, a tab strip under the header on phones):
+The top bar lines up with the page column (1240 px). Its section tabs are icons with tooltips, and the current tab also shows its name. XP and level share one chip, and the version number sits in the footer. Among the tabs:
 
 | Tab | What it shows | API |
 |---|---|---|

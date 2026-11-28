@@ -90,8 +90,10 @@ def load(pid: str) -> tuple[str, str] | None:
 
 
 def csp(nonce: str) -> str:
+    # allow-forms lets <form onSubmit> fire its submit event (without it the browser drops the event entirely);
+    # form-action 'none' still stops any form from actually sending data anywhere.
     return (
         f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; "
         "img-src data: https:; font-src data:; connect-src 'none'; base-uri 'none'; "
-        "form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-modals"
+        "form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-modals allow-forms"
     )

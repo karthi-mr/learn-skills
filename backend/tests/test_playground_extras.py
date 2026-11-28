@@ -72,3 +72,27 @@ def test_notebook_examples_run_cleanly(example):
     errors = {c["id"]: c["error"] for c in out["cells"] if c["error"]}
     assert not errors, errors
     assert any(c["display"] or c["stdout"] or c["images"] for c in out["cells"])
+
+
+REACT_EXAMPLES = Path(__file__).resolve().parents[2] / "frontend" / "src" / "playground" / "react-examples.json"
+
+
+def _react_kit_ready():
+    from app.config import get_settings
+    return (get_settings().react_kit / "node_modules" / "esbuild").exists()
+
+
+@pytest.mark.skipif(not REACT_EXAMPLES.exists() or not _react_kit_ready(), reason="React toolkit lives in the Docker image")
+@pytest.mark.parametrize("example", json.loads(REACT_EXAMPLES.read_text()) if REACT_EXAMPLES.exists() else [], ids=lambda e: e["id"])
+def test_react_examples_compile(example):
+    from app.grader.service import compile_react
+    out = compile_react(example["code"], example["lang"])
+    assert out["ok"], out.get("error")
+    assert "createRoot" in out["js"] or "hydrateRoot" in out["js"] or len(out["js"]) > 10_000
+
+
+def test_react_preview_policy_allows_submit_events_but_not_submissions():
+    from app.react_preview import csp
+    policy = csp("n")
+    assert "sandbox allow-scripts" in policy and "allow-forms" in policy
+    assert "form-action 'none'" in policy and "connect-src 'none'" in policy and "allow-same-origin" not in policy

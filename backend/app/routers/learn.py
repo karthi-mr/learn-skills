@@ -774,7 +774,9 @@ class ReactRunIn(BaseModel):
 
 @router.post("/playground/react")
 def react_playground(body: ReactRunIn, user: CurrentUser) -> dict[str, Any]:
-    """Compile a ```jsx-run lesson snippet; the browser shows it via /api/preview/<id> in a sandboxed iframe."""
+    """Compile a ```jsx-run lesson snippet or the Playground's React tab; the browser shows it via /api/preview/<id>
+    in a sandboxed iframe."""
+    limiter.hit(f"react:{user.id}", 60, 60)            # the Playground auto-runs while you type
     result = compile_react(body.code, body.lang)
     if not result["ok"]:
         return {"ok": False, "error": result["error"]}
