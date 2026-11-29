@@ -1,6 +1,6 @@
 // Pomodoro UI: the topbar button (shows the countdown while running) and the timer panel with the break coach.
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link } from 'react-router'
 import { BookOpen, Brain, Check, ChevronDown, Coffee, Flame, Lightbulb, Pause, Play, RotateCcw, Settings2, SkipForward, Timer, X } from 'lucide-react'
 import { api } from '../api'
 import { MODE_LABEL, formatClock, useFocus } from '../focus'

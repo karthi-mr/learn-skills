@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useParams } from 'react-router'
 import { motion } from 'framer-motion'
 import { ArrowRight, Award, CalendarDays, CheckCircle2, Circle, ClipboardCheck, Clock, Eye, FlaskConical, Database, GraduationCap, Lock, PlayCircle, Timer, Trophy } from 'lucide-react'
 import { api } from '../api'

@@ -1,4 +1,5 @@
-from datetime import date, datetime, timezone
+import json
+from datetime import UTC, date, datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
@@ -11,13 +12,27 @@ from sqlalchemy.orm import Session
 
 from .. import mailer
 from ..config import get_settings
+from ..data_import import ImportError_, import_data
 from ..db import get_db
+from ..models import (
+    Certificate,
+    FlashcardReview,
+    FocusSession,
+    LessonNote,
+    PlaygroundNotebook,
+    ProblemProgress,
+    ProjectSkip,
+    ProjectSubmission,
+    QuizAttempt,
+    SharedPlayground,
+    StudyPlan,
+    TopicPin,
+    TopicViewMode,
+    User,
+)
 from ..passwords import NewPassword, same_as_email
 from ..ratelimit import client_ip, limiter
-from ..models import (Certificate, FlashcardReview, FocusSession, LessonNote, ProblemProgress, ProjectSkip, ProjectSubmission, QuizAttempt, SharedPlayground, PlaygroundNotebook, StudyPlan, TopicPin,
-                      TopicViewMode, User)
-from ..security import (create_access_token, create_reset_token, get_current_user, hash_password, user_from_reset_token,
-                        verify_password)
+from ..security import create_access_token, create_reset_token, get_current_user, hash_password, user_from_reset_token, verify_password
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 settings = get_settings()
@@ -206,7 +221,7 @@ def _row(obj: Any, skip: tuple[str, ...] = ("id", "user_id")) -> dict[str, Any]:
 def export_data(user: CurrentUser, db: DB):
     """Everything stored about you, as one JSON file (a GDPR-style data export)."""
     data: dict[str, Any] = {
-        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "exported_at": datetime.now(UTC).isoformat(),
         "app": settings.app_name,
         "profile": {"name": user.name, "email": user.email, "created_at": user.created_at.isoformat(),
                     "daily_goal": user.daily_goal, "weekly_goal": user.weekly_goal},
@@ -214,8 +229,28 @@ def export_data(user: CurrentUser, db: DB):
     for model in USER_TABLES:
         rows = db.scalars(select(model).where(model.user_id == user.id).order_by(model.id)).all()
         data[model.__tablename__] = [_row(r) for r in rows]
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
+    stamp = datetime.now(UTC).strftime("%Y%m%d")
     return JSONResponse(data, headers={"Content-Disposition": f'attachment; filename="skillforge-export-{stamp}.json"'})
+
+
+IMPORT_MAX_BYTES = 10 * 1024 * 1024
+
+
+@router.post("/import")
+async def import_my_data(request: Request, user: CurrentUser, db: DB) -> dict[str, Any]:
+    """Merge a "Download my data" file from another SkillForge install into this account (see app/data_import.py)."""
+    limiter.hit(f"import:{user.id}", 10, 3600, "You've imported 10 files in the last hour")
+    body = await request.body()
+    if len(body) > IMPORT_MAX_BYTES:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "That file is larger than 10 MB")
+    try:
+        data = json.loads(body)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "That file isn't valid JSON") from exc
+    try:
+        return import_data(db, user, data)
+    except ImportError_ as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
 
 
 class DeleteIn(BaseModel):

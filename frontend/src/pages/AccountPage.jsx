@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
-import { Award, Download, KeyRound, Loader2, ShieldAlert, Trash2, UserRound } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Link, useNavigate } from 'react-router'
+import { Award, Download, FileText, KeyRound, Loader2, ShieldAlert, Trash2, Upload, UserRound } from 'lucide-react'
+import { confirmDialog } from '../components/Dialog'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import { Page } from '../components/ui'
@@ -84,21 +85,89 @@ function Certificates() {
   )
 }
 
+const saveFile = (text, name, type) => {
+  const url = URL.createObjectURL(new Blob([text], { type }))
+  Object.assign(document.createElement('a'), { href: url, download: name }).click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+const today = () => new Date().toISOString().slice(0, 10)
+
+/** The real topic / module / lesson titles for the modules that have notes (slugs → titles); missing ones fall back. */
+async function noteTitles(notes) {
+  const titles = {}
+  const modules = [...new Set(notes.map((n) => `${n.topic_slug}/${n.module_slug}`))]
+  await Promise.all(modules.map(async (key) => {
+    const [t, m] = key.split('/')
+    try {
+      const mod = await api.module(t, m)
+      titles[t] = mod.topic?.title || titles[t]
+      titles[key] = mod.title
+      for (const sec of mod.sections || []) titles[`${key}/${sec.slug}`] = sec.title
+    } catch { /* a topic this install doesn't have: keep the slug */ }
+  }))
+  return titles
+}
+
+/** Lesson notes and bookmarks as one readable Markdown file, grouped by topic and module. */
+export function notesMarkdown(data, titles = {}) {
+  const notes = (data.lesson_notes || []).filter((n) => (n.note || '').trim() || n.bookmarked)
+  if (!notes.length) return null
+  const pretty = (slug) => slug.replace(/-/g, ' ').replace(/^\w/, (c) => c.toUpperCase())
+  const title = (slug, key = slug) => titles[key] || pretty(slug)
+  const lines = [`# My SkillForge notes`, '', `${data.profile?.name || ''} · exported ${today()}`, '']
+  let topic = null
+  let module = null
+  const sorted = [...notes].sort((a, b) => `${a.topic_slug}/${a.module_slug}/${a.section_slug}`.localeCompare(`${b.topic_slug}/${b.module_slug}/${b.section_slug}`))
+  for (const n of sorted) {
+    if (n.topic_slug !== topic) { topic = n.topic_slug; module = null; lines.push(`## ${title(topic)}`, '') }
+    if (n.module_slug !== module) { module = n.module_slug; lines.push(`### ${title(module, `${topic}/${module}`)}`, '') }
+    lines.push(`#### ${title(n.section_slug, `${topic}/${module}/${n.section_slug}`)}${n.bookmarked ? ' ★' : ''}`, '', `Lesson: /learn/${n.topic_slug}/${n.module_slug}/${n.section_slug}`, '')
+    if ((n.note || '').trim()) lines.push(n.note.trim(), '')
+  }
+  return lines.join('\n')
+}
+
 function ExportData() {
   const a = useAction()
+  const file = useRef(null)
   const download = () => a.run(async () => {
-    const data = await api.exportData()
-    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }))
-    const link = Object.assign(document.createElement('a'), { href: url, download: `skillforge-export-${new Date().toISOString().slice(0, 10)}.json` })
-    link.click()
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    saveFile(JSON.stringify(await api.exportData(), null, 2), `skillforge-export-${today()}.json`, 'application/json')
   }, 'Your export has been downloaded.')
+  const downloadNotes = () => a.run(async () => {
+    const data = await api.exportData()
+    const md = notesMarkdown(data, await noteTitles(data.lesson_notes || []))
+    if (!md) throw new Error("You haven't written any notes or bookmarked any lessons yet.")
+    saveFile(md, `skillforge-notes-${today()}.md`, 'text/markdown')
+  }, 'Your notes have been downloaded.')
+  const importFile = async (f) => {
+    if (!f) return
+    let data
+    try { data = JSON.parse(await f.text()) } catch { a.setState({ ok: false, text: "That file isn't a SkillForge data file (it isn't JSON)." }); return }
+    if (!await confirmDialog({
+      title: 'Import this data into your account?',
+      message: `${f.name} is merged into your account: lessons, quiz and project history, notes, flashcards, plans and saved notebooks. Nothing you have is deleted; for notes and flashcards the newer copy wins. Certificates and share links aren't imported.`,
+      confirmLabel: 'Import',
+    })) return
+    a.run(async () => {
+      const r = await api.importData(data)
+      const t = Object.values(r.tables)
+      const added = t.reduce((n, x) => n + x.added, 0)
+      const updated = t.reduce((n, x) => n + x.updated, 0)
+      a.setState({ ok: true, text: `Imported: ${added} item${added === 1 ? '' : 's'} added, ${updated} updated${added + updated === 0 ? ' — everything was already here' : ''}.` })
+      window.dispatchEvent(new Event('skillforge:progress'))
+    })
+  }
   return (
     <section className="card account-card">
-      <h2><Download size={18} /> Download your data</h2>
-      <p className="muted">One JSON file with everything SkillForge stores about you: profile, quiz and test attempts, project results, notes, bookmarks, pins and certificates.</p>
+      <h2><Download size={18} /> Your data</h2>
+      <p className="muted">One JSON file with everything SkillForge stores about you: profile, quiz and test attempts, project results, notes, bookmarks, flashcards, plans, saved notebooks and certificates. Import it on another SkillForge to carry on there.</p>
       <Status state={a.state} />
-      <button className="btn btn-ghost" onClick={download} disabled={a.busy}>{a.busy ? <Loader2 size={16} className="spin" /> : <Download size={16} />} Download my data</button>
+      <div className="row gap-sm wrap">
+        <button className="btn btn-ghost" onClick={download} disabled={a.busy}>{a.busy ? <Loader2 size={16} className="spin" /> : <Download size={16} />} Download my data</button>
+        <button className="btn btn-ghost" onClick={downloadNotes} disabled={a.busy}><FileText size={16} /> Notes as Markdown</button>
+        <button className="btn btn-ghost" onClick={() => file.current?.click()} disabled={a.busy}><Upload size={16} /> Import a data file</button>
+        <input ref={file} type="file" accept=".json,application/json" hidden onChange={(e) => { importFile(e.target.files?.[0]); e.target.value = '' }} />
+      </div>
     </section>
   )
 }

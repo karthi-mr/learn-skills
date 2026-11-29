@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -50,7 +50,7 @@ def _lookup(topic_slug: str, module_slug: str, section_slug: str):
 
 
 def daily_question(db: Session, user: User, offset_min: int = 0, n: int = 0, now: datetime | None = None) -> dict[str, Any] | None:
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     day = (now + timedelta(minutes=offset_min)).date().isoformat()
     pool, source = _pool(db, user)
     if not pool:

@@ -69,7 +69,11 @@ Pass marks are configurable via env vars `QUIZ_PASS_MARK` / `PROJECT_PASS_MARK` 
   same whether or not the email has an account. Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`,
   `SMTP_FROM` and `PUBLIC_URL` in `.env` to send real email; **without SMTP the link is written to the
   server log** (`docker compose logs backend | grep reset-password`) so whoever runs the server can pass it on.
-- **Download your data:** one JSON file with everything stored about you.
+- **Your data:** *Download my data* gives one JSON file with everything stored about you; *Notes as Markdown*
+  gives your lesson notes and bookmarks as a readable file; *Import a data file* merges a download from another
+  SkillForge install into this account (`app/data_import.py`): history that's already here is skipped (importing
+  twice changes nothing), and for notes, flashcards and plans the newer copy wins. Certificates and share links
+  aren't imported (their codes are unique per server).
 - **Delete account:** password + typing `DELETE`; removes the account, progress, notes and certificates.
 - **Certificates:** links to every certificate you've earned.
 
@@ -109,7 +113,9 @@ results, or the live preview (plus the console for React). The dock size is reme
 Bash shows the practice files and PostgreSQL the tables beside the editor (Files / Tables toggle them). The Python
 notebook and the spreadsheet move into focus view as they are — cells, outputs, the kernel and undo history are
 kept; there the button leaves, since Esc belongs to the notebook (command mode) and the sheet (cancel an edit).
-The side panel closes by itself when you move to another lesson, module or topic.
+In the side panel the playgrounds are a dropdown (grouped Code / Web / Data / Tools) instead of tabs. The side panel closes by itself when you move to another lesson, module or topic. **⌘/Ctrl + Shift + F** toggles focus view (the
+playground you're typing in, or the one on the page), and the keyboard icon by the Playground title (and in the side
+panel) opens a cheat sheet of every playground shortcut (`frontend/src/playground/PlaygroundShortcuts.jsx`).
 
 **Editor settings** (`frontend/src/components/EditorSettings.jsx`, the **Editor** button by Share, a sliders icon at the
 top right of every code editor — playground tabs, lesson runners and challenges, module notebooks and project editors — and
@@ -117,8 +123,11 @@ the ⌘K palette): font family (JetBrains Mono, Fira Code, Source Code Pro, IBM 
 Inconsolata, Space Mono, system monospace, Cascadia Code, or any font installed on your computer — Google Fonts load
 only when chosen), font size (⌘/Ctrl + = / − / 0 in any editor), line height, font ligatures, tab size, word wrap,
 line numbers, suggestions while typing, auto-closing brackets, current-line highlight, blinking cursor and visible
-whitespace. They apply live to every code editor (and the font to lesson code blocks) and are saved in this browser
-(`frontend/src/lib/editorSettings.js`).
+whitespace. They're saved in this browser (`frontend/src/lib/editorSettings.js`) and have two scopes:
+the **Editor** button at the top of the Playground changes every editor (and drops any local change to the same
+setting); the icon in an editor — and ⌘/Ctrl + = / − / 0 inside it — changes only its area: the playground beside a
+lesson, the Playground page, or the code in lessons, notebooks and projects. "Use global" in an area's panel undoes
+its local changes.
 
 **Python notebook tab** (`frontend/src/playground/ScratchNotebook.jsx`, panels in `notebookParts.jsx`):
 
@@ -291,6 +300,9 @@ that grades projects (separate user, no capabilities, process/file limits, timeo
 ## 🏠 Dashboard
 
 The dashboard is a "today" view (the topic catalogue lives in the **Topics** tab):
+
+Under the Continue card, **Pick up where you stopped** links to the last lesson you had open (it reopens at the
+same scroll position) and the last Playground tab you used (`frontend/src/lib/resume.js`, kept in this browser).
 
 | Widget | Shows | Data |
 |---|---|---|
@@ -1183,3 +1195,16 @@ database automatically.
 - The grader executes uploaded Python code. It is isolated by process, timeout and an unprivileged
   user, which is fine for personal use; for a public multi-user deployment, run grading in a
   separate locked-down container (no network, resource limits).
+
+## 🧹 Code quality & dependencies
+
+- **Lint:** `cd frontend && npm run lint` (ESLint — recommended rules, React, the Rules of Hooks; no warnings allowed)
+  and `cd backend && ruff check .` (Ruff, configured in `backend/ruff.toml`). CI runs both on every push.
+- **Pinned backend packages:** `backend/requirements.txt` lists the packages and their allowed ranges;
+  `backend/requirements.lock` holds the exact versions the image installs, so every build is the same. To upgrade,
+  run `./scripts/lock-backend.sh`, rebuild and run the tests, then commit the new lock.
+- **Where the code lives:** API routers in `backend/app/routers/` — `learn.py` (topics, lessons, quizzes, module
+  tests, the exam and certificates, plus shared helpers), `projects.py`, `playground.py`, `study.py` (stats, goals,
+  notes, review, flashcards, focus timer, planner, search) and `auth.py`. Styles in `frontend/src/styles/`, one file
+  per area, imported in cascade order by `frontend/src/styles.css`.
+- **Rate limits** say what was limited ("You've run code 60 times in the last minute — please wait 23 seconds").

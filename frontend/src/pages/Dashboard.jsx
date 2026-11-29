@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link } from 'react-router'
 import { motion } from 'framer-motion'
 import {
   ArrowRight, Award, BookCheck, CalendarCheck, Brain, CheckCircle2, ClipboardCheck, Clock, Flame, FlaskConical, Library, Lock,
@@ -14,7 +14,7 @@ import { ErrorState, Icon, Loader, Page, ProgressRing } from '../components/ui'
 import FlashcardReview from '../components/FlashcardReview'
 import FocusCard from '../components/FocusCard'
 import PlanCard from '../components/PlanCard'
-import { ContinueCard, Welcome, shouldWelcome } from '../components/DashboardStart'
+import { ContinueCard, ResumeStrip, Welcome, shouldWelcome } from '../components/DashboardStart'
 
 const GOALS = [1, 2, 3, 5]
 const WEEKLY_GOALS = [1, 2, 3, 5, 7, 10]
@@ -201,7 +201,7 @@ export default function Dashboard() {
 
       {(welcomeOpen ?? shouldWelcome(summary))
         ? <Welcome goal={goals.daily} onGoal={changeGoal} onDone={() => setWelcomeOpen(false)} />
-        : steps[0] && <ContinueCard step={steps[0]} link={stepLink(steps[0])} />}
+        : <>{steps[0] && <ContinueCard step={steps[0]} link={stepLink(steps[0])} />}<ResumeStrip /></>}
 
       <section className="tiles">
         {tiles.map((t, i) => (

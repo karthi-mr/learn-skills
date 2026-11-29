@@ -1,7 +1,8 @@
 """Weekly goals, goal streaks, streak-at-risk, new achievements and the timed final exam."""
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
+from quizkit import key
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
@@ -12,10 +13,10 @@ from app.content.loader import registry
 from app.db import Base
 from app.insights import insights, summary
 from app.models import QuizAttempt, User
-from app.routers.learn import GoalsIn, QuizSubmission, get_exam, set_goals, submit_exam
-from quizkit import key
+from app.routers.learn import QuizSubmission, get_exam, submit_exam
+from app.routers.study import GoalsIn, set_goals
 
-NOW = datetime(2026, 11, 26, 15, 0, tzinfo=timezone.utc)          # a Thursday
+NOW = datetime(2026, 11, 26, 15, 0, tzinfo=UTC)          # a Thursday
 
 
 @pytest.fixture()

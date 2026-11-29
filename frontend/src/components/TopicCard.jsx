@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link } from 'react-router'
 import { ArrowRight, Eye, EyeOff, Pin, PinOff } from 'lucide-react'
 import { api } from '../api'
 import { Bar, Icon, ProgressRing } from './ui'

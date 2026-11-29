@@ -16,8 +16,9 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends tini iptables git nodejs npm procps shellcheck bc jq file tree zip unzip less psmisc iproute2 gawk curl rsync openssh-client bsdextrautils bzip2 xz-utils zstd \
  && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt .
-RUN pip install --upgrade pip setuptools wheel && pip install -r requirements.txt
+# requirements.lock: the exact versions (scripts/lock-backend.sh makes it from requirements.txt), so every build is the same
+COPY requirements.txt requirements.lock ./
+RUN pip install --upgrade pip setuptools wheel && pip install -r requirements.lock
 
 # Pre-build matplotlib's font cache once (read-only); notebook runs copy it so plotting starts instantly.
 RUN MPLCONFIGDIR=/opt/mplconfig MPLBACKEND=Agg python -c "import matplotlib.pyplot as plt, seaborn; plt.figure(); print('matplotlib ok')" \

@@ -9,7 +9,7 @@ from app.content.loader import registry
 from app.db import Base
 from app.glossary import glossary
 from app.models import LessonNote, User
-from app.routers.learn import NoteIn, get_glossary, get_note, my_notebook, save_note
+from app.routers.study import NoteIn, get_glossary, get_note, my_notebook, save_note
 
 
 @pytest.fixture()

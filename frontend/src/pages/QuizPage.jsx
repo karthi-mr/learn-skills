@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
 import { ArrowLeft, ArrowRight, Award, CheckCircle2, ClipboardCheck, Flag, FlaskConical, GraduationCap, ListChecks, Loader2, RotateCcw, Send, Shuffle, Table2, Timer, Trophy, XCircle } from 'lucide-react'
 import { api } from '../api'
@@ -40,7 +40,7 @@ export default function QuizPage({ kind = 'quiz' }) {
       if (q.time_limit) { endAt.current = Date.now() + q.time_limit * 1000; setLeft(q.time_limit) }
     }).catch(setError)
   }
-  useEffect(load, [topic, module, section, kind, timed])
+  useEffect(load, [topic, module, section, kind, timed]) // eslint-disable-line react-hooks/exhaustive-deps -- isExam / isTest come from `kind`
 
   // Timed exam: count down; when time runs out, submit whatever is answered.
   useEffect(() => {

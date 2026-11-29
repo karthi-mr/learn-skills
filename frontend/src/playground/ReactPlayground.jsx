@@ -10,7 +10,7 @@ import EXAMPLES from './react-examples.json'
 import { HandoffBanner, useHandoff } from './HandoffBanner'
 import SplitPane from '../components/SplitPane'
 import EditorSettingsButton from '../components/EditorSettings'
-import FocusView, { FocusButton } from './FocusView'
+import FocusView, { FocusButton, useFocusShortcut } from './FocusView'
 
 const STORE = 'skillforge.playground.react'
 const AUTO_DELAY = 900
@@ -31,6 +31,7 @@ export default function ReactPlayground({ onShareData }) {
   const frameRef = useRef(null)
   const [focus, setFocus] = useState(false)
   const anchor = useRef(null)
+  useFocusShortcut(anchor, focus, () => setFocus((f) => !f))
   const lastRun = useRef('')
 
   useEffect(() => { try { localStorage.setItem(STORE, JSON.stringify({ lang, code, auto })) } catch { /* not remembered */ } }, [lang, code, auto])

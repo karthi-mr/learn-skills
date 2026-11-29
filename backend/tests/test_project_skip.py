@@ -10,7 +10,7 @@ from app.db import Base
 from app.insights import insights, summary
 from app.models import ProjectSubmission, QuizAttempt, User
 from app.progress import topic_progress
-from app.routers.learn import skip_project
+from app.routers.projects import skip_project
 
 TOPIC = "python"
 

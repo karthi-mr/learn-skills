@@ -1,8 +1,9 @@
 // Top of the Dashboard: a three-step welcome for new learners (goal → topic → first lesson), and for everyone else
 // a big "Continue" card for the next thing to do.
 import { useEffect, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
-import { ArrowRight, CheckCircle2, Clock, Loader2, PlayCircle, X } from 'lucide-react'
+import { Link, useNavigate } from 'react-router'
+import { ArrowRight, BookOpen, CheckCircle2, Clock, History, Loader2, PlayCircle, SquareTerminal, X } from 'lucide-react'
+import { ago, readResume } from '../lib/resume'
 import { api } from '../api'
 import { Icon } from './ui'
 
@@ -116,5 +117,30 @@ export function ContinueCard({ step, link }) {
       </span>
       <span className="btn btn-primary ch-go">Continue <ArrowRight size={16} /></span>
     </Link>
+  )
+}
+
+/** "Pick up where you stopped": the last lesson you had open and the last Playground tab (lib/resume.js). */
+export function ResumeStrip() {
+  const { lesson, playground } = readResume()
+  if (!lesson && !playground) return null
+  return (
+    <section className="resume-strip" aria-label="Pick up where you stopped">
+      <span className="muted small resume-label"><History size={14} /> Pick up where you stopped</span>
+      {lesson && (
+        <Link to={lesson.path} className="resume-item card" title="Opens at the spot you left">
+          <BookOpen size={16} />
+          <span className="grow"><strong>{lesson.title}</strong><span className="muted small">{lesson.topicTitle} · {lesson.moduleTitle} · {ago(lesson.at)}</span></span>
+          <ArrowRight size={15} />
+        </Link>
+      )}
+      {playground && (
+        <Link to={`/playground?lang=${playground.lang}`} className="resume-item card">
+          <SquareTerminal size={16} />
+          <span className="grow"><strong>Playground · {playground.label}</strong><span className="muted small">your code is still there · {ago(playground.at)}</span></span>
+          <ArrowRight size={15} />
+        </Link>
+      )}
+    </section>
   )
 }

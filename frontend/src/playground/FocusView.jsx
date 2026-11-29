@@ -7,6 +7,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Maximize2, Minimize2 } from 'lucide-react'
+import { areaOf } from '../lib/editorSettings'
 
 // Dock height as a share of the focus view (0.15 – 0.75), remembered per kind of playground
 const MIN_SHARE = 0.15
@@ -17,11 +18,40 @@ const readDock = (kind, fallback) => {
 }
 const clamp = (v) => Math.min(MAX_SHARE, Math.max(MIN_SHARE, v))
 
+// ⌘/Ctrl + Shift + F toggles focus view. Several playgrounds can be on screen (the page and the side panel), so the
+// key goes to: the one already in focus view, else the one you're typing in, else the one on the page.
+const registry = new Set()
+let keyInstalled = false
+function onFocusKey(e) {
+  if (!(e.metaKey || e.ctrlKey) || !e.shiftKey || e.altKey || (e.key || '').toLowerCase() !== 'f') return
+  const live = [...registry].filter((r) => r.anchor.current?.isConnected)
+  if (!live.length || document.querySelector('.dlg-overlay')) return
+  const root = (r) => r.anchor.current.closest('.pg-lang, .sql-playground-page') || r.anchor.current
+  const target = live.find((r) => r.isOpen())
+    || live.find((r) => root(r).contains(document.activeElement))
+    || live.find((r) => !r.anchor.current.closest('.side-pg'))
+    || live[0]
+  e.preventDefault()
+  e.stopPropagation()
+  target.toggle()
+}
+/** Register a playground for the focus-view shortcut: `anchor` is an element inside it. */
+export function useFocusShortcut(anchor, isOpen, toggle) {
+  const state = useRef({ isOpen, toggle })
+  state.current = { isOpen, toggle }
+  useEffect(() => {
+    const entry = { anchor, isOpen: () => state.current.isOpen, toggle: () => state.current.toggle() }
+    registry.add(entry)
+    if (!keyInstalled) { window.addEventListener('keydown', onFocusKey, true); keyInstalled = true }
+    return () => { registry.delete(entry) }
+  }, [anchor])
+}
+
 /** The button that turns focus view on and off. */
 export function FocusButton({ on, onToggle, escLeaves = true }) {
   return (
     <button type="button" className={`icon-btn pgf-toggle ${on ? 'on' : ''}`} onClick={onToggle} aria-pressed={on}
-      title={on ? `Leave focus view${escLeaves ? ' (Esc)' : ''}` : 'Focus view — fill the screen (or the side panel)'}
+      title={on ? `Leave focus view (⌘/Ctrl + Shift + F${escLeaves ? ' or Esc' : ''})` : 'Focus view — fill the screen or the side panel (⌘/Ctrl + Shift + F)'}
       aria-label={on ? 'Leave focus view' : 'Focus view'}>
       {on ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
     </button>
@@ -31,7 +61,11 @@ export function FocusButton({ on, onToggle, escLeaves = true }) {
 /** Where the focus layer goes (the side panel the playground sits in, or the whole window), page-scroll lock and Esc. */
 function useFocusLayer(anchor, active, onClose, escLeaves) {
   const [host, setHost] = useState(null)
-  useEffect(() => { setHost(active ? anchor.current?.closest('.side-pg') || document.body : null) }, [anchor, active])
+  const [area, setArea] = useState('playground')   // the layer keeps the editor settings of where it came from
+  useEffect(() => {
+    setHost(active ? anchor.current?.closest('.side-pg') || document.body : null)
+    if (active) setArea(areaOf(anchor.current))
+  }, [anchor, active])
   const full = host === document.body
 
   useEffect(() => {                                // full window: no page scrolling underneath
@@ -51,7 +85,7 @@ function useFocusLayer(anchor, active, onClose, escLeaves) {
     return () => window.removeEventListener('keydown', key)
   }, [active, escLeaves, onClose])
 
-  return { host, full }
+  return { host, full, area }
 }
 
 /**
@@ -60,7 +94,7 @@ function useFocusLayer(anchor, active, onClose, escLeaves) {
  * editor's left (practice files, tables), `dock` the bottom area (output / input / preview).
  */
 export default function FocusView({ anchor, onClose, head, editor, aside, dock, label = 'Focus view', kind = 'code', defaultShare = 0.3 }) {
-  const { host, full } = useFocusLayer(anchor, true, onClose, true)
+  const { host, full, area } = useFocusLayer(anchor, true, onClose, true)
   const [share, setShare] = useState(() => readDock(kind, defaultShare))
   const box = useRef(null)
 
@@ -84,7 +118,7 @@ export default function FocusView({ anchor, onClose, head, editor, aside, dock, 
 
   if (!host) return null
   return createPortal(
-    <div ref={box} className={`pgf pgf-${kind} ${full ? 'pgf-full' : 'pgf-side'}`} role="dialog" aria-label={label}>
+    <div ref={box} className={`pgf pgf-${kind} ${full ? 'pgf-full' : 'pgf-side'}`} role="dialog" aria-label={label} data-editor-area={area}>
       <div className="pgf-head">{head}</div>
       <div className="pgf-editor">
         {aside && <aside className="pgf-aside">{aside}</aside>}
@@ -107,7 +141,7 @@ export function FocusFrame({ focus, onClose, label, kind, title, scroll = true, 
   const slot = useRef(null)
   const body = useRef(null)
   const [node] = useState(() => { const d = document.createElement('div'); d.className = 'pgf-movable'; return d })
-  const { host, full } = useFocusLayer(slot, focus, onClose, false)
+  const { host, full, area } = useFocusLayer(slot, focus, onClose, false)
 
   useLayoutEffect(() => {                          // keep the element where it belongs: inline, or in the focus layer
     const target = focus && host && body.current ? body.current : slot.current
@@ -122,7 +156,7 @@ export function FocusFrame({ focus, onClose, label, kind, title, scroll = true, 
     <>
       <div ref={slot} className="pgf-slot" />
       {focus && host && createPortal(
-        <div className={`pgf pgf-frame pgf-${kind} ${full ? 'pgf-full' : 'pgf-side'}`} role="dialog" aria-label={label}>
+        <div className={`pgf pgf-frame pgf-${kind} ${full ? 'pgf-full' : 'pgf-side'}`} role="dialog" aria-label={label} data-editor-area={area}>
           <div className="pgf-head">
             <strong className="pgf-title">{title}</strong>
             <span className="grow" />

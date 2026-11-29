@@ -1,7 +1,7 @@
 // Study planner: set a goal ("finish NumPy & pandas by 31 Dec, on weekdays"), preview the day-by-day schedule,
 // then follow it. Pace (on track / ahead / behind) is measured against an even split of the work.
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router'
 import { CalendarDays, ChevronDown, ChevronUp, Pencil, Save, Trash2 } from 'lucide-react'
 import { api } from '../api'
 import { useFocus } from '../focus'

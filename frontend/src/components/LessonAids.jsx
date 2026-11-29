@@ -2,7 +2,7 @@
 // floating bar with Previous / Next and the time left, J / K to move between lessons, and remembering where you
 // stopped reading.
 import { useEffect, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router'
 import { ArrowLeft, ArrowRight, ListTree } from 'lucide-react'
 
 const slug = (text) => text.toLowerCase().replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-').slice(0, 60) || 'section'

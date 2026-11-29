@@ -1,7 +1,7 @@
 // ```sheet-challenge lesson widget: write one formula; it's checked on the data shown and on hidden variations
 // (see src/playground/sheetChallenge.js). Your formula and whether you solved it are kept in this browser.
 import { useEffect, useMemo, useState } from 'react'
-import { useLocation } from 'react-router-dom'
+import { useLocation } from 'react-router'
 import { CheckCircle2, Eye, Lightbulb, Target, XCircle } from 'lucide-react'
 import { GridSheet, colName, display } from '../../lib/formula'
 import { cellPos, gradeChallenge, gridFor, parseChallenge, preview } from '../../playground/sheetChallenge'

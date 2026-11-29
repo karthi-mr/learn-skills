@@ -1,6 +1,6 @@
 """Progress pages must not issue queries per topic: activity is loaded once and shared."""
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import create_engine, event
@@ -11,7 +11,7 @@ from app.config import get_settings
 from app.content.loader import registry
 from app.db import Base
 from app.models import QuizAttempt, User
-from app.routers import learn
+from app.routers import learn, study
 
 
 @pytest.fixture()
@@ -25,7 +25,7 @@ def env():
         u = User(email="perf@example.com", name="Perf", password_hash="x")
         db.add(u); db.commit()
         random.seed(3)
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         for t in registry.topics.values():
             for m in t.modules[:3]:
                 for s in m.sections:
@@ -45,7 +45,7 @@ def test_query_counts_do_not_grow_with_topics(env):
     db, u, counter = env
     assert len(registry.topics) >= 8
     n_topics, _ = _queries(counter, lambda: learn.list_topics(db, u))
-    n_dash, dash = _queries(counter, lambda: learn.my_dashboard(db, u))
+    n_dash, dash = _queries(counter, lambda: study.my_dashboard(db, u))
     n_insights, _ = _queries(counter, lambda: ins.insights(db, u))
     assert n_topics <= 8, n_topics
     assert n_dash <= 17, n_dash
@@ -55,8 +55,8 @@ def test_query_counts_do_not_grow_with_topics(env):
 
 def test_dashboard_matches_individual_endpoints(env):
     db, u, _ = env
-    dash = learn.my_dashboard(db, u)
-    assert dash["stats"] == learn.my_stats(db, u)
+    dash = study.my_dashboard(db, u)
+    assert dash["stats"] == study.my_stats(db, u)
     separate = ins.summary(db, u)
     assert dash["summary"]["overall"] == separate["overall"] and dash["summary"]["topics"] == separate["topics"]
     assert dash["insights"]["next_steps"] == ins.insights(db, u)["next_steps"]

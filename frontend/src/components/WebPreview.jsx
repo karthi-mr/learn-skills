@@ -38,7 +38,7 @@ export default function WebPreview({ html, css, device = 'fit', height = 320, au
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [reload]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [reload])
   useEffect(() => { const t = setTimeout(push, 180); return () => clearTimeout(t) }, [html, css])
   useEffect(() => {
     if (!box.current || !window.ResizeObserver) return undefined

@@ -7,7 +7,6 @@ const MAX_ROWS = 500
 // Postgres type OIDs we format specially
 const DATE = 1082
 const TIMESTAMP = 1114
-const TIMESTAMPTZ = 1184
 const pad = (n) => String(n).padStart(2, '0')
 
 function formatDate(d, oid) {

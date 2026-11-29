@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router'
 import CodeEditor from '../components/CodeEditor'
 import { motion } from 'framer-motion'
 import { Globe, Atom, CheckCircle2, FileSpreadsheet, FolderTree, GitBranch, ChevronDown, ChevronRight, Code2, Database, FileCode2, Keyboard, Loader2, NotebookPen, Play, RotateCcw, SquareTerminal, Terminal, XCircle } from 'lucide-react'
@@ -16,7 +16,9 @@ import ReactPlayground from '../playground/ReactPlayground'
 import SpreadsheetPlayground from '../playground/SpreadsheetPlayground'
 import GitPlayground from '../playground/GitPlayground'
 import WebPlayground from '../playground/WebPlayground'
-import FocusView, { FocusButton } from '../playground/FocusView'
+import FocusView, { FocusButton, useFocusShortcut } from '../playground/FocusView'
+import ShortcutsButton from '../playground/PlaygroundShortcuts'
+import { rememberPlayground } from '../lib/resume'
 
 export const LANGS = {
   python: {
@@ -91,6 +93,7 @@ function CodePlayground({ lang, onShareData }) {
   const [focus, setFocus] = useState(false)
   const anchor = useRef(null)
   const [showFiles, setShowFiles] = useState(true)
+  useFocusShortcut(anchor, focus, () => setFocus((f) => !f))
 
   useEffect(() => { save(lang, { code, stdin }) }, [lang, code, stdin])
   useEffect(() => { onShareData?.(() => ({ code, stdin })) })
@@ -239,6 +242,7 @@ export default function PlaygroundPage() {
   const [opening, setOpening] = useState(null)        // null | 'loading' | error message
   const shareData = useRef(null)
   const lang = LANGS[params.get('lang')] ? params.get('lang') : 'python'
+  useEffect(() => { if (!shareId) rememberPlayground({ lang, label: LANGS[lang].label }) }, [lang, shareId])
 
   // /playground?share=<id>: fetch the shared copy, hand it to its tab, then show that tab
   useEffect(() => {
@@ -266,6 +270,7 @@ export default function PlaygroundPage() {
       <div className="pg-title-row">
         <h1 className="page-title">Playground</h1>
         <EditorSettingsButton listen />
+        <ShortcutsButton />
         <ShareControls kind={lang} getPayload={() => shareData.current?.()} />
       </div>
       <PlaygroundTabs lang={lang} onLang={(id) => setParams({ lang: id }, { replace: true })} register={register} />
@@ -283,7 +288,29 @@ const TAB_GROUPS = [
 ]
 const TAB_ORDER = TAB_GROUPS.flatMap(([, ids]) => ids).filter((id) => LANGS[id])
 
-export function PlaygroundTabs({ lang, onLang, register, reload = 0 }) {
+/** A compact playground picker (the side panel): the current playground's icon and name on a button, with a real
+ * <select> laid over it — native keyboard and screen-reader support, grouped like the tabs. */
+export function PlaygroundPicker({ lang, onLang }) {
+  const cur = LANGS[lang]
+  return (
+    <div className="pg-picker">
+      <span className="pg-picker-face" aria-hidden="true">
+        <cur.icon size={15} /> <span className="pg-picker-label">{cur.label}</span>
+        <span className="pg-picker-group muted">{TAB_GROUPS.find(([, ids]) => ids.includes(lang))?.[0]}</span>
+        <ChevronDown size={15} className="pg-picker-chev" />
+      </span>
+      <select value={lang} onChange={(e) => onLang(e.target.value)} aria-label="Playground" title="Choose a playground">
+        {TAB_GROUPS.map(([group, ids]) => (
+          <optgroup key={group} label={group}>
+            {ids.filter((id) => LANGS[id]).map((id) => <option key={id} value={id}>{LANGS[id].label}</option>)}
+          </optgroup>
+        ))}
+      </select>
+    </div>
+  )
+}
+
+export function PlaygroundTabs({ lang, onLang, register, reload = 0, compact = false }) {
   const onKey = (e) => {
     const i = TAB_ORDER.indexOf(lang)
     const to = e.key === 'ArrowRight' ? i + 1 : e.key === 'ArrowLeft' ? i - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? TAB_ORDER.length - 1 : null
@@ -292,6 +319,14 @@ export function PlaygroundTabs({ lang, onLang, register, reload = 0 }) {
     const next = TAB_ORDER[(to + TAB_ORDER.length) % TAB_ORDER.length]
     onLang(next)
     setTimeout(() => document.getElementById(`pg-tab-${next}`)?.focus(), 0)
+  }
+  if (compact) {
+    return (
+      <>
+        <PlaygroundPicker lang={lang} onLang={onLang} />
+        <PlaygroundTab key={`${lang}-${reload}`} lang={lang} register={register} />
+      </>
+    )
   }
   return (
     <>

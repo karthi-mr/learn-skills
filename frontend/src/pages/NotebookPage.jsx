@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router'
 import { motion } from 'framer-motion'
 import { ArrowRight, BookA, Bookmark, NotebookPen, Search, X } from 'lucide-react'
 import { api } from '../api'

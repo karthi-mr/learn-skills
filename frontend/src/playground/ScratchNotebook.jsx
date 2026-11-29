@@ -19,7 +19,7 @@ import EXAMPLES from './notebook-examples.json'
 import { HandoffBanner, useHandoff } from './HandoffBanner'
 import { confirmDialog } from '../components/Dialog'
 import EditorSettingsButton from '../components/EditorSettings'
-import { FocusButton, FocusFrame } from './FocusView'
+import { FocusButton, FocusFrame, useFocusShortcut } from './FocusView'
 import {
   Datasets, FindBar, MarkdownCell, NotebookMenu, ShortcutsHelp, TocPanel, VarsPanel, foldState, headingLevel, replaceAllIn,
 } from './notebookParts'
@@ -114,6 +114,8 @@ export default function ScratchNotebook({ onShareData }) {
   const counter = useRef(0)
   const fileInput = useRef(null)
   const [focus, setFocus] = useState(false)
+  const rootRef = useRef(null)
+  useFocusShortcut(rootRef, focus, () => setFocus((f) => !f))
   const nbRef = useRef(null)
   const cellRefs = useRef({})
   const clipboard = useRef([])
@@ -479,7 +481,7 @@ export default function ScratchNotebook({ onShareData }) {
   const busy = !!running
   const kernelState = busy ? 'busy' : kernelId ? 'idle' : 'off'
   return (
-    <div className="pg-lang snb">
+    <div className="pg-lang snb" ref={rootRef}>
       <HandoffBanner info={handoff} onClose={closeHandoff} onRestore={backup ? () => { switchTo(null); reset(backup) } : null} />
       <p className="muted small pg-note">
         Python 3.12 with numpy, pandas, matplotlib and seaborn, in an isolated sandbox · a live kernel keeps your
@@ -502,7 +504,7 @@ export default function ScratchNotebook({ onShareData }) {
           onDelete={deleteDoc} />
         <div className="nb-toolbar">
           <div className="snb-split">
-            <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={runAll}>
+            <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={runAll} title="Run all cells">
               {busy && running.length > 1 ? <Loader2 size={14} className="spin" /> : <PlayCircle size={14} />} Run all
             </button>
             <RunMenu disabled={busy} onAbove={runAbove} onBelow={runBelow} onRestartAll={() => restart({ thenRunAll: true })} atTop={sel === 0} />
@@ -513,10 +515,10 @@ export default function ScratchNotebook({ onShareData }) {
           <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => { setOutputs({}); setCounts({}); counter.current = 0; setMs(null) }} title="Clear every output (the variables stay)">
             <Eraser size={14} /> Clear
           </button>
-          <button type="button" className={`btn btn-ghost btn-sm ${showData ? 'on' : ''}`} onClick={() => setShowData((s) => !s)} aria-expanded={showData}><Database size={14} /> Datasets</button>
+          <button type="button" className={`btn btn-ghost btn-sm ${showData ? 'on' : ''}`} onClick={() => setShowData((s) => !s)} aria-expanded={showData} title="Datasets you can load"><Database size={14} /> Datasets</button>
           <button type="button" className={`btn btn-ghost btn-sm ${showFind ? 'on' : ''}`} onClick={() => setShowFind((s) => !s)} title="Find and replace (F)"><Search size={14} /> Find</button>
-          <button type="button" className={`btn btn-ghost btn-sm ${panel === 'vars' ? 'on' : ''}`} onClick={() => setPanel((p) => (p === 'vars' ? null : 'vars'))} aria-pressed={panel === 'vars'}><Variable size={14} /> Variables</button>
-          <button type="button" className={`btn btn-ghost btn-sm ${panel === 'toc' ? 'on' : ''}`} onClick={() => setPanel((p) => (p === 'toc' ? null : 'toc'))} aria-pressed={panel === 'toc'}><ListTree size={14} /> Contents</button>
+          <button type="button" className={`btn btn-ghost btn-sm ${panel === 'vars' ? 'on' : ''}`} onClick={() => setPanel((p) => (p === 'vars' ? null : 'vars'))} aria-pressed={panel === 'vars'} title="Variables in the kernel"><Variable size={14} /> Variables</button>
+          <button type="button" className={`btn btn-ghost btn-sm ${panel === 'toc' ? 'on' : ''}`} onClick={() => setPanel((p) => (p === 'toc' ? null : 'toc'))} aria-pressed={panel === 'toc'} title="Table of contents"><ListTree size={14} /> Contents</button>
           <button type="button" className="icon-btn" onClick={() => setShowHelp(true)} title="Keyboard shortcuts (H)" aria-label="Keyboard shortcuts"><Keyboard size={15} /></button>
           <div className="snb-status">
           {ms != null && !busy && <span className="snb-lastrun muted small" title="How long the last run took">last run {fmtMs(ms)}</span>}

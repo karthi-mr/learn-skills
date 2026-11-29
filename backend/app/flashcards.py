@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -76,7 +76,7 @@ def _passed_sections(db: Session, user: User) -> set[tuple[str, str, str]]:
 
 
 def local_today(offset_min: int = 0, now: datetime | None = None) -> date:
-    return ((now or datetime.now(timezone.utc)) + timedelta(minutes=offset_min)).date()
+    return ((now or datetime.now(UTC)) + timedelta(minutes=offset_min)).date()
 
 
 def _payload(card: Card, row: FlashcardReview | None) -> dict[str, Any]:

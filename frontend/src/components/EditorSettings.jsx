@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Minus, Plus, RotateCcw, SlidersHorizontal, X } from 'lucide-react'
-import { DEFAULTS, FONTS, SIZE, fontHasLigatures, resetEditorSettings, setEditorSettings, useEditorSettings } from '../lib/editorSettings'
+import { AREAS, DEFAULTS, FONTS, GLOBAL, SIZE, areaOf, areaOverrides, fontHasLigatures, resetEditorSettings, setEditorSettings, useEditorSettings } from '../lib/editorSettings'
 
 const SAMPLE = `const total = items.filter((x) => x.price >= 10 && x.qty !== 0)
   .reduce((sum, x) => sum + x.price * x.qty, 0) // => != <= >= ===
@@ -18,17 +18,26 @@ function Toggle({ label, hint, value, onChange }) {
   )
 }
 
-export function EditorSettingsPanel({ onClose, style, panelRef }) {
-  const s = useEditorSettings()
-  const set = (patch) => setEditorSettings(patch)
+export function EditorSettingsPanel({ onClose, style, panelRef, scope = GLOBAL }) {
+  const s = useEditorSettings(scope)
+  const set = (patch) => setEditorSettings(patch, scope)
+  const isGlobal = scope === GLOBAL
+  const own = isGlobal ? 0 : Object.keys(areaOverrides(scope)).length
   const isCustom = s.fontFamily === 'Custom'
   const ligaturesAvailable = isCustom || fontHasLigatures(s.fontFamily)
   return (
-    <div className="card es-panel" role="dialog" aria-label="Editor settings" style={style} ref={panelRef}>
+    <div className="card es-panel" role="dialog" aria-label="Editor settings" style={style} ref={panelRef} data-editor-area={isGlobal ? undefined : scope}>
       <div className="es-head">
         <strong><SlidersHorizontal size={15} /> Editor settings</strong>
-        <span className="muted small grow">apply to every code editor · saved in this browser</span>
-        <button type="button" className="btn btn-ghost btn-xs" onClick={resetEditorSettings} title="Back to the defaults"><RotateCcw size={12} /> Reset</button>
+        <span className="muted small grow">
+          {isGlobal
+            ? 'every code editor in SkillForge · saved in this browser'
+            : <>only {AREAS[scope].label}{own ? ` · ${own} change${own === 1 ? '' : 's'} from the global settings` : ''}</>}
+        </span>
+        <button type="button" className="btn btn-ghost btn-xs" onClick={() => resetEditorSettings(scope)}
+          title={isGlobal ? 'Every editor back to the defaults' : 'Follow the global settings again here'}>
+          <RotateCcw size={12} /> {isGlobal ? 'Reset' : 'Use global'}
+        </button>
         {onClose && <button type="button" className="icon-btn" onClick={onClose} aria-label="Close editor settings"><X size={14} /></button>}
       </div>
 
@@ -80,17 +89,22 @@ export function EditorSettingsPanel({ onClose, style, panelRef }) {
       </div>
 
       <pre className="es-preview" aria-label="Preview of the editor font">{SAMPLE}</pre>
-      <p className="muted small es-keys"><kbd>⌘/Ctrl</kbd> + <kbd>=</kbd> / <kbd>−</kbd> / <kbd>0</kbd> in any editor: bigger, smaller, reset the font size</p>
+      <p className="muted small es-keys">
+        <kbd>⌘/Ctrl</kbd> + <kbd>=</kbd> / <kbd>−</kbd> / <kbd>0</kbd> in an editor: bigger, smaller, reset the font size there.
+        {isGlobal ? ' Changes here replace the same setting everywhere.' : ' The Editor button at the top of the Playground changes every editor.'}
+      </p>
     </div>
   )
 }
 
 /** The button that opens the panel (Playground header, side panel). Also opens on the "skillforge:editor-settings" event. */
-export default function EditorSettingsButton({ compact = false, listen = false }) {
+export default function EditorSettingsButton({ compact = false, listen = false, global = !compact }) {
   const [open, setOpen] = useState(false)
+  const [scope, setScope] = useState(GLOBAL)       // the Playground's top button: every editor; an editor's icon: its area
   const [pos, setPos] = useState(null)            // fixed position under the button (the panel is drawn at page level)
   const box = useRef(null)
   const panel = useRef(null)
+  useLayoutEffect(() => { setScope(global ? GLOBAL : areaOf(box.current)) }, [global])
   useLayoutEffect(() => {
     if (!open) { setPos(null); return undefined }
     const place = () => {
@@ -123,10 +137,11 @@ export default function EditorSettingsButton({ compact = false, listen = false }
   return (
     <div className="es-wrap" ref={box}>
       <button type="button" className={compact ? 'icon-btn' : 'btn btn-ghost btn-sm'} onClick={() => setOpen((o) => !o)} aria-expanded={open}
-        title="Editor settings: font, size, ligatures, word wrap…" aria-label="Editor settings">
+        title={scope === GLOBAL ? 'Editor settings for every editor: font, size, ligatures, word wrap…' : `Editor settings for ${AREAS[scope].label}`}
+        aria-label={scope === GLOBAL ? 'Editor settings' : 'Editor settings here'}>
         <SlidersHorizontal size={14} />{!compact && ' Editor'}
       </button>
-      {open && createPortal(<EditorSettingsPanel onClose={() => setOpen(false)} panelRef={panel} style={pos || { visibility: 'hidden' }} />, document.body)}
+      {open && createPortal(<EditorSettingsPanel scope={scope} onClose={() => setOpen(false)} panelRef={panel} style={pos || { visibility: 'hidden' }} />, document.body)}
     </div>
   )
 }

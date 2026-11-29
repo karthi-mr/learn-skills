@@ -116,3 +116,51 @@ def test_password_rules():
     assert "8" in password_problem("abc12")
     assert password_problem("PASSWORD") is not None             # case doesn't matter
     assert same_as_email("Asha2024", "asha@example.com") and not same_as_email("ashaiscool", "asha@example.com")
+
+
+def test_import_moves_data_to_another_account_and_merges(client):
+    a = _register(client, "from@example.com")
+    with client.Session() as s:
+        uid = s.query(User).filter_by(email="from@example.com").one().id
+        s.add(QuizAttempt(user_id=uid, topic_slug="python", module_slug="m", section_slug="s", score=8, total=10, answers={"1": 2}))
+        s.add(LessonNote(user_id=uid, topic_slug="python", module_slug="m", section_slug="s", note="old note", bookmarked=True))
+        s.commit()
+    export = client.get("/api/auth/export", headers=a).json()
+
+    b = _register(client, "to@example.com")
+    r = client.post("/api/auth/import", content=__import__("json").dumps(export), headers=b)
+    assert r.status_code == 200, r.text
+    rep = r.json()["tables"]
+    assert rep["quiz_attempts"]["added"] == 1 and rep["lesson_notes"]["added"] == 1
+    with client.Session() as s:
+        to = s.query(User).filter_by(email="to@example.com").one()
+        assert s.query(QuizAttempt).filter_by(user_id=to.id).one().answers == {"1": 2}
+        note = s.query(LessonNote).filter_by(user_id=to.id).one()
+        assert note.note == "old note" and note.bookmarked
+
+    again = client.post("/api/auth/import", content=__import__("json").dumps(export), headers=b).json()["tables"]
+    assert again["quiz_attempts"] == {"added": 0, "updated": 0, "skipped": 1}, "importing twice changes nothing"
+
+    newer = __import__("copy").deepcopy(export)                 # a newer note wins, an older one doesn't
+    newer["lesson_notes"][0]["note"] = "edited later"
+    newer["lesson_notes"][0]["updated_at"] = "2999-01-01T00:00:00+00:00"
+    assert client.post("/api/auth/import", content=__import__("json").dumps(newer), headers=b).json()["tables"]["lesson_notes"]["updated"] == 1
+    with client.Session() as s:
+        assert s.query(LessonNote).filter_by(user_id=s.query(User).filter_by(email="to@example.com").one().id).one().note == "edited later"
+
+
+def test_import_rejects_other_files_and_bad_values(client):
+    h = _register(client, "imp@example.com")
+    assert client.post("/api/auth/import", content=b"not json", headers=h).status_code == 400
+    assert client.post("/api/auth/import", json={"hello": 1}, headers=h).status_code == 400
+    bad = {"profile": {}, "quiz_attempts": [
+        {"topic_slug": "python", "module_slug": "m", "section_slug": "s", "score": "eight", "total": 10, "answers": {}, "created_at": "2025-01-01T00:00:00"},
+        {"topic_slug": "x" * 500, "module_slug": "m", "section_slug": "s", "score": 3, "total": 10, "answers": {}, "created_at": "2025-01-02T00:00:00"},
+        "not a row",
+    ], "certificates": [{"code": "ABC"}]}
+    r = client.post("/api/auth/import", json=bad, headers=h).json()
+    assert r["tables"]["quiz_attempts"] == {"added": 1, "updated": 0, "skipped": 2}
+    assert r["not_imported"] == ["certificates"]
+    with client.Session() as s:
+        row = s.query(QuizAttempt).one()
+        assert len(row.topic_slug) == 100, "long values are cut to the column's length"

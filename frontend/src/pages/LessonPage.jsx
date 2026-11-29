@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useParams, useSearchParams } from 'react-router'
+import { rememberLesson } from '../lib/resume'
 import { ArrowLeft, ArrowRight, CheckCircle2, ClipboardCheck, Clock, Eye, FlaskConical, Lock, Search, SquareTerminal, Trophy, X } from 'lucide-react'
 import { api } from '../api'
 import Markdown from '../components/Markdown'
@@ -23,6 +24,12 @@ export default function LessonPage() {
   const note = useLessonNote(topic, module, section)
   const focus = useFocus()
   const setFocusLesson = focus?.setPageLesson
+
+  // the dashboard's "Pick up where you stopped" links back here
+  useEffect(() => {
+    if (!data?.section) return
+    rememberLesson({ path: `/learn/${topic}/${module}/${section}`, title: data.section.title, topicTitle: data.topic.title, moduleTitle: data.module.title })
+  }, [data, topic, module, section])
 
   // tell the focus timer which lesson is on screen, so sessions and break recalls link to it
   useEffect(() => {

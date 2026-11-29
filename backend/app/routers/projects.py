@@ -1,0 +1,345 @@
+"""Module projects: the brief and rubric, the in-browser project editor (check / submit), zip uploads, notebook and
+HTML & CSS skills-test projects, and skipping a project. Shared helpers live in routers/learn.py."""
+import re
+from typing import Annotated, Any
+
+from fastapi import APIRouter, File, HTTPException, UploadFile, status
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..content.loader import Module, Topic
+from ..grader import notebook as nb_runner
+from ..grader.service import (
+    SubmissionError,
+    grade,
+)
+from ..hints import build_hints, failure_counts
+from ..models import ProjectSkip, ProjectSubmission, User
+from ..progress import topic_progress
+from ..ratelimit import limiter
+from .learn import DB, CurrentUser, _block_if_viewing, _module, _module_progress, _topic, settings
+
+router = APIRouter(prefix="/api", tags=["projects"])
+
+
+# ---------------------------------------------------------------- project
+def _project_module(topic: Topic, module_slug: str) -> Module:
+    module = _module(topic, module_slug)
+    if module.project is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This module ends with a module test, not a project.")
+    return module
+
+
+def _hints(db: Session, user: User, topic: Topic, module: Module) -> dict[str, Any]:
+    if module.project.notebook or module.project.web:     # notebook and web tasks carry their own hints
+        return {}
+    results = db.scalars(
+        select(ProjectSubmission.results)
+        .where(ProjectSubmission.user_id == user.id, ProjectSubmission.topic_slug == topic.slug, ProjectSubmission.module_slug == module.slug)
+        .order_by(ProjectSubmission.created_at.desc())
+        .limit(100)
+    ).all()
+    return build_hints(module, topic.slug, failure_counts(results))
+
+
+def _public_criteria(module: Module) -> list[dict[str, Any]]:
+    return [
+        {"id": c["id"], "title": c["title"], "points": c["points"], "category": c.get("category", c["type"]), "type": c["type"]}
+        for c in module.project.criteria
+    ]
+
+
+def _submission_out(s: ProjectSubmission) -> dict[str, Any]:
+    return {"id": s.id, "filename": s.filename, "score": s.score, "created_at": s.created_at.isoformat(), **s.results}
+
+
+@router.get("/topics/{topic_slug}/modules/{module_slug}/project")
+def get_project(topic_slug: str, module_slug: str, db: DB, user: CurrentUser) -> dict[str, Any]:
+    topic = _topic(topic_slug)
+    module = _project_module(topic, module_slug)
+    mp = _module_progress(topic_progress(db, user, topic), module_slug)
+    # Readable while the module is locked (brief + rubric preview); submitting checks the lock.
+    subs = db.scalars(
+        select(ProjectSubmission)
+        .where(ProjectSubmission.user_id == user.id, ProjectSubmission.topic_slug == topic.slug, ProjectSubmission.module_slug == module.slug)
+        .order_by(ProjectSubmission.created_at.desc())
+        .limit(10)
+    ).all()
+    p = module.project
+    return {
+        "module": {"slug": module.slug, "title": module.title, "color": module.color, "index": mp["index"]},
+        "topic": {"slug": topic.slug, "title": topic.title},
+        "title": p.title,
+        "summary": p.summary,
+        "brief": p.brief,
+        "deliverable": p.deliverable,
+        "entrypoint": p.entrypoint,
+        "starter": p.starter,
+        "starter_files": p.starter_files,
+        "pass_mark": p.pass_mark,
+        "criteria": _public_criteria(module),
+        "status": mp["project"],
+        "sections": mp["sections"],
+        "submissions": [_submission_out(s) for s in subs],
+        "module_locked": not mp["unlocked"],
+        "hints": _hints(db, user, topic, module),
+        "notebook": _public_notebook(p.notebook, subs) if p.notebook else None,
+        "web": _public_web(p.web, subs) if p.web else None,
+    }
+
+
+def _public_notebook(notebook: dict[str, Any], subs: list[ProjectSubmission]) -> dict[str, Any]:
+    """Notebook cells without the hidden checks; solutions only once the learner has submitted at least once.
+    `answers` restores the learner's latest submitted code."""
+    cells = []
+    for c in notebook["cells"]:
+        if c["type"] == "task":
+            cells.append({k: c[k] for k in ("id", "type", "title", "points", "prompt", "starter", "hint")})
+        else:
+            cells.append(c)
+    latest = subs[0].results.get("answers", {}) if subs else {}
+    solutions = {c["id"]: c["solution"] for c in notebook["cells"] if c["type"] == "task" and c["solution"]} if subs else {}
+    return {"intro": notebook["intro"], "cells": cells, "answers": latest, "solutions": solutions}
+
+
+def _public_web(web: dict[str, Any], subs: list[ProjectSubmission]) -> dict[str, Any]:
+    """The HTML & CSS skills test: tasks with their checks (they run in the learner's browser), the latest submitted
+    answers, and the reference solutions once the learner has submitted at least once."""
+    tasks = [{k: t[k] for k in ("id", "title", "points", "prompt", "html", "css", "hint", "checks")} for t in web["tasks"]]
+    latest = subs[0].results.get("answers", {}) if subs else {}
+    solutions = {t["id"]: {"html": t["solution_html"], "css": t["solution_css"]} for t in web["tasks"]} if subs else {}
+    return {"intro": web["intro"], "tasks": tasks, "answers": latest, "solutions": solutions}
+
+
+class WebAnswer(BaseModel):
+    html: str = Field(default="", max_length=60_000)
+    css: str = Field(default="", max_length=60_000)
+
+
+class WebResult(BaseModel):
+    passed: list[bool] = Field(default_factory=list, max_length=60)     # one per check, in order
+    messages: list[str] = Field(default_factory=list, max_length=60)
+
+
+class WebSubmitIn(BaseModel):
+    answers: dict[str, WebAnswer] = Field(default_factory=dict, max_length=30)
+    results: dict[str, WebResult] = Field(default_factory=dict, max_length=30)
+
+
+def grade_web(project: Any, body: WebSubmitIn) -> dict[str, Any]:
+    """Score an HTML & CSS skills test from the checks the browser ran: each task earns its points in proportion to
+    the checks that passed. A task left at its starter code earns nothing."""
+    by_id = {t["id"]: t for t in project.web["tasks"]}
+    results, score = [], 0
+    for c in project.criteria:
+        task = by_id[c["id"]]
+        answer = body.answers.get(c["id"])
+        r = body.results.get(c["id"])
+        n = len(task["checks"])
+        untouched = answer is None or (answer.html.strip() == task["html"].strip() and answer.css.strip() == task["css"].strip())
+        passed = [bool(x) for x in (r.passed if r else [])][:n] if not untouched else []
+        ok_count = sum(passed) if len(passed) == n else 0
+        points = int(c["points"])
+        earned = round(points * ok_count / n)
+        score += earned
+        failing = [task["checks"][i]["message"] for i in range(n) if i >= len(passed) or not passed[i]]
+        msg = None if ok_count == n else ("You haven't changed the starter code yet." if untouched
+                                         else f"{ok_count}/{n} checks pass — " + "; ".join(failing[:3]))
+        results.append({"id": c["id"], "title": c["title"], "category": "web", "points": points, "earned": earned,
+                        "passed": ok_count == n, "message": msg, "hint": None if ok_count == n else c.get("hint")})
+    return {"score": score, "passed": score >= project.pass_mark, "pass_mark": project.pass_mark, "criteria": results,
+            "import_error": None, "files": [],
+            "answers": {k: v.model_dump() for k, v in body.answers.items() if k in by_id}}
+
+
+@router.post("/topics/{topic_slug}/modules/{module_slug}/project/web/submit")
+def submit_web(topic_slug: str, module_slug: str, body: WebSubmitIn, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Save an HTML & CSS skills test: the browser runs each task's checks against the learner's page (real layout and
+    computed styles need a browser) and sends the answers with the results; the score is worked out here."""
+    _block_if_viewing(db, user, topic_slug)
+    topic = _topic(topic_slug)
+    module = _project_module(topic, module_slug)
+    if not module.project.web:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This module's project isn't an HTML & CSS skills test.")
+    mp = _module_progress(topic_progress(db, user, topic), module_slug)
+    if not mp["project"]["unlocked"]:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Pass every section quiz in this module to unlock the skills test.")
+    limiter.hit(f"websubmit:{user.id}", 30, 3600, "You've submitted 30 times in the last hour")
+    return _save_submission(db, user, topic, module, mp, "web", grade_web(module.project, body))
+
+
+class NotebookIn(BaseModel):
+    answers: dict[str, str] = Field(default_factory=dict, max_length=60)
+    upto: str | None = Field(default=None, max_length=40)
+
+
+def _notebook_project(db: Session, user: User, topic_slug: str, module_slug: str, body: NotebookIn) -> tuple[Topic, Module, dict]:
+    topic = _topic(topic_slug)
+    module = _project_module(topic, module_slug)
+    if not module.project.notebook:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This module's project isn't a notebook.")
+    mp = _module_progress(topic_progress(db, user, topic), module_slug)
+    if not mp["project"]["unlocked"]:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Pass every section quiz in this module to unlock the notebook.")
+    if any(len(code) > 20000 for code in body.answers.values()):
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "A cell is too long (20,000 characters max).")
+    limiter.hit(f"notebook:{user.id}", 40, 60, "You've run notebook cells 40 times in the last minute")
+    return topic, module, mp
+
+
+@router.post("/topics/{topic_slug}/modules/{module_slug}/project/notebook/run")
+def run_notebook(topic_slug: str, module_slug: str, body: NotebookIn, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Run the notebook up to a cell (practice — nothing is saved). Task cells report their check result."""
+    _, module, _ = _notebook_project(db, user, topic_slug, module_slug, body)
+    return nb_runner.run_upto(module.project.notebook, body.answers, body.upto)
+
+
+@router.post("/topics/{topic_slug}/modules/{module_slug}/project/notebook/submit")
+def submit_notebook(topic_slug: str, module_slug: str, body: NotebookIn, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Run the whole notebook, score the tasks and save the result as a project submission."""
+    _block_if_viewing(db, user, topic_slug)
+    topic, module, mp = _notebook_project(db, user, topic_slug, module_slug, body)
+    result = nb_runner.grade_notebook(module.project, body.answers)
+    task_ids = {c["id"] for c in module.project.criteria}
+    result["answers"] = {k: v for k, v in body.answers.items() if k in task_ids}
+    for cell in result.get("cells", []):          # plots are shown while running, not stored with the submission
+        cell.pop("images", None)
+    return _save_submission(db, user, topic, module, mp, "notebook", result)
+
+
+class CodeFilesIn(BaseModel):
+    """A project written in the browser editor: {relative path: file content}."""
+    files: dict[str, str] = Field(min_length=1, max_length=60)
+
+
+CODE_PATH = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.\-]*(/[A-Za-z0-9_][A-Za-z0-9_.\-]*)*$")
+
+
+def files_to_zip(entrypoint: str, files: dict[str, str]) -> bytes:
+    """Pack editor files into the same .zip an upload would be, so they're graded exactly like an upload."""
+    import io
+    import zipfile
+
+    total = 0
+    clean: dict[str, str] = {}
+    for path, content in files.items():
+        path = path.strip()
+        if not CODE_PATH.match(path) or ".." in path.split("/") or len(path) > 200:
+            raise SubmissionError(f"“{path}” isn't a valid file path — use letters, digits, dots, dashes and / only.")
+        if len(content) > 300_000:
+            raise SubmissionError(f"`{path}` is too large (300 KB max per file).")
+        total += len(content)
+        clean[path] = content
+    if total > 2_000_000:
+        raise SubmissionError("Your files are too large altogether (2 MB max).")
+    if not clean.get(entrypoint, "").strip():
+        raise SubmissionError(f"`{entrypoint}` is empty — write your solution in it first.")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for path, content in sorted(clean.items()):
+            zf.writestr(path, content)
+    return buf.getvalue()
+
+
+def _grade_editor(topic_slug: str, module_slug: str, body: CodeFilesIn, db: Session, user: User) -> tuple[Topic, Module, dict, dict]:
+    topic = _topic(topic_slug)
+    module = _project_module(topic, module_slug)
+    if module.project.notebook or module.project.web:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "This project is completed in its own editor on the project page.")
+    mp = _module_progress(topic_progress(db, user, topic), module_slug)
+    if not mp["project"]["unlocked"]:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Pass every section quiz in this module to unlock the project.")
+    try:
+        result = grade(module.project, "editor.zip", files_to_zip(module.project.entrypoint, body.files))
+    except SubmissionError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    return topic, module, mp, result
+
+
+@router.post("/topics/{topic_slug}/modules/{module_slug}/project/check")
+def check_project_code(topic_slug: str, module_slug: str, body: CodeFilesIn, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Practice run of the grader on code written in the browser: every criterion is checked, nothing is saved."""
+    limiter.hit(f"project-check:{user.id}", 30, 600, "You've checked your project 30 times in 10 minutes")
+    _, _, _, result = _grade_editor(topic_slug, module_slug, body, db, user)
+    return {**result, "practice": True}
+
+
+@router.post("/topics/{topic_slug}/modules/{module_slug}/project/submit-code")
+def submit_project_code(topic_slug: str, module_slug: str, body: CodeFilesIn, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Submit code written (or pasted) in the browser editor — graded and saved exactly like an uploaded file."""
+    _block_if_viewing(db, user, topic_slug)
+    limiter.hit(f"project-submit:{user.id}", 30, 600, "You've submitted this project 30 times in 10 minutes")
+    topic, module, mp, result = _grade_editor(topic_slug, module_slug, body, db, user)
+    return _save_submission(db, user, topic, module, mp, "editor", result)
+
+
+@router.post("/topics/{topic_slug}/modules/{module_slug}/project/submit")
+def submit_project(topic_slug: str, module_slug: str, db: DB, user: CurrentUser, file: Annotated[UploadFile, File()]) -> dict[str, Any]:
+    _block_if_viewing(db, user, topic_slug)
+    limiter.hit(f"project-submit:{user.id}", 30, 600, "You've submitted this project 30 times in 10 minutes")
+    topic = _topic(topic_slug)
+    module = _project_module(topic, module_slug)
+    mp = _module_progress(topic_progress(db, user, topic), module_slug)
+    if not mp["project"]["unlocked"]:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Pass every section quiz in this module to unlock the project.")
+    if module.project.notebook or module.project.web:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "This project is completed in the browser, not uploaded.")
+    data = file.file.read(settings.max_upload_bytes + 1)
+    if len(data) > settings.max_upload_bytes:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "File too large (2 MB max)")
+    filename = file.filename or "upload"
+    try:
+        result = grade(module.project, filename, data)
+    except SubmissionError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+
+    return _save_submission(db, user, topic, module, mp, filename, result)
+
+
+def _save_submission(db: Session, user: User, topic: Topic, module: Module, mp: dict, filename: str, result: dict) -> dict[str, Any]:
+    module_slug = module.slug
+    was_complete = mp["completed"]
+    sub = ProjectSubmission(user_id=user.id, topic_slug=topic.slug, module_slug=module.slug, filename=filename, score=result["score"], results=result)
+    db.add(sub)
+    db.commit()
+    db.refresh(sub)
+
+    progress = topic_progress(db, user, topic)
+    mp_after = _module_progress(progress, module_slug)
+    idx = mp_after["index"]
+    next_module = topic.modules[idx].slug if idx < len(topic.modules) else None
+    return {
+        **_submission_out(sub),
+        "module_completed": mp_after["completed"],
+        "module_newly_completed": mp_after["completed"] and not was_complete,
+        "next_module": next_module if mp_after["completed"] else None,
+        "topic_completed": progress["completed"],
+        "best_score": mp_after["project"]["best_score"],
+        "hints": _hints(db, user, topic, module),
+    }
+
+
+@router.post("/topics/{topic_slug}/modules/{module_slug}/project/skip")
+def skip_project(topic_slug: str, module_slug: str, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Do this module's project later: once every quiz is passed, the next module unlocks without it.
+    The project stays open — passing it later completes the module and clears the deferral."""
+    _block_if_viewing(db, user, topic_slug)
+    topic = _topic(topic_slug)
+    module = _project_module(topic, module_slug)
+    mp = _module_progress(topic_progress(db, user, topic), module_slug)
+    if not mp["project"]["unlocked"]:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Pass every section quiz in this module before skipping its project.")
+    if mp["project"]["passed"]:
+        raise HTTPException(status.HTTP_409_CONFLICT, "This project is already passed.")
+    exists = db.scalar(select(ProjectSkip).where(
+        ProjectSkip.user_id == user.id, ProjectSkip.topic_slug == topic.slug, ProjectSkip.module_slug == module.slug))
+    if not exists:
+        db.add(ProjectSkip(user_id=user.id, topic_slug=topic.slug, module_slug=module.slug))
+        db.commit()
+    idx = mp["index"]
+    return {
+        "skipped": True,
+        "next_module": topic.modules[idx].slug if idx < len(topic.modules) else None,
+        "status": _module_progress(topic_progress(db, user, topic), module_slug)["project"],
+    }

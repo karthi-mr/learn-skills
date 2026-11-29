@@ -1,6 +1,16 @@
-// Code editor preferences (font, size, ligatures, wrapping…), shared by every editor in the app and kept in this
-// browser. Fonts and sizes are applied through CSS variables (so every editor and code block updates at once); the
-// rest are read by CodeMirrorEditor through useEditorSettings().
+// Code editor preferences (font, size, ligatures, wrapping…), kept in this browser.
+//
+// Scopes: a global set applies to every editor; each area can override any setting just for itself:
+//   'side'       — the playground open beside a lesson
+//   'playground' — the Playground page
+//   'lessons'    — code in lessons, module notebooks and projects
+// The Editor button at the top of the Playground page changes the global set (and clears that setting's
+// overrides, so the change reaches every editor); the small settings icon in an editor changes only its area.
+//
+// Fonts and sizes are CSS variables: the global values on :root, and each area's full set on its container
+// (.side-pg, .playground-page, #main-content — or anything marked data-editor-area="…", like the focus view
+// and the settings panel), so a nested area never inherits another one's values. The rest of the settings are
+// read by CodeMirrorEditor through useEditorSettings(area).
 import { useSyncExternalStore } from 'react'
 
 const KEY = 'skillforge.editor'
@@ -36,17 +46,40 @@ export const DEFAULTS = {
 }
 export const SIZE = { min: 10, max: 26, step: 0.5 }
 
+export const GLOBAL = 'global'
+export const AREAS = {
+  side: { label: 'the playground beside the lesson', selector: '.side-pg' },
+  playground: { label: 'the Playground page', selector: '.playground-page' },
+  lessons: { label: 'code in lessons, notebooks and projects', selector: '#main-content' },
+}
+const isArea = (a) => Object.prototype.hasOwnProperty.call(AREAS, a)
+
 const clampSize = (n) => Math.min(SIZE.max, Math.max(SIZE.min, Math.round(Number(n) * 2) / 2 || DEFAULTS.fontSize))
+const clean = (o) => {                           // keep only known settings, with sizes in range
+  const out = {}
+  for (const k of Object.keys(DEFAULTS)) if (o && o[k] !== undefined) out[k] = k === 'fontSize' ? clampSize(o[k]) : o[k]
+  return out
+}
 
 function read() {
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) || 'null') || {}
-    return { ...DEFAULTS, ...saved, fontSize: clampSize(saved.fontSize ?? DEFAULTS.fontSize) }
-  } catch { return { ...DEFAULTS } }
+    if (!saved.base) return { base: { ...DEFAULTS, ...clean(saved) }, areas: {} }   // older single-set format
+    const areas = {}
+    for (const [a, o] of Object.entries(saved.areas || {})) if (isArea(a)) areas[a] = clean(o)
+    return { base: { ...DEFAULTS, ...clean(saved.base) }, areas }
+  } catch { return { base: { ...DEFAULTS }, areas: {} } }
 }
 
-let state = typeof window === 'undefined' ? { ...DEFAULTS } : read()
+let state = typeof window === 'undefined' ? { base: { ...DEFAULTS }, areas: {} } : read()
 const listeners = new Set()
+const cache = {}                                  // area → merged settings (stable objects for useSyncExternalStore)
+
+function merged(area) {
+  if (!isArea(area)) return state.base
+  if (!cache[area]) cache[area] = { ...state.base, ...state.areas[area] }
+  return cache[area]
+}
 
 function fontStack(s) {
   if (s.fontFamily === 'Custom' && s.customFont.trim()) return `'${s.customFont.trim().replace(/['";{}]/g, '')}', var(--mono)`
@@ -65,38 +98,96 @@ function loadFont(s) {
   document.head.appendChild(link)
 }
 
-function apply(s) {
-  if (typeof document === 'undefined') return
-  loadFont(s)
-  const root = document.documentElement.style
-  root.setProperty('--editor-font', fontStack(s))
-  root.setProperty('--editor-size', `${s.fontSize}px`)
-  root.setProperty('--editor-line-height', String(s.lineHeight))
-  root.setProperty('--editor-features', s.ligatures ? '"calt" 1, "liga" 1' : '"calt" 0, "liga" 0')
-  root.setProperty('--editor-ligatures', s.ligatures ? 'normal' : 'none')
+/** The CSS variables for one set of settings. */
+export function cssVars(s) {
+  return {
+    '--editor-font': fontStack(s),
+    '--editor-size': `${s.fontSize}px`,
+    '--editor-line-height': String(s.lineHeight),
+    '--editor-features': s.ligatures ? '"calt" 1, "liga" 1' : '"calt" 0, "liga" 0',
+    '--editor-ligatures': s.ligatures ? 'normal' : 'none',
+  }
 }
-apply(state)
+const block = (vars) => Object.entries(vars).map(([k, v]) => `${k}: ${v};`).join(' ')
 
-export function getEditorSettings() { return state }
+function apply() {
+  if (typeof document === 'undefined') return
+  const root = document.documentElement.style
+  loadFont(state.base)
+  for (const [k, v] of Object.entries(cssVars(state.base))) root.setProperty(k, v)
+  // every area gets its full set on its own container, so a nested area never inherits another's values
+  const rules = Object.entries(AREAS).map(([a, { selector }]) => {
+    const s = merged(a)
+    loadFont(s)
+    return `${selector}, [data-editor-area="${a}"] { ${block(cssVars(s))} }`
+  })
+  let tag = document.getElementById('editor-area-vars')
+  if (!tag) { tag = document.createElement('style'); tag.id = 'editor-area-vars'; document.head.appendChild(tag) }
+  tag.textContent = rules.join('\n')
+}
+apply()
 
-export function setEditorSettings(patch) {
-  const next = typeof patch === 'function' ? patch(state) : patch
-  state = { ...state, ...next }
-  if ('fontSize' in next) state.fontSize = clampSize(state.fontSize)
+function commit(next) {
+  state = next
+  for (const k of Object.keys(cache)) delete cache[k]
   try { localStorage.setItem(KEY, JSON.stringify(state)) } catch { /* not remembered */ }
-  apply(state)
+  apply()
   listeners.forEach((l) => l())
 }
 
-export function resetEditorSettings() { setEditorSettings({ ...DEFAULTS }) }
+/** The settings an editor in `area` uses (the global set when `area` is 'global' or unknown). */
+export function getEditorSettings(area = GLOBAL) { return merged(area) }
 
-export const changeFontSize = (delta) => setEditorSettings((s) => ({ fontSize: delta === 0 ? DEFAULTS.fontSize : s.fontSize + delta }))
+/** Settings this area changes from the global set ({} for the global scope). */
+export function areaOverrides(area) { return isArea(area) ? state.areas[area] || {} : {} }
+
+/**
+ * Change settings. Globally (`area` 'global'): the new values reach every editor — any area's override of the
+ * same setting is dropped. In an area: only that area changes.
+ */
+export function setEditorSettings(patch, area = GLOBAL) {
+  const raw = typeof patch === 'function' ? patch(merged(area)) : patch
+  const next = clean(raw)
+  if (!isArea(area)) {
+    const areas = {}
+    for (const [a, o] of Object.entries(state.areas)) {
+      const kept = Object.fromEntries(Object.entries(o).filter(([k]) => !(k in next)))
+      if (Object.keys(kept).length) areas[a] = kept
+    }
+    commit({ base: { ...state.base, ...next }, areas })
+  } else {
+    commit({ ...state, areas: { ...state.areas, [area]: { ...state.areas[area], ...next } } })
+  }
+}
+
+/** Reset: globally, everything (every area too) back to the defaults; in an area, it follows the global set again. */
+export function resetEditorSettings(area = GLOBAL) {
+  if (!isArea(area)) commit({ base: { ...DEFAULTS }, areas: {} })
+  else {
+    const areas = { ...state.areas }
+    delete areas[area]
+    commit({ ...state, areas })
+  }
+}
+
+export const changeFontSize = (delta, area = GLOBAL) =>
+  setEditorSettings((s) => ({ fontSize: delta === 0 ? DEFAULTS.fontSize : s.fontSize + delta }), area)
 
 function subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) }
 
-/** The current editor settings; re-renders when they change. */
-export function useEditorSettings() {
-  return useSyncExternalStore(subscribe, getEditorSettings, getEditorSettings)
+/** The current settings for `area`; re-renders when they change. */
+export function useEditorSettings(area = GLOBAL) {
+  return useSyncExternalStore(subscribe, () => merged(area), () => merged(area))
+}
+
+/** Which area an element is in (the side panel, the Playground page, or lessons). */
+export function areaOf(el) {
+  if (!el?.closest) return 'lessons'
+  const marked = el.closest('[data-editor-area]')?.getAttribute('data-editor-area')
+  if (isArea(marked)) return marked
+  if (el.closest('.side-pg')) return 'side'
+  if (el.closest('.playground-page')) return 'playground'
+  return 'lessons'
 }
 
 /** Whether a font family has programming ligatures (so the toggle can say so). */
@@ -104,3 +195,6 @@ export const fontHasLigatures = (label) => !!FONTS.find(([l]) => l === label)?.[
 
 /** Tab size to use: the setting, or the editor's own default for its language. */
 export const effectiveTabSize = (setting, fallback) => (setting === 'auto' ? fallback : Number(setting))
+
+// for tests
+export function _resetForTests(saved) { state = saved ? saved : { base: { ...DEFAULTS }, areas: {} }; for (const k of Object.keys(cache)) delete cache[k] }

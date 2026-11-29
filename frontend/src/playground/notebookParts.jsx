@@ -69,17 +69,23 @@ export const SHORTCUTS = [
 ]
 
 export function ShortcutsHelp({ onClose }) {
+  return <ShortcutsDialog groups={SHORTCUTS} onClose={onClose} closeKeys={['Escape', 'h', 'H']} />
+}
+
+/** A keyboard-shortcut sheet: groups = [[title, [[keys, what]…]]…]; keys like "⌘/Ctrl + Enter · Shift + Enter". */
+export function ShortcutsDialog({ groups, onClose, title = 'Keyboard shortcuts', note, closeKeys = ['Escape'] }) {
   useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape' || e.key === 'h' || e.key === 'H') { e.preventDefault(); e.stopPropagation(); onClose() } }
+    const onKey = (e) => { if (closeKeys.includes(e.key)) { e.preventDefault(); e.stopPropagation(); onClose() } }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [onClose])
+  }, [onClose, closeKeys])
   return (
     <div className="dlg-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
-      <div className="dlg-card snb-help" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
-        <div className="snb-help-head"><Keyboard size={18} /> <strong>Keyboard shortcuts</strong><span className="grow" />
+      <div className="dlg-card snb-help" role="dialog" aria-modal="true" aria-label={title}>
+        <div className="snb-help-head"><Keyboard size={18} /> <strong>{title}</strong><span className="grow" />
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close" autoFocus><X size={15} /></button></div>
-        {SHORTCUTS.map(([group, rows]) => (
+        {note && <p className="muted small">{note}</p>}
+        {groups.map(([group, rows]) => (
           <div key={group} className="snb-help-group">
             <h3>{group}</h3>
             <dl>{rows.map(([k, what]) => <div key={k}><dt>{k.split(' · ').map((x, i) => <span key={i}>{i > 0 && ' · '}{x.split(' + ').map((y, j) => <span key={j}>{j > 0 && ' + '}<kbd>{y}</kbd></span>)}</span>)}</dt><dd>{what}</dd></div>)}</dl>

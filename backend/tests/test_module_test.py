@@ -1,6 +1,7 @@
 """Modules that end with a module test (a longer scenario quiz) instead of a project."""
 import pytest
 from fastapi import HTTPException
+from quizkit import key
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
@@ -10,8 +11,8 @@ from app.db import Base
 from app.insights import insights, summary
 from app.models import QuizAttempt, User
 from app.progress import topic_progress
-from app.routers.learn import QuizSubmission, get_module_test, get_project, skip_project, submit_module_test
-from quizkit import key
+from app.routers.learn import QuizSubmission, get_module_test, submit_module_test
+from app.routers.projects import get_project, skip_project
 
 TOPIC = "spreadsheets"
 

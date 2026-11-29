@@ -2,20 +2,20 @@
 import json
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
-from types import SimpleNamespace
 
 from app.grader import notebook as nb
 from app.grader.service import PRACTICE_FILES, SAMPLE_DATA, resource_files, run_shell
-from app.routers.learn import ScratchCell, ScratchNotebookIn, notebook_datasets, notebook_playground
+from app.routers.playground import ScratchCell, ScratchNotebookIn, notebook_datasets, notebook_playground
 
 
 @pytest.mark.skipif(not shutil.which("bash"), reason="bash not installed")
 def test_bash_playground_starts_in_a_fresh_copy_of_the_practice_files():
     out = run_shell("ls\ngrep -c ERROR logs/app.log\nrm -r logs && echo removed", practice=True)
     assert out["exit_code"] == 0, out["stderr"]
-    listing, count, removed = out["stdout"].split("\n", 1)[0], out["stdout"].splitlines()[-2], out["stdout"].splitlines()[-1]
+    count, removed = out["stdout"].splitlines()[-2], out["stdout"].splitlines()[-1]
     assert "data" in out["stdout"] and "logs" in out["stdout"] and "project" in out["stdout"]
     assert int(count) > 0 and removed == "removed"
     again = run_shell("test -f logs/app.log && echo still-there", practice=True)          # every run starts fresh
@@ -41,7 +41,7 @@ def test_resource_listing():
 
 def test_scratch_notebook_shares_state_reads_datasets_and_stops_at_upto(monkeypatch):
     pytest.importorskip("pandas")
-    monkeypatch.setattr("app.routers.learn.limiter.hit", lambda *a, **k: None)
+    monkeypatch.setattr("app.ratelimit.limiter.hit", lambda *a, **k: None)
     body = ScratchNotebookIn(cells=[
         ScratchCell(id="a", code="import pandas as pd\ndf = pd.read_csv('data/weather.csv')\nlen(df)"),
         ScratchCell(id="b", code="df.groupby('city').temp_c.mean().round(1).idxmax()"),
@@ -54,7 +54,7 @@ def test_scratch_notebook_shares_state_reads_datasets_and_stops_at_upto(monkeypa
 
 def test_scratch_notebook_rejects_huge_input(monkeypatch):
     from fastapi import HTTPException
-    monkeypatch.setattr("app.routers.learn.limiter.hit", lambda *a, **k: None)
+    monkeypatch.setattr("app.ratelimit.limiter.hit", lambda *a, **k: None)
     with pytest.raises(HTTPException):
         notebook_playground(ScratchNotebookIn(cells=[ScratchCell(id=str(i), code="x" * 20_000) for i in range(6)]), SimpleNamespace(id=1))
 

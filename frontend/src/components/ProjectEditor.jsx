@@ -10,7 +10,7 @@ import EditorSettingsButton from './EditorSettings'
 import { confirmDialog } from './Dialog'
 
 const storeKey = (t, m) => `skillforge.projectcode.${t}.${m}`
-const extOf = (path) => (path.match(/\.([a-z0-9]+)$/i) || [, ''])[1].toLowerCase()
+const extOf = (path) => (path.match(/\.([a-z0-9]+)$/i) || [null, ''])[1].toLowerCase()
 const LANG = { py: 'python', sh: 'bash', js: 'javascript', mjs: 'javascript', jsx: 'jsx', ts: 'typescript', tsx: 'tsx', sql: 'sql', html: 'html', css: 'css' }
 const RUNNERS = {
   py: (code, stdin) => api.runPython(code, stdin),

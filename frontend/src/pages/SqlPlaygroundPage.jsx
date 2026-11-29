@@ -6,7 +6,7 @@ import { DATASETS } from '../lib/sqlDatasets'
 import { SqlSession } from '../lib/sqlClient'
 import { HandoffBanner, useHandoff } from '../playground/HandoffBanner'
 import EditorSettingsButton from '../components/EditorSettings'
-import FocusView, { FocusButton } from '../playground/FocusView'
+import FocusView, { FocusButton, useFocusShortcut } from '../playground/FocusView'
 
 const STORE = 'skillforge.sqlPlayground'
 const load = () => { try { return JSON.parse(localStorage.getItem(STORE)) || {} } catch { return {} } }
@@ -113,6 +113,7 @@ export default function SqlPlayground({ onShareData }) {
   const [focus, setFocus] = useState(false)
   const anchor = useRef(null)
   const [showTables, setShowTables] = useState(true)
+  useFocusShortcut(anchor, focus, () => setFocus((f) => !f))
 
   useEffect(() => () => session.stop(), [session])
   useEffect(() => { save({ dataset, code, history }) }, [dataset, code, history])

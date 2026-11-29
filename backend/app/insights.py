@@ -7,16 +7,16 @@ bucketed in the learner's local time using a UTC offset (minutes) sent by the br
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .attempts import EXAM_PASS_MARK, EXAM_SLUG
 from .config import get_settings
 from .content.loader import registry
 from .models import FocusSession, ProblemProgress, ProjectSubmission, QuizAttempt, User
-from .attempts import EXAM_PASS_MARK, EXAM_SLUG
 from .progress import TEST_SLUG, all_progress, quiz_passed, test_passed
 
 settings = get_settings()
@@ -27,7 +27,7 @@ GOAL_HISTORY_WEEKS = 8
 
 def _local(dt: datetime, offset_min: int) -> datetime:
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     return dt.astimezone(timezone(timedelta(minutes=offset_min)))
 
 
@@ -126,7 +126,7 @@ def _section_index():
 
 def insights(db: Session, user: User, offset_min: int = 0, now: datetime | None = None,
              progress: dict[str, dict] | None = None, loaded: tuple | None = None) -> dict[str, Any]:
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     today = _local(now, offset_min).date()
     quizzes, projects, problems = loaded or _load(db, user)
     progress = progress or all_progress(db, user)
@@ -352,7 +352,7 @@ ACHIEVEMENTS = [
 
 def summary(db: Session, user: User, offset_min: int = 0, now: datetime | None = None,
             progress: dict[str, dict] | None = None, loaded: tuple | None = None) -> dict[str, Any]:
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     today = _local(now, offset_min).date()
     quizzes, projects, problems = loaded or _load(db, user)
     progress = progress or all_progress(db, user)

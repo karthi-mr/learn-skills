@@ -1,6 +1,7 @@
 """Retakes are fresh: shuffled order and options, a module-test bank, and signed attempts graded server-side."""
 import pytest
 from fastapi import HTTPException
+from quizkit import key, refs, wrong
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
@@ -11,7 +12,6 @@ from app.db import Base
 from app.insights import insights
 from app.models import QuizAttempt, User
 from app.routers.learn import QuizSubmission, get_module_test, get_quiz, submit_module_test, submit_quiz
-from quizkit import key, refs, wrong
 
 
 @pytest.fixture()

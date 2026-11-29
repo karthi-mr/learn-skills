@@ -1,6 +1,6 @@
 // "Open in Playground" from a lesson and shared-link buttons, plus the banner a Playground tab shows after a hand-off.
 import { useState } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router'
 import { ArrowLeft, ExternalLink, RotateCcw, X } from 'lucide-react'
 import { payloadFor, putHandoff, tabFor, takeHandoff } from './handoff'
 import { useSidePlayground } from './sideContext'

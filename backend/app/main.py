@@ -10,11 +10,11 @@ from . import models  # noqa: F401  (register tables)
 from .config import get_settings
 from .content.loader import registry
 from .db import engine, wait_for_db
-from .migrate import run_migrations
-from .grader.service import sandbox_self_check
 from .grader.kernel import kernels as nb_kernels
+from .grader.service import sandbox_self_check
+from .migrate import run_migrations
 from .models import User
-from .routers import auth, learn
+from .routers import auth, learn, playground, projects, study
 from .security import get_current_user
 
 logging.basicConfig(level=logging.INFO)
@@ -55,7 +55,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=f"{settings.app_name} API",
-    version="1.0.70",
+    version="1.0.74",
     lifespan=lifespan,
     docs_url="/api/docs",
     redoc_url="/api/redoc",
@@ -70,6 +70,9 @@ app.add_middleware(
 )
 app.include_router(auth.router)
 app.include_router(learn.router)
+app.include_router(projects.router)
+app.include_router(playground.router)
+app.include_router(study.router)
 
 
 @app.get("/api/health", tags=["meta"])

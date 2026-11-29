@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link } from 'react-router'
 import { motion } from 'framer-motion'
 import { AlertTriangle, ArrowRight, BookOpen, CalendarDays, Clock, Crosshair, Flame, FlaskConical, HelpCircle, Lightbulb, Target, TrendingUp } from 'lucide-react'
 import { api } from '../api'

@@ -10,7 +10,8 @@ import pytest
 from app import shares, web_runner
 from app.config import get_settings
 from app.content.loader import ContentError, parse_check, registry
-from app.routers.learn import WebSubmitIn, grade_web, web_runner_page
+from app.routers.playground import web_runner_page
+from app.routers.projects import WebSubmitIn, grade_web
 
 
 @pytest.fixture(scope="module")

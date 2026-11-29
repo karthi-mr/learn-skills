@@ -12,7 +12,7 @@ from app.content.loader import registry
 from app.db import Base
 from app.grader.service import SubmissionError, grade
 from app.models import ProjectSubmission, QuizAttempt, User
-from app.routers.learn import CodeFilesIn, check_project_code, files_to_zip, submit_project_code
+from app.routers.projects import CodeFilesIn, check_project_code, files_to_zip, submit_project_code
 
 REF = Path(__file__).resolve().parent.parent / "reference_solutions"
 
@@ -62,7 +62,7 @@ def test_editor_code_is_graded_like_an_upload(python_m1):
 
 def test_check_saves_nothing_and_submit_saves(db, python_m1, monkeypatch):
     topic, module = python_m1
-    monkeypatch.setattr("app.routers.learn.limiter.hit", lambda *a, **k: None)
+    monkeypatch.setattr("app.ratelimit.limiter.hit", lambda *a, **k: None)
     u = User(email="editor@example.com", name="Ed", password_hash="x")
     db.add(u); db.commit()
     body = CodeFilesIn(files={module.project.entrypoint: _solution(topic, module)})
@@ -88,7 +88,7 @@ def test_browser_only_projects_are_refused(db, monkeypatch):
     registry.load(get_settings().content_dir)
     topic = registry.topic("html-css")
     module = topic.modules[0]
-    monkeypatch.setattr("app.routers.learn.limiter.hit", lambda *a, **k: None)
+    monkeypatch.setattr("app.ratelimit.limiter.hit", lambda *a, **k: None)
     u = User(email="editor2@example.com", name="Ed", password_hash="x")
     db.add(u); db.commit()
     with pytest.raises(HTTPException) as e:

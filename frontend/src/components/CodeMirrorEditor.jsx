@@ -1,5 +1,5 @@
 // The real editor (CodeMirror 6). Loaded lazily through CodeEditor.jsx so pages without an editor don't pay for it.
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { EditorState, Compartment, Prec, RangeSetBuilder } from '@codemirror/state'
 import {
   EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, placeholder as cmPlaceholder, tooltips,
@@ -15,7 +15,7 @@ import { css as cssLang } from '@codemirror/lang-css'
 import { contextAt, makePythonCompletions } from '../lib/pythonComplete'
 import { makeJsTypeCompletions } from '../lib/jsComplete'
 import { isBuiltinType } from '../lib/codeColors'
-import { changeFontSize, effectiveTabSize, useEditorSettings } from '../lib/editorSettings'
+import { areaOf, changeFontSize, effectiveTabSize, useEditorSettings } from '../lib/editorSettings'
 import { javascript, javascriptLanguage, typescriptLanguage, scopeCompletionSource } from '@codemirror/lang-javascript'
 import { sql, PostgreSQL } from '@codemirror/lang-sql'
 import { shell } from '@codemirror/legacy-modes/mode/shell'
@@ -41,19 +41,20 @@ const theme = EditorView.theme({
   '&': { color: 'var(--code-text)', backgroundColor: 'transparent', fontSize: 'var(--editor-size, 13.5px)' },
   '&.cm-focused': { outline: 'none' },
   '.cm-scroller': { fontFamily: 'var(--editor-font, var(--mono))', lineHeight: 'var(--editor-line-height, 1.65)', fontFeatureSettings: 'var(--editor-features, normal)', fontVariantLigatures: 'var(--editor-ligatures, normal)' },
-  '.cm-tooltip-autocomplete > ul': { fontFamily: 'var(--editor-font, var(--mono))' },
   '.cm-highlightSpace': { backgroundImage: 'radial-gradient(circle at 50% 55%, var(--code-gutter) 12%, transparent 13%)' },
   '.cm-content': { padding: '12px 0', caretColor: 'var(--code-caret)' },
   '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--code-caret)', borderLeftWidth: '2px' },
   '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': { backgroundColor: 'var(--code-selection) !important' },
-  '.cm-gutters': { backgroundColor: 'transparent', color: 'var(--code-gutter)', border: 'none', paddingLeft: '6px' },
+  // the line numbers stay put when long lines scroll sideways: an opaque column (the editor's own background) with
+  // a hairline edge, so the code slides underneath instead of showing through the numbers
+  '.cm-gutters': { backgroundColor: 'var(--editor-bg, var(--code-bg))', color: 'var(--code-gutter)', border: 'none', borderRight: '1px solid color-mix(in srgb, var(--code-gutter) 22%, transparent)', paddingLeft: '6px' },
   '.cm-activeLineGutter': { backgroundColor: 'transparent', color: 'var(--code-gutter-active)' },
   '.cm-activeLine': { backgroundColor: 'var(--code-active-line)' },
   '.cm-matchingBracket': { backgroundColor: 'var(--code-match)', outline: '1px solid var(--code-match-border)' },
   '.cm-selectionMatch': { backgroundColor: 'var(--code-sel-match)' },
   '.cm-placeholder': { color: 'var(--code-gutter)' },
   '.cm-tooltip': { border: '1px solid var(--code-pop-border)', backgroundColor: 'var(--code-pop-bg)', color: 'var(--code-text)', borderRadius: '8px', overflow: 'hidden', boxShadow: '0 10px 30px -12px rgba(0, 0, 0, 0.35)' },
-  '.cm-tooltip-autocomplete > ul': { fontFamily: 'var(--mono)', fontSize: '12.5px', maxHeight: '15em' },
+  '.cm-tooltip-autocomplete > ul': { fontFamily: 'var(--editor-font, var(--mono))', fontSize: '12.5px', maxHeight: '15em' },   // suggestions in the editor's font
   '.cm-tooltip-autocomplete > ul > li': { padding: '3px 10px 3px 6px' },
   '.cm-tooltip-autocomplete > ul > li[aria-selected]': { backgroundColor: 'var(--code-pop-active)', color: 'var(--code-pop-active-text)' },
   '.cm-completionDetail': { color: 'var(--code-pop-muted)', fontStyle: 'normal', marginLeft: '8px' },
@@ -125,9 +126,14 @@ const tabParts = (n) => [EditorState.tabSize.of(n), indentUnit.of(' '.repeat(n))
 const gutterParts = (on) => (on ? [lineNumbers(), highlightActiveLineGutter()] : [])
 
 export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema, tabSize = 4, placeholder, minHeight = 120, label = 'Code editor', keys, onFocus, lineNumbers: showLineNumbers = true }) {
-  const settings = useEditorSettings()
-  const tab = effectiveTabSize(settings.tabSize, tabSize)
   const host = useRef(null)
+  // which settings this editor follows: the side panel's, the Playground page's or the lessons' (lib/editorSettings.js)
+  const [area, setArea] = useState('lessons')
+  const areaRef = useRef(area)
+  areaRef.current = area
+  useLayoutEffect(() => { setArea(areaOf(host.current)) }, [])
+  const settings = useEditorSettings(area)
+  const tab = effectiveTabSize(settings.tabSize, tabSize)
   const wrapConf = useRef(new Compartment())
   const bracketsConf = useRef(new Compartment())
   const activeLineConf = useRef(new Compartment())
@@ -168,10 +174,10 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
         wrapConf.current.of(settings.wordWrap ? EditorView.lineWrapping : []),
         spaceConf.current.of(settings.showWhitespace ? highlightWhitespace() : []),
         Prec.highest(keymap.of([
-          { key: 'Mod-=', run: () => { changeFontSize(1); return true } },        // bigger / smaller / reset text in every editor
-          { key: 'Mod-+', run: () => { changeFontSize(1); return true } },
-          { key: 'Mod--', run: () => { changeFontSize(-1); return true } },
-          { key: 'Mod-0', run: () => { changeFontSize(0); return true } },
+          { key: 'Mod-=', run: () => { changeFontSize(1, areaRef.current); return true } },   // bigger / smaller / reset text — in this editor's area
+          { key: 'Mod-+', run: () => { changeFontSize(1, areaRef.current); return true } },
+          { key: 'Mod--', run: () => { changeFontSize(-1, areaRef.current); return true } },
+          { key: 'Mod-0', run: () => { changeFontSize(0, areaRef.current); return true } },
           { key: 'Mod-Enter', run: () => { onRunRef.current?.(); return true } },
           { key: 'Ctrl-Enter', run: () => { onRunRef.current?.(); return true } },   // Jupyter runs on Ctrl+Enter on a Mac too
           { key: 'Tab', run: acceptCompletion },     // Tab takes the highlighted suggestion; with no list open it indents
@@ -207,13 +213,35 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
       completionConf.current.reconfigure(completionFor(lang, settings.suggestions)),
       gutterConf.current.reconfigure(gutterParts(showLineNumbers && settings.lineNumbers)),
     ] })
-    v.requestMeasure()                               // font size / family / line height changed through CSS variables
+    v.requestMeasure()
   }, [settings, tab]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Font, size, line height or ligatures changed (through CSS variables): CodeMirror must re-measure its line height,
+  // or lines outside the visible part keep the old height — the scroll position jumps and the line numbers drift
+  // from the code. It only does that by itself for a line height it has never seen (not when you go bigger and
+  // back), so ask for the same full refresh it runs after web fonts load — now, and again once a newly chosen
+  // font has downloaded.
+  const fontKey = `${settings.fontFamily}|${settings.customFont}|${settings.fontSize}|${settings.lineHeight}|${settings.ligatures}`
+  const firstFont = useRef(true)
+  useEffect(() => {
+    if (firstFont.current) { firstFont.current = false; return undefined }
+    let alive = true
+    const refresh = () => {
+      const v = view.current
+      if (!alive || !v) return
+      if (v.viewState && 'mustMeasureContent' in v.viewState) v.viewState.mustMeasureContent = 'refresh'
+      else v.setState(v.state)                         // fallback: a fresh view of the same state (text, undo, selection kept)
+      v.requestMeasure()
+    }
+    refresh()
+    document.fonts?.ready.then(refresh)
+    return () => { alive = false }
+  }, [fontKey])
 
   // language or SQL schema changed → reconfigure without losing the text or undo history
   useEffect(() => {
     view.current?.dispatch({ effects: [langConf.current.reconfigure(languageFor(lang, schema)), completionConf.current.reconfigure(completionFor(lang, settings.suggestions))] })
-  }, [lang, schema])
+  }, [lang, schema]) // eslint-disable-line react-hooks/exhaustive-deps -- the settings effect above handles `suggestions`
 
   useEffect(() => {
     view.current?.dispatch({ effects: gutterConf.current.reconfigure(gutterParts(showLineNumbers && settings.lineNumbers)) })

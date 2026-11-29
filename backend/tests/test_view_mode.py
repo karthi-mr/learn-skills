@@ -9,8 +9,19 @@ from app.content.loader import registry
 from app.db import Base
 from app.models import User
 from app.progress import topic_progress
-from app.routers.learn import (QuizSubmission, ViewModeToggle, get_exam, get_module, get_module_test, get_project, get_quiz,
-                               get_section, set_view_mode, skip_project, submit_module_test, submit_quiz)
+from app.routers.learn import (
+    QuizSubmission,
+    ViewModeToggle,
+    get_exam,
+    get_module,
+    get_module_test,
+    get_quiz,
+    get_section,
+    set_view_mode,
+    submit_module_test,
+    submit_quiz,
+)
+from app.routers.projects import get_project, skip_project
 
 
 @pytest.fixture()

@@ -7,7 +7,7 @@ block finishes, the browser posts it here; breaks aren't stored. Days are the le
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -21,8 +21,8 @@ MAX_MINUTES = 180
 
 def _local_day(dt: datetime, offset_min: int) -> date:
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return (dt.astimezone(timezone.utc) + timedelta(minutes=offset_min)).date()
+        dt = dt.replace(tzinfo=UTC)
+    return (dt.astimezone(UTC) + timedelta(minutes=offset_min)).date()
 
 
 def _lesson(topic: str | None, module: str | None, section: str | None) -> tuple[str | None, str | None, str | None]:
@@ -43,7 +43,7 @@ def record(db: Session, user: User, minutes: int, started_at: datetime | None = 
     now = utcnow()
     start = started_at or now - timedelta(minutes=minutes)
     if start.tzinfo is None:
-        start = start.replace(tzinfo=timezone.utc)
+        start = start.replace(tzinfo=UTC)
     if start > now or start < now - timedelta(days=2):     # clamp clocks that are off or replayed old sessions
         start = now - timedelta(minutes=minutes)
     t, m, s = _lesson(topic, module, section)
@@ -67,7 +67,7 @@ def _titles(topic: str | None, module: str | None, section: str | None) -> dict[
 
 
 def stats(db: Session, user: User, offset_min: int = 0, now: datetime | None = None) -> dict[str, Any]:
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     today = _local_day(now, offset_min)
     rows = db.scalars(select(FocusSession).where(FocusSession.user_id == user.id).order_by(FocusSession.started_at)).all()
 

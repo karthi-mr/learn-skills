@@ -1,6 +1,6 @@
 // Dashboard card: today's spaced-repetition flashcards (due reviews first, then a few new cards from passed lessons).
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
 import { ArrowRight, Layers, RotateCcw } from 'lucide-react'
 import { api } from '../api'

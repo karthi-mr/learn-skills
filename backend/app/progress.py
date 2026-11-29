@@ -21,9 +21,9 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from .attempts import EXAM_PASS_MARK, EXAM_QUESTIONS, EXAM_SLUG, TEST_SLUG, module_test_size
 from .config import get_settings
 from .content.loader import Topic, registry
-from .attempts import EXAM_PASS_MARK, EXAM_QUESTIONS, EXAM_SLUG, TEST_SLUG, module_test_size
 from .models import Certificate, ProblemProgress, ProjectSkip, ProjectSubmission, QuizAttempt, TopicViewMode, User
 
 settings = get_settings()

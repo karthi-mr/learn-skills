@@ -1,5 +1,5 @@
 """Study planner: work left in curriculum order, the day-by-day schedule, pace status and plan validation."""
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from sqlalchemy import create_engine
@@ -41,7 +41,7 @@ def _pass_lessons(db, user, topic, n, day):
     for m, s in lessons:
         db.add(QuizAttempt(user_id=user.id, topic_slug=topic.slug, module_slug=m.slug, section_slug=s.slug,
                            score=len(s.quiz), total=len(s.quiz), answers={},
-                           created_at=datetime(day.year, day.month, day.day, 12, tzinfo=timezone.utc)))
+                           created_at=datetime(day.year, day.month, day.day, 12, tzinfo=UTC)))
     db.commit()
 
 

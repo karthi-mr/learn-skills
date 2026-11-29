@@ -90,6 +90,7 @@ def test_editors_and_pagers_never_hang():
 
 def _labs():
     import re
+
     from app.config import get_settings
     from app.content.loader import registry
     registry.load(get_settings().content_dir)

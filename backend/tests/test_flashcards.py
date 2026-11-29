@@ -1,5 +1,5 @@
 """Spaced-repetition flashcards: cards unlock with passed lessons and follow Leitner spacing."""
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import create_engine
@@ -11,7 +11,7 @@ from app.db import Base
 from app.flashcards import INTERVALS, NEW_PER_DAY, all_cards, grade, session
 from app.models import FlashcardReview, QuizAttempt, User
 
-NOW = datetime(2026, 3, 18, 15, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 3, 18, 15, 0, tzinfo=UTC)
 
 
 @pytest.fixture()

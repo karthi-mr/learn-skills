@@ -1,6 +1,6 @@
 // Study plans: the pace badge, today's checklist and the dashboard card. The Planner page reuses these.
 import { useEffect, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router'
 import { CalendarDays, CheckCircle2, Circle, ClipboardCheck, FlaskConical, GraduationCap, Lock, PlayCircle, Timer } from 'lucide-react'
 import { api } from '../api'
 import { useFocus } from '../focus'

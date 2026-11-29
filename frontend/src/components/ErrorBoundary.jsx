@@ -2,7 +2,7 @@
 // whole app. `variant="page"` wraps every page inside the layout (the nav stays usable); `variant="block"` wraps
 // each interactive lesson block, so one bad chart or widget doesn't take the rest of the lesson with it.
 import { Component } from 'react'
-import { Link } from 'react-router-dom'
+import { Link } from 'react-router'
 import { AlertTriangle, RotateCcw } from 'lucide-react'
 
 export default class ErrorBoundary extends Component {

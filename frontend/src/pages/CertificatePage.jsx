@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useParams } from 'react-router'
 import { Award, Check, Copy, Printer, Timer } from 'lucide-react'
 import { api } from '../api'
 import { useAuth } from '../auth'

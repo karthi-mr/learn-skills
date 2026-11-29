@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router'
 import { BookOpen, Lock, Search, X } from 'lucide-react'
 import { api } from '../api'
 import { Highlight, searchTerms } from '../components/Highlight'

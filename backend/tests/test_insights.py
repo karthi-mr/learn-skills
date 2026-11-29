@@ -1,5 +1,5 @@
 """Insights & summary analytics against an in-memory SQLite database."""
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import create_engine
@@ -11,7 +11,7 @@ from app.db import Base
 from app.insights import _streaks, insights, summary
 from app.models import ProblemProgress, ProjectSubmission, QuizAttempt, User
 
-NOW = datetime(2026, 3, 18, 15, 0, tzinfo=timezone.utc)      # a Wednesday
+NOW = datetime(2026, 3, 18, 15, 0, tzinfo=UTC)      # a Wednesday
 
 
 @pytest.fixture()

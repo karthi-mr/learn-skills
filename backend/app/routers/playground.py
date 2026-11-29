@@ -1,0 +1,363 @@
+"""The Playground and lesson runners: Python, Bash, FastAPI, TypeScript, JavaScript and React runs, Git, the Python
+notebook kernel, saved notebooks and share links."""
+from typing import Any, Literal
+
+from fastapi import APIRouter, HTTPException, status
+from fastapi.responses import HTMLResponse, Response
+from pydantic import BaseModel, Field
+
+from .. import react_preview, saved_notebooks, web_runner
+from .. import shares as playground_shares
+from ..grader import gitbox
+from ..grader import notebook as nb_runner
+from ..grader.kernel import kernels as nb_kernels
+from ..grader.service import (
+    PRACTICE_FILES,
+    SAMPLE_DATA,
+    SubmissionError,
+    compile_react,
+    resource_files,
+    run_javascript,
+    run_playground,
+    run_python,
+    run_shell,
+    run_typescript,
+)
+from ..ratelimit import limiter
+from .learn import DB, CurrentUser
+
+router = APIRouter(prefix="/api", tags=["playground"])
+
+
+# ---------------------------------------------------------------- playground
+class PlaygroundIn(BaseModel):
+    code: str = Field(max_length=20_000)
+    method: str = "GET"
+    path: str = "/"
+    json_body: Any | None = Field(default=None, alias="json")
+    headers: dict[str, str] | None = None
+
+
+# Python, Bash, FastAPI, TypeScript and JavaScript runs share one budget per learner (lesson blocks + Playground).
+RUNS_PER_MINUTE = 60
+RUN_LIMIT_MESSAGE = f"You've run code {RUNS_PER_MINUTE} times in the last minute"
+
+
+@router.post("/playground/run")
+def playground(body: PlaygroundIn, user: CurrentUser) -> dict[str, Any]:
+    limiter.hit(f"run:{user.id}", RUNS_PER_MINUTE, 60, RUN_LIMIT_MESSAGE)
+    if not body.path.startswith("/"):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Path must start with /")
+    req: dict[str, Any] = {"method": body.method, "path": body.path}
+    if body.json_body is not None:
+        req["json"] = body.json_body
+    if body.headers:
+        req["headers"] = body.headers
+    return run_playground(body.code, req)
+
+
+class PythonRunIn(BaseModel):
+    code: str = Field(max_length=20_000)
+    stdin: str = Field(default="", max_length=10_000)
+
+
+@router.post("/playground/python")
+def python_playground(body: PythonRunIn, user: CurrentUser) -> dict[str, Any]:
+    """Run a plain Python snippet (used by ```python-run lesson blocks)."""
+    limiter.hit(f"run:{user.id}", RUNS_PER_MINUTE, 60, RUN_LIMIT_MESSAGE)
+    return run_python(body.code, body.stdin)
+
+
+class ShellRunIn(PythonRunIn):
+    practice: bool = Field(default=False, description="Start in a fresh copy of the practice files (the Playground's Bash tab)")
+
+
+@router.post("/playground/shell")
+def shell_playground(body: ShellRunIn, user: CurrentUser) -> dict[str, Any]:
+    """Run a bash snippet in a throwaway directory: empty for ```bash-run lesson blocks, the practice file tree for
+    the Playground. Every run starts from a fresh copy, so nothing a script changes is kept."""
+    limiter.hit(f"run:{user.id}", RUNS_PER_MINUTE, 60, RUN_LIMIT_MESSAGE)
+    return run_shell(body.code, body.stdin, practice=body.practice)
+
+
+class GitRunIn(BaseModel):
+    command: str = Field(default="", max_length=2000)
+    state: str | None = Field(default=None, max_length=3_000_000, description="The packed repository from the last run")
+    scenario: str | None = Field(default=None, max_length=40, description="Start from this scenario (when there's no state)")
+    write_path: str | None = Field(default=None, max_length=200)
+    write_content: str | None = Field(default=None, max_length=100_000)
+    setup: str | None = Field(default=None, max_length=8_000, description="A lesson lab's setup script (when there's no state)")
+    checks: list[str] | None = Field(default=None, max_length=12, description="A lesson lab's checks — shell tests run after the command")
+
+
+@router.get("/playground/git/scenarios")
+def git_scenarios(user: CurrentUser) -> dict[str, Any]:
+    """Starting repositories for the Git playground, each with a short task."""
+    return {"scenarios": gitbox.scenarios()}
+
+
+@router.post("/playground/git")
+def git_playground(body: GitRunIn, user: CurrentUser) -> dict[str, Any]:
+    """Run one command in the learner's throwaway repository (sent back and forth as `state`) and return the output,
+    the new state and the commit graph for the history diagram."""
+    limiter.hit(f"git:{user.id}", 60, 60, "You've run 60 git commands in the last minute")
+    write = {"path": body.write_path, "content": body.write_content or ""} if body.write_path else None
+    try:
+        if body.checks and any(len(c) > 1000 for c in body.checks):
+            raise gitbox.GitBoxError("A check is too long.")
+        return gitbox.run(body.command, body.state, body.scenario, write, body.setup, body.checks)
+    except gitbox.GitBoxError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e)) from e
+
+
+class ShareIn(BaseModel):
+    kind: str = Field(max_length=20)
+    title: str = Field(default="", max_length=120)
+    payload: dict[str, Any]
+
+
+@router.post("/playground/shares", status_code=status.HTTP_201_CREATED)
+def share_playground(body: ShareIn, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Save a copy of a Playground tab behind an unguessable link (/playground?share=<id>)."""
+    limiter.hit(f"share:{user.id}", 30, 3600, "You've made 30 share links in the last hour")
+    try:
+        return playground_shares.create(db, user, body.kind, body.title, body.payload)
+    except playground_shares.ShareError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e)) from e
+
+
+@router.get("/playground/shares/{share_id}")
+def open_playground_share(share_id: str, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Open a shared playground (anyone signed in with the link gets their own copy)."""
+    found = playground_shares.open_share(db, user, share_id[:32])
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That shared link doesn't exist — it may have been deleted.")
+    return found
+
+
+@router.delete("/playground/shares/{share_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_playground_share(share_id: str, db: DB, user: CurrentUser) -> Response:
+    if not playground_shares.delete(db, user, share_id[:32]):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such link of yours.")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/me/shares")
+def my_playground_shares(db: DB, user: CurrentUser) -> dict[str, Any]:
+    return {"shares": playground_shares.mine(db, user)}
+
+
+class SavedNotebookIn(BaseModel):
+    title: str | None = Field(default=None, max_length=120)
+    cells: list[dict[str, Any]] | None = Field(default=None, max_length=201)
+
+
+def _notebook_error(e: saved_notebooks.NotebookError) -> HTTPException:
+    return HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e))
+
+
+@router.get("/playground/notebooks")
+def list_saved_notebooks(db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Your saved Playground notebooks, most recently changed first (titles only)."""
+    return {"notebooks": saved_notebooks.listing(db, user), "max": saved_notebooks.MAX_PER_USER}
+
+
+@router.post("/playground/notebooks", status_code=status.HTTP_201_CREATED)
+def create_saved_notebook(body: SavedNotebookIn, db: DB, user: CurrentUser) -> dict[str, Any]:
+    limiter.hit(f"nb-save:{user.id}", 60, 3600, "You've saved 60 notebooks in the last hour")
+    try:
+        return saved_notebooks.create(db, user, body.title, body.cells or [])
+    except saved_notebooks.NotebookError as e:
+        raise _notebook_error(e) from e
+
+
+@router.get("/playground/notebooks/{nb_id}")
+def get_saved_notebook(nb_id: int, db: DB, user: CurrentUser) -> dict[str, Any]:
+    found = saved_notebooks.get(db, user, nb_id)
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such notebook of yours.")
+    return found
+
+
+@router.put("/playground/notebooks/{nb_id}")
+def update_saved_notebook(nb_id: int, body: SavedNotebookIn, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Rename and/or save the cells (the Playground autosaves a moment after you stop typing)."""
+    limiter.hit(f"nb-autosave:{user.id}", 600, 3600)
+    try:
+        found = saved_notebooks.update(db, user, nb_id, body.title, body.cells)
+    except saved_notebooks.NotebookError as e:
+        raise _notebook_error(e) from e
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such notebook of yours.")
+    return found
+
+
+@router.post("/playground/notebooks/{nb_id}/duplicate", status_code=status.HTTP_201_CREATED)
+def duplicate_saved_notebook(nb_id: int, db: DB, user: CurrentUser) -> dict[str, Any]:
+    try:
+        found = saved_notebooks.duplicate(db, user, nb_id)
+    except saved_notebooks.NotebookError as e:
+        raise _notebook_error(e) from e
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such notebook of yours.")
+    return found
+
+
+@router.delete("/playground/notebooks/{nb_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_saved_notebook(nb_id: int, db: DB, user: CurrentUser) -> Response:
+    if not saved_notebooks.delete(db, user, nb_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such notebook of yours.")
+    nb_kernels.shutdown(user.id, f"saved-{nb_id}")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/playground/shell/files")
+def shell_practice_files(user: CurrentUser) -> dict[str, Any]:
+    """The practice files the Bash playground starts in (for the file browser)."""
+    return {"files": resource_files(PRACTICE_FILES)}
+
+
+class ScratchCell(BaseModel):
+    id: str = Field(max_length=40)
+    code: str = Field(default="", max_length=20_000)
+
+
+class ScratchNotebookIn(BaseModel):
+    cells: list[ScratchCell] = Field(max_length=60)
+    upto: str | None = Field(default=None, max_length=40)
+
+
+@router.post("/playground/notebook")
+def notebook_playground(body: ScratchNotebookIn, user: CurrentUser) -> dict[str, Any]:
+    """Run a scratch notebook's code cells (up to `upto`) in one fresh sandboxed process, sharing variables like
+    Jupyter. The sample datasets are available as data/*.csv; charts come back as PNG images."""
+    limiter.hit(f"notebook:{user.id}", 40, 60, "You've run notebook cells 40 times in the last minute")
+    if sum(len(c.code) for c in body.cells) > 100_000:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "The notebook is too large to run (100 000 characters max).")
+    cells = []
+    for c in body.cells:
+        cells.append({"id": c.id, "code": c.code, "check": None})
+        if body.upto is not None and c.id == body.upto:
+            break
+    return nb_runner.execute(cells, sample_data=True)
+
+
+class KernelRunIn(BaseModel):
+    nb: str = Field(min_length=1, max_length=40)
+    kernel_id: str | None = Field(default=None, max_length=40)
+    setup: list[ScratchCell] = Field(default_factory=list, max_length=60)   # replayed quietly if the kernel is new
+    cells: list[ScratchCell] = Field(min_length=1, max_length=60)
+
+
+class KernelIn(BaseModel):
+    nb: str = Field(min_length=1, max_length=40)
+
+
+class KernelInspectIn(KernelIn):
+    name: str = Field(min_length=1, max_length=200)
+
+
+@router.post("/playground/kernel/run")
+def kernel_run(body: KernelRunIn, user: CurrentUser) -> dict[str, Any]:
+    """Run cells in the notebook's live kernel (variables stay between runs, like Jupyter). When the kernel is new —
+    first run, or it was closed while idle — the `setup` cells (those above) are replayed first, quietly."""
+    limiter.hit(f"notebook:{user.id}", 40, 60, "You've run notebook cells 40 times in the last minute")
+    if sum(len(c.code) for c in [*body.setup, *body.cells]) > 100_000:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "The notebook is too large to run (100 000 characters max).")
+    try:
+        return nb_kernels.run(user.id, body.nb, body.kernel_id, [c.model_dump() for c in body.setup], [c.model_dump() for c in body.cells])
+    except SubmissionError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
+
+
+@router.post("/playground/kernel/interrupt")
+def kernel_interrupt(body: KernelIn, user: CurrentUser) -> dict[str, Any]:
+    """Stop the cell that is running (KeyboardInterrupt) — the kernel and its variables survive."""
+    return {"interrupted": nb_kernels.interrupt(user.id, body.nb)}
+
+
+@router.post("/playground/kernel/restart")
+def kernel_restart(body: KernelIn, user: CurrentUser) -> dict[str, Any]:
+    """Throw the kernel away (all variables are forgotten); the next run starts a fresh one."""
+    return {"stopped": nb_kernels.shutdown(user.id, body.nb) > 0}
+
+
+@router.post("/playground/kernel/inspect")
+def kernel_inspect(body: KernelInspectIn, user: CurrentUser) -> dict[str, Any]:
+    """A closer look at one variable (a DataFrame's first rows and column types, a list's contents…)."""
+    return nb_kernels.inspect(user.id, body.nb, body.name)
+
+
+@router.get("/playground/notebook/datasets")
+def notebook_datasets(user: CurrentUser) -> dict[str, Any]:
+    """The sample CSVs the notebook playground can read, with their columns and first rows."""
+    out = []
+    for f in resource_files(SAMPLE_DATA, max_chars=1200):
+        lines = f["content"].splitlines()
+        out.append({"path": f"data/{f['path']}", "rows": f["lines"] - 1, "columns": lines[0].split(",") if lines else [],
+                    "preview": lines[:6], "bytes": f["bytes"]})
+    return {"datasets": out}
+
+
+class TypeScriptRunIn(BaseModel):
+    code: str = Field(max_length=30_000)
+    stdin: str = Field(default="", max_length=10_000)
+
+
+@router.post("/playground/typescript")
+def typescript_playground(body: TypeScriptRunIn, user: CurrentUser) -> dict[str, Any]:
+    """Type-check (tsc --strict) and run a TypeScript snippet (```ts-run lesson blocks and the Playground)."""
+    limiter.hit(f"run:{user.id}", RUNS_PER_MINUTE, 60, RUN_LIMIT_MESSAGE)
+    return run_typescript(body.code, body.stdin)
+
+
+@router.post("/playground/javascript")
+def javascript_playground(body: TypeScriptRunIn, user: CurrentUser) -> dict[str, Any]:
+    """Run a JavaScript snippet with Node.js in the sandbox (the Playground's JavaScript tab)."""
+    limiter.hit(f"run:{user.id}", RUNS_PER_MINUTE, 60, RUN_LIMIT_MESSAGE)
+    return run_javascript(body.code, body.stdin)
+
+
+class ReactRunIn(BaseModel):
+    code: str = Field(max_length=30_000)
+    lang: Literal["jsx", "tsx"] = "jsx"
+
+
+@router.post("/playground/react")
+def react_playground(body: ReactRunIn, user: CurrentUser) -> dict[str, Any]:
+    """Compile a ```jsx-run lesson snippet or the Playground's React tab; the browser shows it via /api/preview/<id>
+    in a sandboxed iframe."""
+    limiter.hit(f"react:{user.id}", 60, 60, "The React preview has rebuilt 60 times in the last minute")            # the Playground auto-runs while you type
+    result = compile_react(body.code, body.lang)
+    if not result["ok"]:
+        return {"ok": False, "error": result["error"]}
+    return {"ok": True, "preview_id": react_preview.save(result["js"]), "bytes": len(result["js"])}
+
+
+@router.get("/preview/web-runner", include_in_schema=False)
+def web_runner_page() -> Response:
+    """The HTML & CSS runner page (lessons, the Playground and the skills tests show learner pages in it). Static, so
+    no login — an iframe can't send one; isolated by its own CSP sandbox like the React previews."""
+    page, nonce = web_runner.page()
+    return HTMLResponse(page, headers={
+        "Content-Security-Policy": web_runner.csp(nonce),
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+    })
+
+
+@router.get("/preview/{preview_id}", include_in_schema=False)
+def react_preview_page(preview_id: str) -> Response:
+    """Serve a compiled preview (unguessable, short-lived id; isolated by its own CSP sandbox)."""
+    found = react_preview.load(preview_id)
+    if not found:
+        return HTMLResponse("<p style='font-family:sans-serif'>This preview expired — press Run again.</p>", status_code=404,
+                            headers={"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'; sandbox"})
+    page, nonce = found
+    return HTMLResponse(page, headers={
+        "Content-Security-Policy": react_preview.csp(nonce),
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+    })

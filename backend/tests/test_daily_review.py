@@ -1,5 +1,5 @@
 """Daily review question for the dashboard."""
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 from fastapi import HTTPException
@@ -10,10 +10,10 @@ from app.config import get_settings
 from app.content.loader import registry
 from app.db import Base
 from app.models import QuizAttempt, User
-from app.routers.learn import ReviewAnswer, answer_daily_review
 from app.review import daily_question
+from app.routers.study import ReviewAnswer, answer_daily_review
 
-NOW = datetime(2026, 3, 18, 15, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 3, 18, 15, 0, tzinfo=UTC)
 
 
 @pytest.fixture()

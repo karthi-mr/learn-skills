@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { Navigate, useLocation, useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
 import { Brain, FlaskConical, Loader2, Lock, Trophy } from 'lucide-react'
 import { api } from '../api'

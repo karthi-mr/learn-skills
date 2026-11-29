@@ -15,7 +15,7 @@ from __future__ import annotations
 import random
 import secrets
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import jwt
@@ -156,7 +156,7 @@ def serve(topic: Topic, refs: list[Ref], user_id: int, kind: str, scope: str, wi
             item["context"] = ref.module
             contexts[ref.module] = topic.module(ref.module).test.intro
         questions.append(item)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     token = jwt.encode({
         "purpose": "attempt", "u": user_id, "k": kind, "t": topic.slug, "s": scope,
         "q": [[r.module, r.src, r.index, r.perm] for r in refs],
@@ -180,7 +180,7 @@ def _stale() -> HTTPException:
 def timing(token: str) -> tuple[bool, int, int | None]:
     """For an already-validated token: (submitted within the time limit?, seconds taken, time limit or None)."""
     data = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
-    seconds = max(0, int(datetime.now(timezone.utc).timestamp() - data.get("iat", 0)))
+    seconds = max(0, int(datetime.now(UTC).timestamp() - data.get("iat", 0)))
     limit = data.get("tl")
     return bool(limit) and seconds <= limit + TIMED_GRACE_SECONDS, seconds, limit
 

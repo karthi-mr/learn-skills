@@ -1,6 +1,5 @@
-from datetime import datetime, timedelta, timezone
-
 import hashlib
+from datetime import UTC, datetime, timedelta
 
 import bcrypt
 import jwt
@@ -34,13 +33,13 @@ def password_fingerprint(user: User) -> str:
 
 
 def create_access_token(user: User) -> str:
-    expire = datetime.now(timezone.utc) + timedelta(minutes=settings.jwt_expire_minutes)
+    expire = datetime.now(UTC) + timedelta(minutes=settings.jwt_expire_minutes)
     return jwt.encode({"sub": str(user.id), "fp": password_fingerprint(user), "exp": expire},
                       settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
 def create_reset_token(user: User) -> str:
-    expire = datetime.now(timezone.utc) + timedelta(minutes=settings.reset_token_minutes)
+    expire = datetime.now(UTC) + timedelta(minutes=settings.reset_token_minutes)
     return jwt.encode({"sub": str(user.id), "purpose": "reset", "fp": password_fingerprint(user), "exp": expire},
                       settings.jwt_secret, algorithm=settings.jwt_algorithm)
 

@@ -2,7 +2,7 @@
 // starting repository; after every command the lab's checks inspect the result (branches, commits, file contents)
 // and tick off. Progress is kept in this browser per lesson. Format: see backend/app/grader/gitbox.py parse_lab.
 import { useMemo, useState } from 'react'
-import { useLocation } from 'react-router-dom'
+import { useLocation } from 'react-router'
 import { CheckCircle2, Circle, Eye, EyeOff, FlaskConical, RotateCcw } from 'lucide-react'
 import { GitFiles, GitTerminal, HistoryPanel, StepText, useGitSession } from '../../playground/gitParts'
 import { confirmDialog } from '../Dialog'

@@ -1,5 +1,5 @@
 """Pomodoro focus sessions: recording, local-day stats, streaks, topic totals and achievements."""
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import create_engine
@@ -40,13 +40,13 @@ def test_record_keeps_only_real_lessons_and_clamps(db, user):
     assert (row.topic_slug, row.module_slug, row.section_slug, row.label) == ("python", m.slug, m.sections[0].slug, "chapter 1")
     row = record(db, user, 999, None, "no-such-topic", "x", "y")
     assert row.minutes == 180 and row.topic_slug is None
-    future = datetime.now(timezone.utc) + timedelta(days=3)
+    future = datetime.now(UTC) + timedelta(days=3)
     started = record(db, user, 25, future).started_at
-    assert started.replace(tzinfo=timezone.utc) <= datetime.now(timezone.utc)   # SQLite returns naive datetimes
+    assert started.replace(tzinfo=UTC) <= datetime.now(UTC)   # SQLite returns naive datetimes
 
 
 def test_stats_today_week_streak_and_topics(db, user):
-    now = datetime(2026, 3, 18, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 3, 18, 12, 0, tzinfo=UTC)
     for days_ago, n in [(0, 3), (1, 2), (2, 1), (5, 4)]:
         for i in range(n):
             _add(db, user, now - timedelta(days=days_ago, minutes=30 * (i + 1)), topic="python" if days_ago == 0 else "sql-postgres")
@@ -59,8 +59,8 @@ def test_stats_today_week_streak_and_topics(db, user):
 
 
 def test_local_day_uses_timezone_offset(db, user):
-    _add(db, user, datetime(2026, 3, 18, 20, 0, tzinfo=timezone.utc))      # 01:30 on the 19th in India (+5:30)
-    now = datetime(2026, 3, 18, 21, 0, tzinfo=timezone.utc)
+    _add(db, user, datetime(2026, 3, 18, 20, 0, tzinfo=UTC))      # 01:30 on the 19th in India (+5:30)
+    now = datetime(2026, 3, 18, 21, 0, tzinfo=UTC)
     assert stats(db, user, 0, now=now)["today"]["sessions"] == 1
     assert stats(db, user, 330, now=now)["today"]["sessions"] == 1
     assert stats(db, user, 330, now=now)["date"] == "2026-03-19"
@@ -69,8 +69,8 @@ def test_local_day_uses_timezone_offset(db, user):
 def test_focus_achievements(db, user):
     ids = lambda: {a["id"] for a in summary(db, user)["achievements"] if a["achieved"]}
     assert "focus-1" not in ids()
-    _add(db, user, datetime(2026, 3, 1, tzinfo=timezone.utc))
+    _add(db, user, datetime(2026, 3, 1, tzinfo=UTC))
     assert "focus-1" in ids() and "focus-25" not in ids()
     for i in range(24):
-        _add(db, user, datetime(2026, 3, 2, tzinfo=timezone.utc) + timedelta(hours=i))
+        _add(db, user, datetime(2026, 3, 2, tzinfo=UTC) + timedelta(hours=i))
     assert "focus-25" in ids()

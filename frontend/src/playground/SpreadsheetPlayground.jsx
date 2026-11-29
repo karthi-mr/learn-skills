@@ -12,7 +12,7 @@ import { DateNum, FUNCTIONS, GridSheet, XErr, colName, display, formatText } fro
 import { SHEET_EXAMPLES } from './sheet-examples'
 import { adjustDelete, adjustInsert, fillValue, refsIn, shiftFormula } from './sheetOps'
 import { HandoffBanner, useHandoff } from './HandoffBanner'
-import { FocusButton, FocusFrame } from './FocusView'
+import { FocusButton, FocusFrame, useFocusShortcut } from './FocusView'
 import { alertDialog, confirmDialog } from '../components/Dialog'
 
 const STORE = 'skillforge.playground.sheet'
@@ -141,6 +141,8 @@ export default function SpreadsheetPlayground({ onShareData }) {
   const [showFormulas, setShowFormulas] = useState(false)
   const [showFns, setShowFns] = useState(false)
   const [focus, setFocus] = useState(false)
+  const rootRef = useRef(null)
+  useFocusShortcut(rootRef, focus, () => setFocus((f) => !f))
   const [menu, setMenu] = useState(null)                   // right-click menu {x, y} in viewport pixels
   const [fill, setFill] = useState(null)                   // fill-handle drag target {axis, lo, hi}
   const [copied, setCopied] = useState(null)               // dashed outline after copy / cut
@@ -671,7 +673,7 @@ export default function SpreadsheetPlayground({ onShareData }) {
   )
 
   return (
-    <div className="pg-lang ss">
+    <div className="pg-lang ss" ref={rootRef}>
       <HandoffBanner info={handoff} onClose={closeHandoff} onRestore={backup ? () => { commitDoc(backup); setSel({ r: 0, c: 0 }); setAnchor(null) } : null} />
       <p className="muted small pg-note">
         A spreadsheet in your browser with {FUNCTIONS.length} Excel / Google Sheets functions — type numbers, text, dates

@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router'
 import { CornerDownLeft, Lock, Search, X, Zap } from 'lucide-react'
 import { api } from '../api'
 import { Highlight, searchTerms } from './Highlight'

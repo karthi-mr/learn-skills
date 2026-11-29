@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, NavLink, useLocation } from 'react-router-dom'
+import { Link, NavLink, useLocation } from 'react-router'
 import { BarChart3, CalendarDays, ClipboardList, Flame, LayoutDashboard, LogOut, Search, Sparkles, Library, NotebookPen, SquareTerminal } from 'lucide-react'
 import { useAuth } from '../auth'
 import { api } from '../api'

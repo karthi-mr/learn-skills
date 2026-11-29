@@ -11,7 +11,7 @@ import SplitPane from '../components/SplitPane'
 import { toHtmlFile } from '../lib/webRunner'
 import { BLANK, WEB_EXAMPLES } from './web-examples'
 import EditorSettingsButton from '../components/EditorSettings'
-import FocusView, { FocusButton } from './FocusView'
+import FocusView, { FocusButton, useFocusShortcut } from './FocusView'
 
 const STORE = 'skillforge.playground.web'
 const loadSaved = () => { try { const s = JSON.parse(localStorage.getItem(STORE) || 'null'); return s && typeof s.html === 'string' ? s : null } catch { return null } }
@@ -35,6 +35,7 @@ export default function WebPlayground({ onShareData }) {
   const [layout, setLayout] = useState('split')       // 'split' (editors left, preview right) | 'stack'
   const [focus, setFocus] = useState(false)
   const anchor = useRef(null)
+  useFocusShortcut(anchor, focus, () => setFocus((f) => !f))
 
   useEffect(() => { try { localStorage.setItem(STORE, JSON.stringify({ html, css })) } catch { /* not remembered */ } }, [html, css])
   useEffect(() => { try { localStorage.setItem(`${STORE}.device`, device) } catch { /* not remembered */ } }, [device])

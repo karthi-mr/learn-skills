@@ -3,15 +3,14 @@ Set MIGRATION_TEST_URL to an empty Postgres database to run these against Postgr
 import os
 
 import pytest
+from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 from sqlalchemy import create_engine, inspect, text
 
-from app.db import Base
-from alembic import command
-
-from app.migrate import BASELINE, alembic_config, head_revision, run_migrations
 import app.models  # noqa: F401  (register tables)
+from app.db import Base
+from app.migrate import BASELINE, alembic_config, head_revision, run_migrations
 
 
 def _reset(engine):

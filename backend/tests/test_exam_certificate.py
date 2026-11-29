@@ -1,6 +1,7 @@
 """Topic final exam (30 questions across every module) and the shareable certificate."""
 import pytest
 from fastapi import HTTPException
+from quizkit import key, refs
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
@@ -10,9 +11,8 @@ from app.content.loader import registry
 from app.db import Base
 from app.models import ProjectSkip, ProjectSubmission, QuizAttempt, User
 from app.progress import topic_progress
-from app.routers.learn import (QuizSubmission, claim_certificate, get_exam, my_certificates, my_stats,
-                               public_certificate, submit_exam)
-from quizkit import key, refs
+from app.routers.learn import QuizSubmission, claim_certificate, get_exam, my_certificates, public_certificate, submit_exam
+from app.routers.study import my_stats
 
 
 @pytest.fixture()

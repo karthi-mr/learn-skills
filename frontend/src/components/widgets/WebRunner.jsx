@@ -17,7 +17,7 @@ import SplitPane from '../SplitPane'
 import Markdown from '../Markdown'
 import { gradeWeb, parseBlock, parseCheck } from '../../lib/webRunner'
 import { OpenInPlayground } from '../../playground/HandoffBanner'
-import { useLocation } from 'react-router-dom'
+import { useLocation } from 'react-router'
 
 export function WebEditors({ html, css, onHtml, onCss, hasHtml = true, hasCss = true, minHeight = 120, onRun }) {
   const [tab, setTab] = useState(hasHtml ? 'html' : 'css')

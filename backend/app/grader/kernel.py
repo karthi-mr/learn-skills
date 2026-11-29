@@ -23,12 +23,11 @@ import subprocess
 import sys
 import threading
 import time
-from pathlib import Path
 from typing import Any
 
 from ..config import get_settings
-from .notebook import MAX_OUTPUT, MPL_CACHE, TIMEOUT
 from . import service as _service
+from .notebook import MAX_OUTPUT, MPL_CACHE, TIMEOUT
 from .service import SAMPLE_DATA, SANDBOX, SubmissionError, _cleanup, _new_tmp, _sandbox_env, _sandboxed, copy_tree
 
 settings = get_settings()

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
 import { ArrowRight, BookOpen, Clock, CheckCircle2, ChevronDown, Code2, Compass, Eye, EyeOff, FileCode2, FlaskConical, History, ListChecks, Loader2, Lock, ScrollText, ShieldCheck, SkipForward, Trophy, UploadCloud, X, XCircle } from 'lucide-react'
 import { api } from '../api'
@@ -12,7 +12,7 @@ import { Crumbs, ErrorState, Loader, Page, ProgressRing, celebrate } from '../co
 
 const GRADING_STEPS = ['Unpacking your files…', 'Inspecting your source code…', 'Running your code…', 'Firing requests & hidden tests…', 'Checking every criterion…', 'Calculating your score…']
 
-const plural = (n, word) => `${n} more failed attempt${n === 1 ? '' : 's'}`
+const plural = (n) => `${n} more failed attempt${n === 1 ? '' : 's'}`
 
 /** Extra help that grows each time the same check fails: a next step + lesson, then the exact check. */
 function HintLadder({ hint, topic, module }) {
@@ -76,7 +76,7 @@ function CriterionRow({ c, i, hint, topic, module }) {
   )
 }
 
-function Results({ r, onClose, base, topic, module, hints }) {
+function Results({ r, onClose, topic, module, hints }) {
   return (
     <motion.section className="card grade-result" initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }}>
       <div className={`grade-hero ${r.passed ? 'pass' : 'fail'}`}>
@@ -146,7 +146,7 @@ export default function ProjectPage() {
   const navigate = useNavigate()
 
   const load = () => api.project(topic, module).then(setData).catch(setError)
-  useEffect(() => { load() }, [topic, module])
+  useEffect(() => { load() }, [topic, module]) // eslint-disable-line react-hooks/exhaustive-deps -- reload when the project changes
 
   useEffect(() => {
     if (!grading) return
@@ -160,7 +160,7 @@ export default function ProjectPage() {
   const base = `/learn/${topic}/${module}`
   const st = data.status
   const isZip = data.entrypoint.includes('/')
-  const ext = ((data?.entrypoint || '').match(/\.([a-z]+)$/) || [, 'py'])[1]
+  const ext = ((data?.entrypoint || '').match(/\.([a-z]+)$/) || [null, 'py'])[1]
   const accept = isZip ? '.zip' : `.${ext},.zip`
 
   const pick = (f) => {
@@ -263,7 +263,7 @@ export default function ProjectPage() {
       ) : (
         <AnimatePresence mode="wait">
           {result ? (
-            <Results key="res" r={result} onClose={() => { setResult(null); setFile(null) }} base={base} topic={topic} module={module} hints={result.hints || data.hints} />
+            <Results key="res" r={result} onClose={() => { setResult(null); setFile(null) }} topic={topic} module={module} hints={result.hints || data.hints} />
           ) : data.web ? (
             <motion.div key="web" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
               <WebLab data={data} topic={topic} module={module} onSubmitted={(r) => {
@@ -389,7 +389,7 @@ export default function ProjectPage() {
                     <code>{path}</code>
                     <button className="btn btn-ghost btn-sm" onClick={() => download(path, content)}>Download</button>
                   </div>
-                  <CodeBlock code={content || "# (empty file)"} lang={(path.match(/\.([a-z]+)$/) || [, "text"])[1].replace(/^sh$/, "bash").replace(/^py$/, "python")} title={path} />
+                  <CodeBlock code={content || "# (empty file)"} lang={(path.match(/\.([a-z]+)$/) || [null, "text"])[1].replace(/^sh$/, "bash").replace(/^py$/, "python")} title={path} />
                 </div>
               ))}
             </>

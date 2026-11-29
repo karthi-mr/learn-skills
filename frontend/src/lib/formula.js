@@ -720,6 +720,7 @@ const FN = {
   LOWER: txt1((s) => s.toLowerCase()),
   PROPER: txt1((s) => s.toLowerCase().replace(/(^|[^a-z])([a-z])/g, (_, p, c) => p + c.toUpperCase())),
   TRIM: txt1((s) => s.trim().replace(/ {2,}/g, ' ')),
+  // eslint-disable-next-line no-control-regex -- CLEAN removes exactly these control characters
   CLEAN: txt1((s) => s.replace(/[\x00-\x1f]/g, '')),
   LEFT: (x, n) => { if (isErr(x)) return x; const k = argNum(n, 1); return isErr(k) ? k : toStr(scalar(x)).slice(0, k) },
   RIGHT: (x, n) => { if (isErr(x)) return x; const k = argNum(n, 1); return isErr(k) ? k : k === 0 ? '' : toStr(scalar(x)).slice(-k) },

@@ -88,7 +88,6 @@ export default function WebLab({ data, topic, module, onSubmitted }) {
     try {
       const all = {}
       for (const t of lab.tasks) {
-        // eslint-disable-next-line no-await-in-loop
         all[t.id] = await gradeWeb({ ...answers[t.id], checks: t.checks })
       }
       setResults(all)

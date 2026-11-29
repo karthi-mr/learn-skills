@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -55,14 +55,14 @@ class Item:
 
 
 def local_today(offset_min: int = 0, now: datetime | None = None) -> date:
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     return (now + timedelta(minutes=offset_min)).date()
 
 
 def _local_day(dt: datetime, offset_min: int) -> date:
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return (dt.astimezone(timezone.utc) + timedelta(minutes=offset_min)).date()
+        dt = dt.replace(tzinfo=UTC)
+    return (dt.astimezone(UTC) + timedelta(minutes=offset_min)).date()
 
 
 def parse_days(days: str | list[int]) -> list[int]:
