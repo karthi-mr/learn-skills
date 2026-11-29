@@ -38,7 +38,7 @@ def client(monkeypatch):
     app.dependency_overrides.clear()
 
 
-def _register(c, email="acct@example.com", password="secret123"):
+def _register(c, email="acct@example.com", password="forge-ahead-42"):
     r = c.post("/api/auth/register", json={"name": "Acct", "email": email, "password": password})
     assert r.status_code == 201
     return {"Authorization": f"Bearer {r.json()['access_token']}"}
@@ -46,10 +46,10 @@ def _register(c, email="acct@example.com", password="secret123"):
 
 def test_profile_and_password_change_signs_out_other_sessions(client):
     h1 = _register(client)
-    h2 = {"Authorization": "Bearer " + client.post("/api/auth/login", json={"email": "acct@example.com", "password": "secret123"}).json()["access_token"]}
+    h2 = {"Authorization": "Bearer " + client.post("/api/auth/login", json={"email": "acct@example.com", "password": "forge-ahead-42"}).json()["access_token"]}
     assert client.patch("/api/auth/me", json={"name": "New Name"}, headers=h1).json()["name"] == "New Name"
     assert client.post("/api/auth/password", json={"current_password": "wrong", "new_password": "another1"}, headers=h1).status_code == 400
-    r = client.post("/api/auth/password", json={"current_password": "secret123", "new_password": "another1"}, headers=h1)
+    r = client.post("/api/auth/password", json={"current_password": "forge-ahead-42", "new_password": "another1"}, headers=h1)
     assert r.status_code == 200
     fresh = {"Authorization": f"Bearer {r.json()['access_token']}"}
     assert client.get("/api/auth/me", headers=h2).status_code == 401           # the other session is signed out
@@ -84,9 +84,35 @@ def test_export_and_delete_account(client):
     assert data["profile"]["email"] == "acct@example.com" and len(data["quiz_attempts"]) == 1
     assert data["lesson_notes"][0]["note"] == "hello" and "password_hash" not in str(data)
 
-    assert client.request("DELETE", "/api/auth/me", json={"password": "secret123", "confirm": "nope"}, headers=h).status_code == 422
+    assert client.request("DELETE", "/api/auth/me", json={"password": "forge-ahead-42", "confirm": "nope"}, headers=h).status_code == 422
     assert client.request("DELETE", "/api/auth/me", json={"password": "bad", "confirm": "DELETE"}, headers=h).status_code == 400
-    assert client.request("DELETE", "/api/auth/me", json={"password": "secret123", "confirm": "DELETE"}, headers=h).status_code == 204
+    assert client.request("DELETE", "/api/auth/me", json={"password": "forge-ahead-42", "confirm": "DELETE"}, headers=h).status_code == 204
     with client.Session() as s:
         assert s.query(User).count() == 0 and s.query(QuizAttempt).count() == 0 and s.query(LessonNote).count() == 0
     assert client.get("/api/auth/me", headers=h).status_code == 401
+
+
+def test_new_passwords_must_be_strong_enough(client):
+    def reg(pw, email="weak@example.com"):
+        return client.post("/api/auth/register", json={"name": "W", "email": email, "password": pw})
+    for weak, why in [("short1", "at least 8"), ("123456789", "too common"), ("Password1", "too common"), ("aaaaaaaaaa", "repeat"),
+                      ("weakling", None), ("weakling1", None)]:
+        r = reg(weak, "weakling@example.com")
+        assert r.status_code == 422, weak
+        if why:
+            assert why in r.json()["detail"][0]["msg"], (weak, r.json())
+    assert "email" in reg("weakling@example.com", "weakling@example.com").json()["detail"][0]["msg"]
+    h = _register(client, "strong@example.com")
+    r = client.post("/api/auth/password", json={"current_password": "forge-ahead-42", "new_password": "qwerty123"}, headers=h)
+    assert r.status_code == 422
+    r = client.post("/api/auth/password", json={"current_password": "forge-ahead-42", "new_password": "strong2024"}, headers=h)
+    assert r.status_code == 400 and "email" in r.json()["detail"]
+
+
+def test_password_rules():
+    from app.passwords import password_problem, same_as_email
+    assert password_problem("correct horse battery") is None
+    assert password_problem("Tr0ub4dor&3") is None
+    assert "8" in password_problem("abc12")
+    assert password_problem("PASSWORD") is not None             # case doesn't matter
+    assert same_as_email("Asha2024", "asha@example.com") and not same_as_email("ashaiscool", "asha@example.com")

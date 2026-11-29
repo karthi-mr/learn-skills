@@ -12,6 +12,7 @@ import { DateNum, FUNCTIONS, GridSheet, XErr, colName, display, formatText } fro
 import { SHEET_EXAMPLES } from './sheet-examples'
 import { adjustDelete, adjustInsert, fillValue, refsIn, shiftFormula } from './sheetOps'
 import { HandoffBanner, useHandoff } from './HandoffBanner'
+import { FocusButton, FocusFrame } from './FocusView'
 import { alertDialog, confirmDialog } from '../components/Dialog'
 
 const STORE = 'skillforge.playground.sheet'
@@ -139,6 +140,7 @@ export default function SpreadsheetPlayground({ onShareData }) {
   const [draft, setDraft] = useState('')
   const [showFormulas, setShowFormulas] = useState(false)
   const [showFns, setShowFns] = useState(false)
+  const [focus, setFocus] = useState(false)
   const [menu, setMenu] = useState(null)                   // right-click menu {x, y} in viewport pixels
   const [fill, setFill] = useState(null)                   // fill-handle drag target {axis, lo, hi}
   const [copied, setCopied] = useState(null)               // dashed outline after copy / cut
@@ -681,6 +683,8 @@ export default function SpreadsheetPlayground({ onShareData }) {
         {SHEET_EXAMPLES.map((ex) => <button key={ex.id} type="button" className="chip-btn" onClick={() => loadExample(ex)}>{ex.label}</button>)}
       </div>
 
+      {focus && <div className="pgf-placeholder card pgf-slot-note"><span className="muted">The spreadsheet is in focus view.</span><button type="button" className="btn btn-ghost btn-sm" onClick={() => setFocus(false)}>Leave focus view</button></div>}
+      <FocusFrame focus={focus} onClose={() => setFocus(false)} label="Spreadsheet focus view" kind="sheet" title="Spreadsheet" scroll={false}>
       <div className="ss-frame">
         <div className="ss-toolbar">
           <button type="button" className="icon-btn" onClick={undo} disabled={!past.current.length} title="Undo (⌘/Ctrl + Z)" aria-label="Undo"><Undo2 size={15} /></button>
@@ -707,6 +711,7 @@ export default function SpreadsheetPlayground({ onShareData }) {
           <input ref={fileInput} type="file" accept=".csv,.tsv,.txt,text/csv" hidden onChange={(e) => { importCsv(e.target.files?.[0]); e.target.value = '' }} />
           <button type="button" className="icon-btn" onClick={exportCsv} title="Download the values as CSV" aria-label="Download as CSV"><Download size={15} /></button>
           <button type="button" className="icon-btn" onClick={async () => { if (await confirmDialog({ title: 'Clear the whole sheet?', message: 'Every cell, format and column width is removed. Undo (⌘/Ctrl + Z) brings it back.', confirmLabel: 'Clear sheet', danger: true })) { commitDoc(sized({}, MIN_ROWS, MIN_COLS)); setSel({ r: 0, c: 0 }); setAnchor(null) } }} title="Clear the sheet" aria-label="Clear the sheet"><Trash2 size={15} /></button>
+          <FocusButton on={focus} onToggle={() => setFocus((f) => !f)} escLeaves={false} />
         </div>
 
         {showFns && (
@@ -858,6 +863,7 @@ export default function SpreadsheetPlayground({ onShareData }) {
           )}
         </div>
       </div>
+      </FocusFrame>
       <details className="ss-tips muted small">
         <summary><Plus size={12} /> Shortcuts &amp; tips</summary>
         <ul>

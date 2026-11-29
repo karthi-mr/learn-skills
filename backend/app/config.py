@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     sandbox_tmp: Path = Path("/tmp/skillforge-runs")
     sandbox_max_procs: int = 256                  # per sandbox user, across all concurrent runs
     sandbox_max_file_bytes: int = 100 * 1024 * 1024
+    sandbox_max_memory_bytes: int = 1024 * 1024 * 1024   # heap per process (RLIMIT_DATA), so one run can't starve the server
+    sandbox_require_no_network: bool = False      # true in docker-compose: refuse code runs if the sandbox can reach the network
     # Notebook playground kernels: one live Python process per open notebook, closed when idle
     notebook_kernels_max: int = 8                 # across all users (each holds pandas/matplotlib in memory)
     notebook_kernel_idle_seconds: int = 600

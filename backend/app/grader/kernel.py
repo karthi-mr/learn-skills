@@ -28,7 +28,8 @@ from typing import Any
 
 from ..config import get_settings
 from .notebook import MAX_OUTPUT, MPL_CACHE, TIMEOUT
-from .service import SAMPLE_DATA, SANDBOX, SANDBOX_BROKEN, SubmissionError, _cleanup, _new_tmp, _sandbox_env, _sandboxed, copy_tree
+from . import service as _service
+from .service import SAMPLE_DATA, SANDBOX, SubmissionError, _cleanup, _new_tmp, _sandbox_env, _sandboxed, copy_tree
 
 settings = get_settings()
 
@@ -259,8 +260,8 @@ def _kill_group(pid: int) -> None:
 
 class Kernel:
     def __init__(self, key: tuple[int, str]) -> None:
-        if SANDBOX_BROKEN:
-            raise SubmissionError("Code execution is disabled on this server: " + SANDBOX_BROKEN)
+        if _service.SANDBOX_BROKEN:        # read live: the start-up self-check sets it after this module is imported
+            raise SubmissionError("Code execution is disabled on this server: " + _service.SANDBOX_BROKEN)
         self.key = key
         self.id = secrets.token_hex(8)
         self.marker = "\x1e" + secrets.token_hex(12) + "\x1f"

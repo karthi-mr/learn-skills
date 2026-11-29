@@ -1,7 +1,7 @@
 // The Playground docked beside lessons: open it from a lesson ("Playground" button, or any "Open in Playground"),
 // keep reading on the left while you experiment on the right. It stays open — with your code — as you move between
 // lessons, can be resized by dragging its left edge, and is hidden during quizzes, module tests and exams.
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { Maximize2, SquareTerminal, X } from 'lucide-react'
 import { useAuth } from '../auth'
@@ -30,6 +30,12 @@ export function SidePlaygroundProvider({ children }) {
   const width = Math.min(cfg.width, maxWidth())
 
   useEffect(() => { try { localStorage.setItem(STORE, JSON.stringify(cfg)) } catch { /* not remembered */ } }, [cfg])
+  // Moving to another lesson, module or topic closes the panel (a jump to a heading on the same page doesn't)
+  const lastPath = useRef(pathname)
+  useEffect(() => {
+    if (lastPath.current !== pathname) setCfg((c) => (c.open ? { ...c, open: false } : c))
+    lastPath.current = pathname
+  }, [pathname])
   useEffect(() => {
     document.body.classList.toggle('side-pg-open', visible)
     document.documentElement.style.setProperty('--side-w', `${width}px`)

@@ -4,13 +4,15 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordRequestForm
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, model_validator
+from pydantic_core import PydanticCustomError
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from .. import mailer
 from ..config import get_settings
 from ..db import get_db
+from ..passwords import NewPassword, same_as_email
 from ..ratelimit import client_ip, limiter
 from ..models import (Certificate, FlashcardReview, FocusSession, LessonNote, ProblemProgress, ProjectSkip, ProjectSubmission, QuizAttempt, SharedPlayground, PlaygroundNotebook, StudyPlan, TopicPin,
                       TopicViewMode, User)
@@ -31,7 +33,13 @@ def _check_login_rate(request: Request, email: str) -> None:
 class RegisterIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     email: EmailStr
-    password: str = Field(min_length=6, max_length=128)
+    password: NewPassword
+
+    @model_validator(mode="after")
+    def _not_the_email(self) -> "RegisterIn":
+        if same_as_email(self.password, self.email):
+            raise PydanticCustomError("weak_password", "Don't use your email as your password")
+        return self
 
 
 class LoginIn(BaseModel):
@@ -97,7 +105,6 @@ def me(user: Annotated[User, Depends(get_current_user)]):
 # ---------------------------------------------------------------- account self-service
 CurrentUser = Annotated[User, Depends(get_current_user)]
 DB = Annotated[Session, Depends(get_db)]
-PASSWORD = Field(min_length=6, max_length=128)
 
 
 class ProfileIn(BaseModel):
@@ -113,7 +120,7 @@ def update_profile(body: ProfileIn, user: CurrentUser, db: DB):
 
 class PasswordChangeIn(BaseModel):
     current_password: str = Field(max_length=128)
-    new_password: str = PASSWORD
+    new_password: NewPassword
 
 
 @router.post("/password", response_model=TokenOut)
@@ -122,6 +129,8 @@ def change_password(body: PasswordChangeIn, request: Request, user: CurrentUser,
     limiter.hit(f"password-change:{user.id}", settings.login_attempts_per_account, LOGIN_WINDOW)
     if not verify_password(body.current_password, user.password_hash):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Your current password is incorrect")
+    if same_as_email(body.new_password, user.email):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Don't use your email as your password")
     if body.new_password == body.current_password:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Choose a password different from the current one")
     user.password_hash = hash_password(body.new_password)
@@ -164,7 +173,7 @@ def forgot_password(body: ForgotIn, request: Request, background: BackgroundTask
 
 class ResetIn(BaseModel):
     token: str = Field(max_length=2000)
-    new_password: str = PASSWORD
+    new_password: NewPassword
 
 
 @router.post("/reset", response_model=TokenOut)

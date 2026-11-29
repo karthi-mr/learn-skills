@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import CodeEditor from '../components/CodeEditor'
 import { ChevronDown, ChevronRight, Database, History, KeyRound, Loader2, Play, RotateCcw, Sparkles, Table2 } from 'lucide-react'
 import { ResultList, useSessionState } from '../components/widgets/SqlRunner'
@@ -6,6 +6,7 @@ import { DATASETS } from '../lib/sqlDatasets'
 import { SqlSession } from '../lib/sqlClient'
 import { HandoffBanner, useHandoff } from '../playground/HandoffBanner'
 import EditorSettingsButton from '../components/EditorSettings'
+import FocusView, { FocusButton } from '../playground/FocusView'
 
 const STORE = 'skillforge.sqlPlayground'
 const load = () => { try { return JSON.parse(localStorage.getItem(STORE)) || {} } catch { return {} } }
@@ -109,6 +110,9 @@ export default function SqlPlayground({ onShareData }) {
     return out
   }, [columns])
   const [running, setRunning] = useState(false)
+  const [focus, setFocus] = useState(false)
+  const anchor = useRef(null)
+  const [showTables, setShowTables] = useState(true)
 
   useEffect(() => () => session.stop(), [session])
   useEffect(() => { save({ dataset, code, history }) }, [dataset, code, history])
@@ -138,8 +142,60 @@ export default function SqlPlayground({ onShareData }) {
     refreshSchema(ds)
   }
 
+  const runButton = <button className="btn btn-run" onClick={run} disabled={running}>{running ? <Loader2 size={16} className="spin" /> : <Play size={16} />} Run</button>
+  const status = running
+    ? <span className="muted small">{state === 'starting' ? 'Starting PostgreSQL in your browser…' : 'Running…'}</span>
+    : out && <span className={`status ${out.error ? 's-bad' : 's-good'}`}>{out.error ? '✗ error' : '✓ done'} · {out.ms ?? 0} ms</span>
+  const editor = (
+    <CodeEditor value={code} onChange={setCode} lang="sql" tabSize={2} onRun={run} schema={schema} minHeight={200}
+      placeholder="SELECT * FROM customers;" label="SQL editor" />
+  )
+
+  if (focus) {
+    return (
+      <div className="sql-playground-page" ref={anchor}>
+        <div className="pgf-placeholder card">
+          <span className="muted">Focus view is on.</span>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setFocus(false)}>Leave focus view</button>
+        </div>
+        <FocusView anchor={anchor} onClose={() => setFocus(false)} label="SQL focus view" kind="sql" defaultShare={0.4}
+          head={(
+            <>
+              <span className="pg-badge"><Database size={14} /> query.sql</span>
+              {runButton}
+              <span className="pgf-status">{status}</span>
+              <span className="grow" />
+              <span className="muted small pgf-hint">⌘/Ctrl + Enter runs · Esc leaves</span>
+              <button type="button" className={`btn btn-ghost btn-xs ${showTables ? 'on' : ''}`} onClick={() => setShowTables((v) => !v)} aria-pressed={showTables}
+                title="Show the tables and their columns next to the editor"><Table2 size={13} /> Tables</button>
+              <select className="sqlpg-select" value={dataset} onChange={(e) => { setDataset(e.target.value); reset(e.target.value) }} aria-label="Dataset">
+                {Object.entries(DATASETS).map(([k, d]) => <option key={k} value={k}>{d.label}</option>)}
+              </select>
+              <EditorSettingsButton compact />
+              <FocusButton on onToggle={() => setFocus(false)} />
+            </>
+          )}
+          editor={editor}
+          aside={showTables ? (
+            <>
+              <h3><Table2 size={13} /> Tables</h3>
+              <SchemaTree columns={columns} onPick={setCode} />
+            </>
+          ) : null}
+          dock={(
+            <section className="pgf-pane pgf-out" aria-label="Results">
+              <div className="pgf-label"><Table2 size={13} /> Results</div>
+              <div className="pgf-scroll">
+                {out ? <ResultList out={out} /> : <p className="muted small pgf-empty">{running ? 'Running…' : 'Run a query (⌘/Ctrl + Enter) to see the results here.'}</p>}
+              </div>
+            </section>
+          )} />
+      </div>
+    )
+  }
+
   return (
-    <div className="sql-playground-page">
+    <div className="sql-playground-page" ref={anchor}>
       <HandoffBanner info={handoff} onClose={close} onRestore={backup?.code && backup.code !== handoff?.payload.code ? () => { setCode(backup.code); setOut(null) } : null} />
       <div className="sqlpg-head">
         <div>
@@ -175,15 +231,13 @@ export default function SqlPlayground({ onShareData }) {
               <span className="pg-badge">query.sql</span>
               <span className="muted small grow">PostgreSQL running in your browser</span>
               <EditorSettingsButton compact />
+              <FocusButton on={false} onToggle={() => setFocus(true)} />
             </div>
-            <div className="pg-editor sqlpg-editor">
-              <CodeEditor value={code} onChange={setCode} lang="sql" tabSize={2} onRun={run} schema={schema} minHeight={200}
-                placeholder="SELECT * FROM customers;" label="SQL editor" />
-            </div>
+            <div className="pg-editor sqlpg-editor">{editor}</div>
             <div className="pyrun-bar">
-              <button className="btn btn-run" onClick={run} disabled={running}>{running ? <Loader2 size={16} className="spin" /> : <Play size={16} />} Run</button>
-              <span className="muted small">{running ? (state === 'starting' ? 'Starting PostgreSQL in your browser…' : 'Running…') : '⌘/Ctrl + Enter · statements run one by one, like psql'}</span>
-              {!running && out && <span className={`status ${out.error ? 's-bad' : 's-good'}`}>{out.error ? '✗ error' : '✓ done'} · {out.ms ?? 0} ms</span>}
+              {runButton}
+              {running ? status : <span className="muted small">⌘/Ctrl + Enter · statements run one by one, like psql</span>}
+              {!running && status}
             </div>
             <ResultList out={out} />
           </div>

@@ -18,6 +18,7 @@ tsc     – strict TypeScript type-check of the submission (`files:` optional li
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -46,8 +47,9 @@ class SubmissionError(ValueError):
 # Sandbox: in the Docker image, learner code runs as a separate unprivileged user (SANDBOX_UID)
 # so it can't read the API server's secrets (/proc/<pid>/environ), modify the app, or signal the
 # server. The server keeps only CAP_SETUID/CAP_SETGID (see the Dockerfile) and uses `setpriv` to
-# switch user and drop every capability; `prlimit` caps processes/file sizes and `timeout` kills
+# switch user and drop every capability; `prlimit` caps processes, file sizes and heap memory, and `timeout` kills
 # the whole process group. Without SANDBOX_UID (local development) code runs as the current user.
+log = logging.getLogger("skillforge.sandbox")
 SANDBOX = settings.sandbox_uid is not None
 if SANDBOX:
     os.umask(0)  # files created for a run must be usable — and removable — by both users
@@ -70,7 +72,8 @@ def _sandboxed(cmd: list[str], timeout: float) -> list[str]:
     return [
         "setpriv", f"--reuid={settings.sandbox_uid}", f"--regid={settings.sandbox_gid}", "--clear-groups",
         "--inh-caps=-all", "--ambient-caps=-all", "--",
-        "prlimit", f"--nproc={settings.sandbox_max_procs}", f"--fsize={settings.sandbox_max_file_bytes}", "--core=0", "--",
+        "prlimit", f"--nproc={settings.sandbox_max_procs}", f"--fsize={settings.sandbox_max_file_bytes}",
+        f"--data={settings.sandbox_max_memory_bytes}", "--core=0", "--",
         "timeout", "--kill-after=2", str(int(timeout)), *cmd,
     ]
 
@@ -144,8 +147,25 @@ def _probe_sandbox() -> str:
         raise RuntimeError(f"code sandbox is not working: {probe.stdout!r} {probe.stderr!r}")
     if any(int(value, 16) for value in words[2::2]):
         raise RuntimeError(f"code sandbox still has capabilities: {probe.stdout!r}")
-    return f"enabled (uid {settings.sandbox_uid}, no capabilities)"
+    network = _probe_sandbox_network()
+    if network != "no network" and settings.sandbox_require_no_network:
+        raise RuntimeError(f"code sandbox can reach the network ({network}) — is the NET_ADMIN capability granted?")
+    if network != "no network":
+        log.warning("code sandbox: learner code can reach the network (%s)", network)
+    return f"enabled (uid {settings.sandbox_uid}, no capabilities, {network})"
 
+
+def _probe_sandbox_network() -> str:
+    """Check that learner code can't send anything over the network. The firewall (sandbox-firewall.sh) drops
+    the sandbox user's non-TCP packets, so sending a UDP datagram fails at once with "Operation not permitted";
+    if it goes out, the firewall isn't there. 192.0.2.1 is a reserved test address (nothing listens there)."""
+    code = ("import socket\ns = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+            "try:\n    s.sendto(b'probe', ('192.0.2.1', 9)); print('open')\n"
+            "except PermissionError:\n    print('blocked')\n"
+            "except OSError as e:\n    print(type(e).__name__)")
+    probe = _run([sys.executable, "-I", "-c", code], timeout=10)
+    result = probe.stdout.strip()
+    return "no network" if result == "blocked" else f"network reachable ({result or probe.stderr.strip()[:80]})"
 
 def _safe_extract(zip_bytes: bytes, dest: Path) -> None:
     import io
@@ -247,6 +267,11 @@ def _sandbox_env(home: Path) -> dict[str, str]:
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONUNBUFFERED": "1",
         "LANG": "C.UTF-8",
+        # Maths libraries (numpy/scipy/sklearn) start one thread — and reserve a buffer — per CPU core;
+        # on a big machine that alone exceeds the sandbox's memory cap. Two threads is plenty for lessons.
+        "OPENBLAS_NUM_THREADS": "2",
+        "OMP_NUM_THREADS": "2",
+        "MKL_NUM_THREADS": "2",
     }
 
 

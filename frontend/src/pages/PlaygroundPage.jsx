@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import CodeEditor from '../components/CodeEditor'
 import { motion } from 'framer-motion'
-import { Globe, Atom, CheckCircle2, FileSpreadsheet, GitBranch, ChevronDown, ChevronRight, Code2, Database, FileCode2, Keyboard, Loader2, NotebookPen, Play, RotateCcw, SquareTerminal, Terminal, XCircle } from 'lucide-react'
+import { Globe, Atom, CheckCircle2, FileSpreadsheet, FolderTree, GitBranch, ChevronDown, ChevronRight, Code2, Database, FileCode2, Keyboard, Loader2, NotebookPen, Play, RotateCcw, SquareTerminal, Terminal, XCircle } from 'lucide-react'
 import { api } from '../api'
 import { Page } from '../components/ui'
 import SqlPlayground from './SqlPlaygroundPage'
@@ -16,6 +16,7 @@ import ReactPlayground from '../playground/ReactPlayground'
 import SpreadsheetPlayground from '../playground/SpreadsheetPlayground'
 import GitPlayground from '../playground/GitPlayground'
 import WebPlayground from '../playground/WebPlayground'
+import FocusView, { FocusButton } from '../playground/FocusView'
 
 export const LANGS = {
   python: {
@@ -87,6 +88,9 @@ function CodePlayground({ lang, onShareData }) {
   const [showInput, setShowInput] = useState(Boolean(saved?.stdin))
   const [out, setOut] = useState(null)
   const [running, setRunning] = useState(false)
+  const [focus, setFocus] = useState(false)
+  const anchor = useRef(null)
+  const [showFiles, setShowFiles] = useState(true)
 
   useEffect(() => { save(lang, { code, stdin }) }, [lang, code, stdin])
   useEffect(() => { onShareData?.(() => ({ code, stdin })) })
@@ -112,8 +116,85 @@ function CodePlayground({ lang, onShareData }) {
   const ok = out && out.exit_code === 0
   const typeErrors = out?.type_errors || []
   const canRestore = backup?.code != null && backup.code !== handoff?.payload.code
+  const reset = () => { setCode(cfg.examples[0][1]); setStdin(''); setOut(null) }
+  const stdinPlaceholder = lang === 'python' ? 'Text your program reads with input(), one value per line' : lang === 'bash' ? 'Text your script reads with read or cat' : 'Text your program reads from standard input'
+  const status = (
+    <>
+      {running && <span className="muted small">Running in the sandbox…</span>}
+      {!running && out && (
+        <span className={`status ${ok ? 's-good' : 's-bad'}`}>{ok ? '✓ finished' : `✗ exit code ${out.exit_code}`} · {out.duration_ms} ms</span>
+      )}
+      {!running && out && lang === 'typescript' && (
+        <span className={`status ${typeErrors.length ? 's-bad' : 's-good'}`}>{typeErrors.length ? `${typeErrors.length} type error${typeErrors.length === 1 ? '' : 's'}` : 'tsc --strict ✓'}</span>
+      )}
+    </>
+  )
+  const output = out && (
+    <>
+      {lang === 'typescript' && typeErrors.length > 0 && (
+        <div className="ts-check bad">
+          <div className="ts-check-head"><XCircle size={15} /> Type checker found {typeErrors.length} error{typeErrors.length === 1 ? '' : 's'} <span className="muted small">(the code still ran — types are erased at runtime)</span></div>
+          {typeErrors.map((e, i) => <div key={i} className="ts-error"><code>line {e.line}:{e.col}</code> <code className="ts-code">{e.code}</code> <span>{e.message}</span></div>)}
+        </div>
+      )}
+      {lang === 'typescript' && typeErrors.length === 0 && <div className="ts-check ok"><div className="ts-check-head"><CheckCircle2 size={15} /> Type check passed (tsc --strict)</div></div>}
+      {out.stdout && <pre className="out">{out.stdout}</pre>}
+      {out.stderr && <pre className="err">{out.stderr}</pre>}
+      {!out.stdout && !out.stderr && <pre className="out muted">(no output — try {lang === 'python' ? 'print()' : lang === 'bash' ? 'echo' : 'console.log()'})</pre>}
+    </>
+  )
+  const runButton = <button className="btn btn-run" onClick={run} disabled={running}>{running ? <Loader2 size={16} className="spin" /> : <Play size={16} />} Run</button>
+
+  if (focus) {
+    return (
+      <div className="pg-lang" ref={anchor}>
+        <div className="pgf-placeholder card">
+          <span className="muted">Focus view is on.</span>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setFocus(false)}>Leave focus view</button>
+        </div>
+        <FocusView anchor={anchor} onClose={() => setFocus(false)} label={`${cfg.label} focus view`}
+          head={(
+            <>
+              <span className="pg-badge"><cfg.icon size={14} /> {cfg.file}</span>
+              {runButton}
+              <span className="pgf-status">{status}</span>
+              <span className="grow" />
+              <span className="muted small pgf-hint">⌘/Ctrl + Enter runs · Esc leaves</span>
+              {cfg.files && (
+                <button type="button" className={`btn btn-ghost btn-xs ${showFiles ? 'on' : ''}`} onClick={() => setShowFiles((v) => !v)} aria-pressed={showFiles}
+                  title="Show the practice files next to the editor"><FolderTree size={13} /> Files</button>
+              )}
+              <button type="button" className={`btn btn-ghost btn-xs ${showInput ? 'on' : ''}`} onClick={() => setShowInput((v) => !v)} aria-pressed={showInput}
+                title="Show the program input (stdin) next to the output"><Keyboard size={13} /> Input{stdin ? ` · ${stdin.split('\n').length}` : ''}</button>
+              <button className="icon-btn" onClick={reset} title="Reset to the first example" aria-label="Reset to the first example"><RotateCcw size={15} /></button>
+              <EditorSettingsButton compact />
+              <FocusButton on onToggle={() => setFocus(false)} />
+            </>
+          )}
+          editor={<CodeEditor value={code} onChange={setCode} lang={lang === 'bash' ? 'bash' : lang} tabSize={cfg.tab} onRun={run} minHeight={120} label={`${cfg.label} code`} />}
+          aside={cfg.files && showFiles ? <PracticeFiles onInsert={(cmd) => setCode((c) => `${c.replace(/\s*$/, '')}${c.trim() ? '\n' : ''}${cmd}\n`)} /> : null}
+          dock={(
+            <>
+              <section className="pgf-pane pgf-out" aria-label="Output">
+                <div className="pgf-label"><Terminal size={13} /> Output</div>
+                <div className="pgf-scroll pyrun-out">
+                  {output || <p className="muted small pgf-empty">{running ? 'Running…' : 'Run your code (⌘/Ctrl + Enter) to see the output here.'}</p>}
+                </div>
+              </section>
+              {showInput && (
+                <section className="pgf-pane pgf-in" aria-label="Program input">
+                  <div className="pgf-label"><Keyboard size={13} /> Input (stdin)</div>
+                  <textarea className="pg-stdin" value={stdin} onChange={(e) => setStdin(e.target.value)} spellCheck={false} placeholder={stdinPlaceholder} />
+                </section>
+              )}
+            </>
+          )} />
+      </div>
+    )
+  }
+
   return (
-    <div className="pg-lang">
+    <div className="pg-lang" ref={anchor}>
       <HandoffBanner info={handoff} onClose={close} onRestore={canRestore ? () => { setCode(backup.code); setStdin(backup.stdin || ''); setOut(null) } : null} />
       <p className="muted small pg-note">{cfg.note}</p>
       <div className="pg-examples">
@@ -125,8 +206,9 @@ function CodePlayground({ lang, onShareData }) {
         <div className="pg-head">
           <span className="pg-badge"><cfg.icon size={14} /> {cfg.file}</span>
           <span className="muted small">⌘/Ctrl + Enter to run · your code is saved in this browser</span>
-          <button className="icon-btn" onClick={() => { setCode(cfg.examples[0][1]); setStdin(''); setOut(null) }} title="Reset to the first example" aria-label="Reset to the first example"><RotateCcw size={16} /></button>
+          <button className="icon-btn" onClick={reset} title="Reset to the first example" aria-label="Reset to the first example"><RotateCcw size={16} /></button>
           <EditorSettingsButton compact />
+          <FocusButton on={false} onToggle={() => setFocus(true)} />
         </div>
         <div className="pg-editor">
           <CodeEditor value={code} onChange={setCode} lang={lang === 'bash' ? 'bash' : lang} tabSize={cfg.tab} onRun={run} minHeight={260} label={`${cfg.label} code`} />
@@ -135,31 +217,15 @@ function CodePlayground({ lang, onShareData }) {
           {showInput ? <ChevronDown size={14} /> : <ChevronRight size={14} />} <Keyboard size={14} /> Program input (stdin){stdin ? ` · ${stdin.split('\n').length} line${stdin.split('\n').length === 1 ? '' : 's'}` : ''}
         </button>
         {showInput && (
-          <textarea className="pg-stdin" value={stdin} onChange={(e) => setStdin(e.target.value)} rows={3} spellCheck={false}
-            placeholder={lang === 'python' ? 'Text your program reads with input(), one value per line' : lang === 'bash' ? 'Text your script reads with read or cat' : 'Text your program reads from standard input'} />
+          <textarea className="pg-stdin" value={stdin} onChange={(e) => setStdin(e.target.value)} rows={3} spellCheck={false} placeholder={stdinPlaceholder} />
         )}
         <div className="pyrun-bar">
-          <button className="btn btn-run" onClick={run} disabled={running}>{running ? <Loader2 size={16} className="spin" /> : <Play size={16} />} Run</button>
-          {running && <span className="muted small">Running in the sandbox…</span>}
-          {!running && out && (
-            <span className={`status ${ok ? 's-good' : 's-bad'}`}>{ok ? '✓ finished' : `✗ exit code ${out.exit_code}`} · {out.duration_ms} ms</span>
-          )}
-          {!running && out && lang === 'typescript' && (
-            <span className={`status ${typeErrors.length ? 's-bad' : 's-good'}`}>{typeErrors.length ? `${typeErrors.length} type error${typeErrors.length === 1 ? '' : 's'}` : 'tsc --strict ✓'}</span>
-          )}
+          {runButton}
+          {status}
         </div>
         {out && (
           <motion.div className="pyrun-out" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }}>
-            {lang === 'typescript' && typeErrors.length > 0 && (
-              <div className="ts-check bad">
-                <div className="ts-check-head"><XCircle size={15} /> Type checker found {typeErrors.length} error{typeErrors.length === 1 ? '' : 's'} <span className="muted small">(the code still ran — types are erased at runtime)</span></div>
-                {typeErrors.map((e, i) => <div key={i} className="ts-error"><code>line {e.line}:{e.col}</code> <code className="ts-code">{e.code}</code> <span>{e.message}</span></div>)}
-              </div>
-            )}
-            {lang === 'typescript' && typeErrors.length === 0 && <div className="ts-check ok"><div className="ts-check-head"><CheckCircle2 size={15} /> Type check passed (tsc --strict)</div></div>}
-            {out.stdout && <pre className="out">{out.stdout}</pre>}
-            {out.stderr && <pre className="err">{out.stderr}</pre>}
-            {!out.stdout && !out.stderr && <pre className="out muted">(no output — try {lang === 'python' ? 'print()' : lang === 'bash' ? 'echo' : 'console.log()'})</pre>}
+            {output}
           </motion.div>
         )}
       </div>

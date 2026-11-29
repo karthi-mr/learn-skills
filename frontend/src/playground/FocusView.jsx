@@ -1,0 +1,139 @@
+// Focus view for the playgrounds. Two shapes:
+//  • FocusView — code playgrounds: the editor takes the whole window (or the whole side panel when the playground
+//    is open beside a lesson), with a small, resizable dock at the bottom for output / input / preview.
+//  • FocusFrame — the notebook and the spreadsheet: their existing element is moved into the focus layer as it is,
+//    so cells, outputs, the kernel and undo history all survive (React never re-creates it).
+// Both are drawn through a portal so page animations and scroll containers can't clip or offset them.
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { Maximize2, Minimize2 } from 'lucide-react'
+
+// Dock height as a share of the focus view (0.15 – 0.75), remembered per kind of playground
+const MIN_SHARE = 0.15
+const MAX_SHARE = 0.75
+const dockKey = (kind) => `skillforge.focusDock.${kind}`
+const readDock = (kind, fallback) => {
+  try { const v = Number(localStorage.getItem(dockKey(kind))); return v >= MIN_SHARE && v <= MAX_SHARE ? v : fallback } catch { return fallback }
+}
+const clamp = (v) => Math.min(MAX_SHARE, Math.max(MIN_SHARE, v))
+
+/** The button that turns focus view on and off. */
+export function FocusButton({ on, onToggle, escLeaves = true }) {
+  return (
+    <button type="button" className={`icon-btn pgf-toggle ${on ? 'on' : ''}`} onClick={onToggle} aria-pressed={on}
+      title={on ? `Leave focus view${escLeaves ? ' (Esc)' : ''}` : 'Focus view — fill the screen (or the side panel)'}
+      aria-label={on ? 'Leave focus view' : 'Focus view'}>
+      {on ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+    </button>
+  )
+}
+
+/** Where the focus layer goes (the side panel the playground sits in, or the whole window), page-scroll lock and Esc. */
+function useFocusLayer(anchor, active, onClose, escLeaves) {
+  const [host, setHost] = useState(null)
+  useEffect(() => { setHost(active ? anchor.current?.closest('.side-pg') || document.body : null) }, [anchor, active])
+  const full = host === document.body
+
+  useEffect(() => {                                // full window: no page scrolling underneath
+    if (!full) return undefined
+    document.body.classList.add('pgf-open')
+    return () => document.body.classList.remove('pgf-open')
+  }, [full])
+
+  useEffect(() => {                                // Esc leaves — unless it's closing something smaller first
+    if (!active || !escLeaves) return undefined
+    const key = (e) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      if (document.querySelector('.cm-tooltip-autocomplete, .es-panel, .dlg-overlay')) return
+      onClose()
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [active, escLeaves, onClose])
+
+  return { host, full }
+}
+
+/**
+ * Code playgrounds. `anchor` is an element inside the playground: if it sits in the side panel the layer fills that
+ * panel, otherwise the whole window. `head` is the top bar, `editor` the editor area, `aside` an optional list on the
+ * editor's left (practice files, tables), `dock` the bottom area (output / input / preview).
+ */
+export default function FocusView({ anchor, onClose, head, editor, aside, dock, label = 'Focus view', kind = 'code', defaultShare = 0.3 }) {
+  const { host, full } = useFocusLayer(anchor, true, onClose, true)
+  const [share, setShare] = useState(() => readDock(kind, defaultShare))
+  const box = useRef(null)
+
+  useEffect(() => { try { localStorage.setItem(dockKey(kind), String(share)) } catch { /* not remembered */ } }, [kind, share])
+
+  const drag = (e) => {                            // drag the divider to resize the dock
+    e.preventDefault()
+    const rect = box.current.getBoundingClientRect()
+    const move = (ev) => setShare(clamp((rect.bottom - ev.clientY) / rect.height))
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); document.body.classList.remove('pgf-resizing') }
+    document.body.classList.add('pgf-resizing')
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
+  const nudge = (e) => {                           // keyboard: ↑ / ↓ on the divider
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault()
+      setShare((s) => clamp(s + (e.key === 'ArrowUp' ? 0.05 : -0.05)))
+    }
+  }
+
+  if (!host) return null
+  return createPortal(
+    <div ref={box} className={`pgf pgf-${kind} ${full ? 'pgf-full' : 'pgf-side'}`} role="dialog" aria-label={label}>
+      <div className="pgf-head">{head}</div>
+      <div className="pgf-editor">
+        {aside && <aside className="pgf-aside">{aside}</aside>}
+        <div className="pgf-main">{editor}</div>
+      </div>
+      <div className="pgf-divider" role="separator" aria-orientation="horizontal" aria-label="Resize the output area" tabIndex={0}
+        aria-valuenow={Math.round(share * 100)} aria-valuemin={MIN_SHARE * 100} aria-valuemax={MAX_SHARE * 100} onPointerDown={drag} onKeyDown={nudge} />
+      <div className="pgf-dock" style={{ height: `${share * 100}%` }}>{dock}</div>
+    </div>,
+    host,
+  )
+}
+
+/**
+ * Notebook / spreadsheet. Renders `children` once, into a detached element that sits inline normally and is moved
+ * into the focus layer while `focus` is on. Esc belongs to the notebook (command mode) and the sheet (cancel an
+ * edit), so here only the button leaves focus view.
+ */
+export function FocusFrame({ focus, onClose, label, kind, title, scroll = true, children }) {
+  const slot = useRef(null)
+  const body = useRef(null)
+  const [node] = useState(() => { const d = document.createElement('div'); d.className = 'pgf-movable'; return d })
+  const { host, full } = useFocusLayer(slot, focus, onClose, false)
+
+  useLayoutEffect(() => {                          // keep the element where it belongs: inline, or in the focus layer
+    const target = focus && host && body.current ? body.current : slot.current
+    if (target && node.parentNode !== target) {
+      target.appendChild(node)
+      window.dispatchEvent(new Event('resize'))    // editors and the grid re-measure in their new box
+    }
+  })
+  useEffect(() => () => node.remove(), [node])
+
+  return (
+    <>
+      <div ref={slot} className="pgf-slot" />
+      {focus && host && createPortal(
+        <div className={`pgf pgf-frame pgf-${kind} ${full ? 'pgf-full' : 'pgf-side'}`} role="dialog" aria-label={label}>
+          <div className="pgf-head">
+            <strong className="pgf-title">{title}</strong>
+            <span className="grow" />
+            <span className="muted small pgf-hint">Focus view · the button leaves</span>
+            <FocusButton on onToggle={onClose} escLeaves={false} />
+          </div>
+          <div className={`pgf-body ${scroll ? 'scroll' : ''}`} ref={body} />
+        </div>,
+        host,
+      )}
+      {createPortal(children, node)}
+    </>
+  )
+}

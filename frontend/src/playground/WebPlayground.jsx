@@ -1,7 +1,7 @@
 // Playground → HTML & CSS: two editors and a live preview, with Mobile / Tablet / Laptop widths to test
 // responsive layouts. Runs in the sandboxed web runner (scripts don't run; links and forms stay in the preview).
 // Saved in this browser; lessons can open their examples here; Share sends a copy; Download saves one .html file.
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Code2, Download, Monitor, Paintbrush, Plus, Smartphone, Tablet, Maximize } from 'lucide-react'
 import CodeEditor from '../components/CodeEditor'
 import WebPreview, { previewNote } from '../components/WebPreview'
@@ -11,6 +11,7 @@ import SplitPane from '../components/SplitPane'
 import { toHtmlFile } from '../lib/webRunner'
 import { BLANK, WEB_EXAMPLES } from './web-examples'
 import EditorSettingsButton from '../components/EditorSettings'
+import FocusView, { FocusButton } from './FocusView'
 
 const STORE = 'skillforge.playground.web'
 const loadSaved = () => { try { const s = JSON.parse(localStorage.getItem(STORE) || 'null'); return s && typeof s.html === 'string' ? s : null } catch { return null } }
@@ -32,6 +33,8 @@ export default function WebPlayground({ onShareData }) {
   const [device, setDevice] = useState(() => { try { return localStorage.getItem(`${STORE}.device`) || 'fit' } catch { return 'fit' } })
   const [note, setNote] = useState('')
   const [layout, setLayout] = useState('split')       // 'split' (editors left, preview right) | 'stack'
+  const [focus, setFocus] = useState(false)
+  const anchor = useRef(null)
 
   useEffect(() => { try { localStorage.setItem(STORE, JSON.stringify({ html, css })) } catch { /* not remembered */ } }, [html, css])
   useEffect(() => { try { localStorage.setItem(`${STORE}.device`, device) } catch { /* not remembered */ } }, [device])
@@ -52,8 +55,60 @@ export default function WebPlayground({ onShareData }) {
     setTimeout(() => URL.revokeObjectURL(a.href), 1000)
   }
 
+  const devices = (compact) => (
+    <div className="wp-devices" role="group" aria-label="Preview width">
+      {DEVICE_BUTTONS.map(([id, label, Icon]) => (
+        <button key={id} type="button" className={device === id ? 'on' : ''} aria-pressed={device === id} onClick={() => setDevice(id)} title={label}><Icon size={14} />{!compact && <span> {label}</span>}</button>
+      ))}
+    </div>
+  )
+
+  if (focus) {
+    return (
+      <div className="pg-lang wp" ref={anchor}>
+        <div className="pgf-placeholder card">
+          <span className="muted">Focus view is on.</span>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setFocus(false)}>Leave focus view</button>
+        </div>
+        <FocusView anchor={anchor} onClose={() => setFocus(false)} label="HTML and CSS focus view" kind="web" defaultShare={0.45}
+          head={(
+            <>
+              <span className="pg-badge"><Code2 size={14} /> index.html + style.css</span>
+              <span className="muted small">The preview updates as you type</span>
+              <span className="grow" />
+              <span className="muted small pgf-hint">Esc leaves</span>
+              <button type="button" className="icon-btn" onClick={download} title="Download as one .html file" aria-label="Download as an .html file"><Download size={15} /></button>
+              <EditorSettingsButton compact />
+              <FocusButton on onToggle={() => setFocus(false)} />
+            </>
+          )}
+          editor={(
+            <div className="pgf-two">
+              <section className="pgf-pane" aria-label="HTML">
+                <div className="pgf-label"><Code2 size={13} /> HTML</div>
+                <div className="pgf-pane-editor"><CodeEditor value={html} onChange={setHtml} lang="html" tabSize={2} minHeight={120} label="HTML" /></div>
+              </section>
+              <section className="pgf-pane" aria-label="CSS">
+                <div className="pgf-label"><Paintbrush size={13} /> CSS</div>
+                <div className="pgf-pane-editor"><CodeEditor value={css} onChange={setCss} lang="css" tabSize={2} minHeight={120} label="CSS" /></div>
+              </section>
+            </div>
+          )}
+          dock={(
+            <section className="pgf-pane pgf-out pgf-preview" aria-label="Preview">
+              <div className="pgf-label">Preview <span className="grow" />{devices(true)}</div>
+              <div className="pgf-frame-box">
+                <WebPreview html={html} css={css} device={device} height={480} onEvent={(m) => setNote(previewNote(m))} />
+              </div>
+              {note && <p className="muted small web-note pgf-note">{note}</p>}
+            </section>
+          )} />
+      </div>
+    )
+  }
+
   return (
-    <div className="pg-lang wp">
+    <div className="pg-lang wp" ref={anchor}>
       <HandoffBanner info={handoff} onClose={close} onRestore={backup?.html != null ? () => { setHtml(backup.html); setCss(backup.css ?? '') } : null} />
       <p className="muted small pg-note">
         Write HTML on the left and CSS below it — the preview updates as you type. Switch the preview to Mobile, Tablet
@@ -70,7 +125,7 @@ export default function WebPlayground({ onShareData }) {
           left={(
         <div className="wp-editors">
           <section className="card wp-pane">
-            <div className="wp-pane-head"><Code2 size={14} /> <strong>HTML</strong><span className="grow" /><span className="muted small">{html.split('\n').length} lines</span><EditorSettingsButton compact /></div>
+            <div className="wp-pane-head"><Code2 size={14} /> <strong>HTML</strong><span className="grow" /><span className="muted small">{html.split('\n').length} lines</span><EditorSettingsButton compact /><FocusButton on={false} onToggle={() => setFocus(true)} /></div>
             <div className="pg-editor"><CodeEditor value={html} onChange={setHtml} lang="html" tabSize={2} minHeight={layout === 'split' ? 260 : 200} label="HTML" /></div>
           </section>
           <section className="card wp-pane">
@@ -100,7 +155,7 @@ export default function WebPlayground({ onShareData }) {
         <div className="wp-grid stack">
         <div className="wp-editors">
           <section className="card wp-pane">
-            <div className="wp-pane-head"><Code2 size={14} /> <strong>HTML</strong><span className="grow" /><span className="muted small">{html.split('\n').length} lines</span><EditorSettingsButton compact /></div>
+            <div className="wp-pane-head"><Code2 size={14} /> <strong>HTML</strong><span className="grow" /><span className="muted small">{html.split('\n').length} lines</span><EditorSettingsButton compact /><FocusButton on={false} onToggle={() => setFocus(true)} /></div>
             <div className="pg-editor"><CodeEditor value={html} onChange={setHtml} lang="html" tabSize={2} minHeight={layout === 'split' ? 260 : 200} label="HTML" /></div>
           </section>
           <section className="card wp-pane">

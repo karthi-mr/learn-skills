@@ -11,7 +11,7 @@ previous one is mastered.
 ## 🚀 Run it
 
 ```bash
-cp .env.example .env        # optional: change secrets
+cp .env.example .env        # then set POSTGRES_PASSWORD (required) and JWT_SECRET
 docker compose up -d --build
 ```
 
@@ -101,6 +101,15 @@ A scratchpad for trying code outside the lessons (`/playground`, tab in the top 
 | **PostgreSQL** | the learner's browser (PGlite) | the former SQL Playground: ShopFlow dataset, schema browser, sample queries, history, reset (`/sql-playground` redirects here) |
 
 Each tab has starter examples, ⌘/Ctrl + Enter to run, and remembers your code in the browser.
+
+**Focus view** (`frontend/src/playground/FocusView.jsx`, the expand icon in the Python, JavaScript, TypeScript,
+Bash, PostgreSQL, React and HTML & CSS editors): the editor fills the whole window — or the whole side panel when
+the playground is open beside a lesson — with a resizable dock at the bottom: output and program input, query
+results, or the live preview (plus the console for React). The dock size is remembered per tab. Esc leaves.
+Bash shows the practice files and PostgreSQL the tables beside the editor (Files / Tables toggle them). The Python
+notebook and the spreadsheet move into focus view as they are — cells, outputs, the kernel and undo history are
+kept; there the button leaves, since Esc belongs to the notebook (command mode) and the sheet (cancel an edit).
+The side panel closes by itself when you move to another lesson, module or topic.
 
 **Editor settings** (`frontend/src/components/EditorSettings.jsx`, the **Editor** button by Share, a sliders icon at the
 top right of every code editor — playground tabs, lesson runners and challenges, module notebooks and project editors — and
@@ -1142,10 +1151,20 @@ database automatically.
 - **Learner code is sandboxed.** In the Docker image the API server runs as user `skillforge`, and every
   submission, quiz runner and lesson snippet runs as a separate user `sandbox` with no Linux capabilities.
   It cannot read the server's environment (JWT secret, database password), cannot modify the app (owned
-  by root) and cannot signal the server. `prlimit` caps processes (256) and file size (100 MB), `timeout`
-  kills the whole process group, and the compose files cap the backend at 2 GB RAM / 512 processes.
-  The server checks the sandbox at startup and refuses to run code if isolation isn't working.
+  by root) and cannot signal the server. `prlimit` caps processes (256), file size (100 MB) and heap
+  memory (1 GB per process), `timeout` kills the whole process group, and the compose files cap the backend
+  at 2 GB RAM / 512 processes.
+- **No network for learner code.** At start-up `backend/sandbox-firewall.sh` (run as root with the
+  `NET_ADMIN` capability, which the server drops before serving) adds firewall rules for the sandbox user:
+  only loopback is allowed, so learner code can't reach the database, other containers, the internet or
+  DNS. The server checks the sandbox at startup — user, capabilities and network — and refuses to run code
+  if isolation isn't working (`SANDBOX_REQUIRE_NO_NETWORK=true` in the compose files).
   Locally without Docker there is no sandbox — only run it like that for development.
+- **Run limits:** Python, Bash, FastAPI, TypeScript and JavaScript runs share 60 per minute per learner;
+  notebooks, React, Git, project checks and submissions have their own limits.
+- **Passwords:** new passwords need 8+ characters and can't be a common password, one repeated character
+  or the account's email name (existing shorter passwords still log in). The database password is required
+  — `docker compose` won't start without `POSTGRES_PASSWORD` in `.env`.
 - **Login protection:** 10 attempts per account and 30 per IP per 15 minutes, 20 registrations per IP per
   hour (429 with `Retry-After`). Reset emails: 10 per IP and 3 per address per hour. Reset links travel in
   the URL fragment (`#token=`), so they never reach server logs or `Referer` headers.

@@ -38,8 +38,8 @@ export default function ResetPasswordPage() {
           <p className="form-error">This page needs the link from your reset email. <Link to="/login">Ask for a new one</Link>.</p>
         ) : (
           <form onSubmit={submit} className="form">
-            <label><span>New password</span><input type="password" value={pw.a} onChange={(e) => setPw({ ...pw, a: e.target.value })} minLength={6} required autoFocus placeholder="At least 6 characters" /></label>
-            <label><span>Repeat it</span><input type="password" value={pw.b} onChange={(e) => setPw({ ...pw, b: e.target.value })} minLength={6} required /></label>
+            <label><span>New password</span><input type="password" value={pw.a} onChange={(e) => setPw({ ...pw, a: e.target.value })} minLength={8} required autoFocus placeholder="At least 8 characters" /></label>
+            <label><span>Repeat it</span><input type="password" value={pw.b} onChange={(e) => setPw({ ...pw, b: e.target.value })} minLength={8} required /></label>
             {error && <div className="form-error">{error}</div>}
             <button className="btn btn-primary btn-lg" disabled={busy}>{busy && <Loader2 size={18} className="spin" />} Save and log in</button>
             <p className="muted small">Saving signs out every other device that's logged in to this account.</p>

@@ -92,7 +92,8 @@ export default function AuthPage() {
             <label><span>Name</span><input value={form.name} onChange={set('name')} placeholder="Ada Lovelace" required /></label>
           )}
           <label><span>Email</span><input type="email" value={form.email} onChange={set('email')} placeholder="you@example.com" required /></label>
-          <label><span>Password</span><input type="password" value={form.password} onChange={set('password')} placeholder="At least 6 characters" minLength={6} required /></label>
+          <label><span>Password</span><input type="password" value={form.password} onChange={set('password')} placeholder={mode === 'register' ? 'At least 8 characters' : 'Your password'} minLength={mode === 'register' ? 8 : undefined}
+            autoComplete={mode === 'register' ? 'new-password' : 'current-password'} required /></label>
           {error && <div className="form-error">{error}</div>}
           <button className="btn btn-primary btn-lg" disabled={busy}>
             {busy && <Loader2 size={18} className="spin" />} {mode === 'login' ? 'Log in' : 'Create account'}

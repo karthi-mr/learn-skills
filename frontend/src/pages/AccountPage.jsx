@@ -53,8 +53,8 @@ function Password() {
       <h2><KeyRound size={18} /> Change password</h2>
       <form className="form" onSubmit={submit}>
         <label><span>Current password</span><input type="password" autoComplete="current-password" value={f.current} onChange={set('current')} required /></label>
-        <label><span>New password</span><input type="password" autoComplete="new-password" minLength={6} value={f.next} onChange={set('next')} required placeholder="At least 6 characters" /></label>
-        <label><span>Repeat new password</span><input type="password" autoComplete="new-password" minLength={6} value={f.again} onChange={set('again')} required /></label>
+        <label><span>New password</span><input type="password" autoComplete="new-password" minLength={8} value={f.next} onChange={set('next')} required placeholder="At least 8 characters" /></label>
+        <label><span>Repeat new password</span><input type="password" autoComplete="new-password" minLength={8} value={f.again} onChange={set('again')} required /></label>
         <Status state={a.state} />
         <button className="btn btn-primary" disabled={a.busy}>{a.busy && <Loader2 size={16} className="spin" />} Change password</button>
       </form>

@@ -19,6 +19,7 @@ import EXAMPLES from './notebook-examples.json'
 import { HandoffBanner, useHandoff } from './HandoffBanner'
 import { confirmDialog } from '../components/Dialog'
 import EditorSettingsButton from '../components/EditorSettings'
+import { FocusButton, FocusFrame } from './FocusView'
 import {
   Datasets, FindBar, MarkdownCell, NotebookMenu, ShortcutsHelp, TocPanel, VarsPanel, foldState, headingLevel, replaceAllIn,
 } from './notebookParts'
@@ -112,6 +113,7 @@ export default function ScratchNotebook({ onShareData }) {
 
   const counter = useRef(0)
   const fileInput = useRef(null)
+  const [focus, setFocus] = useState(false)
   const nbRef = useRef(null)
   const cellRefs = useRef({})
   const clipboard = useRef([])
@@ -489,6 +491,8 @@ export default function ScratchNotebook({ onShareData }) {
         <span className="muted small">Open an example as a new notebook:</span>
         {EXAMPLES.map((ex) => <button key={ex.id} type="button" className="chip-btn" onClick={() => createDoc(ex.label, withIds(ex.cells))}>{ex.label}</button>)}
       </div>
+      {focus && <div className="pgf-placeholder card pgf-slot-note"><span className="muted">The notebook is in focus view.</span><button type="button" className="btn btn-ghost btn-sm" onClick={() => setFocus(false)}>Leave focus view</button></div>}
+      <FocusFrame focus={focus} onClose={() => setFocus(false)} label="Notebook focus view" kind="notebook" title={title || 'Notebook'}>
       <section className={`card notebook snb-card ${mode === 'edit' ? 'mode-edit' : 'mode-command'}`} ref={nbRef} tabIndex={-1} onKeyDown={commandKeys} aria-label="Notebook">
         <NotebookMenu docs={docs} docId={docId} title={title} saveState={saveState}
           onOpen={openDoc} onNew={() => createDoc('Untitled notebook', blank())}
@@ -514,15 +518,18 @@ export default function ScratchNotebook({ onShareData }) {
           <button type="button" className={`btn btn-ghost btn-sm ${panel === 'vars' ? 'on' : ''}`} onClick={() => setPanel((p) => (p === 'vars' ? null : 'vars'))} aria-pressed={panel === 'vars'}><Variable size={14} /> Variables</button>
           <button type="button" className={`btn btn-ghost btn-sm ${panel === 'toc' ? 'on' : ''}`} onClick={() => setPanel((p) => (p === 'toc' ? null : 'toc'))} aria-pressed={panel === 'toc'}><ListTree size={14} /> Contents</button>
           <button type="button" className="icon-btn" onClick={() => setShowHelp(true)} title="Keyboard shortcuts (H)" aria-label="Keyboard shortcuts"><Keyboard size={15} /></button>
-          <span className="grow muted small">{ms != null && !busy ? `last run ${fmtMs(ms)}` : ''}</span>
+          <div className="snb-status">
+          {ms != null && !busy && <span className="snb-lastrun muted small" title="How long the last run took">last run {fmtMs(ms)}</span>}
           <span className={`snb-kernel ${kernelState}`} title={kernelState === 'off' ? 'No kernel yet — one starts on your first run' : kernelState === 'busy' ? 'The kernel is running code' : 'The kernel is idle — your variables are in memory'}>
             <i /> Python 3 · {kernelState === 'off' ? 'no kernel' : kernelState}
           </span>
           <span className={`snb-mode ${mode}`} title={mode === 'edit' ? 'Edit mode — Esc for command mode' : 'Command mode — Enter to edit the selected cell'}>{mode === 'edit' ? '✎ Edit' : '⌘ Command'}</span>
           <EditorSettingsButton compact />
+          <FocusButton on={focus} onToggle={() => setFocus((f) => !f)} escLeaves={false} />
           <button type="button" className="icon-btn" onClick={() => fileInput.current?.click()} title="Open a .ipynb notebook (as a new notebook)" aria-label="Open a .ipynb notebook"><FileUp size={15} /></button>
           <input ref={fileInput} type="file" accept=".ipynb,application/json" hidden onChange={(e) => { open(e.target.files?.[0]); e.target.value = '' }} />
           <button type="button" className="icon-btn" onClick={download} title="Download as .ipynb (opens in Jupyter, VS Code, Colab)" aria-label="Download as .ipynb"><Download size={15} /></button>
+          </div>
         </div>
         {showFind && <FindBar cells={cells} onGo={findGo} onReplaceOne={replaceOne} onReplaceAll={replaceAll} onClose={() => { setShowFind(false); setMode('command'); focusNotebook() }} />}
         {showData && <Datasets onUse={useDataset} onClose={() => setShowData(false)} />}
@@ -609,6 +616,7 @@ export default function ScratchNotebook({ onShareData }) {
         </div>
         {toast && <div className="snb-toast" role="status">{toast}</div>}
       </section>
+      </FocusFrame>
       {showHelp && <ShortcutsHelp onClose={() => { focusNotebook(); setShowHelp(false) }} />}
     </div>
   )

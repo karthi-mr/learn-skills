@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, NavLink, useLocation } from 'react-router-dom'
 import { BarChart3, CalendarDays, ClipboardList, Flame, LayoutDashboard, LogOut, Search, Sparkles, Library, NotebookPen, SquareTerminal } from 'lucide-react'
 import { useAuth } from '../auth'
@@ -13,6 +13,18 @@ export default function Layout({ children }) {
   const { user, logout } = useAuth()
   const [stats, setStats] = useState(null)
   const location = useLocation()
+  const topbar = useRef(null)
+
+  // --topbar-h: the top bar's real height, so sticky bars (notebook toolbar, previews…) sit right under it
+  useEffect(() => {
+    const bar = topbar.current
+    if (!bar) return undefined
+    const set = () => document.documentElement.style.setProperty('--topbar-h', `${bar.offsetHeight}px`)
+    set()
+    const ro = new ResizeObserver(set)
+    ro.observe(bar)
+    return () => ro.disconnect()
+  }, [])
 
   useEffect(() => {
     const refresh = () => api.stats().then(setStats).catch(() => {})
@@ -27,7 +39,7 @@ export default function Layout({ children }) {
       <div className="bg-blobs" aria-hidden>
         <span className="blob b1" /><span className="blob b2" /><span className="blob b3" />
       </div>
-      <header className="topbar">
+      <header className="topbar" ref={topbar}>
         <div className="topbar-inner">
         <Link to="/" className="brand">
           <span className="brand-mark">⚡</span>

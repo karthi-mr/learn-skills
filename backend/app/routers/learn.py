@@ -737,6 +737,7 @@ def submit_project_code(topic_slug: str, module_slug: str, body: CodeFilesIn, db
 @router.post("/topics/{topic_slug}/modules/{module_slug}/project/submit")
 def submit_project(topic_slug: str, module_slug: str, db: DB, user: CurrentUser, file: Annotated[UploadFile, File()]) -> dict[str, Any]:
     _block_if_viewing(db, user, topic_slug)
+    limiter.hit(f"project-submit:{user.id}", 30, 600)
     topic = _topic(topic_slug)
     module = _project_module(topic, module_slug)
     mp = _module_progress(topic_progress(db, user, topic), module_slug)
@@ -813,8 +814,13 @@ class PlaygroundIn(BaseModel):
     headers: dict[str, str] | None = None
 
 
+# Python, Bash, FastAPI, TypeScript and JavaScript runs share one budget per learner (lesson blocks + Playground).
+RUNS_PER_MINUTE = 60
+
+
 @router.post("/playground/run")
 def playground(body: PlaygroundIn, user: CurrentUser) -> dict[str, Any]:
+    limiter.hit(f"run:{user.id}", RUNS_PER_MINUTE, 60)
     if not body.path.startswith("/"):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Path must start with /")
     req: dict[str, Any] = {"method": body.method, "path": body.path}
@@ -833,6 +839,7 @@ class PythonRunIn(BaseModel):
 @router.post("/playground/python")
 def python_playground(body: PythonRunIn, user: CurrentUser) -> dict[str, Any]:
     """Run a plain Python snippet (used by ```python-run lesson blocks)."""
+    limiter.hit(f"run:{user.id}", RUNS_PER_MINUTE, 60)
     return run_python(body.code, body.stdin)
 
 
@@ -844,6 +851,7 @@ class ShellRunIn(PythonRunIn):
 def shell_playground(body: ShellRunIn, user: CurrentUser) -> dict[str, Any]:
     """Run a bash snippet in a throwaway directory: empty for ```bash-run lesson blocks, the practice file tree for
     the Playground. Every run starts from a fresh copy, so nothing a script changes is kept."""
+    limiter.hit(f"run:{user.id}", RUNS_PER_MINUTE, 60)
     return run_shell(body.code, body.stdin, practice=body.practice)
 
 
@@ -1074,12 +1082,14 @@ class TypeScriptRunIn(BaseModel):
 @router.post("/playground/typescript")
 def typescript_playground(body: TypeScriptRunIn, user: CurrentUser) -> dict[str, Any]:
     """Type-check (tsc --strict) and run a TypeScript snippet (```ts-run lesson blocks and the Playground)."""
+    limiter.hit(f"run:{user.id}", RUNS_PER_MINUTE, 60)
     return run_typescript(body.code, body.stdin)
 
 
 @router.post("/playground/javascript")
 def javascript_playground(body: TypeScriptRunIn, user: CurrentUser) -> dict[str, Any]:
     """Run a JavaScript snippet with Node.js in the sandbox (the Playground's JavaScript tab)."""
+    limiter.hit(f"run:{user.id}", RUNS_PER_MINUTE, 60)
     return run_javascript(body.code, body.stdin)
 
 

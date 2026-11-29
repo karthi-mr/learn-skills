@@ -13,7 +13,7 @@ WORKDIR /code
 # (lesson runner + script grading).
 RUN apt-get update \
  && apt-get upgrade -y \
- && apt-get install -y --no-install-recommends tini git nodejs npm procps shellcheck bc jq file tree zip unzip less psmisc iproute2 gawk curl rsync openssh-client bsdextrautils bzip2 xz-utils zstd \
+ && apt-get install -y --no-install-recommends tini iptables git nodejs npm procps shellcheck bc jq file tree zip unzip less psmisc iproute2 gawk curl rsync openssh-client bsdextrautils bzip2 xz-utils zstd \
  && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
@@ -49,7 +49,9 @@ HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')" || exit 1
 
 # tini is PID 1: it reaps orphaned processes (e.g. background jobs killed by the grader's timeout).
-ENTRYPOINT ["/usr/bin/tini", "--"]
+# sandbox-firewall.sh (as root, needs NET_ADMIN) cuts learner code off from the network, then runs the command.
+COPY sandbox-firewall.sh /usr/local/bin/sandbox-firewall
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/sandbox-firewall"]
 
 # Start as root only long enough for setpriv to switch to `skillforge`, keeping a single privilege —
 # switching to the sandbox user (CAP_SETUID/CAP_SETGID) — and blocking privilege gain via
