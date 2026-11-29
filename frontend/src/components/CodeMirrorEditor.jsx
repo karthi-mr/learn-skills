@@ -1,8 +1,9 @@
 // The real editor (CodeMirror 6). Loaded lazily through CodeEditor.jsx so pages without an editor don't pay for it.
 import { useEffect, useRef } from 'react'
-import { EditorState, Compartment, Prec } from '@codemirror/state'
+import { EditorState, Compartment, Prec, RangeSetBuilder } from '@codemirror/state'
 import {
   EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, placeholder as cmPlaceholder, tooltips,
+  Decoration, ViewPlugin,
 } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, completionStatus } from '@codemirror/autocomplete'
@@ -12,6 +13,8 @@ import { python, localCompletionSource, globalCompletion } from '@codemirror/lan
 import { html as htmlLang } from '@codemirror/lang-html'
 import { css as cssLang } from '@codemirror/lang-css'
 import { contextAt, makePythonCompletions } from '../lib/pythonComplete'
+import { makeJsTypeCompletions } from '../lib/jsComplete'
+import { isBuiltinType } from '../lib/codeColors'
 import { javascript, javascriptLanguage, typescriptLanguage, scopeCompletionSource } from '@codemirror/lang-javascript'
 import { sql, PostgreSQL } from '@codemirror/lang-sql'
 import { shell } from '@codemirror/legacy-modes/mode/shell'
@@ -68,14 +71,39 @@ const completionFor = (lang) => autocompletion({
   ...(lang === 'python' ? { override: [pythonModules, unlessModuleContext(localCompletionSource), unlessModuleContext(globalCompletion)] } : {}),
 })
 
+// Built-in data types (int, list, str · string, number, Array, Map · INTEGER, TEXT) get their own colour: the syntax tree
+// says which tokens are names or types (so the word inside a string or comment is left alone), the list in
+// lib/codeColors.js says which of those are built-in.
+const builtinMark = Decoration.mark({ class: 'cm-tk-builtin' })
+function builtinTypes(lang, nodeNames) {
+  const names = new Set(nodeNames)
+  const build = (view) => {
+    const b = new RangeSetBuilder()
+    for (const { from, to } of view.visibleRanges) {
+      syntaxTree(view.state).iterate({
+        from, to,
+        enter: (n) => {
+          if (names.has(n.name) && n.to - n.from < 40 && isBuiltinType(lang, view.state.doc.sliceString(n.from, n.to))) b.add(n.from, n.to, builtinMark)
+        },
+      })
+    }
+    return b.finish()
+  }
+  return ViewPlugin.fromClass(class {
+    constructor(view) { this.decorations = build(view) }
+    update(u) { if (u.docChanged || u.viewportChanged || syntaxTree(u.startState) !== syntaxTree(u.state)) this.decorations = build(u.view) }
+  }, { decorations: (v) => v.decorations })
+}
+const jsTypes = makeJsTypeCompletions(syntaxTree)    // n: string → n. lists String's methods (and Array, Map, Date…)
+
 function languageFor(lang, schema) {
   switch (lang) {
-    case 'python': return python()
-    case 'javascript': case 'js': return [javascript(), javascriptLanguage.data.of({ autocomplete: jsGlobals })]
-    case 'jsx': return [javascript({ jsx: true }), javascriptLanguage.data.of({ autocomplete: jsGlobals })]
-    case 'typescript': case 'ts': return [javascript({ typescript: true }), typescriptLanguage.data.of({ autocomplete: jsGlobals })]
-    case 'tsx': return [javascript({ typescript: true, jsx: true }), typescriptLanguage.data.of({ autocomplete: jsGlobals })]
-    case 'sql': return sql({ dialect: PostgreSQL, schema: schema || undefined, upperCaseKeywords: true })
+    case 'python': return [python(), builtinTypes('python', ['VariableName'])]
+    case 'javascript': case 'js': return [javascript(), javascriptLanguage.data.of({ autocomplete: jsGlobals }), javascriptLanguage.data.of({ autocomplete: jsTypes }), builtinTypes('javascript', ['VariableName'])]
+    case 'jsx': return [javascript({ jsx: true }), javascriptLanguage.data.of({ autocomplete: jsGlobals }), javascriptLanguage.data.of({ autocomplete: jsTypes }), builtinTypes('jsx', ['VariableName'])]
+    case 'typescript': case 'ts': return [javascript({ typescript: true }), typescriptLanguage.data.of({ autocomplete: jsGlobals }), typescriptLanguage.data.of({ autocomplete: jsTypes }), builtinTypes('typescript', ['TypeName', 'VariableName'])]
+    case 'tsx': return [javascript({ typescript: true, jsx: true }), typescriptLanguage.data.of({ autocomplete: jsGlobals }), typescriptLanguage.data.of({ autocomplete: jsTypes }), builtinTypes('tsx', ['TypeName', 'VariableName'])]
+    case 'sql': return [sql({ dialect: PostgreSQL, schema: schema || undefined, upperCaseKeywords: true }), builtinTypes('sql', ['Type', 'Keyword', 'Builtin', 'Identifier'])]
     case 'bash': case 'shell': return StreamLanguage.define(shell)
     case 'html': return htmlLang({ autoCloseTags: true, matchClosingTags: true })
     case 'css': return cssLang()

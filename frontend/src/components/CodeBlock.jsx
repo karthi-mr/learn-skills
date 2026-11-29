@@ -10,8 +10,11 @@ import 'prismjs/components/prism-typescript'
 import 'prismjs/components/prism-tsx'
 import 'prismjs/components/prism-excel-formula'
 import 'prismjs/components/prism-sql'
+import { installPrismTypeColors } from '../lib/codeColors'
 import { Check, Copy } from 'lucide-react'
 import { OpenInPlayground } from '../playground/HandoffBanner'
+
+installPrismTypeColors(Prism)       // int, list, str, string, number, INTEGER… get the built-in type colour
 
 const ALIASES = { sh: 'bash', shell: 'bash', py: 'python', dockerfile: 'docker', yml: 'yaml', js: 'javascript', ts: 'typescript', mjs: 'javascript', html: 'markup', xml: 'markup', excel: 'excel-formula', formula: 'excel-formula', sheets: 'excel-formula', xlsx: 'excel-formula', postgres: 'sql', postgresql: 'sql', psql: 'sql', plpgsql: 'sql', pgsql: 'sql' }
 

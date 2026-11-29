@@ -59,3 +59,30 @@ test('variables of common types', () => {
   assert.ok(labels('"a,b".', '"a,b".').includes('split'))
   assert.deepEqual(analyse(code).types.ax, 'matplotlib.axes.Axes')
 })
+
+test('type annotations, typed parameters and with … as', () => {
+  const code = [
+    'import pandas as pd', 'from typing import Optional, List',
+    'n: str', 'count: int = 0', 'items: list[int] = get_items()', 'maybe: Optional[str] = None', 'alt: str | None = None',
+    'names: List[str] = []', 'frame: pd.DataFrame', 'flag: bool = True', 'data: dict[str, int] = {}',
+    'def greet(person: str, tags: set[str], *args: int, ratio: float = 0.5) -> str:',
+    '    return person',
+    'with open("notes.txt") as fh:',
+    '    pass',
+    'else_like = 1',
+  ].join('\n')
+  const has = (v, member) => labels(`${v}.`, `${code}\n${v}.`).includes(member)
+  assert.ok(has('n', 'upper') && has('n', 'split'), 'n: str → str methods')
+  assert.ok(has('count', 'bit_length'), 'count: int')
+  assert.ok(has('items', 'append'), 'list[int] beats the unknown get_items()')
+  assert.ok(has('maybe', 'strip') && has('alt', 'strip'), 'Optional[str] and str | None → str')
+  assert.ok(has('names', 'extend'), 'typing.List')
+  assert.ok(has('frame', 'groupby'), 'pd.DataFrame annotation')
+  assert.ok(has('flag', 'bit_length'), 'bool has int methods')
+  assert.ok(has('data', 'items'), 'dict[str, int]')
+  assert.ok(has('person', 'lower') && has('tags', 'add') && has('ratio', 'is_integer'), 'typed parameters')
+  assert.ok(has('fh', 'readline'), 'with open(...) as fh')
+  const types = analyse(code).types
+  assert.equal(types.self, undefined)
+  assert.equal(types.else_like, 'int')
+})

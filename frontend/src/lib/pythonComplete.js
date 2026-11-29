@@ -24,7 +24,7 @@ const RETURNS = {
   're.compile': 're.Pattern', 'requests.get': 'requests.Response', 'requests.post': 'requests.Response',
   'decimal.Decimal': 'decimal.Decimal', 'fractions.Fraction': 'fractions.Fraction', 'open': 'io.TextIOWrapper',
   'str': 'str', 'list': 'list', 'dict': 'dict', 'set': 'set', 'tuple': 'tuple', 'int': 'int', 'float': 'float',
-  'sorted': 'list', 'input': 'str',
+  'sorted': 'list', 'input': 'str', 'bool': 'int', 'bytes': 'bytes', 'frozenset': 'set', 'enumerate': null, 'reversed': null,
 }
 // methods whose result has a known type (a few common chains)
 const METHOD_RETURNS = {
@@ -35,6 +35,43 @@ const METHOD_RETURNS = {
   'pandas.Series': { head: 'pandas.Series', sort_values: 'pandas.Series', value_counts: 'pandas.Series', unique: 'numpy.ndarray', to_numpy: 'numpy.ndarray',
     dropna: 'pandas.Series', fillna: 'pandas.Series', apply: 'pandas.Series', map: 'pandas.Series', astype: 'pandas.Series' },
   str: { upper: 'str', lower: 'str', strip: 'str', title: 'str', replace: 'str', split: 'list', join: 'str', format: 'str' },
+}
+
+// Type annotations → class name in data.classes (typing aliases and builtins; bool has int's methods)
+const ANNOTATIONS = {
+  str: 'str', int: 'int', float: 'float', bool: 'int', complex: 'float', bytes: 'bytes', bytearray: 'bytes',
+  list: 'list', dict: 'dict', set: 'set', frozenset: 'set', tuple: 'tuple',
+  List: 'list', Sequence: 'list', MutableSequence: 'list', Dict: 'dict', Mapping: 'dict', MutableMapping: 'dict',
+  Set: 'set', FrozenSet: 'set', AbstractSet: 'set', Tuple: 'tuple', Text: 'str', AnyStr: 'str',
+  DefaultDict: 'collections.defaultdict', Deque: 'collections.deque', Counter: 'collections.Counter', OrderedDict: 'collections.OrderedDict',
+}
+const NOT_NAMES = new Set(['else', 'try', 'finally', 'lambda', 'case', 'match', 'except', 'class', 'def', 'if', 'elif', 'while', 'for', 'with', 'return'])
+
+/** `str`, `list[int]`, `Optional[str]`, `str | None`, `"Path"`, `pd.DataFrame` → class name (or null) */
+export function typeOfAnnotation(annotation, names = {}) {
+  let a = annotation.trim().replace(/^["']|["']$/g, '')
+  let m = a.match(/^(?:typing\.)?Optional\[(.+)\]$/)
+  if (m) a = m[1].trim()
+  if ((m = a.match(/^(?:typing\.)?Union\[(.+)\]$/))) a = splitTop(m[1]).find((x) => x !== 'None') || a
+  if (splitTop(a, '|').length > 1) a = splitTop(a, '|').find((x) => x !== 'None') || a
+  const head = a.replace(/\[.*$/s, '').trim()
+  const bare = head.replace(/^typing\./, '').replace(/^collections\.abc\./, '')
+  if (ANNOTATIONS[bare]) return ANNOTATIONS[bare]
+  return qualify(head, names) || (/^[A-Za-z_][\w.]*$/.test(head) && head.includes('.') ? head : null)
+}
+
+// split on a separator at bracket depth 0: "a, b[c, d]" → ["a", "b[c, d]"]
+function splitTop(text, sep = ',') {
+  const out = []
+  let depth = 0
+  let cur = ''
+  for (const ch of text) {
+    if ('([{'.includes(ch)) depth++
+    else if (')]}'.includes(ch)) depth--
+    if (ch === sep && depth === 0) { out.push(cur.trim()); cur = '' } else cur += ch
+  }
+  if (cur.trim()) out.push(cur.trim())
+  return out
 }
 
 // ------------------------------------------------------------------------------------------ the code
@@ -67,7 +104,29 @@ export function analyse(code) {
       types[m[2]] = 'matplotlib.axes.Axes'
       continue
     }
-    if (!(m = line.match(/^\s*(\w+)\s*(?::\s*[\w.[\], ]+)?=\s*(.+)$/)) || /^\s*(if|while|for|return|elif)\b/.test(line)) continue
+    // def f(name: str, items: list[int] = None) -> …:  → each annotated parameter
+    if ((m = line.match(/^\s*(?:async\s+)?def\s+\w+\s*\((.*)\)\s*(?:->.*)?:\s*$/))) {
+      for (const param of splitTop(m[1])) {
+        const p = param.match(/^\*{0,2}(\w+)\s*:\s*(.+?)(?:\s*=.*)?$/s)
+        if (!p || p[1] === 'self' || p[1] === 'cls') continue
+        const t = typeOfAnnotation(p[2], names)
+        if (t) types[p[1]] = t
+      }
+      continue
+    }
+    // with open(path) as f:  /  with Path("x").open() as f:
+    if ((m = line.match(/^\s*(?:async\s+)?with\s+(.+?)\s+as\s+(\w+)\s*:/))) {
+      const t = typeOfExpression(m[1].trim(), names, types)
+      if (t) types[m[2]] = t
+      continue
+    }
+    // name: Type   or   name: Type = value — the annotation wins over a guess from the value
+    if ((m = line.match(/^\s*(\w+)\s*:\s*([^=]+?)\s*(?:=\s*(.+))?$/)) && !NOT_NAMES.has(m[1]) && m[2].trim()) {
+      const t = typeOfAnnotation(m[2], names) || (m[3] ? typeOfExpression(m[3].trim(), names, types) : null)
+      if (t) types[m[1]] = t
+      continue
+    }
+    if (!(m = line.match(/^\s*(\w+)\s*=\s*(.+)$/)) || /^\s*(if|while|for|return|elif)\b/.test(line)) continue
     const [, name, rhs0] = m
     const rhs = rhs0.trim()
     const t = typeOfExpression(rhs, names, types)
