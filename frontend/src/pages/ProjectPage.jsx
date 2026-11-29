@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { AnimatePresence, motion } from 'framer-motion'
-import { ArrowRight, BookOpen, Clock, CheckCircle2, ChevronDown, Compass, Eye, EyeOff, FileCode2, FlaskConical, History, ListChecks, Loader2, Lock, ScrollText, SkipForward, Trophy, UploadCloud, XCircle } from 'lucide-react'
+import { ArrowRight, BookOpen, Clock, CheckCircle2, ChevronDown, Code2, Compass, Eye, EyeOff, FileCode2, FlaskConical, History, ListChecks, Loader2, Lock, ScrollText, ShieldCheck, SkipForward, Trophy, UploadCloud, X, XCircle } from 'lucide-react'
 import { api } from '../api'
 import CodeBlock from '../components/CodeBlock'
 import Markdown from '../components/Markdown'
 import Notebook from '../components/Notebook'
 import WebLab from '../components/WebLab'
+import ProjectEditor from '../components/ProjectEditor'
 import { Crumbs, ErrorState, Loader, Page, ProgressRing, celebrate } from '../components/ui'
 
 const GRADING_STEPS = ['Unpacking your files…', 'Inspecting your source code…', 'Running your code…', 'Firing requests & hidden tests…', 'Checking every criterion…', 'Calculating your score…']
@@ -108,6 +109,25 @@ function Results({ r, onClose, base, topic, module, hints }) {
   )
 }
 
+/** "Check my code" result: the same report as a graded submission, but nothing is saved. */
+function PracticeCheck({ r, onClose, topic, module, hints }) {
+  return (
+    <section className="practice-check" aria-label="Practice check results">
+      <div className={`pc-head ${r.passed ? 'pass' : 'fail'}`}>
+        <ShieldCheck size={18} />
+        <strong>Practice check: {r.score}/100</strong>
+        <span className="muted small">{r.passed ? `that would pass (pass mark ${r.pass_mark}) — submit it to record the score` : `pass mark ${r.pass_mark} — fix the failing checks, then check again`} · not saved</span>
+        <span className="grow" />
+        <button type="button" className="icon-btn" onClick={onClose} aria-label="Close the practice results"><X size={14} /></button>
+      </div>
+      {r.import_error && <div className="import-error"><strong>⚠️ Your code failed to start:</strong><pre>{r.import_error}</pre></div>}
+      <div className="crit-list">
+        {r.criteria.map((c, i) => <CriterionRow key={c.id} c={c} i={i} hint={hints?.[c.id]} topic={topic} module={module} />)}
+      </div>
+    </section>
+  )
+}
+
 export default function ProjectPage() {
   const { topic, module } = useParams()
   const [data, setData] = useState(null)
@@ -121,6 +141,7 @@ export default function ProjectPage() {
   const [uploadErr, setUploadErr] = useState('')
   const [confirmSkip, setConfirmSkip] = useState(false)
   const [skipping, setSkipping] = useState(false)
+  const [mode, setMode] = useState(() => { try { return localStorage.getItem('skillforge.project.mode') || 'editor' } catch { return 'editor' } })
   const inputRef = useRef(null)
   const navigate = useNavigate()
 
@@ -155,6 +176,23 @@ export default function ProjectPage() {
     setGrading(true); setGradeStep(0); setResult(null); setUploadErr('')
     try {
       const r = await api.submitProject(topic, module, file)
+      setResult(r)
+      window.dispatchEvent(new Event('skillforge:progress'))
+      if (r.module_newly_completed) celebrate(true)
+      else if (r.passed) celebrate(false)
+      load()
+    } catch (e) {
+      setUploadErr(e.message)
+    } finally {
+      setGrading(false)
+    }
+  }
+
+  const chooseMode = (m) => { setMode(m); setUploadErr(''); try { localStorage.setItem('skillforge.project.mode', m) } catch { /* not remembered */ } }
+  const submitCode = async (files) => {
+    setGrading(true); setGradeStep(0); setResult(null); setUploadErr('')
+    try {
+      const r = await api.submitProjectCode(topic, module, files)
       setResult(r)
       window.dispatchEvent(new Event('skillforge:progress'))
       if (r.module_newly_completed) celebrate(true)
@@ -264,6 +302,18 @@ export default function ProjectPage() {
                 </div>
               ) : (
                 <>
+                  <div className="seg submit-mode" role="tablist" aria-label="How to submit">
+                    <button type="button" role="tab" aria-selected={mode === 'editor'} className={mode === 'editor' ? 'on' : ''} onClick={() => chooseMode('editor')}><Code2 size={14} /> Write code here</button>
+                    <button type="button" role="tab" aria-selected={mode === 'upload'} className={mode === 'upload' ? 'on' : ''} onClick={() => chooseMode('upload')}><UploadCloud size={14} /> Upload a file</button>
+                  </div>
+                  {mode === 'editor' ? (
+                    <>
+                      <ProjectEditor data={data} topic={topic} module={module} onSubmit={submitCode}
+                        renderCheck={(r, close) => <PracticeCheck r={r} onClose={close} topic={topic} module={module} hints={data.hints} />} />
+                      {uploadErr && <div className="form-error">{uploadErr}</div>}
+                    </>
+                  ) : (
+                  <>
                   <div
                     className={`dropzone ${drag ? 'drag' : ''} ${file ? 'has-file' : ''}`}
                     onDragOver={(e) => { e.preventDefault(); setDrag(true) }}
@@ -281,6 +331,8 @@ export default function ProjectPage() {
                   </div>
                   {uploadErr && <div className="form-error">{uploadErr}</div>}
                   <button className="btn btn-primary btn-lg full" disabled={!file} onClick={submit}><FlaskConical size={18} /> Submit for grading</button>
+                  </>
+                  )}
                   {st.skipped && (
                     <div className="skip-box deferred">
                       <Clock size={18} />

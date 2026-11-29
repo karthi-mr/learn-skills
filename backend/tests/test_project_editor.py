@@ -1,0 +1,96 @@
+"""Projects written in the browser editor: files are packed into the same .zip an upload would be and graded the same
+way — Check runs the grader without saving, Submit saves a submission."""
+from pathlib import Path
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.content.loader import registry
+from app.db import Base
+from app.grader.service import SubmissionError, grade
+from app.models import ProjectSubmission, QuizAttempt, User
+from app.routers.learn import CodeFilesIn, check_project_code, files_to_zip, submit_project_code
+
+REF = Path(__file__).resolve().parent.parent / "reference_solutions"
+
+
+@pytest.fixture(scope="module")
+def python_m1():
+    registry.load(get_settings().content_dir)
+    topic = registry.topic("python")
+    return topic, topic.modules[0]
+
+
+@pytest.fixture()
+def db():
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine) as s:
+        yield s
+
+
+def _solution(topic, module):
+    folder = next(p for p in (REF / topic.slug).iterdir() if p.name.endswith(module.slug))
+    return (folder / module.project.entrypoint).read_text(encoding="utf-8")
+
+
+def test_paths_and_sizes_are_validated():
+    assert files_to_zip("main.py", {"main.py": "print(1)", "tests/test_x.py": "def test(): pass"})
+    for bad in ("../evil.py", "/etc/passwd", "a/../b.py", "dir/", "we ird.py", ".hidden"):
+        with pytest.raises(SubmissionError):
+            files_to_zip("main.py", {"main.py": "x = 1", bad: "x"})
+    with pytest.raises(SubmissionError):
+        files_to_zip("main.py", {"main.py": "   "})                  # the main file must have code
+    with pytest.raises(SubmissionError):
+        files_to_zip("main.py", {"other.py": "x = 1"})              # and must exist
+    with pytest.raises(SubmissionError):
+        files_to_zip("main.py", {"main.py": "x" * 300_001})
+
+
+def test_editor_code_is_graded_like_an_upload(python_m1):
+    topic, module = python_m1
+    code = _solution(topic, module)
+    from_editor = grade(module.project, "editor.zip", files_to_zip(module.project.entrypoint, {module.project.entrypoint: code}))
+    uploaded = grade(module.project, module.project.entrypoint, code.encode())
+    assert from_editor["score"] == uploaded["score"] == 100
+    starter = grade(module.project, "editor.zip", files_to_zip(module.project.entrypoint, {module.project.entrypoint: module.project.starter}))
+    assert starter["score"] < module.project.pass_mark
+
+
+def test_check_saves_nothing_and_submit_saves(db, python_m1, monkeypatch):
+    topic, module = python_m1
+    monkeypatch.setattr("app.routers.learn.limiter.hit", lambda *a, **k: None)
+    u = User(email="editor@example.com", name="Ed", password_hash="x")
+    db.add(u); db.commit()
+    body = CodeFilesIn(files={module.project.entrypoint: _solution(topic, module)})
+
+    with pytest.raises(HTTPException) as locked:                     # quizzes not passed yet → locked
+        check_project_code(topic.slug, module.slug, body, db, u)
+    assert locked.value.status_code == 403
+
+    for s in module.sections:
+        db.add(QuizAttempt(user_id=u.id, topic_slug=topic.slug, module_slug=module.slug, section_slug=s.slug, score=10, total=10, answers={}))
+    db.commit()
+
+    checked = check_project_code(topic.slug, module.slug, body, db, u)
+    assert checked["practice"] and checked["score"] == 100
+    assert db.scalars(select(ProjectSubmission)).all() == []
+
+    saved = submit_project_code(topic.slug, module.slug, body, db, u)
+    assert saved["score"] == 100 and saved["filename"] == "editor" and saved["module_completed"]
+    assert len(db.scalars(select(ProjectSubmission)).all()) == 1
+
+
+def test_browser_only_projects_are_refused(db, monkeypatch):
+    registry.load(get_settings().content_dir)
+    topic = registry.topic("html-css")
+    module = topic.modules[0]
+    monkeypatch.setattr("app.routers.learn.limiter.hit", lambda *a, **k: None)
+    u = User(email="editor2@example.com", name="Ed", password_hash="x")
+    db.add(u); db.commit()
+    with pytest.raises(HTTPException) as e:
+        check_project_code(topic.slug, module.slug, CodeFilesIn(files={"x.html": "<p>"}), db, u)
+    assert e.value.status_code == 400

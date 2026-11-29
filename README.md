@@ -957,6 +957,16 @@ test:
 
 ### Projects & grading criteria
 
+**Writing projects in the browser.** Every upload project (Python, DSA, FastAPI, Linux, Git, React, TypeScript, System
+Design) can also be done on its project page with **Write code here**: the starter code (and any starter files) opens in an
+editor with a tab per file, and you can add files such as `tests/test_app.py`. **Run** executes a single-file Python,
+bash, JavaScript or TypeScript program and shows its output; **Check my code** runs the real grader and shows every
+criterion without saving anything (`POST …/project/check`, practice); **Paste code** replaces a file with code from your
+own editor, optionally submitting at once; **Submit for grading** saves a normal submission (`POST …/project/submit-code`).
+The files are packed into the same `.zip` an upload would be and graded by the same code, so the score is identical either
+way (`tests/test_project_editor.py`). Work in progress is kept in the browser; **Upload a file** still works as before.
+
+
 Criteria must add up to **100 points**. Types:
 
 ```yaml

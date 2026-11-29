@@ -1,5 +1,6 @@
 """Topics, modules, lessons, quizzes and projects."""
 
+import re
 import secrets
 from datetime import date, datetime
 from typing import Annotated, Any, Literal
@@ -665,6 +666,72 @@ def submit_notebook(topic_slug: str, module_slug: str, body: NotebookIn, db: DB,
     for cell in result.get("cells", []):          # plots are shown while running, not stored with the submission
         cell.pop("images", None)
     return _save_submission(db, user, topic, module, mp, "notebook", result)
+
+
+class CodeFilesIn(BaseModel):
+    """A project written in the browser editor: {relative path: file content}."""
+    files: dict[str, str] = Field(min_length=1, max_length=60)
+
+
+CODE_PATH = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.\-]*(/[A-Za-z0-9_][A-Za-z0-9_.\-]*)*$")
+
+
+def files_to_zip(entrypoint: str, files: dict[str, str]) -> bytes:
+    """Pack editor files into the same .zip an upload would be, so they're graded exactly like an upload."""
+    import io
+    import zipfile
+
+    total = 0
+    clean: dict[str, str] = {}
+    for path, content in files.items():
+        path = path.strip()
+        if not CODE_PATH.match(path) or ".." in path.split("/") or len(path) > 200:
+            raise SubmissionError(f"“{path}” isn't a valid file path — use letters, digits, dots, dashes and / only.")
+        if len(content) > 300_000:
+            raise SubmissionError(f"`{path}` is too large (300 KB max per file).")
+        total += len(content)
+        clean[path] = content
+    if total > 2_000_000:
+        raise SubmissionError("Your files are too large altogether (2 MB max).")
+    if not clean.get(entrypoint, "").strip():
+        raise SubmissionError(f"`{entrypoint}` is empty — write your solution in it first.")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for path, content in sorted(clean.items()):
+            zf.writestr(path, content)
+    return buf.getvalue()
+
+
+def _grade_editor(topic_slug: str, module_slug: str, body: CodeFilesIn, db: Session, user: User) -> tuple[Topic, Module, dict, dict]:
+    topic = _topic(topic_slug)
+    module = _project_module(topic, module_slug)
+    if module.project.notebook or module.project.web:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "This project is completed in its own editor on the project page.")
+    mp = _module_progress(topic_progress(db, user, topic), module_slug)
+    if not mp["project"]["unlocked"]:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Pass every section quiz in this module to unlock the project.")
+    try:
+        result = grade(module.project, "editor.zip", files_to_zip(module.project.entrypoint, body.files))
+    except SubmissionError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    return topic, module, mp, result
+
+
+@router.post("/topics/{topic_slug}/modules/{module_slug}/project/check")
+def check_project_code(topic_slug: str, module_slug: str, body: CodeFilesIn, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Practice run of the grader on code written in the browser: every criterion is checked, nothing is saved."""
+    limiter.hit(f"project-check:{user.id}", 30, 600)
+    _, _, _, result = _grade_editor(topic_slug, module_slug, body, db, user)
+    return {**result, "practice": True}
+
+
+@router.post("/topics/{topic_slug}/modules/{module_slug}/project/submit-code")
+def submit_project_code(topic_slug: str, module_slug: str, body: CodeFilesIn, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Submit code written (or pasted) in the browser editor — graded and saved exactly like an uploaded file."""
+    _block_if_viewing(db, user, topic_slug)
+    limiter.hit(f"project-submit:{user.id}", 30, 600)
+    topic, module, mp, result = _grade_editor(topic_slug, module_slug, body, db, user)
+    return _save_submission(db, user, topic, module, mp, "editor", result)
 
 
 @router.post("/topics/{topic_slug}/modules/{module_slug}/project/submit")

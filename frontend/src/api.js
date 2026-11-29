@@ -58,6 +58,8 @@ export const api = {
   quiz: (t, m, s) => request(`${base(t, m)}/sections/${s}/quiz`),
   submitQuiz: (t, m, s, answers, attempt) => request(`${base(t, m)}/sections/${s}/quiz`, { method: 'POST', body: { answers, attempt } }),
   project: (t, m) => request(`${base(t, m)}/project`),
+  checkProjectCode: (t, m, files) => request(`${base(t, m)}/project/check`, { method: 'POST', body: { files } }),
+  submitProjectCode: (t, m, files) => request(`${base(t, m)}/project/submit-code`, { method: 'POST', body: { files } }),
   submitProject: (t, m, file) => {
     const fd = new FormData()
     fd.append('file', file)
