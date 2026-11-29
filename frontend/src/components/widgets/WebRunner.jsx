@@ -11,6 +11,7 @@
 import { useMemo, useState } from 'react'
 import { CheckCircle2, Code2, Eye, Lightbulb, Paintbrush, RotateCcw, Target, XCircle } from 'lucide-react'
 import CodeEditor from '../CodeEditor'
+import EditorSettingsButton from '../EditorSettings'
 import WebPreview, { previewNote } from '../WebPreview'
 import SplitPane from '../SplitPane'
 import Markdown from '../Markdown'
@@ -50,6 +51,7 @@ export default function WebRunner({ source }) {
         <strong className="grow">{meta.title || ''}</strong>
         {changed && <button type="button" className="btn btn-ghost btn-xs" onClick={() => { setHtml(start.html); setCss(start.css) }}><RotateCcw size={12} /> Reset</button>}
         <OpenInPlayground tab="web" payload={{ html, css }} />
+        <EditorSettingsButton compact />
       </div>
       <SplitPane id="web-lesson" stackBelow={620} label="Resize the code and preview"
         left={<WebEditors html={html} css={css} onHtml={setHtml} onCss={setCss} hasHtml={parts.html !== undefined} hasCss={parts.css !== undefined || parts.html === undefined} />}
@@ -117,6 +119,7 @@ export function WebChallenge({ source }) {
         <strong className="grow">{meta.title}</strong>
         {solved && <span className="sc-solved"><CheckCircle2 size={14} /> Solved</span>}
         <OpenInPlayground tab="web" payload={{ html, css }} />
+        <EditorSettingsButton compact />
       </div>
       <div className="sc-task"><Markdown className="inline-md">{meta.task || ''}</Markdown></div>
       <SplitPane id="web-lesson" stackBelow={620} label="Resize the code and preview"

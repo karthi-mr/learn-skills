@@ -81,20 +81,89 @@ export function typeOfValue(value, types = {}) {
   return null
 }
 
-/** variable name → runtime type name, from declarations, parameters and class fields in the code */
+// The text between a `{` at `open` and its matching `}` (strings skipped), or null if it isn't closed yet
+function braceBody(src, open) {
+  let depth = 0
+  let quote = null
+  for (let i = open; i < src.length; i++) {
+    const ch = src[i]
+    if (quote) { if (ch === '\\') i++; else if (ch === quote) quote = null; continue }
+    if ('\'"`'.includes(ch)) quote = ch
+    else if (ch === '{') depth++
+    else if (ch === '}' && --depth === 0) return src.slice(open + 1, i)
+  }
+  return null
+}
+
+// Member names of an object literal / interface / type / class body → [{ label, type }]
+function membersOfBody(body, isClass = false) {
+  const out = new Map()
+  const add = (name, kind) => { if (name && name !== 'constructor' && !out.has(name)) out.set(name, kind) }
+  let depth = 0
+  let flat = ''
+  for (const ch of body) {                      // keep only the top level of the body
+    if ('{(['.includes(ch)) { if (depth === 0) flat += ch; depth++; continue }
+    if ('})]'.includes(ch)) { depth--; if (depth === 0) flat += ch; continue }
+    if (depth === 0) flat += ch
+  }
+  for (const part of flat.split(/[,;\n]/)) {
+    if (isClass && /^\s*static\b/.test(part)) continue                   // static members belong to the class, not its instances
+    const t = part.trim().replace(/^(?:public|private|protected|readonly|static|async|get|set|declare|override|\*|\s)+(?=[\w$#])/, '')
+    let m
+    if ((m = t.match(/^([A-Za-z_$#][\w$]*)\??\s*(?:<[^>]*>)?\s*\(/))) add(m[1], 'method')
+    else if ((m = t.match(/^([A-Za-z_$#][\w$]*)\??\s*:\s*(?:\([^)]*\)\s*=>|(?:async\s+)?function\b|(?:async\s*)?\(\s*\)?\s*=>)/))) add(m[1], 'method')
+    else if ((m = t.match(/^['"]?([A-Za-z_$#][\w$]*)['"]?\s*[?:=]/))) add(m[1], 'property')
+    else if ((m = t.match(/^([A-Za-z_$][\w$]*)$/))) add(m[1], 'property')     // shorthand { name, age }
+  }
+  if (isClass) for (const m of body.matchAll(/\bthis\.([A-Za-z_$#][\w$]*)\s*=(?!=)/g)) add(m[1], 'property')
+  return [...out].map(([label, type]) => ({ label, type }))
+}
+
+/** Shapes declared in the code: interface / type X = { } / class X { } → { X: [members] } */
+export function shapes(code, { partial = false } = {}) {
+  const src = code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+  const out = {}
+  for (const m of src.matchAll(/\b(interface|class|type)\s+([A-Z_$][\w$]*)(?:\s*<[^>{]*>)?[^{=]*?(=\s*)?\{/g)) {
+    if (m[1] === 'type' && !m[3]) continue
+    const open = m.index + m[0].length - 1
+    const body = braceBody(src, open) ?? (partial ? src.slice(open + 1) : null)   // partial: the class the cursor is still inside
+    if (body != null) {
+      const own = membersOfBody(body, m[1] === 'class')
+      const ext = m[0].match(/\bextends\s+([A-Z_$][\w$]*)/)            // interface B extends A / class B extends A
+      out[m[2]] = ext && out[ext[1]] ? [...own, ...out[ext[1]].filter((x) => !own.some((o) => o.label === x.label))] : own
+    }
+  }
+  return out
+}
+
+/** variable name → runtime type name, from declarations, parameters and class fields in the code.
+ * Variables whose shape is declared in the code (object literals, interfaces, classes) get `{ members }` instead. */
 export function analyse(code) {
   const types = {}
   const src = code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+  const declared = shapes(src)
+  const shapeOf = (annotation) => {
+    const name = annotation?.trim().replace(/<.*$/s, '').trim()
+    return name && declared[name] ? { members: declared[name] } : null
+  }
   // let / const / var  name: Type = value   (also destructuring-free simple declarations)
   for (const m of src.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*([^=;\n]+?))?\s*(?:=\s*([^;\n]+))?(?:;|\n|$)/g)) {
-    const t = (m[2] && typeOfAnnotation(m[2])) || (m[3] && typeOfValue(m[3], types))
+    let t = (m[2] && (typeOfAnnotation(m[2]) || shapeOf(m[2]))) || (m[3] && typeOfValue(m[3], types))
+    if (!t && m[3]) {
+      const n = m[3].trim().match(/^new\s+([A-Z_$][\w$]*)/)
+      if (n) t = shapeOf(n[1])
+      else if (m[3].trim().startsWith('{')) {                                        // an object literal (may span lines)
+        const body = braceBody(src, m.index + m[0].indexOf('{', m[0].indexOf('=')))
+        if (body != null) t = { members: membersOfBody(body) }
+      }
+    }
     if (t) types[m[1]] = t
   }
   // parameters: function f(a: string, b: number[] = []) / (x: Date) => / method(y: Map<string, number>)
   for (const m of src.matchAll(/\(([^()]*)\)\s*(?::\s*[^={]+)?\s*(?:=>|\{)/g)) {
     for (const param of splitTop(m[1])) {
       const p = param.match(/^(?:\.\.\.)?(?:public|private|protected|readonly|\s)*([A-Za-z_$][\w$]*)\??\s*:\s*(.+?)(?:\s*=.*)?$/s)
-      if (p) { const t = typeOfAnnotation(p[2]); if (t) types[p[1]] = t }
+      if (p) { const t = typeOfAnnotation(p[2]) || shapeOf(p[2]); if (t) types[p[1]] = t }
       else {
         const d = param.match(/^([A-Za-z_$][\w$]*)\s*=\s*(.+)$/s)            // default value: (sep = ',')
         if (d) { const t = typeOfValue(d[2], types); if (t) types[d[1]] = t }
@@ -130,7 +199,13 @@ export function suggest(before, code) {
   if (!m) return null
   const [, name, prefix] = m
   if (STATIC[name]) return null                                     // Math., JSON.… are handled by the global completer
+  if (name === 'this') {                                            // this. inside a class → its fields and methods
+    const cls = [...code.matchAll(/\bclass\s+([A-Z_$][\w$]*)/g)].pop()
+    const own = cls && shapes(code, { partial: true })[cls[1]]
+    return own?.length ? { options: own.map((o) => ({ ...o, detail: cls[1] })), prefix } : null
+  }
   const t = analyse(code)[name]
+  if (t && typeof t === 'object') return t.members.length ? { options: t.members.map((o) => ({ ...o, boost: 1 })), prefix } : null
   return t ? { options: membersOf(t), prefix } : null
 }
 

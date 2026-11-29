@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { ClipboardPaste, FilePlus2, FlaskConical, Loader2, Play, RotateCcw, ShieldCheck, Terminal, X } from 'lucide-react'
 import { api } from '../api'
 import CodeEditor from './CodeEditor'
+import EditorSettingsButton from './EditorSettings'
 import { confirmDialog } from './Dialog'
 
 const storeKey = (t, m) => `skillforge.projectcode.${t}.${m}`
@@ -111,6 +112,7 @@ export default function ProjectEditor({ data, topic, module, onSubmit, renderChe
         <span className="grow" />
         <button type="button" className="btn btn-ghost btn-xs" onClick={() => setPasting(true)} title="Paste code from your own editor"><ClipboardPaste size={13} /> Paste code</button>
         <button type="button" className="btn btn-ghost btn-xs" onClick={reset} title="Go back to the starter code"><RotateCcw size={13} /> Reset</button>
+        <EditorSettingsButton compact />
       </div>
       {nameErr && <p className="form-error small">{nameErr}</p>}
 

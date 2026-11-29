@@ -10,6 +10,7 @@ import { confirmDialog } from '../components/Dialog'
 import SplitPane from '../components/SplitPane'
 import { toHtmlFile } from '../lib/webRunner'
 import { BLANK, WEB_EXAMPLES } from './web-examples'
+import EditorSettingsButton from '../components/EditorSettings'
 
 const STORE = 'skillforge.playground.web'
 const loadSaved = () => { try { const s = JSON.parse(localStorage.getItem(STORE) || 'null'); return s && typeof s.html === 'string' ? s : null } catch { return null } }
@@ -69,7 +70,7 @@ export default function WebPlayground({ onShareData }) {
           left={(
         <div className="wp-editors">
           <section className="card wp-pane">
-            <div className="wp-pane-head"><Code2 size={14} /> <strong>HTML</strong><span className="grow" /><span className="muted small">{html.split('\n').length} lines</span></div>
+            <div className="wp-pane-head"><Code2 size={14} /> <strong>HTML</strong><span className="grow" /><span className="muted small">{html.split('\n').length} lines</span><EditorSettingsButton compact /></div>
             <div className="pg-editor"><CodeEditor value={html} onChange={setHtml} lang="html" tabSize={2} minHeight={layout === 'split' ? 260 : 200} label="HTML" /></div>
           </section>
           <section className="card wp-pane">
@@ -99,7 +100,7 @@ export default function WebPlayground({ onShareData }) {
         <div className="wp-grid stack">
         <div className="wp-editors">
           <section className="card wp-pane">
-            <div className="wp-pane-head"><Code2 size={14} /> <strong>HTML</strong><span className="grow" /><span className="muted small">{html.split('\n').length} lines</span></div>
+            <div className="wp-pane-head"><Code2 size={14} /> <strong>HTML</strong><span className="grow" /><span className="muted small">{html.split('\n').length} lines</span><EditorSettingsButton compact /></div>
             <div className="pg-editor"><CodeEditor value={html} onChange={setHtml} lang="html" tabSize={2} minHeight={layout === 'split' ? 260 : 200} label="HTML" /></div>
           </section>
           <section className="card wp-pane">

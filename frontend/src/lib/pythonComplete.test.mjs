@@ -86,3 +86,30 @@ test('type annotations, typed parameters and with … as', () => {
   assert.equal(types.self, undefined)
   assert.equal(types.else_like, 'int')
 })
+
+test('built-in type names on their own: dict. str. list. int. bool. tuple.', () => {
+  for (const [name, member] of [['dict', 'fromkeys'], ['str', 'join'], ['list', 'append'], ['int', 'bit_length'], ['bool', 'bit_length'], ['tuple', 'count'], ['set', 'union'], ['frozenset', 'union'], ['bytes', 'decode']]) {
+    assert.ok(labels(`${name}.`).includes(member), `${name}. → ${member}`)
+  }
+  assert.ok(labels('x = dict.').includes('fromkeys'), 'inside an expression')
+  assert.deepEqual(labels('foo.'), [], 'unknown names stay quiet')
+})
+
+test('tuples and byte strings', () => {
+  assert.ok(labels('t.', 't = (1, 2)\nt.').includes('index'))
+  assert.ok(labels('t.', 't = ()\nt.').includes('count'))
+  assert.deepEqual(labels('p.', 'p = (1 + 2)\np.'), [], '(1 + 2) is not a tuple')
+  assert.ok(labels('b.', 'b = b"raw"\nb.').includes('decode'))
+  assert.ok(!labels('s.', 's = "text"\ns.').includes('decode'))
+})
+
+test('classes defined in the code: instances, typed parameters, self. and inheritance', () => {
+  const cls = 'class Animal:\n    kind = "x"\n    def __init__(self, name: str):\n        self.name = name\n        self.legs: int = 4\n    def speak(self):\n        return ""\n    @property\n    def label(self):\n        return self.name\n\nclass Dog(Animal):\n    def fetch(self):\n        pass\n'
+  const at = (code) => (suggest(code.split('\n').pop(), code, data, code)?.options || []).map((o) => o.label)
+  assert.deepEqual(at(`${cls}a = Animal("x")\na.`), ['kind', 'name', 'legs', 'speak', 'label'])
+  assert.deepEqual(at(`${cls}d = Dog("rex")\nd.`), ['fetch', 'kind', 'name', 'legs', 'speak', 'label'])
+  assert.deepEqual(at(`${cls}def f(pet: Dog):\n    pet.`)[0], 'fetch')
+  assert.ok(at(`${cls}p: Animal = make()\np.`).includes('speak'))
+  assert.deepEqual(at('class Animal:\n    def __init__(self):\n        self.name = 1\n    def speak(self):\n        self.'), ['name', 'speak'])
+  assert.ok(!at(`${cls}a = Animal()\na.`).includes('__init__'), 'dunder methods stay hidden')
+})

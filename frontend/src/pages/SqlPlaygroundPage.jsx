@@ -5,6 +5,7 @@ import { ResultList, useSessionState } from '../components/widgets/SqlRunner'
 import { DATASETS } from '../lib/sqlDatasets'
 import { SqlSession } from '../lib/sqlClient'
 import { HandoffBanner, useHandoff } from '../playground/HandoffBanner'
+import EditorSettingsButton from '../components/EditorSettings'
 
 const STORE = 'skillforge.sqlPlayground'
 const load = () => { try { return JSON.parse(localStorage.getItem(STORE)) || {} } catch { return {} } }
@@ -170,6 +171,11 @@ export default function SqlPlayground({ onShareData }) {
         </aside>
         <section className="sqlpg-main">
           <div className="playground sqlrun">
+            <div className="pg-head">
+              <span className="pg-badge">query.sql</span>
+              <span className="muted small grow">PostgreSQL running in your browser</span>
+              <EditorSettingsButton compact />
+            </div>
             <div className="pg-editor sqlpg-editor">
               <CodeEditor value={code} onChange={setCode} lang="sql" tabSize={2} onRun={run} schema={schema} minHeight={200}
                 placeholder="SELECT * FROM customers;" label="SQL editor" />

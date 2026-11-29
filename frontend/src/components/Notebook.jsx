@@ -6,6 +6,7 @@ import { CheckCircle2, ChevronDown, Lightbulb, Loader2, Play, PlayCircle, Rotate
 import { api } from '../api'
 import CodeBlock from './CodeBlock'
 import CodeEditor from './CodeEditor'
+import EditorSettingsButton from './EditorSettings'
 import Markdown from './Markdown'
 
 const storeKey = (t, m) => `skillforge.notebook.${t}.${m}`
@@ -89,6 +90,7 @@ export default function Notebook({ data, topic, module, onSubmitted }) {
         <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={submit}>
           {running === '__submit__' ? <Loader2 size={14} className="spin" /> : <Send size={14} />} Submit for grading
         </button>
+        <EditorSettingsButton compact />
       </div>
       {nb.intro && <Markdown className="lesson-md nb-intro">{nb.intro}</Markdown>}
       {error && <div className="form-error">{error}</div>}

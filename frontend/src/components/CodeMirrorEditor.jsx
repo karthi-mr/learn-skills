@@ -3,7 +3,7 @@ import { useEffect, useRef } from 'react'
 import { EditorState, Compartment, Prec, RangeSetBuilder } from '@codemirror/state'
 import {
   EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, placeholder as cmPlaceholder, tooltips,
-  Decoration, ViewPlugin,
+  Decoration, ViewPlugin, highlightWhitespace,
 } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, completionStatus } from '@codemirror/autocomplete'
@@ -15,6 +15,7 @@ import { css as cssLang } from '@codemirror/lang-css'
 import { contextAt, makePythonCompletions } from '../lib/pythonComplete'
 import { makeJsTypeCompletions } from '../lib/jsComplete'
 import { isBuiltinType } from '../lib/codeColors'
+import { changeFontSize, effectiveTabSize, useEditorSettings } from '../lib/editorSettings'
 import { javascript, javascriptLanguage, typescriptLanguage, scopeCompletionSource } from '@codemirror/lang-javascript'
 import { sql, PostgreSQL } from '@codemirror/lang-sql'
 import { shell } from '@codemirror/legacy-modes/mode/shell'
@@ -37,9 +38,11 @@ const highlight = HighlightStyle.define([
 ])
 
 const theme = EditorView.theme({
-  '&': { color: 'var(--code-text)', backgroundColor: 'transparent', fontSize: '13.5px' },
+  '&': { color: 'var(--code-text)', backgroundColor: 'transparent', fontSize: 'var(--editor-size, 13.5px)' },
   '&.cm-focused': { outline: 'none' },
-  '.cm-scroller': { fontFamily: 'var(--mono)', lineHeight: '1.65' },
+  '.cm-scroller': { fontFamily: 'var(--editor-font, var(--mono))', lineHeight: 'var(--editor-line-height, 1.65)', fontFeatureSettings: 'var(--editor-features, normal)', fontVariantLigatures: 'var(--editor-ligatures, normal)' },
+  '.cm-tooltip-autocomplete > ul': { fontFamily: 'var(--editor-font, var(--mono))' },
+  '.cm-highlightSpace': { backgroundImage: 'radial-gradient(circle at 50% 55%, var(--code-gutter) 12%, transparent 13%)' },
   '.cm-content': { padding: '12px 0', caretColor: 'var(--code-caret)' },
   '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--code-caret)', borderLeftWidth: '2px' },
   '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': { backgroundColor: 'var(--code-selection) !important' },
@@ -65,8 +68,8 @@ const pythonModules = makePythonCompletions(syntaxTree)   // import / np. / df. 
 // there they'd only add noise — `map`/`max` after `import ma`, or the half-typed name itself.
 const beforeCursor = (ctx) => { const line = ctx.state.doc.lineAt(ctx.pos); return line.text.slice(0, ctx.pos - line.from) }
 const unlessModuleContext = (source) => (ctx) => (contextAt(beforeCursor(ctx)) ? null : source(ctx))
-const completionFor = (lang) => autocompletion({
-  activateOnTyping: true,
+const completionFor = (lang, onTyping = true) => autocompletion({
+  activateOnTyping: onTyping,
   icons: false,
   ...(lang === 'python' ? { override: [pythonModules, unlessModuleContext(localCompletionSource), unlessModuleContext(globalCompletion)] } : {}),
 })
@@ -117,8 +120,20 @@ function languageFor(lang, schema) {
  * Optional (the Python notebook uses them for Jupyter-style keys): keys {'Shift-Enter' | 'Alt-Enter' | 'Escape': fn}
  * — Escape still closes an open suggestion list first —, onFocus(), lineNumbers (default true).
  */
+// Editor parts the settings switch on and off (lib/editorSettings.js: Playground → Editor settings)
+const tabParts = (n) => [EditorState.tabSize.of(n), indentUnit.of(' '.repeat(n))]
+const gutterParts = (on) => (on ? [lineNumbers(), highlightActiveLineGutter()] : [])
+
 export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema, tabSize = 4, placeholder, minHeight = 120, label = 'Code editor', keys, onFocus, lineNumbers: showLineNumbers = true }) {
+  const settings = useEditorSettings()
+  const tab = effectiveTabSize(settings.tabSize, tabSize)
   const host = useRef(null)
+  const wrapConf = useRef(new Compartment())
+  const bracketsConf = useRef(new Compartment())
+  const activeLineConf = useRef(new Compartment())
+  const cursorConf = useRef(new Compartment())
+  const spaceConf = useRef(new Compartment())
+  const tabConf = useRef(new Compartment())
   const view = useRef(null)
   const onChangeRef = useRef(onChange)
   const onRunRef = useRef(onRun)
@@ -137,21 +152,26 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
     const state = EditorState.create({
       doc: value ?? '',
       extensions: [
-        gutterConf.current.of(showLineNumbers ? [lineNumbers(), highlightActiveLineGutter()] : []),
+        gutterConf.current.of(gutterParts(showLineNumbers && settings.lineNumbers)),
         history(),
-        drawSelection(),
+        cursorConf.current.of(drawSelection({ cursorBlinkRate: settings.cursorBlink ? 1200 : 0 })),
         indentOnInput(),
         bracketMatching(),
-        closeBrackets(),
-        completionConf.current.of(completionFor(lang)),
+        bracketsConf.current.of(settings.closeBrackets ? closeBrackets() : []),
+        completionConf.current.of(completionFor(lang, settings.suggestions)),
         tooltips({ parent: document.body }),     // render suggestion popups at page level so card edges can't clip them
-        highlightActiveLine(),
+        activeLineConf.current.of(settings.highlightLine ? highlightActiveLine() : []),
         highlightSelectionMatches(),
         syntaxHighlighting(highlight),
         theme,
-        EditorState.tabSize.of(tabSize),
-        indentUnit.of(' '.repeat(tabSize)),
+        tabConf.current.of(tabParts(tab)),
+        wrapConf.current.of(settings.wordWrap ? EditorView.lineWrapping : []),
+        spaceConf.current.of(settings.showWhitespace ? highlightWhitespace() : []),
         Prec.highest(keymap.of([
+          { key: 'Mod-=', run: () => { changeFontSize(1); return true } },        // bigger / smaller / reset text in every editor
+          { key: 'Mod-+', run: () => { changeFontSize(1); return true } },
+          { key: 'Mod--', run: () => { changeFontSize(-1); return true } },
+          { key: 'Mod-0', run: () => { changeFontSize(0); return true } },
           { key: 'Mod-Enter', run: () => { onRunRef.current?.(); return true } },
           { key: 'Ctrl-Enter', run: () => { onRunRef.current?.(); return true } },   // Jupyter runs on Ctrl+Enter on a Mac too
           { key: 'Tab', run: acceptCompletion },     // Tab takes the highlighted suggestion; with no list open it indents
@@ -171,16 +191,33 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
     })
     view.current = new EditorView({ state, parent: host.current })
     return () => { view.current?.destroy(); view.current = null }
-  }, [tabSize]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // settings changed → switch the parts in place (the text and undo history stay)
+  useEffect(() => {
+    const v = view.current
+    if (!v) return
+    v.dispatch({ effects: [
+      wrapConf.current.reconfigure(settings.wordWrap ? EditorView.lineWrapping : []),
+      bracketsConf.current.reconfigure(settings.closeBrackets ? closeBrackets() : []),
+      activeLineConf.current.reconfigure(settings.highlightLine ? highlightActiveLine() : []),
+      cursorConf.current.reconfigure(drawSelection({ cursorBlinkRate: settings.cursorBlink ? 1200 : 0 })),
+      spaceConf.current.reconfigure(settings.showWhitespace ? highlightWhitespace() : []),
+      tabConf.current.reconfigure(tabParts(tab)),
+      completionConf.current.reconfigure(completionFor(lang, settings.suggestions)),
+      gutterConf.current.reconfigure(gutterParts(showLineNumbers && settings.lineNumbers)),
+    ] })
+    v.requestMeasure()                               // font size / family / line height changed through CSS variables
+  }, [settings, tab]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // language or SQL schema changed → reconfigure without losing the text or undo history
   useEffect(() => {
-    view.current?.dispatch({ effects: [langConf.current.reconfigure(languageFor(lang, schema)), completionConf.current.reconfigure(completionFor(lang))] })
+    view.current?.dispatch({ effects: [langConf.current.reconfigure(languageFor(lang, schema)), completionConf.current.reconfigure(completionFor(lang, settings.suggestions))] })
   }, [lang, schema])
 
   useEffect(() => {
-    view.current?.dispatch({ effects: gutterConf.current.reconfigure(showLineNumbers ? [lineNumbers(), highlightActiveLineGutter()] : []) })
-  }, [showLineNumbers])
+    view.current?.dispatch({ effects: gutterConf.current.reconfigure(gutterParts(showLineNumbers && settings.lineNumbers)) })
+  }, [showLineNumbers]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // external value changes (Reset, examples) → replace the document
   useEffect(() => {

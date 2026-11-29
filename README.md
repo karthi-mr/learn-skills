@@ -102,6 +102,15 @@ A scratchpad for trying code outside the lessons (`/playground`, tab in the top 
 
 Each tab has starter examples, ⌘/Ctrl + Enter to run, and remembers your code in the browser.
 
+**Editor settings** (`frontend/src/components/EditorSettings.jsx`, the **Editor** button by Share, a sliders icon at the
+top right of every code editor — playground tabs, lesson runners and challenges, module notebooks and project editors — and
+the ⌘K palette): font family (JetBrains Mono, Fira Code, Source Code Pro, IBM Plex Mono, Roboto Mono, Ubuntu Mono,
+Inconsolata, Space Mono, system monospace, Cascadia Code, or any font installed on your computer — Google Fonts load
+only when chosen), font size (⌘/Ctrl + = / − / 0 in any editor), line height, font ligatures, tab size, word wrap,
+line numbers, suggestions while typing, auto-closing brackets, current-line highlight, blinking cursor and visible
+whitespace. They apply live to every code editor (and the font to lesson code blocks) and are saved in this browser
+(`frontend/src/lib/editorSettings.js`).
+
 **Python notebook tab** (`frontend/src/playground/ScratchNotebook.jsx`, panels in `notebookParts.jsx`):
 
 - **Live kernel** (`backend/app/grader/kernel.py`). Each open notebook gets one sandboxed Python process that keeps

@@ -7,6 +7,7 @@ import { Maximize2, SquareTerminal, X } from 'lucide-react'
 import { useAuth } from '../auth'
 import { putHandoff } from './handoff'
 import { SidePlaygroundContext } from './sideContext'
+import EditorSettingsButton from '../components/EditorSettings'
 
 // loaded only when the panel is first opened, so lessons don't download every playground up front
 const PlaygroundTabs = lazy(() => import('../pages/PlaygroundPage').then((m) => ({ default: m.PlaygroundTabs })))
@@ -65,6 +66,7 @@ export function SidePlaygroundProvider({ children }) {
           <div className="side-pg-head">
             <SquareTerminal size={15} /> <strong>Playground</strong>
             <span className="muted small grow">beside the lesson · saved as you go</span>
+            <EditorSettingsButton compact listen />
             <Link className="btn btn-ghost btn-xs" to={`/playground?lang=${cfg.lang}`} title="Open the full Playground page (sharing, more room)"><Maximize2 size={13} /> Full page</Link>
             <button type="button" className="icon-btn" onClick={value.close} aria-label="Close the playground panel"><X size={15} /></button>
           </div>

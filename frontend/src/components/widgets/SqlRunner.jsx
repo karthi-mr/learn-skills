@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import CodeEditor from '../CodeEditor'
+import EditorSettingsButton from '../EditorSettings'
 import { motion } from 'framer-motion'
 import { CheckCircle2, Database, Eye, EyeOff, Lightbulb, Loader2, Play, RotateCcw, Target, XCircle } from 'lucide-react'
 import { highlight } from '../CodeBlock'
@@ -123,6 +124,7 @@ export default function SqlRunner({ source }) {
         <OpenInPlayground lang="sql" code={code} />
         <span className="muted small">{meta.db === 'none' ? 'Empty database' : 'ShopFlow database'} · edit and press Run (⌘/Ctrl + Enter) · every run starts fresh</span>
         <button className="icon-btn" onClick={() => { setCode(initial); setOut(null) }} title="Reset the code"><RotateCcw size={16} /></button>
+        <EditorSettingsButton compact />
       </div>
       <SqlEditor code={code} setCode={setCode} onRun={run} db={meta.db} />
       <div className="pyrun-bar">
@@ -199,6 +201,7 @@ export function SqlChallenge({ source }) {
         <strong className="grow">{c.title}</strong>
         {solved && <span className="sql-solved"><CheckCircle2 size={15} /> Solved</span>}
         <button className="icon-btn" onClick={() => { setCode(c.starter); setOut(null); setVerdict(null) }} title="Reset the code"><RotateCcw size={16} /></button>
+        <EditorSettingsButton compact />
       </div>
       <div className="sql-task"><Markdown>{c.task}</Markdown>{c.ordered && <div className="muted small">Row order matters for this one.</div>}</div>
       <SqlEditor code={code} setCode={setCode} onRun={check} db={c.db} />

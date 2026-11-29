@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import CodeEditor from '../CodeEditor'
+import EditorSettingsButton from '../EditorSettings'
 import { motion } from 'framer-motion'
 import { Loader2, Play, RotateCcw, Terminal } from 'lucide-react'
 import { api } from '../../api'
@@ -71,6 +72,7 @@ export default function Playground({ source }) {
         <span className="pg-badge"><Terminal size={14} /> Live playground</span>
         <span className="muted small">Runs on a real FastAPI server — edit anything, then Run</span>
         <button className="icon-btn" onClick={reset} title="Reset"><RotateCcw size={16} /></button>
+        <EditorSettingsButton compact />
       </div>
       <div className="pg-editor">
         <CodeEditor value={code} onChange={setCode} lang="python" tabSize={4} onRun={run} label="FastAPI app code" />

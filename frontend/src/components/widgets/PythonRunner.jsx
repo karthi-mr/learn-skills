@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import CodeEditor from '../CodeEditor'
+import EditorSettingsButton from '../EditorSettings'
 import { motion } from 'framer-motion'
 import { CheckCircle2, FileCode2, Loader2, Play, RotateCcw, SquareTerminal, XCircle } from 'lucide-react'
 import { api } from '../../api'
@@ -31,6 +32,7 @@ export default function PythonRunner({ source, lang = 'python' }) {
         <OpenInPlayground lang={lang} code={code} />
         <span className="muted small">Edit the code and press Run (⌘/Ctrl + Enter)</span>
         <button className="icon-btn" onClick={() => { setCode(source); setResult(null) }} title="Reset"><RotateCcw size={16} /></button>
+        <EditorSettingsButton compact />
       </div>
       <div className="pg-editor">
         <CodeEditor value={code} onChange={setCode} lang={isShell ? 'bash' : isTs ? 'typescript' : 'python'}

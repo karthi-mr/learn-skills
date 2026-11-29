@@ -18,6 +18,7 @@ import { Output } from '../components/Notebook'
 import EXAMPLES from './notebook-examples.json'
 import { HandoffBanner, useHandoff } from './HandoffBanner'
 import { confirmDialog } from '../components/Dialog'
+import EditorSettingsButton from '../components/EditorSettings'
 import {
   Datasets, FindBar, MarkdownCell, NotebookMenu, ShortcutsHelp, TocPanel, VarsPanel, foldState, headingLevel, replaceAllIn,
 } from './notebookParts'
@@ -518,6 +519,7 @@ export default function ScratchNotebook({ onShareData }) {
             <i /> Python 3 · {kernelState === 'off' ? 'no kernel' : kernelState}
           </span>
           <span className={`snb-mode ${mode}`} title={mode === 'edit' ? 'Edit mode — Esc for command mode' : 'Command mode — Enter to edit the selected cell'}>{mode === 'edit' ? '✎ Edit' : '⌘ Command'}</span>
+          <EditorSettingsButton compact />
           <button type="button" className="icon-btn" onClick={() => fileInput.current?.click()} title="Open a .ipynb notebook (as a new notebook)" aria-label="Open a .ipynb notebook"><FileUp size={15} /></button>
           <input ref={fileInput} type="file" accept=".ipynb,application/json" hidden onChange={(e) => { open(e.target.files?.[0]); e.target.value = '' }} />
           <button type="button" className="icon-btn" onClick={download} title="Download as .ipynb (opens in Jupyter, VS Code, Colab)" aria-label="Download as .ipynb"><Download size={15} /></button>

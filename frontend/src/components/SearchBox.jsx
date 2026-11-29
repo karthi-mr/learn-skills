@@ -44,6 +44,11 @@ export default function SearchBox() {
       const running = focus.state?.status === 'running'
       list.push({ id: 'focus', label: running ? 'Pause the focus timer' : 'Start a focus session', hint: 'Focus timer', run: () => { if (running) focus.pause(); else { focus.start(); focus.setOpen?.(true) } } })
     }
+    list.push({ id: 'editor-settings', label: 'Editor settings (font, size, ligatures, word wrap)', hint: 'Playground', run: () => {
+      const onPg = window.location.pathname.startsWith('/playground') || document.querySelector('.side-pg')
+      if (!onPg) navigate('/playground')
+      setTimeout(() => window.dispatchEvent(new Event('skillforge:editor-settings')), onPg ? 0 : 400)
+    } })
     if (theme) {
       const nextTheme = theme.theme === 'dark' ? 'light' : 'dark'
       list.push({ id: 'theme', label: `Switch to the ${nextTheme} theme`, hint: 'Theme', run: () => theme.setTheme(nextTheme) })

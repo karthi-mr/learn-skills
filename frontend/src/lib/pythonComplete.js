@@ -37,6 +37,10 @@ const METHOD_RETURNS = {
   str: { upper: 'str', lower: 'str', strip: 'str', title: 'str', replace: 'str', split: 'list', join: 'str', format: 'str' },
 }
 
+// Built-in type names typed on their own (`dict.`, `str.`) → class in data.classes (bool has int's methods)
+const BUILTIN_CLASSES = { str: 'str', int: 'int', bool: 'int', float: 'float', bytes: 'bytes', bytearray: 'bytes', list: 'list', dict: 'dict',
+  set: 'set', frozenset: 'set', tuple: 'tuple' }
+
 // Type annotations → class name in data.classes (typing aliases and builtins; bool has int's methods)
 const ANNOTATIONS = {
   str: 'str', int: 'int', float: 'float', bool: 'int', complex: 'float', bytes: 'bytes', bytearray: 'bytes',
@@ -75,7 +79,53 @@ function splitTop(text, sep = ',') {
 }
 
 // ------------------------------------------------------------------------------------------ the code
+/** Classes defined in the code → { Name: { members: [{label, type}], bases: [...] } } (methods, self.x attributes and
+ * class-level fields; a base class defined in the code adds its members too). A class still being typed counts. */
+export function userClasses(code) {
+  const lines = code.split('\n')
+  const classes = {}
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^(\s*)class\s+([A-Za-z_]\w*)\s*(?:\(([^)]*)\))?\s*:/)
+    if (!m) continue
+    const indent = m[1].length
+    const members = new Map()
+    const add = (name, kind) => { if (!members.has(name) && !/^__.*__$/.test(name)) members.set(name, kind) }
+    let bodyIndent = null
+    let decorator = ''
+    for (let j = i + 1; j < lines.length; j++) {
+      const line = lines[j].replace(/#.*$/, '')
+      if (!line.trim()) continue
+      const ind = line.match(/^\s*/)[0].length
+      if (ind <= indent) break
+      bodyIndent ??= ind
+      let k
+      if (ind === bodyIndent) {
+        if ((k = line.match(/^\s*@(\w+)/))) { decorator = k[1]; continue }
+        if ((k = line.match(/^\s*(?:async\s+)?def\s+(\w+)/))) add(k[1], decorator === 'property' ? 'property' : 'method')
+        else if ((k = line.match(/^\s*(\w+)\s*(?::[^=]+)?=(?!=)/)) || (k = line.match(/^\s*(\w+)\s*:\s*\S/))) add(k[1], 'property')
+        decorator = ''
+      }
+      for (const a of line.matchAll(/\bself\.(\w+)\s*(?::[^=]+)?=(?!=)/g)) add(a[1], 'property')
+    }
+    classes[m[2]] = { members: [...members].map(([label, type]) => ({ label, type, detail: m[2] })), bases: (m[3] || '').split(',').map((b) => b.trim()).filter(Boolean) }
+  }
+  const all = (name, seen = new Set()) => {                      // own members first, then inherited ones
+    const c = classes[name]
+    if (!c || seen.has(name)) return []
+    seen.add(name)
+    const out = [...c.members]
+    for (const b of c.bases) for (const x of all(b, seen)) if (!out.some((o) => o.label === x.label)) out.push(x)
+    return out
+  }
+  return Object.fromEntries(Object.keys(classes).map((n) => [n, all(n)]))
+}
+
 export function analyse(code) {
+  const own = userClasses(code)
+  const userType = (text) => {                                  // Person(...) or a Person annotation → 'user:Person'
+    const n = text?.trim().replace(/^["']|["']$/g, '').match(/^([A-Za-z_]\w*)\s*(\(|$)/)
+    return n && own[n[1]] ? `user:${n[1]}` : null
+  }
   const names = {}                        // local name → qualified module/class/function name
   const types = {}                        // variable → class name in data.classes
   const lines = code.split('\n')
@@ -109,7 +159,7 @@ export function analyse(code) {
       for (const param of splitTop(m[1])) {
         const p = param.match(/^\*{0,2}(\w+)\s*:\s*(.+?)(?:\s*=.*)?$/s)
         if (!p || p[1] === 'self' || p[1] === 'cls') continue
-        const t = typeOfAnnotation(p[2], names)
+        const t = typeOfAnnotation(p[2], names) || userType(p[2])
         if (t) types[p[1]] = t
       }
       continue
@@ -122,17 +172,17 @@ export function analyse(code) {
     }
     // name: Type   or   name: Type = value — the annotation wins over a guess from the value
     if ((m = line.match(/^\s*(\w+)\s*:\s*([^=]+?)\s*(?:=\s*(.+))?$/)) && !NOT_NAMES.has(m[1]) && m[2].trim()) {
-      const t = typeOfAnnotation(m[2], names) || (m[3] ? typeOfExpression(m[3].trim(), names, types) : null)
+      const t = typeOfAnnotation(m[2], names) || userType(m[2]) || (m[3] ? typeOfExpression(m[3].trim(), names, types) || userType(m[3]) : null)
       if (t) types[m[1]] = t
       continue
     }
     if (!(m = line.match(/^\s*(\w+)\s*=\s*(.+)$/)) || /^\s*(if|while|for|return|elif)\b/.test(line)) continue
     const [, name, rhs0] = m
     const rhs = rhs0.trim()
-    const t = typeOfExpression(rhs, names, types)
+    const t = typeOfExpression(rhs, names, types) || userType(rhs) || (/^\w+$/.test(rhs) ? types[rhs] : null)
     if (t) types[name] = t
   }
-  return { names, types }
+  return { names, types, classes: own }
 }
 
 function qualify(dotted, names) {
@@ -142,7 +192,9 @@ function qualify(dotted, names) {
 }
 
 function typeOfExpression(rhs, names, types) {
-  if (/^[rbuf]*["']/.test(rhs)) return 'str'
+  if (/^(?:rb|br|b)["']/i.test(rhs)) return 'bytes'
+  if (/^[rbuf]*["']/i.test(rhs)) return 'str'
+  if (/^\(\s*\)$/.test(rhs) || (/^\(.*,.*\)$/.test(rhs) && splitTop(rhs.slice(1, -1)).length > 1)) return 'tuple'
   if (/^\[/.test(rhs)) return 'list'
   if (/^\{\s*\}$/.test(rhs) || /^\{[^}]*:/.test(rhs)) return 'dict'
   if (/^\{/.test(rhs)) return 'set'
@@ -174,7 +226,7 @@ export function contextAt(before) {
 }
 
 // → { options: [{label, type, detail, info}], prefix } or null
-export function suggest(before, code, data) {
+export function suggest(before, code, data, upto = code) {
   const ctx = contextAt(before)
   if (!ctx) return null
   const fromMembers = (list) => list.map(([name, k, sig, doc]) => ({ label: name, type: KIND[k] || 'variable', detail: sig || undefined, info: doc || undefined }))
@@ -189,7 +241,15 @@ export function suggest(before, code, data) {
     return mod ? { options: fromMembers(mod.members), prefix: ctx.prefix } : null
   }
   if (ctx.kind === 'attr-literal') return { options: fromMembers(data.classes.str || []), prefix: ctx.prefix }
-  const { names, types } = analyse(code)
+  const { names, types, classes } = analyse(code)
+  if (ctx.kind === 'attr' && (ctx.base === 'self' || ctx.base === 'cls')) {          // self. → the class the cursor is in
+    const cls = enclosingClass(upto)
+    return cls && classes[cls]?.length ? { options: classes[cls], prefix: ctx.prefix } : null
+  }
+  if (ctx.kind === 'attr' && types[ctx.base]?.startsWith('user:')) {
+    const members = classes[types[ctx.base].slice(5)]
+    return members?.length ? { options: members, prefix: ctx.prefix } : null
+  }
   if (ctx.kind === 'subscript') {
     const t = types[ctx.base]
     const elem = t === 'pandas.DataFrame' ? 'pandas.Series' : null
@@ -206,7 +266,24 @@ export function suggest(before, code, data) {
     for (const p of parts.slice(1)) t = METHOD_RETURNS[t]?.[p] || null   // rarely needed: attribute chains
     members = t ? data.classes[t] : null
   } else if (data.modules[ctx.base] && names[parts[0]]) members = data.modules[ctx.base].members
+  else if (parts.length === 1 && BUILTIN_CLASSES[ctx.base]) members = data.classes[BUILTIN_CLASSES[ctx.base]]   // dict. str. list. → the type's own methods
   return members ? { options: fromMembers(members), prefix: ctx.prefix } : null
+}
+
+// The innermost class whose body contains the end of `upto` (the text before the cursor)
+function enclosingClass(upto) {
+  const lines = upto.split('\n')
+  let indent = lines[lines.length - 1].match(/^\s*/)[0].length
+  for (let i = lines.length - 2; i >= 0; i--) {
+    const l = lines[i]
+    if (!l.trim() || /^\s*#/.test(l)) continue
+    const ind = l.match(/^\s*/)[0].length
+    if (ind >= indent) continue
+    const m = l.match(/^\s*class\s+([A-Za-z_]\w*)/)
+    if (m) return m[1]
+    indent = ind
+  }
+  return null
 }
 
 // ------------------------------------------------------------------------------------- CodeMirror adapter
@@ -230,7 +307,7 @@ export function makePythonCompletions(syntaxTree) {
 async function complete(context, before) {
   const data = await loadData()
   const code = context.state.doc.toString()
-  const res = suggest(before, code, data)
+  const res = suggest(before, code, data, context.state.doc.sliceString(0, context.pos))
   if (!res || !res.options.length) return null
   return { from: context.pos - res.prefix.length, options: res.options, validFor: /^[\w.]*$/ }
 }

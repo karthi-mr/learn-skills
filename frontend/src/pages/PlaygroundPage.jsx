@@ -10,6 +10,7 @@ import PracticeFiles from '../playground/PracticeFiles'
 import { HandoffBanner, useHandoff } from '../playground/HandoffBanner'
 import { putHandoff } from '../playground/handoff'
 import ShareControls from '../playground/ShareControls'
+import EditorSettingsButton from '../components/EditorSettings'
 import ScratchNotebook from '../playground/ScratchNotebook'
 import ReactPlayground from '../playground/ReactPlayground'
 import SpreadsheetPlayground from '../playground/SpreadsheetPlayground'
@@ -124,7 +125,8 @@ function CodePlayground({ lang, onShareData }) {
         <div className="pg-head">
           <span className="pg-badge"><cfg.icon size={14} /> {cfg.file}</span>
           <span className="muted small">⌘/Ctrl + Enter to run · your code is saved in this browser</span>
-          <button className="icon-btn" onClick={() => { setCode(cfg.examples[0][1]); setStdin(''); setOut(null) }} title="Reset to the first example"><RotateCcw size={16} /></button>
+          <button className="icon-btn" onClick={() => { setCode(cfg.examples[0][1]); setStdin(''); setOut(null) }} title="Reset to the first example" aria-label="Reset to the first example"><RotateCcw size={16} /></button>
+          <EditorSettingsButton compact />
         </div>
         <div className="pg-editor">
           <CodeEditor value={code} onChange={setCode} lang={lang === 'bash' ? 'bash' : lang} tabSize={cfg.tab} onRun={run} minHeight={260} label={`${cfg.label} code`} />
@@ -197,6 +199,7 @@ export default function PlaygroundPage() {
       <p className="eyebrow"><SquareTerminal size={14} /> Write code, press Run</p>
       <div className="pg-title-row">
         <h1 className="page-title">Playground</h1>
+        <EditorSettingsButton listen />
         <ShareControls kind={lang} getPayload={() => shareData.current?.()} />
       </div>
       <PlaygroundTabs lang={lang} onLang={(id) => setParams({ lang: id }, { replace: true })} register={register} />

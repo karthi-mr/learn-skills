@@ -9,6 +9,7 @@ import CodeEditor from '../components/CodeEditor'
 import EXAMPLES from './react-examples.json'
 import { HandoffBanner, useHandoff } from './HandoffBanner'
 import SplitPane from '../components/SplitPane'
+import EditorSettingsButton from '../components/EditorSettings'
 
 const STORE = 'skillforge.playground.react'
 const AUTO_DELAY = 900
@@ -104,6 +105,7 @@ export default function ReactPlayground({ onShareData }) {
               ))}
             </div>
             <button className="icon-btn" onClick={() => loadExample(EXAMPLES[0])} title="Reset to the first example" aria-label="Reset to the first example"><RotateCcw size={16} /></button>
+            <EditorSettingsButton compact />
           </div>
           <div className="pg-editor">
             <CodeEditor value={code} onChange={setCode} lang={lang} tabSize={2} onRun={() => run()} minHeight={420} label="React component code" />
