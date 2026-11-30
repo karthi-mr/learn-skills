@@ -138,7 +138,7 @@ export default function SearchBox() {
           ref={inputRef}
           type="search"
           value={q}
-          placeholder="Search lessons or run a command…"
+          placeholder="Search lessons…" title="Search lessons, or type a command (Ctrl/⌘ K)"
           aria-label="Search lessons or run a command"
           role="combobox"
           aria-expanded={open}

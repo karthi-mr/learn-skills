@@ -1,3 +1,4 @@
+import LearningPaths from '../components/LearningPaths'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Library, Pin, Search, X } from 'lucide-react'
@@ -60,6 +61,8 @@ export default function TopicsPage() {
           </p>
         </div>
       </section>
+
+      {!query && <LearningPaths topics={topics} />}
 
       <label className="topic-search card">
         <Search size={18} className="muted" />

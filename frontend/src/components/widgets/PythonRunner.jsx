@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import CodeEditor from '../CodeEditor'
+import { runProblems } from '../../lib/problems'
 import EditorSettingsButton from '../EditorSettings'
 import { motion } from 'framer-motion'
 import { CheckCircle2, FileCode2, Loader2, Play, RotateCcw, SquareTerminal, XCircle } from 'lucide-react'
@@ -11,6 +12,7 @@ export default function PythonRunner({ source, lang = 'python' }) {
   const isTs = lang === 'typescript'
   const [code, setCode] = useState(source)
   const [result, setResult] = useState(null)
+  const problems = useMemo(() => runProblems(isShell ? 'bash' : isTs ? 'typescript' : 'python', result), [isShell, isTs, result])
   const [running, setRunning] = useState(false)
 
   const run = async () => {
@@ -36,7 +38,7 @@ export default function PythonRunner({ source, lang = 'python' }) {
       </div>
       <div className="pg-editor">
         <CodeEditor value={code} onChange={setCode} lang={isShell ? 'bash' : isTs ? 'typescript' : 'python'}
-          tabSize={isShell || isTs ? 2 : 4} onRun={run} />
+          tabSize={isShell || isTs ? 2 : 4} onRun={run} problems={problems} />
       </div>
       <div className="pyrun-bar">
         <button className="btn btn-run" onClick={run} disabled={running}>

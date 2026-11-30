@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import CodeEditor from '../components/CodeEditor'
 import { motion } from 'framer-motion'
@@ -18,7 +18,7 @@ import GitPlayground from '../playground/GitPlayground'
 import WebPlayground from '../playground/WebPlayground'
 import FocusView, { FocusButton, useFocusShortcut } from '../playground/FocusView'
 import ShortcutsButton from '../playground/PlaygroundShortcuts'
-import { rememberPlayground } from '../lib/resume'
+import { runProblems } from '../lib/problems'
 
 export const LANGS = {
   python: {
@@ -118,6 +118,7 @@ function CodePlayground({ lang, onShareData }) {
 
   const ok = out && out.exit_code === 0
   const typeErrors = out?.type_errors || []
+  const problems = useMemo(() => runProblems(lang, out), [lang, out])
   const canRestore = backup?.code != null && backup.code !== handoff?.payload.code
   const reset = () => { setCode(cfg.examples[0][1]); setStdin(''); setOut(null) }
   const stdinPlaceholder = lang === 'python' ? 'Text your program reads with input(), one value per line' : lang === 'bash' ? 'Text your script reads with read or cat' : 'Text your program reads from standard input'
@@ -174,7 +175,7 @@ function CodePlayground({ lang, onShareData }) {
               <FocusButton on onToggle={() => setFocus(false)} />
             </>
           )}
-          editor={<CodeEditor value={code} onChange={setCode} lang={lang === 'bash' ? 'bash' : lang} tabSize={cfg.tab} onRun={run} minHeight={120} label={`${cfg.label} code`} />}
+          editor={<CodeEditor value={code} onChange={setCode} lang={lang === 'bash' ? 'bash' : lang} tabSize={cfg.tab} onRun={run} minHeight={120} label={`${cfg.label} code`} problems={problems} />}
           aside={cfg.files && showFiles ? <PracticeFiles onInsert={(cmd) => setCode((c) => `${c.replace(/\s*$/, '')}${c.trim() ? '\n' : ''}${cmd}\n`)} /> : null}
           dock={(
             <>
@@ -214,7 +215,7 @@ function CodePlayground({ lang, onShareData }) {
           <FocusButton on={false} onToggle={() => setFocus(true)} />
         </div>
         <div className="pg-editor">
-          <CodeEditor value={code} onChange={setCode} lang={lang === 'bash' ? 'bash' : lang} tabSize={cfg.tab} onRun={run} minHeight={260} label={`${cfg.label} code`} />
+          <CodeEditor value={code} onChange={setCode} lang={lang === 'bash' ? 'bash' : lang} tabSize={cfg.tab} onRun={run} minHeight={260} label={`${cfg.label} code`} problems={problems} />
         </div>
         <button type="button" className="pg-stdin-toggle link-btn small" onClick={() => setShowInput((s) => !s)} aria-expanded={showInput}>
           {showInput ? <ChevronDown size={14} /> : <ChevronRight size={14} />} <Keyboard size={14} /> Program input (stdin){stdin ? ` · ${stdin.split('\n').length} line${stdin.split('\n').length === 1 ? '' : 's'}` : ''}
@@ -242,7 +243,6 @@ export default function PlaygroundPage() {
   const [opening, setOpening] = useState(null)        // null | 'loading' | error message
   const shareData = useRef(null)
   const lang = LANGS[params.get('lang')] ? params.get('lang') : 'python'
-  useEffect(() => { if (!shareId) rememberPlayground({ lang, label: LANGS[lang].label }) }, [lang, shareId])
 
   // /playground?share=<id>: fetch the shared copy, hand it to its tab, then show that tab
   useEffect(() => {

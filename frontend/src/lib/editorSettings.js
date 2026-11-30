@@ -43,6 +43,7 @@ export const DEFAULTS = {
   highlightLine: true,
   cursorBlink: true,
   showWhitespace: false,
+  problems: true,            // squiggles, gutter markers and the Problems list (VS Code style)
 }
 export const SIZE = { min: 10, max: 26, step: 0.5 }
 

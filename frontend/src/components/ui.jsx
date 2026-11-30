@@ -1,7 +1,7 @@
 import { motion } from 'framer-motion'
-import { Link } from 'react-router'
+import { Link, useLocation } from 'react-router'
 import confetti from 'canvas-confetti'
-import { Atom, Binary, BookOpen, Compass, Terminal, Brain, ChevronRight, Cloud, Code2, Database, FlaskConical, Gauge, Layers, Lock, Rocket, Server, ShieldCheck, Trophy, Zap, AlertTriangle, Table2, BarChart3, Filter, Sigma, Search, Users, Wand2, LayoutDashboard, Shield, Network, KeyRound, Siren, Globe, Flame, Target, GraduationCap, Timer, Award, Palette, LayoutGrid, Image as ImageIcon, TextCursorInput, Type as TypeIcon, Smartphone, Sparkles, Accessibility, FileCode2, Columns3, Box, Heading1 } from 'lucide-react'
+import { Atom, Binary, BookOpen, Compass, Terminal, Brain, ChevronRight, Cloud, Code2, Database, FlaskConical, Gauge, Layers, Lock, Rocket, Server, ShieldCheck, Trophy, Zap, AlertTriangle, Table2, BarChart3, Filter, Sigma, Search, Users, Wand2, LayoutDashboard, Shield, Network, KeyRound, Siren, Globe, Flame, Target, GraduationCap, Timer, Award, Palette, LayoutGrid, Image as ImageIcon, TextCursorInput, Type as TypeIcon, Smartphone, Sparkles, Accessibility, FileCode2, Columns3, Box, Heading1, MapPinOff, RotateCw } from 'lucide-react'
 
 const ICONS = {
   rocket: Rocket, 'shield-check': ShieldCheck, layers: Layers, database: Database, lock: Lock, server: Server,
@@ -92,6 +92,7 @@ export function Loader({ variant = 'page' }) {
 }
 
 export function ErrorState({ error, back }) {
+  if (error?.status === 404) return <NotFound message={error.message} />
   const locked = error?.status === 403
   return (
     <Page>
@@ -99,7 +100,42 @@ export function ErrorState({ error, back }) {
         <div className={`empty-icon ${locked ? 'locked' : ''}`}>{locked ? <Lock size={34} /> : <AlertTriangle size={34} />}</div>
         <h2>{locked ? 'Locked for now' : 'Something went wrong'}</h2>
         <p className="muted">{error?.message}</p>
-        {back && <Link className="btn btn-primary" to={back}>Go back</Link>}
+        <div className="row gap-sm wrap empty-actions">
+          {back && <Link className="btn btn-primary" to={back}>Go back</Link>}
+          {!locked && <button type="button" className="btn btn-ghost" onClick={() => window.location.reload()}><RotateCw size={15} /> Try again</button>}
+        </div>
+      </div>
+    </Page>
+  )
+}
+
+const pretty = (slug) => slug.replace(/-/g, ' ')
+
+/**
+ * A friendly "not found": what's missing (lesson, module, topic or page), and where to go instead — the module or topic
+ * it would belong to, a search for the words in the address, the dashboard. `message` is the server's ("Section 'x'
+ * not found" / "Module …" / "Topic …"); without one (an unknown address) it's a page.
+ */
+export function NotFound({ message = '' }) {
+  const { pathname } = useLocation()
+  const [, root, topic, module, section] = pathname.split('/')
+  const learn = root === 'learn'
+  const what = /^Topic/.test(message) ? 'topic' : /^Module/.test(message) ? 'module' : /^Section|lesson/i.test(message) ? 'lesson' : 'page'
+  const last = decodeURIComponent((section && section !== 'quiz' ? section : module || topic || pathname.split('/').filter(Boolean).pop() || '') || '')
+  const words = pretty(last).trim()
+  return (
+    <Page>
+      <div className="card empty-state not-found">
+        <div className="empty-icon"><MapPinOff size={34} /></div>
+        <h2>We couldn’t find that {what}</h2>
+        <p className="muted">The link may be mistyped, or the {what} was renamed or moved.{words ? <> Here are some ways to find “{words}”:</> : ''}</p>
+        <div className="row gap-sm wrap empty-actions">
+          {words && <Link className="btn btn-primary" to={`/search?q=${encodeURIComponent(words)}`}><Search size={15} /> Search for “{words}”</Link>}
+          {learn && what === 'lesson' && module && <Link className="btn btn-ghost" to={`/learn/${topic}/${module}`}><BookOpen size={15} /> This module’s lessons</Link>}
+          {learn && (what === 'lesson' || what === 'module') && topic && <Link className="btn btn-ghost" to={`/learn/${topic}`}><Compass size={15} /> The {pretty(topic)} topic</Link>}
+          {(!learn || what === 'topic') && <Link className="btn btn-ghost" to="/topics"><Compass size={15} /> All topics</Link>}
+          <Link className="btn btn-ghost" to="/"><LayoutDashboard size={15} /> Dashboard</Link>
+        </div>
       </div>
     </Page>
   )

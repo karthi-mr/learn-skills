@@ -2,7 +2,7 @@
 // Every key listed here is wired up in CodeMirrorEditor.jsx, FocusView.jsx or the notebook / spreadsheet.
 import { useState } from 'react'
 import { Keyboard } from 'lucide-react'
-import { ShortcutsDialog } from './notebookParts'
+import ShortcutsDialog from '../components/ShortcutsDialog'
 
 const GROUPS = [
   ['Run and view', [

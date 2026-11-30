@@ -2,8 +2,9 @@
 // a big "Continue" card for the next thing to do.
 import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
-import { ArrowRight, BookOpen, CheckCircle2, Clock, History, Loader2, PlayCircle, SquareTerminal, X } from 'lucide-react'
+import { ArrowRight, BookOpen, CheckCircle2, Clock, History, Loader2, PlayCircle, X } from 'lucide-react'
 import { ago, readResume } from '../lib/resume'
+import { PATHS, choosePath, pathProgress } from '../lib/paths'
 import { api } from '../api'
 import { Icon } from './ui'
 
@@ -21,11 +22,14 @@ export function Welcome({ goal, onGoal, onDone }) {
   const [step, setStep] = useState(1)
   const [topics, setTopics] = useState(null)
   const [pick, setPick] = useState(null)
+  const [byGoal, setByGoal] = useState(true)          // step 2: choose a learning path (its first topic), or any topic
+  const [path, setPath] = useState(null)
   const [starting, setStarting] = useState(false)
   useEffect(() => { if (step === 2 && !topics) api.topics().then(setTopics).catch(() => setTopics([])) }, [step, topics])
   const dismiss = () => { try { localStorage.setItem(DISMISSED, '1') } catch { /* ignore */ } onDone() }
   const start = async () => {
     if (!pick) return
+    if (byGoal && path) choosePath(path)
     setStarting(true)
     try {
       const t = await api.topic(pick.slug)
@@ -64,12 +68,30 @@ export function Welcome({ goal, onGoal, onDone }) {
 
       {step === 2 && (
         <div className="welcome-body">
-          <p className="muted">What would you like to learn first? You can take as many topics as you like later.</p>
-          {!topics ? <p className="muted small"><Loader2 size={14} className="spin" /> Loading topics…</p> : (
+          <p className="muted">Pick a goal and we'll suggest the order — or choose any topic. You can take as many as you like later.</p>
+          <div className="seg welcome-mode" role="group" aria-label="Choose by">
+            <button type="button" className={byGoal ? 'on' : ''} aria-pressed={byGoal} onClick={() => setByGoal(true)}>By goal</button>
+            <button type="button" className={!byGoal ? 'on' : ''} aria-pressed={!byGoal} onClick={() => setByGoal(false)}>All topics</button>
+          </div>
+          {!topics ? <p className="muted small"><Loader2 size={14} className="spin" /> Loading topics…</p> : byGoal ? (
+            <div className="welcome-paths" role="radiogroup" aria-label="Goal">
+              {PATHS.map((p) => {
+                const steps = pathProgress(p, topics).steps
+                const first = steps[0]?.topic
+                return (
+                  <button key={p.id} type="button" role="radio" aria-checked={path === p.id} className={`wp-path ${path === p.id ? 'on' : ''}`}
+                    onClick={() => { setPath(p.id); setPick(first) }} disabled={!first}>
+                    <strong>{p.title}</strong>
+                    <span className="muted small">{steps.map((st) => st.topic.title).join(' → ')}</span>
+                  </button>
+                )
+              })}
+            </div>
+          ) : (
             <div className="welcome-topics" role="radiogroup" aria-label="Topic">
               {topics.map((t) => (
                 <button key={t.slug} type="button" role="radio" aria-checked={pick?.slug === t.slug} className={`wt ${pick?.slug === t.slug ? 'on' : ''}`}
-                  onClick={() => setPick(t)} style={{ '--g1': t.gradient?.[0], '--g2': t.gradient?.[1] }}>
+                  onClick={() => { setPick(t); setPath(null) }} style={{ '--g1': t.gradient?.[0], '--g2': t.gradient?.[1] }}>
                   <span className="wt-icon"><Icon name={t.icon} size={18} /></span>
                   <span className="grow"><strong>{t.title}</strong><span className="muted small">{t.level}</span></span>
                 </button>
@@ -120,27 +142,18 @@ export function ContinueCard({ step, link }) {
   )
 }
 
-/** "Pick up where you stopped": the last lesson you had open and the last Playground tab (lib/resume.js). */
+/** "Pick up where you stopped": the last lesson you had open (lib/resume.js). */
 export function ResumeStrip() {
-  const { lesson, playground } = readResume()
-  if (!lesson && !playground) return null
+  const { lesson } = readResume()
+  if (!lesson) return null
   return (
     <section className="resume-strip" aria-label="Pick up where you stopped">
       <span className="muted small resume-label"><History size={14} /> Pick up where you stopped</span>
-      {lesson && (
-        <Link to={lesson.path} className="resume-item card" title="Opens at the spot you left">
-          <BookOpen size={16} />
-          <span className="grow"><strong>{lesson.title}</strong><span className="muted small">{lesson.topicTitle} · {lesson.moduleTitle} · {ago(lesson.at)}</span></span>
-          <ArrowRight size={15} />
-        </Link>
-      )}
-      {playground && (
-        <Link to={`/playground?lang=${playground.lang}`} className="resume-item card">
-          <SquareTerminal size={16} />
-          <span className="grow"><strong>Playground · {playground.label}</strong><span className="muted small">your code is still there · {ago(playground.at)}</span></span>
-          <ArrowRight size={15} />
-        </Link>
-      )}
+      <Link to={lesson.path} className="resume-item card" title="Opens at the spot you left">
+        <BookOpen size={16} />
+        <span className="grow"><strong>{lesson.title}</strong><span className="muted small">{lesson.topicTitle} · {lesson.moduleTitle} · {ago(lesson.at)}</span></span>
+        <ArrowRight size={15} />
+      </Link>
     </section>
   )
 }

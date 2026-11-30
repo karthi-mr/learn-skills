@@ -86,6 +86,7 @@ export function EditorSettingsPanel({ onClose, style, panelRef, scope = GLOBAL }
         <Toggle label="Highlight the current line" value={s.highlightLine} onChange={(v) => set({ highlightLine: v })} />
         <Toggle label="Blinking cursor" value={s.cursorBlink} onChange={(v) => set({ cursorBlink: v })} />
         <Toggle label="Show spaces and tabs" value={s.showWhitespace} onChange={(v) => set({ showWhitespace: v })} />
+        <Toggle label="Show problems" hint="squiggles under errors and warnings, like VS Code" value={s.problems} onChange={(v) => set({ problems: v })} />
       </div>
 
       <pre className="es-preview" aria-label="Preview of the editor font">{SAMPLE}</pre>

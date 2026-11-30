@@ -1,20 +1,19 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { Link } from 'react-router'
 import { motion } from 'framer-motion'
 import {
-  ArrowRight, Award, BookCheck, CalendarCheck, Brain, CheckCircle2, ClipboardCheck, Clock, Flame, FlaskConical, Library, Lock,
+  ArrowRight, Award, BookCheck, CalendarCheck, CheckCircle2, ClipboardCheck, Clock, Flame, FlaskConical, Library, Lock,
   PlayCircle, RefreshCw, Sparkles, Target, TrendingDown, XCircle,
 } from 'lucide-react'
 import { api } from '../api'
 import { useAuth } from '../auth'
-import CodeBlock from '../components/CodeBlock'
-import Markdown from '../components/Markdown'
-import Working from '../components/Working'
 import { ErrorState, Icon, Loader, Page, ProgressRing } from '../components/ui'
-import FlashcardReview from '../components/FlashcardReview'
 import FocusCard from '../components/FocusCard'
 import PlanCard from '../components/PlanCard'
 import { ContinueCard, ResumeStrip, Welcome, shouldWelcome } from '../components/DashboardStart'
+// the review cards render Markdown, maths and code — loaded after the rest of the dashboard, so the first page is light
+const DailyReview = lazy(() => import('../components/DailyReview'))
+const FlashcardReview = lazy(() => import('../components/FlashcardReview'))
 
 const GOALS = [1, 2, 3, 5]
 const WEEKLY_GOALS = [1, 2, 3, 5, 7, 10]
@@ -50,72 +49,6 @@ const STEP_TEXT = {
   project: ['Build the module project', FlaskConical],
   test: ['Take the module test', ClipboardCheck],
   deferred_project: ['Project saved for later', Clock],
-}
-
-function DailyReview() {
-  const [n, setN] = useState(0)
-  const [q, setQ] = useState(null)
-  const [state, setState] = useState('loading')   // loading | ready | none | error
-  const [choice, setChoice] = useState(null)
-  const [result, setResult] = useState(null)
-  const [checking, setChecking] = useState(false)
-
-  useEffect(() => {
-    setState('loading'); setChoice(null); setResult(null)
-    api.dailyReview(n).then((r) => { setQ(r); setState('ready') })
-      .catch((e) => setState(e.status === 404 ? 'none' : 'error'))
-  }, [n])
-
-  const check = async (i) => {
-    if (result || checking) return
-    setChoice(i); setChecking(true)
-    try { setResult(await api.answerReview({ ...q.ref, choice: i })) } catch { setChoice(null) } finally { setChecking(false) }
-  }
-
-  return (
-    <section className="card dash-card daily-review" style={q ? { '--g1': q.topic.gradient[0] } : undefined}>
-      <div className="dash-card-head">
-        <h2 className="section-title"><Brain size={18} /> Daily review</h2>
-        {state === 'ready' && <span className="muted small">{q.source === 'passed' ? 'from a section you passed' : 'a taste of a first lesson'}</span>}
-      </div>
-      {state === 'loading' && <p className="muted">Picking today's question…</p>}
-      {state === 'none' && <p className="muted">No review questions yet — pass your first quiz and they'll start appearing here.</p>}
-      {state === 'error' && <p className="muted">Couldn't load today's question. Try again later.</p>}
-      {state === 'ready' && (
-        <>
-          <div className="eyebrow">{q.topic.title} · {q.section.title}</div>
-          <Markdown className="q-text">{q.q}</Markdown>
-          {q.code && <CodeBlock code={q.code} lang={q.code_lang || 'python'} compact />}
-          <div className="review-opts">
-            {q.options.map((o, i) => {
-              const cls = result ? (i === result.answer ? 'right' : i === choice ? 'wrong' : '') : ''
-              return (
-                <button key={i} type="button" className={`review-opt review-btn ${cls}`} onClick={() => check(i)} disabled={!!result || checking}>
-                  <span className="opt-letter">{String.fromCharCode(65 + i)}</span><Markdown className="inline-md">{o}</Markdown>
-                  {result && i === result.answer && <span className="tagline">correct</span>}
-                  {result && i === choice && i !== result.answer && <span className="tagline">your answer</span>}
-                </button>
-              )
-            })}
-          </div>
-          {result && (
-            <div className={`review-verdict ${result.correct ? 'ok' : 'bad'}`}>
-              {result.correct ? <CheckCircle2 size={18} /> : <XCircle size={18} />}
-              <span className="grow">
-                <strong>{result.correct ? 'Nice — still remembered!' : 'Not quite.'}</strong>{' '}
-                {result.explain && <Markdown className="inline-md">{result.explain}</Markdown>}
-              </span>
-            </div>
-          )}
-          {result && <Working md={result.working} emphasise={!result.correct} />}
-          <div className="row gap-sm wrap daily-actions">
-            {result && <button type="button" className="btn btn-ghost btn-sm" onClick={() => setN((x) => x + 1)}><RefreshCw size={14} /> Another question</button>}
-            <Link className="btn btn-ghost btn-sm" to={`/learn/${q.ref.topic}/${q.ref.module}/${q.ref.section}`}>Open the lesson <ArrowRight size={14} /></Link>
-          </div>
-        </>
-      )}
-    </section>
-  )
 }
 
 export default function Dashboard() {
@@ -169,6 +102,9 @@ export default function Dashboard() {
   const recentEarned = [...earned].sort((a, b) => (b.achieved_at || '').localeCompare(a.achieved_at || '')).slice(0, 2)
   const nextUp = summary.achievements.filter((a) => !a.achieved).slice(0, 3)
 
+  // a brand-new learner: nothing to count yet, so the stats cards wait for the first lesson instead of showing zeros
+  const fresh = stats.xp === 0 && !summary.overall.topics_started && !insights.heatmap.some((d) => d.total)
+
   const changeGoal = (v) => { setGoalsState((s) => ({ ...s, daily: v })); api.setGoals({ daily_goal: v }).catch(() => {}) }
   const changeWeekly = (v) => {
     setGoalsState((s) => ({ ...s, weekly: v }))
@@ -189,29 +125,25 @@ export default function Dashboard() {
                 : 'Ready to level up? Every quiz you pass earns XP.'}
           </p>
         </div>
-        <div className="level-card card">
-          <ProgressRing percent={stats.level_progress} size={84} stroke={8} label={`Lv ${stats.level}`} color="#7c5cff" />
-          <div>
-            <div className="muted small">Level progress</div>
-            <div className="level-num">{stats.level_progress}%</div>
-            <div className="muted small">{500 - (stats.xp % 500)} XP to level {stats.level + 1}</div>
-          </div>
-        </div>
       </section>
 
       {(welcomeOpen ?? shouldWelcome(summary))
         ? <Welcome goal={goals.daily} onGoal={changeGoal} onDone={() => setWelcomeOpen(false)} />
         : <>{steps[0] && <ContinueCard step={steps[0]} link={stepLink(steps[0])} />}<ResumeStrip /></>}
 
-      <section className="tiles">
-        {tiles.map((t, i) => (
-          <motion.div key={t.label} className={`tile card tone-${t.tone}`} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.06 }}>
-            <div className="tile-icon"><t.icon size={20} /></div>
-            <div className="tile-value">{t.value}</div>
-            <div className="tile-label">{t.label}</div>
-          </motion.div>
-        ))}
-      </section>
+      {fresh ? (
+        <p className="muted small fresh-note"><Sparkles size={14} /> Your XP, streak and mastered sections show up here after your first lesson.</p>
+      ) : (
+        <section className="tiles">
+          {tiles.map((t, i) => (
+            <motion.div key={t.label} className={`tile card tone-${t.tone}`} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.06 }}>
+              <div className="tile-icon"><t.icon size={20} /></div>
+              <div className="tile-value">{t.value}</div>
+              <div className="tile-label">{t.label}</div>
+            </motion.div>
+          ))}
+        </section>
+      )}
 
       <div className="dash-grid">
         <div className="dash-col">
@@ -257,9 +189,9 @@ export default function Dashboard() {
 
           <PlanCard />
 
-          <DailyReview />
+          <Suspense fallback={null}><DailyReview /></Suspense>
 
-          <FlashcardReview />
+          <Suspense fallback={null}><FlashcardReview /></Suspense>
 
           <FocusCard />
 
@@ -318,81 +250,85 @@ export default function Dashboard() {
             </div>
           </section>
 
-          <section className="card dash-card weekly-goal">
-            <div className="dash-card-head">
-              <h2 className="section-title"><CalendarCheck size={18} /> This week</h2>
-              <span className="muted small" title="Weeks in a row you hit your weekly goal">
-                <Target size={13} /> {g.goal_streak}-week goal streak{g.best_goal_streak > g.goal_streak ? ` · best ${g.best_goal_streak}` : ''}
-              </span>
-            </div>
-            <div className="goal-row">
-              <ProgressRing percent={weekPct} size={92} stroke={9} color={weekPct >= 100 ? 'var(--ok)' : '#7c5cff'} label={`${weekLessons}/${goals.weekly}`} sub="lessons" />
-              <div className="grow">
-                <strong>{g.week.met ? 'Weekly goal reached! 🎉' : `${goals.weekly - weekLessons} more lesson${goals.weekly - weekLessons === 1 ? '' : 's'} · ${g.week.days_left === 0 ? 'last day' : `${g.week.days_left} day${g.week.days_left === 1 ? '' : 's'} left`}`}</strong>
-                <div className="muted small">A lesson counts the first time you pass its quiz. {g.week.active_days} active day{g.week.active_days === 1 ? '' : 's'} so far.</div>
-                <div className="goal-picker" role="group" aria-label="Weekly goal">
-                  <span className="muted small">Weekly goal:</span>
-                  {WEEKLY_GOALS.map((v) => (
-                    <button key={v} type="button" className={`chip-btn ${v === goals.weekly ? 'on' : ''}`} onClick={() => changeWeekly(v)} aria-pressed={v === goals.weekly}>{v}</button>
-                  ))}
+          {!fresh && (
+            <>
+            <section className="card dash-card weekly-goal">
+              <div className="dash-card-head">
+                <h2 className="section-title"><CalendarCheck size={18} /> This week</h2>
+                <span className="muted small" title="Weeks in a row you hit your weekly goal">
+                  <Target size={13} /> {g.goal_streak}-week goal streak{g.best_goal_streak > g.goal_streak ? ` · best ${g.best_goal_streak}` : ''}
+                </span>
+              </div>
+              <div className="goal-row">
+                <ProgressRing percent={weekPct} size={92} stroke={9} color={weekPct >= 100 ? 'var(--ok)' : '#7c5cff'} label={`${weekLessons}/${goals.weekly}`} sub="lessons" />
+                <div className="grow">
+                  <strong>{g.week.met ? 'Weekly goal reached! 🎉' : `${goals.weekly - weekLessons} more lesson${goals.weekly - weekLessons === 1 ? '' : 's'} · ${g.week.days_left === 0 ? 'last day' : `${g.week.days_left} day${g.week.days_left === 1 ? '' : 's'} left`}`}</strong>
+                  <div className="muted small">A lesson counts the first time you pass its quiz. {g.week.active_days} active day{g.week.active_days === 1 ? '' : 's'} so far.</div>
+                  <div className="goal-picker" role="group" aria-label="Weekly goal">
+                    <span className="muted small">Weekly goal:</span>
+                    {WEEKLY_GOALS.map((v) => (
+                      <button key={v} type="button" className={`chip-btn ${v === goals.weekly ? 'on' : ''}`} onClick={() => changeWeekly(v)} aria-pressed={v === goals.weekly}>{v}</button>
+                    ))}
+                  </div>
                 </div>
               </div>
-            </div>
-            <div className="goal-history" aria-label="Lessons per week, last 8 weeks">
-              {g.history.map((h, i) => (
-                <div key={h.week} className={`goal-week ${h.lessons >= goals.weekly ? 'met' : ''} ${i === g.history.length - 1 ? 'now' : ''}`}
-                  title={`Week of ${new Date(`${h.week}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}: ${h.lessons} lesson${h.lessons === 1 ? '' : 's'}`}>
-                  <span className="goal-bar">
-                    <span className="goal-fill" style={{ height: `${Math.round((100 * h.lessons) / weekMax)}%` }} />
-                    <i className="goal-mark" style={{ bottom: `${Math.min(96, Math.round((100 * goals.weekly) / weekMax))}%` }} />
-                  </span>
-                  <span className="muted small">{i === g.history.length - 1 ? 'now' : `-${g.history.length - 1 - i}w`}</span>
-                </div>
-              ))}
-            </div>
-          </section>
-
-          <section className="card dash-card">
-            <div className="dash-card-head">
-              <h2 className="section-title"><Award size={18} /> Achievements</h2>
-              <Link className="muted small" to="/summary">{earned.length}/{summary.achievements.length} earned →</Link>
-            </div>
-            <div className="achievements one-col">
-              {recentEarned.map((a) => (
-                <div key={a.id} className="achievement on" title={a.description}>
-                  <span className="achievement-icon"><Icon name={a.icon} size={18} /></span>
-                  <span className="grow"><strong>{a.title}</strong><span className="muted small">{a.description}</span></span>
-                </div>
-              ))}
-              {nextUp.map((a) => (
-                <div key={a.id} className="achievement" title={a.description}>
-                  <span className="achievement-icon"><Lock size={15} /></span>
-                  <span className="grow"><strong>Next: {a.title}</strong><span className="muted small">{a.description}</span></span>
-                </div>
-              ))}
-            </div>
-          </section>
-
-          <section className="card dash-card">
-            <div className="dash-card-head">
-              <h2 className="section-title"><Clock size={18} /> Recent activity</h2>
-            </div>
-            <div className="activity">
-              {stats.activity.length === 0 && <p className="muted center pad">No activity yet — your first quiz is waiting! 🎯</p>}
-              {stats.activity.slice(0, 6).map((a, i) => (
-                <div key={i} className="activity-row">
-                  <div className={`activity-icon ${a.passed ? 'ok' : 'bad'}`}>
-                    {a.kind === 'project' ? <FlaskConical size={16} /> : a.passed ? <CheckCircle2 size={16} /> : <XCircle size={16} />}
+              <div className="goal-history" aria-label="Lessons per week, last 8 weeks">
+                {g.history.map((h, i) => (
+                  <div key={h.week} className={`goal-week ${h.lessons >= goals.weekly ? 'met' : ''} ${i === g.history.length - 1 ? 'now' : ''}`}
+                    title={`Week of ${new Date(`${h.week}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}: ${h.lessons} lesson${h.lessons === 1 ? '' : 's'}`}>
+                    <span className="goal-bar">
+                      <span className="goal-fill" style={{ height: `${Math.round((100 * h.lessons) / weekMax)}%` }} />
+                      <i className="goal-mark" style={{ bottom: `${Math.min(96, Math.round((100 * goals.weekly) / weekMax))}%` }} />
+                    </span>
+                    <span className="muted small">{i === g.history.length - 1 ? 'now' : `-${g.history.length - 1 - i}w`}</span>
                   </div>
-                  <div className="grow">
-                    <div className="activity-label">{a.label}</div>
-                    <div className="muted small">{timeAgo(a.at)}</div>
+                ))}
+              </div>
+            </section>
+  
+            <section className="card dash-card">
+              <div className="dash-card-head">
+                <h2 className="section-title"><Award size={18} /> Achievements</h2>
+                <Link className="muted small" to="/summary">{earned.length}/{summary.achievements.length} earned →</Link>
+              </div>
+              <div className="achievements one-col">
+                {recentEarned.map((a) => (
+                  <div key={a.id} className="achievement on" title={a.description}>
+                    <span className="achievement-icon"><Icon name={a.icon} size={18} /></span>
+                    <span className="grow"><strong>{a.title}</strong><span className="muted small">{a.description}</span></span>
                   </div>
-                  <div className={`score-pill ${a.passed ? 'ok' : 'bad'}`}>{a.score}</div>
-                </div>
-              ))}
-            </div>
-          </section>
+                ))}
+                {nextUp.map((a) => (
+                  <div key={a.id} className="achievement" title={a.description}>
+                    <span className="achievement-icon"><Lock size={15} /></span>
+                    <span className="grow"><strong>Next: {a.title}</strong><span className="muted small">{a.description}</span></span>
+                  </div>
+                ))}
+              </div>
+            </section>
+  
+            <section className="card dash-card">
+              <div className="dash-card-head">
+                <h2 className="section-title"><Clock size={18} /> Recent activity</h2>
+              </div>
+              <div className="activity">
+                {stats.activity.length === 0 && <p className="muted center pad">No activity yet — your first quiz is waiting! 🎯</p>}
+                {stats.activity.slice(0, 6).map((a, i) => (
+                  <div key={i} className="activity-row">
+                    <div className={`activity-icon ${a.passed ? 'ok' : 'bad'}`}>
+                      {a.kind === 'project' ? <FlaskConical size={16} /> : a.passed ? <CheckCircle2 size={16} /> : <XCircle size={16} />}
+                    </div>
+                    <div className="grow">
+                      <div className="activity-label">{a.label}</div>
+                      <div className="muted small">{timeAgo(a.at)}</div>
+                    </div>
+                    <div className={`score-pill ${a.passed ? 'ok' : 'bad'}`}>{a.score}</div>
+                  </div>
+                ))}
+              </div>
+            </section>
+            </>
+          )}
 
           <Link to="/topics" className="card dash-card browse-card">
             <Library size={22} />

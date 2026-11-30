@@ -1,9 +1,9 @@
-// Reading aids for long lessons: an "On this page" list of the lesson's headings that follows your scroll, a
-// floating bar with Previous / Next and the time left, J / K to move between lessons, and remembering where you
-// stopped reading.
+// Reading aids for long lessons: an "On this page" list of the lesson's headings that follows your scroll, J / K to
+// move between lessons, and remembering where you stopped reading. (The reading progress is the line under the top bar;
+// the time left is in the lesson header.)
 import { useEffect, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router'
-import { ArrowLeft, ArrowRight, ListTree } from 'lucide-react'
+import { useNavigate } from 'react-router'
+import { ListTree } from 'lucide-react'
 
 const slug = (text) => text.toLowerCase().replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-').slice(0, 60) || 'section'
 const isTyping = (el) => !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || !!el.closest?.('.cm-editor'))
@@ -76,9 +76,9 @@ export function OnThisPage({ items, active }) {
 }
 
 /** Floating bar: Previous · progress & minutes left · Next. Also J (next) / K (previous) from the keyboard. */
-export function LessonDock({ read, minutes, prev, next, color }) {
+/** J / K: the next / previous lesson (not while typing, and not over a dialog). */
+export function useLessonKeys(prev, next) {
   const navigate = useNavigate()
-  const left = Math.max(0, Math.ceil(minutes * (1 - read / 100)))
   useEffect(() => {
     const onKey = (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target) || document.querySelector('.dlg-overlay')) return
@@ -88,16 +88,6 @@ export function LessonDock({ read, minutes, prev, next, color }) {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [prev, next, navigate])
-  return (
-    <div className="lesson-dock" role="navigation" aria-label="Lesson">
-      {prev ? <Link to={prev} className="dock-btn" title="Previous lesson (K)"><ArrowLeft size={15} /> <span>Previous</span></Link> : <span className="dock-btn disabled" aria-hidden="true"><ArrowLeft size={15} /></span>}
-      <div className="dock-progress" title={`${read}% read`}>
-        <span className="dock-bar"><span style={{ width: `${read}%`, background: color }} /></span>
-        <span className="dock-text">{read >= 98 ? 'Finished reading' : `${read}% · ~${left} min left`}</span>
-      </div>
-      {next ? <Link to={next} className="dock-btn" title="Next lesson (J)"><span>Next</span> <ArrowRight size={15} /></Link> : <span className="dock-btn disabled" aria-hidden="true"><ArrowRight size={15} /></span>}
-    </div>
-  )
 }
 
 /** Remember how far down a lesson you were, and take you back there next time. */

@@ -5,6 +5,7 @@ import { ResultList, useSessionState } from '../components/widgets/SqlRunner'
 import { DATASETS } from '../lib/sqlDatasets'
 import { SqlSession } from '../lib/sqlClient'
 import { HandoffBanner, useHandoff } from '../playground/HandoffBanner'
+import { sqlErrorProblems } from '../lib/problems'
 import EditorSettingsButton from '../components/EditorSettings'
 import FocusView, { FocusButton, useFocusShortcut } from '../playground/FocusView'
 
@@ -148,7 +149,7 @@ export default function SqlPlayground({ onShareData }) {
     ? <span className="muted small">{state === 'starting' ? 'Starting PostgreSQL in your browser…' : 'Running…'}</span>
     : out && <span className={`status ${out.error ? 's-bad' : 's-good'}`}>{out.error ? '✗ error' : '✓ done'} · {out.ms ?? 0} ms</span>
   const editor = (
-    <CodeEditor value={code} onChange={setCode} lang="sql" tabSize={2} onRun={run} schema={schema} minHeight={200}
+    <CodeEditor value={code} onChange={setCode} lang="sql" tabSize={2} onRun={run} schema={schema} minHeight={200} problems={sqlErrorProblems(out?.error)}
       placeholder="SELECT * FROM customers;" label="SQL editor" />
   )
 

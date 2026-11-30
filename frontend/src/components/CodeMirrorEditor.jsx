@@ -1,13 +1,14 @@
 // The real editor (CodeMirror 6). Loaded lazily through CodeEditor.jsx so pages without an editor don't pay for it.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { EditorState, Compartment, Prec, RangeSetBuilder } from '@codemirror/state'
+import { forceLinting, forEachDiagnostic, lintGutter, lintKeymap, linter, openLintPanel } from '@codemirror/lint'
+import { EditorState, Compartment, Prec, RangeSetBuilder, StateEffect } from '@codemirror/state'
 import {
   EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, placeholder as cmPlaceholder, tooltips,
-  Decoration, ViewPlugin, highlightWhitespace,
+  Decoration, ViewPlugin, highlightWhitespace, showPanel,
 } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, completionStatus } from '@codemirror/autocomplete'
-import { bracketMatching, indentOnInput, indentUnit, syntaxHighlighting, syntaxTree, HighlightStyle, StreamLanguage } from '@codemirror/language'
+import { bracketMatching, ensureSyntaxTree, indentOnInput, indentUnit, syntaxHighlighting, syntaxTree, HighlightStyle, StreamLanguage } from '@codemirror/language'
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
 import { python, localCompletionSource, globalCompletion } from '@codemirror/lang-python'
 import { html as htmlLang } from '@codemirror/lang-html'
@@ -18,6 +19,8 @@ import { isBuiltinType } from '../lib/codeColors'
 import { areaOf, changeFontSize, effectiveTabSize, useEditorSettings } from '../lib/editorSettings'
 import { javascript, javascriptLanguage, typescriptLanguage, scopeCompletionSource } from '@codemirror/lang-javascript'
 import { sql, PostgreSQL } from '@codemirror/lang-sql'
+import { api } from '../api'
+import { countProblems, toDiagnostic, treeSyntaxProblems } from '../lib/problems'
 import { shell } from '@codemirror/legacy-modes/mode/shell'
 import { tags as t } from '@lezer/highlight'
 
@@ -61,6 +64,24 @@ const theme = EditorView.theme({
   '.cm-completionInfo': { padding: '6px 10px', fontSize: '12.5px' },
   '.cm-panels': { backgroundColor: 'var(--code-pop-bg)', color: 'var(--code-text)' },
   '.cm-panels input, .cm-panels button': { color: 'inherit' },
+  // problems (VS Code style): wavy underlines, gutter markers, hover cards and the Problems panel
+  '.cm-tooltip-lint': { padding: '0', maxWidth: '560px' },
+  '.cm-diagnostic': { padding: '6px 10px 6px 12px', fontFamily: 'var(--body, inherit)', fontSize: '12.5px', lineHeight: 1.45, borderLeftWidth: '3px' },
+  '.cm-diagnostic-error': { borderLeftColor: 'var(--code-err, #f14c4c)' },
+  '.cm-diagnostic-warning': { borderLeftColor: 'var(--code-warn, #cca700)' },
+  '.cm-diagnostic-info': { borderLeftColor: 'var(--code-info, #3794ff)' },
+  '.cm-diagnosticSource': { opacity: 0.7, fontSize: '11.5px', marginTop: '2px' },
+  '.cm-panel.cm-panel-lint': { borderTop: '1px solid var(--code-pop-border)', fontSize: '12.5px' },
+  '.cm-panel.cm-panel-lint ul': { maxHeight: '140px' },
+  '.cm-panel.cm-panel-lint [aria-selected]': { backgroundColor: 'var(--code-pop-active)', color: 'var(--code-pop-active-text)' },
+  '.cm-panel.cm-panel-lint ul [aria-selected] .cm-diagnosticSource': { opacity: 0.85 },
+  '.cm-problems-bar': { display: 'flex', alignItems: 'center', gap: '12px', padding: '3px 10px', borderTop: '1px solid var(--code-pop-border)', fontFamily: 'var(--body, inherit)', fontSize: '12px', color: 'var(--code-gutter-active)', cursor: 'pointer', userSelect: 'none' },
+  '.cm-problems-bar:hover': { color: 'var(--code-text)' },
+  '.cm-problems-bar b': { fontWeight: 600 },
+  '.cm-problems-bar .pb-error': { color: 'var(--code-err, #f14c4c)' },
+  '.cm-problems-bar .pb-warning': { color: 'var(--code-warn, #cca700)' },
+  '.cm-problems-bar .pb-info': { color: 'var(--code-info, #3794ff)' },
+  '.cm-problems-bar .pb-hint': { marginLeft: 'auto', opacity: 0.75 },
 })
 
 const jsGlobals = scopeCompletionSource(globalThis)
@@ -121,11 +142,39 @@ function languageFor(lang, schema) {
  * Optional (the Python notebook uses them for Jupyter-style keys): keys {'Shift-Enter' | 'Alt-Enter' | 'Escape': fn}
  * — Escape still closes an open suggestion list first —, onFocus(), lineNumbers (default true).
  */
+// ---------------------------------------------------------------------------- problems (VS Code style)
+// Checked as you type (after a short pause): Python and Bash on the server (compiler + Pyflakes, ShellCheck — in the
+// sandbox), JavaScript / TypeScript / JSX / HTML / CSS from the editor's own parse tree. Errors from a run (a
+// traceback, a type error…) come in through the `problems` prop and last until the code changes.
+const SERVER_CHECKED = { python: 'python', bash: 'bash', shell: 'bash' }
+// "check again now" (new errors from a run): the linter only re-runs on edits or when asked through needsRefresh
+const recheck = StateEffect.define()
+const wantsRecheck = (u) => u.transactions.some((tr) => tr.effects.some((e) => e.is(recheck)))
+const TREE_CHECKED = new Set(['javascript', 'js', 'jsx', 'typescript', 'ts', 'tsx', 'html', 'css'])
+
+function problemsBar(view) {
+  const dom = document.createElement('div')
+  dom.className = 'cm-problems-bar'
+  dom.title = 'Show the Problems list (⌘/Ctrl + Shift + M · F8 jumps to the next problem)'
+  dom.setAttribute('role', 'button')
+  dom.tabIndex = -1
+  dom.addEventListener('mousedown', (e) => { e.preventDefault(); openLintPanel(view) })
+  const paint = (state) => {
+    const list = []
+    forEachDiagnostic(state, (d) => list.push(d))
+    const c = countProblems(list)
+    const part = (n, cls, word) => (n ? `<span class="${cls}">${cls === 'pb-error' ? '⊗' : cls === 'pb-warning' ? '⚠' : 'ⓘ'} <b>${n}</b> ${word}${n === 1 ? '' : 's'}</span>` : '')
+    dom.innerHTML = part(c.error, 'pb-error', 'error') + part(c.warning, 'pb-warning', 'warning') + part(c.info, 'pb-info', 'note') + '<span class="pb-hint">Problems ⌘/Ctrl ⇧ M</span>'
+  }
+  paint(view.state)
+  return { dom, update: (u) => paint(u.state) }
+}
+
 // Editor parts the settings switch on and off (lib/editorSettings.js: Playground → Editor settings)
 const tabParts = (n) => [EditorState.tabSize.of(n), indentUnit.of(' '.repeat(n))]
 const gutterParts = (on) => (on ? [lineNumbers(), highlightActiveLineGutter()] : [])
 
-export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema, tabSize = 4, placeholder, minHeight = 120, label = 'Code editor', keys, onFocus, lineNumbers: showLineNumbers = true }) {
+export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema, tabSize = 4, placeholder, minHeight = 120, label = 'Code editor', keys, onFocus, lineNumbers: showLineNumbers = true, problems, check = 'auto' }) {
   const host = useRef(null)
   // which settings this editor follows: the side panel's, the Playground page's or the lessons' (lib/editorSettings.js)
   const [area, setArea] = useState('lessons')
@@ -152,6 +201,33 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
   keysRef.current = keys
   onFocusRef.current = onFocus
   const gutterConf = useRef(new Compartment())
+  const lintConf = useRef(new Compartment())
+  const barConf = useRef(new Compartment())
+  const barShown = useRef(false)
+  // what the linter reads (kept in refs: the linter outlives renders)
+  const langRef = useRef(lang)
+  const checkRef = useRef(check)
+  const runProblems = useRef({ doc: null, list: [] })
+  langRef.current = lang
+  checkRef.current = check
+  const lintSource = useRef(async (v) => {
+    const state = v.state
+    const doc = state.doc.toString()
+    let list = []
+    const mode = checkRef.current
+    const l = langRef.current
+    if (mode && doc.trim()) {
+      if (SERVER_CHECKED[l]) {
+        try { list = (await api.lintCode(SERVER_CHECKED[l], doc, mode === 'syntax' ? 'syntax' : 'full')).problems || [] } catch { list = [] }
+      } else if (TREE_CHECKED.has(l)) {
+        list = treeSyntaxProblems(ensureSyntaxTree(state, state.doc.length, 300) || syntaxTree(state), state.doc)
+      }
+    }
+    const fromRun = runProblems.current
+    if (fromRun.doc === doc) list = list.concat(fromRun.list)
+    return list.map((p) => toDiagnostic(state.doc, p))
+  })
+  const lintParts = (on) => (on ? [linter((v) => lintSource.current(v), { delay: 700, needsRefresh: wantsRecheck }), lintGutter(), keymap.of(lintKeymap)] : [])
   const custom = (key) => (view) => { const fn = keysRef.current?.[key]; if (!fn) return false; fn(view); return true }
 
   useEffect(() => {
@@ -190,6 +266,16 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
         EditorView.updateListener.of((u) => { if (u.focusChanged && u.view.hasFocus) onFocusRef.current?.() }),
         keymap.of([...closeBracketsKeymap, ...completionKeymap, ...searchKeymap, ...historyKeymap, ...defaultKeymap, indentWithTab]),
         langConf.current.of(languageFor(lang, schema)),
+        lintConf.current.of(lintParts(settings.problems !== false)),
+        barConf.current.of([]),
+        EditorView.updateListener.of((u) => {                  // show the problems bar only while there's something in it
+          let n = 0
+          forEachDiagnostic(u.state, () => { n += 1 })
+          if ((n > 0) !== barShown.current) {
+            barShown.current = n > 0
+            queueMicrotask(() => view.current?.dispatch({ effects: barConf.current.reconfigure(barShown.current ? showPanel.of(problemsBar) : []) }))
+          }
+        }),
         placeholder ? cmPlaceholder(placeholder) : [],
         EditorView.contentAttributes.of({ 'aria-label': label }),
         EditorView.updateListener.of((u) => { if (u.docChanged) onChangeRef.current?.(u.state.doc.toString()) }),
@@ -212,6 +298,7 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
       tabConf.current.reconfigure(tabParts(tab)),
       completionConf.current.reconfigure(completionFor(lang, settings.suggestions)),
       gutterConf.current.reconfigure(gutterParts(showLineNumbers && settings.lineNumbers)),
+      lintConf.current.reconfigure(lintParts(settings.problems !== false)),
     ] })
     v.requestMeasure()
   }, [settings, tab]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -246,6 +333,20 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
   useEffect(() => {
     view.current?.dispatch({ effects: gutterConf.current.reconfigure(gutterParts(showLineNumbers && settings.lineNumbers)) })
   }, [showLineNumbers]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // errors from a run (traceback, type errors…) → shown until the code changes; a new check runs right away.
+  // Compared by content: callers may build a fresh (equal) list on every render, which must not re-pin an old error
+  // to code you've since edited.
+  const problemsKey = JSON.stringify(problems || [])
+  useEffect(() => {
+    const v = view.current
+    if (!v) return
+    runProblems.current = { doc: v.state.doc.toString(), list: JSON.parse(problemsKey) }
+    v.dispatch({ effects: recheck.of(null) })
+    forceLinting(v)
+  }, [problemsKey])
+  // the language or the kind of check changed → check again
+  useEffect(() => { const v = view.current; if (v) { v.dispatch({ effects: recheck.of(null) }); forceLinting(v) } }, [lang, check])
 
   // external value changes (Reset, examples) → replace the document
   useEffect(() => {

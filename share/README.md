@@ -16,7 +16,7 @@ sent to the person who shared it with you.
 | Disk space | ≈ 2.5 GB |
 | Memory | ≈ 200 MB idle, up to ≈ 500 MB while a project is graded — any computer with 4 GB RAM works (8 GB is comfortable) |
 | Browser | any current Chrome, Edge, Firefox or Safari |
-| Docker Hub account | **not needed** — the images are public |
+| Docker Hub account | **needed** — the images are in a private Docker Hub repository; ask the person who sent you SkillForge to give your Docker Hub account access |
 
 ## First start (about 10 minutes, mostly downloading)
 
@@ -38,11 +38,19 @@ sent to the person who shared it with you.
    Windows tip: files starting with a dot can be hidden in Explorer — use *View → Show → Hidden items*, or in a
    terminal: `copy .env.example .env` then `notepad .env`.
 4. **Open a terminal in that folder** (Windows: right-click the folder → *Open in Terminal*; macOS: right-click →
-   *New Terminal at Folder*; Linux: `cd` into it) and start SkillForge:
+   *New Terminal at Folder*; Linux: `cd` into it). Sign in to Docker Hub once with the account that was given access
+   (Docker Desktop: you can also sign in from its window), then start SkillForge:
+
+   ```bash
+   docker login
+   ```
 
    ```bash
    docker compose up -d
    ```
+
+   If it says *pull access denied* or *repository does not exist*, the account you signed in with hasn't been given
+   access yet.
 
 5. Open **<http://localhost:8080>**, click **Create account**, and start learning. The version is shown at the top
    right of every page.

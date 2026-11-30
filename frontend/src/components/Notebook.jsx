@@ -131,7 +131,7 @@ export default function Notebook({ data, topic, module, onSubmitted }) {
             </div>
             <div className="pg-editor nb-editor">
               <CodeEditor value={answers[c.id]} onChange={(v) => setAnswers((a) => ({ ...a, [c.id]: v }))} lang="python" tabSize={4}
-                onRun={() => run(c.id)} minHeight={90} label={`Task ${taskNo} code`} />
+                onRun={() => run(c.id)} minHeight={90} label={`Task ${taskNo} code`} check="syntax" />
             </div>
             {hints[c.id] && <div className="nb-hint"><Lightbulb size={14} /> <Markdown className="inline-md">{c.hint}</Markdown></div>}
             <Output out={out} running={isRunning} />

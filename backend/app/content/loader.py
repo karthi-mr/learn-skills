@@ -100,6 +100,7 @@ class Topic:
     order: int = 100
     tags: list[str] = field(default_factory=list)
     playground: dict[str, str] | None = None      # e.g. {"path": "/sql-playground", "label": "Open the SQL Playground"}
+    further_reading: list[dict[str, str]] = field(default_factory=list)   # [{title, url}] — official docs, shown under lessons
 
     def module(self, slug: str) -> Module | None:
         return next((m for m in self.modules if m.slug == slug), None)
@@ -299,6 +300,16 @@ def _web(web: dict[str, Any], path: Path) -> tuple[dict[str, Any], list[dict[str
     return {"intro": str(web.get("intro", "")), "tasks": tasks}, criteria
 
 
+def _reading(raw: Any, path: Path) -> list[dict[str, str]]:
+    """A topic's further reading: [{title, url}] with https links only."""
+    out = []
+    for item in raw or []:
+        if not isinstance(item, dict) or not str(item.get("title", "")).strip() or not str(item.get("url", "")).startswith("https://"):
+            raise ValueError(f"{path}: further_reading entries need a title and an https:// url ({item!r})")
+        out.append({"title": str(item["title"]).strip(), "url": str(item["url"]).strip()})
+    return out
+
+
 def _project(raw: dict[str, Any], path: Path, default_pass_mark: int) -> Project:
     p = raw["project"]
     notebook = web = None
@@ -355,6 +366,7 @@ class ContentRegistry:
                 order=int(meta.get("order", 100)),
                 tags=[_as_text(t) for t in meta.get("tags", [])],
                 playground=meta.get("playground"),
+                further_reading=_reading(meta.get("further_reading"), meta_path),
             )
             topics[topic.slug] = topic
             log.info("Loaded topic %s with %d modules", topic.slug, len(modules))

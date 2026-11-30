@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, NavLink, useLocation } from 'react-router'
-import { BarChart3, CalendarDays, ClipboardList, Flame, LayoutDashboard, LogOut, Search, Sparkles, Library, NotebookPen, SquareTerminal } from 'lucide-react'
+import { BarChart3, CalendarDays, ClipboardList, Flame, LayoutDashboard, Search, Sparkles, Library, NotebookPen, SquareTerminal } from 'lucide-react'
 import { useAuth } from '../auth'
 import { api } from '../api'
-import ThemeSwitch from './ThemeSwitch'
+import UserMenu from './UserMenu'
 import ErrorBoundary from './ErrorBoundary'
 import { FocusButton, FocusPanel } from './FocusTimer'
 import SearchBox from './SearchBox'
@@ -59,15 +59,14 @@ export default function Layout({ children }) {
         <div className="topbar-right">
           {stats && (
             <>
-              <div className="chip chip-xp topbar-progress" title={`Level ${stats.level} · ${stats.xp.toLocaleString()} experience points`}>
+              <div className="chip chip-xp topbar-progress" title={`Level ${stats.level} · ${stats.xp.toLocaleString()} XP · ${stats.level_progress}% of the way to level ${stats.level + 1} (${500 - (stats.xp % 500)} XP to go)`}>
                 <Flame size={15} /> Lv {stats.level} <span className="topbar-progress-sep" aria-hidden>·</span> <Sparkles size={14} /> {stats.xp.toLocaleString()} XP
+                <span className="topbar-level-bar" aria-hidden><span style={{ width: `${stats.level_progress}%` }} /></span>
               </div>
             </>
           )}
           <FocusButton />
-          <ThemeSwitch />
-          <Link to="/account" className="avatar" title={`${user?.email} · Account settings`} aria-label="Account settings">{user?.name?.[0]?.toUpperCase() || '?'}</Link>
-          <button type="button" className="icon-btn" onClick={logout} title="Log out" aria-label="Log out"><LogOut size={18} /></button>
+          <UserMenu user={user} onLogout={logout} />
         </div>
         </div>
       </header>

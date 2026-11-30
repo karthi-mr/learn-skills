@@ -4,12 +4,14 @@ import { motion } from 'framer-motion'
 import { ArrowRight, Award, CalendarDays, CheckCircle2, Circle, ClipboardCheck, Clock, Eye, FlaskConical, Database, GraduationCap, Lock, PlayCircle, Timer, Trophy } from 'lucide-react'
 import { api } from '../api'
 import { Bar, Crumbs, ErrorState, Icon, Loader, Page, ProgressRing } from '../components/ui'
+import LessonLinks from '../components/LessonLinks'
 
 const STATUS_LABEL = { completed: 'Completed', in_progress: 'In progress', available: 'Ready to start', locked: 'Locked', deferred: 'Project deferred' }
 
 export default function TopicPage() {
   const { topic } = useParams()
   const [data, setData] = useState(null)
+  const [moreDesc, setMoreDesc] = useState(false)
   const [error, setError] = useState(null)
 
   useEffect(() => { api.topic(topic).then(setData).catch(setError) }, [topic])
@@ -26,11 +28,14 @@ export default function TopicPage() {
       <section className="topic-hero card" style={{ '--g1': data.gradient[0], '--g2': data.gradient[1] }}>
         <div className="topic-hero-bg" />
         <div className="topic-hero-content">
-          <div className="topic-icon xl"><Icon name={data.icon} size={40} /></div>
+          <div className="topic-icon xl"><Icon name={data.icon} size={32} /></div>
           <div className="grow">
             <p className="eyebrow">Learning track · {data.level}</p>
             <h1 className="page-title">{data.title}</h1>
-            <p className="lead">{data.description}</p>
+            <p className={`lead topic-desc ${moreDesc ? 'open' : ''}`}>{data.description}</p>
+            {data.description.length > 180 && (
+              <button type="button" className="link-btn small topic-desc-more" onClick={() => setMoreDesc((v) => !v)} aria-expanded={moreDesc}>{moreDesc ? 'Less' : 'More about this track'}</button>
+            )}
             <div className="hero-stats">
               <span><strong>{data.modules_total}</strong> modules</span>
               <span><strong>{data.sections_total}</strong> sections</span>
@@ -39,11 +44,20 @@ export default function TopicPage() {
               {data.tests_total > 0 && <span><strong>{data.tests_total}</strong> module tests</span>}
               {data.problems_total > 0 && <span><strong>{data.problems_solved}/{data.problems_total}</strong> LeetCode problems solved</span>}
             </div>
-            {current && (
-              <Link className="btn btn-primary btn-lg" to={`/learn/${topic}/${current.slug}`}>
-                <PlayCircle size={18} /> {current.status === 'available' ? 'Start' : 'Continue'} module {current.index}: {current.title}
-              </Link>
-            )}
+            <div className="topic-actions">
+              {current && (
+                <Link className="btn btn-primary btn-lg" to={`/learn/${topic}/${current.slug}`}>
+                  <PlayCircle size={18} /> {current.status === 'available' ? 'Start' : 'Continue'} module {current.index}: {current.title}
+                </Link>
+              )}
+              {!data.completed && (
+                <Link className="btn btn-ghost" to={`/planner?topic=${topic}`}><CalendarDays size={16} /> Plan this topic</Link>
+              )}
+              {data.playground && (
+                <Link className="btn btn-ghost" to={data.playground.path}><Database size={16} /> {data.playground.label}</Link>
+              )}
+              <ViewModeSwitch topic={topic} on={data.view_mode} onChange={(v) => setData((d) => ({ ...d, view_mode: v }))} />
+            </div>
             {deferred.length > 0 && (
               <div className="deferred-note">
                 <Clock size={16} /> {deferred.length} project{deferred.length > 1 ? 's' : ''} saved for later:{' '}
@@ -51,15 +65,8 @@ export default function TopicPage() {
               </div>
             )}
             {data.completed && <div className="trophy-banner"><Trophy size={20} /> You've mastered {data.title}! 🎉</div>}
-            <ViewModeSwitch topic={topic} on={data.view_mode} onChange={(v) => setData((d) => ({ ...d, view_mode: v }))} />
-            {!data.completed && (
-              <Link className="btn btn-ghost topic-plan-btn" to={`/planner?topic=${topic}`}><CalendarDays size={16} /> Plan this topic</Link>
-            )}
-            {data.playground && (
-              <Link className="btn btn-ghost topic-playground-btn" to={data.playground.path}><Database size={16} /> {data.playground.label}</Link>
-            )}
           </div>
-          <ProgressRing percent={data.percent} size={140} stroke={12} color={data.gradient[0]} sub="complete" />
+          <ProgressRing percent={data.percent} size={108} stroke={10} color={data.gradient[0]} sub="complete" />
         </div>
       </section>
 
@@ -118,6 +125,7 @@ export default function TopicPage() {
         ))}
       </div>
       {data.exam && <FinalExam topic={topic} exam={data.exam} title={data.title} viewMode={data.view_mode} onClaim={(cert) => setData({ ...data, exam: { ...data.exam, certificate: cert } })} />}
+      <LessonLinks reading={data.further_reading} topic={topic} />
     </Page>
   )
 }
@@ -130,18 +138,16 @@ function ViewModeSwitch({ topic, on, onChange }) {
     try { await api.setViewMode(topic, !on); onChange(!on) } catch (e) { setError(e.message) } finally { setBusy(false) }
   }
   return (
-    <div className={`view-mode ${on ? 'on' : ''}`}>
-      <button type="button" role="switch" aria-checked={!!on} className="switch" onClick={flip} disabled={busy} aria-label="View mode">
+    <div className={`view-mode compact ${on ? 'on' : ''}`}
+      title={on ? 'Every lesson in every module is open to read. Quizzes, module tests, projects and the final exam are paused — your progress is kept.'
+        : 'Read every lesson in every module without unlocking them. Quizzes, tests and projects pause while it’s on.'}>
+      <button type="button" role="switch" aria-checked={!!on} className="switch" onClick={flip} disabled={busy} aria-label="View mode: read every lesson without unlocking"
+        aria-describedby={`vm-help-${topic}`}>
         <span className="switch-knob" />
       </button>
-      <div>
-        <strong><Eye size={15} /> View mode {on ? 'on' : 'off'}</strong>
-        <div className="muted small">
-          {on ? 'Every lesson in every module is open to read. Quizzes, module tests, projects and the final exam are paused — your progress is kept.'
-            : 'Turn on to read every lesson in every module without unlocking them. Quizzes, tests and projects pause while it’s on.'}
-        </div>
-        {error && <div className="form-error small">{error}</div>}
-      </div>
+      <span><Eye size={15} /> View mode {on ? 'on' : 'off'}</span>
+      <span id={`vm-help-${topic}`} className="sr-only">Reads every lesson in every module without unlocking them; quizzes, tests and projects pause while it's on.</span>
+      {error && <span className="form-error small">{error}</span>}
     </div>
   )
 }

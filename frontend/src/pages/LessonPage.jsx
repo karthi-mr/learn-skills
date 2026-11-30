@@ -5,12 +5,13 @@ import { ArrowLeft, ArrowRight, CheckCircle2, ClipboardCheck, Clock, Eye, FlaskC
 import { api } from '../api'
 import Markdown from '../components/Markdown'
 import ProblemList from '../components/ProblemList'
+import LessonLinks from '../components/LessonLinks'
 import { BookmarkButton, NotesPanel, useLessonNote } from '../components/LessonNotes'
 import { clearHighlights, paintHighlights, searchTerms } from '../components/Highlight'
 import { Crumbs, ErrorState, Loader, Page } from '../components/ui'
 import { useFocus } from '../focus'
 import { useSidePlayground } from '../playground/sideContext'
-import { LessonDock, OnThisPage, useHeadings, useScrollMemory } from '../components/LessonAids'
+import { OnThisPage, useHeadings, useLessonKeys, useScrollMemory } from '../components/LessonAids'
 
 export default function LessonPage() {
   const { topic, module, section } = useParams()
@@ -45,6 +46,11 @@ export default function LessonPage() {
   }, [topic, module, section])
   const headings = useHeadings(articleRef, data ? `${topic}/${module}/${section}` : null)
   useScrollMemory(`${topic}/${module}/${section}`, !!data, !!highlight)
+  // J / K: next / previous lesson (only when the next one is open to you)
+  useLessonKeys(
+    data?.prev ? `/learn/${topic}/${module}/${data.prev}` : null,
+    data?.next && (data.view_mode || data.sections[data.index]?.unlocked) ? `/learn/${topic}/${module}/${data.next}` : null,
+  )
 
   useEffect(() => {
     const onScroll = () => {
@@ -81,8 +87,6 @@ export default function LessonPage() {
   const base = `/learn/${topic}/${module}`
   const s = data.section
   const prog = data.progress
-  const prevLink = data.prev ? `${base}/${data.prev}` : null
-  const nextLink = data.next && (data.view_mode || data.sections[data.index]?.unlocked) ? `${base}/${data.next}` : null
 
   return (
     <Page className="lesson-page">
@@ -121,10 +125,12 @@ export default function LessonPage() {
           <Crumbs items={[{ label: data.topic.title, to: `/learn/${topic}` }, { label: `Module ${data.module.index}`, to: base }, { label: `Section ${data.index}` }]} />
           <div className="lesson-meta">
             <span className="chip" style={{ '--chip': data.module.color }}>Section {data.index} of {data.sections.length}</span>
-            <span className="muted small"><Clock size={13} /> {s.minutes} min read</span>
+            <span className="muted small lesson-time" title={`${read}% read`}><Clock size={13} /> {read >= 98 ? 'Finished reading' : read > 2 ? `~${Math.max(1, Math.ceil(s.minutes * (1 - read / 100)))} min left` : `${s.minutes} min read`}</span>
             {prog.passed && <span className="score-pill ok">Quiz passed · {prog.best_score}/10</span>}
-            <BookmarkButton note={note} />
-            <SidePlaygroundToggle />
+            <span className="lesson-head-btns">
+              <BookmarkButton note={note} />
+              <SidePlaygroundToggle />
+            </span>
           </div>
           {highlight && (
             <div className="search-banner small" role="status">
@@ -162,9 +168,10 @@ export default function LessonPage() {
             {data.prev ? <Link className="btn btn-ghost" to={`${base}/${data.prev}`}><ArrowLeft size={16} /> Previous</Link> : <span />}
             {data.next && (data.view_mode || data.sections[data.index]?.unlocked) && <Link className="btn btn-ghost" to={`${base}/${data.next}`}>Next <ArrowRight size={16} /></Link>}
           </div>
+
+          <LessonLinks related={data.related} reading={data.further_reading} topic={topic} />
         </article>
       </div>
-      <LessonDock read={read} minutes={s.minutes} prev={prevLink} next={nextLink} color={data.module.color} />
     </Page>
   )
 }
@@ -174,7 +181,7 @@ function SidePlaygroundToggle() {
   const side = useSidePlayground()
   if (!side?.available) return null
   return (
-    <button type="button" className={`btn btn-ghost btn-xs side-pg-toggle ${side.visible ? 'on' : ''}`} onClick={side.toggle}
+    <button type="button" className={`bookmark-btn side-pg-toggle ${side.visible ? 'on' : ''}`} onClick={side.toggle}
       aria-pressed={side.visible} title={side.visible ? 'Close the Playground beside this lesson' : 'Open the Playground beside this lesson'}>
       <SquareTerminal size={13} /> {side.visible ? 'Hide playground' : 'Playground beside'}
     </button>

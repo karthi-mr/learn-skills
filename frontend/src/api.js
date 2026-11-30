@@ -79,6 +79,7 @@ export const api = {
   resetPassword: (token, new_password) => request('/auth/reset', { method: 'POST', body: { token, new_password } }),
   exportData: () => request('/auth/export'),
   importData: (data) => request('/auth/import', { method: 'POST', body: data }),
+  lintCode: (lang, code, mode = 'full') => request('/playground/lint', { method: 'POST', body: { lang, code, mode } }),
   deleteAccount: (password) => request('/auth/me', { method: 'DELETE', body: { password, confirm: 'DELETE' } }),
   note: (t, m, s) => request(`${base(t, m)}/sections/${s}/note`),
   saveNote: (t, m, s, body) => request(`${base(t, m)}/sections/${s}/note`, { method: 'PUT', body }),

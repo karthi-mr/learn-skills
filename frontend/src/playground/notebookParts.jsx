@@ -1,8 +1,9 @@
 // Pieces of the Playground's Python notebook: datasets, shortcut help, Markdown cells, the variable inspector,
 // the table of contents, find & replace and the notebook switcher. The notebook itself is ScratchNotebook.jsx.
 import { useEffect, useRef, useState } from 'react'
+import ShortcutsDialog from '../components/ShortcutsDialog'
 import {
-  Check, ChevronDown, Copy, Database, FilePlus2, Keyboard, Loader2, NotebookPen, Pencil, Plus, Trash2, X,
+  Check, ChevronDown, Copy, Database, FilePlus2, Loader2, NotebookPen, Pencil, Plus, Trash2, X,
 } from 'lucide-react'
 import { api } from '../api'
 import Markdown from '../components/Markdown'
@@ -70,30 +71,6 @@ export const SHORTCUTS = [
 
 export function ShortcutsHelp({ onClose }) {
   return <ShortcutsDialog groups={SHORTCUTS} onClose={onClose} closeKeys={['Escape', 'h', 'H']} />
-}
-
-/** A keyboard-shortcut sheet: groups = [[title, [[keys, what]…]]…]; keys like "⌘/Ctrl + Enter · Shift + Enter". */
-export function ShortcutsDialog({ groups, onClose, title = 'Keyboard shortcuts', note, closeKeys = ['Escape'] }) {
-  useEffect(() => {
-    const onKey = (e) => { if (closeKeys.includes(e.key)) { e.preventDefault(); e.stopPropagation(); onClose() } }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
-  }, [onClose, closeKeys])
-  return (
-    <div className="dlg-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
-      <div className="dlg-card snb-help" role="dialog" aria-modal="true" aria-label={title}>
-        <div className="snb-help-head"><Keyboard size={18} /> <strong>{title}</strong><span className="grow" />
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close" autoFocus><X size={15} /></button></div>
-        {note && <p className="muted small">{note}</p>}
-        {groups.map(([group, rows]) => (
-          <div key={group} className="snb-help-group">
-            <h3>{group}</h3>
-            <dl>{rows.map(([k, what]) => <div key={k}><dt>{k.split(' · ').map((x, i) => <span key={i}>{i > 0 && ' · '}{x.split(' + ').map((y, j) => <span key={j}>{j > 0 && ' + '}<kbd>{y}</kbd></span>)}</span>)}</dt><dd>{what}</dd></div>)}</dl>
-          </div>
-        ))}
-      </div>
-    </div>
-  )
 }
 
 export function MarkdownCell({ cell, editing, setEditing, onChange, onKeys, onFocus }) {

@@ -16,6 +16,7 @@ from ..content.loader import Module, Section, Topic, registry
 from ..db import get_db
 from ..models import Certificate, QuizAttempt, TopicPin, TopicViewMode, User
 from ..progress import all_progress, quiz_passed, test_passed, topic_progress
+from ..related import related_lessons
 from ..security import get_current_user
 
 router = APIRouter(prefix="/api", tags=["learn"])
@@ -137,7 +138,8 @@ def set_topic_pin(topic_slug: str, body: PinToggle, db: DB, user: CurrentUser) -
 
 @router.get("/topics/{topic_slug}")
 def get_topic(topic_slug: str, db: DB, user: CurrentUser) -> dict[str, Any]:
-    return topic_progress(db, user, _topic(topic_slug))
+    topic = _topic(topic_slug)
+    return {**topic_progress(db, user, topic), "further_reading": topic.further_reading}
 
 
 @router.get("/topics/{topic_slug}/modules/{module_slug}")
@@ -185,6 +187,8 @@ def get_section(topic_slug: str, module_slug: str, section_slug: str, db: DB, us
         "final": mp["final"],
         "prev": module.sections[idx - 1].slug if idx > 0 else None,
         "next": module.sections[idx + 1].slug if idx + 1 < len(module.sections) else None,
+        "related": related_lessons(topic.slug, module.slug, section.slug),     # app/related.py
+        "further_reading": topic.further_reading,
     }
 
 

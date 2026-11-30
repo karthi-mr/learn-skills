@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import CodeEditor from '../CodeEditor'
+import { esbuildProblems } from '../../lib/problems'
 import EditorSettingsButton from '../EditorSettings'
 import { motion } from 'framer-motion'
 import { Atom, Loader2, Play, RotateCcw, Terminal } from 'lucide-react'
@@ -69,7 +70,7 @@ export default function ReactRunner({ source, lang = 'jsx' }) {
         <EditorSettingsButton compact />
       </div>
       <div className="pg-editor">
-        <CodeEditor value={code} onChange={setCode} lang={lang} tabSize={2} onRun={run} />
+        <CodeEditor value={code} onChange={setCode} lang={lang} tabSize={2} onRun={run} problems={esbuildProblems(compileError)} />
       </div>
       <div className="pyrun-bar">
         <button className="btn btn-run" onClick={run} disabled={running}>

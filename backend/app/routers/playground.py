@@ -11,6 +11,7 @@ from .. import shares as playground_shares
 from ..grader import gitbox
 from ..grader import notebook as nb_runner
 from ..grader.kernel import kernels as nb_kernels
+from ..grader.lint import lint_bash, lint_python
 from ..grader.service import (
     PRACTICE_FILES,
     SAMPLE_DATA,
@@ -66,6 +67,23 @@ def python_playground(body: PythonRunIn, user: CurrentUser) -> dict[str, Any]:
     """Run a plain Python snippet (used by ```python-run lesson blocks)."""
     limiter.hit(f"run:{user.id}", RUNS_PER_MINUTE, 60, RUN_LIMIT_MESSAGE)
     return run_python(body.code, body.stdin)
+
+
+class LintIn(BaseModel):
+    lang: Literal["python", "bash"]
+    code: str = Field(max_length=50_000)
+    mode: Literal["full", "syntax"] = "full"
+
+
+@router.post("/playground/lint")
+def lint_code(body: LintIn, user: CurrentUser) -> dict[str, Any]:
+    """Problems for the editor (squiggles, gutter, Problems panel): Python — compiler + Pyflakes; Bash — ShellCheck.
+    Editors ask after a short pause in typing, so this has its own, generous limit."""
+    limiter.hit(f"lint:{user.id}", 240, 60, "The editor checked your code 240 times in the last minute")
+    if not body.code.strip():
+        return {"problems": []}
+    problems = lint_python(body.code, body.mode) if body.lang == "python" else lint_bash(body.code)
+    return {"problems": problems}
 
 
 class ShellRunIn(PythonRunIn):

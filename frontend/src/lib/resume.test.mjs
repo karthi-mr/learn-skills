@@ -4,21 +4,19 @@ import assert from 'node:assert/strict'
 
 const store = new Map()
 globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) }
-const { ago, readResume, rememberLesson, rememberPlayground } = await import('./resume.js')
+const { ago, readResume, rememberLesson } = await import('./resume.js')
 
-test('remembers the last lesson and playground tab', () => {
-  assert.deepEqual(readResume(), { lesson: null, playground: null })
+test('remembers the last lesson (and no playground)', () => {
+  store.set('skillforge.resume.playground', JSON.stringify({ lang: 'python', label: 'Python', at: Date.now() }))
+  assert.deepEqual(readResume(), { lesson: null })
+  assert.equal(store.has('skillforge.resume.playground'), false, 'the old playground entry is cleared')
   rememberLesson({ path: '/learn/python/basics/variables', title: 'Variables', topicTitle: 'Python', moduleTitle: 'Basics' })
-  rememberPlayground({ lang: 'notebook', label: 'Python notebook' })
-  const r = readResume()
-  assert.equal(r.lesson.title, 'Variables')
-  assert.equal(r.playground.lang, 'notebook')
+  assert.equal(readResume().lesson.title, 'Variables')
 })
 
 test('ignores stale or odd entries', () => {
   store.set('skillforge.resume.lesson', JSON.stringify({ path: 'https://evil.example', title: 'x', at: Date.now() }))
-  store.set('skillforge.resume.playground', JSON.stringify({ lang: 'python', label: 'Python', at: Date.now() - 90 * 86400000 }))
-  assert.deepEqual(readResume(), { lesson: null, playground: null })
+  assert.deepEqual(readResume(), { lesson: null })
   store.set('skillforge.resume.lesson', '{not json')
   assert.equal(readResume().lesson, null)
 })

@@ -4,9 +4,9 @@ import { AnimatePresence } from 'framer-motion'
 import { useAuth } from './auth'
 import Layout from './components/Layout'
 import ErrorBoundary from './components/ErrorBoundary'
-import { FullPageLoader, Loader } from './components/ui'
+import { FullPageLoader, Loader, NotFound } from './components/ui'
 import AuthPage from './pages/AuthPage'
-import Dashboard from './pages/Dashboard'
+const Dashboard = lazy(() => import('./pages/Dashboard'))
 const TopicPage = lazy(() => import('./pages/TopicPage'))
 const ModulePage = lazy(() => import('./pages/ModulePage'))
 const LessonPage = lazy(() => import('./pages/LessonPage'))
@@ -60,7 +60,7 @@ export default function App() {
         <Route path="/learn/:topic/:module/test" element={<Protected><QuizPage kind="test" /></Protected>} />
         <Route path="/learn/:topic/:module/:section" element={<Protected><LessonPage /></Protected>} />
         <Route path="/learn/:topic/:module/:section/quiz" element={<Protected><QuizPage /></Protected>} />
-        <Route path="*" element={<Navigate to="/" replace />} />
+        <Route path="*" element={<Protected><NotFound /></Protected>} />
       </Routes>
     </AnimatePresence>
     </Suspense>

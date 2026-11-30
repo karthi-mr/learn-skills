@@ -117,6 +117,15 @@ In the side panel the playgrounds are a dropdown (grouped Code / Web / Data / To
 playground you're typing in, or the one on the page), and the keyboard icon by the Playground title (and in the side
 panel) opens a cheat sheet of every playground shortcut (`frontend/src/playground/PlaygroundShortcuts.jsx`).
 
+**Problems, like VS Code** (`frontend/src/lib/problems.js`, `backend/app/grader/lint.py`): every code editor
+underlines errors (red), warnings (yellow) and notes (blue) with gutter markers and a hover card; a bar under the
+code counts them and opens the Problems list (⌘/Ctrl + Shift + M; F8 jumps to the next one). Checked as you type —
+Python by the compiler and Pyflakes (syntax, undefined names, unused imports and variables…), Bash by ShellCheck,
+both in the sandbox (`POST /api/playground/lint`); JavaScript, TypeScript, JSX, HTML and CSS from the editor's own
+parse tree — and after a run: Python tracebacks, Node.js and Bash errors, TypeScript type errors, React (esbuild)
+compile errors and PostgreSQL errors land on their line until you edit it. Notebook cells check syntax only (a
+name can come from another cell). "Show problems" in editor settings turns it off.
+
 **Editor settings** (`frontend/src/components/EditorSettings.jsx`, the **Editor** button by Share, a sliders icon at the
 top right of every code editor — playground tabs, lesson runners and challenges, module notebooks and project editors — and
 the ⌘K palette): font family (JetBrains Mono, Fira Code, Source Code Pro, IBM Plex Mono, Roboto Mono, Ubuntu Mono,
@@ -297,12 +306,37 @@ create tables). Ctrl+Space opens suggestions, Tab indents, ⌘/Ctrl+F searches. 
 the server because the app's Content-Security-Policy blocks evaluating code in the page; the sandbox is the same one
 that grades projects (separate user, no capabilities, process/file limits, timeouts).
 
+## 🧭 Finding your way
+
+- **Learning paths** (`frontend/src/lib/paths.js`): suggested orders through the topics for a goal — Web developer,
+  Backend developer, Data analyst, AI / ML engineer, Coding interviews, Cloud & DevOps. The getting-started card offers
+  them first ("By goal", or "All topics"); the Topics page lists every path with ✓ for finished topics and the next one
+  highlighted, your chosen path first ("Your path"; "Follow this path" switches).
+- **Top bar:** the avatar opens a menu with Account settings, Certificates, the colour theme and Log out; the level
+  badge carries a thin progress bar (its tooltip says how much XP the next level needs).
+- **Not found:** a mistyped or moved lesson, module or topic shows what's missing and where to go — a search for the
+  words in the address, the module or topic it belongs to, the dashboard — and unknown addresses get the same page.
+- **New learners** see the getting-started card and one line where the stats will appear, instead of rows of zeros.
+- **Lessons:** the reading progress is the thin line under the top bar and the time left is in the lesson header (J /
+  K still move between lessons); topic pages open compact, with the roadmap on the first screen.
+
+## 🔗 Keep exploring (under every lesson)
+
+- **Related lessons** (`backend/app/related.py`): for each lesson, up to four other lessons — in any topic — that talk
+  about the same things, worked out from the lesson text (TF-IDF: rare, specific words like `JOIN` or `useEffect`
+  count most; the title counts three times). Linux's "DNS & Name Resolution" links to the DNS lessons in Networking &
+  Security and System Design, Python's inheritance lesson to TypeScript's. The previous/next lessons are left out
+  (they're linked already), at most two come from the same module, and weak matches are dropped. Computed once per
+  content load (~0.2 s for all lessons).
+- **Further reading**: each topic's official documentation and trusted references, from `further_reading` in its
+  `topic.yaml` (title + https url; checked when added). Shown under every lesson and at the bottom of the topic page.
+
 ## 🏠 Dashboard
 
 The dashboard is a "today" view (the topic catalogue lives in the **Topics** tab):
 
 Under the Continue card, **Pick up where you stopped** links to the last lesson you had open (it reopens at the
-same scroll position) and the last Playground tab you used (`frontend/src/lib/resume.js`, kept in this browser).
+same scroll position — `frontend/src/lib/resume.js`, kept in this browser).
 
 | Widget | Shows | Data |
 |---|---|---|

@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Atom, ExternalLink, Loader2, Play, RotateCcw, Terminal, Trash2 } from 'lucide-react'
 import { api } from '../api'
 import CodeEditor from '../components/CodeEditor'
+import { esbuildProblems } from '../lib/problems'
 import EXAMPLES from './react-examples.json'
 import { HandoffBanner, useHandoff } from './HandoffBanner'
 import SplitPane from '../components/SplitPane'
@@ -105,7 +106,7 @@ export default function ReactPlayground({ onShareData }) {
       ))}
     </div>
   )
-  const editor = <CodeEditor value={code} onChange={setCode} lang={lang} tabSize={2} onRun={() => run()} minHeight={420} label="React component code" />
+  const editor = <CodeEditor value={code} onChange={setCode} lang={lang} tabSize={2} onRun={() => run()} minHeight={420} label="React component code" problems={esbuildProblems(error)} />
   const preview = (
     <>
       {error && <pre className="pyrun-out err reactrun-err rx-error">{error}</pre>}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { Link, useLocation, useNavigate } from 'react-router'
 import { Award, Download, FileText, KeyRound, Loader2, ShieldAlert, Trash2, Upload, UserRound } from 'lucide-react'
 import { confirmDialog } from '../components/Dialog'
 import { api } from '../api'
@@ -67,7 +67,7 @@ function Certificates() {
   const [certs, setCerts] = useState(null)
   useEffect(() => { api.certificates().then(setCerts).catch(() => setCerts([])) }, [])
   return (
-    <section className="card account-card">
+    <section className="card account-card" id="certificates">
       <h2><Award size={18} /> Certificates</h2>
       {!certs ? <Loader2 size={18} className="spin" /> : certs.length === 0 ? (
         <p className="muted">Complete every module of a track and pass its final exam to earn a certificate.</p>
@@ -196,6 +196,12 @@ function DeleteAccount() {
 }
 
 export default function AccountPage() {
+  const { hash } = useLocation()
+  useEffect(() => {                                 // /account#certificates (from the avatar menu) → that section
+    if (!hash) return undefined
+    const t = setTimeout(() => document.getElementById(hash.slice(1))?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 350)
+    return () => clearTimeout(t)
+  }, [hash])
   return (
     <Page>
       <p className="eyebrow">Account</p>

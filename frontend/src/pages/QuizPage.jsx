@@ -302,7 +302,10 @@ export default function QuizPage({ kind = 'quiz' }) {
           <Flag size={15} /> {flags.includes(idx) ? 'Flagged' : 'Flag'}
         </button>
         {idx < total - 1 ? (
-          <button type="button" className="btn btn-primary" onClick={() => go(1)}>{answers[idx] === null ? 'Skip' : 'Next'} <ArrowRight size={16} /></button>
+          answers[idx] === null
+            // not answered yet: a quiet "Skip" — answering is the main thing to do here
+            ? <button type="button" className="btn btn-ghost" onClick={() => go(1)} title="Skip for now — you can come back to it">Skip <ArrowRight size={16} /></button>
+            : <button type="button" className="btn btn-primary" onClick={() => go(1)}>Next <ArrowRight size={16} /></button>
         ) : (
           <button type="button" className="btn btn-primary btn-lg" onClick={() => setReviewing(true)}>
             <ListChecks size={18} /> Review &amp; submit

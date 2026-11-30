@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import CodeEditor from '../CodeEditor'
+import { sqlErrorProblems } from '../../lib/problems'
 import EditorSettingsButton from '../EditorSettings'
 import { motion } from 'framer-motion'
 import { CheckCircle2, Database, Eye, EyeOff, Lightbulb, Loader2, Play, RotateCcw, Target, XCircle } from 'lucide-react'
@@ -90,10 +91,10 @@ export function parseMeta(source) {
   return { meta, code: lines.join('\n') }
 }
 
-function SqlEditor({ code, setCode, onRun, db = 'shop' }) {
+function SqlEditor({ code, setCode, onRun, db = 'shop', error }) {
   return (
     <div className="pg-editor">
-      <CodeEditor value={code} onChange={setCode} lang="sql" tabSize={2} onRun={onRun} schema={db === 'none' ? undefined : SHOP_SCHEMA} />
+      <CodeEditor value={code} onChange={setCode} lang="sql" tabSize={2} onRun={onRun} schema={db === 'none' ? undefined : SHOP_SCHEMA} problems={sqlErrorProblems(error)} />
     </div>
   )
 }
@@ -126,7 +127,7 @@ export default function SqlRunner({ source }) {
         <button className="icon-btn" onClick={() => { setCode(initial); setOut(null) }} title="Reset the code"><RotateCcw size={16} /></button>
         <EditorSettingsButton compact />
       </div>
-      <SqlEditor code={code} setCode={setCode} onRun={run} db={meta.db} />
+      <SqlEditor code={code} setCode={setCode} onRun={run} db={meta.db} error={out?.error} />
       <div className="pyrun-bar">
         <button className="btn btn-run" onClick={run} disabled={running}>{running ? <Loader2 size={16} className="spin" /> : <Play size={16} />} Run</button>
         {running && <span className="muted small">{bootText(state)}</span>}
@@ -204,7 +205,7 @@ export function SqlChallenge({ source }) {
         <EditorSettingsButton compact />
       </div>
       <div className="sql-task"><Markdown>{c.task}</Markdown>{c.ordered && <div className="muted small">Row order matters for this one.</div>}</div>
-      <SqlEditor code={code} setCode={setCode} onRun={check} db={c.db} />
+      <SqlEditor code={code} setCode={setCode} onRun={check} db={c.db} error={out?.error} />
       <div className="pyrun-bar">
         <button className="btn btn-run" onClick={check} disabled={running}>{running ? <Loader2 size={16} className="spin" /> : <Play size={16} />} Check answer</button>
         {running && <span className="muted small">{bootText(state)}</span>}
