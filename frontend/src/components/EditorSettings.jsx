@@ -86,7 +86,13 @@ export function EditorSettingsPanel({ onClose, style, panelRef, scope = GLOBAL }
         <Toggle label="Highlight the current line" value={s.highlightLine} onChange={(v) => set({ highlightLine: v })} />
         <Toggle label="Blinking cursor" value={s.cursorBlink} onChange={(v) => set({ cursorBlink: v })} />
         <Toggle label="Show spaces and tabs" value={s.showWhitespace} onChange={(v) => set({ showWhitespace: v })} />
-        <Toggle label="Show problems" hint="squiggles under errors and warnings, like VS Code" value={s.problems} onChange={(v) => set({ problems: v })} />
+        <Toggle label="Show problems" hint="squiggles under errors and warnings, with quick fixes (⌘/Ctrl + .)" value={s.problems} onChange={(v) => set({ problems: v })} />
+        <Toggle label="Indent guides" hint="vertical lines at each indent level" value={s.indentGuides} onChange={(v) => set({ indentGuides: v })} />
+        <Toggle label="Code folding" hint="▸ arrows beside functions and blocks · ⌘/Ctrl + Alt + [ / ]" value={s.folding} onChange={(v) => set({ folding: v })} />
+        <Toggle label="Hover docs" hint="rest the mouse on a name to see what it does" value={s.hoverDocs} onChange={(v) => set({ hoverDocs: v })} />
+        <Toggle label="Auto-import" hint="suggests names you haven't imported yet and adds the import" value={s.autoImport} onChange={(v) => set({ autoImport: v })} />
+        <Toggle label="Format on save" hint="⌘/Ctrl + S tidies the code first (Playground)" value={s.formatOnSave} onChange={(v) => set({ formatOnSave: v })} />
+        <Toggle label="Status bar" hint="problems, line and column, spaces and language under the editor" value={s.statusBar} onChange={(v) => set({ statusBar: v })} />
       </div>
 
       <pre className="es-preview" aria-label="Preview of the editor font">{SAMPLE}</pre>

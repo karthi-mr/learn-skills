@@ -13,7 +13,7 @@ WORKDIR /code
 # (lesson runner + script grading).
 RUN apt-get update \
  && apt-get upgrade -y \
- && apt-get install -y --no-install-recommends tini iptables git nodejs npm procps shellcheck bc jq file tree zip unzip less psmisc iproute2 gawk curl rsync openssh-client bsdextrautils bzip2 xz-utils zstd \
+ && apt-get install -y --no-install-recommends tini iptables git nodejs npm procps shellcheck bc jq file tree zip unzip less psmisc iproute2 gawk curl rsync openssh-client bsdextrautils bzip2 xz-utils zstd shfmt \
  && rm -rf /var/lib/apt/lists/*
 
 # requirements.lock: the exact versions (scripts/lock-backend.sh makes it from requirements.txt), so every build is the same

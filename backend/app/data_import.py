@@ -20,6 +20,7 @@ from .models import (
     FocusSession,
     LessonNote,
     PlaygroundNotebook,
+    PlaygroundSnippet,
     ProblemProgress,
     ProjectSkip,
     ProjectSubmission,
@@ -47,6 +48,7 @@ TABLES: dict[str, tuple[Any, tuple[str, ...], str | None]] = {
     "focus_sessions": (FocusSession, ("started_at",), None),
     "study_plans": (StudyPlan, ("topic_slug",), "created_at"),
     "playground_notebooks": (PlaygroundNotebook, ("title", "created_at"), None),
+    "playground_snippets": (PlaygroundSnippet, ("title", "created_at"), "updated_at"),
 }
 NOT_IMPORTED = ("certificates", "shared_playgrounds")
 

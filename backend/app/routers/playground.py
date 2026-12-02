@@ -6,15 +6,16 @@ from fastapi import APIRouter, HTTPException, status
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
-from .. import react_preview, saved_notebooks, web_runner
+from .. import react_preview, saved_notebooks, snippets, web_runner
 from .. import shares as playground_shares
 from ..grader import gitbox
 from ..grader import notebook as nb_runner
 from ..grader.kernel import kernels as nb_kernels
-from ..grader.lint import lint_bash, lint_python
+from ..grader.lint import FormatError, format_code, lint_bash, lint_python
 from ..grader.service import (
     PRACTICE_FILES,
     SAMPLE_DATA,
+    ProjectFileError,
     SubmissionError,
     compile_react,
     resource_files,
@@ -57,16 +58,51 @@ def playground(body: PlaygroundIn, user: CurrentUser) -> dict[str, Any]:
     return run_playground(body.code, req)
 
 
+class ProjectFile(BaseModel):
+    name: str = Field(max_length=48)
+    content: str = Field(default="", max_length=20_000)
+
+
 class PythonRunIn(BaseModel):
     code: str = Field(max_length=20_000)
     stdin: str = Field(default="", max_length=10_000)
+    files: list[ProjectFile] = Field(default_factory=list, max_length=8, description="The Playground's other files (utils.py…)")
+
+    def extra(self) -> list[dict[str, str]]:
+        return [f.model_dump() for f in self.files]
+
+
+def _bad_file(e: ProjectFileError) -> HTTPException:
+    return HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e))
 
 
 @router.post("/playground/python")
 def python_playground(body: PythonRunIn, user: CurrentUser) -> dict[str, Any]:
-    """Run a plain Python snippet (used by ```python-run lesson blocks)."""
+    """Run a plain Python snippet (```python-run lesson blocks, the Playground with its extra files)."""
     limiter.hit(f"run:{user.id}", RUNS_PER_MINUTE, 60, RUN_LIMIT_MESSAGE)
-    return run_python(body.code, body.stdin)
+    try:
+        return run_python(body.code, body.stdin, body.extra())
+    except ProjectFileError as e:
+        raise _bad_file(e) from e
+
+
+class FormatIn(BaseModel):
+    lang: Literal["python", "bash"]
+    code: str = Field(max_length=50_000)
+    indent: int = Field(default=4, ge=0, le=8)
+
+
+@router.post("/playground/format")
+def format_document(body: FormatIn, user: CurrentUser) -> dict[str, Any]:
+    """Format document (Shift+Alt+F): Python with ruff format, Bash with shfmt. JavaScript, TypeScript, HTML and CSS
+    are formatted in the browser (Prettier)."""
+    limiter.hit(f"format:{user.id}", 120, 60, "You formatted code 120 times in the last minute")
+    if not body.code.strip():
+        return {"code": body.code}
+    try:
+        return {"code": format_code(body.lang, body.code, body.indent)}
+    except FormatError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e)) from e
 
 
 class LintIn(BaseModel):
@@ -95,7 +131,10 @@ def shell_playground(body: ShellRunIn, user: CurrentUser) -> dict[str, Any]:
     """Run a bash snippet in a throwaway directory: empty for ```bash-run lesson blocks, the practice file tree for
     the Playground. Every run starts from a fresh copy, so nothing a script changes is kept."""
     limiter.hit(f"run:{user.id}", RUNS_PER_MINUTE, 60, RUN_LIMIT_MESSAGE)
-    return run_shell(body.code, body.stdin, practice=body.practice)
+    try:
+        return run_shell(body.code, body.stdin, practice=body.practice, files=body.extra())
+    except ProjectFileError as e:
+        raise _bad_file(e) from e
 
 
 class GitRunIn(BaseModel):
@@ -229,6 +268,60 @@ def delete_saved_notebook(nb_id: int, db: DB, user: CurrentUser) -> Response:
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+class SnippetIn(BaseModel):
+    lang: str | None = Field(default=None, max_length=20)
+    title: str | None = Field(default=None, max_length=120)
+    files: list[dict[str, Any]] | None = Field(default=None, max_length=9)
+    stdin: str | None = Field(default=None, max_length=10_000)
+
+
+def _snippet_error(e: snippets.SnippetError) -> HTTPException:
+    return HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e))
+
+
+@router.get("/playground/snippets")
+def list_snippets(db: DB, user: CurrentUser, lang: str | None = None) -> dict[str, Any]:
+    """Your saved Playground programs (all, or one language's), most recently changed first."""
+    return {"snippets": snippets.listing(db, user, lang), "max": snippets.MAX_PER_USER}
+
+
+@router.post("/playground/snippets", status_code=status.HTTP_201_CREATED)
+def create_snippet(body: SnippetIn, db: DB, user: CurrentUser) -> dict[str, Any]:
+    limiter.hit(f"snip-save:{user.id}", 60, 3600, "You've saved 60 snippets in the last hour")
+    try:
+        return snippets.create(db, user, body.lang or "", body.title, body.files or [], body.stdin or "")
+    except snippets.SnippetError as e:
+        raise _snippet_error(e) from e
+
+
+@router.get("/playground/snippets/{sid}")
+def get_snippet(sid: int, db: DB, user: CurrentUser) -> dict[str, Any]:
+    found = snippets.get(db, user, sid)
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such snippet of yours.")
+    return found
+
+
+@router.put("/playground/snippets/{sid}")
+def update_snippet(sid: int, body: SnippetIn, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Rename and/or save the files (⌘/Ctrl + S in the Playground)."""
+    limiter.hit(f"snip-update:{user.id}", 600, 3600)
+    try:
+        found = snippets.update(db, user, sid, body.title, body.files, body.stdin)
+    except snippets.SnippetError as e:
+        raise _snippet_error(e) from e
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such snippet of yours.")
+    return found
+
+
+@router.delete("/playground/snippets/{sid}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_snippet(sid: int, db: DB, user: CurrentUser) -> Response:
+    if not snippets.delete(db, user, sid):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such snippet of yours.")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.get("/playground/shell/files")
 def shell_practice_files(user: CurrentUser) -> dict[str, Any]:
     """The practice files the Bash playground starts in (for the file browser)."""
@@ -320,13 +413,20 @@ def notebook_datasets(user: CurrentUser) -> dict[str, Any]:
 class TypeScriptRunIn(BaseModel):
     code: str = Field(max_length=30_000)
     stdin: str = Field(default="", max_length=10_000)
+    files: list[ProjectFile] = Field(default_factory=list, max_length=8, description="The Playground's other files")
+
+    def extra(self) -> list[dict[str, str]]:
+        return [f.model_dump() for f in self.files]
 
 
 @router.post("/playground/typescript")
 def typescript_playground(body: TypeScriptRunIn, user: CurrentUser) -> dict[str, Any]:
     """Type-check (tsc --strict) and run a TypeScript snippet (```ts-run lesson blocks and the Playground)."""
     limiter.hit(f"run:{user.id}", RUNS_PER_MINUTE, 60, RUN_LIMIT_MESSAGE)
-    return run_typescript(body.code, body.stdin)
+    try:
+        return run_typescript(body.code, body.stdin, body.extra())
+    except ProjectFileError as e:
+        raise _bad_file(e) from e
 
 
 class JavaScriptRunIn(TypeScriptRunIn):
@@ -337,7 +437,10 @@ class JavaScriptRunIn(TypeScriptRunIn):
 def javascript_playground(body: JavaScriptRunIn, user: CurrentUser) -> dict[str, Any]:
     """Run a JavaScript snippet with Node.js in the sandbox (the Playground's JavaScript tab)."""
     limiter.hit(f"run:{user.id}", RUNS_PER_MINUTE, 60, RUN_LIMIT_MESSAGE)
-    return run_javascript(body.code, body.stdin, body.html)
+    try:
+        return run_javascript(body.code, body.stdin, body.html, body.extra())
+    except ProjectFileError as e:
+        raise _bad_file(e) from e
 
 
 class ReactRunIn(BaseModel):

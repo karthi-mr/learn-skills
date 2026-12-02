@@ -537,20 +537,49 @@ if (typeof App !== 'function') {
 """
 
 
-def run_python(code: str, stdin: str = "") -> dict[str, Any]:
-    """Execute a lesson snippet in a throwaway sandbox process."""
+# The Playground's extra files (main.py + utils.py…): written next to the main file so imports between them work.
+PROJECT_FILE = re.compile(r"^[A-Za-z_][A-Za-z0-9_\-]{0,40}\.(py|mjs|js|ts|sh|json|txt|csv|md)$")
+RESERVED_FILES = {"main.py", "main.mjs", "main.ts", "main.sh", "out.mjs", "tsconfig.json", "package.json", "dom.mjs",
+                  "page.in.html", "page.html", "node_modules"}
+MAX_PROJECT_FILES = 8
+
+
+class ProjectFileError(ValueError):
+    """An extra file with a name we won't write (path tricks, the runner's own files…)."""
+
+
+def write_project_files(dest: Path, files: list[dict[str, str]] | None) -> int:
+    """Write the extra files into `dest` and return how many there were."""
+    files = files or []
+    if len(files) > MAX_PROJECT_FILES:
+        raise ProjectFileError(f"At most {MAX_PROJECT_FILES} extra files.")
+    for f in files:
+        name = str(f.get("name", ""))
+        if not PROJECT_FILE.match(name) or name in RESERVED_FILES:
+            raise ProjectFileError(f"“{name}” can't be used as a file name here.")
+        (dest / name).write_text(str(f.get("content", "")), encoding="utf-8")
+    return len(files)
+
+
+def run_python(code: str, stdin: str = "", files: list[dict[str, str]] | None = None) -> dict[str, Any]:
+    """Execute a lesson snippet (and the Playground's extra files) in a throwaway sandbox process."""
     import time as _time
 
     tmp = _new_tmp("py_")
     try:
         (tmp / "main.py").write_text(code, encoding="utf-8")
+        extra = write_project_files(tmp, files)
+        # -I also leaves the script's folder off sys.path; with extra files `import utils` must find utils.py there
+        flags = ["-E", "-s"] if extra else ["-I"]
         started = _time.perf_counter()
         try:
-            proc = _run([sys.executable, "-I", "main.py"], cwd=tmp, env=_sandbox_env(tmp), input=stdin, timeout=10)
+            proc = _run([sys.executable, *flags, "main.py"], cwd=tmp, env=_sandbox_env(tmp), input=stdin, timeout=10)
             out, err, code_ = proc.stdout, proc.stderr, proc.returncode
         except subprocess.TimeoutExpired as exc:
             out = (exc.stdout or b"").decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")
             err, code_ = "⏱️ Stopped after 10 seconds (infinite loop?)", -1
+        for prefix in sorted({str(tmp.resolve()), str(tmp)}, key=len, reverse=True):   # File "main.py", not the sandbox path
+            err = err.replace(prefix + "/", "")
         return {
             "stdout": out[-20000:],
             "stderr": err[-8000:],
@@ -561,10 +590,10 @@ def run_python(code: str, stdin: str = "") -> dict[str, Any]:
         _cleanup(tmp)
 
 
-_TSC_LINE = re.compile(r"^main\.ts\((\d+),(\d+)\): error (TS\d+): (.*)$")
+_TSC_LINE = re.compile(r"^([\w\-.]+\.ts)\((\d+),(\d+)\): error (TS\d+): (.*)$")
 
 
-def run_typescript(code: str, stdin: str = "") -> dict[str, Any]:
+def run_typescript(code: str, stdin: str = "", files: list[dict[str, str]] | None = None) -> dict[str, Any]:
     """Type-check a lesson snippet with `tsc --strict`, then strip types (esbuild) and run it with Node.
 
     Like the real compiler, type errors don't stop the code from running — the learner sees both the
@@ -576,6 +605,7 @@ def run_typescript(code: str, stdin: str = "") -> dict[str, Any]:
     try:
         _link_react_kit(tmp)
         (tmp / "main.ts").write_text(code, encoding="utf-8")
+        extra = write_project_files(tmp, files)
         (tmp / "tsconfig.json").write_text(json.dumps({
             "compilerOptions": {
                 "target": "ES2023", "lib": ["ES2023", "DOM"], "module": "ESNext", "moduleResolution": "Bundler",
@@ -592,7 +622,7 @@ def run_typescript(code: str, stdin: str = "") -> dict[str, Any]:
             for line in (proc.stdout + proc.stderr).splitlines():
                 m = _TSC_LINE.match(line.strip())
                 if m:
-                    errors.append({"line": int(m[1]), "col": int(m[2]), "code": m[3], "message": m[4]})
+                    errors.append({"file": m[1], "line": int(m[2]), "col": int(m[3]), "code": m[4], "message": m[5]})
                 elif errors and line.startswith(" "):
                     errors[-1]["message"] += "\n" + line.strip()
         except subprocess.TimeoutExpired:
@@ -600,7 +630,9 @@ def run_typescript(code: str, stdin: str = "") -> dict[str, Any]:
         typecheck_ms = round((_time.perf_counter() - started) * 1000)
 
         esbuild = settings.react_kit / "node_modules" / "esbuild" / "bin" / "esbuild"
-        build = _run([str(esbuild), "main.ts", "--format=esm", "--platform=neutral", "--target=es2022",
+        # with extra files, bundle them into one module (npm packages and node: built-ins stay imports)
+        bundle = ["--bundle", "--platform=node", "--packages=external"] if extra else ["--platform=neutral"]
+        build = _run([str(esbuild), "main.ts", "--format=esm", *bundle, "--target=es2022",
                       "--log-level=error", "--outfile=out.mjs"], cwd=tmp, env=_sandbox_env(tmp), timeout=30)
         if build.returncode != 0 or not (tmp / "out.mjs").exists():
             err = re.sub(r"\x1b\[[0-9;]*m", "", build.stderr or build.stdout).replace(str(tmp) + "/", "")
@@ -640,7 +672,7 @@ try { await import('./main.mjs'); } finally { await new Promise((r) => setTimeou
 """
 
 
-def run_javascript(code: str, stdin: str = "", html: str | None = None) -> dict[str, Any]:
+def run_javascript(code: str, stdin: str = "", html: str | None = None, files: list[dict[str, str]] | None = None) -> dict[str, Any]:
     """Run a JavaScript snippet with Node.js (as an ES module, so `import` and top-level `await` work) in the sandbox.
 
     With `html`, the snippet runs against that page (jsdom: `document`, events, localStorage…) and the result includes
@@ -650,6 +682,8 @@ def run_javascript(code: str, stdin: str = "", html: str | None = None) -> dict[
     tmp = _new_tmp("js_")
     try:
         (tmp / "main.mjs").write_text(code, encoding="utf-8")
+        if write_project_files(tmp, files):
+            (tmp / "package.json").write_text('{"type": "module"}', encoding="utf-8")   # utils.js is an ES module too
         entry = "main.mjs"
         if html is not None:
             _link_react_kit(tmp)
@@ -681,7 +715,7 @@ def run_javascript(code: str, stdin: str = "", html: str | None = None) -> dict[
         _cleanup(tmp)
 
 
-def run_shell(code: str, stdin: str = "", practice: bool = False) -> dict[str, Any]:
+def run_shell(code: str, stdin: str = "", practice: bool = False, files: list[dict[str, str]] | None = None) -> dict[str, Any]:
     """Execute a shell snippet with bash in a throwaway directory (the Playground starts it in a copy of the
     practice file tree; lesson snippets start in an empty directory)."""
     import time as _time
@@ -692,6 +726,7 @@ def run_shell(code: str, stdin: str = "", practice: bool = False) -> dict[str, A
         work.mkdir()
         if practice:
             copy_tree(PRACTICE_FILES, work)
+        write_project_files(work, files)          # `source lib.sh` / `bash other.sh` from the working folder
         (tmp / "main.sh").write_text(code, encoding="utf-8")
         env = {**_sandbox_env(tmp), "USER": "learner", "SHELL": "/bin/bash", "TERM": "dumb", "TZ": "UTC"}
         started = _time.perf_counter()

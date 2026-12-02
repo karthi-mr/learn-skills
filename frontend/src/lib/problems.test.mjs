@@ -48,3 +48,16 @@ test('problems become editor ranges', () => {
   assert.ok(far.from >= 0 && far.to <= doc.length, 'lines past the end are clamped')
   assert.deepEqual(countProblems([{ severity: 'error' }, { severity: 'warning' }, { severity: 'error' }, { severity: 'info' }]), { error: 2, warning: 1, info: 1 })
 })
+
+test('run problems per file, and clickable places in the output', async () => {
+  const { outputLinks, runProblems } = await import('./problems.js')
+  const tb = 'Traceback (most recent call last):\n  File "/tmp/x/main.py", line 2, in <module>\n    boom()\n  File "/tmp/x/utils.py", line 2, in boom\n    raise ValueError("bad")\nValueError: bad\n'
+  assert.equal(runProblems('python', { stderr: tb }, 'main.py')[0].line, 2)
+  assert.equal(runProblems('python', { stderr: tb }, 'utils.py')[0].message, 'ValueError: bad')
+  assert.deepEqual(runProblems('python', { stderr: tb }, 'other.py'), [])
+  assert.deepEqual(runProblems('typescript', { type_errors: [{ file: 'utils.ts', line: 4, col: 1, code: 'TS2322', message: 'x' }] }, 'main.ts'), [])
+  assert.deepEqual(outputLinks('python', tb, ['main.py', 'utils.py']).map((l) => [l.file, l.line]), [['main.py', 2], ['utils.py', 2]])
+  assert.deepEqual(outputLinks('javascript', 'Error: boom\n    at file:///main.mjs:3:9\n    at utils.js:1:1', ['main.mjs', 'utils.js']).map((l) => [l.file, l.line, l.col]), [['utils.js', 1, 1]])
+  assert.deepEqual(outputLinks('javascript', 'Error: boom\n    at main.mjs:3:9', ['main.mjs']).map((l) => [l.file, l.line, l.col]), [['main.mjs', 3, 9]])
+  assert.deepEqual(outputLinks('bash', 'main.sh: line 2: foo: command not found', ['main.sh']).map((l) => l.line), [2])
+})

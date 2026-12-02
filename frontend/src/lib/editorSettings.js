@@ -43,7 +43,13 @@ export const DEFAULTS = {
   highlightLine: true,
   cursorBlink: true,
   showWhitespace: false,
-  problems: true,            // squiggles, gutter markers and the Problems list (VS Code style)
+  problems: true,            // squiggles, gutter markers, hover cards and quick fixes (VS Code style)
+  indentGuides: true,        // faint vertical lines at each indent level
+  folding: true,             // ▸ arrows in the gutter to fold functions, classes and blocks
+  hoverDocs: true,           // rest the mouse on a name to see its signature and description
+  autoImport: true,          // suggestions for names you haven't imported yet add the import line
+  formatOnSave: false,       // ⌘/Ctrl + S formats the code first (Playground)
+  statusBar: true,           // the bar under the editor: problems, Ln/Col, spaces, language
 }
 export const SIZE = { min: 10, max: 26, step: 0.5 }
 

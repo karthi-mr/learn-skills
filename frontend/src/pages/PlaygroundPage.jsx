@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import CodeEditor from '../components/CodeEditor'
-import { motion } from 'framer-motion'
-import { Globe, Atom, CheckCircle2, FileSpreadsheet, FolderTree, GitBranch, ChevronDown, ChevronRight, Code2, Database, FileCode2, Keyboard, Loader2, NotebookPen, Play, RotateCcw, SquareTerminal, Terminal, XCircle } from 'lucide-react'
+import { Globe, Atom, Clock, Columns2, FileSpreadsheet, FolderOpen, FolderTree, GitBranch, ChevronDown, ChevronRight, Code2, Database, FileCode2, Keyboard, Loader2, NotebookPen, Play, RotateCcw, Rows2, SquareTerminal, Terminal } from 'lucide-react'
 import { api } from '../api'
 import { Page } from '../components/ui'
 import SqlPlayground from './SqlPlaygroundPage'
@@ -19,12 +18,16 @@ import WebPlayground from '../playground/WebPlayground'
 import FocusView, { FocusButton, useFocusShortcut } from '../playground/FocusView'
 import ShortcutsButton from '../playground/PlaygroundShortcuts'
 import { runProblems } from '../lib/problems'
+import SplitPane from '../components/SplitPane'
+import { confirmDialog } from '../components/Dialog'
+import { FileTabs, HistoryModal, OutputPanel, SnippetsModal } from '../playground/CodeProject'
+import { fileLang, historyEntry, loadHistory, normaliseFiles, pushHistory, saveHistory, starterContent } from '../playground/projectFiles'
 
 export const LANGS = {
   python: {
     label: 'Python', icon: SquareTerminal, prism: 'python', tab: 4, file: 'main.py',
     note: 'Python 3.12 on the server, in an isolated sandbox · 10 s limit · standard library plus numpy, pandas and more',
-    run: (code, stdin) => api.runPython(code, stdin),
+    run: (code, stdin, files) => api.runPython(code, stdin, files),
     examples: [
       ['Hello & input', `name = input("What's your name? ")\nprint(f"Hello, {name}! 👋")\n\nfor i in range(1, 4):\n    print(i, "×", i, "=", i * i)\n`],
       ['Lists & dicts', `orders = [\n    {"id": 1, "city": "Mumbai", "total": 1199.0},\n    {"id": 2, "city": "London", "total": 93.0},\n    {"id": 3, "city": "Mumbai", "total": 59.99},\n]\n\nby_city = {}\nfor o in orders:\n    by_city[o["city"]] = by_city.get(o["city"], 0) + o["total"]\n\nfor city, total in sorted(by_city.items(), key=lambda kv: -kv[1]):\n    print(f"{city:<8} {total:>9.2f}")\n`],
@@ -35,7 +38,7 @@ export const LANGS = {
   javascript: {
     label: 'JavaScript', icon: Code2, prism: 'javascript', tab: 2, file: 'main.mjs',
     note: 'Node.js on the server, in an isolated sandbox · ES modules and top-level await · 10 s limit',
-    run: (code, stdin) => api.runJavaScript(code, stdin),
+    run: (code, stdin, files) => api.runJavaScript(code, stdin, null, files),
     examples: [
       ['Hello & arrays', `const scores = [72, 95, 58, 88, 64]\n\nconst passed = scores.filter((s) => s >= 70)\nconst average = scores.reduce((a, b) => a + b, 0) / scores.length\n\nconsole.log('Passed:', passed)\nconsole.log('Average:', average.toFixed(1))\nconsole.log('Sorted:', scores.toSorted((a, b) => b - a))\n`],
       ['Objects & classes', `class Cart {\n  #items = new Map()\n\n  add(name, price, qty = 1) {\n    const item = this.#items.get(name) ?? { price, qty: 0 }\n    item.qty += qty\n    this.#items.set(name, item)\n    return this\n  }\n\n  get total() {\n    return [...this.#items.values()].reduce((sum, i) => sum + i.price * i.qty, 0)\n  }\n}\n\nconst cart = new Cart().add('Kettle', 59.99).add('Lamp', 35, 2)\nconsole.log(\`Total: \${cart.total.toFixed(2)}\`)\n`],
@@ -47,7 +50,7 @@ export const LANGS = {
   typescript: {
     label: 'TypeScript', icon: FileCode2, prism: 'typescript', tab: 2, file: 'main.ts',
     note: 'Type-checked with tsc --strict, then run with Node.js in the sandbox · type errors are shown but the code still runs',
-    run: (code, stdin) => api.runTypeScript(code, stdin),
+    run: (code, stdin, files) => api.runTypeScript(code, stdin, files),
     examples: [
       ['Types & functions', `type Order = { id: number; city: string; total: number }\n\nconst orders: Order[] = [\n  { id: 1, city: 'Mumbai', total: 1199 },\n  { id: 2, city: 'London', total: 93 },\n]\n\nfunction totalFor(city: string, list: Order[]): number {\n  return list.filter((o) => o.city === city).reduce((sum, o) => sum + o.total, 0)\n}\n\nconsole.log(totalFor('Mumbai', orders))\n`],
       ['Catch a type error', `interface User {\n  name: string\n  email?: string\n}\n\nfunction domain(user: User): string {\n  // ❌ email might be undefined — tsc --strict will flag this line\n  return user.email.split('@')[1]\n}\n\nconsole.log(domain({ name: 'Asha', email: 'asha@example.com' }))\n`],
@@ -63,7 +66,7 @@ export const LANGS = {
   bash: {
     label: 'Bash', icon: Terminal, prism: 'bash', tab: 2, file: 'script.sh', files: true,
     note: 'GNU bash with coreutils, grep, sed, awk, find, jq and friends, in an isolated sandbox · no network · 10 s limit',
-    run: (code, stdin) => api.runShell(code, stdin, true),
+    run: (code, stdin, files) => api.runShell(code, stdin, true, files),
     examples: [
       ['Look around', `pwd\nls -la\necho\necho "Every file, with its line count:"\nfind . -type f | sort | xargs wc -l\n`],
       ['grep & pipes', `# The first few errors\ngrep ERROR logs/app.log | head -n 5\n\necho\necho "Errors per service:"\ngrep ERROR logs/app.log | awk '{print $4}' | sort | uniq -c | sort -rn\n\necho\necho "Warnings and errors per hour:"\ngrep -E 'WARN|ERROR' logs/app.log | cut -c12-13 | sort | uniq -c\n`],
@@ -81,73 +84,172 @@ const key = (lang) => `skillforge.playground.${lang}`
 const load = (lang) => { try { return JSON.parse(localStorage.getItem(key(lang))) } catch { return null } }
 const save = (lang, value) => { try { localStorage.setItem(key(lang), JSON.stringify(value)) } catch { /* not remembered */ } }
 
+const LAYOUT_KEY = 'skillforge.playground.layout'
+const readLayout = () => { try { return localStorage.getItem(LAYOUT_KEY) === 'side' ? 'side' : 'stack' } catch { return 'stack' } }
+
 function CodePlayground({ lang, onShareData }) {
   const cfg = LANGS[lang]
   const { handoff, backup, close } = useHandoff(lang, load(lang))
-  const saved = handoff ? { code: handoff.payload.code, stdin: handoff.payload.stdin || '' } : load(lang)
-  const [code, setCode] = useState(saved?.code ?? cfg.examples[0][1])
+  const saved = handoff ? { code: handoff.payload.code, stdin: handoff.payload.stdin || '', files: handoff.payload.files } : load(lang)
+  // files[0] is the file that runs (main.py…); the others are written next to it — `from utils import add` works
+  const [files, setFiles] = useState(() => normaliseFiles(cfg.file, saved?.code ?? cfg.examples[0][1], saved?.files))
+  const [active, setActive] = useState(() => (saved?.active && files.some((f) => f.name === saved.active) ? saved.active : cfg.file))
   const [stdin, setStdin] = useState(saved?.stdin ?? '')
   const [showInput, setShowInput] = useState(Boolean(saved?.stdin))
   const [out, setOut] = useState(null)
   const [running, setRunning] = useState(false)
   const [focus, setFocus] = useState(false)
+  const [layout, setLayout] = useState(readLayout)
+  const [history, setHistory] = useState(() => loadHistory(lang))
+  const [modal, setModal] = useState(null)               // 'history' | 'snippets' | null
+  const [snippet, setSnippet] = useState(handoff ? null : saved?.snippet || null)   // { id, title } — the saved snippet open in the editor
+  const [note, setNote] = useState(null)                  // { text, tone } — "Saved to …" next to the file name
   const anchor = useRef(null)
+  const ctrls = useRef({})                                // file name → editor handle (goto, format, focus)
   const [showFiles, setShowFiles] = useState(true)
   useFocusShortcut(anchor, focus, () => setFocus((f) => !f))
 
-  useEffect(() => { save(lang, { code, stdin }) }, [lang, code, stdin])
-  useEffect(() => { onShareData?.(() => ({ code, stdin })) })
+  const code = files[0].content
+  const extra = files.slice(1)
+  const setCode = (v) => setFiles((fs) => [{ ...fs[0], content: v }, ...fs.slice(1)])
+  const setFileContent = (name, v) => setFiles((fs) => fs.map((f) => (f.name === name ? { ...f, content: v } : f)))
+  const ctrl = (name) => (ctrls.current[name] ||= { current: null })
+
+  useEffect(() => { save(lang, { code, stdin, files: extra, active, snippet }) }, [lang, code, stdin, files, active, snippet]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { onShareData?.(() => ({ code, stdin, ...(extra.length ? { files: extra } : {}) })) })
+  useEffect(() => { if (!note) return undefined; const t = setTimeout(() => setNote(null), note.tone === 'bad' ? 6000 : 2500); return () => clearTimeout(t) }, [note])
+  useEffect(() => { try { localStorage.setItem(LAYOUT_KEY, layout) } catch { /* not remembered */ } }, [layout])
 
   const run = async () => {
     setRunning(true)
+    const ran = files
+    let result
     try {
-      setOut(await cfg.run(code, stdin))
+      result = await cfg.run(ran[0].content, stdin, ran.slice(1))
     } catch (e) {
-      setOut({ stdout: '', stderr: e.message, exit_code: -1, duration_ms: 0 })
+      result = { stdout: '', stderr: e.message, exit_code: -1, duration_ms: 0 }
     } finally {
       setRunning(false)
     }
+    setOut(result)
+    setHistory((h) => { const next = pushHistory(h, historyEntry(ran, stdin, result)); saveHistory(lang, next); return next })
   }
   const loadExample = (src) => {
-    setCode(src); setOut(null)
+    setCode(src); setOut(null); setActive(cfg.file)
     if (src.includes('input(') || src.includes('readFileSync(0')) {
       setShowInput(true)
       if (!stdin) setStdin(cfg.stdinExample || 'Asha')
     }
   }
+  // jump from the output (or a type error) to a file's line
+  const jumpTo = (file, line, col) => {
+    const name = files.some((f) => f.name === file) ? file : cfg.file
+    setActive(name)
+    setTimeout(() => ctrl(name).current?.goto(line, col), 30)          // after the tab is shown
+  }
 
-  const ok = out && out.exit_code === 0
-  const typeErrors = out?.type_errors || []
-  const problems = useMemo(() => runProblems(lang, out), [lang, out])
+  // ⌘/Ctrl + S: save to the open snippet (on your account); with none open, the snippets list opens to name it
+  const payload = () => ({ files: files.map((f) => ({ name: f.name, content: f.content })), stdin })
+  const saveNow = async () => {
+    if (!snippet) { setModal('snippets'); return }
+    try { const s = await api.saveSnippet(snippet.id, payload()); setSnippet({ id: s.id, title: s.title }); setNote({ text: `Saved to “${s.title}” ✓` }) }
+    catch (e) { setNote({ text: e.message, tone: 'bad' }) }
+  }
+  const differs = (list, input = '') => JSON.stringify(list.map((f) => [f.name, f.content])) !== JSON.stringify(files.map((f) => [f.name, f.content])) || input !== stdin
+  const replaceAll = async (list, input, what) => {
+    if (differs(list, input) && files.some((f) => f.content.trim()) && !(await confirmDialog({ title: `Open ${what}?`, message: 'It replaces the code in the editor. Your current code is in the run history if you ran it.', confirmLabel: 'Open' }))) return false
+    setFiles(normaliseFiles(cfg.file, list[0]?.content ?? '', list.slice(1)))
+    setActive(cfg.file)
+    setStdin(input || '')
+    if (input) setShowInput(true)
+    return true
+  }
+  const openSnippet = async (s) => {
+    const files0 = s.files.map((f, i) => (i === 0 ? { ...f, name: cfg.file } : f))
+    if (!(await replaceAll(files0, s.stdin, `“${s.title}”`))) return false
+    setSnippet({ id: s.id, title: s.title }); setOut(null)
+    return true
+  }
+  const restoreRun = async (r) => {
+    if (await replaceAll(r.files, r.stdin, 'the code of that run')) { setOut(r.out); setModal(null) }
+  }
+
+  // files: add, rename, delete
+  const addFile = (name) => { setFiles((fs) => [...fs, { name, content: starterContent(lang, name) }]); setActive(name) }
+  const renameFile = (from, to) => { setFiles((fs) => fs.map((f) => (f.name === from ? { ...f, name: to } : f))); if (active === from) setActive(to); delete ctrls.current[from] }
+  const deleteFile = async (name) => {
+    const f = files.find((x) => x.name === name)
+    if (f?.content.trim() && f.content !== starterContent(lang, name) && !(await confirmDialog({ title: `Delete ${name}?`, message: 'Its code is removed from this tab (a saved snippet keeps its own copy until you save again).', confirmLabel: 'Delete', danger: true }))) return
+    setFiles((fs) => fs.filter((x) => x.name !== name)); if (active === name) setActive(cfg.file); delete ctrls.current[name]
+  }
+
+  const problemsFor = useMemo(() => Object.fromEntries(files.map((f) => [f.name, runProblems(lang, out, f.name)])), [lang, out, files])
+  const problemCount = useMemo(() => Object.fromEntries(Object.entries(problemsFor).map(([k, v]) => [k, v.length])), [problemsFor])
   const canRestore = backup?.code != null && backup.code !== handoff?.payload.code
-  const reset = () => { setCode(cfg.examples[0][1]); setStdin(''); setOut(null) }
+  const reset = async () => {
+    if (files.length > 1 && !(await confirmDialog({ title: 'Reset this tab?', message: `The first example goes back in ${cfg.file} and the other files are removed.`, confirmLabel: 'Reset', danger: true }))) return
+    setFiles(normaliseFiles(cfg.file, cfg.examples[0][1], [])); setActive(cfg.file); setStdin(''); setOut(null); setSnippet(null)
+  }
   const stdinPlaceholder = lang === 'python' ? 'Text your program reads with input(), one value per line' : lang === 'bash' ? 'Text your script reads with read or cat' : 'Text your program reads from standard input'
   const status = (
     <>
       {running && <span className="muted small">Running in the sandbox…</span>}
       {!running && out && (
-        <span className={`status ${ok ? 's-good' : 's-bad'}`}>{ok ? '✓ finished' : `✗ exit code ${out.exit_code}`} · {out.duration_ms} ms</span>
+        <span className={`status ${out.exit_code === 0 ? 's-good' : 's-bad'}`}>{out.exit_code === 0 ? '✓ finished' : `✗ exit code ${out.exit_code}`} · {out.duration_ms} ms</span>
       )}
-      {!running && out && lang === 'typescript' && (
-        <span className={`status ${typeErrors.length ? 's-bad' : 's-good'}`}>{typeErrors.length ? `${typeErrors.length} type error${typeErrors.length === 1 ? '' : 's'}` : 'tsc --strict ✓'}</span>
-      )}
-    </>
-  )
-  const output = out && (
-    <>
-      {lang === 'typescript' && typeErrors.length > 0 && (
-        <div className="ts-check bad">
-          <div className="ts-check-head"><XCircle size={15} /> Type checker found {typeErrors.length} error{typeErrors.length === 1 ? '' : 's'} <span className="muted small">(the code still ran — types are erased at runtime)</span></div>
-          {typeErrors.map((e, i) => <div key={i} className="ts-error"><code>line {e.line}:{e.col}</code> <code className="ts-code">{e.code}</code> <span>{e.message}</span></div>)}
-        </div>
-      )}
-      {lang === 'typescript' && typeErrors.length === 0 && <div className="ts-check ok"><div className="ts-check-head"><CheckCircle2 size={15} /> Type check passed (tsc --strict)</div></div>}
-      {out.stdout && <pre className="out">{out.stdout}</pre>}
-      {out.stderr && <pre className="err">{out.stderr}</pre>}
-      {!out.stdout && !out.stderr && <pre className="out muted">(no output — try {lang === 'python' ? 'print()' : lang === 'bash' ? 'echo' : 'console.log()'})</pre>}
     </>
   )
   const runButton = <button className="btn btn-run" onClick={run} disabled={running}>{running ? <Loader2 size={16} className="spin" /> : <Play size={16} />} Run</button>
+  const fileNames = files.map((f) => f.name)
+  const editors = (minHeight) => (
+    <>
+      <FileTabs lang={lang} files={files} active={active} onSelect={setActive} onAdd={addFile} onRename={renameFile} onDelete={deleteFile} problemsByFile={problemCount} />
+      {files.map((f) => (
+        <div key={f.name} className="pg-file-editor" hidden={f.name !== active}>
+          <CodeEditor value={f.content} onChange={(v) => setFileContent(f.name, v)} lang={fileLang(lang === 'bash' ? 'bash' : lang, f.name)} tabSize={cfg.tab} onRun={run}
+            minHeight={minHeight} label={`${f.name} — ${cfg.label} code`} problems={problemsFor[f.name]} files={files} fileName={f.name} controller={ctrl(f.name)} onSave={saveNow} />
+        </div>
+      ))}
+    </>
+  )
+  const output = (
+    <OutputPanel lang={lang} out={out} running={running} files={fileNames} onJump={jumpTo} onClear={() => setOut(null)}
+      emptyHint="Run your code (⌘/Ctrl + Enter) to see the output here." />
+  )
+  const tools = (small) => (
+    <>
+      <button type="button" className={`btn btn-ghost ${small ? 'btn-xs' : 'btn-sm'}`} onClick={() => setModal('snippets')} title="Save this code to your account, or open a saved snippet (⌘/Ctrl + S saves)">
+        <FolderOpen size={small ? 13 : 14} /> Snippets
+      </button>
+      <button type="button" className={`btn btn-ghost ${small ? 'btn-xs' : 'btn-sm'}`} onClick={() => setModal('history')} title="Your last runs: their code, input and output">
+        <Clock size={small ? 13 : 14} /> History{history.length ? ` · ${history.length}` : ''}
+      </button>
+    </>
+  )
+  const modals = (
+    <>
+      {modal === 'history' && <HistoryModal runs={history} onClose={() => setModal(null)} onShow={(r) => { setOut(r.out); setModal(null) }} onRestore={restoreRun}
+        onClear={async () => { if (await confirmDialog({ title: 'Clear the run history?', message: `Every kept run of the ${cfg.label} tab is removed from this browser.`, confirmLabel: 'Clear', danger: true })) { setHistory([]); saveHistory(lang, []) } }} />}
+      {modal === 'snippets' && <SnippetsModal lang={lang} label={cfg.label} current={snippet} getPayload={payload} onClose={() => setModal(null)} onOpen={openSnippet}
+        onSaved={(s, opts) => { setSnippet(s ? { id: s.id, title: s.title } : null); if (s && !opts?.quiet) setNote({ text: `Saved to “${s.title}” ✓` }) }} />}
+    </>
+  )
+  const where = (
+    <>
+      {snippet && <span className="pg-snip-name" title="The saved snippet open in the editor — ⌘/Ctrl + S saves to it">· {snippet.title}</span>}
+      {note && <span className={`pg-save-note ${note.tone === 'bad' ? 'bad' : 'good'}`} role="status">{note.text}</span>}
+    </>
+  )
+
+  const layoutButton = (size) => {
+    const beside = layout === 'side'
+    return (
+      <button type="button" className="icon-btn" onClick={() => setLayout(beside ? 'stack' : 'side')} aria-pressed={beside}
+        title={beside ? 'Output under the code' : 'Output beside the code'} aria-label={beside ? 'Show the output under the code' : 'Show the output beside the code'}>
+        {beside ? <Rows2 size={size} /> : <Columns2 size={size} />}
+      </button>
+    )
+  }
 
   if (focus) {
     return (
@@ -156,35 +258,33 @@ function CodePlayground({ lang, onShareData }) {
           <span className="muted">Focus view is on.</span>
           <button type="button" className="btn btn-ghost btn-sm" onClick={() => setFocus(false)}>Leave focus view</button>
         </div>
-        <FocusView anchor={anchor} onClose={() => setFocus(false)} label={`${cfg.label} focus view`}
+        <FocusView anchor={anchor} onClose={() => setFocus(false)} label={`${cfg.label} focus view`} beside={layout === 'side'}
           head={(
             <>
-              <span className="pg-badge"><cfg.icon size={14} /> {cfg.file}</span>
+              <span className="pg-badge"><cfg.icon size={14} /> {cfg.label}</span>
+              {where}
               {runButton}
               <span className="pgf-status">{status}</span>
               <span className="grow" />
               <span className="muted small pgf-hint">⌘/Ctrl + Enter runs · Esc leaves</span>
+              {tools(true)}
               {cfg.files && (
                 <button type="button" className={`btn btn-ghost btn-xs ${showFiles ? 'on' : ''}`} onClick={() => setShowFiles((v) => !v)} aria-pressed={showFiles}
                   title="Show the practice files next to the editor"><FolderTree size={13} /> Files</button>
               )}
               <button type="button" className={`btn btn-ghost btn-xs ${showInput ? 'on' : ''}`} onClick={() => setShowInput((v) => !v)} aria-pressed={showInput}
                 title="Show the program input (stdin) next to the output"><Keyboard size={13} /> Input{stdin ? ` · ${stdin.split('\n').length}` : ''}</button>
+              {layoutButton(15)}
               <button className="icon-btn" onClick={reset} title="Reset to the first example" aria-label="Reset to the first example"><RotateCcw size={15} /></button>
               <EditorSettingsButton compact />
               <FocusButton on onToggle={() => setFocus(false)} />
             </>
           )}
-          editor={<CodeEditor value={code} onChange={setCode} lang={lang === 'bash' ? 'bash' : lang} tabSize={cfg.tab} onRun={run} minHeight={120} label={`${cfg.label} code`} problems={problems} />}
+          editor={<div className="pgf-code-files">{editors(120)}</div>}
           aside={cfg.files && showFiles ? <PracticeFiles onInsert={(cmd) => setCode((c) => `${c.replace(/\s*$/, '')}${c.trim() ? '\n' : ''}${cmd}\n`)} /> : null}
           dock={(
             <>
-              <section className="pgf-pane pgf-out" aria-label="Output">
-                <div className="pgf-label"><Terminal size={13} /> Output</div>
-                <div className="pgf-scroll pyrun-out">
-                  {output || <p className="muted small pgf-empty">{running ? 'Running…' : 'Run your code (⌘/Ctrl + Enter) to see the output here.'}</p>}
-                </div>
-              </section>
+              <div className="pgf-pane pgf-out">{output}</div>
               {showInput && (
                 <section className="pgf-pane pgf-in" aria-label="Program input">
                   <div className="pgf-label"><Keyboard size={13} /> Input (stdin)</div>
@@ -193,10 +293,27 @@ function CodePlayground({ lang, onShareData }) {
               )}
             </>
           )} />
+        {modals}
       </div>
     )
   }
 
+  const side = layout === 'side'
+  const editorBlock = (
+    <div className="pg-code-col">
+      <div className="pg-editor">{editors(side ? 420 : 260)}</div>
+      <button type="button" className="pg-stdin-toggle link-btn small" onClick={() => setShowInput((s) => !s)} aria-expanded={showInput}>
+        {showInput ? <ChevronDown size={14} /> : <ChevronRight size={14} />} <Keyboard size={14} /> Program input (stdin){stdin ? ` · ${stdin.split('\n').length} line${stdin.split('\n').length === 1 ? '' : 's'}` : ''}
+      </button>
+      {showInput && (
+        <textarea className="pg-stdin" value={stdin} onChange={(e) => setStdin(e.target.value)} rows={3} spellCheck={false} placeholder={stdinPlaceholder} />
+      )}
+      <div className="pyrun-bar">
+        {runButton}
+        {status}
+      </div>
+    </div>
+  )
   return (
     <div className="pg-lang" ref={anchor}>
       <HandoffBanner info={handoff} onClose={close} onRestore={canRestore ? () => { setCode(backup.code); setStdin(backup.stdin || ''); setOut(null) } : null} />
@@ -206,33 +323,28 @@ function CodePlayground({ lang, onShareData }) {
         {cfg.examples.map(([label, src]) => <button key={label} type="button" className="chip-btn" onClick={() => loadExample(src)}>{label}</button>)}
       </div>
       {cfg.files && <PracticeFiles onInsert={(cmd) => setCode((c) => `${c.replace(/\s*$/, '')}${c.trim() ? '\n' : ''}${cmd}\n`)} />}
-      <div className="playground pyrun pg-big">
+      <div className={`playground pyrun pg-big ${side ? 'pg-side' : ''}`}>
         <div className="pg-head">
-          <span className="pg-badge"><cfg.icon size={14} /> {cfg.file}</span>
-          <span className="muted small">⌘/Ctrl + Enter to run · your code is saved in this browser</span>
+          <span className="pg-badge"><cfg.icon size={14} /> {cfg.label}</span>
+          {where}
+          <span className="muted small grow pg-head-hint">⌘/Ctrl + Enter runs · Shift + Alt + F formats · saved in this browser</span>
+          {tools(false)}
+          {layoutButton(16)}
           <button className="icon-btn" onClick={reset} title="Reset to the first example" aria-label="Reset to the first example"><RotateCcw size={16} /></button>
           <EditorSettingsButton compact />
           <FocusButton on={false} onToggle={() => setFocus(true)} />
         </div>
-        <div className="pg-editor">
-          <CodeEditor value={code} onChange={setCode} lang={lang === 'bash' ? 'bash' : lang} tabSize={cfg.tab} onRun={run} minHeight={260} label={`${cfg.label} code`} problems={problems} />
-        </div>
-        <button type="button" className="pg-stdin-toggle link-btn small" onClick={() => setShowInput((s) => !s)} aria-expanded={showInput}>
-          {showInput ? <ChevronDown size={14} /> : <ChevronRight size={14} />} <Keyboard size={14} /> Program input (stdin){stdin ? ` · ${stdin.split('\n').length} line${stdin.split('\n').length === 1 ? '' : 's'}` : ''}
-        </button>
-        {showInput && (
-          <textarea className="pg-stdin" value={stdin} onChange={(e) => setStdin(e.target.value)} rows={3} spellCheck={false} placeholder={stdinPlaceholder} />
-        )}
-        <div className="pyrun-bar">
-          {runButton}
-          {status}
-        </div>
-        {out && (
-          <motion.div className="pyrun-out" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }}>
-            {output}
-          </motion.div>
+        {side ? (
+          <SplitPane id="pg-code" initial={0.58} min={0.35} max={0.75} stackBelow={900} label="Resize the code and the output"
+            left={editorBlock} right={<div className="pg-side-out">{output}</div>} />
+        ) : (
+          <>
+            {editorBlock}
+            {(out || running) && output}
+          </>
         )}
       </div>
+      {modals}
     </div>
   )
 }

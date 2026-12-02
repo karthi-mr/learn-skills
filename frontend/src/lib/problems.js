@@ -6,10 +6,11 @@
 
 const lastMatch = (re, text) => { let m; let last = null; while ((m = re.exec(text))) last = m; return last }
 
-/** Python traceback / syntax error from a run → the problem on the line it happened (main.py only). */
-export function pythonRunProblems(stderr) {
+/** Python traceback / syntax error from a run → the problem on the line it happened in `file` (its last frame there). */
+export function pythonRunProblems(stderr, file = 'main.py') {
   if (!stderr) return []
-  const frame = lastMatch(/File "(?:[^"]*\/)?main\.py", line (\d+)/g, stderr)
+  const esc = file.replace(/[.-]/g, '\\$&')
+  const frame = lastMatch(new RegExp(`File "(?:[^"]*\\/)?${esc}", line (\\d+)`, 'g'), stderr)
   if (!frame) return []
   const lines = stderr.trimEnd().split('\n')
   const message = [...lines].reverse().find((l) => /^[A-Za-z_][\w.]*(Error|Exception|Warning|Interrupt|Exit)\b/.test(l)) || lines[lines.length - 1]
@@ -62,16 +63,29 @@ export function esbuildProblems(text) {
 /** A PostgreSQL error with a position (lib/sqlEngine.js describeError) → a problem. */
 export const sqlErrorProblems = (error) => (error?.line ? [{ line: error.line, col: error.col, severity: 'error', message: error.message, source: 'PostgreSQL', code: error.code }] : [])
 
-/** Problems from a run, by language. */
-export function runProblems(lang, out) {
+/** Problems from a run, by language — for the file `file` (the Playground's other files have their own editors). */
+export function runProblems(lang, out, file = null) {
   if (!out) return []
   switch (lang) {
-    case 'python': return pythonRunProblems(out.stderr)
-    case 'javascript': case 'js': return nodeRunProblems(out.stderr)
-    case 'bash': return bashRunProblems(out.stderr)
-    case 'typescript': case 'ts': return tsTypeProblems(out.type_errors)
+    case 'python': return pythonRunProblems(out.stderr, file || 'main.py')
+    case 'javascript': case 'js': return nodeRunProblems(out.stderr, file || 'main.mjs')
+    case 'bash': return file && file !== 'main.sh' ? [] : bashRunProblems(out.stderr)
+    case 'typescript': case 'ts': return tsTypeProblems((out.type_errors || []).filter((e) => (e.file || 'main.ts') === (file || 'main.ts')))
     default: return []
   }
+}
+
+/** Places in a run's output that point at a line of a file ("File "utils.py", line 3", "main.mjs:4:7",
+ * "main.sh: line 2:") → [{ start, end, file, line, col }] (offsets in `text`), for clickable links. */
+export function outputLinks(lang, text, files) {
+  if (!text) return []
+  const names = new Set(files)
+  const out = []
+  const push = (m, file, line, col) => { if (names.has(file)) out.push({ start: m.index, end: m.index + m[0].length, file, line: Number(line), col: col ? Number(col) : 1 }) }
+  if (lang === 'python') for (const m of text.matchAll(/File "(?:[^"]*\/)?([\w\-.]+)", line (\d+)/g)) push(m, m[1], m[2])
+  else if (lang === 'bash') for (const m of text.matchAll(/(main\.sh|[\w\-.]+\.sh): line (\d+)/g)) push(m, m[1], m[2])
+  else for (const m of text.matchAll(/(?<![\w\-./])((?:\.\/)?[\w\-.]+\.(?:mjs|js|ts)):(\d+)(?::(\d+))?/g)) push(m, m[1].replace(/^\.\//, ''), m[2], m[3])
+  return out
 }
 
 /**

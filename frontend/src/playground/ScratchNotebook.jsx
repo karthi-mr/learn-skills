@@ -590,7 +590,7 @@ export default function ScratchNotebook({ onShareData }) {
                       <div className="pg-editor nb-editor">
                         <CodeEditor value={c.source} onChange={(v) => update(c.id, v)} lang="python" tabSize={4} onRun={() => runAnd(i, i, 'stay')}
                           keys={editorKeys(i)} onFocus={() => { selectOnly(i); setMode('edit') }} lineNumbers={lineNumbers}
-                          minHeight={60} label={`Code cell ${i + 1}`} placeholder="# Python code — Shift+Enter to run" check="syntax" />
+                          minHeight={60} label={`Code cell ${i + 1}`} placeholder="# Python code — Shift+Enter to run" check="syntax" statusBar={false} />
                       </div>
                       {hidden[c.id]
                         ? (out && <button type="button" className="snb-hidden-out" onClick={() => setHidden((h) => ({ ...h, [c.id]: false }))}>Output hidden — press O or click to show</button>)

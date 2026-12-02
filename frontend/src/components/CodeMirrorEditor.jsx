@@ -1,19 +1,27 @@
 // The real editor (CodeMirror 6). Loaded lazily through CodeEditor.jsx so pages without an editor don't pay for it.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { forceLinting, forEachDiagnostic, lintGutter, lintKeymap, linter, openLintPanel } from '@codemirror/lint'
-import { EditorState, Compartment, Prec, RangeSetBuilder, StateEffect } from '@codemirror/state'
+import { forceLinting, forEachDiagnostic, lintGutter, linter } from '@codemirror/lint'
+import { EditorState, EditorSelection, Compartment, Prec, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state'
 import {
   EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, placeholder as cmPlaceholder, tooltips,
-  Decoration, ViewPlugin, highlightWhitespace, showPanel,
+  Decoration, ViewPlugin, highlightWhitespace, showPanel, showTooltip, hoverTooltip, rectangularSelection,
 } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
-import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, completionStatus } from '@codemirror/autocomplete'
-import { bracketMatching, ensureSyntaxTree, indentOnInput, indentUnit, syntaxHighlighting, syntaxTree, HighlightStyle, StreamLanguage } from '@codemirror/language'
-import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
+import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, completionStatus, pickedCompletion } from '@codemirror/autocomplete'
+import {
+  bracketMatching, ensureSyntaxTree, indentOnInput, indentUnit, syntaxHighlighting, syntaxTree, HighlightStyle, StreamLanguage,
+  codeFolding, foldGutter, foldKeymap, foldService,
+} from '@codemirror/language'
+import { gotoLine, highlightSelectionMatches, searchKeymap } from '@codemirror/search'
+import { indentationMarkers } from '@replit/codemirror-indentation-markers'
 import { python, localCompletionSource, globalCompletion } from '@codemirror/lang-python'
 import { html as htmlLang } from '@codemirror/lang-html'
 import { css as cssLang } from '@codemirror/lang-css'
-import { contextAt, makePythonCompletions } from '../lib/pythonComplete'
+import { contextAt, loadData as loadPythonData, makePythonCompletions } from '../lib/pythonComplete'
+import { addImport, boundNames, importText, jsImportTable, projectImportTable, pythonImportTable } from '../lib/autoImport'
+import { quickFixes } from '../lib/quickFixes'
+import { jsHover, pythonHover } from '../lib/hoverDocs'
+import { canFormat, formatCode } from '../lib/format'
 import { makeJsTypeCompletions } from '../lib/jsComplete'
 import { isBuiltinType } from '../lib/codeColors'
 import { areaOf, changeFontSize, effectiveTabSize, useEditorSettings } from '../lib/editorSettings'
@@ -71,10 +79,12 @@ const theme = EditorView.theme({
   '.cm-diagnostic-warning': { borderLeftColor: 'var(--code-warn, #cca700)' },
   '.cm-diagnostic-info': { borderLeftColor: 'var(--code-info, #3794ff)' },
   '.cm-diagnosticSource': { opacity: 0.7, fontSize: '11.5px', marginTop: '2px' },
-  '.cm-panel.cm-panel-lint': { borderTop: '1px solid var(--code-pop-border)', fontSize: '12.5px' },
-  '.cm-panel.cm-panel-lint ul': { maxHeight: '140px' },
-  '.cm-panel.cm-panel-lint [aria-selected]': { backgroundColor: 'var(--code-pop-active)', color: 'var(--code-pop-active-text)' },
-  '.cm-panel.cm-panel-lint ul [aria-selected] .cm-diagnosticSource': { opacity: 0.85 },
+  // the card F8 / a click on the status bar opens at a problem (the same look as the hover card)
+  '.cm-tooltip.cm-problem-peek': { maxWidth: '560px' },
+  '.cm-problem-peek .cm-peek-head': { display: 'flex', alignItems: 'center', gap: '8px', padding: '3px 8px 3px 12px', borderTop: '1px solid var(--code-pop-border)', fontFamily: 'var(--body, inherit)', fontSize: '11.5px', color: 'var(--code-gutter-active)' },
+  '.cm-problem-peek .cm-peek-head span': { flex: 1 },
+  '.cm-problem-peek .cm-peek-head button': { background: 'none', border: 0, color: 'inherit', cursor: 'pointer', padding: '0 4px', font: 'inherit', borderRadius: '4px' },
+  '.cm-problem-peek .cm-peek-head button:hover': { color: 'var(--code-text)', backgroundColor: 'var(--code-pop-active)' },
   '.cm-problems-bar': { display: 'flex', alignItems: 'center', gap: '12px', padding: '3px 10px', borderTop: '1px solid var(--code-pop-border)', fontFamily: 'var(--body, inherit)', fontSize: '12px', color: 'var(--code-gutter-active)', cursor: 'pointer', userSelect: 'none' },
   '.cm-problems-bar:hover': { color: 'var(--code-text)' },
   '.cm-problems-bar b': { fontWeight: 600 },
@@ -82,19 +92,162 @@ const theme = EditorView.theme({
   '.cm-problems-bar .pb-warning': { color: 'var(--code-warn, #cca700)' },
   '.cm-problems-bar .pb-info': { color: 'var(--code-info, #3794ff)' },
   '.cm-problems-bar .pb-hint': { marginLeft: 'auto', opacity: 0.75 },
+  '.cm-problems-bar .pb-ok': { opacity: 0.8 },
+  // the status bar (VS Code's): problems on the left; message; Ln/Col, selection, spaces, language, Format on the right
+  '.cm-status-bar': { cursor: 'default' },
+  '.cm-status-bar button': { background: 'none', border: 0, color: 'inherit', font: 'inherit', padding: '1px 6px', borderRadius: '4px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', whiteSpace: 'nowrap' },
+  '.cm-status-bar button:hover': { color: 'var(--code-text)', backgroundColor: 'var(--code-pop-active)' },
+  '.cm-status-bar .sb-left': { display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 },
+  '.cm-status-bar .sb-msg': { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', padding: '0 6px' },
+  '.cm-status-bar .sb-msg.bad': { color: 'var(--code-err, #f14c4c)' },
+  '.cm-status-bar .sb-msg.good': { color: 'var(--code-ok, #4ec9b0)' },
+  '.cm-status-bar .sb-right': { display: 'flex', alignItems: 'center', gap: '2px', marginLeft: 'auto' },
+  '.cm-status-bar .sb-item': { padding: '1px 6px', whiteSpace: 'nowrap' },
+  '.cm-status-bar .sb-ok': { opacity: 0.8 },
+  // quick fixes: the buttons under a problem's message (hover card and the F8 card)
+  '.cm-diagnosticAction, .cm-problem-peek .cm-peek-fix': { display: 'inline-flex', alignItems: 'center', gap: '4px', margin: '6px 6px 0 0', padding: '2px 8px', border: '1px solid var(--code-pop-border)', borderRadius: '5px', backgroundColor: 'transparent', color: 'var(--code-link, #3794ff)', font: '500 12px var(--body, inherit)', cursor: 'pointer' },
+  '.cm-diagnosticAction:hover, .cm-problem-peek .cm-peek-fix:hover': { backgroundColor: 'var(--code-pop-active)', color: 'var(--code-pop-active-text)' },
+  '.cm-diagnosticAction::before, .cm-problem-peek .cm-peek-fix::before': { content: '"💡"', fontSize: '11px' },
+  '.cm-problem-peek .cm-peek-fixes': { padding: '0 10px 8px 12px' },
+  // hover docs
+  '.cm-tooltip-hover': { maxWidth: '560px' },
+  '.cm-hover-doc': { padding: '6px 10px', fontSize: '12.5px', lineHeight: 1.45, fontFamily: 'var(--body, inherit)' },
+  '.cm-hover-doc .hd-code': { fontFamily: 'var(--editor-font, var(--mono))', fontSize: '12.5px', color: 'var(--tk-function, var(--code-text))', whiteSpace: 'pre-wrap', wordBreak: 'break-word' },
+  '.cm-hover-doc .hd-doc': { marginTop: '4px', color: 'var(--code-text)' },
+  '.cm-hover-doc .hd-where': { marginTop: '4px', fontSize: '11.5px', color: 'var(--code-pop-muted)' },
+  '.cm-tooltip-hover .cm-hover-doc + .cm-tooltip-lint, .cm-tooltip-hover .cm-tooltip-lint + .cm-hover-doc': { borderTop: '1px solid var(--code-pop-border)' },
+  // folding (VS Code: the arrows show while the mouse is over the gutter; a folded block's arrow always shows)
+  '.cm-foldGutter .cm-gutterElement': { opacity: 0, transition: 'opacity .15s', cursor: 'pointer', color: 'var(--code-gutter)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '0 3px' },
+  '.cm-gutters:hover .cm-foldGutter .cm-gutterElement, .cm-foldGutter .cm-gutterElement:has(.cm-fold-closed)': { opacity: 1 },
+  '.cm-fold-marker': { display: 'inline-flex', transition: 'transform .12s' },
+  '.cm-fold-marker.cm-fold-closed': { transform: 'rotate(-90deg)', color: 'var(--code-gutter-active)' },
+  '.cm-foldPlaceholder': { backgroundColor: 'var(--code-sel-match)', border: '1px solid var(--code-pop-border)', color: 'var(--code-gutter-active)', borderRadius: '4px', padding: '0 5px', margin: '0 3px' },
+  // go to line (Ctrl + G): a small box at the top, like VS Code's
+  '.cm-panels-top': { borderBottom: '1px solid var(--code-pop-border)' },
+  '.cm-panel.cm-gotoLine': { padding: '6px 10px', fontFamily: 'var(--body, inherit)', fontSize: '12.5px', display: 'flex', alignItems: 'center', gap: '8px' },
+  '.cm-panel.cm-gotoLine input': { background: 'var(--editor-bg, var(--code-bg))', border: '1px solid var(--code-pop-border)', borderRadius: '5px', padding: '3px 8px', font: 'inherit', width: '10em' },
+  '.cm-panel.cm-gotoLine button': { background: 'var(--code-pop-active)', border: 0, borderRadius: '5px', padding: '3px 10px', font: 'inherit', cursor: 'pointer' },
+  // several cursors / column selection
+  '.cm-cursor-secondary': { borderLeftColor: 'var(--code-caret)' },
 })
 
 const jsGlobals = scopeCompletionSource(globalThis)
+const JS_GLOBAL_NAMES = Object.getOwnPropertyNames(globalThis).filter((n) => /^[A-Za-z_$][\w$]*$/.test(n) && n.length > 2)
 const pythonModules = makePythonCompletions(syntaxTree)   // import / np. / df. suggestions (data loads on first use)
 // Python's own word/keyword suggestions, except where module suggestions apply (after `import`, `from … import`, `x.`):
 // there they'd only add noise — `map`/`max` after `import ma`, or the half-typed name itself.
 const beforeCursor = (ctx) => { const line = ctx.state.doc.lineAt(ctx.pos); return line.text.slice(0, ctx.pos - line.from) }
 const unlessModuleContext = (source) => (ctx) => (contextAt(beforeCursor(ctx)) ? null : source(ctx))
-const completionFor = (lang, onTyping = true) => autocompletion({
+const completionFor = (lang, onTyping = true, autoImportSource = null) => autocompletion({
   activateOnTyping: onTyping,
   icons: false,
-  ...(lang === 'python' ? { override: [pythonModules, unlessModuleContext(localCompletionSource), unlessModuleContext(globalCompletion)] } : {}),
+  ...(lang === 'python' ? { override: [pythonModules, unlessModuleContext(localCompletionSource), unlessModuleContext(globalCompletion), ...(autoImportSource ? [autoImportSource] : [])] } : {}),
 })
+const IMPORT_LANG = { python: 'python', javascript: 'javascript', js: 'javascript', typescript: 'typescript', ts: 'typescript', jsx: 'javascript', tsx: 'typescript' }
+const inStringOrComment = (state, pos) => {
+  const node = syntaxTree(state).resolveInner(pos, -1)
+  return /String|Comment|Template/.test(node.name) || /String|Comment|Template/.test(node.parent?.name || '')
+}
+const PY_TYPE = { module: 'namespace', alias: 'namespace', default: 'namespace', class: 'class', function: 'function', variable: 'variable' }
+
+/** Auto-import (VS Code): names from the standard library / Node / your other files that this file hasn't imported
+ * yet; picking one adds the import line too. `info()` → { files, fileName } from the editor's current props. */
+function makeAutoImportSource(lang, info) {
+  const il = IMPORT_LANG[lang]
+  if (!il) return null
+  return async (ctx) => {
+    const word = ctx.matchBefore(/[A-Za-z_$][\w$]*/)
+    if (!word || (!ctx.explicit && word.to - word.from < 2)) return null
+    const { state } = ctx
+    if (state.sliceDoc(word.from - 1, word.from) === '.' || inStringOrComment(state, word.from)) return null
+    const line = state.doc.lineAt(word.from).text
+    if (/^\s*(import|from)\b/.test(line) || /^\s*export\s*\{/.test(line)) return null
+    const { files, fileName } = info()
+    const table = [...(il === 'python' ? pythonImportTable(await loadPythonData()) : jsImportTable()), ...projectImportTable(il, files, fileName)]
+    const code = state.doc.toString()
+    const bound = boundNames(il, code)
+    const prefix = word.text[0]
+    const seen = new Set()
+    const options = []
+    for (const e of table) {
+      const local = e.kind === 'alias' ? e.alias : e.name
+      if (local[0] !== prefix || bound.has(local) || seen.has(`${local}|${e.module}`)) continue
+      seen.add(`${local}|${e.module}`)
+      options.push({
+        label: local,
+        detail: e.file ? `${il === 'python' ? 'from ' : ''}${e.file}` : il === 'python' ? (e.kind === 'from' ? `from ${e.module}` : 'import') : e.module,
+        info: `Adds: ${importText(il, e)}`,
+        type: PY_TYPE[e.what || e.kind] || 'variable',
+        boost: e.file ? 1 : -5,
+        apply: (view, completion, from, to) => {
+          const change = addImport(il, view.state.doc.toString(), e)
+          const changes = view.state.changes([{ from, to, insert: local }, ...(change ? [change] : [])])
+          view.dispatch({ changes, selection: { anchor: changes.mapPos(to, 1) }, annotations: pickedCompletion.of(completion), userEvent: 'input.complete', scrollIntoView: true })
+        },
+      })
+    }
+    return options.length ? { from: word.from, options, validFor: /^[\w$]*$/ } : null
+  }
+}
+
+/** Hover docs: signature + description of the name under the mouse (lib/hoverDocs.js). */
+function makeHoverDocs(lang, info) {
+  const il = IMPORT_LANG[lang]
+  if (!il) return []
+  return hoverTooltip(async (view, pos) => {
+    if (inStringOrComment(view.state, pos)) return null
+    const code = view.state.doc.toString()
+    const { files } = info()
+    const res = il === 'python' ? pythonHover(code, pos, await loadPythonData(), files) : jsHover(code, pos, files)
+    if (!res) return null
+    return {
+      pos: res.from, end: res.to, above: true,
+      create: () => {
+        const dom = document.createElement('div')
+        dom.className = 'cm-hover-doc'
+        const head = document.createElement('div'); head.className = 'hd-code'; head.textContent = res.code
+        dom.append(head)
+        if (res.doc) { const d = document.createElement('div'); d.className = 'hd-doc'; d.textContent = res.doc; dom.append(d) }
+        if (res.where) { const w = document.createElement('div'); w.className = 'hd-where'; w.textContent = `from ${res.where}`; dom.append(w) }
+        return { dom }
+      },
+    }
+  }, { hoverTime: 350 })
+}
+
+// Folding for Bash (and any language without its own): a line folds when the lines under it are indented more.
+const indentFold = foldService.of((state, from) => {
+  const line = state.doc.lineAt(from)
+  const indent = (t) => /^\s*/.exec(t)[0].replace(/\t/g, '    ').length
+  if (!line.text.trim()) return null
+  const base = indent(line.text)
+  let end = null
+  for (let n = line.number + 1; n <= state.doc.lines; n++) {
+    const l = state.doc.line(n)
+    if (!l.text.trim()) continue
+    if (indent(l.text) <= base) break
+    end = l.to
+  }
+  return end ? { from: line.to, to: end } : null
+})
+const chevron = (open) => {
+  const span = document.createElement('span')
+  span.className = `cm-fold-marker ${open ? 'cm-fold-open' : 'cm-fold-closed'}`
+  span.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>'
+  span.title = open ? 'Fold (⌘/Ctrl + Alt + [)' : 'Unfold (⌘/Ctrl + Alt + ])'
+  return span
+}
+const foldParts = (on, lang) => (on ? [codeFolding({ placeholderText: '⋯' }), foldGutter({ markerDOM: chevron }), ...(lang === 'bash' || lang === 'shell' ? [indentFold] : [])] : [])
+const guideParts = (on) => (on ? indentationMarkers({
+  highlightActiveBlock: true, markerType: 'codeOnly', thickness: 1, activeThickness: 1,
+  colors: { light: 'var(--code-indent-guide)', dark: 'var(--code-indent-guide)', activeLight: 'var(--code-indent-guide-active)', activeDark: 'var(--code-indent-guide-active)' },
+}) : [])
+// VS Code: Alt + click adds a cursor, Shift + Alt + drag selects a column (⌘/Ctrl + Alt + ↑/↓ add cursors too)
+const multiCursor = [
+  EditorState.allowMultipleSelections.of(true),
+  EditorView.clickAddsSelectionRange.of((e) => e.altKey && !e.shiftKey),
+  rectangularSelection({ eventFilter: (e) => e.altKey && e.shiftKey }),
+]
 
 // Built-in data types (int, list, str · string, number, Array, Map · INTEGER, TEXT) get their own colour: the syntax tree
 // says which tokens are names or types (so the word inside a string or comment is left alone), the list in
@@ -152,29 +305,205 @@ const recheck = StateEffect.define()
 const wantsRecheck = (u) => u.transactions.some((tr) => tr.effects.some((e) => e.is(recheck)))
 const TREE_CHECKED = new Set(['javascript', 'js', 'jsx', 'typescript', 'ts', 'tsx', 'html', 'css'])
 
-function problemsBar(view) {
+// VS Code style: the message shows when you hover the wavy underline (or the gutter marker); the bar under the editor
+// only counts the problems. Clicking the bar, or F8 / Shift+F8, moves to the next / previous problem and opens the same
+// card there (it closes when you type, move the cursor or press Escape).
+const peekAt = StateEffect.define()                    // { index } of the problem to show, or null to close
+const peekField = StateField.define({
+  create: () => null,
+  update(value, tr) {
+    for (const e of tr.effects) if (e.is(peekAt)) return e.value
+    return value && (tr.docChanged || tr.selection) ? null : value
+  },
+  provide: (f) => showTooltip.compute([f], (state) => {
+    const peek = state.field(f)
+    if (!peek) return null
+    const list = problemList(state)
+    const d = list[peek.index]
+    if (!d) return null
+    return {
+      pos: d.from, above: false, strictSide: false,
+      create: (view) => {
+        const dom = document.createElement('div')
+        dom.className = 'cm-problem-peek cm-tooltip-lint'
+        const body = document.createElement('div')
+        body.className = `cm-diagnostic cm-diagnostic-${d.severity}`
+        body.textContent = d.message
+        if (d.source) { const src = document.createElement('div'); src.className = 'cm-diagnosticSource'; src.textContent = d.source; body.appendChild(src) }
+        const head = document.createElement('div')
+        head.className = 'cm-peek-head'
+        const label = document.createElement('span')
+        label.textContent = `${peek.index + 1} of ${list.length} problem${list.length === 1 ? '' : 's'} · F8 next`
+        const btn = (text, title, fn) => {
+          const b = document.createElement('button'); b.type = 'button'; b.textContent = text; b.title = title
+          b.addEventListener('mousedown', (e) => { e.preventDefault(); fn(view) })
+          return b
+        }
+        head.append(label, btn('↑', 'Previous problem (Shift+F8)', (v) => goProblem(v, -1)), btn('↓', 'Next problem (F8)', (v) => goProblem(v, 1)),
+          btn('✕', 'Close (Esc)', (v) => v.dispatch({ effects: peekAt.of(null) })))
+        dom.append(body)
+        if (d.actions?.length) {
+          const fixes = document.createElement('div')
+          fixes.className = 'cm-peek-fixes'
+          for (const a of d.actions) {
+            const b = document.createElement('button'); b.type = 'button'; b.className = 'cm-peek-fix'; b.textContent = a.name
+            b.addEventListener('mousedown', (e) => { e.preventDefault(); view.dispatch({ effects: peekAt.of(null) }); a.apply(view, d.from, d.to) })
+            fixes.append(b)
+          }
+          dom.append(fixes)
+        }
+        dom.append(head)
+        return { dom }
+      },
+    }
+  }),
+})
+
+function problemList(state) {
+  const list = []
+  forEachDiagnostic(state, (d, from, to) => list.push({ ...d, from, to }))
+  return list.sort((a, b) => a.from - b.from)
+}
+
+/** Move to the next (dir 1) or previous (-1) problem from the cursor, wrapping around, and open its card. */
+function goProblem(view, dir) {
+  const list = problemList(view.state)
+  if (!list.length) return false
+  const head = view.state.selection.main.head
+  const open = view.state.field(peekField, false)
+  let i
+  if (open && list[open.index]) i = (open.index + dir + list.length) % list.length
+  else if (dir > 0) { i = list.findIndex((d) => d.from > head); if (i < 0) i = 0 }
+  else { i = list.findLastIndex((d) => d.from < head); if (i < 0) i = list.length - 1 }
+  const d = list[i]
+  view.dispatch({ selection: { anchor: d.from }, scrollIntoView: true })
+  view.dispatch({ effects: peekAt.of({ index: i }) })   // after the move, which would close it
+  view.focus()
+  return true
+}
+
+const problemKeys = [
+  { key: 'F8', run: (v) => goProblem(v, 1), preventDefault: true },
+  { key: 'Shift-F8', run: (v) => goProblem(v, -1), preventDefault: true },
+  { key: 'Mod-Shift-m', run: (v) => goProblem(v, 1), preventDefault: true },
+  { key: 'Escape', run: (v) => { if (!v.state.field(peekField, false)) return false; v.dispatch({ effects: peekAt.of(null) }); return true } },
+  { key: 'Mod-.', run: (v) => quickFixAtCursor(v), preventDefault: true },
+]
+
+/** ⌘/Ctrl + . — open the problem under the cursor (or the nearest one on its line) with its quick fixes. */
+function quickFixAtCursor(view) {
+  const list = problemList(view.state)
+  const head = view.state.selection.main.head
+  const line = view.state.doc.lineAt(head)
+  let i = list.findIndex((d) => d.from <= head && head <= d.to)
+  if (i < 0) i = list.findIndex((d) => d.from >= line.from && d.from <= line.to)
+  if (i < 0) { flashStatus(view, 'No problem here to fix', 'bad'); return true }
+  view.dispatch({ effects: peekAt.of({ index: i }) })
+  return true
+}
+
+// A short message in the status bar ("Formatted", "Couldn't format: …"), cleared after a few seconds.
+const flash = StateEffect.define()
+// the last message, so a bar that appears because of it (notebook cells have none until needed) can still show it
+const flashField = StateField.define({
+  create: () => null,
+  update: (v, tr) => { for (const e of tr.effects) if (e.is(flash)) return { ...e.value, at: Date.now() }; return v },
+})
+export function flashStatus(view, text, tone = '') { view.dispatch({ effects: flash.of({ text, tone }) }) }
+
+const LANG_LABEL = { python: 'Python', javascript: 'JavaScript', js: 'JavaScript', jsx: 'JavaScript JSX', typescript: 'TypeScript', ts: 'TypeScript', tsx: 'TypeScript JSX', sql: 'SQL', bash: 'Bash', shell: 'Bash', html: 'HTML', css: 'CSS' }
+
+/** The bar under the editor. `full` (VS Code's status bar): problems · message · Ln/Col · selection · Spaces · language ·
+ * Format. Otherwise (notebook cells, or the status bar turned off) only the problem count, and only while there are
+ * problems. `info()` → { lang, tab, lintOn, format } from the editor's current props. */
+const statusBar = (full, info) => (view) => {
   const dom = document.createElement('div')
-  dom.className = 'cm-problems-bar'
-  dom.title = 'Show the Problems list (⌘/Ctrl + Shift + M · F8 jumps to the next problem)'
-  dom.setAttribute('role', 'button')
-  dom.tabIndex = -1
-  dom.addEventListener('mousedown', (e) => { e.preventDefault(); openLintPanel(view) })
+  dom.className = `cm-problems-bar ${full ? 'cm-status-bar' : ''}`
+  const left = document.createElement('button')
+  left.type = 'button'
+  left.className = 'sb-left'
+  left.tabIndex = -1
+  left.title = 'Go to the next problem (F8 · Shift+F8 for the previous one). Hover an underline to read its message; ⌘/Ctrl + . shows its quick fixes.'
+  left.addEventListener('mousedown', (e) => { e.preventDefault(); goProblem(view, 1) })
+  const msg = document.createElement('span')
+  msg.className = 'sb-msg'
+  const right = document.createElement('span')
+  right.className = 'sb-right'
+  const pos = document.createElement('button'); pos.type = 'button'; pos.tabIndex = -1; pos.title = 'Go to line (Ctrl + G)'
+  pos.addEventListener('mousedown', (e) => { e.preventDefault(); gotoLine(view) })
+  const sel = document.createElement('span'); sel.className = 'sb-item'
+  const spaces = document.createElement('span'); spaces.className = 'sb-item'
+  const langEl = document.createElement('span'); langEl.className = 'sb-item'
+  const fmt = document.createElement('button'); fmt.type = 'button'; fmt.tabIndex = -1; fmt.title = 'Format document (Shift + Alt + F)'; fmt.textContent = '{ } Format'
+  fmt.addEventListener('mousedown', (e) => { e.preventDefault(); info().format?.() })
+  if (full) { right.append(sel, pos, spaces, langEl, fmt); dom.append(left, msg, right) } else { dom.append(left, msg) }
+  let timer = null
+  const show = (m) => {
+    clearTimeout(timer)
+    msg.textContent = m.text
+    msg.className = `sb-msg ${m.tone || ''}`
+    msg.title = m.text
+    const life = m.tone === 'bad' ? 7000 : 2500
+    timer = setTimeout(() => { msg.textContent = ''; msg.className = 'sb-msg'; msg.title = ''; paint(view.state) }, Math.max(500, life - (Date.now() - (m.at || Date.now()))))
+  }
   const paint = (state) => {
+    const { lang, tab, lintOn } = info()
     const list = []
     forEachDiagnostic(state, (d) => list.push(d))
     const c = countProblems(list)
     const part = (n, cls, word) => (n ? `<span class="${cls}">${cls === 'pb-error' ? '⊗' : cls === 'pb-warning' ? '⚠' : 'ⓘ'} <b>${n}</b> ${word}${n === 1 ? '' : 's'}</span>` : '')
-    dom.innerHTML = part(c.error, 'pb-error', 'error') + part(c.warning, 'pb-warning', 'warning') + part(c.info, 'pb-info', 'note') + '<span class="pb-hint">Problems ⌘/Ctrl ⇧ M</span>'
+    const counts = part(c.error, 'pb-error', 'error') + part(c.warning, 'pb-warning', 'warning') + part(c.info, 'pb-info', 'note')
+    left.innerHTML = counts || (lintOn ? '<span class="sb-ok">✓ No problems</span>' : '')
+    left.disabled = !counts
+    if (!full) { if (!msg.textContent) msg.innerHTML = counts ? '<span class="pb-hint">F8 next problem · ⌘/Ctrl + . fixes</span>' : ''; return }
+    const main = state.selection.main
+    const line = state.doc.lineAt(main.head)
+    pos.textContent = `Ln ${line.number}, Col ${main.head - line.from + 1}`
+    const n = state.selection.ranges.length
+    const chars = state.selection.ranges.reduce((sum, r) => sum + (r.to - r.from), 0)
+    sel.textContent = n > 1 ? `${n} cursors` : chars ? `(${chars} selected)` : ''
+    sel.hidden = !sel.textContent
+    spaces.textContent = `Spaces: ${tab}`
+    langEl.textContent = LANG_LABEL[lang] || ''
+    fmt.hidden = !canFormat(lang)
   }
+  const recent = view.state.field(flashField, false)
+  if (recent && Date.now() - recent.at < 6000) show(recent)
   paint(view.state)
-  return { dom, update: (u) => paint(u.state) }
+  return {
+    dom,
+    update: (u) => {
+      for (const tr of u.transactions) for (const e of tr.effects) if (e.is(flash)) show({ ...e.value, at: Date.now() })
+      paint(u.state)
+    },
+    destroy: () => clearTimeout(timer),
+  }
+}
+
+/** Format document: only the part that changed is replaced, so the cursor and undo history stay sensible. */
+async function formatView(view, lang, tab) {
+  if (!canFormat(lang)) { flashStatus(view, 'No formatter for this language', 'bad'); return false }
+  const before = view.state.doc.toString()
+  let after
+  try { after = await formatCode(lang, before, tab) } catch (e) { if (view.dom.isConnected) flashStatus(view, `Couldn't format: ${e.message}`, 'bad'); return false }
+  if (!view.dom.isConnected) return false
+  if (view.state.doc.toString() !== before) { flashStatus(view, 'The code changed while formatting — try again', 'bad'); return false }
+  if (after === before) { flashStatus(view, 'Already formatted ✓', 'good'); return true }
+  let s = 0
+  while (s < before.length && s < after.length && before[s] === after[s]) s++
+  let e1 = before.length
+  let e2 = after.length
+  while (e1 > s && e2 > s && before[e1 - 1] === after[e2 - 1]) { e1--; e2-- }
+  view.dispatch({ changes: { from: s, to: e1, insert: after.slice(s, e2) }, userEvent: 'format', scrollIntoView: true })
+  flashStatus(view, 'Formatted ✓', 'good')
+  return true
 }
 
 // Editor parts the settings switch on and off (lib/editorSettings.js: Playground → Editor settings)
 const tabParts = (n) => [EditorState.tabSize.of(n), indentUnit.of(' '.repeat(n))]
 const gutterParts = (on) => (on ? [lineNumbers(), highlightActiveLineGutter()] : [])
 
-export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema, tabSize = 4, placeholder, minHeight = 120, label = 'Code editor', keys, onFocus, lineNumbers: showLineNumbers = true, problems, check = 'auto' }) {
+export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema, tabSize = 4, placeholder, minHeight = 120, label = 'Code editor', keys, onFocus, lineNumbers: showLineNumbers = true, problems, check = 'auto', files, fileName, controller, statusBar: showStatus = true, onSave }) {
   const host = useRef(null)
   // which settings this editor follows: the side panel's, the Playground page's or the lessons' (lib/editorSettings.js)
   const [area, setArea] = useState('lessons')
@@ -203,7 +532,21 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
   const gutterConf = useRef(new Compartment())
   const lintConf = useRef(new Compartment())
   const barConf = useRef(new Compartment())
-  const barShown = useRef(false)
+  const barShown = useRef(null)
+  const foldConf = useRef(new Compartment())
+  const guideConf = useRef(new Compartment())
+  const hoverConf = useRef(new Compartment())
+  const importConf = useRef(new Compartment())
+  // what the status bar, hover docs, auto-import and quick fixes read (refs: the extensions outlive renders)
+  const infoRef = useRef({})
+  const fullBar = showStatus && settings.statusBar !== false
+  infoRef.current = { lang, tab, lintOn: settings.problems !== false && Boolean(SERVER_CHECKED[lang] || TREE_CHECKED.has(lang)), files: files || [], fileName, format: () => view.current && formatView(view.current, lang, tab), autoImport: settings.autoImport !== false, formatOnSave: settings.formatOnSave }
+  const info = () => infoRef.current
+  const onSaveRef = useRef(onSave)
+  onSaveRef.current = onSave
+  const flashUntil = useRef(0)          // the problems-only bar stays up while it shows a message
+  const barMode = useRef(fullBar ? 'full' : 'problems')
+  barMode.current = fullBar ? 'full' : 'problems'
   // what the linter reads (kept in refs: the linter outlives renders)
   const langRef = useRef(lang)
   const checkRef = useRef(check)
@@ -225,9 +568,41 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
     }
     const fromRun = runProblems.current
     if (fromRun.doc === doc) list = list.concat(fromRun.list)
-    return list.map((p) => toDiagnostic(state.doc, p))
+    if (!list.length) return []
+    // quick fixes (💡): the import table and the names that "did you mean" may suggest
+    const il = IMPORT_LANG[l] || l
+    let ctx = { indent: infoRef.current.tab || 4 }
+    if (il === 'python') {
+      const data = await loadPythonData()
+      ctx = { ...ctx, imports: [...pythonImportTable(data), ...projectImportTable('python', infoRef.current.files, infoRef.current.fileName)], builtins: (data.modules.builtins?.members || []).map((m) => m[0]) }
+    } else if (il === 'javascript' || il === 'typescript') {
+      ctx = { ...ctx, imports: [...jsImportTable(), ...projectImportTable(il, infoRef.current.files, infoRef.current.fileName)], builtins: JS_GLOBAL_NAMES }
+    }
+    return list.map((p) => {
+      const d = toDiagnostic(state.doc, p)
+      const fixes = quickFixes(il, p, ctx, doc)
+      if (fixes.length) {
+        d.actions = fixes.map((f) => ({
+          name: f.name,
+          apply: (view, from, to) => {
+            const changes = f.edit(view.state.doc.toString(), from, to)
+            if (changes?.length) view.dispatch({ changes, userEvent: 'input.quickfix', scrollIntoView: true })
+            view.focus()
+          },
+        }))
+      }
+      return d
+    })
   })
-  const lintParts = (on) => (on ? [linter((v) => lintSource.current(v), { delay: 700, needsRefresh: wantsRecheck }), lintGutter(), keymap.of(lintKeymap)] : [])
+  const lintParts = (on) => (on ? [linter((v) => lintSource.current(v), { delay: 700, needsRefresh: wantsRecheck, hoverTime: 150 }), lintGutter({ hoverTime: 150 }), peekField, Prec.high(keymap.of(problemKeys))] : [])
+  // suggestions (with auto-import) for the current language and settings
+  const langCompletionParts = () => {
+    const auto = settings.autoImport !== false ? makeAutoImportSource(lang, info) : null
+    return [
+      completionConf.current.reconfigure(completionFor(lang, settings.suggestions, auto)),
+      importConf.current.reconfigure(lang !== 'python' && auto ? EditorState.languageData.of(() => [{ autocomplete: auto }]) : []),
+    ]
+  }
   const custom = (key) => (view) => { const fn = keysRef.current?.[key]; if (!fn) return false; fn(view); return true }
 
   useEffect(() => {
@@ -240,7 +615,13 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
         indentOnInput(),
         bracketMatching(),
         bracketsConf.current.of(settings.closeBrackets ? closeBrackets() : []),
-        completionConf.current.of(completionFor(lang, settings.suggestions)),
+        completionConf.current.of(completionFor(lang, settings.suggestions, settings.autoImport !== false ? makeAutoImportSource(lang, info) : null)),
+        importConf.current.of(lang !== 'python' && settings.autoImport !== false && IMPORT_LANG[lang] ? EditorState.languageData.of(() => [{ autocomplete: makeAutoImportSource(lang, info) }]) : []),
+        hoverConf.current.of(settings.hoverDocs !== false ? makeHoverDocs(lang, info) : []),
+        foldConf.current.of(foldParts(settings.folding !== false, lang)),
+        guideConf.current.of(guideParts(settings.indentGuides !== false)),
+        multiCursor,
+        flashField,
         tooltips({ parent: document.body }),     // render suggestion popups at page level so card edges can't clip them
         activeLineConf.current.of(settings.highlightLine ? highlightActiveLine() : []),
         highlightSelectionMatches(),
@@ -255,25 +636,35 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
           { key: 'Mod--', run: () => { changeFontSize(-1, areaRef.current); return true } },
           { key: 'Mod-0', run: () => { changeFontSize(0, areaRef.current); return true } },
           { key: 'Mod-Enter', run: () => { onRunRef.current?.(); return true } },
+          { key: 'Shift-Alt-f', run: (v) => { formatView(v, infoRef.current.lang, infoRef.current.tab); return true }, preventDefault: true },
+          { key: 'Ctrl-g', run: gotoLine, preventDefault: true },
+          { key: 'Mod-s', preventDefault: true, run: (v) => {           // never the browser's "Save page" dialog
+            const save = () => { const r = onSaveRef.current?.(); if (!onSaveRef.current) flashStatus(v, 'Your code is saved automatically ✓', 'good'); return r }
+            if (infoRef.current.formatOnSave && canFormat(infoRef.current.lang)) formatView(v, infoRef.current.lang, infoRef.current.tab).then(save)
+            else save()
+            return true
+          } },
           { key: 'Ctrl-Enter', run: () => { onRunRef.current?.(); return true } },   // Jupyter runs on Ctrl+Enter on a Mac too
           { key: 'Tab', run: acceptCompletion },     // Tab takes the highlighted suggestion; with no list open it indents
           { key: 'Shift-Enter', run: custom('Shift-Enter') },
           { key: 'Alt-Enter', run: custom('Alt-Enter') },
           { key: 'Ctrl-Shift--', run: custom('Split') },          // Jupyter: split the cell at the cursor
           { key: 'Ctrl-_', run: custom('Split') },                // (the same keys, reported as the shifted character)
-          { key: 'Escape', run: (v) => (completionStatus(v.state) ? false : custom('Escape')(v)) },
+          { key: 'Escape', run: (v) => (completionStatus(v.state) || v.state.field(peekField, false) ? false : custom('Escape')(v)) },   // an open list or problem card closes first
         ])),
         EditorView.updateListener.of((u) => { if (u.focusChanged && u.view.hasFocus) onFocusRef.current?.() }),
-        keymap.of([...closeBracketsKeymap, ...completionKeymap, ...searchKeymap, ...historyKeymap, ...defaultKeymap, indentWithTab]),
+        keymap.of([...closeBracketsKeymap, ...completionKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, ...defaultKeymap, indentWithTab]),
         langConf.current.of(languageFor(lang, schema)),
         lintConf.current.of(lintParts(settings.problems !== false)),
         barConf.current.of([]),
-        EditorView.updateListener.of((u) => {                  // show the problems bar only while there's something in it
+        EditorView.updateListener.of((u) => {   // the status bar always; the problems-only bar while there's something in it
           let n = 0
           forEachDiagnostic(u.state, () => { n += 1 })
-          if ((n > 0) !== barShown.current) {
-            barShown.current = n > 0
-            queueMicrotask(() => view.current?.dispatch({ effects: barConf.current.reconfigure(barShown.current ? showPanel.of(problemsBar) : []) }))
+          if (u.transactions.some((tr) => tr.effects.some((e) => e.is(flash)))) flashUntil.current = Date.now() + 6000
+          const want = barMode.current === 'full' ? 'full' : n > 0 || Date.now() < flashUntil.current ? 'problems' : null
+          if (want !== barShown.current && (want || barMode.current !== 'full')) {
+            barShown.current = want
+            queueMicrotask(() => view.current?.dispatch({ effects: barConf.current.reconfigure(want ? showPanel.of(statusBar(want === 'full', info)) : []) }))
           }
         }),
         placeholder ? cmPlaceholder(placeholder) : [],
@@ -282,6 +673,7 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
       ],
     })
     view.current = new EditorView({ state, parent: host.current })
+    if (barMode.current === 'full') { barShown.current = 'full'; view.current.dispatch({ effects: barConf.current.reconfigure(showPanel.of(statusBar(true, info))) }) }
     return () => { view.current?.destroy(); view.current = null }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -296,12 +688,44 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
       cursorConf.current.reconfigure(drawSelection({ cursorBlinkRate: settings.cursorBlink ? 1200 : 0 })),
       spaceConf.current.reconfigure(settings.showWhitespace ? highlightWhitespace() : []),
       tabConf.current.reconfigure(tabParts(tab)),
-      completionConf.current.reconfigure(completionFor(lang, settings.suggestions)),
       gutterConf.current.reconfigure(gutterParts(showLineNumbers && settings.lineNumbers)),
       lintConf.current.reconfigure(lintParts(settings.problems !== false)),
+      foldConf.current.reconfigure(foldParts(settings.folding !== false, lang)),
+      guideConf.current.reconfigure(guideParts(settings.indentGuides !== false)),
+      hoverConf.current.reconfigure(settings.hoverDocs !== false ? makeHoverDocs(lang, info) : []),
+      ...langCompletionParts(),
     ] })
     v.requestMeasure()
   }, [settings, tab]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // the status bar turned on / off (settings or the prop)
+  useEffect(() => {
+    const v = view.current
+    if (!v) return
+    let n = 0
+    forEachDiagnostic(v.state, () => { n += 1 })
+    const want = fullBar ? 'full' : n > 0 ? 'problems' : null
+    barShown.current = want
+    v.dispatch({ effects: barConf.current.reconfigure(want ? showPanel.of(statusBar(want === 'full', info)) : []) })
+  }, [fullBar])
+
+  // the parent's handle: jump to a line (clickable errors in the output), format, focus
+  useEffect(() => {
+    if (!controller) return undefined
+    controller.current = {
+      goto: (line, col = 1) => {
+        const v = view.current
+        if (!v) return
+        const l = v.state.doc.line(Math.min(Math.max(1, line), v.state.doc.lines))
+        const pos = Math.min(l.to, l.from + Math.max(0, col - 1))
+        v.dispatch({ selection: EditorSelection.cursor(pos), effects: EditorView.scrollIntoView(pos, { y: 'center' }) })
+        v.focus()
+      },
+      format: () => view.current && formatView(view.current, infoRef.current.lang, infoRef.current.tab),
+      focus: () => view.current?.focus(),
+    }
+    return () => { controller.current = null }
+  }, [controller])
 
   // Font, size, line height or ligatures changed (through CSS variables): CodeMirror must re-measure its line height,
   // or lines outside the visible part keep the old height — the scroll position jumps and the line numbers drift
@@ -327,7 +751,8 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
 
   // language or SQL schema changed → reconfigure without losing the text or undo history
   useEffect(() => {
-    view.current?.dispatch({ effects: [langConf.current.reconfigure(languageFor(lang, schema)), completionConf.current.reconfigure(completionFor(lang, settings.suggestions))] })
+    view.current?.dispatch({ effects: [langConf.current.reconfigure(languageFor(lang, schema)), ...langCompletionParts(),
+      hoverConf.current.reconfigure(settings.hoverDocs !== false ? makeHoverDocs(lang, info) : []), foldConf.current.reconfigure(foldParts(settings.folding !== false, lang))] })
   }, [lang, schema]) // eslint-disable-line react-hooks/exhaustive-deps -- the settings effect above handles `suggestions`
 
   useEffect(() => {

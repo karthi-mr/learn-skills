@@ -81,6 +81,23 @@ def lint_python(code: str, mode: str = "full") -> list[dict[str, Any]]:
         _cleanup(tmp)
 
 
+def _shellcheck_fix(fix: Any, shift: int) -> list[dict[str, Any]] | None:
+    """ShellCheck's suggested edit → [{line, col, end_line, end_col, text}] (1-based, end exclusive), or None."""
+    if not isinstance(fix, dict) or not fix.get("replacements"):
+        return None
+    out = []
+    for r in fix["replacements"]:
+        try:
+            line, end_line = int(r["line"]) - shift, int(r["endLine"]) - shift
+            col, end_col = int(r["column"]), int(r["endColumn"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        if line < 1:
+            return None
+        out.append({"line": line, "col": col, "end_line": end_line, "end_col": end_col, "text": str(r.get("replacement", ""))})
+    return out
+
+
 def lint_bash(code: str) -> list[dict[str, Any]]:
     tmp = _new_tmp("lint_")
     try:
@@ -93,11 +110,46 @@ def lint_bash(code: str) -> list[dict[str, Any]]:
             line = int(c.get("line", 1)) - shift
             if line < 1:
                 continue
-            out.append({"line": line, "col": int(c.get("column", 1)), "end_line": int(c.get("endLine", c.get("line", 1))) - shift,
-                        "end_col": int(c.get("endColumn", 0)), "severity": SHELLCHECK_LEVEL.get(c.get("level"), "info"),
-                        "message": c.get("message", ""), "source": "ShellCheck", "code": f"SC{c.get('code', '')}"})
+            problem = {"line": line, "col": int(c.get("column", 1)), "end_line": int(c.get("endLine", c.get("line", 1))) - shift,
+                       "end_col": int(c.get("endColumn", 0)), "severity": SHELLCHECK_LEVEL.get(c.get("level"), "info"),
+                       "message": c.get("message", ""), "source": "ShellCheck", "code": f"SC{c.get('code', '')}"}
+            fix = _shellcheck_fix(c.get("fix"), shift)
+            if fix:
+                problem["fix"] = fix              # the editor offers it as a quick fix on the hover card
+            out.append(problem)
         return _clip(out)
     except (subprocess.TimeoutExpired, ValueError):
         return []
     finally:
         _cleanup(tmp)
+
+
+# ---------------------------------------------------------------- Format document (Shift+Alt+F)
+class FormatError(ValueError):
+    """The code couldn't be formatted (usually a syntax error) — the message says where."""
+
+
+def format_code(lang: str, code: str, indent: int = 4) -> str:
+    """Python: ruff format (Black style). Bash: shfmt. Both run in the sandbox like learner code."""
+    import shutil
+
+    tool = shutil.which("ruff" if lang == "python" else "shfmt")
+    if tool is None:
+        raise FormatError("Formatting isn't available on this server.")
+    if lang == "python":
+        cmd = [tool, "format", "--isolated", "--no-cache", "--line-length", "100", "--stdin-filename", "main.py", "-"]
+    else:
+        cmd = [tool, "-i", str(max(0, min(8, indent))), "-ci", "-bn", "-"]
+    tmp = _new_tmp("fmt_")
+    try:
+        proc = _run(cmd, cwd=tmp, env=_sandbox_env(tmp), input=code, timeout=8)
+    except subprocess.TimeoutExpired as e:
+        raise FormatError("Formatting took too long.") from e
+    finally:
+        _cleanup(tmp)
+    if proc.returncode != 0:
+        msg = (proc.stderr or proc.stdout or "").strip().splitlines()
+        text = next((ln for ln in msg if ln.strip()), "Couldn't format the code.")
+        text = text.replace("error: Failed to parse main.py:", "Syntax error at line ").replace("<standard input>:", "Syntax error at line ")
+        raise FormatError(text[:300])
+    return proc.stdout

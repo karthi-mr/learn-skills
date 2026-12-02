@@ -155,6 +155,21 @@ class Enrollment(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class PlaygroundSnippet(Base):
+    """A program saved from a Playground code tab (Python, JavaScript, TypeScript or Bash): every file, plus the input."""
+
+    __tablename__ = "playground_snippets"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    lang: Mapped[str] = mapped_column(String(20))
+    title: Mapped[str] = mapped_column(String(120), default="")
+    files: Mapped[list] = mapped_column(JSON)          # [{"name": "main.py", "content": "..."}], the main file first
+    stdin: Mapped[str] = mapped_column(String(10_000), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class FlashcardReview(Base):
     """Spaced-repetition state of one lesson flashcard for one learner (Leitner boxes: a right answer moves the card
     up a box and spaces it further out; a miss sends it back to box 1, due tomorrow)."""

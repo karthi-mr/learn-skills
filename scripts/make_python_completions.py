@@ -15,6 +15,8 @@ import warnings
 warnings.filterwarnings("ignore")
 
 MODULES = [
+    # built-in functions and types (hover docs for print, len, range… — not offered after `import `)
+    "builtins",
     # standard library
     "abc", "argparse", "array", "asyncio", "base64", "bisect", "calendar", "collections", "collections.abc", "contextlib",
     "copy", "csv", "dataclasses", "datetime", "decimal", "difflib", "enum", "fractions", "functools", "glob", "hashlib",

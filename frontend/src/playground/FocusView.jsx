@@ -93,40 +93,51 @@ function useFocusLayer(anchor, active, onClose, escLeaves) {
  * panel, otherwise the whole window. `head` is the top bar, `editor` the editor area, `aside` an optional list on the
  * editor's left (practice files, tables), `dock` the bottom area (output / input / preview).
  */
-export default function FocusView({ anchor, onClose, head, editor, aside, dock, label = 'Focus view', kind = 'code', defaultShare = 0.3 }) {
+export default function FocusView({ anchor, onClose, head, editor, aside, dock, label = 'Focus view', kind = 'code', defaultShare = 0.3, beside = false }) {
   const { host, full, area } = useFocusLayer(anchor, true, onClose, true)
-  const [share, setShare] = useState(() => readDock(kind, defaultShare))
+  // `beside`: the dock sits on the editor's right (full window only — the side panel is too narrow) with its own width
+  const across = beside && full
+  const key = across ? `${kind}.beside` : kind
+  const [shares, setShares] = useState(() => ({ [kind]: readDock(kind, defaultShare), [`${kind}.beside`]: readDock(`${kind}.beside`, 0.42) }))
+  const share = shares[key]
+  const setShare = (f) => setShares((all) => ({ ...all, [key]: typeof f === 'function' ? f(all[key]) : f }))
   const box = useRef(null)
 
-  useEffect(() => { try { localStorage.setItem(dockKey(kind), String(share)) } catch { /* not remembered */ } }, [kind, share])
+  useEffect(() => { try { localStorage.setItem(dockKey(key), String(share)) } catch { /* not remembered */ } }, [key, share])
+  useEffect(() => { window.dispatchEvent(new Event('resize')) }, [across])   // editors re-measure in the new shape
 
   const drag = (e) => {                            // drag the divider to resize the dock
     e.preventDefault()
-    const rect = box.current.getBoundingClientRect()
-    const move = (ev) => setShare(clamp((rect.bottom - ev.clientY) / rect.height))
-    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); document.body.classList.remove('pgf-resizing') }
-    document.body.classList.add('pgf-resizing')
+    const rect = (across ? box.current.querySelector('.pgf-row') : box.current).getBoundingClientRect()
+    const move = (ev) => setShare(clamp(across ? (rect.right - ev.clientX) / rect.width : (rect.bottom - ev.clientY) / rect.height))
+    const cls = across ? 'pgf-resizing-x' : 'pgf-resizing'
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); document.body.classList.remove(cls) }
+    document.body.classList.add(cls)
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
   }
   const nudge = (e) => {                           // keyboard: ↑ / ↓ on the divider
-    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+    const grow = across ? 'ArrowLeft' : 'ArrowUp'
+    const shrink = across ? 'ArrowRight' : 'ArrowDown'
+    if (e.key === grow || e.key === shrink) {
       e.preventDefault()
-      setShare((s) => clamp(s + (e.key === 'ArrowUp' ? 0.05 : -0.05)))
+      setShare((s) => clamp(s + (e.key === grow ? 0.05 : -0.05)))
     }
   }
 
   if (!host) return null
   return createPortal(
-    <div ref={box} className={`pgf pgf-${kind} ${full ? 'pgf-full' : 'pgf-side'}`} role="dialog" aria-label={label} data-editor-area={area}>
+    <div ref={box} className={`pgf pgf-${kind} ${full ? 'pgf-full' : 'pgf-side'} ${across ? 'pgf-beside' : ''}`} role="dialog" aria-label={label} data-editor-area={area}>
       <div className="pgf-head">{head}</div>
-      <div className="pgf-editor">
-        {aside && <aside className="pgf-aside">{aside}</aside>}
-        <div className="pgf-main">{editor}</div>
+      <div className={across ? 'pgf-row' : 'pgf-col'}>
+        <div className="pgf-editor">
+          {aside && <aside className="pgf-aside">{aside}</aside>}
+          <div className="pgf-main">{editor}</div>
+        </div>
+        <div className="pgf-divider" role="separator" aria-orientation={across ? 'vertical' : 'horizontal'} aria-label="Resize the output area" tabIndex={0}
+          aria-valuenow={Math.round(share * 100)} aria-valuemin={MIN_SHARE * 100} aria-valuemax={MAX_SHARE * 100} onPointerDown={drag} onKeyDown={nudge} />
+        <div className="pgf-dock" style={across ? { width: `${share * 100}%` } : { height: `${share * 100}%` }}>{dock}</div>
       </div>
-      <div className="pgf-divider" role="separator" aria-orientation="horizontal" aria-label="Resize the output area" tabIndex={0}
-        aria-valuenow={Math.round(share * 100)} aria-valuemin={MIN_SHARE * 100} aria-valuemax={MAX_SHARE * 100} onPointerDown={drag} onKeyDown={nudge} />
-      <div className="pgf-dock" style={{ height: `${share * 100}%` }}>{dock}</div>
     </div>,
     host,
   )

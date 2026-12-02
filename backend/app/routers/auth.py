@@ -20,6 +20,7 @@ from ..models import (
     FocusSession,
     LessonNote,
     PlaygroundNotebook,
+    PlaygroundSnippet,
     ProblemProgress,
     ProjectSkip,
     ProjectSubmission,
@@ -205,7 +206,8 @@ def reset_password(body: ResetIn, request: Request, db: DB):
 
 
 USER_TABLES = (QuizAttempt, ProjectSubmission, ProblemProgress, TopicPin, ProjectSkip, LessonNote, Certificate,
-               TopicViewMode, Enrollment, FlashcardReview, FocusSession, StudyPlan, SharedPlayground, PlaygroundNotebook)
+               TopicViewMode, Enrollment, FlashcardReview, FocusSession, StudyPlan, SharedPlayground, PlaygroundNotebook,
+               PlaygroundSnippet)
 
 
 def _row(obj: Any, skip: tuple[str, ...] = ("id", "user_id")) -> dict[str, Any]:

@@ -231,7 +231,7 @@ export function suggest(before, code, data, upto = code) {
   if (!ctx) return null
   const fromMembers = (list) => list.map(([name, k, sig, doc]) => ({ label: name, type: KIND[k] || 'variable', detail: sig || undefined, info: doc || undefined }))
   if (ctx.kind === 'module') {
-    const names = Object.keys(data.modules)
+    const names = Object.keys(data.modules).filter((n) => n !== 'builtins')   // builtins: hover docs only
     const options = names.filter((n) => n.startsWith(ctx.prefix.split('.').slice(0, -1).join('.')))
       .map((n) => ({ label: n, type: 'namespace', info: data.modules[n].doc || undefined }))
     return { options, prefix: ctx.prefix }
@@ -288,7 +288,8 @@ function enclosingClass(upto) {
 
 // ------------------------------------------------------------------------------------- CodeMirror adapter
 let dataPromise = null
-const loadData = () => (dataPromise ||= import('./pythonCompletions.json').then((m) => m.default))
+/** The completion data (module members, signatures, docs) — also used for hover docs and auto-import. */
+export const loadData = () => (dataPromise ||= import('./pythonCompletions.json').then((m) => m.default))
 
 // `syntaxTree` comes from @codemirror/language; passed in so this module stays loadable in Node tests.
 export function makePythonCompletions(syntaxTree) {
