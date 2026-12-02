@@ -33,6 +33,15 @@ def test_python_warnings_and_notebook_cells():
     assert lint_python("print(df.head(\n", "syntax")[0]["severity"] == "error"
 
 
+def test_notebook_cells_allow_ipython_syntax():
+    cell = "%timeit sum(range(9))\nfiles = !ls\nfor f in files:\n    !echo hi\nlen?\n%matplotlib inline\n"
+    assert lint_python(cell, "syntax") == []
+    assert lint_python("%%bash\necho $((1 +\n", "syntax") == [], "a cell magic's body isn't Python"
+    got = lint_python("x = !ls\nprint(x\n", "syntax")
+    assert got and got[0]["line"] == 2, "real errors still point at their own line"
+    assert lint_python("%timeit 1\n")[0]["severity"] == "error", "outside notebooks it's still a syntax error"
+
+
 @pytest.mark.skipif(not shutil.which("shellcheck"), reason="ShellCheck isn't installed here")
 def test_bash_shellcheck_lines_match_the_editor():
     p = lint_bash("echo hi\ncd /tmp\n")

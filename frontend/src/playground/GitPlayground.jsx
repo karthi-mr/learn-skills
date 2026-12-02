@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { RotateCcw } from 'lucide-react'
 import { api } from '../api'
 import { HandoffBanner, useHandoff } from './HandoffBanner'
-import { GitFiles, GitTerminal, HistoryPanel, StepText, useGitSession } from './gitParts'
+import { GitExplorer, GitTerminal, HistoryPanel, StepText, useGitSession } from './gitParts'
 import { confirmDialog } from '../components/Dialog'
 
 const STORE = 'skillforge.playground.git'
@@ -65,7 +65,7 @@ export default function GitPlayground({ onShareData }) {
         </div>
         <div className="gp-right">
           <HistoryPanel s={s} />
-          <GitFiles s={s} />
+          <GitExplorer s={s} />
         </div>
       </div>
     </div>

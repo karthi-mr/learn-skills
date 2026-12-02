@@ -4,15 +4,32 @@
 
 export const MAX_EXTRA_FILES = 20
 export const MAX_DEPTH = 3                  // folders inside folders: shapes/2d/area.py is fine, a/b/c/d/x.py isn't
+// Besides the code tabs: 'jsx' / 'tsx' (the React tab: App.jsx + components, utils, CSS), 'notebook' (the files in the
+// Python notebook's working folder) and 'git' (the repository's working tree — any file name git would take).
+const REACT_EXTS = ['jsx', 'tsx', 'js', 'ts', 'css', 'json', 'md', 'txt']
 const EXTS = {
   python: ['py', 'txt', 'csv', 'json', 'md'],
   javascript: ['js', 'mjs', 'json', 'txt', 'csv', 'md'],
   typescript: ['ts', 'json', 'txt', 'csv', 'md'],
   bash: ['sh', 'txt', 'csv', 'json', 'md'],
+  jsx: REACT_EXTS,
+  tsx: REACT_EXTS,
+  notebook: ['py', 'txt', 'csv', 'tsv', 'json', 'md'],
 }
+const LIMITS = { git: 60, notebook: 30 }
+/** How many files a tab (or the notebook / repository) can have besides its main file. */
+export const maxFiles = (lang) => LIMITS[lang] || MAX_EXTRA_FILES
+/** Python rules (packages, module names) apply to the .py files of these. */
+export const isPythonLike = (lang) => lang === 'python' || lang === 'notebook'
 // the runners' own files (backend/app/grader/service.py RESERVED_FILES / RESERVED_FOLDERS) can't be used
-const RESERVED = new Set(['main.py', 'main.mjs', 'main.ts', 'main.sh', 'out.mjs', 'tsconfig.json', 'package.json', 'dom.mjs', 'page.in.html', 'page.html'])
-const RESERVED_FOLDERS = new Set(['node_modules', '__pycache__'])
+const RESERVED_CODE = ['main.py', 'main.mjs', 'main.ts', 'main.sh', 'out.mjs', 'tsconfig.json', 'package.json', 'dom.mjs', 'page.in.html', 'page.html']
+const REACT_RESERVED = ['App.jsx', 'App.tsx', 'entry.jsx', 'out.js', 'out.css', 'package.json']
+const RESERVED_BY_LANG = { jsx: REACT_RESERVED, tsx: REACT_RESERVED, notebook: ['kernel.py'], git: [] }
+const reserved = (lang) => new Set(RESERVED_BY_LANG[lang] || RESERVED_CODE)
+const RESERVED_FOLDERS = new Set(['node_modules', '__pycache__', '.git', '.mplconfig'])
+// the notebook's data/ folder holds the sample datasets (read-only)
+const RESERVED_FOLDERS_BY_LANG = { notebook: ['data'] }
+const GIT_PART = /^(?!\.{1,2}$)[A-Za-z0-9_.][A-Za-z0-9_.-]{0,60}$/
 const PY_SHADOWS = /^(random|math|json|os|sys|re|time|string|statistics|collections|typing|csv|copy|types|abc|io|logging|enum|functools|itertools|pathlib|datetime|dataclasses|unittest)$/
 const FILE = /^[A-Za-z_][A-Za-z0-9_-]{0,40}\.([a-z]+)$/
 const FOLDER = /^[A-Za-z_][A-Za-z0-9_-]{0,40}$/
@@ -38,17 +55,20 @@ export function fileNameProblem(lang, path, existing = [], folders = []) {
   const parts = n.split('/')
   const file = parts.pop()
   if (parts.length > MAX_DEPTH) return `Folders can go ${MAX_DEPTH} deep at most`
-  for (const d of parts) {
-    if (!FOLDER.test(d)) return `“${d || '(empty)'}” can't be a folder name — use letters, digits, _ or -`
-    if (RESERVED_FOLDERS.has(d)) return `${d} is a special folder — pick another name`
+  const folderProblem = partProblem(lang, parts)
+  if (folderProblem) return folderProblem
+  if (lang === 'git') {                         // a repository takes any plain name: README, .gitignore, notes.txt…
+    if (!GIT_PART.test(file)) return 'Use letters, digits, . _ or - (no spaces)'
+    if (file === '.git') return '.git is where git keeps its own data — pick another name'
+  } else {
+    const m = FILE.exec(file)
+    if (!m) return `Use letters, digits, _ or - and an extension (${exts.map((e) => `.${e}`).join(' ')})`
+    if (!exts.includes(m[1])) return `${lang === 'notebook' ? 'Notebook files' : "This tab's files"} end in ${exts.map((e) => `.${e}`).join(', ')}`
   }
-  const m = FILE.exec(file)
-  if (!m) return `Use letters, digits, _ or - and an extension (${exts.map((e) => `.${e}`).join(' ')})`
-  if (!exts.includes(m[1])) return `This tab's files end in ${exts.map((e) => `.${e}`).join(', ')}`
-  if (RESERVED.has(n)) return `${n} is used by the runner — pick another name`
+  if (reserved(lang).has(n)) return `${n} is used by the ${lang === 'notebook' ? 'kernel' : 'runner'} — pick another name`
   if (existing.includes(n)) return `There's already a ${n}`
   if (allFolders([], folders).has(n) || existing.some((e) => e.startsWith(`${n}/`))) return `There's a folder called ${n}`
-  if (lang === 'python' && m[1] === 'py') {
+  if (isPythonLike(lang) && file.endsWith('.py')) {
     if (!parts.length && PY_SHADOWS.test(file.slice(0, -3))) return `${n} would hide Python's own ${file.slice(0, -3)} module — pick another name`
     if (!parts.length && file === '__init__.py') return '__init__.py belongs in a folder (it makes the folder a package)'
     if ([...parts, file.slice(0, -3)].some((x) => x.includes('-'))) return "Python can't import a name with '-' in it — use _ instead"
@@ -62,19 +82,27 @@ export function folderNameProblem(lang, path, files = [], folders = []) {
   if (!n) return 'Type a folder name'
   const parts = n.split('/')
   if (parts.length > MAX_DEPTH) return `Folders can go ${MAX_DEPTH} deep at most`
-  for (const d of parts) {
-    if (!FOLDER.test(d)) return `“${d || '(empty)'}” can't be a folder name — use letters, digits, _ or -`
-    if (RESERVED_FOLDERS.has(d)) return `${d} is a special folder — pick another name`
-  }
+  const problem = partProblem(lang, parts)
+  if (problem) return problem
   if (allFolders(files, folders).has(n)) return `There's already a folder ${n}`
   if (files.some((f) => f.name === n)) return `There's a file called ${n}`
-  if (lang === 'python' && parts.some((x) => x.includes('-'))) return "Python can't import a folder with '-' in it — use _ instead"
-  if (lang === 'python' && parts.length === 1 && PY_SHADOWS.test(n)) return `${n} would hide Python's own ${n} module — pick another name`
+  if (isPythonLike(lang) && parts.some((x) => x.includes('-'))) return "Python can't import a folder with '-' in it — use _ instead"
+  if (isPythonLike(lang) && parts.length === 1 && PY_SHADOWS.test(n)) return `${n} would hide Python's own ${n} module — pick another name`
   return ''
 }
 
-const BASE = { python: 'utils', javascript: 'utils', typescript: 'utils', bash: 'lib' }
-const EXT = { python: 'py', javascript: 'js', typescript: 'ts', bash: 'sh' }
+/** Why the folder names in `parts` can't be used ('' = they can). */
+function partProblem(lang, parts) {
+  for (const [i, d] of parts.entries()) {
+    if (lang === 'git' ? !GIT_PART.test(d) : !FOLDER.test(d)) return `“${d || '(empty)'}” can't be a folder name — use letters, digits, _ or -`
+    if (RESERVED_FOLDERS.has(d)) return `${d} is a special folder — pick another name`
+    if (i === 0 && (RESERVED_FOLDERS_BY_LANG[lang] || []).includes(d)) return `${d}/ holds the sample datasets (read-only) — pick another name`
+  }
+  return ''
+}
+
+const BASE = { python: 'utils', javascript: 'utils', typescript: 'utils', bash: 'lib', jsx: 'Button', tsx: 'Button', notebook: 'helpers', git: 'notes' }
+const EXT = { python: 'py', javascript: 'js', typescript: 'ts', bash: 'sh', jsx: 'jsx', tsx: 'tsx', notebook: 'py', git: 'txt' }
 
 /** A free name for a new file (in `folder`): utils.py, utils2.py… */
 export function nextFileName(lang, existing = [], folder = '') {
@@ -88,7 +116,7 @@ export function nextFileName(lang, existing = [], folder = '') {
 /** A free name for a new folder (in `parent`): helpers, helpers2… (Python: a package name). */
 export function nextFolderName(lang, files = [], folders = [], parent = '') {
   const taken = allFolders(files, folders)
-  const base = lang === 'python' ? 'mypackage' : 'lib'
+  const base = isPythonLike(lang) ? 'mypackage' : lang === 'jsx' || lang === 'tsx' ? 'components' : lang === 'git' ? 'docs' : 'lib'
   for (let i = 1; i < 100; i++) {
     const n = joinPath(parent, `${base}${i === 1 ? '' : i}`)
     if (!taken.has(n) && !files.some((f) => f.name === n)) return n
@@ -99,6 +127,12 @@ export function nextFolderName(lang, files = [], folders = [], parent = '') {
 /** How the main file uses `path`: the line to write there (the explorer shows it too). */
 export function usageLine(lang, path) {
   const mod = path.replace(/\.[a-z]+$/, '')
+  if (lang === 'jsx' || lang === 'tsx') {
+    if (path.endsWith('.css')) return `import './${path}'`
+    if (/\.(jsx|tsx)$/.test(path)) return `import ${componentName(path)} from './${mod}'`
+    if (/\.(js|ts)$/.test(path)) return `import { greet } from './${mod}'`
+    return ''
+  }
   if (path.endsWith('.py')) {
     return `from ${mod.replace(/\/__init__$/, '').replace(/\//g, '.')} import greet`
   }
@@ -108,10 +142,30 @@ export function usageLine(lang, path) {
   return ''
 }
 
+/** Button.jsx → Button, my-card.tsx → MyCard (a component name for a file). */
+export function componentName(path) {
+  const n = baseName(path).replace(/\.\w+$/, '').replace(/(^|[-_])(\w)/g, (_, __, c) => c.toUpperCase()).replace(/[^\w$]/g, '')
+  return /^[A-Z]/.test(n) ? n : `C${n}`
+}
+
 /** What a new file starts with: a tiny example and how to use it from the main file. */
 export function starterContent(lang, path) {
   const name = baseName(path)
   const use = usageLine(lang, path)
+  if (lang === 'git') return ''
+  if (lang === 'jsx' || lang === 'tsx') {
+    const app = `App.${lang}`
+    if (/\.(jsx|tsx)$/.test(name)) {
+      const c = componentName(path)
+      const props = name.endsWith('.tsx') ? '{ children }: { children?: React.ReactNode }' : '{ children }'
+      return `// Use it in ${app} with:  ${use}\n\nexport default function ${c}(${props}) {\n  return <div className="${c.toLowerCase()}">{children ?? '${c}'}</div>\n}\n`
+    }
+    if (name.endsWith('.css')) return `/* Styles for the preview. Load them in ${app} with:  ${use} */\n\nbody {\n  font-family: system-ui, sans-serif;\n}\n`
+    if (/\.(js|ts)$/.test(name)) return `// Helpers. Use them in ${app} with:  ${use}\n\nexport function greet(name${name.endsWith('.ts') ? ': string' : ''}) {\n  return \`Hello, \${name}!\`\n}\n`
+  }
+  if (lang === 'notebook' && name.endsWith('.py') && name !== '__init__.py') {
+    return `"""Helpers for the notebook. Use them in a cell with:  ${use}\n(edited it? Restart the kernel, or importlib.reload the module, to load the new version)"""\n\n\ndef greet(name: str) -> str:\n    return f"Hello, {name}!"\n`
+  }
   if (name === '__init__.py') {
     const pkg = dirName(path).replace(/\//g, '.')
     return `"""The ${pkg} package. Code here runs on  import ${pkg};  names defined here can be imported with  from ${pkg} import …"""\n`
@@ -130,15 +184,19 @@ export function fileLang(tabLang, name) {
   if (/\.py$/.test(name)) return 'python'
   if (/\.m?js$/.test(name)) return 'javascript'
   if (/\.ts$/.test(name)) return 'typescript'
+  if (/\.jsx$/.test(name)) return 'jsx'
+  if (/\.tsx$/.test(name)) return 'tsx'
+  if (/\.css$/.test(name)) return 'css'
+  if (/\.html?$/.test(name)) return 'html'
   if (/\.sh$/.test(name)) return 'bash'
-  return name.includes('.') ? 'text' : tabLang
+  return name.includes('.') || tabLang === 'git' || tabLang === 'notebook' ? 'text' : tabLang
 }
 
 /** Saved / shared / handed-off state → [{name, content}] with the main file first. */
-export function normaliseFiles(mainName, code, extra) {
+export function normaliseFiles(mainName, code, extra, limit = MAX_EXTRA_FILES) {
   const out = [{ name: mainName, content: code ?? '' }]
   for (const f of Array.isArray(extra) ? extra : []) {
-    if (out.length > MAX_EXTRA_FILES) break
+    if (out.length > limit) break
     if (f && typeof f.name === 'string' && f.name !== mainName && !out.some((x) => x.name === f.name)) out.push({ name: f.name, content: String(f.content ?? '') })
   }
   return out

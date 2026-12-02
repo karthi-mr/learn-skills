@@ -23,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 from ..config import get_settings
@@ -32,213 +33,9 @@ from .service import SAMPLE_DATA, SANDBOX, SubmissionError, _cleanup, _new_tmp, 
 
 settings = get_settings()
 
-# Runs inside the sandbox: one long-lived interpreter, one namespace.
-KERNEL = r'''
-import ast, base64, contextlib, io, json, os, sys, threading, traceback, types, warnings, _thread, queue
-warnings.filterwarnings("ignore")
-MARK = sys.argv[1]
-MAX = %(max)d
-# answers go to a private copy of stdout; the real fds 1 and 2 point at /dev/null so that output from
-# subprocesses can't get mixed into the protocol
-_reply = os.fdopen(os.dup(1), "w", encoding="utf-8")
-_null = os.open(os.devnull, os.O_WRONLY)
-os.dup2(_null, 1); os.dup2(_null, 2)
-sys.stdout = io.StringIO(); sys.stderr = io.StringIO()
-
-try:
-    import numpy as _np
-    _np.set_printoptions(linewidth=100, threshold=200, edgeitems=4)
-except Exception:
-    pass
-try:
-    import pandas as _pd
-    _pd.set_option("display.max_rows", 20)
-    _pd.set_option("display.max_columns", 12)
-    _pd.set_option("display.width", 110)
-except Exception:
-    pass
-
-ns = {"__name__": "__main__"}
-requests = queue.Queue()
-state = {"busy": False}
-execution = [0]
-
-def _reader():
-    for line in sys.stdin:
-        try:
-            msg = json.loads(line)
-        except Exception:
-            continue
-        if msg.get("op") == "interrupt":
-            if state["busy"]:
-                _thread.interrupt_main()
-        else:
-            requests.put(msg)
-    requests.put(None)
-
-threading.Thread(target=_reader, daemon=True).start()
-
-def _send(obj):
-    _reply.write(MARK + json.dumps(obj) + "\n")
-    _reply.flush()
-
-def _figures():
-    plt = sys.modules.get("matplotlib.pyplot")
-    if plt is None:
-        return []
-    images = []
-    try:
-        for num in plt.get_fignums()[:4]:
-            fig = plt.figure(num)
-            buf = io.BytesIO()
-            fig.savefig(buf, format="png", dpi=90, bbox_inches="tight", facecolor="white")
-            images.append(base64.b64encode(buf.getvalue()).decode("ascii"))
-    except Exception:
-        pass
-    finally:
-        try:
-            plt.close("all")
-        except Exception:
-            pass
-    return images
-
-def _short_tb(exc, filename):
-    if isinstance(exc, KeyboardInterrupt):
-        return "KeyboardInterrupt: the run was stopped"
-    frames = [f for f in traceback.extract_tb(exc.__traceback__) if f.filename == filename]
-    where = f" (line {frames[-1].lineno})" if frames else ""
-    return f"{type(exc).__name__}{where}: {exc}"
-
-def _is_plot(v):
-    mod = type(v).__module__
-    return mod.startswith(("matplotlib", "seaborn")) or (
-        isinstance(v, (list, tuple)) and len(v) > 0 and all(type(x).__module__.startswith("matplotlib") for x in v))
-
-def _run_cell(cell):
-    execution[0] += 1
-    rec = {"id": cell.get("id"), "stdout": "", "display": None, "error": None, "images": [], "count": execution[0]}
-    buf = io.StringIO()
-    fname = f"<cell {execution[0]}>"
-    t0 = __import__("time").perf_counter()
-    try:
-        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-            tree = ast.parse(cell.get("code") or "", filename=fname)
-            last = None
-            if tree.body and isinstance(tree.body[-1], ast.Expr):
-                last = ast.Expression(tree.body.pop().value)
-            state["busy"] = True
-            try:
-                exec(compile(tree, fname, "exec"), ns)
-                value = eval(compile(last, fname, "eval"), ns) if last is not None else None
-            finally:
-                state["busy"] = False
-            if value is not None and _is_plot(value):
-                value = None
-            if value is not None:
-                is_np_scalar = type(value).__module__ == "numpy" and getattr(value, "shape", None) == ()
-                rec["display"] = (str(value) if is_np_scalar else repr(value))[:MAX]
-                ns["_"] = value
-    except BaseException as exc:
-        state["busy"] = False
-        rec["error"] = _short_tb(exc, fname)[:2000]
-        rec["interrupted"] = isinstance(exc, KeyboardInterrupt)
-    rec["ms"] = round((__import__("time").perf_counter() - t0) * 1000)
-    rec["stdout"] = buf.getvalue()[-MAX:]
-    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        rec["images"] = _figures()
-    return rec
-
-HIDDEN = {"In", "Out", "exit", "quit", "get_ipython"}
-
-def _summary(v):
-    t = type(v)
-    kind = t.__name__
-    mod = t.__module__
-    size = ""
-    try:
-        if mod.startswith("pandas") and kind == "DataFrame":
-            size = f"{v.shape[0]:,} × {v.shape[1]}"
-        elif mod.startswith("pandas") and kind == "Series":
-            size = f"{len(v):,} · {v.dtype}"
-        elif mod.startswith("numpy") and hasattr(v, "shape") and getattr(v, "shape", ()) != ():
-            size = " × ".join(str(n) for n in v.shape) + f" · {v.dtype}"
-        elif isinstance(v, (list, tuple, dict, set, frozenset, str, bytes)):
-            size = f"{len(v):,}"
-    except Exception:
-        pass
-    if isinstance(v, types.FunctionType):
-        kind = "function"
-        value = f"{v.__name__}(…)"
-    elif isinstance(v, type):
-        kind = "class"
-        value = v.__name__
-    else:
-        try:
-            with contextlib.redirect_stdout(io.StringIO()):
-                value = repr(v) if not (mod.startswith("pandas") and kind == "DataFrame") else ", ".join(map(str, list(v.columns)[:8]))
-        except Exception as exc:
-            value = f"<repr failed: {type(exc).__name__}>"
-    value = " ".join(value.split())
-    return {"type": kind, "size": size, "value": value[:120]}
-
-def _vars():
-    out = []
-    for name, v in list(ns.items()):
-        if name.startswith("_") or name in HIDDEN or isinstance(v, types.ModuleType):
-            continue
-        out.append({"name": name, **_summary(v)})
-        if len(out) >= 200:
-            break
-    return out
-
-def _inspect(name):
-    if name not in ns:
-        return {"error": f"There's no variable called {name} any more — run the notebook again."}
-    v = ns[name]
-    s = _summary(v)
-    try:
-        with contextlib.redirect_stdout(io.StringIO()):
-            mod, kind = type(v).__module__, type(v).__name__
-            if mod.startswith("pandas") and kind == "DataFrame":
-                dtypes = "\n".join(f"  {c}: {t}" for c, t in list(v.dtypes.astype(str).items())[:40])
-                text = v.head(15).to_string() + f"\n\n{v.shape[0]:,} rows × {v.shape[1]} columns\n\nColumns:\n{dtypes}"
-            elif mod.startswith("pandas") and kind == "Series":
-                text = v.head(20).to_string() + f"\n\nlength {len(v):,} · dtype {v.dtype}"
-            else:
-                text = repr(v)
-    except Exception as exc:
-        text = f"Couldn't show it: {type(exc).__name__}: {exc}"
-    return {"name": name, **s, "text": text[:8000]}
-
-_send({"ready": True})
-while True:
-    msg = requests.get()
-    if msg is None:
-        break
-    try:
-        op = msg.get("op")
-        if op == "run":
-            results = []
-            stop = False
-            for cell in msg.get("cells", []):
-                if stop:
-                    results.append({"id": cell.get("id"), "stdout": "", "display": None, "images": [], "skipped": True,
-                                    "error": "Not run — a cell above was stopped."})
-                    continue
-                rec = _run_cell(cell)
-                results.append(rec)
-                if rec.get("interrupted"):
-                    stop = True
-            _send({"cells": results, "vars": _vars()})
-        elif op == "vars":
-            _send({"vars": _vars()})
-        elif op == "inspect":
-            _send(_inspect(str(msg.get("name", ""))))
-        else:
-            _send({"error": "unknown request"})
-    except KeyboardInterrupt:
-        _send({"error": "interrupted"})
-'''
+# Runs inside the sandbox: one long-lived interpreter, one namespace (kernel_runtime.py — copied in as .kernel.py).
+KERNEL = (Path(__file__).parent / "kernel_runtime.py").read_text(encoding="utf-8")
+MAX_SYNC_BYTES = 1_500_000          # the notebook's files sent with a run
 
 
 class KernelDead(Exception):
@@ -266,14 +63,14 @@ class Kernel:
         self.marker = "\x1e" + secrets.token_hex(12) + "\x1f"
         self.tmp = _new_tmp("kn_")
         copy_tree(SAMPLE_DATA, self.tmp / "data")
-        (self.tmp / "kernel.py").write_text(KERNEL % {"max": MAX_OUTPUT}, encoding="utf-8")
+        (self.tmp / ".kernel.py").write_text(KERNEL, encoding="utf-8")
         env = _sandbox_env(self.tmp)
         env.update({"MPLBACKEND": "Agg", "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"})
         if MPL_CACHE.is_dir():
             shutil.copytree(MPL_CACHE, self.tmp / ".mplconfig")
             env["MPLCONFIGDIR"] = str(self.tmp / ".mplconfig")
         self.proc = subprocess.Popen(
-            _sandboxed([sys.executable, "-I", "kernel.py", self.marker], settings.notebook_kernel_lifetime_seconds),
+            _sandboxed([sys.executable, "-I", ".kernel.py", self.marker, str(MAX_OUTPUT)], settings.notebook_kernel_lifetime_seconds),
             cwd=self.tmp, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             text=True, encoding="utf-8", bufsize=1, start_new_session=True,
         )
@@ -432,8 +229,12 @@ class KernelManager:
         self._start_reaper()
         return kn
 
-    def run(self, user_id: int, nb: str, kernel_id: str | None, setup: list[dict[str, Any]], cells: list[dict[str, Any]]) -> dict[str, Any]:
+    def run(self, user_id: int, nb: str, kernel_id: str | None, setup: list[dict[str, Any]], cells: list[dict[str, Any]],
+            files: list[dict[str, Any]] | None = None, dirs: list[str] | None = None) -> dict[str, Any]:
+        """Run `cells` (after replaying `setup` on a new kernel). `files` / `dirs` — the notebook's files, when the
+        browser sends them — are written into the kernel's folder first; the reply lists the folder back."""
         started = time.perf_counter()
+        sync = {"files": files or [], "dirs": dirs or []} if files is not None else {}
         kn = self.get(user_id, nb)
         fresh = kn is None or (kernel_id is not None and kn.id != kernel_id)
         if fresh:
@@ -444,20 +245,27 @@ class KernelManager:
         try:
             setup_errors = 0
             if fresh and setup:
-                reply, timed_out = kn.request({"op": "run", "cells": setup}, TIMEOUT)
+                reply, timed_out = kn.request({"op": "run", "cells": setup, "list": False, **sync}, TIMEOUT)
                 setup_errors = sum(1 for c in reply.get("cells", []) if c.get("error"))
                 if timed_out:
                     return {"kernel_id": kn.id, "fresh": True, "setup_errors": setup_errors, "vars": reply.get("vars", []),
                             "ms": round((time.perf_counter() - started) * 1000),
                             "cells": [_not_run(c, f"⏱️ The cells above took more than {TIMEOUT} s to replay, so this one didn't run.") for c in cells]}
-            reply, timed_out = kn.request({"op": "run", "cells": cells}, TIMEOUT)
+            reply, timed_out = kn.request({"op": "run", "cells": cells, **sync}, TIMEOUT)
             out = reply.get("cells", [])
             if timed_out:
                 for c in out:
                     if c.get("interrupted"):
                         c["error"] = f"⏱️ Stopped after {TIMEOUT} seconds (an infinite loop, or a very slow cell?) — your variables are kept."
-            return {"kernel_id": kn.id, "fresh": fresh, "setup_errors": setup_errors, "cells": out, "vars": reply.get("vars", []),
-                    "ms": round((time.perf_counter() - started) * 1000)}
+                        for o in c.get("outputs", []):
+                            if o.get("type") == "error":
+                                o["traceback"] = c["error"]
+            result = {"kernel_id": kn.id, "fresh": fresh, "setup_errors": setup_errors, "cells": out, "vars": reply.get("vars", []),
+                      "ms": round((time.perf_counter() - started) * 1000)}
+            for key in ("files", "dirs", "truncated", "file_problems"):
+                if key in reply:
+                    result[key] = reply[key]
+            return result
         except KernelDead:
             self.shutdown(user_id, nb)
             return {"kernel_id": None, "fresh": fresh, "setup_errors": 0, "vars": [], "died": True,
@@ -485,6 +293,21 @@ class KernelManager:
         except KernelDead:
             self.shutdown(user_id, nb)
             return {"error": "The kernel has stopped — run a cell to start it again."}
+        finally:
+            kn.lock.release()
+
+    def ask(self, user_id: int, nb: str, msg: dict[str, Any], timeout: float = 5) -> dict[str, Any] | None:
+        """A quick question for an idle kernel (Tab completion, Shift+Tab help) → its answer, or None when there's no
+        kernel or it's busy running (the editor then just shows nothing)."""
+        kn = self.get(user_id, nb)
+        if kn is None or kn.busy or not kn.lock.acquire(timeout=0.3):
+            return None
+        try:
+            reply, timed_out = kn.request(msg, timeout)
+            return None if timed_out else reply
+        except KernelDead:
+            self.shutdown(user_id, nb)
+            return None
         finally:
             kn.lock.release()
 

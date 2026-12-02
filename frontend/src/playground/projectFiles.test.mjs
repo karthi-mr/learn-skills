@@ -66,3 +66,32 @@ test('folders: names, trees, moves', async () => {
   assert.match(starterContent('typescript', 'lib/math.ts'), /from '\.\/lib\/math'/)
   assert.match(starterContent('bash', 'lib/greet.sh'), /source \.\/lib\/greet\.sh/)
 })
+
+test('React, notebook and git files', async () => {
+  const { componentName, maxFiles } = await import('./projectFiles.js')
+  // React: components, helpers and CSS next to App.jsx
+  assert.equal(fileNameProblem('jsx', 'components/Button.jsx', ['App.jsx']), '')
+  assert.equal(fileNameProblem('jsx', 'styles.css', ['App.jsx']), '')
+  assert.match(fileNameProblem('jsx', 'App.tsx', ['App.jsx']), /used by the runner/)
+  assert.match(fileNameProblem('jsx', 'notes.py', []), /end in/)
+  assert.equal(componentName('components/todo-item.jsx'), 'TodoItem')
+  assert.equal(nextFileName('jsx', ['App.jsx'], 'components'), 'components/Button.jsx')
+  assert.match(starterContent('jsx', 'components/Card.jsx'), /export default function Card/)
+  assert.match(starterContent('jsx', 'components/Card.jsx'), /import Card from '\.\/components\/Card'/)
+  assert.match(starterContent('jsx', 'styles.css'), /import '\.\/styles\.css'/)
+  assert.equal(fileLang('jsx', 'a/B.tsx'), 'tsx')
+  assert.equal(fileLang('jsx', 'styles.css'), 'css')
+  // the notebook: Python rules, data/ is the read-only samples
+  assert.equal(fileNameProblem('notebook', 'helpers.py', []), '')
+  assert.match(fileNameProblem('notebook', 'data/mine.csv', []), /sample datasets/)
+  assert.match(fileNameProblem('notebook', 'random.py', []), /hide Python/)
+  assert.equal(maxFiles('notebook'), 30)
+  // git: any plain name git takes
+  assert.equal(fileNameProblem('git', '.gitignore', []), '')
+  assert.equal(fileNameProblem('git', 'README', []), '')
+  assert.equal(fileNameProblem('git', 'docs/guide.v2.md', []), '')
+  assert.match(fileNameProblem('git', '.git/config', []), /special folder/)
+  assert.match(fileNameProblem('git', 'my file.txt', []), /no spaces/)
+  assert.equal(maxFiles('git'), 60)
+  assert.equal(fileLang('git', 'Makefile'), 'text')
+})

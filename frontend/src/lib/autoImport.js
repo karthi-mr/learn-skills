@@ -235,6 +235,7 @@ export function addJsImport(code, entry) {
 }
 
 // ---------------------------------------------------------------- the Playground's own files (folders too)
+const baseOf = (p) => p.split('/').pop().replace(/\.\w+$/, '').replace(/[^\w$]/g, '_')
 const dirOf = (p) => (p && p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '')
 
 /** The Python module a project file is: shapes/area.py → 'shapes.area', shapes/__init__.py → 'shapes'.
@@ -332,7 +333,15 @@ export function projectImportTable(lang, files, current) {
  * python `from shapes.area import square` (or `import shapes.area`), JS `import { add } from './lib/math.js'`,
  * bash `source ./lib/greet.sh`. `name` = one exported name (optional). */
 export function importLineFor(lang, current, path, name = null) {
-  if (lang === 'python') {
+  if (lang === 'jsx' || lang === 'tsx') {                        // the React tab: esbuild finds the file without its extension
+    if (path.endsWith('.css')) return `import '${jsSpecifier('javascript', current, path)}'`
+    if (path.endsWith('.json')) return `import ${baseOf(path)} from '${jsSpecifier('javascript', current, path)}'`
+    if (!/\.(jsx|tsx|js|ts)$/.test(path)) return null
+    const spec = jsSpecifier('javascript', current, path).replace(/\.(jsx|tsx|js|ts)$/, '')
+    if (name?.startsWith('default:')) return `import ${name.slice(8)} from '${spec}'`
+    return name ? `import { ${name} } from '${spec}'` : `import * as ${baseOf(path)} from '${spec}'`
+  }
+  if (lang === 'python' || lang === 'notebook') {
     const mod = pythonModuleOf(path)
     if (!mod) return null
     return name ? `from ${mod} import ${name}` : `import ${mod}`
@@ -353,7 +362,16 @@ export function importLineFor(lang, current, path, name = null) {
 /** The names a project file exports (functions, classes, values) for the explorer's import menu. */
 export function fileExports(lang, file) {
   if (!file) return []
-  if (lang === 'python') return file.name.endsWith('.py') ? pythonExports(file.content) : []
+  if (lang === 'jsx' || lang === 'tsx') {
+    if (!/\.(jsx|tsx|js|ts)$/.test(file.name)) return []
+    const code = String(file.content || '')
+    const d = /^\s*export\s+default\s+(?:async\s+)?(?:function\*?|class)\s+([A-Za-z_$][\w$]*)/m.exec(code) || /^\s*export\s+default\s+([A-Za-z_$][\w$]*)\s*;?\s*$/m.exec(code)
+    const named = jsExports(code)
+    const fallback = file.name.split('/').pop().replace(/\.\w+$/, '').replace(/[^\w$]/g, '_')
+    const hasDefault = d || /^\s*export\s+default\b/m.test(code)
+    return [...(hasDefault ? [{ name: `default:${d ? d[1] : fallback}`, kind: 'default export' }] : []), ...named]
+  }
+  if (lang === 'python' || lang === 'notebook') return file.name.endsWith('.py') ? pythonExports(file.content) : []
   if (lang === 'javascript' || lang === 'typescript') return /\.(m?js|ts)$/.test(file.name) ? jsExports(file.content) : []
   if (lang === 'bash') return [...String(file.content || '').matchAll(/^(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\)\s*\{?/gm)].map((m) => ({ name: m[1], kind: 'function' }))
   return []

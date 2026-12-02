@@ -76,3 +76,11 @@ test('run problems and output links know files in folders', async () => {
   assert.deepEqual(outputLinks('bash', '/tmp/r/main.sh: line 6: nope', ['script.sh']).map((l) => [l.file, l.line]), [['script.sh', 6]])
   assert.equal(nodeRunProblems('file:///tmp/x/lib/math.js:3\n  oops\nReferenceError: oops is not defined', 'lib/math.js')[0].line, 3)
 })
+
+test('esbuild errors in any file of the React tab', async () => {
+  const { esbuildProblemCounts } = await import('./problems.js')
+  const text = '✘ [ERROR] Expected ";" but found "x"\n\n    components/Card.jsx:3:9:\n      3 │ let a b\n\n✘ [ERROR] Unexpected "}"\n\n    App.jsx:7:0:\n'
+  assert.deepEqual(esbuildProblems(text).map((p) => p.line), [7])
+  assert.deepEqual(esbuildProblems(text, 'components/Card.jsx').map((p) => [p.line, p.col]), [[3, 10]])
+  assert.deepEqual(esbuildProblemCounts(text), { 'components/Card.jsx': 1, 'App.jsx': 1 })
+})

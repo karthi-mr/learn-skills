@@ -53,3 +53,19 @@ def test_limits(db):
 def test_notebooks_are_part_of_export_and_account_deletion():
     from app.routers.auth import USER_TABLES
     assert PlaygroundNotebook in USER_TABLES
+
+
+def test_files_are_saved_with_the_notebook(db):
+    a = _user(db, 7)
+    files = {"files": [{"path": "helpers.py", "content": "X = 1\n"}, {"path": "img/logo.png", "content": "iVBORw0KGgo=", "encoding": "base64"}],
+             "dirs": ["empty", "data"]}
+    made = nbs.create(db, a, "With files", CELLS, files)
+    assert made["files"]["files"][0] == {"path": "helpers.py", "content": "X = 1\n", "encoding": "utf-8"}
+    assert made["files"]["dirs"] == ["empty"]                     # data/ is the read-only sample datasets
+    assert nbs.duplicate(db, a, made["id"])["files"] == made["files"]
+    assert nbs.update(db, a, made["id"], files={"files": [], "dirs": []})["file_count"] == 0
+    for bad in ({"files": [{"path": "../x.py", "content": ""}]}, {"files": [{"path": "data/x.csv", "content": ""}]},
+                {"files": [{"path": "a.bin", "content": "%%%", "encoding": "base64"}]},
+                {"files": [{"path": "big.txt", "content": "x" * 1_600_000}]}):
+        with pytest.raises(nbs.NotebookError):
+            nbs.update(db, a, made["id"], files=bad)

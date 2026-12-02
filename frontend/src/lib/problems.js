@@ -52,12 +52,25 @@ export function bashRunProblems(stderr, file = 'main.sh') {
 /** TypeScript type errors from tsc ({line, col, code, message}). */
 export const tsTypeProblems = (errors) => (errors || []).map((e) => ({ line: e.line, col: e.col, severity: 'error', message: e.message, source: 'TypeScript', code: e.code }))
 
-/** esbuild ("✘ [ERROR] message … App.jsx:2:22:") → problems (React compile errors). */
-export function esbuildProblems(text) {
+/** esbuild ("✘ [ERROR] message … App.jsx:2:22:", "components/Card.jsx:4:9:") → problems (React compile errors) in
+ * `file` (null: App.jsx / App.tsx). */
+export function esbuildProblems(text, file = null) {
   if (!text) return []
   const out = []
-  for (const m of text.matchAll(/\[ERROR\] ([^\n]+)\n\s*\n\s*App\.(?:jsx|tsx):(\d+):(\d+):/g)) {
-    out.push({ line: Number(m[2]), col: Number(m[3]) + 1, severity: 'error', message: m[1].trim(), source: 'esbuild' })
+  for (const m of text.matchAll(/\[ERROR\] ([^\n]+)\n\s*\n\s*([\w./-]+\.(?:jsx|tsx|js|ts|css|json)):(\d+):(\d+):/g)) {
+    const at = m[2].replace(/^\.\//, '')
+    if (file ? at !== file : !/^App\.(jsx|tsx)$/.test(at)) continue
+    out.push({ line: Number(m[3]), col: Number(m[4]) + 1, severity: 'error', message: m[1].trim(), source: 'esbuild' })
+  }
+  return out
+}
+
+/** How many esbuild errors each file has → { 'components/Card.jsx': 1, … }. */
+export function esbuildProblemCounts(text) {
+  const out = {}
+  for (const m of (text || '').matchAll(/\[ERROR\] [^\n]+\n\s*\n\s*([\w./-]+\.(?:jsx|tsx|js|ts|css|json)):\d+:\d+:/g)) {
+    const at = m[1].replace(/^\.\//, '')
+    out[at] = (out[at] || 0) + 1
   }
   return out
 }

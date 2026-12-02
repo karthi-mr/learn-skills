@@ -22,6 +22,23 @@ import ast, json, sys, warnings
 mode = sys.argv[1] if len(sys.argv) > 1 else "full"
 code = sys.stdin.read()
 out = []
+if mode == "syntax":
+    # notebook cells: IPython syntax (%magic, !cmd, x = !cmd, obj?) is fine there — the kernel turns it into Python.
+    # Replace those lines with plain statements of the same indent so line numbers stay put; a %%cell magic's body
+    # isn't Python at all.
+    import re
+    if code.lstrip().startswith("%%"):
+        print("[]"); sys.exit(0)
+    def _plain(line):
+        body = line.lstrip()
+        pad = line[:len(line) - len(body)]
+        if body.startswith(("%", "!")) or re.match(r"[\w.]+\?{1,2}\s*$", body):
+            return pad + "pass"
+        m = re.match(r"([\w.,\s\[\]()*]+?)\s*=\s*[%!]", body)
+        if m:
+            return pad + m.group(1) + " = None"
+        return line
+    code = "\n".join(_plain(x) for x in code.split("\n"))
 def add(line, col, end_line, end_col, severity, message, source, code_=""):
     out.append({"line": max(1, int(line or 1)), "col": max(0, int(col or 0)), "end_line": max(1, int(end_line or line or 1)),
                 "end_col": max(1, int(end_col or 0)), "severity": severity, "message": message, "source": source, "code": code_})

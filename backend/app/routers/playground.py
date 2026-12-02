@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from .. import react_preview, saved_notebooks, snippets, web_runner
 from .. import shares as playground_shares
 from ..grader import gitbox
+from ..grader import kernel as nb_kernel_mod
 from ..grader import notebook as nb_runner
 from ..grader.kernel import kernels as nb_kernels
 from ..grader.lint import FormatError, format_code, lint_bash, lint_python
@@ -207,6 +208,7 @@ def my_playground_shares(db: DB, user: CurrentUser) -> dict[str, Any]:
 class SavedNotebookIn(BaseModel):
     title: str | None = Field(default=None, max_length=120)
     cells: list[dict[str, Any]] | None = Field(default=None, max_length=201)
+    files: dict[str, Any] | None = None           # {"files": [{path, content, encoding}], "dirs": [...]}
 
 
 def _notebook_error(e: saved_notebooks.NotebookError) -> HTTPException:
@@ -223,7 +225,7 @@ def list_saved_notebooks(db: DB, user: CurrentUser) -> dict[str, Any]:
 def create_saved_notebook(body: SavedNotebookIn, db: DB, user: CurrentUser) -> dict[str, Any]:
     limiter.hit(f"nb-save:{user.id}", 60, 3600, "You've saved 60 notebooks in the last hour")
     try:
-        return saved_notebooks.create(db, user, body.title, body.cells or [])
+        return saved_notebooks.create(db, user, body.title, body.cells or [], body.files)
     except saved_notebooks.NotebookError as e:
         raise _notebook_error(e) from e
 
@@ -241,7 +243,7 @@ def update_saved_notebook(nb_id: int, body: SavedNotebookIn, db: DB, user: Curre
     """Rename and/or save the cells (the Playground autosaves a moment after you stop typing)."""
     limiter.hit(f"nb-autosave:{user.id}", 600, 3600)
     try:
-        found = saved_notebooks.update(db, user, nb_id, body.title, body.cells)
+        found = saved_notebooks.update(db, user, nb_id, body.title, body.cells, body.files)
     except saved_notebooks.NotebookError as e:
         raise _notebook_error(e) from e
     if found is None:
@@ -353,15 +355,33 @@ def notebook_playground(body: ScratchNotebookIn, user: CurrentUser) -> dict[str,
     return nb_runner.execute(cells, sample_data=True)
 
 
+class NotebookFile(BaseModel):
+    """A file of the notebook's working folder (helpers.py, data you uploaded…) — kept in the browser and the
+    saved notebook, written into the kernel's folder before each run. `keep`: it's there already (a file a cell
+    made that the browser only lists)."""
+    path: str = Field(min_length=1, max_length=200)
+    content: str | None = Field(default=None, max_length=700_000)
+    encoding: Literal["utf-8", "base64"] = "utf-8"
+    keep: bool = False
+
+
 class KernelRunIn(BaseModel):
     nb: str = Field(min_length=1, max_length=40)
     kernel_id: str | None = Field(default=None, max_length=40)
     setup: list[ScratchCell] = Field(default_factory=list, max_length=60)   # replayed quietly if the kernel is new
     cells: list[ScratchCell] = Field(min_length=1, max_length=60)
+    files: list[NotebookFile] | None = Field(default=None, max_length=300)
+    dirs: list[str] = Field(default_factory=list, max_length=100)
+
 
 
 class KernelIn(BaseModel):
     nb: str = Field(min_length=1, max_length=40)
+
+
+class KernelAskIn(KernelIn):
+    code: str = Field(max_length=20_000)
+    pos: int = Field(ge=0, le=20_000)
 
 
 class KernelInspectIn(KernelIn):
@@ -375,10 +395,32 @@ def kernel_run(body: KernelRunIn, user: CurrentUser) -> dict[str, Any]:
     limiter.hit(f"notebook:{user.id}", 40, 60, "You've run notebook cells 40 times in the last minute")
     if sum(len(c.code) for c in [*body.setup, *body.cells]) > 100_000:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "The notebook is too large to run (100 000 characters max).")
+    files = None
+    if body.files is not None:
+        files = [f.model_dump() for f in body.files]
+        if sum(len(f["content"] or "") for f in files) > nb_kernel_mod.MAX_SYNC_BYTES:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "The notebook's files are too large to run (1.5 MB in all) — delete a big one.")
     try:
-        return nb_kernels.run(user.id, body.nb, body.kernel_id, [c.model_dump() for c in body.setup], [c.model_dump() for c in body.cells])
+        return nb_kernels.run(user.id, body.nb, body.kernel_id, [c.model_dump() for c in body.setup], [c.model_dump() for c in body.cells],
+                              files, [d[:200] for d in body.dirs])
     except SubmissionError as e:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
+
+
+@router.post("/playground/kernel/complete")
+def kernel_complete(body: KernelAskIn, user: CurrentUser) -> dict[str, Any]:
+    """Tab completion from the live kernel: the variables, their attributes, a DataFrame's columns, file names."""
+    limiter.hit(f"nb-ask:{user.id}", 400, 60, "Too many suggestions asked for in a minute")
+    reply = nb_kernels.ask(user.id, body.nb, {"op": "complete", "code": body.code, "pos": body.pos})
+    return {"result": (reply or {}).get("result")}
+
+
+@router.post("/playground/kernel/doc")
+def kernel_doc(body: KernelAskIn, user: CurrentUser) -> dict[str, Any]:
+    """Shift+Tab help from the live kernel: the signature and docstring of the name at the cursor."""
+    limiter.hit(f"nb-ask:{user.id}", 400, 60, "Too many lookups in a minute")
+    reply = nb_kernels.ask(user.id, body.nb, {"op": "doc", "code": body.code, "pos": body.pos})
+    return reply or {"error": "Run a cell first — help comes from the running kernel."}
 
 
 @router.post("/playground/kernel/interrupt")
@@ -446,6 +488,7 @@ def javascript_playground(body: JavaScriptRunIn, user: CurrentUser) -> dict[str,
 class ReactRunIn(BaseModel):
     code: str = Field(max_length=30_000)
     lang: Literal["jsx", "tsx"] = "jsx"
+    files: list[ProjectFile] = Field(default_factory=list, max_length=20, description="The React tab's other files")
 
 
 @router.post("/playground/react")
@@ -453,10 +496,13 @@ def react_playground(body: ReactRunIn, user: CurrentUser) -> dict[str, Any]:
     """Compile a ```jsx-run lesson snippet or the Playground's React tab; the browser shows it via /api/preview/<id>
     in a sandboxed iframe."""
     limiter.hit(f"react:{user.id}", 60, 60, "The React preview has rebuilt 60 times in the last minute")            # the Playground auto-runs while you type
-    result = compile_react(body.code, body.lang)
+    try:
+        result = compile_react(body.code, body.lang, [f.model_dump() for f in body.files])
+    except ProjectFileError as e:
+        raise _bad_file(e) from e
     if not result["ok"]:
         return {"ok": False, "error": result["error"]}
-    return {"ok": True, "preview_id": react_preview.save(result["js"]), "bytes": len(result["js"])}
+    return {"ok": True, "preview_id": react_preview.save(result["js"], result.get("css", "")), "bytes": len(result["js"])}
 
 
 @router.get("/preview/web-runner", include_in_schema=False)

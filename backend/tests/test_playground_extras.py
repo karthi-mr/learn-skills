@@ -86,9 +86,29 @@ def _react_kit_ready():
 @pytest.mark.parametrize("example", json.loads(REACT_EXAMPLES.read_text()) if REACT_EXAMPLES.exists() else [], ids=lambda e: e["id"])
 def test_react_examples_compile(example):
     from app.grader.service import compile_react
-    out = compile_react(example["code"], example["lang"])
+    out = compile_react(example["code"], example["lang"], example.get("files"))
     assert out["ok"], out.get("error")
     assert "createRoot" in out["js"] or "hydrateRoot" in out["js"] or len(out["js"]) > 10_000
+    if example.get("files"):
+        assert ".card" in out["css"]                       # the CSS App.jsx imports comes back for the page
+
+
+@pytest.mark.skipif(not _react_kit_ready(), reason="React toolkit lives in the Docker image")
+def test_react_files_errors_point_at_their_file_and_bad_names_are_refused():
+    from app.grader.service import ProjectFileError, compile_react
+    out = compile_react("import Card from './components/Card'\nexport default () => <Card />", "jsx",
+                        [{"name": "components/Card.jsx", "content": "export default function Card() { return <div>{ }</div }"}])
+    assert not out["ok"] and "components/Card.jsx:1:" in out["error"]
+    for name in ("App.jsx", "node_modules/x.js", "../x.jsx", "a.py"):
+        with pytest.raises(ProjectFileError):
+            compile_react("export default () => null", "jsx", [{"name": name, "content": ""}])
+
+
+def test_react_preview_page_carries_the_css_but_cannot_break_out_of_it():
+    from app import react_preview
+    pid = react_preview.save("console.log(1)", "body{color:red}</STYLE><script>alert(1)</script>")
+    page = react_preview.load(pid)[0]
+    assert "body{color:red}<\\/STYLE>" in page and page.count("</style>") == 2
 
 
 def test_react_preview_policy_allows_submit_events_but_not_submissions():

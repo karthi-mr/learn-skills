@@ -486,28 +486,32 @@ def run_tsc(root: Path, tmp: Path, c: dict) -> tuple[bool, str]:
     return False, out[-2000:]
 
 
-def compile_react(code: str, lang: str = "jsx") -> dict[str, Any]:
+def compile_react(code: str, lang: str = "jsx", files: list[dict[str, str]] | None = None) -> dict[str, Any]:
     """Bundle a lesson snippet (which must `export default` a component) into one browser script.
 
-    Compilation runs esbuild in the sandbox; nothing from the snippet executes on the server.
-    Returns {"ok": True, "js": ...} or {"ok": False, "error": ...}.
+    `files` are the Playground's other files (components/Button.jsx, utils.js, styles.css…), written next to App.jsx
+    so it can import them; CSS they import comes back as `css`. Compilation runs esbuild in the sandbox; nothing from
+    the snippet executes on the server. Returns {"ok": True, "js": ..., "css": ...} or {"ok": False, "error": ...}.
     """
     tmp = _new_tmp("rx_")
     try:
         _link_react_kit(tmp)
         (tmp / f"App.{lang}").write_text(code, encoding="utf-8")
+        write_project_files(tmp, files, pattern=REACT_FILE, reserved=REACT_RESERVED)
         (tmp / "entry.jsx").write_text(REACT_ENTRY.replace("__APP__", f"./App.{lang}"), encoding="utf-8")
         esbuild = settings.react_kit / "node_modules" / "esbuild" / "bin" / "esbuild"
         proc = _run(
             [str(esbuild), str(tmp / "entry.jsx"), "--bundle", "--format=iife", "--jsx=automatic",
-             "--minify", "--target=es2020", "--loader:.js=jsx", "--log-level=error", "--charset=utf8",
+             "--minify", "--target=es2020", "--loader:.js=jsx", "--loader:.md=text", "--loader:.txt=text", "--log-level=error", "--charset=utf8",
              "--define:process.env.NODE_ENV=\"development\"", f"--outfile={tmp / 'out.js'}"],
             cwd=tmp, env=_sandbox_env(tmp), timeout=30,
         )
         if proc.returncode != 0 or not (tmp / "out.js").exists():
             err = re.sub(r"\x1b\[[0-9;]*m", "", proc.stderr or proc.stdout).replace(str(tmp) + "/", "")
             return {"ok": False, "error": err.strip()[-3000:] or "Compilation failed"}
-        return {"ok": True, "js": (tmp / "out.js").read_text(encoding="utf-8")}
+        css = tmp / "out.css"
+        return {"ok": True, "js": (tmp / "out.js").read_text(encoding="utf-8"),
+                "css": css.read_text(encoding="utf-8") if css.is_file() else ""}
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": "Compilation timed out"}
     finally:
@@ -545,20 +549,24 @@ RESERVED_FILES = {"main.py", "main.mjs", "main.ts", "main.sh", "out.mjs", "tscon
                   "page.in.html", "page.html", "node_modules"}
 RESERVED_FOLDERS = {"node_modules", "__pycache__"}
 MAX_PROJECT_FILES = 20
+# the React tab's files: components, helpers, styles and data next to App.jsx / App.tsx
+REACT_FILE = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_\-]{0,40}/){0,3}[A-Za-z_][A-Za-z0-9_\-]{0,40}\.(jsx|tsx|js|ts|css|json|md|txt)$")
+REACT_RESERVED = {"App.jsx", "App.tsx", "entry.jsx", "out.js", "out.css", "package.json", "node_modules"}
 
 
 class ProjectFileError(ValueError):
     """An extra file with a name we won't write (path tricks, the runner's own files…)."""
 
 
-def write_project_files(dest: Path, files: list[dict[str, str]] | None) -> int:
+def write_project_files(dest: Path, files: list[dict[str, str]] | None, pattern: re.Pattern[str] = PROJECT_FILE,
+                        reserved: set[str] = RESERVED_FILES) -> int:
     """Write the extra files into `dest` and return how many there were."""
     files = files or []
     if len(files) > MAX_PROJECT_FILES:
         raise ProjectFileError(f"At most {MAX_PROJECT_FILES} extra files.")
     for f in files:
         name = str(f.get("name", ""))
-        if (not PROJECT_FILE.match(name) or len(name) > 160 or name in RESERVED_FILES
+        if (not pattern.match(name) or len(name) > 160 or name in reserved
                 or any(part in RESERVED_FOLDERS for part in name.split("/")[:-1])):
             raise ProjectFileError(f"“{name}” can't be used as a file name here.")
         target = dest / name

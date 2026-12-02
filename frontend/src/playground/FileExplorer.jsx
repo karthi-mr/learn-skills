@@ -2,30 +2,37 @@
 // and folders you can open and close, new file / new folder (here or inside a folder), rename (F2 or double-click),
 // delete, drag a file onto a folder to move it, and "Import into …" which writes the right import line
 // (`from shapes.area import square`, `import { add } from './lib/math.js'`, `source ./lib/greet.sh`) into the file
-// you're editing.
+// you're editing. The React tab, the notebook's working folder and the Git playground's repository use it too: there
+// `badges` mark files (git status), `readOnly` files can't be changed (the notebook's sample data) and `onUpload`
+// adds files from this computer.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ChevronDown, ChevronRight, ChevronsDownUp, Copy, FileCode2, FileJson, FilePlus2, FileText, Folder, FolderOpen,
-  FolderPlus, Import, Package, Pencil, Play, Trash2, X,
+  FolderPlus, Import, Lock, Package, Pencil, Play, Trash2, Upload, X,
 } from 'lucide-react'
 import { fileExports, importLineFor, pythonModuleOf } from '../lib/autoImport'
 import {
-  MAX_EXTRA_FILES, allFolders, baseName, dirName, fileNameProblem, fileTree, folderNameProblem, joinPath, nextFileName, nextFolderName,
+  allFolders, baseName, dirName, fileNameProblem, fileTree, folderNameProblem, isPythonLike, joinPath, maxFiles, nextFileName, nextFolderName,
 } from './projectFiles'
 
-const CODE_EXT = { python: /\.py$/, javascript: /\.m?js$/, typescript: /\.ts$/, bash: /\.sh$/ }
-const fileIcon = (name) => (/\.json$/.test(name) ? FileJson : /\.(txt|csv|md)$/.test(name) ? FileText : FileCode2)
+const REACT_CODE = /\.(jsx|tsx|js|ts|css)$/
+const CODE_EXT = { python: /\.py$/, notebook: /\.py$/, javascript: /\.m?js$/, typescript: /\.ts$/, bash: /\.sh$/, jsx: REACT_CODE, tsx: REACT_CODE }
+const fileIcon = (name) => (/\.json$/.test(name) ? FileJson : /\.(txt|csv|tsv|md)$/.test(name) || !name.includes('.') ? FileText : FileCode2)
 
 /** The line that reads a data file from the main file (for "Copy path"). */
 function dataLine(lang, path) {
-  if (lang === 'python') return path.endsWith('.json') ? `json.load(open("${path}"))` : `open("${path}").read()`
+  if (lang === 'jsx' || lang === 'tsx') return importLineFor(lang, '', path) || `'./${path}'`
+  if (lang === 'git') return `cat ${path}`
+  if (lang === 'notebook' && /\.(csv|tsv)$/.test(path)) return `pd.read_csv("${path}"${path.endsWith('.tsv') ? ', sep="\\t"' : ''})`
+  if (isPythonLike(lang)) return path.endsWith('.json') ? `json.load(open("${path}"))` : `open("${path}").read()`
   if (lang === 'bash') return `cat ${path}`
   return `readFileSync('${path}', 'utf8')`
 }
 
 export default function FileExplorer({
   lang, files, folders, mainName, current, problemsByFile = {}, onOpen, onCreateFile, onCreateFolder, onRenameFile,
-  onRenameFolder, onDeleteFile, onDeleteFolder, onImport, onHide,
+  onRenameFolder, onDeleteFile, onDeleteFolder, onImport, onHide, limit = maxFiles(lang), badges = {}, readOnly = null,
+  importInto = null, onUpload = null, disabled = false, note = null, title = 'Explorer', after = null,
 }) {
   const [closed, setClosed] = useState(() => new Set())       // folders you closed
   const [edit, setEdit] = useState(null)                       // { kind: 'file'|'folder', parent, from (rename) | null, value, error }
@@ -36,9 +43,13 @@ export default function FileExplorer({
   const box = useRef(null)
   const tree = useMemo(() => fileTree(files, folders, mainName), [files, folders, mainName])
   const names = files.map((f) => f.name)
-  const full = files.length > MAX_EXTRA_FILES
+  const extra = files.length - (mainName && names.includes(mainName) ? 1 : 0)
+  const full = extra >= limit
   const codeExt = CODE_EXT[lang]
-  const currentIsCode = current && codeExt?.test(current)
+  const currentIsCode = Boolean(importInto) || Boolean(current && codeExt?.test(current))
+  const locked = (path) => Boolean(readOnly?.(path))
+  const upload = useRef(null)
+  const [uploadTo, setUploadTo] = useState('')
 
   useEffect(() => { if (!msg) return undefined; const t = setTimeout(() => setMsg(''), 5000); return () => clearTimeout(t) }, [msg])
   useEffect(() => {                                            // the import menu closes on a click elsewhere or Esc
@@ -55,12 +66,13 @@ export default function FileExplorer({
 
   // new file / new folder / rename — an input in the tree where the item goes
   const startNew = (kind, parent = '') => {
-    if (kind === 'file' && full) { setMsg(`A tab can have ${MAX_EXTRA_FILES} files besides ${mainName}.`); return }
+    if (disabled) return
+    if (kind === 'file' && full) { setMsg(mainName ? `A tab can have ${limit} files besides ${mainName}.` : `There can be ${limit} files at most.`); return }
     if (parent) open(parent)
     const value = kind === 'file' ? baseName(nextFileName(lang, names, parent)) : baseName(nextFolderName(lang, files, folders, parent))
     setEdit({ kind, parent, from: null, value, error: '' })
   }
-  const startRename = (kind, path) => setEdit({ kind, parent: dirName(path), from: path, value: baseName(path), error: '' })
+  const startRename = (kind, path) => !disabled && !locked(path) && setEdit({ kind, parent: dirName(path), from: path, value: baseName(path), error: '' })
   const commit = () => {
     if (!edit) return
     const value = edit.value.trim().replace(/^\/+|\/+$/g, '')
@@ -106,7 +118,7 @@ export default function FileExplorer({
   const moveTo = (target) => {
     const from = drag
     setDrag(null); setOver(null)
-    if (from == null || dirName(from) === target) return
+    if (from == null || dirName(from) === target || disabled) return
     const isFolder = !names.includes(from)
     const to = joinPath(target, baseName(from))
     if (isFolder) {
@@ -126,7 +138,7 @@ export default function FileExplorer({
     onDragLeave: (e) => { if (e.currentTarget === e.target && over === target) setOver(null) },
     onDrop: (e) => { e.preventDefault(); e.stopPropagation(); moveTo(target) },
   })
-  const dragProps = (path) => ({
+  const dragProps = (path) => (locked(path) || disabled ? {} : {
     draggable: true,
     onDragStart: (e) => { setDrag(path); e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', path) } catch { /* fine */ } },
     onDragEnd: () => { setDrag(null); setOver(null) },
@@ -138,7 +150,7 @@ export default function FileExplorer({
   }
 
   const rowKeys = (node) => (e) => {
-    if (node.path === mainName) return
+    if (node.path === mainName || locked(node.path) || disabled) return
     if (e.key === 'F2') { e.preventDefault(); startRename(node.type, node.path) }
     else if (e.key === 'Delete' || (e.key === 'Backspace' && (e.metaKey || e.ctrlKey))) { e.preventDefault(); (node.type === 'folder' ? onDeleteFolder : onDeleteFile)(node.path) }
     else if (node.type === 'folder' && e.key === 'ArrowRight') open(node.path)
@@ -148,8 +160,10 @@ export default function FileExplorer({
   const render = (nodes) => nodes.map((node) => {
     if (node.type === 'folder') {
       const isOpen = !closed.has(node.path)
-      const pkg = lang === 'python' && files.some((f) => f.name === `${node.path}/__init__.py`)
+      const pkg = isPythonLike(lang) && files.some((f) => f.name === `${node.path}/__init__.py`)
       const count = files.filter((f) => f.name.startsWith(`${node.path}/`)).reduce((n, f) => n + (problemsByFile[f.name] || 0), 0)
+      const changed = Object.keys(badges).some((p) => p.startsWith(`${node.path}/`))
+      const ro = locked(node.path)
       if (edit?.from === node.path) return <div key={node.path}>{editor(node.depth)}</div>
       return (
         <div key={node.path} className={`fx-group ${over === node.path ? 'drop' : ''}`} {...dropProps(node.path)}>
@@ -160,13 +174,16 @@ export default function FileExplorer({
               {pkg ? <Package size={14} className="fx-ic pkg" /> : isOpen ? <FolderOpen size={14} className="fx-ic" /> : <Folder size={14} className="fx-ic" />}
               <span className="fx-name">{node.name}</span>
               {count > 0 && !isOpen && <span className="fx-count">{count}</span>}
+              {ro && <Lock size={11} className="fx-lock" aria-label="read-only" />}
+              {changed && <span className="fx-dot" title="Has changed files" />}
             </button>
-            <span className="fx-acts">
+            {!ro && !disabled && <span className="fx-acts">
+              {onUpload && <button type="button" onClick={() => { setUploadTo(node.path); upload.current?.click() }} title={`Upload files into ${node.path}/`} aria-label={`Upload into ${node.path}`}><Upload size={12} /></button>}
               <button type="button" onClick={() => startNew('file', node.path)} title={`New file in ${node.path}/`} aria-label={`New file in ${node.path}`}><FilePlus2 size={13} /></button>
               <button type="button" onClick={() => startNew('folder', node.path)} title={`New folder in ${node.path}/`} aria-label={`New folder in ${node.path}`}><FolderPlus size={13} /></button>
               <button type="button" onClick={() => startRename('folder', node.path)} title="Rename (F2)" aria-label={`Rename ${node.path}`}><Pencil size={12} /></button>
               <button type="button" onClick={() => onDeleteFolder(node.path)} title="Delete the folder and its files" aria-label={`Delete ${node.path}`}><Trash2 size={12} /></button>
-            </span>
+            </span>}
           </div>
           {isOpen && (
             <div role="group">
@@ -178,29 +195,34 @@ export default function FileExplorer({
       )
     }
     if (edit?.from === node.path) return <div key={node.path}>{editor(node.depth)}</div>
-    const isMain = node.path === mainName
+    const isMain = Boolean(mainName) && node.path === mainName
     const n = problemsByFile[node.path] || 0
     const Icon = fileIcon(node.name)
-    const isCode = codeExt?.test(node.path)
-    const importable = isCode && !isMain && node.path !== current && currentIsCode && importLineFor(lang, current, node.path)
+    const isCode = Boolean(codeExt?.test(node.path))
+    const importable = isCode && !isMain && node.path !== current && currentIsCode && importLineFor(lang, current || '', node.path)
+    const ro = locked(node.path)
+    const badge = badges[node.path]
+    const fixed = isMain || ro || disabled
     return (
-      <div key={node.path} className={`fx-row fx-file ${current === node.path ? 'on' : ''}`} style={{ '--depth': node.depth }} {...(isMain ? {} : dragProps(node.path))}>
+      <div key={node.path} className={`fx-row fx-file ${current === node.path ? 'on' : ''} ${badge?.tone === 'deleted' ? 'gone' : ''}`} style={{ '--depth': node.depth }} {...(isMain ? {} : dragProps(node.path))}>
         <button type="button" className="fx-main" onClick={() => onOpen(node.path)} onDoubleClick={() => !isMain && startRename('file', node.path)} onKeyDown={rowKeys(node)}
-          aria-current={current === node.path ? 'true' : undefined} title={isMain ? `${node.path} — the file that runs` : `${node.path} — double-click or F2 to rename`}>
+          aria-current={current === node.path ? 'true' : undefined} title={isMain ? `${node.path} — the file that runs` : ro ? `${node.path} — read-only` : `${node.path} — double-click or F2 to rename`}>
           <span className="fx-chev-gap" />
           <Icon size={14} className={`fx-ic ${isCode ? 'code' : ''}`} />
           <span className="fx-name">{node.name}</span>
           {isMain && <span className="fx-tag" title="Run runs this file"><Play size={9} /> runs</span>}
           {n > 0 && <span className="fx-count" title={`${n} error${n === 1 ? '' : 's'}`}>{n}</span>}
+          {ro && <Lock size={11} className="fx-lock" aria-label="read-only" />}
+          {badge && <span className={`fx-badge ${badge.tone || ''}`} title={badge.title || badge.label}>{badge.label}</span>}
         </button>
         {importable && (
-          <button type="button" className={`fx-imp ${menu?.path === node.path ? 'on' : ''}`} onClick={(e) => showMenu(node.path, e)} title={`Import into ${baseName(current)}`}
-            aria-label={`Import ${node.path} into ${current}`} aria-haspopup="menu" aria-expanded={menu?.path === node.path}><Import size={13} /></button>
+          <button type="button" className={`fx-imp ${menu?.path === node.path ? 'on' : ''}`} onClick={(e) => showMenu(node.path, e)} title={`Import into ${importInto || baseName(current || "")}`}
+            aria-label={`Import ${node.path} into ${importInto || current || ""}`} aria-haspopup="menu" aria-expanded={menu?.path === node.path}><Import size={13} /></button>
         )}
         <span className="fx-acts">
-          {!isCode && <button type="button" onClick={(e) => showMenu(node.path, e)} title="How to read this file from your code" aria-label={`Use ${node.path}`}><Copy size={12} /></button>}
-          {!isMain && <button type="button" onClick={() => startRename('file', node.path)} title="Rename (F2)" aria-label={`Rename ${node.path}`}><Pencil size={12} /></button>}
-          {!isMain && <button type="button" onClick={() => onDeleteFile(node.path)} title="Delete the file" aria-label={`Delete ${node.path}`}><Trash2 size={12} /></button>}
+          {!isCode && lang !== 'git' && <button type="button" onClick={(e) => showMenu(node.path, e)} title="How to read this file from your code" aria-label={`Use ${node.path}`}><Copy size={12} /></button>}
+          {!fixed && <button type="button" onClick={() => startRename('file', node.path)} title="Rename (F2)" aria-label={`Rename ${node.path}`}><Pencil size={12} /></button>}
+          {!fixed && <button type="button" onClick={() => onDeleteFile(node.path)} title="Delete the file" aria-label={`Delete ${node.path}`}><Trash2 size={12} /></button>}
         </span>
       </div>
     )
@@ -210,29 +232,32 @@ export default function FileExplorer({
   return (
     <aside className="fx" ref={box} aria-label="Files">
       <div className="fx-head">
-        <span className="fx-title">Explorer</span>
+        <span className="fx-title">{title}</span>
         <span className="grow" />
-        <button type="button" className="fx-hbtn" onClick={() => startNew('file')} title="New file" aria-label="New file" disabled={full}><FilePlus2 size={14} /></button>
-        <button type="button" className="fx-hbtn" onClick={() => startNew('folder')} title={lang === 'python' ? 'New folder (a package you can import from)' : 'New folder'} aria-label="New folder"><FolderPlus size={14} /></button>
+        <button type="button" className="fx-hbtn" onClick={() => startNew('file')} title="New file" aria-label="New file" disabled={full || disabled}><FilePlus2 size={14} /></button>
+        <button type="button" className="fx-hbtn" onClick={() => startNew('folder')} title={isPythonLike(lang) ? 'New folder (a package you can import from)' : 'New folder'} aria-label="New folder" disabled={disabled}><FolderPlus size={14} /></button>
+        {onUpload && <button type="button" className="fx-hbtn" onClick={() => { setUploadTo(''); upload.current?.click() }} title="Upload files from this computer" aria-label="Upload files" disabled={full || disabled}><Upload size={14} /></button>}
         <button type="button" className="fx-hbtn" onClick={() => setClosed(new Set(allFolders(files, folders)))} title="Close all folders" aria-label="Close all folders" disabled={!folderCount}><ChevronsDownUp size={14} /></button>
         {onHide && <button type="button" className="fx-hbtn" onClick={onHide} title="Hide the explorer" aria-label="Hide the explorer"><X size={14} /></button>}
       </div>
       <div className={`fx-body ${over === '' ? 'drop' : ''}`} {...dropProps('')} role="tree" aria-label="Files and folders">
         {edit && !edit.from && edit.parent === '' && editor(0)}
         {render(tree)}
+        {after}
         <div className="fx-fill" onDoubleClick={() => startNew('file')} />
       </div>
       {msg && <div className="fx-msg" role="alert">{msg}</div>}
       <div className="fx-foot muted">
-        {files.length - 1}/{MAX_EXTRA_FILES} files · drag onto a folder to move{lang === 'python' ? ' · folders are packages' : ''}
+        {note ?? <>{extra}/{limit} files · drag onto a folder to move{isPythonLike(lang) ? ' · folders are packages' : ''}</>}
       </div>
-      {menu && <ImportMenu lang={lang} file={files.find((f) => f.name === menu.path)} current={current} at={menu} onPick={(name) => { onImport(menu.path, name); setMenu(null) }} onClose={() => setMenu(null)} />}
+      {onUpload && <input ref={upload} type="file" multiple hidden onChange={(e) => { const list = [...(e.target.files || [])]; e.target.value = ''; if (list.length) onUpload(list, uploadTo) }} />}
+      {menu && <ImportMenu lang={lang} file={files.find((f) => f.name === menu.path)} current={current} target={importInto} at={menu} onPick={(name) => { onImport(menu.path, name); setMenu(null) }} onClose={() => setMenu(null)} />}
     </aside>
   )
 }
 
 /** The import lines a file offers: each name it defines (from … import name) and the whole module. */
-function ImportMenu({ lang, file, current, at, onPick, onClose }) {
+function ImportMenu({ lang, file, current, target, at, onPick, onClose }) {
   const ref = useRef(null)
   const [pos, setPos] = useState({ top: at.top, left: at.left })
   const [copied, setCopied] = useState(false)
@@ -255,24 +280,25 @@ function ImportMenu({ lang, file, current, at, onPick, onClose }) {
     )
   }
   const names = fileExports(lang, file)
-  const whole = importLineFor(lang, current, file.name)
-  const python = lang === 'python'
+  const whole = importLineFor(lang, current || '', file.name)
+  const python = isPythonLike(lang)
   const mod = python ? pythonModuleOf(file.name) : null
+  const css = file.name.endsWith('.css')
   return (
     <div ref={ref} className="fx-menu" role="menu" style={{ top: pos.top, left: pos.left }} aria-label={`Import from ${file.name}`}>
-      <div className="fx-menu-head">Import into <strong>{baseName(current)}</strong></div>
+      <div className="fx-menu-head">Import into <strong>{target || baseName(current || '')}</strong></div>
       {lang !== 'bash' && names.map((n) => (
         <button key={n.name} type="button" role="menuitem" onClick={() => onPick(n.name)}>
-          <code>{importLineFor(lang, current, file.name, n.name)}</code><span className="fx-menu-hint">{n.kind}</span>
+          <code>{importLineFor(lang, current || '', file.name, n.name)}</code><span className="fx-menu-hint">{n.kind}</span>
         </button>
       ))}
       {whole && (
         <button type="button" role="menuitem" onClick={() => onPick(null)}>
-          <code>{whole}</code><span className="fx-menu-hint">{lang === 'bash' ? 'its functions' : 'whole module'}</span>
+          <code>{whole}</code><span className="fx-menu-hint">{lang === 'bash' ? 'its functions' : css ? 'its styles' : 'whole module'}</span>
         </button>
       )}
       {python && !mod && <div className="fx-menu-note">Python can't import this path — rename it with _ instead of -.</div>}
-      {lang !== 'bash' && !names.length && <div className="fx-menu-note">Define a function or class in {file.name} to import it by name.</div>}
+      {lang !== 'bash' && !css && !names.length && <div className="fx-menu-note">Define a function or class in {file.name} to import it by name.</div>}
     </div>
   )
 }

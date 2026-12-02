@@ -7,7 +7,7 @@ import {
   Decoration, ViewPlugin, highlightWhitespace, showPanel, showTooltip, hoverTooltip, rectangularSelection,
 } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
-import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, completionStatus, pickedCompletion } from '@codemirror/autocomplete'
+import { acceptCompletion, autocompletion, startCompletion, closeBrackets, closeBracketsKeymap, completionKeymap, completionStatus, pickedCompletion } from '@codemirror/autocomplete'
 import {
   bracketMatching, ensureSyntaxTree, indentOnInput, indentUnit, syntaxHighlighting, syntaxTree, HighlightStyle, StreamLanguage,
   codeFolding, foldGutter, foldKeymap, foldService,
@@ -139,10 +139,32 @@ const pythonModulesWith = (info) => (info ? makePythonCompletions(syntaxTree, ()
 // there they'd only add noise — `map`/`max` after `import ma`, or the half-typed name itself.
 const beforeCursor = (ctx) => { const line = ctx.state.doc.lineAt(ctx.pos); return line.text.slice(0, ctx.pos - line.from) }
 const unlessModuleContext = (source) => (ctx) => (contextAt(beforeCursor(ctx)) ? null : source(ctx))
+// The notebook's live kernel (`complete` prop): its variables, their attributes and methods, a DataFrame's columns
+// after df[" and file names in a string — asked after a dot, in df[", in a string, on Tab / Ctrl+Space, or for a name
+// of 2+ letters (the list then filters as you type without asking again).
+const kernelSource = (info) => async (ctx) => {
+  const ask = info?.().complete
+  if (!ask) return null
+  const before = beforeCursor(ctx)
+  const dotted = /[A-Za-z_][\w.]*\.\w*$/.test(before)
+  const keyed = /\[\s*['"][^'"]*$/.test(before)
+  const quoted = /(['"])[\w./-]*$/.test(before) && ((before.match(/'/g) || []).length % 2 === 1 || (before.match(/"/g) || []).length % 2 === 1)
+  const word = ctx.matchBefore(/[A-Za-z_]\w*/)
+  if (!ctx.explicit && !dotted && !keyed && !quoted && !(word && word.to - word.from >= 2)) return null
+  if (inStringOrComment(ctx.state, ctx.pos) && !keyed && !quoted) return null
+  let res = null
+  try { res = await ask(ctx.state.doc.toString(), ctx.pos) } catch { return null }
+  if (ctx.aborted || !res?.options?.length) return null
+  const plainName = !dotted && !keyed && !quoted
+  const options = res.options
+    .filter((o) => !plainName || (o.detail !== 'builtin' && o.type !== 'keyword'))      // those come from the other lists
+    .map((o) => ({ label: o.label, type: o.type, detail: o.detail, boost: o.boost || (plainName ? 1 : 0) }))
+  return options.length ? { from: res.from, options, validFor: /^[\w$./-]*$/ } : null
+}
 const completionFor = (lang, onTyping = true, autoImportSource = null, info = null) => autocompletion({
   activateOnTyping: onTyping,
   icons: false,
-  ...(lang === 'python' ? { override: [pythonModulesWith(info), unlessModuleContext(localCompletionSource), unlessModuleContext(globalCompletion), ...(autoImportSource ? [autoImportSource] : [])] } : {}),
+  ...(lang === 'python' ? { override: [kernelSource(info), pythonModulesWith(info), unlessModuleContext(localCompletionSource), unlessModuleContext(globalCompletion), ...(autoImportSource ? [autoImportSource] : [])] } : {}),
 })
 const IMPORT_LANG = { python: 'python', javascript: 'javascript', js: 'javascript', typescript: 'typescript', ts: 'typescript', jsx: 'javascript', tsx: 'typescript' }
 const inStringOrComment = (state, pos) => {
@@ -519,7 +541,7 @@ async function formatView(view, lang, tab) {
 const tabParts = (n) => [EditorState.tabSize.of(n), indentUnit.of(' '.repeat(n))]
 const gutterParts = (on) => (on ? [lineNumbers(), highlightActiveLineGutter()] : [])
 
-export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema, tabSize = 4, placeholder, minHeight = 120, label = 'Code editor', keys, onFocus, lineNumbers: showLineNumbers = true, problems, check = 'auto', files, fileName, controller, statusBar: showStatus = true, onSave }) {
+export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema, tabSize = 4, placeholder, minHeight = 120, label = 'Code editor', keys, onFocus, lineNumbers: showLineNumbers = true, problems, check = 'auto', files, fileName, controller, statusBar: showStatus = true, onSave, complete }) {
   const host = useRef(null)
   // which settings this editor follows: the side panel's, the Playground page's or the lessons' (lib/editorSettings.js)
   const [area, setArea] = useState('lessons')
@@ -556,7 +578,7 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
   // what the status bar, hover docs, auto-import and quick fixes read (refs: the extensions outlive renders)
   const infoRef = useRef({})
   const fullBar = showStatus && settings.statusBar !== false
-  infoRef.current = { lang, tab, lintOn: settings.problems !== false && Boolean(SERVER_CHECKED[lang] || TREE_CHECKED.has(lang)), files: files || [], fileName, format: () => view.current && formatView(view.current, lang, tab), autoImport: settings.autoImport !== false, formatOnSave: settings.formatOnSave }
+  infoRef.current = { complete, lang, tab, lintOn: settings.problems !== false && Boolean(SERVER_CHECKED[lang] || TREE_CHECKED.has(lang)), files: files || [], fileName, format: () => view.current && formatView(view.current, lang, tab), autoImport: settings.autoImport !== false, formatOnSave: settings.formatOnSave }
   const info = () => infoRef.current
   const onSaveRef = useRef(onSave)
   onSaveRef.current = onSave
@@ -662,7 +684,15 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
           } },
           { key: 'Ctrl-Enter', run: () => { onRunRef.current?.(); return true } },   // Jupyter runs on Ctrl+Enter on a Mac too
           { key: 'Tab', run: acceptCompletion },     // Tab takes the highlighted suggestion; with no list open it indents
+          { key: 'Tab', run: (v) => {                // the notebook (Jupyter): Tab after a name or a dot asks the kernel
+            if (!infoRef.current.complete || completionStatus(v.state)) return false
+            const sel = v.state.selection.main
+            if (!sel.empty) return false
+            const line = v.state.doc.lineAt(sel.head)
+            return /[\w.]$/.test(line.text.slice(0, sel.head - line.from)) ? startCompletion(v) : false
+          } },
           { key: 'Shift-Enter', run: custom('Shift-Enter') },
+          { key: 'Shift-Tab', run: (v) => (v.state.selection.main.empty && completionStatus(v.state) !== 'active' ? custom('Shift-Tab')(v) : false) },   // Jupyter: help for the name at the cursor
           { key: 'Alt-Enter', run: custom('Alt-Enter') },
           { key: 'Ctrl-Shift--', run: custom('Split') },          // Jupyter: split the cell at the cursor
           { key: 'Ctrl-_', run: custom('Split') },                // (the same keys, reported as the shifted character)

@@ -45,7 +45,8 @@ export const SHORTCUTS = [
     ['Alt/Option + Enter', 'run the cell, insert a new one below'],
     ['Ctrl + Shift + −', 'split the cell at the cursor'],
     ['Esc', 'command mode'],
-    ['Tab', 'accept a suggestion (or indent)'],
+    ['Tab', 'complete — variables, their methods, DataFrame columns, file names (or indent)'],
+    ['Shift + Tab', 'help: the signature and docstring of the name at the cursor'],
   ]],
   ['Command mode (blue — a cell is selected)', [
     ['Enter', 'edit the selected cell'],

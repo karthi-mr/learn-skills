@@ -87,3 +87,47 @@ def test_idle_kernels_are_reaped_and_users_are_capped(km, monkeypatch):
     assert len(km.kernels) == 2 and (1, "two") not in km.kernels
     assert km.reap(now=time.monotonic() + kmod.settings.notebook_kernel_idle_seconds + 1) == 2
     assert km.kernels == {}
+
+
+def test_jupyter_style_outputs_magics_and_help(km):
+    r = km.run(1, "nb", None, [], [
+        cell("a", "import pandas as pd\nprint('before')\ndf = pd.DataFrame({'x': [1, 2], 'y': ['a', 'b']})\ndisplay(df)\nprint('after')\ndf.x.sum()"),
+        cell("b", "%timeit -n 5 -r 2 sum(range(10))\nfiles = !echo one; echo two\nfiles"),
+        cell("c", "%%writefile notes.txt\nhello"),
+        cell("d", "def f(n):\n    return 1 / n\n\nf(0)"),
+        cell("e", "len?"),
+        cell("f", "input('name? ')"),
+        cell("g", "x = ("),
+    ])
+    a, b, c, d, e, f, g = r["cells"]
+    assert [o["type"] for o in a["outputs"]] == ["stream", "display", "stream", "result"]          # in order, like Jupyter
+    assert a["outputs"][1]["table"]["columns"] == ["x", "y"] and a["outputs"][1]["table"]["shape"] == [2, 2]
+    assert a["outputs"][3]["text"] == "3" and a["display"] == "3"                                    # the classic fields too
+    assert "per loop (mean ± std. dev. of 2 runs, 5 loops each)" in b["stdout"] and b["display"] == "['one', 'two']"
+    assert "Writing notes.txt" in c["stdout"]
+    tb = d["outputs"][-1]["traceback"]
+    assert d["error"].startswith("ZeroDivisionError") and "Cell In[4], line 4" in tb and "----> 2     return 1 / n" in tb
+    assert e["outputs"][0].get("help") and "Signature: len(obj, /)" in e["outputs"][0]["text"]
+    assert "input() can't read from the keyboard" in f["error"]
+    assert g["outputs"][0]["traceback"].startswith("  Cell In[7], line 1") and "SyntaxError" in g["error"]
+    assert any(x["path"] == "notes.txt" and x["text"] == "hello\n" for x in r["files"])           # a file a cell wrote
+
+
+def test_the_notebook_files_are_synced_and_importable(km):
+    files = [{"path": "helpers.py", "content": "def greet(n):\n    return f'Hi {n}'\n"},
+             {"path": "pkg/__init__.py", "content": ""}, {"path": "pkg/consts.py", "content": "N = 5\n"}]
+    r = km.run(1, "nb", None, [], [cell("a", "from helpers import greet\nfrom pkg.consts import N\ngreet('A'), N")], files, [])
+    assert r["cells"][0]["display"] == "('Hi A', 5)"
+    listed = {x["path"]: x for x in r["files"]}
+    assert "helpers.py" in listed and "text" not in listed["helpers.py"]       # the browser has it already
+    assert listed["data/students.csv"]["readonly"] and "pkg" in r["dirs"]
+    # an edited module is imported fresh; a deleted file goes away; files the kernel made are kept ("keep")
+    files[0]["content"] = "def greet(n):\n    return f'Hello {n}'\n"
+    r2 = km.run(1, "nb", r["kernel_id"], [], [cell("b", "import os\nfrom helpers import greet\ngreet('B'), sorted(n for n in os.listdir('.') if not n.startswith('.'))")],
+                files[:1], [])
+    assert r2["cells"][0]["display"] == "('Hello B', ['data', 'helpers.py'])"
+    # Tab completion and Shift+Tab help come from the live kernel
+    assert {"label": "greet", "type": "function", "detail": "function", "boost": 2} in km.ask(1, "nb", {"op": "complete", "code": "gre", "pos": 3})["result"]["options"]
+    assert km.ask(1, "nb", {"op": "complete", "code": "open('data/st", "pos": 13})["result"]["options"][0]["label"] == "students.csv"
+    doc = km.ask(1, "nb", {"op": "doc", "code": "greet(", "pos": 6})
+    assert doc["signature"] == "greet(n)" and doc["file"] == "helpers.py"

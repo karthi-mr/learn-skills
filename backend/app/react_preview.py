@@ -8,6 +8,7 @@ app's localStorage (login token) or cookies even if opened directly.
 from __future__ import annotations
 
 import html
+import re
 import secrets
 import threading
 import time
@@ -58,13 +59,15 @@ input, select, textarea { font: inherit; padding: 6px 10px; border-radius: 8px; 
 """
 
 
-def save(js: str) -> str:
+def save(js: str, css: str = "") -> str:
+    """Store a compiled preview (and the CSS its files import) → its id."""
     nonce = secrets.token_urlsafe(18)
     safe_js = js.replace("</script", "<\\/script")
+    own_css = "<style>" + re.sub(r"</(style)", r"<\\/\1", css, flags=re.IGNORECASE) + "</style>" if css else ""
     page = (
         "<!doctype html><html><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-        f"<title>Preview</title><style>{STYLE}</style></head><body><div id=\"root\"></div>"
+        f"<title>Preview</title><style>{STYLE}</style>{own_css}</head><body><div id=\"root\"></div>"
         f"<script nonce=\"{html.escape(nonce)}\">{BRIDGE}</script>"
         f"<script nonce=\"{html.escape(nonce)}\">{safe_js}</script></body></html>"
     )

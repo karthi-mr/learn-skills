@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
-  addJsImport, addPythonImport, jsBoundNames, jsExports, projectImportTable, pythonBoundNames, pythonExports, pythonImportTable,
+  addJsImport, addPythonImport, fileExports, importLineFor, jsBoundNames, jsExports, projectImportTable, pythonBoundNames, pythonExports, pythonImportTable,
 } from './autoImport.js'
 import { closest, quickFixes } from './quickFixes.js'
 import { jsDefinition, jsHover, pythonDefinition, pythonHover, wordAt } from './hoverDocs.js'
@@ -157,4 +157,14 @@ test('project files in folders: modules, paths, import lines', async () => {
   assert.equal(ins('python', 'print(1)\n', 'import shapes'), 'import shapes\n\nprint(1)\n')
   assert.equal(ins('python', 'import shapes\n', 'import shapes'), null)
   assert.equal(ins('javascript', "import a from 'a'\nconsole.log(1)\n", "import { b } from './b.js'"), "import a from 'a'\nimport { b } from './b.js'\nconsole.log(1)\n")
+})
+
+test('React and notebook import lines', () => {
+  const card = { name: 'components/Card.jsx', content: 'export default function Card() { return null }\nexport const size = 2\n' }
+  assert.deepEqual(fileExports('jsx', card).map((e) => e.name), ['default:Card', 'size'])
+  assert.equal(importLineFor('jsx', 'App.jsx', 'components/Card.jsx', 'default:Card'), "import Card from './components/Card'")
+  assert.equal(importLineFor('jsx', 'App.jsx', 'components/Card.jsx', 'size'), "import { size } from './components/Card'")
+  assert.equal(importLineFor('jsx', 'components/Card.jsx', 'utils/format.js', 'formatPrice'), "import { formatPrice } from '../utils/format'")
+  assert.equal(importLineFor('tsx', 'App.tsx', 'styles.css'), "import './styles.css'")
+  assert.equal(importLineFor('notebook', '', 'pkg/helpers.py', 'greet'), 'from pkg.helpers import greet')
 })

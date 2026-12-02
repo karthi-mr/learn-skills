@@ -1,9 +1,13 @@
 // Building blocks shared by Playground → Git and the Git labs in lessons: a repository session (useGitSession),
 // the terminal, the history diagram, the in-progress banner and the files panel with its editor.
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, FileText, GitBranch, Loader2, Save, Terminal, X } from 'lucide-react'
+import { AlertTriangle, FileText, FolderTree, GitBranch, Loader2, Save, Terminal, X } from 'lucide-react'
 import { api } from '../api'
+import CodeEditor from '../components/CodeEditor'
+import { confirmDialog } from '../components/Dialog'
+import FileExplorer from './FileExplorer'
 import { describeStatus, labelsByCommit, layoutGraph } from './gitGraph'
+import { dirName, fileLang } from './projectFiles'
 
 const ROW = 34
 const LANE = 20
@@ -245,6 +249,114 @@ export function GitFiles({ s }) {
             onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); s.saveFile() } }} />
         </div>
       )}
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------- the repository as a file explorer
+// VS Code's explorer over the working tree: status letters (U untracked, M modified, A added, D deleted, ! conflict),
+// and every change is a real command that shows up in the terminal — touch, mkdir -p, git mv / mv, rm.
+const quote = (p) => (/^[\w./-]+$/.test(p) ? p : `'${p.replace(/'/g, "'\\''")}'`)
+const mkdirFor = (path) => (dirName(path) ? `mkdir -p ${quote(dirName(path))} && ` : '')
+export function statusBadge(code) {
+  const d = describeStatus(code)
+  const letter = code === '??' ? 'U' : d.tone === 'bad' ? '!' : (code[1] !== ' ' ? code[1] : code[0])
+  return { label: letter, tone: d.tone === 'muted' ? 'new' : d.tone, title: d.label }
+}
+
+export function GitExplorer({ s }) {
+  const g = s.graph
+  const file = s.file
+  const [folders, setFolders] = useState([])
+  // git lists a new folder once (`?? docs/`): every file under it is untracked too
+  const status = useMemo(() => {
+    const out = new Map()
+    for (const x of g.status) {
+      if (x.path.endsWith('/')) { for (const f of g.files) if (f.path.startsWith(x.path)) out.set(f.path, x.code) }
+      else out.set(x.path, x.code)
+    }
+    return out
+  }, [g.status, g.files])
+  const gone = g.status.filter((x) => x.code.includes('D') && !g.files.some((f) => f.path === x.path)).map((x) => x.path)
+  const files = useMemo(() => [...g.files.map((f) => ({ name: f.path, content: f.content ?? '' })), ...gone.map((p) => ({ name: p, content: '' }))], [g.files, gone.join('\n')]) // eslint-disable-line react-hooks/exhaustive-deps
+  const badges = useMemo(() => {
+    const out = {}
+    for (const [path, code] of status) out[path] = statusBadge(code)
+    for (const p of gone) out[p] = { ...out[p], tone: 'deleted' }
+    return out
+  }, [status, gone.join('\n')]) // eslint-disable-line react-hooks/exhaustive-deps
+  const tracked = (path) => status.get(path) !== '??'
+  const under = (dir) => g.files.filter((f) => f.path.startsWith(`${dir}/`))
+  const sh = (cmd) => s.send({ command: cmd, state: s.repo }, cmd)
+  const dirty = file && file.text !== file.original
+  // folders git knows about only while they hold a file; empty ones are kept here until a file goes in
+  useEffect(() => { setFolders((fs) => fs.filter((d) => !g.files.some((f) => f.path.startsWith(`${d}/`)))) }, [g.files])
+
+  const open = (path) => {
+    const f = g.files.find((x) => x.path === path)
+    if (!f) return
+    if (f.content == null) return
+    if (dirty && file.path !== path) { s.setFile((cur) => cur); return }
+    s.setFile({ path, text: f.content, original: f.content })
+  }
+  const create = async (path) => { const r = await sh(`${mkdirFor(path)}touch ${quote(path)}`); if (r) s.setFile({ path, text: '', original: '' }) }
+  const rename = async (from, to) => {
+    const r = await sh(`${mkdirFor(to)}${tracked(from) ? 'git mv' : 'mv'} ${quote(from)} ${quote(to)}`)
+    if (r && file?.path === from) s.setFile((f) => ({ ...f, path: to }))
+  }
+  const renameDir = async (from, to) => {
+    const inside = under(from)
+    if (!inside.length) { setFolders((fs) => fs.map((d) => (d === from ? to : d.startsWith(`${from}/`) ? to + d.slice(from.length) : d))); return }
+    const r = await sh(`${mkdirFor(to)}${inside.some((f) => tracked(f.path)) ? 'git mv' : 'mv'} ${quote(from)} ${quote(to)}`)
+    if (r && file?.path.startsWith(`${from}/`)) s.setFile((f) => ({ ...f, path: to + f.path.slice(from.length) }))
+  }
+  const remove = async (path) => {
+    if (!tracked(path) && !(await confirmDialog({ title: `Delete ${path}?`, message: "It isn't committed, so git can't bring it back.", confirmLabel: 'Delete', danger: true }))) return
+    const r = await sh(`rm ${quote(path)}`)
+    if (r && file?.path === path) s.setFile(null)
+  }
+  const removeDir = async (path) => {
+    const inside = under(path)
+    if (!inside.length) { setFolders((fs) => fs.filter((d) => d !== path && !d.startsWith(`${path}/`))); return }
+    if (!(await confirmDialog({ title: `Delete ${path}/?`, message: `rm -r removes the folder and its ${inside.length} file${inside.length === 1 ? '' : 's'}${inside.some((f) => !tracked(f.path)) ? ' — files that were never committed are gone for good' : ' (git restore brings committed files back)'}.`, confirmLabel: 'Delete', danger: true }))) return
+    const r = await sh(`rm -r ${quote(path)}`)
+    if (r && file?.path.startsWith(`${path}/`)) s.setFile(null)
+  }
+
+  return (
+    <div className="card gp-panel gp-fx">
+      <div className="gp-panel-head"><FolderTree size={15} /> <strong>Files</strong>
+        <span className="muted small">{g.branch ? `on ${g.branch}` : g.head ? `detached at ${short(g.head)}` : ''} · changes run as commands in the terminal</span>
+      </div>
+      {g.status.length === 0 && g.repo && g.commits.length > 0 && <p className="muted small gp-clean">✓ Working tree clean — nothing to commit.</p>}
+      <div className="gp-ide">
+        <FileExplorer lang="git" title="Working tree" files={files} folders={folders} mainName={null} current={file?.path || null} badges={badges}
+          readOnly={(p) => gone.includes(p)} disabled={s.busy} limit={60}
+          onOpen={open} onCreateFile={create} onCreateFolder={(p) => setFolders((fs) => [...fs, p])} onRenameFile={rename} onRenameFolder={renameDir}
+          onDeleteFile={remove} onDeleteFolder={removeDir} onImport={() => {}}
+          note={<>U untracked · M modified · A added · D deleted · ! conflict</>} />
+        <div className="gp-ide-main">
+          {file ? (
+            <div className="gp-editor">
+              <div className="gp-editor-head">
+                <code>{file.path}</code>{dirty && <span className="muted small">— unsaved</span>}
+                {status.get(file.path) && <span className={`gp-st ${describeStatus(status.get(file.path)).tone}`}>{describeStatus(status.get(file.path)).label}</span>}
+                <span className="grow" />
+                <button type="button" className="btn btn-primary btn-xs" onClick={s.saveFile} disabled={!dirty || s.busy} title="Save (⌘/Ctrl + S)"><Save size={13} /> Save</button>
+                <button type="button" className="icon-btn" onClick={() => s.setFile(null)} aria-label="Close the file"><X size={14} /></button>
+              </div>
+              {/<{7}|>{7}/.test(file.text) && <p className="gp-conflict-tip small"><AlertTriangle size={13} /> Conflict markers: keep the lines you want and delete the <code>{'<<<<<<<'}</code>, <code>=======</code> and <code>{'>>>>>>>'}</code> lines, then save and <code>git add {file.path}</code>.</p>}
+              <CodeEditor key={file.path} value={file.text} onChange={(v) => s.setFile((f) => ({ ...f, text: v }))} lang={fileLang('git', file.path)} tabSize={2}
+                minHeight={260} label={`Contents of ${file.path}`} onSave={s.saveFile} statusBar={false} />
+            </div>
+          ) : (
+            <div className="gp-ide-empty muted small">
+              <FileText size={18} />
+              <span>Click a file to edit it. New file, new folder, rename (F2), drag to move and delete each run a command you can see in the terminal.</span>
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   )
 }

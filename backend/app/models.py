@@ -248,5 +248,7 @@ class PlaygroundNotebook(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     title: Mapped[str] = mapped_column(String(120), default="")
     cells: Mapped[list] = mapped_column(JSON)
+    # the files of its working folder: {"files": [{path, content, encoding}], "dirs": [...]} (None: none yet)
+    files: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
