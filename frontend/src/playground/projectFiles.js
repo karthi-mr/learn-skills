@@ -1,51 +1,125 @@
-// The Playground code tabs' files: main.py (or main.mjs, main.ts, script.sh) plus up to 8 more — utils.py, helpers.js,
-// data.csv… — written next to the main file when it runs, so `from utils import add` / `import { add } from './utils.js'`
-// work. And the run history (the last runs of each tab, kept in this browser). Pure functions → tested in Node.
+// The Playground code tabs' files: main.py (or main.mjs, main.ts, script.sh) plus up to 20 more — utils.py,
+// shapes/area.py, lib/math.js, data/scores.csv… — written next to the main file (folders and all) when it runs, so
+// `from shapes.area import square` / `import { add } from './lib/math.js'` / `source ./lib/greet.sh` work. And the run history (the last runs of each tab, kept in this browser). Pure functions → tested in Node.
 
-export const MAX_EXTRA_FILES = 8
+export const MAX_EXTRA_FILES = 20
+export const MAX_DEPTH = 3                  // folders inside folders: shapes/2d/area.py is fine, a/b/c/d/x.py isn't
 const EXTS = {
   python: ['py', 'txt', 'csv', 'json', 'md'],
   javascript: ['js', 'mjs', 'json', 'txt', 'csv', 'md'],
   typescript: ['ts', 'json', 'txt', 'csv', 'md'],
   bash: ['sh', 'txt', 'csv', 'json', 'md'],
 }
-// the runners' own files (backend/app/grader/service.py RESERVED_FILES) can't be used
+// the runners' own files (backend/app/grader/service.py RESERVED_FILES / RESERVED_FOLDERS) can't be used
 const RESERVED = new Set(['main.py', 'main.mjs', 'main.ts', 'main.sh', 'out.mjs', 'tsconfig.json', 'package.json', 'dom.mjs', 'page.in.html', 'page.html'])
-const NAME = /^[A-Za-z_][A-Za-z0-9_-]{0,40}\.([a-z]+)$/
+const RESERVED_FOLDERS = new Set(['node_modules', '__pycache__'])
+const PY_SHADOWS = /^(random|math|json|os|sys|re|time|string|statistics|collections|typing|csv|copy|types|abc|io|logging|enum|functools|itertools|pathlib|datetime|dataclasses|unittest)$/
+const FILE = /^[A-Za-z_][A-Za-z0-9_-]{0,40}\.([a-z]+)$/
+const FOLDER = /^[A-Za-z_][A-Za-z0-9_-]{0,40}$/
 
-/** '' when `name` can be a new (or renamed) file of this tab, else why not. */
-export function fileNameProblem(lang, name, existing = []) {
-  const n = name.trim()
+export const baseName = (path) => path.slice(path.lastIndexOf('/') + 1)
+export const dirName = (path) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '')
+export const joinPath = (folder, name) => (folder ? `${folder}/${name}` : name)
+
+/** Every folder of the tab: the ones files sit in (and their parents) and the empty ones you made. */
+export function allFolders(files = [], folders = []) {
+  const out = new Set()
+  const addUp = (p) => { while (p) { out.add(p); p = dirName(p) } }
+  for (const f of files) addUp(dirName(f.name))
+  for (const d of folders) addUp(d)
+  return out
+}
+
+/** '' when `path` (utils.py, shapes/area.py) can be a new (or renamed) file of this tab, else why not. */
+export function fileNameProblem(lang, path, existing = [], folders = []) {
+  const n = path.trim()
   if (!n) return 'Type a file name'
-  const m = NAME.exec(n)
   const exts = EXTS[lang] || []
+  const parts = n.split('/')
+  const file = parts.pop()
+  if (parts.length > MAX_DEPTH) return `Folders can go ${MAX_DEPTH} deep at most`
+  for (const d of parts) {
+    if (!FOLDER.test(d)) return `“${d || '(empty)'}” can't be a folder name — use letters, digits, _ or -`
+    if (RESERVED_FOLDERS.has(d)) return `${d} is a special folder — pick another name`
+  }
+  const m = FILE.exec(file)
   if (!m) return `Use letters, digits, _ or - and an extension (${exts.map((e) => `.${e}`).join(' ')})`
   if (!exts.includes(m[1])) return `This tab's files end in ${exts.map((e) => `.${e}`).join(', ')}`
   if (RESERVED.has(n)) return `${n} is used by the runner — pick another name`
   if (existing.includes(n)) return `There's already a ${n}`
-  if (lang === 'python' && /^(random|math|json|os|sys|re|time|string|statistics|collections|typing|csv|copy|types|abc|io)\.py$/.test(n)) return `${n} would hide Python's own ${n.slice(0, -3)} module — pick another name`
+  if (allFolders([], folders).has(n) || existing.some((e) => e.startsWith(`${n}/`))) return `There's a folder called ${n}`
+  if (lang === 'python' && m[1] === 'py') {
+    if (!parts.length && PY_SHADOWS.test(file.slice(0, -3))) return `${n} would hide Python's own ${file.slice(0, -3)} module — pick another name`
+    if (!parts.length && file === '__init__.py') return '__init__.py belongs in a folder (it makes the folder a package)'
+    if ([...parts, file.slice(0, -3)].some((x) => x.includes('-'))) return "Python can't import a name with '-' in it — use _ instead"
+  }
+  return ''
+}
+
+/** '' when `path` can be a new (or renamed) folder, else why not. */
+export function folderNameProblem(lang, path, files = [], folders = []) {
+  const n = path.trim().replace(/\/+$/, '')
+  if (!n) return 'Type a folder name'
+  const parts = n.split('/')
+  if (parts.length > MAX_DEPTH) return `Folders can go ${MAX_DEPTH} deep at most`
+  for (const d of parts) {
+    if (!FOLDER.test(d)) return `“${d || '(empty)'}” can't be a folder name — use letters, digits, _ or -`
+    if (RESERVED_FOLDERS.has(d)) return `${d} is a special folder — pick another name`
+  }
+  if (allFolders(files, folders).has(n)) return `There's already a folder ${n}`
+  if (files.some((f) => f.name === n)) return `There's a file called ${n}`
+  if (lang === 'python' && parts.some((x) => x.includes('-'))) return "Python can't import a folder with '-' in it — use _ instead"
+  if (lang === 'python' && parts.length === 1 && PY_SHADOWS.test(n)) return `${n} would hide Python's own ${n} module — pick another name`
   return ''
 }
 
 const BASE = { python: 'utils', javascript: 'utils', typescript: 'utils', bash: 'lib' }
 const EXT = { python: 'py', javascript: 'js', typescript: 'ts', bash: 'sh' }
 
-/** A free name for a new file: utils.py, utils2.py… */
-export function nextFileName(lang, existing = []) {
+/** A free name for a new file (in `folder`): utils.py, utils2.py… */
+export function nextFileName(lang, existing = [], folder = '') {
   for (let i = 1; i < 100; i++) {
-    const n = `${BASE[lang] || 'file'}${i === 1 ? '' : i}.${EXT[lang] || 'txt'}`
+    const n = joinPath(folder, `${BASE[lang] || 'file'}${i === 1 ? '' : i}.${EXT[lang] || 'txt'}`)
     if (!existing.includes(n)) return n
   }
-  return `file.${EXT[lang] || 'txt'}`
+  return joinPath(folder, `file.${EXT[lang] || 'txt'}`)
+}
+
+/** A free name for a new folder (in `parent`): helpers, helpers2… (Python: a package name). */
+export function nextFolderName(lang, files = [], folders = [], parent = '') {
+  const taken = allFolders(files, folders)
+  const base = lang === 'python' ? 'mypackage' : 'lib'
+  for (let i = 1; i < 100; i++) {
+    const n = joinPath(parent, `${base}${i === 1 ? '' : i}`)
+    if (!taken.has(n) && !files.some((f) => f.name === n)) return n
+  }
+  return joinPath(parent, 'folder')
+}
+
+/** How the main file uses `path`: the line to write there (the explorer shows it too). */
+export function usageLine(lang, path) {
+  const mod = path.replace(/\.[a-z]+$/, '')
+  if (path.endsWith('.py')) {
+    return `from ${mod.replace(/\/__init__$/, '').replace(/\//g, '.')} import greet`
+  }
+  if (/\.m?js$/.test(path)) return `import { greet } from './${path}'`
+  if (path.endsWith('.ts')) return `import { greet } from './${mod}'`
+  if (path.endsWith('.sh')) return `source ./${path}`
+  return ''
 }
 
 /** What a new file starts with: a tiny example and how to use it from the main file. */
-export function starterContent(lang, name) {
-  const mod = name.replace(/\.[a-z]+$/, '')
-  if (name.endsWith('.py')) return `"""Helpers for main.py. Use them there with:  from ${mod} import greet"""\n\n\ndef greet(name: str) -> str:\n    return f"Hello, {name}!"\n`
-  if (/\.m?js$/.test(name)) return `// Helpers for main.mjs. Use them there with:  import { greet } from './${name}'\n\nexport function greet(name) {\n  return \`Hello, \${name}!\`\n}\n`
-  if (name.endsWith('.ts')) return `// Helpers for main.ts. Use them there with:  import { greet } from './${mod}'\n\nexport function greet(name: string): string {\n  return \`Hello, \${name}!\`\n}\n`
-  if (name.endsWith('.sh')) return `# Functions for script.sh. Use them there with:  source ./${name}\n\ngreet() {\n  echo "Hello, $1!"\n}\n`
+export function starterContent(lang, path) {
+  const name = baseName(path)
+  const use = usageLine(lang, path)
+  if (name === '__init__.py') {
+    const pkg = dirName(path).replace(/\//g, '.')
+    return `"""The ${pkg} package. Code here runs on  import ${pkg};  names defined here can be imported with  from ${pkg} import …"""\n`
+  }
+  if (name.endsWith('.py')) return `"""Helpers for main.py. Use them there with:  ${use}"""\n\n\ndef greet(name: str) -> str:\n    return f"Hello, {name}!"\n`
+  if (/\.m?js$/.test(name)) return `// Helpers for main.mjs. Use them there with:  ${use}\n\nexport function greet(name) {\n  return \`Hello, \${name}!\`\n}\n`
+  if (name.endsWith('.ts')) return `// Helpers for main.ts. Use them there with:  ${use}\n\nexport function greet(name: string): string {\n  return \`Hello, \${name}!\`\n}\n`
+  if (name.endsWith('.sh')) return `# Functions for script.sh. Use them there with:  ${use}\n\ngreet() {\n  echo "Hello, $1!"\n}\n`
   if (name.endsWith('.json')) return '{\n  "name": "Asha"\n}\n'
   if (name.endsWith('.csv')) return 'name,score\nAsha,91\nBen,78\n'
   return ''
@@ -64,10 +138,45 @@ export function fileLang(tabLang, name) {
 export function normaliseFiles(mainName, code, extra) {
   const out = [{ name: mainName, content: code ?? '' }]
   for (const f of Array.isArray(extra) ? extra : []) {
-    if (f && typeof f.name === 'string' && f.name !== mainName && !out.some((x) => x.name === f.name)) out.push({ name: f.name, content: String(f.content ?? '') })
     if (out.length > MAX_EXTRA_FILES) break
+    if (f && typeof f.name === 'string' && f.name !== mainName && !out.some((x) => x.name === f.name)) out.push({ name: f.name, content: String(f.content ?? '') })
   }
   return out
+}
+
+/** The explorer's tree: folders first, then files, each sorted by name — the main file always on top.
+ * → [{ type: 'folder', path, name, depth, children } | { type: 'file', path, name, depth }] */
+export function fileTree(files = [], folders = [], mainName = null) {
+  const root = { children: [] }
+  const nodes = new Map([['', root]])
+  const folder = (path) => {
+    if (nodes.has(path)) return nodes.get(path)
+    const parent = folder(dirName(path))
+    const node = { type: 'folder', path, name: baseName(path), depth: path.split('/').length - 1, children: [] }
+    parent.children.push(node)
+    nodes.set(path, node)
+    return node
+  }
+  for (const d of [...allFolders(files, folders)].sort()) folder(d)
+  for (const f of files) folder(dirName(f.name)).children.push({ type: 'file', path: f.name, name: baseName(f.name), depth: f.name.split('/').length - 1 })
+  const sort = (list) => {
+    list.sort((a, b) => (a.path === mainName ? -1 : b.path === mainName ? 1 : 0) || (a.type === b.type ? 0 : a.type === 'folder' ? -1 : 1) || a.name.localeCompare(b.name))
+    for (const n of list) if (n.children) sort(n.children)
+    return list
+  }
+  return sort(root.children)
+}
+
+/** Rename / move a folder: every path under `from` moves under `to`. → { files, folders } */
+export function renameFolder(files, folders, from, to) {
+  const move = (p) => (p === from ? to : p.startsWith(`${from}/`) ? to + p.slice(from.length) : p)
+  return { files: files.map((f) => ({ ...f, name: move(f.name) })), folders: [...new Set(folders.map(move))] }
+}
+
+/** Delete a folder and everything in it. → { files, folders, removed: [file paths] } */
+export function deleteFolder(files, folders, path) {
+  const inside = (p) => p === path || p.startsWith(`${path}/`)
+  return { files: files.filter((f) => !inside(f.name)), folders: folders.filter((d) => !inside(d)), removed: files.filter((f) => inside(f.name)).map((f) => f.name) }
 }
 
 // ---------------------------------------------------------------- run history

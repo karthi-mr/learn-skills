@@ -292,7 +292,8 @@ let dataPromise = null
 export const loadData = () => (dataPromise ||= import('./pythonCompletions.json').then((m) => m.default))
 
 // `syntaxTree` comes from @codemirror/language; passed in so this module stays loadable in Node tests.
-export function makePythonCompletions(syntaxTree) {
+/** `extra()` → more modules in the same shape as the data's (the Playground's own files and packages). */
+export function makePythonCompletions(syntaxTree, extra = null) {
   return async function pythonModuleCompletions(context) {
     const line = context.state.doc.lineAt(context.pos)
     const before = line.text.slice(0, context.pos - line.from)
@@ -301,12 +302,14 @@ export function makePythonCompletions(syntaxTree) {
     // never inside a string or a comment (the 'text'.method case is outside the quotes, so it still works)
     const node = syntaxTree(context.state).resolveInner(context.pos, -1)
     if (/String|Comment/.test(node.name) || /String|Comment/.test(node.parent?.name || '')) return null
-    return complete(context, before)
+    return complete(context, before, extra)
   }
 }
 
-async function complete(context, before) {
-  const data = await loadData()
+async function complete(context, before, extra) {
+  const base = await loadData()
+  const more = extra ? extra() : null
+  const data = more && Object.keys(more).length ? { ...base, modules: { ...more, ...base.modules } } : base
   const code = context.state.doc.toString()
   const res = suggest(before, code, data, context.state.doc.sliceString(0, context.pos))
   if (!res || !res.options.length) return null

@@ -18,7 +18,7 @@ import { python, localCompletionSource, globalCompletion } from '@codemirror/lan
 import { html as htmlLang } from '@codemirror/lang-html'
 import { css as cssLang } from '@codemirror/lang-css'
 import { contextAt, loadData as loadPythonData, makePythonCompletions } from '../lib/pythonComplete'
-import { addImport, boundNames, importText, jsImportTable, projectImportTable, pythonImportTable } from '../lib/autoImport'
+import { addImport, boundNames, importText, jsImportTable, jsSpecifier, projectImportTable, projectPythonModules, pythonImportTable } from '../lib/autoImport'
 import { quickFixes } from '../lib/quickFixes'
 import { jsHover, pythonHover } from '../lib/hoverDocs'
 import { canFormat, formatCode } from '../lib/format'
@@ -134,14 +134,15 @@ const theme = EditorView.theme({
 const jsGlobals = scopeCompletionSource(globalThis)
 const JS_GLOBAL_NAMES = Object.getOwnPropertyNames(globalThis).filter((n) => /^[A-Za-z_$][\w$]*$/.test(n) && n.length > 2)
 const pythonModules = makePythonCompletions(syntaxTree)   // import / np. / df. suggestions (data loads on first use)
+const pythonModulesWith = (info) => (info ? makePythonCompletions(syntaxTree, () => projectPythonModules(info().files, info().fileName)) : pythonModules)
 // Python's own word/keyword suggestions, except where module suggestions apply (after `import`, `from … import`, `x.`):
 // there they'd only add noise — `map`/`max` after `import ma`, or the half-typed name itself.
 const beforeCursor = (ctx) => { const line = ctx.state.doc.lineAt(ctx.pos); return line.text.slice(0, ctx.pos - line.from) }
 const unlessModuleContext = (source) => (ctx) => (contextAt(beforeCursor(ctx)) ? null : source(ctx))
-const completionFor = (lang, onTyping = true, autoImportSource = null) => autocompletion({
+const completionFor = (lang, onTyping = true, autoImportSource = null, info = null) => autocompletion({
   activateOnTyping: onTyping,
   icons: false,
-  ...(lang === 'python' ? { override: [pythonModules, unlessModuleContext(localCompletionSource), unlessModuleContext(globalCompletion), ...(autoImportSource ? [autoImportSource] : [])] } : {}),
+  ...(lang === 'python' ? { override: [pythonModulesWith(info), unlessModuleContext(localCompletionSource), unlessModuleContext(globalCompletion), ...(autoImportSource ? [autoImportSource] : [])] } : {}),
 })
 const IMPORT_LANG = { python: 'python', javascript: 'javascript', js: 'javascript', typescript: 'typescript', ts: 'typescript', jsx: 'javascript', tsx: 'typescript' }
 const inStringOrComment = (state, pos) => {
@@ -190,6 +191,21 @@ function makeAutoImportSource(lang, info) {
   }
 }
 
+/** JS/TS: inside `from '…'` / `import('…')`, suggest the paths of your other files ('./lib/math.js', '../util'). */
+function makeImportPathSource(lang, info) {
+  const il = IMPORT_LANG[lang]
+  if (il !== 'javascript' && il !== 'typescript') return null
+  return (ctx) => {
+    const line = ctx.state.doc.lineAt(ctx.pos)
+    const m = /(?:\bfrom\s*|\bimport\s*\(?\s*)(['"])([\w\-./]*)$/.exec(line.text.slice(0, ctx.pos - line.from))
+    if (!m) return null
+    const { files, fileName } = info()
+    const options = (files || []).filter((f) => f.name !== fileName && /\.(m?js|ts|json)$/.test(f.name))
+      .map((f) => ({ label: jsSpecifier(il, fileName || '', f.name), type: 'file', detail: f.name }))
+    return options.length ? { from: ctx.pos - m[2].length, options, validFor: /^[\w\-./]*$/ } : null
+  }
+}
+
 /** Hover docs: signature + description of the name under the mouse (lib/hoverDocs.js). */
 function makeHoverDocs(lang, info) {
   const il = IMPORT_LANG[lang]
@@ -198,7 +214,7 @@ function makeHoverDocs(lang, info) {
     if (inStringOrComment(view.state, pos)) return null
     const code = view.state.doc.toString()
     const { files } = info()
-    const res = il === 'python' ? pythonHover(code, pos, await loadPythonData(), files) : jsHover(code, pos, files)
+    const res = il === 'python' ? pythonHover(code, pos, await loadPythonData(), files) : jsHover(code, pos, files, info().fileName)
     if (!res) return null
     return {
       pos: res.from, end: res.to, above: true,
@@ -599,8 +615,8 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
   const langCompletionParts = () => {
     const auto = settings.autoImport !== false ? makeAutoImportSource(lang, info) : null
     return [
-      completionConf.current.reconfigure(completionFor(lang, settings.suggestions, auto)),
-      importConf.current.reconfigure(lang !== 'python' && auto ? EditorState.languageData.of(() => [{ autocomplete: auto }]) : []),
+      completionConf.current.reconfigure(completionFor(lang, settings.suggestions, auto, info)),
+      importConf.current.reconfigure(lang !== 'python' && auto ? EditorState.languageData.of(() => [{ autocomplete: auto }, ...(makeImportPathSource(lang, info) ? [{ autocomplete: makeImportPathSource(lang, info) }] : [])]) : []),
     ]
   }
   const custom = (key) => (view) => { const fn = keysRef.current?.[key]; if (!fn) return false; fn(view); return true }
@@ -615,8 +631,8 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
         indentOnInput(),
         bracketMatching(),
         bracketsConf.current.of(settings.closeBrackets ? closeBrackets() : []),
-        completionConf.current.of(completionFor(lang, settings.suggestions, settings.autoImport !== false ? makeAutoImportSource(lang, info) : null)),
-        importConf.current.of(lang !== 'python' && settings.autoImport !== false && IMPORT_LANG[lang] ? EditorState.languageData.of(() => [{ autocomplete: makeAutoImportSource(lang, info) }]) : []),
+        completionConf.current.of(completionFor(lang, settings.suggestions, settings.autoImport !== false ? makeAutoImportSource(lang, info) : null, info)),
+        importConf.current.of(lang !== 'python' && settings.autoImport !== false && IMPORT_LANG[lang] ? EditorState.languageData.of(() => [{ autocomplete: makeAutoImportSource(lang, info) }, ...(makeImportPathSource(lang, info) ? [{ autocomplete: makeImportPathSource(lang, info) }] : [])]) : []),
         hoverConf.current.of(settings.hoverDocs !== false ? makeHoverDocs(lang, info) : []),
         foldConf.current.of(foldParts(settings.folding !== false, lang)),
         guideConf.current.of(guideParts(settings.indentGuides !== false)),

@@ -57,7 +57,22 @@ test('run problems per file, and clickable places in the output', async () => {
   assert.deepEqual(runProblems('python', { stderr: tb }, 'other.py'), [])
   assert.deepEqual(runProblems('typescript', { type_errors: [{ file: 'utils.ts', line: 4, col: 1, code: 'TS2322', message: 'x' }] }, 'main.ts'), [])
   assert.deepEqual(outputLinks('python', tb, ['main.py', 'utils.py']).map((l) => [l.file, l.line]), [['main.py', 2], ['utils.py', 2]])
-  assert.deepEqual(outputLinks('javascript', 'Error: boom\n    at file:///main.mjs:3:9\n    at utils.js:1:1', ['main.mjs', 'utils.js']).map((l) => [l.file, l.line, l.col]), [['utils.js', 1, 1]])
+  assert.deepEqual(outputLinks('javascript', 'Error: boom\n    at file:///main.mjs:3:9\n    at utils.js:1:1', ['main.mjs', 'utils.js']).map((l) => [l.file, l.line, l.col]), [['main.mjs', 3, 9], ['utils.js', 1, 1]])
   assert.deepEqual(outputLinks('javascript', 'Error: boom\n    at main.mjs:3:9', ['main.mjs']).map((l) => [l.file, l.line, l.col]), [['main.mjs', 3, 9]])
   assert.deepEqual(outputLinks('bash', 'main.sh: line 2: foo: command not found', ['main.sh']).map((l) => l.line), [2])
+})
+
+test('run problems and output links know files in folders', async () => {
+  const { pythonRunProblems, outputLinks, bashRunProblems, nodeRunProblems, runProblems } = await import('./problems.js')
+  const tb = 'Traceback (most recent call last):\n  File "main.py", line 2, in <module>\n    square(None)\n  File "shapes/area.py", line 2, in square\n    return n * n\n           ~~^~~\nTypeError: bad\n'
+  assert.equal(pythonRunProblems(tb, 'shapes/area.py')[0].line, 2)
+  assert.equal(pythonRunProblems(tb, 'area.py').length, 0)                    // a top-level area.py isn't shapes/area.py
+  assert.deepEqual(outputLinks('python', tb, ['main.py', 'shapes/area.py']).map((l) => [l.file, l.line]), [['main.py', 2], ['shapes/area.py', 2]])
+  assert.deepEqual(outputLinks('javascript', 'at add (lib/math.js:3:9)', ['main.mjs', 'lib/math.js']).map((l) => [l.file, l.line, l.col]), [['lib/math.js', 3, 9]])
+  assert.deepEqual(outputLinks('bash', './lib/greet.sh: line 4: nope: command not found', ['script.sh', 'lib/greet.sh']).map((l) => [l.file, l.line]), [['lib/greet.sh', 4]])
+  assert.equal(bashRunProblems('./lib/greet.sh: line 4: nope: command not found', 'lib/greet.sh')[0].line, 4)
+  assert.equal(bashRunProblems('main.sh: line 1: x: command not found').length, 1)
+  assert.equal(runProblems('bash', { stderr: '/tmp/r/main.sh: line 6: nope: command not found' }, 'script.sh')[0].line, 6)
+  assert.deepEqual(outputLinks('bash', '/tmp/r/main.sh: line 6: nope', ['script.sh']).map((l) => [l.file, l.line]), [['script.sh', 6]])
+  assert.equal(nodeRunProblems('file:///tmp/x/lib/math.js:3\n  oops\nReferenceError: oops is not defined', 'lib/math.js')[0].line, 3)
 })

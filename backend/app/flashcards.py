@@ -17,9 +17,9 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from . import progress
 from .content.loader import registry
 from .models import FlashcardReview, QuizAttempt, User, utcnow
-from . import progress
 from .progress import quiz_passed
 
 INTERVALS = [1, 3, 7, 16, 35, 90]        # days until the next review, by box 1…6

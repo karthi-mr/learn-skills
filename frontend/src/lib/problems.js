@@ -9,8 +9,9 @@ const lastMatch = (re, text) => { let m; let last = null; while ((m = re.exec(te
 /** Python traceback / syntax error from a run → the problem on the line it happened in `file` (its last frame there). */
 export function pythonRunProblems(stderr, file = 'main.py') {
   if (!stderr) return []
-  const esc = file.replace(/[.-]/g, '\\$&')
-  const frame = lastMatch(new RegExp(`File "(?:[^"]*\\/)?${esc}", line (\\d+)`, 'g'), stderr)
+  const esc = file.replace(/[.\-/]/g, '\\$&')
+  // `File "shapes/area.py"` (the runner strips its sandbox folder) — an absolute prefix is allowed, a folder of yours isn't
+  const frame = lastMatch(new RegExp(`File "(?:/[^"]*/)?${esc}", line (\\d+)`, 'g'), stderr)
   if (!frame) return []
   const lines = stderr.trimEnd().split('\n')
   const message = [...lines].reverse().find((l) => /^[A-Za-z_][\w.]*(Error|Exception|Warning|Interrupt|Exit)\b/.test(l)) || lines[lines.length - 1]
@@ -32,18 +33,19 @@ export function pythonRunProblems(stderr, file = 'main.py') {
 /** Node.js error from a JavaScript run (main.mjs) → the problem on its line. */
 export function nodeRunProblems(stderr, file = 'main.mjs') {
   if (!stderr) return []
-  const esc = file.replace('.', '\\.')
-  const at = new RegExp(`(?:^|[\\s(/])${esc}:(\\d+)(?::(\\d+))?`).exec(stderr)
+  const esc = file.replace(/[.\-/]/g, '\\$&')
+  const at = new RegExp(`(?:^|[\\s(]|file:///\\S*?/)(?:\\./)?${esc}:(\\d+)(?::(\\d+))?`).exec(stderr)
   if (!at) return []
   const message = stderr.split('\n').find((l) => /^[A-Z]\w*(Error|Exception)\b/.test(l.trim())) || stderr.split('\n').find((l) => l.trim()) || 'Error'
   return [{ line: Number(at[1]), col: at[2] ? Number(at[2]) : null, severity: 'error', message: message.trim(), source: 'Run' }]
 }
 
-/** Bash "main.sh: line 3: foo: command not found" → problems on those lines. */
-export function bashRunProblems(stderr) {
+/** Bash "main.sh: line 3: foo: command not found" (or "./lib/greet.sh: line 2: …") → problems in `file`. */
+export function bashRunProblems(stderr, file = 'main.sh') {
   if (!stderr) return []
   const out = []
-  for (const m of stderr.matchAll(/main\.sh: line (\d+): (.+)/g)) out.push({ line: Number(m[1]), severity: 'error', message: m[2].trim(), source: 'Run' })
+  const esc = file.replace(/[.\-/]/g, '\\$&')
+  for (const m of stderr.matchAll(new RegExp(`(?:^|[\\s:])(?:\\./|/\\S*/)?${esc}: line (\\d+): (.+)`, 'g'))) out.push({ line: Number(m[1]), severity: 'error', message: m[2].trim(), source: 'Run' })
   return out
 }
 
@@ -69,7 +71,7 @@ export function runProblems(lang, out, file = null) {
   switch (lang) {
     case 'python': return pythonRunProblems(out.stderr, file || 'main.py')
     case 'javascript': case 'js': return nodeRunProblems(out.stderr, file || 'main.mjs')
-    case 'bash': return file && file !== 'main.sh' ? [] : bashRunProblems(out.stderr)
+    case 'bash': return bashRunProblems(out.stderr, !file || file === 'script.sh' ? 'main.sh' : file)   // the tab's script.sh runs as main.sh
     case 'typescript': case 'ts': return tsTypeProblems((out.type_errors || []).filter((e) => (e.file || 'main.ts') === (file || 'main.ts')))
     default: return []
   }
@@ -79,12 +81,22 @@ export function runProblems(lang, out, file = null) {
  * "main.sh: line 2:") → [{ start, end, file, line, col }] (offsets in `text`), for clickable links. */
 export function outputLinks(lang, text, files) {
   if (!text) return []
-  const names = new Set(files)
+  const names = [...new Set(files)]
+  // a path in the output → the file of the tab: a relative path must be the file's path (lib/area.py ≠ area.py);
+  // an absolute one (a sandbox or file:// path) is the file it ends with
+  const resolve = (raw) => {
+    const p = raw.replace(/^\.\//, '')
+    if (names.includes(p)) return p
+    const hit = p.startsWith('/') ? names.filter((n) => p.endsWith(`/${n}`)).sort((a, b) => b.length - a.length)[0] : null
+    if (hit) return hit
+    if (lang === 'bash' && (p === 'main.sh' || (p.startsWith('/') && p.endsWith('/main.sh'))) && names.includes('script.sh')) return 'script.sh'
+    return null
+  }
   const out = []
-  const push = (m, file, line, col) => { if (names.has(file)) out.push({ start: m.index, end: m.index + m[0].length, file, line: Number(line), col: col ? Number(col) : 1 }) }
-  if (lang === 'python') for (const m of text.matchAll(/File "(?:[^"]*\/)?([\w\-.]+)", line (\d+)/g)) push(m, m[1], m[2])
-  else if (lang === 'bash') for (const m of text.matchAll(/(main\.sh|[\w\-.]+\.sh): line (\d+)/g)) push(m, m[1], m[2])
-  else for (const m of text.matchAll(/(?<![\w\-./])((?:\.\/)?[\w\-.]+\.(?:mjs|js|ts)):(\d+)(?::(\d+))?/g)) push(m, m[1].replace(/^\.\//, ''), m[2], m[3])
+  const push = (m, raw, line, col) => { const file = resolve(raw); if (file) out.push({ start: m.index, end: m.index + m[0].length, file, line: Number(line), col: col ? Number(col) : 1 }) }
+  if (lang === 'python') for (const m of text.matchAll(/File "([^"]+)", line (\d+)/g)) push(m, m[1], m[2])
+  else if (lang === 'bash') for (const m of text.matchAll(/(?<![\w\-./])((?:\.?\/)?[\w\-./]*\.sh): line (\d+)/g)) push(m, m[1], m[2])
+  else for (const m of text.matchAll(/(?<![\w\-.])(?:file:\/\/)?((?:\.?\/)?[\w\-./]*\.(?:mjs|js|ts)):(\d+)(?::(\d+))?/g)) push(m, m[1], m[2], m[3])
   return out
 }
 

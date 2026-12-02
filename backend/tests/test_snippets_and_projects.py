@@ -56,9 +56,9 @@ def test_snippet_limits(db):
     with pytest.raises(sn.SnippetError):
         sn.create(db, a, "python", "x", [{"name": "a.py"}, {"name": "a.py"}])
     with pytest.raises(sn.SnippetError):
-        sn.create(db, a, "python", "x", [{"name": f"f{i}.py"} for i in range(9)])
+        sn.create(db, a, "python", "x", [{"name": f"f{i}.py"} for i in range(sn.MAX_FILES + 1)])
     with pytest.raises(sn.SnippetError):
-        sn.create(db, a, "python", "x", [{"name": "big.py", "content": "x" * 210_000}])
+        sn.create(db, a, "python", "x", [{"name": "big.py", "content": "x" * (sn.MAX_BYTES + 10_000)}])
     for i in range(sn.MAX_PER_USER):
         sn.create(db, a, "python", f"s{i}", FILES[:1])
     with pytest.raises(sn.SnippetError):
@@ -74,10 +74,32 @@ def test_python_runs_with_extra_files():
     assert out["exit_code"] != 0 and 'File "' in out["stderr"] and "utils.py\", line 2" in out["stderr"]
 
 
-@pytest.mark.parametrize("name", ["../x.py", "main.py", "a/b.py", ".hidden.py", "x.exe", "package.json", "node_modules"])
+@pytest.mark.parametrize("name", ["../x.py", "main.py", "a/../b.py", "/abs.py", "a.b/c.py", ".hidden.py", "x.exe", "package.json",
+                                  "node_modules", "node_modules/x.js", "a/b/c/d/e.py", "a//b.py"])
 def test_bad_extra_file_names_are_refused(name):
     with pytest.raises(ProjectFileError):
         run_python("print(1)", "", [{"name": name, "content": ""}])
+
+
+def test_snippets_keep_folders(db):
+    a = _user(db, 4)
+    saved = sn.create(db, a, "python", "pkg", [FILES[0], {"name": "mypkg/helpers.py", "content": "X = 1\n"}])
+    assert [f["name"] for f in sn.get(db, a, saved["id"])["files"]] == ["main.py", "mypkg/helpers.py"]
+
+
+def test_python_imports_from_packages_and_folders():
+    files = [
+        {"name": "shapes/__init__.py", "content": "from .area import square\n"},
+        {"name": "shapes/area.py", "content": "def square(n):\n    return n * n\n"},
+        {"name": "tools/text/caps.py", "content": "def shout(s):\n    return s.upper()\n"},   # namespace package
+        {"name": "data/names.txt", "content": "Asha\nBen\n"},
+    ]
+    code = ("from shapes import square\nfrom tools.text.caps import shout\n"
+            "print(square(4), shout('hi'), open('data/names.txt').read().split())\n")
+    out = run_python(code, "", files)
+    assert out["exit_code"] == 0 and out["stdout"].strip() == "16 HI ['Asha', 'Ben']", out
+    out = run_python("from shapes.area import square\nsquare(None)\n", "", files)
+    assert 'File "shapes/area.py", line 2' in out["stderr"], out["stderr"]
 
 
 def test_bash_sources_extra_files():
@@ -90,6 +112,29 @@ def test_javascript_imports_extra_files():
     out = run_javascript("import { add } from './utils.js'\nconsole.log(add(2, 3))", "", None,
                          [{"name": "utils.js", "content": "export const add = (a, b) => a + b\n"}])
     assert out["exit_code"] == 0 and out["stdout"].strip() == "5"
+
+
+def test_bash_sources_files_in_folders():
+    out = run_shell("source ./lib/greet.sh\ngreet Asha\ncat data/x.txt\n", "",
+                    files=[{"name": "lib/greet.sh", "content": "greet() { echo \"hi $1\"; }\n"}, {"name": "data/x.txt", "content": "ok\n"}])
+    assert out["exit_code"] == 0 and out["stdout"].split() == ["hi", "Asha", "ok"], out
+
+
+@needs_node
+def test_javascript_imports_from_folders():
+    out = run_javascript("import { add } from './lib/math.js'\nconsole.log(add(2, 3))", "", None,
+                         [{"name": "lib/math.js", "content": "import { one } from './one.js'\nexport const add = (a, b) => a + b + one\n"},
+                          {"name": "lib/one.js", "content": "export const one = 0\n"}])
+    assert out["exit_code"] == 0 and out["stdout"].strip() == "5", out
+
+
+@needs_node
+@needs_kit
+def test_typescript_type_errors_in_folders_name_the_path():
+    files = [{"name": "lib/util.ts", "content": "export const n: number = 'x'\nexport const two = 2\n"}]
+    out = run_typescript("import { two } from './lib/util'\nconsole.log(two)\n", "", files)
+    assert out["stdout"].strip() == "2", out
+    assert [(e["file"], e["line"]) for e in out["type_errors"]] == [("lib/util.ts", 1)]
 
 
 @needs_node

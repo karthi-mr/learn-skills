@@ -16,6 +16,7 @@ from sqlalchemy import JSON, Boolean, Date, DateTime, Integer, String, select
 from sqlalchemy.orm import Session
 
 from .models import (
+    Enrollment,
     FlashcardReview,
     FocusSession,
     LessonNote,
@@ -29,7 +30,6 @@ from .models import (
     TopicPin,
     TopicViewMode,
     User,
-    Enrollment,
 )
 
 MAX_ROWS = 20_000            # per table — far above a real learner's history

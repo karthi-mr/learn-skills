@@ -21,7 +21,9 @@ import { runProblems } from '../lib/problems'
 import SplitPane from '../components/SplitPane'
 import { confirmDialog } from '../components/Dialog'
 import { FileTabs, HistoryModal, OutputPanel, SnippetsModal } from '../playground/CodeProject'
-import { fileLang, historyEntry, loadHistory, normaliseFiles, pushHistory, saveHistory, starterContent } from '../playground/projectFiles'
+import FileExplorer from '../playground/FileExplorer'
+import { baseName, deleteFolder, dirName, fileLang, historyEntry, loadHistory, normaliseFiles, pushHistory, renameFolder, saveHistory, starterContent } from '../playground/projectFiles'
+import { addImport, importLineFor, insertImportLine, jsSpecifier, pythonModuleOf } from '../lib/autoImport'
 
 export const LANGS = {
   python: {
@@ -85,15 +87,25 @@ const load = (lang) => { try { return JSON.parse(localStorage.getItem(key(lang))
 const save = (lang, value) => { try { localStorage.setItem(key(lang), JSON.stringify(value)) } catch { /* not remembered */ } }
 
 const LAYOUT_KEY = 'skillforge.playground.layout'
+const EXPLORER_KEY = 'skillforge.playground.explorer'
+const readExplorer = () => { try { return localStorage.getItem(EXPLORER_KEY) !== '0' } catch { return true } }
 const readLayout = () => { try { return localStorage.getItem(LAYOUT_KEY) === 'side' ? 'side' : 'stack' } catch { return 'stack' } }
 
 function CodePlayground({ lang, onShareData }) {
   const cfg = LANGS[lang]
   const { handoff, backup, close } = useHandoff(lang, load(lang))
-  const saved = handoff ? { code: handoff.payload.code, stdin: handoff.payload.stdin || '', files: handoff.payload.files } : load(lang)
+  const saved = handoff ? { code: handoff.payload.code, stdin: handoff.payload.stdin || '', files: handoff.payload.files, folders: handoff.payload.folders } : load(lang)
   // files[0] is the file that runs (main.py…); the others are written next to it — `from utils import add` works
   const [files, setFiles] = useState(() => normaliseFiles(cfg.file, saved?.code ?? cfg.examples[0][1], saved?.files))
   const [active, setActive] = useState(() => (saved?.active && files.some((f) => f.name === saved.active) ? saved.active : cfg.file))
+  // empty folders you made (folders with files in them come from the paths); the open editor tabs; the explorer
+  const [folders, setFolders] = useState(() => (Array.isArray(saved?.folders) ? saved.folders.filter((d) => typeof d === 'string') : []))
+  const [openTabs, setOpenTabs] = useState(() => {
+    const names = files.map((f) => f.name)
+    const list = Array.isArray(saved?.open) ? saved.open.filter((n) => names.includes(n)) : names
+    return [...new Set([cfg.file, ...list, ...(names.includes(active) ? [active] : [])])]
+  })
+  const [showExplorer, setShowExplorer] = useState(readExplorer)
   const [stdin, setStdin] = useState(saved?.stdin ?? '')
   const [showInput, setShowInput] = useState(Boolean(saved?.stdin))
   const [out, setOut] = useState(null)
@@ -115,8 +127,9 @@ function CodePlayground({ lang, onShareData }) {
   const setFileContent = (name, v) => setFiles((fs) => fs.map((f) => (f.name === name ? { ...f, content: v } : f)))
   const ctrl = (name) => (ctrls.current[name] ||= { current: null })
 
-  useEffect(() => { save(lang, { code, stdin, files: extra, active, snippet }) }, [lang, code, stdin, files, active, snippet]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { onShareData?.(() => ({ code, stdin, ...(extra.length ? { files: extra } : {}) })) })
+  useEffect(() => { save(lang, { code, stdin, files: extra, folders, open: openTabs, active, snippet }) }, [lang, code, stdin, files, folders, openTabs, active, snippet]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { onShareData?.(() => ({ code, stdin, ...(extra.length ? { files: extra } : {}), ...(folders.length ? { folders } : {}) })) })
+  useEffect(() => { try { localStorage.setItem(EXPLORER_KEY, showExplorer ? '1' : '0') } catch { /* not remembered */ } }, [showExplorer])
   useEffect(() => { if (!note) return undefined; const t = setTimeout(() => setNote(null), note.tone === 'bad' ? 6000 : 2500); return () => clearTimeout(t) }, [note])
   useEffect(() => { try { localStorage.setItem(LAYOUT_KEY, layout) } catch { /* not remembered */ } }, [layout])
 
@@ -134,8 +147,19 @@ function CodePlayground({ lang, onShareData }) {
     setOut(result)
     setHistory((h) => { const next = pushHistory(h, historyEntry(ran, stdin, result)); saveHistory(lang, next); return next })
   }
+  // open a file in a tab (and show it)
+  const openFile = (name) => { setOpenTabs((t) => (t.includes(name) ? t : [...t, name])); setActive(name) }
+  const closeTab = (name) => {
+    if (name === cfg.file) return
+    setOpenTabs((t) => {
+      const i = t.indexOf(name)
+      const next = t.filter((n) => n !== name)
+      if (active === name) setActive(next[Math.min(i, next.length - 1)] || cfg.file)
+      return next
+    })
+  }
   const loadExample = (src) => {
-    setCode(src); setOut(null); setActive(cfg.file)
+    setCode(src); setOut(null); openFile(cfg.file)
     if (src.includes('input(') || src.includes('readFileSync(0')) {
       setShowInput(true)
       if (!stdin) setStdin(cfg.stdinExample || 'Asha')
@@ -144,7 +168,7 @@ function CodePlayground({ lang, onShareData }) {
   // jump from the output (or a type error) to a file's line
   const jumpTo = (file, line, col) => {
     const name = files.some((f) => f.name === file) ? file : cfg.file
-    setActive(name)
+    openFile(name)
     setTimeout(() => ctrl(name).current?.goto(line, col), 30)          // after the tab is shown
   }
 
@@ -159,6 +183,7 @@ function CodePlayground({ lang, onShareData }) {
   const replaceAll = async (list, input, what) => {
     if (differs(list, input) && files.some((f) => f.content.trim()) && !(await confirmDialog({ title: `Open ${what}?`, message: 'It replaces the code in the editor. Your current code is in the run history if you ran it.', confirmLabel: 'Open' }))) return false
     setFiles(normaliseFiles(cfg.file, list[0]?.content ?? '', list.slice(1)))
+    setFolders([]); setOpenTabs([cfg.file])
     setActive(cfg.file)
     setStdin(input || '')
     if (input) setShowInput(true)
@@ -174,21 +199,68 @@ function CodePlayground({ lang, onShareData }) {
     if (await replaceAll(r.files, r.stdin, 'the code of that run')) { setOut(r.out); setModal(null) }
   }
 
-  // files: add, rename, delete
-  const addFile = (name) => { setFiles((fs) => [...fs, { name, content: starterContent(lang, name) }]); setActive(name) }
-  const renameFile = (from, to) => { setFiles((fs) => fs.map((f) => (f.name === from ? { ...f, name: to } : f))); if (active === from) setActive(to); delete ctrls.current[from] }
+  // files and folders: add, rename / move, delete (the explorer)
+  const keepFolder = (path) => { const d = dirName(path); if (d) setFolders((fs) => (fs.includes(d) ? fs : [...fs, d])) }
+  const addFile = (name) => { setFiles((fs) => [...fs, { name, content: starterContent(lang, name) }]); openFile(name) }
+  const addFolder = (path) => {
+    setFolders((fs) => [...fs, path])
+    // a Python folder is a package: __init__.py makes that plain (and `import mypackage` work on any Python)
+    if (lang === 'python' && files.length <= 20) setFiles((fs) => [...fs, { name: `${path}/__init__.py`, content: starterContent(lang, `${path}/__init__.py`) }])
+  }
+  const renameFile = (from, to) => {
+    setFiles((fs) => fs.map((f) => (f.name === from ? { ...f, name: to } : f)))
+    setOpenTabs((t) => t.map((n) => (n === from ? to : n)))
+    if (active === from) setActive(to)
+    keepFolder(from)
+    delete ctrls.current[from]
+  }
+  const moveFolder = (from, to) => {
+    const next = renameFolder(files, folders, from, to)
+    const move = (p) => (p === from ? to : p.startsWith(`${from}/`) ? to + p.slice(from.length) : p)
+    setFiles(next.files); setFolders(next.folders)
+    setOpenTabs((t) => t.map(move))
+    setActive((a) => move(a))
+    keepFolder(from)
+    for (const k of Object.keys(ctrls.current)) if (k.startsWith(`${from}/`)) delete ctrls.current[k]
+  }
   const deleteFile = async (name) => {
     const f = files.find((x) => x.name === name)
     if (f?.content.trim() && f.content !== starterContent(lang, name) && !(await confirmDialog({ title: `Delete ${name}?`, message: 'Its code is removed from this tab (a saved snippet keeps its own copy until you save again).', confirmLabel: 'Delete', danger: true }))) return
-    setFiles((fs) => fs.filter((x) => x.name !== name)); if (active === name) setActive(cfg.file); delete ctrls.current[name]
+    setFiles((fs) => fs.filter((x) => x.name !== name)); closeTab(name); keepFolder(name); delete ctrls.current[name]
+  }
+  const removeFolder = async (path) => {
+    const gone = files.filter((f) => f.name.startsWith(`${path}/`))
+    if (gone.some((f) => f.content.trim() && f.content !== starterContent(lang, f.name))
+      && !(await confirmDialog({ title: `Delete ${path}/?`, message: `The folder and its ${gone.length} file${gone.length === 1 ? '' : 's'} are removed from this tab.`, confirmLabel: 'Delete', danger: true }))) return
+    const next = deleteFolder(files, folders, path)
+    setFiles(next.files); setFolders(next.folders)
+    setOpenTabs((t) => t.filter((n) => !next.removed.includes(n)))
+    if (next.removed.includes(active)) setActive(cfg.file)
+    keepFolder(path)
+  }
+  // the explorer's "Import into …": the import line goes into the file you're editing (or the main file)
+  const importInto = (path, name) => {
+    const codeFile = (n) => fileLang(lang, n) === (lang === 'bash' ? 'bash' : lang)
+    const target = codeFile(active) ? active : cfg.file
+    const src = files.find((f) => f.name === target)?.content ?? ''
+    let change = null
+    const line = importLineFor(lang, target, path, name)
+    if (name && lang === 'python') change = addImport('python', src, { kind: 'from', module: pythonModuleOf(path), name })
+    else if (name && lang !== 'bash') change = addImport(lang, src, { kind: 'from', module: jsSpecifier(lang, target, path), name })
+    else if (line) change = insertImportLine(lang, src, line)
+    if (!change) { setNote({ text: `${baseName(target)} already has it`, tone: 'good' }); openFile(target); return }
+    setFileContent(target, src.slice(0, change.from) + change.insert + src.slice(change.to))
+    openFile(target)
+    setNote({ text: `Added to ${baseName(target)}: ${line}` })
+    setTimeout(() => ctrl(target).current?.focus(), 30)
   }
 
   const problemsFor = useMemo(() => Object.fromEntries(files.map((f) => [f.name, runProblems(lang, out, f.name)])), [lang, out, files])
   const problemCount = useMemo(() => Object.fromEntries(Object.entries(problemsFor).map(([k, v]) => [k, v.length])), [problemsFor])
   const canRestore = backup?.code != null && backup.code !== handoff?.payload.code
   const reset = async () => {
-    if (files.length > 1 && !(await confirmDialog({ title: 'Reset this tab?', message: `The first example goes back in ${cfg.file} and the other files are removed.`, confirmLabel: 'Reset', danger: true }))) return
-    setFiles(normaliseFiles(cfg.file, cfg.examples[0][1], [])); setActive(cfg.file); setStdin(''); setOut(null); setSnippet(null)
+    if ((files.length > 1 || folders.length) && !(await confirmDialog({ title: 'Reset this tab?', message: `The first example goes back in ${cfg.file} and the other files and folders are removed.`, confirmLabel: 'Reset', danger: true }))) return
+    setFiles(normaliseFiles(cfg.file, cfg.examples[0][1], [])); setFolders([]); setOpenTabs([cfg.file]); setActive(cfg.file); setStdin(''); setOut(null); setSnippet(null)
   }
   const stdinPlaceholder = lang === 'python' ? 'Text your program reads with input(), one value per line' : lang === 'bash' ? 'Text your script reads with read or cat' : 'Text your program reads from standard input'
   const status = (
@@ -201,16 +273,25 @@ function CodePlayground({ lang, onShareData }) {
   )
   const runButton = <button className="btn btn-run" onClick={run} disabled={running}>{running ? <Loader2 size={16} className="spin" /> : <Play size={16} />} Run</button>
   const fileNames = files.map((f) => f.name)
+  const openFiles = openTabs.map((n) => files.find((f) => f.name === n)).filter(Boolean)
   const editors = (minHeight) => (
-    <>
-      <FileTabs lang={lang} files={files} active={active} onSelect={setActive} onAdd={addFile} onRename={renameFile} onDelete={deleteFile} problemsByFile={problemCount} />
-      {files.map((f) => (
-        <div key={f.name} className="pg-file-editor" hidden={f.name !== active}>
-          <CodeEditor value={f.content} onChange={(v) => setFileContent(f.name, v)} lang={fileLang(lang === 'bash' ? 'bash' : lang, f.name)} tabSize={cfg.tab} onRun={run}
-            minHeight={minHeight} label={`${f.name} — ${cfg.label} code`} problems={problemsFor[f.name]} files={files} fileName={f.name} controller={ctrl(f.name)} onSave={saveNow} />
-        </div>
-      ))}
-    </>
+    <div className={`pg-ide ${showExplorer ? 'with-fx' : ''}`}>
+      {showExplorer && (
+        <FileExplorer lang={lang} files={files} folders={folders} mainName={cfg.file} current={active} problemsByFile={problemCount}
+          onOpen={openFile} onCreateFile={addFile} onCreateFolder={addFolder} onRenameFile={renameFile} onRenameFolder={moveFolder}
+          onDeleteFile={deleteFile} onDeleteFolder={removeFolder} onImport={importInto} onHide={() => setShowExplorer(false)} />
+      )}
+      <div className="pg-ide-main">
+        <FileTabs files={openFiles} mainName={cfg.file} active={active} onSelect={setActive} onClose={closeTab} problemsByFile={problemCount}
+          explorerShown={showExplorer} onShowExplorer={() => setShowExplorer(true)} />
+        {files.map((f) => (
+          <div key={f.name} className="pg-file-editor" hidden={f.name !== active}>
+            <CodeEditor value={f.content} onChange={(v) => setFileContent(f.name, v)} lang={fileLang(lang === 'bash' ? 'bash' : lang, f.name)} tabSize={cfg.tab} onRun={run}
+              minHeight={minHeight} label={`${f.name} — ${cfg.label} code`} problems={problemsFor[f.name]} files={files} fileName={f.name} controller={ctrl(f.name)} onSave={saveNow} />
+          </div>
+        ))}
+      </div>
+    </div>
   )
   const output = (
     <OutputPanel lang={lang} out={out} running={running} files={fileNames} onJump={jumpTo} onClear={() => setOut(null)}
@@ -270,7 +351,7 @@ function CodePlayground({ lang, onShareData }) {
               {tools(true)}
               {cfg.files && (
                 <button type="button" className={`btn btn-ghost btn-xs ${showFiles ? 'on' : ''}`} onClick={() => setShowFiles((v) => !v)} aria-pressed={showFiles}
-                  title="Show the practice files next to the editor"><FolderTree size={13} /> Files</button>
+                  title="Show the practice files next to the editor"><FolderTree size={13} /> Practice files</button>
               )}
               <button type="button" className={`btn btn-ghost btn-xs ${showInput ? 'on' : ''}`} onClick={() => setShowInput((v) => !v)} aria-pressed={showInput}
                 title="Show the program input (stdin) next to the output"><Keyboard size={13} /> Input{stdin ? ` · ${stdin.split('\n').length}` : ''}</button>

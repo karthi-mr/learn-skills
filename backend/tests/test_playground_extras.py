@@ -23,7 +23,7 @@ def test_bash_playground_starts_in_a_fresh_copy_of_the_practice_files():
     assert run_shell("ls | wc -l")["stdout"].strip() == "0"                                  # lesson snippets: empty dir
 
 
-@pytest.mark.skipif(not shutil.which("bash"), reason="bash not installed")
+@pytest.mark.skipif(not shutil.which("bash") or not shutil.which("jq"), reason="bash and jq are in the Docker image")
 def test_practice_scripts_and_tools_work():
     out = run_shell("./scripts/backup.sh && jq -r '.[] | select(.cpu > 70) | .name' data/servers.json", practice=True)
     assert out["exit_code"] == 0, out["stderr"]

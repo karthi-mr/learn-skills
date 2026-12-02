@@ -16,6 +16,7 @@ from ..data_import import ImportError_, import_data
 from ..db import get_db
 from ..models import (
     Certificate,
+    Enrollment,
     FlashcardReview,
     FocusSession,
     LessonNote,
@@ -29,7 +30,6 @@ from ..models import (
     StudyPlan,
     TopicPin,
     TopicViewMode,
-    Enrollment,
     User,
 )
 from ..passwords import NewPassword, same_as_email

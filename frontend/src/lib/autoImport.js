@@ -234,26 +234,165 @@ export function addJsImport(code, entry) {
   return { from: 0, to: 0, insert: first < 0 ? `${text}\n` : `${text}\n\n` }
 }
 
-// ---------------------------------------------------------------- both
-/** Modules of the Playground's other files: [{ name, module, kind: 'from', file, what }] for names they define. */
+// ---------------------------------------------------------------- the Playground's own files (folders too)
+const dirOf = (p) => (p && p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '')
+
+/** The Python module a project file is: shapes/area.py → 'shapes.area', shapes/__init__.py → 'shapes'.
+ * null for main.py, non-.py files and paths Python can't import (a folder or file with '-' in its name). */
+export function pythonModuleOf(path) {
+  if (!path || !path.endsWith('.py')) return null
+  let m = path.slice(0, -3)
+  if (m.endsWith('/__init__')) m = m.slice(0, -9)
+  if (m === 'main' || m === '__init__' || !/^[A-Za-z_]\w*(\/[A-Za-z_]\w*)*$/.test(m)) return null
+  return m.replace(/\//g, '.')
+}
+
+/** The project file a Python module name is: 'shapes.area' → shapes/area.py, 'shapes' → shapes/__init__.py. */
+export function resolvePythonModule(mod, files = []) {
+  const p = (mod || '').replace(/\./g, '/')
+  return files.find((f) => f.name === `${p}.py`) || files.find((f) => f.name === `${p}/__init__.py`)
+}
+
+/** The relative import path from one file to another, as JS/TS want it:
+ * (main.mjs, lib/math.js) → './lib/math.js' · (lib/a.ts, util.ts) → '../util' (TypeScript drops the .ts). */
+export function jsSpecifier(lang, from, to) {
+  const a = dirOf(from || '').split('/').filter(Boolean)
+  const b = to.split('/')
+  const file = b.pop()
+  let i = 0
+  while (i < a.length && i < b.length && a[i] === b[i]) i++
+  const up = a.length - i
+  const rel = [...Array(up).fill('..'), ...b.slice(i), lang === 'typescript' ? file.replace(/\.ts$/, '') : file].join('/')
+  return up ? rel : `./${rel}`
+}
+
+/** The project file a relative import in `from` points at ('./lib/math.js', '../util', './lib' → lib/index.ts). */
+export function resolveJsSpecifier(from, spec, files = []) {
+  if (!spec || !spec.startsWith('.')) return undefined
+  const parts = dirOf(from || '').split('/').filter(Boolean)
+  for (const s of spec.split('/')) { if (s === '..') parts.pop(); else if (s && s !== '.') parts.push(s) }
+  const p = parts.join('/')
+  const want = [p, `${p}.ts`, `${p}.js`, `${p}.mjs`, `${p}/index.ts`, `${p}/index.js`, `${p}/index.mjs`]
+  for (const w of want) { const f = files.find((x) => x.name === w); if (f) return f }
+  return undefined
+}
+
+const PY_SIG = /^(?:async\s+)?def\s+([A-Za-z]\w*)\s*(\([^)]*\))/
+
+/** The Playground's Python files as completion data (same shape as pythonCompletions.json's modules), so
+ * `import sha…`, `from shapes.` and `from shapes.area import …` suggest your own packages, modules and names. */
+export function projectPythonModules(files = [], current = null) {
+  const mods = {}
+  const add = (name, doc) => (mods[name] ||= { doc, members: [] })
+  const member = (mod, entry) => { if (!mods[mod].members.some((m) => m[0] === entry[0])) mods[mod].members.push(entry) }
+  for (const f of files) {
+    if (!f || f.name === current) continue
+    const mod = pythonModuleOf(f.name)
+    if (!mod) continue
+    const parts = mod.split('.')
+    for (let i = 1; i < parts.length; i++) {          // every folder above it is a package; its submodules are members
+      const pkg = parts.slice(0, i).join('.')
+      add(pkg, `Your package (${parts.slice(0, i).join('/')}/)`)
+      member(pkg, [parts[i], 'm', '', `Your module ${parts.slice(0, i + 1).join('.')}`])
+    }
+    add(mod, `Your file ${f.name}`)
+    for (const line of String(f.content || '').split('\n')) {
+      const d = PY_SIG.exec(line)
+      if (d) { member(mod, [d[1], 'f', d[2], '']); continue }
+      const c = /^class\s+([A-Za-z]\w*)/.exec(line)
+      if (c) { member(mod, [c[1], 'c', '', '']); continue }
+      const v = /^([A-Za-z]\w*)\s*(?::[^=]+)?=(?!=)/.exec(line)
+      if (v) member(mod, [v[1], 'v', '', ''])
+    }
+  }
+  return mods
+}
+
+/** Modules of the Playground's other files: [{ name, module, kind, file, what }] — what auto-import can add. */
 export function projectImportTable(lang, files, current) {
   const out = []
   for (const f of files || []) {
     if (!f || f.name === current) continue
-    if (lang === 'python' && f.name.endsWith('.py')) {
-      const mod = f.name.slice(0, -3)
-      if (mod === 'main') continue
-      out.push({ name: mod, module: mod, kind: 'module', file: f.name })
+    if (lang === 'python') {
+      const mod = pythonModuleOf(f.name)
+      if (!mod) continue
+      const dot = mod.lastIndexOf('.')
+      if (dot < 0) out.push({ name: mod, module: mod, kind: 'module', file: f.name, what: 'module' })
+      else out.push({ name: mod.slice(dot + 1), module: mod.slice(0, dot), kind: 'from', file: f.name, what: 'module' })   // from shapes import area
       for (const e of pythonExports(f.content)) out.push({ name: e.name, module: mod, kind: 'from', file: f.name, what: e.kind })
     } else if ((lang === 'javascript' || lang === 'typescript') && /\.(m?js|ts)$/.test(f.name)) {
-      const spec = lang === 'typescript' ? `./${f.name.replace(/\.ts$/, '')}` : `./${f.name}`
+      const spec = jsSpecifier(lang, current || (lang === 'typescript' ? 'main.ts' : 'main.mjs'), f.name)
       for (const e of jsExports(f.content)) out.push({ name: e.name, module: spec, kind: 'from', file: f.name, what: e.kind })
     }
   }
   return out
 }
 
+/** The import line that uses a project file from `current`, for the file explorer's "Copy import" / hint:
+ * python `from shapes.area import square` (or `import shapes.area`), JS `import { add } from './lib/math.js'`,
+ * bash `source ./lib/greet.sh`. `name` = one exported name (optional). */
+export function importLineFor(lang, current, path, name = null) {
+  if (lang === 'python') {
+    const mod = pythonModuleOf(path)
+    if (!mod) return null
+    return name ? `from ${mod} import ${name}` : `import ${mod}`
+  }
+  if (lang === 'javascript' || lang === 'typescript') {
+    if (!/\.(m?js|ts)$/.test(path)) return null
+    const spec = jsSpecifier(lang, current, path)
+    return name ? `import { ${name} } from '${spec}'` : `import * as ${path.split('/').pop().replace(/\.\w+$/, '').replace(/[^\w$]/g, '_')} from '${spec}'`
+  }
+  if (lang === 'bash') {
+    if (!path.endsWith('.sh')) return null
+    const back = dirOf(current || '').split('/').filter(Boolean).map(() => '..')
+    return `source ${back.length ? back.join('/') : '.'}/${path}`
+  }
+  return null
+}
+
+/** The names a project file exports (functions, classes, values) for the explorer's import menu. */
+export function fileExports(lang, file) {
+  if (!file) return []
+  if (lang === 'python') return file.name.endsWith('.py') ? pythonExports(file.content) : []
+  if (lang === 'javascript' || lang === 'typescript') return /\.(m?js|ts)$/.test(file.name) ? jsExports(file.content) : []
+  if (lang === 'bash') return [...String(file.content || '').matchAll(/^(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\)\s*\{?/gm)].map((m) => ({ name: m[1], kind: 'function' }))
+  return []
+}
+
 /** The edit adding `entry`'s import to `code` in `lang`. */
 export const addImport = (lang, code, entry) => (lang === 'python' ? addPythonImport(code, entry) : addJsImport(code, entry))
 export const importText = (lang, entry) => (lang === 'python' ? pythonImportText(entry) : jsImportText(entry))
 export const boundNames = (lang, code) => (lang === 'python' ? pythonBoundNames(code) : jsBoundNames(code))
+
+/** The edit adding a whole import line (the file explorer's "Import into …"): under the file's other imports, or
+ * after its opening comments / docstring / shebang. null when the line is already there. */
+export function insertImportLine(lang, code, line) {
+  const lines = code.split('\n')
+  if (lines.some((l) => l.trim() === line)) return null
+  const isImport = lang === 'python' ? (l) => /^(import|from)\s/.test(l)
+    : lang === 'bash' ? (l) => /^(source|\.)\s/.test(l)
+      : (l) => /^import[\s{*'"]/.test(l)
+  const isHeader = (l) => /^\s*$/.test(l) || /^\s*(#|\/\/|\/\*|\*)/.test(l) || (lang === 'bash' && /^set\s/.test(l)) || /^['"]use strict['"]/.test(l)
+  let lastImport = -1
+  let opening = -1                             // the last line of the comments / docstring at the very top
+  let inDoc = null
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]
+    if (inDoc) { if (l.includes(inDoc)) { inDoc = null; if (lastImport < 0) opening = i } continue }
+    if (lang === 'python' && /^\s*("""|''')/.test(l) && lastImport < 0) {
+      const q = l.trim().slice(0, 3)
+      if (l.trim().length < 6 || !l.trim().endsWith(q)) inDoc = q
+      opening = i
+      continue
+    }
+    if (isImport(l)) { lastImport = i; continue }
+    if (isHeader(l)) { if (lastImport < 0 && l.trim() && opening === i - 1) opening = i; continue }
+    break
+  }
+  const after = lastImport >= 0 ? lastImport : opening
+  const at = after < 0 ? 0 : lines.slice(0, after + 1).join('\n').length + 1
+  if (at > code.length) return { from: code.length, to: code.length, insert: `${code.endsWith('\n') || !code ? '' : '\n'}${line}\n` }
+  const next = lines[after + 1]
+  const gap = lastImport < 0 && next !== undefined && next.trim() !== '' ? '\n' : ''
+  return { from: at, to: at, insert: `${after >= 0 && lastImport < 0 && lines[after].trim() ? '\n' : ''}${line}\n${gap}` }
+}

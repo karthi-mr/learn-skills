@@ -1,12 +1,11 @@
 // The Playground code tabs' VS Code-like parts: file tabs (main.py + utils.py…), the output panel (exit badge, copy,
 // clear, clickable "File …, line N" links), the run history and saved snippets (modals).
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Check, CheckCircle2, Clock, Copy, Eraser, FileCode2, FolderOpen, Loader2, Pencil, Plus, RotateCcw, Save, Terminal, Trash2, X, XCircle } from 'lucide-react'
+import { Check, CheckCircle2, Clock, Copy, Eraser, FileCode2, FolderOpen, FolderTree, Loader2, Pencil, RotateCcw, Save, Terminal, Trash2, X, XCircle } from 'lucide-react'
 import { api } from '../api'
 import Modal from '../components/Modal'
 import { confirmDialog } from '../components/Dialog'
 import { outputLinks } from '../lib/problems'
-import { MAX_EXTRA_FILES, fileNameProblem, nextFileName } from './projectFiles'
 
 const ago = (t) => {
   const s = Math.round((Date.now() - new Date(t).getTime()) / 1000)
@@ -17,58 +16,35 @@ const ago = (t) => {
 }
 
 // ---------------------------------------------------------------- file tabs
-/** main.py · utils.py · + — click to switch, double-click to rename, × to delete (the main file stays). */
-export function FileTabs({ lang, files, active, onSelect, onAdd, onRename, onDelete, problemsByFile = {} }) {
-  const [editing, setEditing] = useState(null)       // { name (old, or null for a new file), value, error }
-  const names = files.map((f) => f.name)
-  const start = (name) => setEditing({ name, value: name ?? nextFileName(lang, names), error: '' })
-  const commit = () => {
-    if (!editing) return
-    const value = editing.value.trim()
-    if (editing.name && value === editing.name) { setEditing(null); return }
-    const problem = fileNameProblem(lang, value, names.filter((n) => n !== editing.name))
-    if (problem) { setEditing({ ...editing, error: problem }); return }
-    if (editing.name) onRename(editing.name, value)
-    else onAdd(value)
-    setEditing(null)
-  }
-  const input = (
-    <span className="pg-file-edit">
-      <input autoFocus value={editing?.value || ''} spellCheck={false} aria-label="File name" aria-invalid={Boolean(editing?.error)}
-        onChange={(e) => setEditing({ ...editing, value: e.target.value, error: '' })}
-        onFocus={(e) => { const dot = e.target.value.lastIndexOf('.'); e.target.setSelectionRange(0, dot > 0 ? dot : e.target.value.length) }}
-        onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit() } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setEditing(null) } }}
-        onBlur={() => { if (editing && !editing.error) commit() }} />
-      {editing?.error && <span className="pg-file-error" role="alert">{editing.error}</span>}
-    </span>
-  )
+/** The open files (VS Code's editor tabs): click to switch, × closes the tab (the file stays in the explorer).
+ * A file in a folder shows the folder after its name. */
+export function FileTabs({ files, mainName, active, onSelect, onClose, problemsByFile = {}, explorerShown, onShowExplorer }) {
+  const base = (p) => p.slice(p.lastIndexOf('/') + 1)
   return (
-    <div className="pg-files" role="tablist" aria-label="Files">
-      {files.map((f, i) => {
+    <div className="pg-files" role="tablist" aria-label="Open files">
+      {!explorerShown && onShowExplorer && (
+        <button type="button" className="pg-file-add pg-fx-show" onClick={onShowExplorer} title="Show the files (explorer)" aria-label="Show the files">
+          <FolderTree size={14} />
+        </button>
+      )}
+      {files.map((f) => {
         const n = problemsByFile[f.name] || 0
-        if (editing?.name === f.name) return <span key={f.name} className="pg-file on">{input}</span>
+        const folder = f.name.includes('/') ? f.name.slice(0, f.name.lastIndexOf('/')) : ''
         return (
           <span key={f.name} className={`pg-file ${active === f.name ? 'on' : ''}`}>
             <button type="button" role="tab" aria-selected={active === f.name} onClick={() => onSelect(f.name)}
-              onDoubleClick={() => i > 0 && start(f.name)} title={i === 0 ? 'The file that runs' : 'Double-click to rename'}>
-              <FileCode2 size={13} /> {f.name}{n > 0 && <span className="pg-file-count" title={`${n} error${n === 1 ? '' : 's'}`}>{n}</span>}
+              onAuxClick={(e) => { if (e.button === 1 && f.name !== mainName) { e.preventDefault(); onClose(f.name) } }}
+              title={f.name === mainName ? `${f.name} — the file that runs` : f.name}>
+              <FileCode2 size={13} /> {base(f.name)}
+              {folder && <span className="pg-file-dir">{folder}</span>}
+              {n > 0 && <span className="pg-file-count" title={`${n} error${n === 1 ? '' : 's'}`}>{n}</span>}
             </button>
-            {i > 0 && (
-              <>
-                <button type="button" className="pg-file-x" onClick={() => start(f.name)} aria-label={`Rename ${f.name}`} title="Rename"><Pencil size={11} /></button>
-                <button type="button" className="pg-file-x" onClick={() => onDelete(f.name)} aria-label={`Delete ${f.name}`} title="Delete the file"><X size={12} /></button>
-              </>
+            {f.name !== mainName && (
+              <button type="button" className="pg-file-x" onClick={() => onClose(f.name)} aria-label={`Close ${f.name}`} title="Close the tab"><X size={12} /></button>
             )}
           </span>
         )
       })}
-      {editing && editing.name === null ? <span className="pg-file on">{input}</span> : (
-        files.length <= MAX_EXTRA_FILES && (
-          <button type="button" className="pg-file-add" onClick={() => start(null)} title="Add a file (utils, helpers, data…) you can import from the main file" aria-label="Add a file">
-            <Plus size={14} />
-          </button>
-        )
-      )}
     </div>
   )
 }

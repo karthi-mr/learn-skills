@@ -1,12 +1,12 @@
 """Related lessons (app/related.py) and each topic's further reading (topic.yaml)."""
-from pathlib import Path
 
 import pytest
 
+from app.config import get_settings
 from app.content.loader import registry
 from app.related import related_lessons
 
-TOPICS = Path(__file__).resolve().parents[1] / "content" / "topics"
+TOPICS = get_settings().content_dir     # backend/content/topics, or /code/content/topics in the image (CI mounts the tests apart)
 
 
 @pytest.fixture(scope="module", autouse=True)

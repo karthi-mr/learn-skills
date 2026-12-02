@@ -537,11 +537,14 @@ if (typeof App !== 'function') {
 """
 
 
-# The Playground's extra files (main.py + utils.py…): written next to the main file so imports between them work.
-PROJECT_FILE = re.compile(r"^[A-Za-z_][A-Za-z0-9_\-]{0,40}\.(py|mjs|js|ts|sh|json|txt|csv|md)$")
+# The Playground's extra files (main.py + utils.py, mypkg/helpers.py…): written next to the main file, folders and
+# all, so imports between them work (`from mypkg.helpers import add`, `import { add } from './lib/math.js'`).
+# A path is up to 3 folders deep; every part is a plain name (no dots in folders, so no `..` or hidden files).
+PROJECT_FILE = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_\-]{0,40}/){0,3}[A-Za-z_][A-Za-z0-9_\-]{0,40}\.(py|mjs|js|ts|sh|json|txt|csv|md)$")
 RESERVED_FILES = {"main.py", "main.mjs", "main.ts", "main.sh", "out.mjs", "tsconfig.json", "package.json", "dom.mjs",
                   "page.in.html", "page.html", "node_modules"}
-MAX_PROJECT_FILES = 8
+RESERVED_FOLDERS = {"node_modules", "__pycache__"}
+MAX_PROJECT_FILES = 20
 
 
 class ProjectFileError(ValueError):
@@ -555,9 +558,12 @@ def write_project_files(dest: Path, files: list[dict[str, str]] | None) -> int:
         raise ProjectFileError(f"At most {MAX_PROJECT_FILES} extra files.")
     for f in files:
         name = str(f.get("name", ""))
-        if not PROJECT_FILE.match(name) or name in RESERVED_FILES:
+        if (not PROJECT_FILE.match(name) or len(name) > 160 or name in RESERVED_FILES
+                or any(part in RESERVED_FOLDERS for part in name.split("/")[:-1])):
             raise ProjectFileError(f"“{name}” can't be used as a file name here.")
-        (dest / name).write_text(str(f.get("content", "")), encoding="utf-8")
+        target = dest / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(str(f.get("content", "")), encoding="utf-8")
     return len(files)
 
 
@@ -590,7 +596,7 @@ def run_python(code: str, stdin: str = "", files: list[dict[str, str]] | None = 
         _cleanup(tmp)
 
 
-_TSC_LINE = re.compile(r"^([\w\-.]+\.ts)\((\d+),(\d+)\): error (TS\d+): (.*)$")
+_TSC_LINE = re.compile(r"^([\w\-./]+\.ts)\((\d+),(\d+)\): error (TS\d+): (.*)$")
 
 
 def run_typescript(code: str, stdin: str = "", files: list[dict[str, str]] | None = None) -> dict[str, Any]:

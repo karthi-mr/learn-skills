@@ -15,9 +15,9 @@ from .models import PlaygroundSnippet, User, utcnow
 
 LANGS = ("python", "javascript", "typescript", "bash")
 MAX_PER_USER = 50
-MAX_FILES = 8
-MAX_BYTES = 200_000
-FILE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_\-.]{0,47}$")
+MAX_FILES = 21                       # the main file + up to 20 more
+MAX_BYTES = 400_000
+FILE_NAME = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_\-]{0,40}/){0,3}[A-Za-z_][A-Za-z0-9_\-.]{0,47}$")   # mypkg/helpers.py
 
 
 class SnippetError(ValueError):
@@ -40,7 +40,7 @@ def clean_files(files: list[Any]) -> list[dict[str, str]]:
     if len(out) > MAX_FILES:
         raise SnippetError(f"A snippet can have at most {MAX_FILES} files.")
     if len(json.dumps(out, separators=(",", ":"))) > MAX_BYTES:
-        raise SnippetError("That snippet is too large to save (200 KB of code).")
+        raise SnippetError("That snippet is too large to save (400 KB of code).")
     return out
 
 

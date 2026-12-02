@@ -59,14 +59,14 @@ def playground(body: PlaygroundIn, user: CurrentUser) -> dict[str, Any]:
 
 
 class ProjectFile(BaseModel):
-    name: str = Field(max_length=48)
+    name: str = Field(max_length=160)
     content: str = Field(default="", max_length=20_000)
 
 
 class PythonRunIn(BaseModel):
     code: str = Field(max_length=20_000)
     stdin: str = Field(default="", max_length=10_000)
-    files: list[ProjectFile] = Field(default_factory=list, max_length=8, description="The Playground's other files (utils.py…)")
+    files: list[ProjectFile] = Field(default_factory=list, max_length=20, description="The Playground's other files (utils.py, mypkg/helpers.py…)")
 
     def extra(self) -> list[dict[str, str]]:
         return [f.model_dump() for f in self.files]
@@ -271,7 +271,7 @@ def delete_saved_notebook(nb_id: int, db: DB, user: CurrentUser) -> Response:
 class SnippetIn(BaseModel):
     lang: str | None = Field(default=None, max_length=20)
     title: str | None = Field(default=None, max_length=120)
-    files: list[dict[str, Any]] | None = Field(default=None, max_length=9)
+    files: list[dict[str, Any]] | None = Field(default=None, max_length=21)
     stdin: str | None = Field(default=None, max_length=10_000)
 
 
@@ -413,7 +413,7 @@ def notebook_datasets(user: CurrentUser) -> dict[str, Any]:
 class TypeScriptRunIn(BaseModel):
     code: str = Field(max_length=30_000)
     stdin: str = Field(default="", max_length=10_000)
-    files: list[ProjectFile] = Field(default_factory=list, max_length=8, description="The Playground's other files")
+    files: list[ProjectFile] = Field(default_factory=list, max_length=20, description="The Playground's other files")
 
     def extra(self) -> list[dict[str, str]]:
         return [f.model_dump() for f in self.files]

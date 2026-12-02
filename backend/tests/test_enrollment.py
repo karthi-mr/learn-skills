@@ -77,6 +77,7 @@ def test_search_marks_courses_you_are_not_enrolled_in(db, user):
 
 def test_planning_a_course_enrolls_you(db, user):
     from datetime import date, timedelta
+
     from app.routers.study import PlanIn, save_plan
     assert get_topic("dsa", db, user)["enrolled"] is False
     save_plan("dsa", PlanIn(target_date=date.today() + timedelta(days=60), study_days=[0, 1, 2, 3, 4]), db, user)

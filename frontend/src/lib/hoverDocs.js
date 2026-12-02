@@ -5,6 +5,7 @@
 //   JavaScript / TypeScript: common globals (console.log, Math.max, JSON.parse…), Node built-ins you can import, and
 //           your own functions and classes (with their /** JSDoc */) — in this file or another one.
 // Pure functions of (code, position, data) → tested in Node (hoverDocs.test.mjs).
+import { resolveJsSpecifier, resolvePythonModule } from './autoImport.js'
 
 /** The dotted name under `pos`: { from, to, name, base } — base is what comes before the last dot ('np', 'os.path'). */
 export function wordAt(code, pos) {
@@ -75,7 +76,7 @@ export function pythonHover(code, pos, data, files = []) {
     const m = memberOf(data, mod, w.name)
     if (m) return { ...pyCard(w.name, mod, m), from: w.from, to: w.to }
     // module.function from another Playground file (import utils · utils.add)
-    const file = files.find((f) => f.name === `${mod}.py`)
+    const file = resolvePythonModule(mod, files)
     const def = file && pythonDefinition(file.content, w.name)
     return def ? { ...def, where: file.name, from: w.from, to: w.to } : null
   }
@@ -85,7 +86,7 @@ export function pythonHover(code, pos, data, files = []) {
     const [mod, real] = from[w.name]
     const m = memberOf(data, mod, real)
     if (m) return { ...pyCard(real, mod, m), from: w.from, to: w.to }
-    const file = files.find((f) => f.name === `${mod}.py`)
+    const file = resolvePythonModule(mod, files)
     const def = file && pythonDefinition(file.content, real)
     if (def) return { ...def, where: file.name, from: w.from, to: w.to }
   }
@@ -168,7 +169,7 @@ export function jsDefinition(code, name) {
   return null
 }
 
-export function jsHover(code, pos, files = []) {
+export function jsHover(code, pos, files = [], current = null) {
   const w = wordAt(code, pos)
   if (!w) return null
   const key = w.base ? `${w.base}.${w.name}` : w.name
@@ -180,9 +181,8 @@ export function jsHover(code, pos, files = []) {
   const imp = new RegExp(`import\\s*\\{[^}]*\\b${w.name.replace(/\$/g, '\\$')}\\b[^}]*\\}\\s*from\\s*['"]([^'"]+)['"]`).exec(code)
   if (imp) {
     const spec = imp[1]
-    if (spec.startsWith('./')) {
-      const base = spec.slice(2)
-      const file = files.find((f) => f.name === base || f.name.replace(/\.(m?js|ts)$/, '') === base)
+    if (spec.startsWith('.')) {
+      const file = resolveJsSpecifier(current || '', spec, files)
       const def = file && jsDefinition(file.content, w.name)
       if (def) return { ...def, where: file.name, from: w.from, to: w.to }
     } else if (NODE_DOCS[w.name]) return { code: NODE_DOCS[w.name][0], doc: NODE_DOCS[w.name][1], where: spec, from: w.from, to: w.to }

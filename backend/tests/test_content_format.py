@@ -9,7 +9,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-TOPICS = Path(__file__).resolve().parents[1] / "content" / "topics"
+from app.config import get_settings
+
+TOPICS = get_settings().content_dir     # backend/content/topics, or /code/content/topics in the image (CI mounts the tests apart)
 
 
 def test_outcomes_and_tags_are_plain_strings():

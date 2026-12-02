@@ -15,9 +15,9 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from . import progress
 from .content.loader import registry
 from .models import QuizAttempt, User
-from . import progress
 from .progress import quiz_passed, topic_progress
 
 

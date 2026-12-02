@@ -117,6 +117,7 @@ def test_sample_certificate_previews_every_track():
 
 def test_share_card_and_preview_image():
     from types import SimpleNamespace
+
     from app.cert_image import render_certificate_png
     from app.models import Certificate
     from app.routers.learn import certificate_image, share_certificate
