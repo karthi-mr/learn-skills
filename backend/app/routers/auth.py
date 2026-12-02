@@ -28,6 +28,7 @@ from ..models import (
     StudyPlan,
     TopicPin,
     TopicViewMode,
+    Enrollment,
     User,
 )
 from ..passwords import NewPassword, same_as_email
@@ -204,7 +205,7 @@ def reset_password(body: ResetIn, request: Request, db: DB):
 
 
 USER_TABLES = (QuizAttempt, ProjectSubmission, ProblemProgress, TopicPin, ProjectSkip, LessonNote, Certificate,
-               TopicViewMode, FlashcardReview, FocusSession, StudyPlan, SharedPlayground, PlaygroundNotebook)
+               TopicViewMode, Enrollment, FlashcardReview, FocusSession, StudyPlan, SharedPlayground, PlaygroundNotebook)
 
 
 def _row(obj: Any, skip: tuple[str, ...] = ("id", "user_id")) -> dict[str, Any]:

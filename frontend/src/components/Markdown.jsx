@@ -40,7 +40,7 @@ function Pre({ node }) {
   return <ErrorBoundary variant="block" label={BLOCK_LABELS[lang] || lang}><Block node={node} lang={lang} /></ErrorBoundary>
 }
 
-const BLOCK_LABELS = { 'git-lab': 'Git lab', 'sheet-challenge': 'spreadsheet challenge', math: 'formula', 'sql-run': 'SQL', 'sql-challenge': 'SQL challenge', 'python-run': 'Python', 'jsx-run': 'React', explore: 'interactive', 'web-run': 'HTML & CSS', 'web-challenge': 'HTML & CSS challenge' }
+const BLOCK_LABELS = { 'git-lab': 'Git lab', 'sheet-challenge': 'spreadsheet challenge', math: 'formula', 'sql-run': 'SQL', 'sql-challenge': 'SQL challenge', 'python-run': 'Python', 'js-run': 'JavaScript', 'ts-run': 'TypeScript', 'jsx-run': 'React', explore: 'interactive', 'web-run': 'HTML & CSS', 'web-challenge': 'HTML & CSS challenge' }
 
 function langOf(node) {
   const code = node?.children?.[0]
@@ -61,6 +61,7 @@ function Block({ node, lang }) {
   if (lang === 'python-run') return <PythonRunner source={text} />
   if (lang === 'bash-run') return <PythonRunner source={text} lang="bash" />
   if (lang === 'ts-run') return <PythonRunner source={text} lang="typescript" />
+  if (lang === 'js-run') return <PythonRunner source={text} lang="javascript" />
   if (lang === 'jsx-run') return <ReactRunner source={text} />
   if (lang === 'tsx-run') return <ReactRunner source={text} lang="tsx" />
   if (lang === 'sheet-run') return <SheetRunner source={text} />

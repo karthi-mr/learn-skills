@@ -28,6 +28,7 @@ NEEDS_DOCKER = {
     "git-cicd": sys.platform != "linux",   # scripts run against git + GNU tools with the sandbox's git identity
     "react": not (get_settings().react_kit / "node_modules").exists(),
     "typescript": not (get_settings().react_kit / "node_modules").exists(),   # tsc + Vitest from the same toolkit
+    "javascript": not (get_settings().react_kit / "node_modules").exists(),   # Vitest (+ jsdom) from the same toolkit
 }
 CASES = [
     pytest.param(t, m, marks=pytest.mark.skipif(NEEDS_DOCKER.get(t.slug, False), reason="run inside the Docker image"))

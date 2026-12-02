@@ -1,0 +1,820 @@
+slug: modern-features
+title: "Iterators, Regex, Dates & Intl"
+subtitle: The iteration protocol and generators, lazy sequences, regular expressions with groups and flags, Date pitfalls and time zones, the Intl formatters, and Symbols, Proxy and tagged templates
+icon: puzzle
+color: "#14b8a6"
+description: >
+  The parts of the language that turn good JavaScript into great JavaScript. Learn how for...of really works
+  (the iteration protocol) and write generators for lazy, even infinite sequences; master regular expressions
+  for validation, searching and parsing; handle dates and time zones without bugs and format numbers, dates,
+  lists and plurals for any locale with Intl; and meet the metaprogramming tools — Symbols, Proxy, Reflect and
+  tagged templates — that frameworks are built on.
+outcomes:
+  - Make objects iterable and write generator functions for lazy sequences
+  - Write regular expressions with character classes, quantifiers, groups and flags, and use them with match, replace and matchAll
+  - Avoid common Date bugs and handle UTC vs local time
+  - Format numbers, currencies, dates, relative times, lists and plurals with Intl
+  - Explain Symbols, Proxy/Reflect and tagged template literals and where frameworks use them
+
+sections:
+  - slug: iterators-generators
+    title: "Iterators & Generators"
+    summary: The iterable and iterator protocols, Symbol.iterator, generator functions and yield, lazy and infinite sequences, take/map/filter helpers, return values, and async generators.
+    minutes: 22
+    content: |
+      # Iterators & generators 🔁
+
+      ```definition
+      An **iterable** is any object with a `[Symbol.iterator]()` method that returns an **iterator** — an object
+      with `next()` returning `{ value, done }`. `for...of`, spread `[...x]`, destructuring, `Array.from`,
+      `new Set(x)` and `Promise.all` all work on any iterable. Arrays, strings, Maps, Sets and NodeLists are
+      iterable out of the box.
+      ```
+
+      ```js-run
+      const it = ["a", "b"][Symbol.iterator]();
+      console.log(it.next(), it.next(), it.next());     // { value: 'a', done: false } … { done: true }
+
+      // Make your own object iterable
+      const countdown = {
+        from: 3,
+        [Symbol.iterator]() {
+          let n = this.from;
+          return { next: () => (n >= 0 ? { value: n--, done: false } : { value: undefined, done: true }) };
+        },
+      };
+      console.log([...countdown], Math.max(...countdown));
+      for (const n of countdown) process.stdout.write(n + " ");
+      console.log();
+      ```
+
+      ## Generators
+
+      ```definition
+      A **generator function** (`function*`) returns an iterator. Each `yield` hands out a value and **pauses** the
+      function; the next `next()` resumes it right there. That makes iterators easy to write and lets you produce
+      values **lazily** — only when someone asks.
+      ```
+
+      ```js-run
+      function* range(start, end, step = 1) {
+        for (let i = start; i < end; i += step) yield i;
+      }
+      console.log([...range(0, 5)], [...range(10, 30, 5)]);
+
+      function* naturals() {           // infinite — fine, because it's lazy
+        let n = 1;
+        while (true) yield n++;
+      }
+      function* take(iterable, count) {
+        if (count <= 0) return;
+        for (const x of iterable) { yield x; if (--count === 0) return; }
+      }
+      function* map(iterable, fn) { for (const x of iterable) yield fn(x); }
+      function* filter(iterable, fn) { for (const x of iterable) if (fn(x)) yield x; }
+
+      // First five squares of odd numbers — computes only what's needed
+      const result = take(map(filter(naturals(), (n) => n % 2), (n) => n * n), 5);
+      console.log([...result]);
+
+      // Fibonacci with destructuring swap
+      function* fib() { let [a, b] = [0, 1]; while (true) { yield a; [a, b] = [b, a + b]; } }
+      console.log([...take(fib(), 10)]);
+      ```
+
+      ```js-run
+      // Generators can also receive values and return a final result
+      function* conversation() {
+        const name = yield "What's your name?";
+        const lang = yield `Hi ${name}! Favourite language?`;
+        return `${name} likes ${lang}`;
+      }
+      const chat = conversation();
+      console.log(chat.next().value);
+      console.log(chat.next("Ada").value);
+      console.log(chat.next("JavaScript"));    // { value: 'Ada likes JavaScript', done: true }
+
+      // Paginate an API lazily with an async generator
+      const fakePage = async (page) => (page <= 3 ? { items: [`p${page}a`, `p${page}b`], next: page + 1 } : { items: [], next: null });
+      async function* allItems() {
+        for (let page = 1; page; ) {
+          const res = await fakePage(page);
+          yield* res.items;                   // delegate to another iterable
+          page = res.next;
+        }
+      }
+      for await (const item of allItems()) process.stdout.write(item + " ");
+      console.log();
+      ```
+
+      ```example
+      **Lazy sequences in practice.** The GitHub and Stripe Node SDKs let you `for await (const charge of
+      stripe.charges.list())`, fetching pages only as you loop; Redux-Saga built a whole side-effect library on
+      generators; and Node streams are async iterables, so `for await (const chunk of fs.createReadStream(f))`
+      reads huge files piece by piece.
+      ```
+
+      ```interview
+      "What's the difference between an iterable and an iterator?" → "An iterable has a `[Symbol.iterator]()`
+      method that returns an iterator; the iterator has `next()` returning `{ value, done }`. Generators return
+      objects that are both."
+      ```
+
+      ```check
+      Q: What does `[...take(naturals(), 3)]` produce, where naturals() yields 1, 2, 3… forever?
+      * [1, 2, 3]
+      - An infinite loop
+      - []
+      - [0, 1, 2]
+      > Generators are lazy: take stops asking after three values.
+      ```
+
+      ```flashcards
+      Iterable :: Has [Symbol.iterator]() — works with for...of and spread
+      Iterator :: Has next() → { value, done }
+      function* / yield :: Generator: pauses at each yield, resumes on next()
+      Lazy evaluation :: Values are produced only when requested — infinite sequences are fine
+      yield* :: Delegate to another iterable
+      async function* + for await :: Lazy async sequences (pagination, streams)
+      ```
+
+    quiz:
+      - q: "What makes an object usable in `for...of`?"
+        options: ["A length property", "A [Symbol.iterator]() method", "Being an array", "A next property"]
+        answer: 1
+        explain: "The iterable protocol."
+      - q: "An iterator's `next()` returns..."
+        options: ["The next value", "{ value, done }", "A promise", "An index"]
+        answer: 1
+        explain: "done: true at the end."
+      - q: "`function*` declares..."
+        options: ["A pointer", "A generator function", "A private function", "An async function"]
+        answer: 1
+        explain: "It returns a generator object."
+      - q: "What does `yield` do?"
+        options: ["Ends the function", "Produces a value and pauses the generator", "Throws", "Returns a promise"]
+        answer: 1
+        explain: "Resumes on next()."
+      - q: "Why can a generator safely produce an infinite sequence?"
+        options: ["It runs in a thread", "It's lazy — values are made only when requested", "Memory is unlimited", "It can't"]
+        answer: 1
+        explain: "Consume with take()."
+      - q: "`[...new Set('aab')]` works because..."
+        options: ["Sets are arrays", "Strings and Sets are iterable", "Of JSON", "It doesn't"]
+        answer: 1
+        explain: "Spread consumes iterables."
+      - q: "Are plain objects `{}` iterable?"
+        options: ["Yes", "No — use Object.entries", "Only frozen ones", "Only in Node"]
+        answer: 1
+        explain: "for...of on {} throws."
+      - q: "`yield* other` ..."
+        options: ["Yields the iterable as one value", "Yields each value of other in turn", "Multiplies", "Ends the generator"]
+        answer: 1
+        explain: "Delegation."
+      - q: "Which loop consumes an async generator?"
+        options: ["for...in", "for await...of", "forEach", "while"]
+        answer: 1
+        explain: "Each step is awaited."
+      - q: "A generator's `return value` appears as..."
+        options: ["A yielded value", "{ value, done: true } from the final next()", "An error", "Nothing"]
+        answer: 1
+        explain: "for...of ignores it."
+
+  - slug: regex
+    title: "Regular Expressions"
+    summary: Literals and flags, character classes and quantifiers, anchors, groups and named groups, alternation, test/match/matchAll/replace/split, greedy vs lazy, lookarounds, and avoiding catastrophic backtracking.
+    minutes: 26
+    content: |
+      # Regular expressions 🔣
+
+      ```definition
+      A **regular expression** (regex) is a pattern for matching text. Write it as a literal `/pattern/flags` or
+      with `new RegExp("pattern", "flags")`. Flags: `g` (all matches), `i` (ignore case), `m` (^/$ per line),
+      `s` (dot matches newlines), `u`/`v` (Unicode), `y` (sticky), `d` (match indices).
+      ```
+
+      | Syntax | Means | Example |
+      |---|---|---|
+      | `\d` `\w` `\s` | digit, word char `[A-Za-z0-9_]`, whitespace | `/\d{3}/` |
+      | `.` | any char except newline | `/a.c/` |
+      | `[abc]` `[^abc]` `[a-z]` | one of, none of, range | `/[aeiou]/` |
+      | `*` `+` `?` `{n,m}` | 0+, 1+, 0–1, n to m times | `/\d{2,4}/` |
+      | `^` `$` `\b` | start, end, word boundary | `/^\w+$/` |
+      | `(…)` `(?<name>…)` `(?:…)` | capture, named capture, non-capturing | `/(?<y>\d{4})/` |
+      | `a\|b` | alternation | `/cat\|dog/` |
+      | `(?=…)` `(?!…)` `(?<=…)` | lookahead, negative lookahead, lookbehind | `/\d+(?=px)/` |
+
+      ```js-run
+      console.log(/^\d{6}$/.test("560001"), /^\d{6}$/.test("56001"));          // a PIN code
+      console.log("Order #4521 shipped".match(/\d+/)[0]);                       // first match
+      console.log("a1 b22 c333".match(/\d+/g));                                 // all matches with g
+      console.log("JavaScript".replace(/a/gi, "4"));                             // replace all, ignore case
+      console.log("2025-01-15".replace(/(\d+)-(\d+)-(\d+)/, "$3/$2/$1"));       // groups in the replacement
+      console.log("one,  two;three".split(/[,;]\s*/));
+      console.log("  too   many   spaces ".trim().replace(/\s+/g, " "));
+      ```
+
+      ## Named groups and matchAll
+
+      ```js-run
+      const log = `2025-03-01T10:15:00Z ERROR [payments] Card declined for order 881
+      2025-03-01T10:16:30Z INFO [auth] User 42 logged in
+      2025-03-01T10:17:05Z WARN [payments] Retry 2 for order 881`;
+
+      const LINE = /^(?<time>\S+) (?<level>[A-Z]+) \[(?<service>\w+)\] (?<message>.+)$/gm;
+      for (const m of log.matchAll(LINE)) {
+        const { time, level, service, message } = m.groups;
+        console.log(level.padEnd(5), service.padEnd(8), message, "@", time.slice(11, 16));
+      }
+
+      const { groups } = "Price: ₹1,299.50".match(/₹(?<amount>[\d,]+(?:\.\d{2})?)/);
+      console.log(Number(groups.amount.replaceAll(",", "")));
+
+      // A replacer function gets the match and groups
+      console.log("hello world".replace(/\b\w/g, (ch) => ch.toUpperCase()));
+      console.log("price: 100px, gap: 8px".match(/\d+(?=px)/g));              // lookahead: digits followed by px
+      ```
+
+      ## Greedy vs lazy
+
+      ```js-run
+      const html = "<b>bold</b> and <i>italic</i>";
+      console.log(html.match(/<.+>/)[0]);       // greedy: as much as possible → the whole string
+      console.log(html.match(/<.+?>/g));        // lazy: as little as possible → each tag
+      ```
+
+      ```warning
+      **Catastrophic backtracking.** Patterns with nested quantifiers like `/(a+)+$/` or `/(\w+\s?)*$/` can take
+      exponential time on some inputs — a single request can freeze a server (ReDoS). Keep patterns simple, anchor
+      them, avoid nested quantifiers, and limit input length before matching.
+      ```
+
+      ```tip
+      **Don't validate emails or URLs with a giant regex.** For URLs use `new URL(text)` in a try/catch; for
+      emails a simple `/^[^\s@]+@[^\s@]+\.[^\s@]+$/` plus a confirmation e-mail beats any "perfect" pattern. And
+      remember: regexes with the `g` flag keep `lastIndex` state between `test()` calls.
+      ```
+
+      ```example
+      **Regex outages.** In July 2019 a single regular expression in a new firewall rule caused catastrophic
+      backtracking and took down much of **Cloudflare**'s network for 27 minutes. In 2016 a regex that trimmed
+      whitespace took **Stack Overflow** offline for 34 minutes when a post contained ~20,000 consecutive spaces.
+      ```
+
+      ```interview
+      "How would you extract all hashtags from a tweet?" → `[...text.matchAll(/#(\w+)/g)].map(m => m[1])` — and
+      mention Unicode: `/#([\p{L}\p{N}_]+)/gu` also matches non-English hashtags.
+      ```
+
+      ```check
+      Q: What does `"a-b-c".replace(/-/g, "+")` return?
+      * "a+b+c"
+      - "a+b-c"
+      - "a-b-c"
+      - ["a", "b", "c"]
+      > The g flag replaces every match.
+      ```
+
+      ```flashcards
+      /pattern/flags :: A regex literal; g = all, i = ignore case, m = multiline
+      \d \w \s :: Digit, word character, whitespace
+      (?<name>…) :: Named capture group → match.groups.name
+      matchAll :: Iterator of every match (with groups) — needs the g flag
+      +? *? :: Lazy quantifiers — match as little as possible
+      ReDoS :: Denial of service via catastrophic backtracking
+      ```
+
+    quiz:
+      - q: "`/^\\d+$/.test('123abc')` is..."
+        options: ["true", "false", "null", "an error"]
+        answer: 1
+        explain: "^ and $ anchor the whole string."
+      - q: "Which flag makes a regex case-insensitive?"
+        options: ["g", "i", "m", "s"]
+        answer: 1
+        explain: "i for ignore case."
+      - q: "`'a1b2'.match(/\\d/g)` returns..."
+        options: ["'1'", "['1', '2']", "[1, 2]", "null"]
+        answer: 1
+        explain: "All matches as strings."
+      - q: "Named groups are read from..."
+        options: ["match.names", "match.groups", "match[name]", "RegExp.$name"]
+        answer: 1
+        explain: "(?<year>\\d{4}) → groups.year."
+      - q: "`.+?` is..."
+        options: ["Greedy", "Lazy — as few characters as possible", "Optional", "A lookahead"]
+        answer: 1
+        explain: "The ? after a quantifier."
+      - q: "`\\b` matches..."
+        options: ["A backspace", "A word boundary", "Any letter", "A blank line"]
+        answer: 1
+        explain: "Between \\w and \\W."
+      - q: "`String.prototype.matchAll` requires the regex to have..."
+        options: ["the i flag", "the g flag", "named groups", "nothing"]
+        answer: 1
+        explain: "It throws without g."
+      - q: "In a replacement string, `$1` refers to..."
+        options: ["A dollar sign", "The first capture group", "The first character", "The whole match"]
+        answer: 1
+        explain: "$& is the whole match."
+      - q: "`(?:...)` is a..."
+        options: ["Capturing group", "Non-capturing group", "Lookbehind", "Comment"]
+        answer: 1
+        explain: "Groups without capturing."
+      - q: "ReDoS is caused by..."
+        options: ["Too many regexes", "Patterns with catastrophic backtracking on crafted input", "The g flag", "Unicode"]
+        answer: 1
+        explain: "Nested quantifiers are the usual culprit."
+
+  - slug: dates-intl
+    title: "Dates, Time Zones & Intl"
+    summary: Creating Dates and month-is-zero, timestamps, UTC vs local time, ISO strings, date arithmetic, Intl.NumberFormat for numbers and currencies, DateTimeFormat, RelativeTimeFormat, ListFormat, PluralRules and Collator.
+    minutes: 24
+    content: |
+      # Dates & Intl 🌍
+
+      ```definition
+      A **`Date`** stores one instant as milliseconds since **1 January 1970 UTC** (the Unix epoch). It has no time
+      zone of its own; methods like `getHours()` show it in the *machine's* local time zone, `getUTCHours()` in
+      UTC. **Months are 0-based** (January = 0). Store and send dates as **UTC ISO strings**; format for people at
+      the edges with **`Intl`**.
+      ```
+
+      ```js-run
+      const launch = new Date(Date.UTC(2025, 0, 15, 9, 30));    // 15 Jan 2025 09:30 UTC — month 0 = January!
+      console.log(launch.toISOString());                        // 2025-01-15T09:30:00.000Z — safe to store/send
+      console.log(launch.getTime(), Date.now() > launch.getTime());
+      console.log(launch.getUTCFullYear(), launch.getUTCMonth() + 1, launch.getUTCDate(), launch.getUTCDay());
+
+      // Date arithmetic: work in milliseconds or with setUTCDate (which rolls over months)
+      const DAY = 24 * 60 * 60 * 1000;
+      const due = new Date(launch.getTime() + 30 * DAY);
+      console.log(due.toISOString().slice(0, 10));
+
+      const endOfMonth = new Date(Date.UTC(2025, 1 + 1, 0));   // day 0 of next month = last day of February
+      console.log(endOfMonth.getUTCDate());                      // 28
+
+      const a = new Date("2025-03-01T00:00:00Z"), b = new Date("2025-03-15T12:00:00Z");
+      console.log("days between:", (b - a) / DAY);
+      ```
+
+      ```warning
+      **Date-only strings are parsed as UTC, date-time strings as local time.** `new Date("2025-01-15")` is
+      midnight UTC — which is still 14 January in New York. And `new Date(2025, 1, 31)` silently becomes 3 March.
+      For serious date work, libraries such as **date-fns** or **Luxon** (and the upcoming **Temporal** API) help.
+      ```
+
+      ## Intl: formatting for every locale
+
+      ```js-run
+      const n = 1234567.891;
+      console.log(new Intl.NumberFormat("en-IN").format(n));                                         // 12,34,567.891
+      console.log(new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(n));
+      console.log(new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" }).format(n));
+      console.log(new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(n));
+      console.log(new Intl.NumberFormat("en", { notation: "compact" }).format(n));                   // 1.2M
+      console.log(new Intl.NumberFormat("en", { style: "percent" }).format(0.256));
+      console.log(new Intl.NumberFormat("en", { style: "unit", unit: "kilometer-per-hour" }).format(88));
+
+      const when = new Date(Date.UTC(2025, 0, 15, 9, 30));
+      console.log(new Intl.DateTimeFormat("en-GB", { dateStyle: "full", timeStyle: "short", timeZone: "Europe/London" }).format(when));
+      console.log(new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" }).format(when));
+      console.log(new Intl.DateTimeFormat("ja-JP", { dateStyle: "long", timeZone: "Asia/Tokyo" }).format(when));
+      ```
+
+      ```js-run
+      const rtf = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
+      console.log(rtf.format(-1, "day"), "|", rtf.format(3, "hour"), "|", rtf.format(-2, "week"));
+
+      function timeAgo(date, now = Date.now()) {
+        const seconds = Math.round((date - now) / 1000);
+        const units = [["year", 31536000], ["month", 2592000], ["week", 604800], ["day", 86400], ["hour", 3600], ["minute", 60], ["second", 1]];
+        for (const [unit, secs] of units) {
+          if (Math.abs(seconds) >= secs || unit === "second") return rtf.format(Math.round(seconds / secs), unit);
+        }
+      }
+      const now = Date.UTC(2025, 5, 1);
+      console.log(timeAgo(now - 90 * 1000, now), "|", timeAgo(now - 3 * 86400 * 1000, now), "|", timeAgo(now + 7200 * 1000, now));
+
+      console.log(new Intl.ListFormat("en", { type: "conjunction" }).format(["HTML", "CSS", "JavaScript"]));
+      const pr = new Intl.PluralRules("en", { type: "ordinal" });
+      const suffix = { one: "st", two: "nd", few: "rd", other: "th" };
+      console.log([1, 2, 3, 4, 11, 21, 22, 103].map((x) => x + suffix[pr.select(x)]).join(" "));
+      console.log(["zebra", "Äpfel", "apple"].sort(new Intl.Collator("de").compare));
+      ```
+
+      ```tip
+      **Create formatters once and reuse them** — constructing an `Intl.NumberFormat` is much slower than calling
+      `.format()`. And always pass `timeZone` when the output must not depend on the server's clock settings.
+      ```
+
+      ```example
+      **Time-zone bugs are famous.** Microsoft Azure's 2012 outage was caused by a certificate calculation that
+      didn't handle 29 February; Apple's iPhone alarms failed after a New Year's Day change in 2011; and every
+      calendar app has had "the meeting moved an hour after the DST change" bugs. Storing UTC and formatting with
+      an explicit `timeZone` avoids most of them.
+      ```
+
+      ```interview
+      "How do you store and display dates across time zones?" → "Store instants in UTC (ISO 8601 strings or epoch
+      milliseconds), keep the user's IANA time zone if it matters (Asia/Kolkata), and format only at display time
+      with Intl.DateTimeFormat and that timeZone."
+      ```
+
+      ```check
+      Q: What date is `new Date(Date.UTC(2025, 1, 1))`?
+      - 1 January 2025
+      * 1 February 2025
+      - 2 January 2025
+      - Invalid Date
+      > Months are 0-based: 1 means February.
+      ```
+
+      ```flashcards
+      Months in Date :: 0-based — January = 0, December = 11
+      toISOString() :: UTC ISO 8601 string — store and send this
+      getUTC* vs get* :: UTC fields vs the machine's local time zone
+      Intl.NumberFormat :: Numbers, currencies, percentages, units, compact
+      Intl.DateTimeFormat :: Dates and times per locale and timeZone
+      Intl.RelativeTimeFormat :: "yesterday", "in 3 hours"
+      Intl.PluralRules :: one / two / few / other — plurals and ordinals
+      ```
+
+    quiz:
+      - q: "In `new Date(2025, 0, 15)`, the 0 means..."
+        options: ["Day 0", "January", "No month", "December"]
+        answer: 1
+        explain: "Months are 0-based."
+      - q: "`Date.now()` returns..."
+        options: ["A Date object", "Milliseconds since the Unix epoch", "Seconds since 1900", "A string"]
+        answer: 1
+        explain: "A number."
+      - q: "Best format to store/send a timestamp?"
+        options: ["toString()", "An ISO 8601 UTC string (toISOString)", "Local time text", "toLocaleString()"]
+        answer: 1
+        explain: "Unambiguous and sortable."
+      - q: "`new Date(Date.UTC(2025, 2, 0)).getUTCDate()` is..."
+        options: ["0", "28 — the last day of February", "31", "1"]
+        answer: 1
+        explain: "Day 0 rolls back to the previous month."
+      - q: "Format ₹1,234.50 for India:"
+        options: ["n.toFixed(2)", "new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(n)", "'₹' + n", "n.toLocaleString('INR')"]
+        answer: 1
+        explain: "Also groups as 12,34,567."
+      - q: "`new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(-1, 'day')` is..."
+        options: ["\"1 day ago\"", "\"yesterday\"", "\"-1 day\"", "\"tomorrow\""]
+        answer: 1
+        explain: "numeric: 'auto' allows words."
+      - q: "Subtracting two Dates (`b - a`) gives..."
+        options: ["A Date", "The difference in milliseconds", "NaN", "Days"]
+        answer: 1
+        explain: "Dates convert to numbers."
+      - q: "Why pass `timeZone` to DateTimeFormat?"
+        options: ["Speed", "So the output doesn't depend on the server/browser's local zone", "Required", "To parse dates"]
+        answer: 1
+        explain: "Deterministic display."
+      - q: "`Intl.ListFormat('en').format(['a', 'b', 'c'])` is..."
+        options: ["\"a,b,c\"", "\"a, b, and c\"", "\"a b c\"", "[a, b, c]"]
+        answer: 1
+        explain: "Locale-aware lists."
+      - q: "Ordinal suffixes (1st, 2nd, 3rd) are best produced with..."
+        options: ["A switch on the last digit", "Intl.PluralRules with type 'ordinal'", "toFixed", "Regex only"]
+        answer: 1
+        explain: "Handles 11th, 12th, 13th correctly."
+
+  - slug: metaprogramming
+    title: "Symbols, Proxy & Tagged Templates"
+    summary: Symbols and well-known symbols, Proxy traps and Reflect, validation and change-tracking proxies, tagged template literals, structuredClone and other modern conveniences.
+    minutes: 20
+    content: |
+      # Metaprogramming ✨
+
+      ```definition
+      **Metaprogramming** is code that customises how other code behaves. JavaScript offers **Symbols** (unique
+      keys and hooks into the language), **Proxy** (intercept reads, writes and calls on an object) with
+      **Reflect** (the default behaviour), and **tagged templates** (a function that processes a template
+      literal).
+      ```
+
+      ```js-run
+      // Symbols: unique, never clash with string keys, hidden from JSON and Object.keys
+      const id = Symbol("id");
+      const user = { name: "Ada", [id]: 123 };
+      console.log(user[id], Object.keys(user), JSON.stringify(user), Symbol("x") === Symbol("x"));
+
+      // Well-known symbols customise built-in behaviour
+      class Money {
+        constructor(cents) { this.cents = cents; }
+        [Symbol.toPrimitive](hint) { return hint === "number" ? this.cents / 100 : `₹${(this.cents / 100).toFixed(2)}`; }
+        get [Symbol.toStringTag]() { return "Money"; }
+      }
+      const price = new Money(12999);
+      console.log(`${price}`, +price * 2, Object.prototype.toString.call(price));
+      ```
+
+      ## Proxy and Reflect
+
+      ```js-run
+      function validated(target, schema) {
+        return new Proxy(target, {
+          set(obj, key, value) {
+            const check = schema[key];
+            if (!check) throw new TypeError(`Unknown field "${String(key)}"`);
+            if (!check(value)) throw new TypeError(`Invalid value for ${String(key)}: ${JSON.stringify(value)}`);
+            return Reflect.set(obj, key, value);            // do the normal assignment
+          },
+        });
+      }
+      const profile = validated({}, { age: (v) => Number.isInteger(v) && v >= 0, email: (v) => /@/.test(v) });
+      profile.age = 36;
+      for (const attempt of [() => { profile.age = -1; }, () => { profile.nickname = "A"; }]) {
+        try { attempt(); } catch (e) { console.log(e.message); }
+      }
+      console.log(profile);
+
+      // Change tracking — the idea behind Vue's and MobX's reactivity
+      function observable(obj, onChange) {
+        return new Proxy(obj, {
+          set(target, key, value) {
+            const old = target[key];
+            const ok = Reflect.set(target, key, value);
+            if (old !== value) onChange(key, old, value);
+            return ok;
+          },
+        });
+      }
+      const state = observable({ count: 0 }, (k, a, b) => console.log(`render! ${String(k)}: ${a} → ${b}`));
+      state.count++; state.count++; state.count = 2;
+      ```
+
+      ## Tagged templates
+
+      ```js-run
+      // A tag receives the literal parts and the values separately
+      function html(strings, ...values) {
+        const escape = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+        return strings.reduce((out, s, i) => out + s + (i < values.length ? escape(values[i]) : ""), "");
+      }
+      const comment = '<script>steal()</script>';
+      console.log(html`<p class="comment">${comment}</p>`);
+
+      const sql = (strings, ...values) => ({ text: strings.reduce((q, s, i) => q + s + (i < values.length ? `$${i + 1}` : ""), ""), values });
+      const userId = "42; DROP TABLE users";
+      console.log(sql`SELECT * FROM orders WHERE user_id = ${userId} AND status = ${"paid"}`);
+      console.log(String.raw`C:\new\table — backslashes kept`);
+      ```
+
+      ```warning
+      **Proxies have a cost.** Every property access goes through a trap, which is slower than a plain object, and
+      proxies can surprise readers. Use them in libraries and focused utilities (validation, reactivity, mocks),
+      not as a default for everyday objects.
+      ```
+
+      ```example
+      **Frameworks run on these features.** Vue 3's reactivity system is built on `Proxy`; Immer (used by Redux
+      Toolkit) lets you "mutate" a draft proxy and produces an immutable copy; Lit and styled-components use
+      tagged templates (`html\`…\``, `css\`…\``); and SQL libraries such as `postgres.js` and Prisma's
+      `$queryRaw` turn tagged templates into parameterised queries that block SQL injection.
+      ```
+
+      ```interview
+      "What is a Proxy and give a use case." → "A wrapper that intercepts operations on an object through traps
+      like get, set, has and deleteProperty, with Reflect providing the default behaviour. Uses: validation,
+      change tracking/reactivity (Vue), logging, default values, and test mocks."
+      ```
+
+      ```check
+      Q: Why do SQL tagged templates help prevent SQL injection?
+      * The tag receives the values separately and can send them as query parameters
+      - They escape every character automatically in all cases
+      - Template literals can't contain quotes
+      - They run the query in a sandbox
+      > The values never become part of the SQL text.
+      ```
+
+      ```flashcards
+      Symbol() :: A unique value — collision-free property keys
+      Symbol.iterator / toPrimitive :: Well-known symbols that hook into the language
+      Proxy(target, handler) :: Intercept get/set/has/delete/apply…
+      Reflect :: The default behaviour for each Proxy trap
+      Tagged template :: tag`text ${value}` — a function receives strings and values
+      String.raw :: Template literal without escape processing
+      ```
+
+    quiz:
+      - q: "`Symbol('a') === Symbol('a')` is..."
+        options: ["true", "false", "undefined", "an error"]
+        answer: 1
+        explain: "Every Symbol is unique."
+      - q: "Symbol-keyed properties appear in `JSON.stringify` output?"
+        options: ["Yes", "No", "Only if enumerable", "Only in Node"]
+        answer: 1
+        explain: "Nor in Object.keys."
+      - q: "A Proxy `set` trap runs when..."
+        options: ["A property is read", "A property is assigned", "The object is created", "Never"]
+        answer: 1
+        explain: "get runs on reads."
+      - q: "`Reflect.set(obj, key, value)` ..."
+        options: ["Creates a proxy", "Performs the default assignment", "Deletes the key", "Freezes obj"]
+        answer: 1
+        explain: "Use it inside traps."
+      - q: "Vue 3's reactivity is built on..."
+        options: ["Object.defineProperty only", "Proxy", "Generators", "Web Workers"]
+        answer: 1
+        explain: "Vue 2 used defineProperty."
+      - q: "A tag function receives..."
+        options: ["The final string", "The literal string parts and the interpolated values separately", "Only the values", "A DOM node"]
+        answer: 1
+        explain: "(strings, ...values)."
+      - q: "`String.raw`\\n`` produces..."
+        options: ["A newline", "The two characters \\ and n", "An empty string", "An error"]
+        answer: 1
+        explain: "No escape processing."
+      - q: "`Symbol.toPrimitive` lets an object control..."
+        options: ["Its prototype", "How it converts to a number or string", "Its JSON output", "Garbage collection"]
+        answer: 1
+        explain: "Hint: 'number', 'string' or 'default'."
+      - q: "A downside of Proxies is..."
+        options: ["They can't intercept writes", "Extra overhead on every access and less obvious behaviour", "They only work in Node", "They're deprecated"]
+        answer: 1
+        explain: "Use them deliberately."
+      - q: "Immer lets you..."
+        options: ["Write mutating code on a draft that produces an immutable copy", "Freeze objects deeply", "Parse JSON", "Format dates"]
+        answer: 0
+        explain: "Built on Proxy."
+
+project:
+  title: "Text & Data Tools"
+  summary: Combine generators, regular expressions, Intl and a Proxy into a toolkit — lazy ranges and chunks, a log parser, hashtag extraction, locale-aware formatting, relative times and a validating object.
+  deliverable: Upload `texttools.js`.
+  entrypoint: texttools.js
+  pass_mark: 70
+  starter: |
+    // texttools.js — implement each export.
+
+    // Generator: range(5) → 0..4, range(2, 6) → 2..5, range(0, 10, 3) → 0, 3, 6, 9; negative steps count down.
+    export function* range(start, end, step = 1) {
+      throw new Error("TODO");
+    }
+
+    // Generator: split ANY iterable into arrays of `size` (the last may be shorter). Must be lazy — it is tested
+    // with an infinite generator. chunk([1, 2, 3, 4, 5], 2) → [1, 2], [3, 4], [5]
+    export function* chunk(iterable, size) {
+      throw new Error("TODO");
+    }
+
+    // Parse "2025-03-01T10:15:00Z ERROR [payments] Card declined" into
+    // { time: "2025-03-01T10:15:00Z", level: "ERROR", service: "payments", message: "Card declined" }
+    // Levels are DEBUG, INFO, WARN or ERROR. Anything else → null.
+    export function parseLogLine(line) {
+      throw new Error("TODO");
+    }
+
+    // Unique hashtags in order of first appearance, lower-cased, without "#". Letters (any language), digits and _
+    // extractHashtags("Loving #JavaScript and #NodeJS! #javascript #日本") → ["javascript", "nodejs", "日本"]
+    export function extractHashtags(text) {
+      throw new Error("TODO");
+    }
+
+    // Format an amount (in major units) as currency for a locale. formatMoney(1234.5, "INR", "en-IN") → "₹1,234.50"
+    export function formatMoney(amount, currency, locale = "en-US") {
+      throw new Error("TODO");
+    }
+
+    // Relative time in English with numeric: "auto": the largest unit (year, month, week, day, hour, minute, second)
+    // that fits, rounded. timeAgo(now - 100_000, now) → "2 minutes ago"; timeAgo(now - 86_400_000, now) → "yesterday"
+    // Use: year = 365 days, month = 30 days, week = 7 days.
+    export function timeAgo(timestamp, now = Date.now()) {
+      throw new Error("TODO");
+    }
+
+    // A Proxy around `target` that only allows assigning the fields in `schema` ({ field: (value) => boolean }).
+    // Unknown fields or values that fail the check throw a TypeError; reading works normally.
+    export function strictObject(target, schema) {
+      throw new Error("TODO");
+    }
+  brief: |
+    ## 🧩 The mission
+
+    One module, seven tools, every topic from this module:
+
+    ```js
+    [...range(0, 10, 3)]                               // [0, 3, 6, 9]
+    [...chunk(range(0, 5), 2)]                         // [[0, 1], [2, 3], [4]]
+    parseLogLine("2025-03-01T10:15:00Z WARN [auth] Slow login").level   // "WARN"
+    extractHashtags("#JS rocks #js #TypeScript")       // ["js", "typescript"]
+    formatMoney(1234.5, "EUR", "de-DE")                // "1.234,50 €"
+    timeAgo(now - 3 * 86_400_000, now)                 // "3 days ago"
+    const p = strictObject({}, { age: Number.isInteger }); p.age = 1.5   // TypeError
+    ```
+
+    **Graded by:** hidden Vitest tests. Pass mark **70**.
+  criteria:
+    - id: generators
+      title: "range and chunk (lazy generators)"
+      type: vitest
+      lang: js
+      category: Generators
+      points: 20
+      tests: |
+        import { range, chunk } from "@submission/texttools";
+        test("range", () => {
+          expect([...range(5)]).toEqual([0, 1, 2, 3, 4]);
+          expect([...range(2, 6)]).toEqual([2, 3, 4, 5]);
+          expect([...range(0, 10, 3)]).toEqual([0, 3, 6, 9]);
+          expect([...range(5, 0, -2)]).toEqual([5, 3, 1]);
+          expect([...range(3, 3)]).toEqual([]);
+          expect(typeof range(1)[Symbol.iterator]).toBe("function");
+        });
+        test("chunk is lazy", () => {
+          expect([...chunk([1, 2, 3, 4, 5], 2)]).toEqual([[1, 2], [3, 4], [5]]);
+          expect([...chunk("abcdef", 3)]).toEqual([["a", "b", "c"], ["d", "e", "f"]]);
+          expect([...chunk([], 3)]).toEqual([]);
+          function* forever() { let i = 0; while (true) yield i++; }
+          const it = chunk(forever(), 3);
+          expect(it.next().value).toEqual([0, 1, 2]);
+          expect(it.next().value).toEqual([3, 4, 5]);
+        });
+    - id: logs
+      title: "parseLogLine (regex)"
+      type: vitest
+      lang: js
+      category: Regex
+      points: 15
+      tests: |
+        import { parseLogLine } from "@submission/texttools";
+        test("parses valid lines", () => {
+          expect(parseLogLine("2025-03-01T10:15:00Z ERROR [payments] Card declined for order 881")).toEqual({ time: "2025-03-01T10:15:00Z", level: "ERROR", service: "payments", message: "Card declined for order 881" });
+          expect(parseLogLine("2025-03-01T10:16:30Z INFO [auth-api] User 42 [admin] logged in").service).toBe("auth-api");
+          expect(parseLogLine("2025-03-01T10:16:30Z INFO [auth-api] User 42 [admin] logged in").message).toBe("User 42 [admin] logged in");
+        });
+        test("rejects other lines", () => {
+          for (const bad of ["", "hello", "2025-03-01T10:15:00Z FATAL [x] boom", "2025-03-01T10:15:00Z INFO payments no brackets", "INFO [x] no time"]) {
+            expect(parseLogLine(bad)).toBeNull();
+          }
+        });
+    - id: hashtags
+      title: "extractHashtags"
+      type: vitest
+      lang: js
+      category: Regex
+      points: 15
+      tests: |
+        import { extractHashtags } from "@submission/texttools";
+        test("unique, lower-case, Unicode", () => {
+          expect(extractHashtags("Loving #JavaScript and #NodeJS! #javascript #日本")).toEqual(["javascript", "nodejs", "日本"]);
+          expect(extractHashtags("#a1_b, #A1_B. #c-d")).toEqual(["a1_b", "c"]);
+          expect(extractHashtags("no tags here # alone")).toEqual([]);
+          expect(extractHashtags("#Café #café")).toEqual(["café"]);
+        });
+    - id: intl
+      title: "formatMoney and timeAgo (Intl)"
+      type: vitest
+      lang: js
+      category: Intl
+      points: 30
+      tests: |
+        import { formatMoney, timeAgo } from "@submission/texttools";
+        const norm = (s) => s.replace(/\s/g, " ");
+        test("formatMoney", () => {
+          expect(formatMoney(1234.5, "INR", "en-IN")).toBe("₹1,234.50");
+          expect(formatMoney(1234567, "INR", "en-IN")).toBe("₹12,34,567.00");
+          expect(formatMoney(1234.5, "USD")).toBe("$1,234.50");
+          expect(norm(formatMoney(1234.5, "EUR", "de-DE"))).toBe("1.234,50 €");
+        });
+        test("timeAgo", () => {
+          const now = Date.UTC(2025, 5, 1);
+          const s = 1000, m = 60 * s, h = 60 * m, d = 24 * h;
+          expect(timeAgo(now - 10 * s, now)).toBe("10 seconds ago");
+          expect(timeAgo(now - 100 * s, now)).toBe("2 minutes ago");
+          expect(timeAgo(now - 3 * h, now)).toBe("3 hours ago");
+          expect(timeAgo(now - d, now)).toBe("yesterday");
+          expect(timeAgo(now - 3 * d, now)).toBe("3 days ago");
+          expect(timeAgo(now - 14 * d, now)).toBe("2 weeks ago");
+          expect(timeAgo(now - 60 * d, now)).toBe("2 months ago");
+          expect(timeAgo(now - 400 * d, now)).toBe("last year");
+          expect(timeAgo(now + 2 * h, now)).toBe("in 2 hours");
+          expect(timeAgo(now, now)).toBe("now");
+        });
+    - id: proxy
+      title: "strictObject (Proxy)"
+      type: vitest
+      lang: js
+      category: Proxy
+      points: 20
+      tests: |
+        import { strictObject } from "@submission/texttools";
+        test("validates assignments", () => {
+          const target = { name: "Ada" };
+          const p = strictObject(target, { name: (v) => typeof v === "string" && v.length > 0, age: Number.isInteger });
+          p.age = 36;
+          p.name = "Grace";
+          expect(p.age).toBe(36);
+          expect(target.name).toBe("Grace");
+          expect(() => { p.age = 1.5; }).toThrow(TypeError);
+          expect(() => { p.name = ""; }).toThrow(TypeError);
+          expect(() => { p.email = "x@y.z"; }).toThrow(TypeError);
+          expect(p.age).toBe(36);
+          expect("email" in target).toBe(false);
+          expect(Object.keys(p)).toEqual(["name", "age"]);
+        });

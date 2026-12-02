@@ -5,6 +5,8 @@ import { ArrowRight, Award, CalendarDays, CheckCircle2, Circle, ClipboardCheck, 
 import { api } from '../api'
 import { Bar, Crumbs, ErrorState, Icon, Loader, Page, ProgressRing } from '../components/ui'
 import LessonLinks from '../components/LessonLinks'
+import { confirmDialog } from '../components/Dialog'
+import { openCertificate } from '../components/CertificateModal'
 
 const STATUS_LABEL = { completed: 'Completed', in_progress: 'In progress', available: 'Ready to start', locked: 'Locked', deferred: 'Project deferred' }
 
@@ -13,8 +15,20 @@ export default function TopicPage() {
   const [data, setData] = useState(null)
   const [moreDesc, setMoreDesc] = useState(false)
   const [error, setError] = useState(null)
+  const [enrolling, setEnrolling] = useState(false)
+  const [enrollError, setEnrollError] = useState('')
 
   useEffect(() => { api.topic(topic).then(setData).catch(setError) }, [topic])
+
+  const setEnrolled = async (on) => {
+    if (!on && !(await confirmDialog({ title: `Leave ${data.title}?`, message: 'Your progress, notes and certificate are kept — enroll again any time to carry on where you left off.', confirmLabel: 'Leave course', danger: true }))) return
+    setEnrolling(true); setEnrollError('')
+    try {
+      const r = on ? await api.enroll(topic) : await api.leaveCourse(topic)
+      setData((d) => ({ ...d, enrolled: r.enrolled, enrolled_at: r.enrolled_at ?? null }))
+      window.dispatchEvent(new Event('skillforge:progress'))
+    } catch (e) { setEnrollError(e.message) } finally { setEnrolling(false) }
+  }
 
   if (error) return <ErrorState error={error} back="/" />
   if (!data) return <Loader />
@@ -45,19 +59,33 @@ export default function TopicPage() {
               {data.problems_total > 0 && <span><strong>{data.problems_solved}/{data.problems_total}</strong> LeetCode problems solved</span>}
             </div>
             <div className="topic-actions">
-              {current && (
+              {!data.enrolled && (
+                <button type="button" className="btn btn-primary btn-lg" onClick={() => setEnrolled(true)} disabled={enrolling}>
+                  <GraduationCap size={18} /> Enroll in this course
+                </button>
+              )}
+              {data.enrolled && current && (
                 <Link className="btn btn-primary btn-lg" to={`/learn/${topic}/${current.slug}`}>
                   <PlayCircle size={18} /> {current.status === 'available' ? 'Start' : 'Continue'} module {current.index}: {current.title}
                 </Link>
               )}
-              {!data.completed && (
+              {data.enrolled && !data.completed && (
                 <Link className="btn btn-ghost" to={`/planner?topic=${topic}`}><CalendarDays size={16} /> Plan this topic</Link>
               )}
               {data.playground && (
                 <Link className="btn btn-ghost" to={data.playground.path}><Database size={16} /> {data.playground.label}</Link>
               )}
-              <ViewModeSwitch topic={topic} on={data.view_mode} onChange={(v) => setData((d) => ({ ...d, view_mode: v }))} />
+              {data.enrolled && <ViewModeSwitch topic={topic} on={data.view_mode} onChange={(v) => setData((d) => ({ ...d, view_mode: v }))} />}
             </div>
+            {data.enrolled ? (
+              <p className="enrolled-line small">
+                <CheckCircle2 size={14} /> Enrolled{data.enrolled_at && <> since {new Date(data.enrolled_at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</>}
+                {' · '}<button type="button" className="link-btn small" onClick={() => setEnrolled(false)} disabled={enrolling}>Leave course</button>
+              </p>
+            ) : (
+              <p className="muted small enroll-note">Free · enroll to open the lessons, quizzes, projects and final exam. The outline below is open to everyone.</p>
+            )}
+            {enrollError && <div className="form-error">{enrollError}</div>}
             {deferred.length > 0 && (
               <div className="deferred-note">
                 <Clock size={16} /> {deferred.length} project{deferred.length > 1 ? 's' : ''} saved for later:{' '}
@@ -70,7 +98,9 @@ export default function TopicPage() {
         </div>
       </section>
 
-      <h2 className="section-title">Your roadmap</h2>
+      <CertificateCard topic={topic} title={data.title} gradient={data.gradient} modules={data.modules_total} exam={data.exam} />
+
+      <h2 className="section-title">{data.enrolled ? 'Your roadmap' : 'Course outline'}</h2>
       <div className="roadmap">
         {data.modules.map((m, i) => (
           <motion.div
@@ -152,6 +182,37 @@ function ViewModeSwitch({ topic, on, onChange }) {
   )
 }
 
+/** Every topic: what you earn at the end — a mini certificate and a link to the full sample (or your own). */
+function CertificateCard({ topic, title, gradient, modules, exam }) {
+  const cert = exam?.certificate
+  return (
+    <section className="cert-card card" style={{ '--c1': gradient[0], '--c2': gradient[1] }} aria-label={`${title} certificate`}>
+      <button type="button" className="cert-mini" aria-hidden tabIndex={-1} onClick={() => openCertificate(cert ? { code: cert.code } : { sample: topic })}>
+        <div className="cert-mini-inner">
+          <span className="cert-mini-brand">⚡ SkillForge</span>
+          <span className="cert-mini-eyebrow">Certificate of completion</span>
+          <span className="cert-mini-name">{cert ? 'Your name' : 'Your name here'}</span>
+          <span className="cert-mini-topic">{title}</span>
+          <span className="cert-mini-rule" />
+          <Award size={14} />
+        </div>
+      </button>
+      <div className="grow">
+        <p className="eyebrow"><Award size={13} /> {cert ? 'Certificate earned' : 'Earn a certificate'}</p>
+        <h2>{cert ? `You earned the ${title} certificate` : `Your ${title} certificate`}</h2>
+        <p className="muted">
+          {cert
+            ? 'It has its own link you can share on LinkedIn or in your portfolio, and prints as a PDF.'
+            : `Complete all ${modules} modules and pass the final exam with ${exam?.pass_mark ?? 70}% or more. You'll get a certificate with your name, your final exam score and the skills you learned — with a link you can share or print.`}
+        </p>
+        <button type="button" className="btn btn-ghost" onClick={() => openCertificate(cert ? { code: cert.code } : { sample: topic })}>
+          <Award size={16} /> {cert ? 'View your certificate' : 'See the certificate'}
+        </button>
+      </div>
+    </section>
+  )
+}
+
 function FinalExam({ topic, exam, title, onClaim, viewMode }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -172,11 +233,12 @@ function FinalExam({ topic, exam, title, onClaim, viewMode }) {
         </p>
         {!exam.unlocked && <p className="muted small"><Lock size={12} /> Unlocks when every module is cleared.</p>}
         {exam.passed && !cert && !exam.certificate_ready && <p className="muted small">Exam passed ✓ — finish your deferred projects to receive the certificate.</p>}
+        {!cert && <p className="small cert-preview-link"><button type="button" className="link-btn" onClick={() => openCertificate({ sample: topic })}><Award size={13} /> See what your certificate will look like</button></p>}
         {error && <div className="form-error">{error}</div>}
       </div>
       <div className="final-exam-cta">
         {cert ? (
-          <Link className="btn btn-primary" to={`/certificate/${cert.code}`}><Award size={16} /> View certificate</Link>
+          <button type="button" className="btn btn-primary" onClick={() => openCertificate({ code: cert.code })}><Award size={16} /> View certificate</button>
         ) : exam.certificate_ready ? (
           <button className="btn btn-primary" onClick={claim} disabled={busy}><Award size={16} /> Get your certificate</button>
         ) : viewMode ? (

@@ -4,11 +4,14 @@ import re
 from typing import Annotated, Any
 
 from fastapi import APIRouter, File, HTTPException, UploadFile, status
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..content.loader import Module, Topic
+from ..content.project_guide import project_guide
+from ..content.sample_tests import build as build_sample_tests
 from ..grader import notebook as nb_runner
 from ..grader.service import (
     SubmissionError,
@@ -73,6 +76,8 @@ def get_project(topic_slug: str, module_slug: str, db: DB, user: CurrentUser) ->
         "title": p.title,
         "summary": p.summary,
         "brief": p.brief,
+        "guide": project_guide(module),
+        "has_sample_tests": build_sample_tests(module) is not None,
         "deliverable": p.deliverable,
         "entrypoint": p.entrypoint,
         "starter": p.starter,
@@ -87,6 +92,17 @@ def get_project(topic_slug: str, module_slug: str, db: DB, user: CurrentUser) ->
         "notebook": _public_notebook(p.notebook, subs) if p.notebook else None,
         "web": _public_web(p.web, subs) if p.web else None,
     }
+
+
+@router.get("/topics/{topic_slug}/modules/{module_slug}/project/sample-tests")
+def sample_tests(topic_slug: str, module_slug: str, user: CurrentUser) -> Response:
+    """A zip of sample tests (the first test of every hidden check, plus how to run them) — see content/sample_tests.py."""
+    module = _project_module(_topic(topic_slug), module_slug)
+    built = build_sample_tests(module)
+    if built is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This project's checks run in the browser — there are no sample tests to download.")
+    name, data = built
+    return Response(data, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 def _public_notebook(notebook: dict[str, Any], subs: list[ProjectSubmission]) -> dict[str, Any]:

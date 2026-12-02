@@ -182,7 +182,7 @@ export default function SearchBox() {
                 onClick={() => { setOpen(false); setQ('') }}
               >
                 <div className="ls-hit-title">
-                  {!h.unlocked && <Lock size={12} />} <Highlight text={h.section.title} terms={terms} />
+                  {!h.unlocked && <Lock size={12} aria-label={h.enrolled === false ? 'not enrolled' : 'locked'} />} <Highlight text={h.section.title} terms={terms} />
                 </div>
                 <div className="ls-hit-where muted small">{h.topic.title} · Module {h.module.index}: {h.module.title}</div>
                 <div className="ls-hit-snippet small"><Highlight text={h.snippet} terms={terms} /></div>

@@ -619,28 +619,64 @@ def run_typescript(code: str, stdin: str = "") -> dict[str, Any]:
         _cleanup(tmp)
 
 
-def run_javascript(code: str, stdin: str = "") -> dict[str, Any]:
-    """Run a JavaScript snippet with Node.js (as an ES module, so `import` and top-level `await` work) in the sandbox."""
+# A page for DOM lessons: jsdom builds `document` from the lesson's HTML, the snippet runs against it, and the page as
+# it looks afterwards is written to page.html (shown under the output, rendered without scripts).
+JS_DOM_ENTRY = """import { readFileSync, writeFileSync } from 'node:fs';
+import { JSDOM } from 'jsdom';
+const dom = new JSDOM(readFileSync('page.in.html', 'utf8'), { url: 'http://localhost/', pretendToBeVisual: true });
+const w = dom.window;
+for (const name of ['window', 'document', 'navigator', 'location', 'localStorage', 'sessionStorage', 'history',
+  'requestAnimationFrame', 'cancelAnimationFrame', 'getComputedStyle', 'alert']) {
+  Object.defineProperty(globalThis, name, { value: name === 'window' ? w : name === 'alert' ? ((m) => console.log('[alert]', m)) : w[name], configurable: true, writable: true });
+}
+for (const name of Object.getOwnPropertyNames(w)) {
+  if (/^(HTML|SVG)?[A-Z]\\w*(Element|Event|List|Collection|Fragment|Observer|Range|Selection)$|^(Node|Event|EventTarget|CustomEvent|DOMParser|FormData|Text|Comment|Document|NamedNodeMap)$/.test(name) && name !== 'PerformanceObserver') {
+    globalThis[name] = w[name];
+  }
+}
+const save = () => { try { writeFileSync('page.html', w.document.body ? w.document.body.innerHTML : ''); } catch {} };
+process.on('exit', save);
+try { await import('./main.mjs'); } finally { await new Promise((r) => setTimeout(r, 30)); save(); }
+"""
+
+
+def run_javascript(code: str, stdin: str = "", html: str | None = None) -> dict[str, Any]:
+    """Run a JavaScript snippet with Node.js (as an ES module, so `import` and top-level `await` work) in the sandbox.
+
+    With `html`, the snippet runs against that page (jsdom: `document`, events, localStorage…) and the result includes
+    `page` — the body's HTML after the script ran."""
     import time as _time
 
     tmp = _new_tmp("js_")
     try:
         (tmp / "main.mjs").write_text(code, encoding="utf-8")
+        entry = "main.mjs"
+        if html is not None:
+            _link_react_kit(tmp)
+            (tmp / "page.in.html").write_text(html, encoding="utf-8")
+            (tmp / "dom.mjs").write_text(JS_DOM_ENTRY, encoding="utf-8")
+            entry = "dom.mjs"
         started = _time.perf_counter()
         try:
-            proc = _run(["node", "main.mjs"], cwd=tmp, env=_sandbox_env(tmp), input=stdin, timeout=10)
+            proc = _run(["node", entry], cwd=tmp, env=_sandbox_env(tmp), input=stdin, timeout=10)
             out, err, code_ = proc.stdout, proc.stderr, proc.returncode
         except subprocess.TimeoutExpired as exc:
             out = (exc.stdout or b"").decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")
             err, code_ = "⏱️ Stopped after 10 seconds (infinite loop?)", -1
         for prefix in sorted({str(tmp.resolve()), str(tmp)}, key=len, reverse=True):   # macOS: /tmp → /private/tmp
             err = err.replace("file://" + prefix + "/", "").replace(prefix + "/", "")
-        return {
+        if html is not None:   # keep the learner's own frames, not the jsdom wrapper's
+            err = "\n".join(ln for ln in err.splitlines() if "dom.mjs" not in ln and "node_modules/jsdom" not in ln)
+        result = {
             "stdout": out[-20000:],
             "stderr": err[-8000:],
             "exit_code": code_,
             "duration_ms": round((_time.perf_counter() - started) * 1000),
         }
+        if html is not None:
+            page = tmp / "page.html"
+            result["page"] = page.read_text(encoding="utf-8", errors="replace")[:100_000] if page.is_file() else None
+        return result
     finally:
         _cleanup(tmp)
 

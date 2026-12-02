@@ -154,11 +154,19 @@ export default function ScratchNotebook({ onShareData }) {
   const flush = async () => {
     if (docId != null && saveTimer.current) await save(docId, JSON.stringify(plain(cellsRef.current)))
   }
+  // No browser "Leave site?" box: unsaved changes are saved the moment the tab is hidden or closed instead
+  // (keepalive lets the request finish while the page unloads).
   useEffect(() => {
-    const warn = (e) => { if (saveTimer.current) { e.preventDefault(); e.returnValue = '' } }
-    window.addEventListener('beforeunload', warn)
-    return () => window.removeEventListener('beforeunload', warn)
-  }, [])
+    const saveNow = () => {
+      if (!saveTimer.current || docId == null) return
+      clearTimeout(saveTimer.current); saveTimer.current = null
+      api.saveNotebook(docId, { cells: plain(cellsRef.current) }, { keepalive: true }).catch(() => {})
+    }
+    const onVisibility = () => { if (document.visibilityState === 'hidden') saveNow() }
+    window.addEventListener('pagehide', saveNow)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => { window.removeEventListener('pagehide', saveNow); document.removeEventListener('visibilitychange', onVisibility) }
+  }, [docId])
 
   const reset = (next) => {
     setCells(next); setOutputs({}); setCounts({}); setEditing({}); setHidden({}); setCollapsed({}); setError(''); setMs(null)

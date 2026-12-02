@@ -329,11 +329,15 @@ def typescript_playground(body: TypeScriptRunIn, user: CurrentUser) -> dict[str,
     return run_typescript(body.code, body.stdin)
 
 
+class JavaScriptRunIn(TypeScriptRunIn):
+    html: str | None = Field(default=None, max_length=30_000)   # DOM lessons: run against this page
+
+
 @router.post("/playground/javascript")
-def javascript_playground(body: TypeScriptRunIn, user: CurrentUser) -> dict[str, Any]:
+def javascript_playground(body: JavaScriptRunIn, user: CurrentUser) -> dict[str, Any]:
     """Run a JavaScript snippet with Node.js in the sandbox (the Playground's JavaScript tab)."""
     limiter.hit(f"run:{user.id}", RUNS_PER_MINUTE, 60, RUN_LIMIT_MESSAGE)
-    return run_javascript(body.code, body.stdin)
+    return run_javascript(body.code, body.stdin, body.html)
 
 
 class ReactRunIn(BaseModel):

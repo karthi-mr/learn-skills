@@ -94,7 +94,7 @@ A scratchpad for trying code outside the lessons (`/playground`, tab in the top 
 | Tab | Runs where | Notes |
 |---|---|---|
 | **Python** | server sandbox (`POST /api/playground/python`) | Python 3.12 with the backend's libraries (numpy, pandas…), stdin box, 10 s limit |
-| **JavaScript** | server sandbox, Node.js (`POST /api/playground/javascript`) | ES modules, top-level `await`, `node:` built-ins, stdin, 10 s limit |
+| **JavaScript** | server sandbox, Node.js (`POST /api/playground/javascript`) | ES modules, top-level `await`, `node:` built-ins, stdin, 10 s limit; optional `html` runs the code against that page with jsdom and returns `page` |
 | **TypeScript** | server sandbox (`POST /api/playground/typescript`) | `tsc --strict` type check + run with Node.js; type errors shown, code still runs; stdin |
 | **React** | compiled with esbuild in the server sandbox (`POST /api/playground/react`), rendered in an isolated iframe | editor and live preview side by side, auto-run as you type, JSX or TSX, console panel, open the preview in a new tab |
 | **Spreadsheet** | the learner's browser (the course's formula engine, `src/lib/formula.js`) | Excel / Google Sheets-style grid: formulas in cells, dynamic arrays that spill, formula bar with function suggestions, paste from Excel, undo, CSV import/export |
@@ -557,6 +557,87 @@ it with bash. Their reference tests only run on Linux, so run the full suite in 
 docker compose exec backend python -m pytest tests -q   # after copying tests/ and reference_solutions/ in
 ```
 
+## 🎓 My courses, certificates you can share, sample tests
+
+- **My courses** (dashboard): every enrolled course with progress and Start / Continue / Review. Topics has an
+  **All / Enrolled / Not enrolled** filter; search marks lessons of courses you haven't enrolled in. Saving a study
+  plan enrolls you in that course, and daily review and flashcards only use enrolled courses.
+- **Certificates** download directly as **PDF** (A4 landscape) or **image** (`lib/certificateExport.js`, no print
+  dialog), have **Add to LinkedIn** (LinkedIn's add-certification form, pre-filled), a **QR code** and a **Verified by
+  SkillForge** badge. Shared links are `/c/<code>`: nginx proxies them to `GET /api/certificates/share/<code>`, which
+  returns Open Graph / Twitter tags (preview image `GET /api/certificates/<code>/image.png`, drawn with Pillow in
+  `app/cert_image.py`) and redirects people to `/certificate/<code>`.
+- **Sample tests** (project page → *Download sample tests*, `GET …/project/sample-tests`, `app/content/sample_tests.py`):
+  a zip with the set-up code and the first test of every hidden check (pytest or Vitest, with config and a README on
+  how to run them), plus `API_CHECKS.md` listing the requests each HTTP check sends. Generated from the real
+  criteria; every sample passes against the reference solutions.
+
+## 🪟 No browser popups
+
+Everything the app asks or tells you appears in its own UI, never in a browser box:
+- confirmations and notices use the in-app dialog (`components/Dialog.jsx`: `confirmDialog`, `alertDialog`) — there
+  is no `window.confirm`/`alert`/`prompt` anywhere;
+- form checks keep the browser's rules (required, email, length…) but its "Please fill out this field" bubble is
+  replaced app-wide by an in-app message under the field (`lib/formValidation.js`; `data-error` sets custom wording);
+- the saved notebook no longer asks "Leave site?" — unsaved changes are saved the moment the tab is hidden or closed;
+- certificates open in a modal over the page (`components/CertificateModal.jsx`, `openCertificate({ code })` or
+  `openCertificate({ sample: topic })`) with Copy link, Print (prints only the certificate) and, for samples, Show my
+  name. The public `/certificate/<code>` page remains for links people share.
+
+## 🎓 Course enrollment
+
+Learners **enroll** in a course before learning it: `POST /api/topics/<topic>/enroll` (and `DELETE` to leave — progress,
+notes and certificates are kept). The topic page, course outline, module previews and the sample certificate are open
+to everyone; lessons, quizzes, module tests, projects and the final exam return **403** ("Enroll in … to start
+learning") until then, and the app shows an **Enroll** button right there. Topic cards show an **Enrolled** badge, the
+getting-started card enrolls you in the course you pick, and migration `0009` enrolls existing learners in every topic
+they had already started. Every topic page also shows a **certificate card** (a mini certificate and what it takes to
+earn it) linking to the sample — or to your own certificate once earned.
+
+## 🏅 Sample certificates
+
+`/certificate/sample/<topic>` (public, `GET /api/topics/<topic>/certificate/sample`) shows exactly what a track's
+certificate looks like — the real design with the track's title, tagline, level, skills and stats (certificates don't
+list module titles), with a made-up learner (Asha Rao), sample
+scores, a **SAMPLE** watermark and no print or share buttons. Signed-in learners can press **Show my name** to see their
+own name on it. Linked from every topic's final-exam card and from Account → Certificates while you have none yet.
+
+## 🧭 Every project explains itself
+
+Each project page shows the brief, then a generated **How to do this project / What is graded** guide
+(`backend/app/content/project_guide.py`, returned as `guide` by `GET …/project`): the workflow for that kind of project
+(single file, zip, notebook or HTML & CSS skills test — write code here or download the starter, **Run**, **Check my
+code**, **Submit for grading**, best score counts), how to try it on your own machine for its language, and a table of
+every graded check with how it's checked and its points, plus notes when checks time your code or read your source.
+Briefs and starters state every rule the hidden checks test — exact names, formats, edge cases, time limits and what
+code checks look for (`tests/test_project_guide.py`).
+
+## 🟨 The JavaScript course
+
+12 modules · 48 sections · 480 quiz questions · 12 graded projects (hidden Vitest tests; the DOM project runs on jsdom) · 123 runnable `js-run` examples (10 of them run against a page)
+
+| # | Module | Sections | Project |
+|---|---|---|---|
+| 0 | Getting Started: Values & Variables | what JS is and where it runs, running code (console, Node, Playground), let/const and the primitive types, operators (=== vs ==, truthiness, `??`, `?.`) | Unit converter & value helpers (`convert.js`) |
+| 1 | Control Flow, Strings & Numbers | if/switch/ternary and guard clauses, loops with break/continue, strings and template literals, floating point, parsing, rounding, BigInt | Text & number toolkit (`toolkit.js`) |
+| 2 | Functions, Scope & Closures | declarations vs arrows, default/rest/spread and options objects, scope, hoisting and the TDZ, closures and higher-order functions | Function utilities — once, memoize, pipe, curry, debounce (`fnutils.js`) |
+| 3 | Arrays & Array Methods | mutating vs non-mutating methods, map/filter/reduce, find/some/every/sort/flat, destructuring and immutable updates | Order analytics on frozen data (`orders.js`) |
+| 4 | Objects, JSON, Map & Set | properties, Object.entries/fromEntries, destructuring/spread/copies, JSON limits and revivers, Map, Set and WeakMap | Data shaping — pick/omit, deepMerge, safe JSON, groupBy, uniqueBy (`shape.js`) |
+| 5 | this, Prototypes & Classes | the rules for `this`, call/apply/bind, the prototype chain, classes with getters/setters/static/#private, extends/super and composition | Bank accounts with private balances (`bank.js`) |
+| 6 | Errors, Debugging & Testing | try/catch/finally and error types, custom errors with codes and `cause`, debugging and stack traces, unit tests with Vitest | Sign-up validation (`validate.js`) |
+| 7 | Asynchronous JavaScript | the event loop (tasks vs microtasks), promises, async/await, Promise.all/allSettled/race/any, fetch, AbortController, retries | Async toolkit — withTimeout, retry, mapLimit (`asynckit.js`) |
+| 8 | Modules, npm & Node.js | ES modules and dynamic `import()`, CommonJS, package.json/semver/lockfiles, fs/path/process/EventEmitter, Vite/ESLint/Prettier | CLI & config utilities (`toolbox.js`) |
+| 9 | The DOM & Events | selecting and traversing, changing the page and rendering safely (XSS), events, bubbling and delegation, forms and localStorage | **Todo app** tested on a real DOM (`todo.js`) |
+| 10 | Iterators, Regex, Dates & Intl | iterables and generators, regular expressions, Date pitfalls and time zones, Intl formatters, Symbols/Proxy/tagged templates | Text & data tools (`texttools.js`) |
+| 11 | Patterns, Performance & Interview Prep | design patterns and a Redux-style store, performance and memory leaks, front-end security, classic interview problems | **Capstone** — store, LRU cache, deepEqual, promiseAll, throttle (`capstone.js`) |
+
+Lessons use ` ```js-run ` blocks: an editable snippet with a **Run JavaScript** button, run by Node.js in the sandbox
+(ES modules, top-level `await`, `node:` built-ins). A block can carry a page for DOM lessons — `--- html` then
+`--- js` — and the script then runs against it with jsdom (`document`, events, `localStorage`); the panel shows the
+console output and a preview of **the page after the script ran**. Projects are graded by `vitest` criteria with
+`lang: js` (jsdom environment) plus a few `static` checks (strict equality, ES module exports, no built-in
+shortcuts); reference solutions live in `backend/reference_solutions/javascript/`.
+
 ## 🟦 The TypeScript course
 
 12 modules · 62 sections · 620 quiz questions · 12 graded projects (Vitest tests + `tsc --strict` type-level tests)
@@ -969,6 +1050,7 @@ Sections are Markdown with special fenced blocks:
 | ` ```playground ` | **live API runner**: `METHOD /path`, optional `Header: value` lines and JSON body, then `---`, then the Python code defining `app` |
 | ` ```python-run ` | **live Python runner**: plain Python code; output shown below the editor |
 | ` ```bash-run ` | **live bash runner**: runs in an empty scratch directory; output shown below the editor |
+| ` ```js-run ` | **live JavaScript runner** (Node.js): plain code, or `--- html` + `--- js` parts to run against a page (jsdom) and preview the page afterwards (`POST /api/playground/javascript` with `html`) |
 | ` ```ts-run ` | **live TypeScript runner**: `tsc --strict` diagnostics + Node output (`POST /api/playground/typescript`) |
 | ` ```jsx-run ` / ` ```tsx-run ` | **live React runner**: a module whose `export default` component is rendered in a sandboxed iframe; console output shown below |
 | ` ```definition ` / `recognize` / `shortcut` | callouts for the formal definition, how to spot the pattern, and solving shortcuts |

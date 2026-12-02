@@ -1,0 +1,936 @@
+slug: capstone
+title: "Patterns, Performance & Interview Prep"
+subtitle: Design patterns in idiomatic JavaScript (module, factory, observer, strategy, store), performance and memory leaks, front-end security, and the coding questions JavaScript interviews actually ask
+icon: trophy
+color: "#a855f7"
+description: >
+  Pull everything together. Learn the design patterns that show up in real JavaScript codebases and how to
+  write them idiomatically; measure and improve performance and find memory leaks; defend against XSS,
+  prototype pollution, unsafe eval and leaked secrets; and practise the classic interview questions — implement
+  debounce, deepEqual, flatten, Promise.all and an LRU cache — with a repeatable method for solving them.
+outcomes:
+  - Apply the module, factory, observer, strategy and store patterns idiomatically
+  - Measure performance, choose efficient data structures and fix common memory leaks
+  - Recognise and prevent XSS, prototype pollution, eval injection and secret leaks
+  - Solve classic JavaScript interview problems with a clear method
+  - Build a small state store and an LRU cache from scratch
+
+sections:
+  - slug: design-patterns
+    title: "Design Patterns in JavaScript"
+    summary: The module pattern and singletons, factories, observer / pub–sub, strategy with lookup objects, a Redux-style store, and when patterns help or hurt.
+    minutes: 22
+    content: |
+      # Design patterns 🧱
+
+      ```definition
+      A **design pattern** is a reusable solution to a common design problem. In JavaScript many classic patterns
+      become small and natural because functions are values and closures give private state — you rarely need
+      the class-heavy versions from Java or C# books.
+      ```
+
+      | Pattern | Problem it solves | JavaScript form |
+      |---|---|---|
+      | Module / singleton | one shared instance, private state | an ES module (evaluated once) or a closure |
+      | Factory | create configured objects without `new` details | a function returning an object |
+      | Observer / pub–sub | notify many listeners about changes | `on/emit`, `EventTarget`, `subscribe` |
+      | Strategy | swap an algorithm at run time | an object (or Map) of functions |
+      | Store | one source of truth for app state | `getState`, `dispatch`, `subscribe` |
+
+      ```js-run
+      // Strategy: pick a pricing algorithm by name — data, not if/else chains
+      const pricing = {
+        regular: (total) => total,
+        member: (total) => total * 0.9,
+        festival: (total) => (total > 2000 ? total - 500 : total),
+      };
+      const checkout = (total, plan = "regular") => (pricing[plan] ?? pricing.regular)(total);
+      console.log(checkout(3000), checkout(3000, "member"), checkout(3000, "festival"), checkout(3000, "unknown"));
+
+      // Factory + closure: configured loggers
+      function createLogger(scope, { level = "info" } = {}) {
+        const order = ["debug", "info", "warn", "error"];
+        const enabled = (l) => order.indexOf(l) >= order.indexOf(level);
+        const log = (l) => (...args) => enabled(l) && console.log(`[${l}] ${scope}:`, ...args);
+        return { debug: log("debug"), info: log("info"), warn: log("warn"), error: log("error") };
+      }
+      const log = createLogger("payments", { level: "warn" });
+      log.info("hidden"); log.warn("card retry"); log.error("declined");
+      ```
+
+      ## A Redux-style store (observer + reducer)
+
+      ```js-run
+      function createStore(reducer, initialState) {
+        let state = initialState;
+        const listeners = new Set();
+        return {
+          getState: () => state,
+          dispatch(action) {
+            state = reducer(state, action);                 // pure function: (state, action) → new state
+            for (const fn of listeners) fn(state, action);
+            return action;
+          },
+          subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+        };
+      }
+
+      function cart(state, action) {
+        switch (action.type) {
+          case "add": {
+            const existing = state.items.find((i) => i.sku === action.sku);
+            const items = existing
+              ? state.items.map((i) => (i.sku === action.sku ? { ...i, qty: i.qty + 1 } : i))
+              : [...state.items, { sku: action.sku, qty: 1 }];
+            return { ...state, items };
+          }
+          case "remove":
+            return { ...state, items: state.items.filter((i) => i.sku !== action.sku) };
+          default:
+            return state;
+        }
+      }
+
+      const store = createStore(cart, { items: [] });
+      const unsubscribe = store.subscribe((s, a) => console.log(a.type, "→", JSON.stringify(s.items)));
+      store.dispatch({ type: "add", sku: "pen" });
+      store.dispatch({ type: "add", sku: "pen" });
+      store.dispatch({ type: "add", sku: "ink" });
+      unsubscribe();
+      store.dispatch({ type: "remove", sku: "pen" });
+      console.log("final:", JSON.stringify(store.getState()));
+      ```
+
+      ```tip
+      **Patterns are vocabulary, not goals.** Reach for one when you feel the problem it solves (several places
+      need to react to a change → observer). Adding factories and abstract layers "just in case" makes code
+      harder to follow.
+      ```
+
+      ```example
+      **Patterns you already use.** Redux and Zustand are the store pattern; `addEventListener` and Node's
+      `EventEmitter` are observers; Express middleware is a chain of responsibility; React's `createContext` and
+      many SDK clients (`new Stripe(key)`) are effectively singletons; and Passport.js authentication is literally
+      configured with "strategies".
+      ```
+
+      ```interview
+      "Implement a simple pub–sub." → a Map from event name to a Set of handlers; `subscribe` adds and returns an
+      unsubscribe function; `publish` copies the set and calls each handler. Mention error isolation (one failing
+      handler shouldn't stop the others) and memory (always unsubscribe).
+      ```
+
+      ```check
+      Q: A reducer must...
+      * Return new state from (state, action) without mutating the old state
+      - Mutate state in place for speed
+      - Call the server
+      - Return undefined for unknown actions
+      > Pure reducers make updates predictable, testable and easy to undo/replay.
+      ```
+
+      ```flashcards
+      Strategy pattern :: Choose an algorithm from an object of functions
+      Factory :: A function that builds and returns configured objects
+      Observer / pub–sub :: Subscribers get notified of changes or events
+      Module pattern :: Private state via module scope or closures; export a public API
+      Reducer :: Pure (state, action) → newState
+      Store :: getState + dispatch + subscribe — one source of truth
+      ```
+
+    quiz:
+      - q: "Which pattern replaces a long if/else on a 'plan' name with an object of functions?"
+        options: ["Singleton", "Strategy", "Decorator", "Iterator"]
+        answer: 1
+        explain: "Look up the algorithm by key."
+      - q: "An ES module that exports a configured client is effectively a..."
+        options: ["Factory", "Singleton", "Prototype", "Adapter"]
+        answer: 1
+        explain: "Modules are evaluated once and cached."
+      - q: "The observer pattern is about..."
+        options: ["Copying objects", "Notifying subscribers when something happens", "Sorting", "Creating classes"]
+        answer: 1
+        explain: "addEventListener, EventEmitter, subscribe."
+      - q: "A reducer is..."
+        options: ["A function that shrinks arrays", "A pure function (state, action) → newState", "A database", "A middleware"]
+        answer: 1
+        explain: "The heart of Redux."
+      - q: "Why should `subscribe` return a function?"
+        options: ["Style", "So callers can unsubscribe and avoid leaks", "For chaining", "It shouldn't"]
+        answer: 1
+        explain: "Clean-up."
+      - q: "A factory function differs from a class mainly by..."
+        options: ["Being slower", "Returning an object without new, often using closures for privacy", "Not returning anything", "Needing TypeScript"]
+        answer: 1
+        explain: "Flexible and simple."
+      - q: "Express middleware chains are an example of..."
+        options: ["Chain of responsibility", "Singleton", "Strategy", "Flyweight"]
+        answer: 0
+        explain: "Each handler passes control with next()."
+      - q: "When should you introduce a design pattern?"
+        options: ["Always, up front", "When you actually have the problem it solves", "Never", "Only in classes"]
+        answer: 1
+        explain: "Avoid speculative abstraction."
+      - q: "In a store, `dispatch(action)` ..."
+        options: ["Reads state", "Computes new state with the reducer and notifies subscribers", "Deletes state", "Calls the server"]
+        answer: 1
+        explain: "One way to change state."
+      - q: "Why copy the listener collection before calling each listener in publish?"
+        options: ["Speed", "A listener may unsubscribe during the loop", "Required syntax", "To sort them"]
+        answer: 1
+        explain: "Avoid skipping or double-calling."
+
+  - slug: performance
+    title: "Performance & Memory"
+    summary: Measuring with performance.now, big-O of common operations, choosing Map/Set, avoiding repeated work, layout thrashing and debouncing, garbage collection and the usual memory leaks.
+    minutes: 22
+    content: |
+      # Performance & memory ⚡
+
+      ```definition
+      **Measure first.** Use `performance.now()` (or DevTools' Performance panel / Node's `--cpu-prof`) to find the
+      real bottleneck, change one thing, and measure again. Most wins come from doing **less work** (better data
+      structures and algorithms, caching, fewer DOM updates), not from micro-tweaks.
+      ```
+
+      ```js-run
+      const ids = Array.from({ length: 20000 }, (_, i) => i);
+      const lookups = Array.from({ length: 20000 }, (_, i) => i * 3);
+
+      let t = performance.now();
+      let hits = 0;
+      for (const x of lookups) if (ids.includes(x)) hits++;            // O(n × m)
+      console.log("array.includes:", hits, `${(performance.now() - t).toFixed(1)} ms`);
+
+      t = performance.now();
+      const set = new Set(ids);
+      hits = 0;
+      for (const x of lookups) if (set.has(x)) hits++;                // O(n + m)
+      console.log("set.has:       ", hits, `${(performance.now() - t).toFixed(1)} ms`);
+      ```
+
+      | Operation | Cost |
+      |---|---|
+      | `arr[i]`, `arr.push`, `arr.pop`, `map.get/set`, `set.has` | O(1) |
+      | `arr.includes`, `indexOf`, `find`, `filter`, `map` | O(n) |
+      | `arr.shift`, `unshift`, `splice` near the start | O(n) — everything moves |
+      | `arr.sort` | O(n log n) |
+      | nested loop over two lists | O(n × m) — often fixable with a Set/Map |
+
+      ```js-run
+      // String building: join an array instead of concatenating huge strings in a loop (clearer, and predictable)
+      let t = performance.now();
+      const parts = [];
+      for (let i = 0; i < 100000; i++) parts.push(`<li>${i}</li>`);
+      const html = parts.join("");
+      console.log(html.length, `${(performance.now() - t).toFixed(1)} ms`);
+
+      // Avoid repeated work: compute once outside the loop
+      const users = Array.from({ length: 5000 }, (_, i) => ({ id: i, country: i % 3 ? "IN" : "US" }));
+      const allowed = ["IN", "UK"];
+      t = performance.now();
+      const allowedSet = new Set(allowed);
+      const visible = users.filter((u) => allowedSet.has(u.country));
+      console.log(visible.length, `${(performance.now() - t).toFixed(2)} ms`);
+      ```
+
+      ## Memory leaks
+
+      ```definition
+      JavaScript is **garbage-collected**: memory is freed when nothing can reach an object any more. A **leak**
+      is something still reachable that you don't need — so it's never freed. In long-lived pages and servers,
+      leaks grow until the tab crashes or the process runs out of memory.
+      ```
+
+      | Leak | Fix |
+      |---|---|
+      | event listeners on elements/objects that outlive their use | `removeEventListener`, `{ once }`, or `{ signal }` + `abort()` |
+      | `setInterval` never cleared | `clearInterval` when done (and in React effect clean-ups) |
+      | caches/Maps that only grow | size limits (LRU), expiry, or `WeakMap` keyed by objects |
+      | closures holding large data | keep only what you need; null out big references |
+      | detached DOM nodes kept in arrays | drop references when removing elements |
+
+      ```js-run
+      // An unbounded cache is a leak with a nice name. Bound it:
+      class BoundedCache {
+        constructor(limit) { this.limit = limit; this.map = new Map(); }
+        get(key) { return this.map.get(key); }
+        set(key, value) {
+          this.map.delete(key);
+          this.map.set(key, value);
+          if (this.map.size > this.limit) this.map.delete(this.map.keys().next().value);   // drop the oldest
+        }
+      }
+      const cache = new BoundedCache(3);
+      for (const k of ["a", "b", "c", "d", "e"]) cache.set(k, k.toUpperCase());
+      console.log([...cache.map.keys()], process.memoryUsage().heapUsed > 0);
+      ```
+
+      ```warning
+      **Layout thrashing.** In the browser, alternating DOM *reads* (`offsetHeight`, `getBoundingClientRect`) and
+      *writes* (`style.height = …`) inside a loop forces the browser to recalculate layout every time. Read
+      everything first, then write — or batch writes in `requestAnimationFrame`.
+      ```
+
+      ```example
+      **Performance is money.** Amazon has reported that every 100 ms of latency cost about 1% of sales, and Google
+      uses Core Web Vitals (LCP, INP, CLS) in search ranking. Twitter Lite and Pinterest's PWA cut JavaScript sent to
+      phones and saw large increases in engagement.
+      ```
+
+      ```interview
+      "How would you find a memory leak in a single-page app?" → "Reproduce the action repeatedly, take heap
+      snapshots in DevTools' Memory panel and compare them; look for growing counts of detached DOM nodes,
+      listeners, or Map entries; check retainers to see what holds them; fix by removing listeners/timers or
+      bounding caches."
+      ```
+
+      ```check
+      Q: Inside a loop over 50,000 orders you call `vipIds.includes(order.customerId)` on a 50,000-item array. Best fix?
+      - Use indexOf instead
+      * Build `const vip = new Set(vipIds)` once and use vip.has(...)
+      - Sort the array each time
+      - Use forEach
+      > O(n × m) becomes O(n + m).
+      ```
+
+      ```flashcards
+      performance.now() :: High-resolution timer for measuring code
+      Set/Map lookups :: O(1) average — vs O(n) for array.includes
+      Garbage collection :: Frees objects nothing can reach any more
+      Memory leak :: Unneeded objects that stay reachable
+      Common leaks :: Listeners, intervals, unbounded caches, detached DOM nodes
+      Layout thrashing :: Interleaved DOM reads and writes forcing repeated layout
+      ```
+
+    quiz:
+      - q: "First step when code is slow?"
+        options: ["Rewrite it in another language", "Measure to find the actual bottleneck", "Add caching everywhere", "Minify"]
+        answer: 1
+        explain: "Profile, then fix."
+      - q: "`set.has(x)` is typically..."
+        options: ["O(n)", "O(1) average", "O(log n)", "O(n²)"]
+        answer: 1
+        explain: "Hash-based."
+      - q: "`arr.shift()` on a huge array is O(n) because..."
+        options: ["It sorts", "Every remaining element moves down one index", "It copies twice", "It's not"]
+        answer: 1
+        explain: "Use an index pointer or a queue."
+      - q: "Which is a common memory leak?"
+        options: ["Using const", "An event listener never removed from a long-lived object", "A for loop", "JSON.parse"]
+        answer: 1
+        explain: "Listeners keep closures alive."
+      - q: "A cache that only ever grows is..."
+        options: ["Fast and fine", "A memory leak — bound it (LRU/TTL)", "Garbage collected", "Required"]
+        answer: 1
+        explain: "Set limits."
+      - q: "Garbage collection frees an object when..."
+        options: ["It's set to null once", "Nothing can reach it any more", "The function returns", "After 1 minute"]
+        answer: 1
+        explain: "Reachability."
+      - q: "Layout thrashing is caused by..."
+        options: ["Too much CSS", "Interleaving DOM reads and writes", "Large images", "Promises"]
+        answer: 1
+        explain: "Batch reads, then writes."
+      - q: "Which tool finds memory leaks in the browser?"
+        options: ["Network panel", "Memory panel heap snapshots", "Elements panel", "Lighthouse only"]
+        answer: 1
+        explain: "Compare snapshots."
+      - q: "A nested loop comparing two lists of n items is..."
+        options: ["O(n)", "O(n²)", "O(log n)", "O(1)"]
+        answer: 1
+        explain: "Often fixable with a Set."
+      - q: "`WeakMap` helps avoid leaks because..."
+        options: ["It's faster", "It doesn't keep its keys alive", "It limits its size", "It's encrypted"]
+        answer: 1
+        explain: "Entries disappear with their keys."
+
+  - slug: security
+    title: "JavaScript Security Essentials"
+    summary: XSS and how to prevent it, Content Security Policy, prototype pollution, eval and new Function, secrets in front-end code, cookies vs tokens and CSRF, and dependency risks.
+    minutes: 20
+    content: |
+      # Security 🔐
+
+      | Threat | What happens | Defence |
+      |---|---|---|
+      | **XSS** | attacker-controlled HTML/JS runs in your page | `textContent`, framework escaping, sanitise (DOMPurify), CSP |
+      | **Prototype pollution** | a `__proto__` key changes every object | skip dangerous keys, `Object.create(null)`, validate input, `Map` |
+      | **Code injection** | `eval`, `new Function`, `setTimeout("string")` run attacker text | never evaluate strings; parse with `JSON.parse` |
+      | **Secret leaks** | API keys in the front-end bundle or git | keep secrets server-side; env vars; secret scanning |
+      | **CSRF** | another site makes the user's browser send an authenticated request | `SameSite` cookies, CSRF tokens |
+      | **Supply chain** | a malicious or compromised npm package | lockfiles, few dependencies, `npm audit`, review installs |
+
+      ## Prototype pollution in action
+
+      ```js-run
+      function unsafeMerge(target, source) {
+        for (const key in source) {
+          if (typeof source[key] === "object" && source[key] !== null) {
+            target[key] ??= {};
+            unsafeMerge(target[key], source[key]);
+          } else {
+            target[key] = source[key];
+          }
+        }
+        return target;
+      }
+
+      const attackerJson = '{"__proto__": {"isAdmin": true}}';
+      unsafeMerge({}, JSON.parse(attackerJson));
+      const someUser = {};
+      console.log("polluted! every object is admin:", someUser.isAdmin);
+      delete Object.prototype.isAdmin;                     // undo for the demo
+
+      const BLOCKED = new Set(["__proto__", "constructor", "prototype"]);
+      function safeMerge(target, source) {
+        for (const key of Object.keys(source)) {
+          if (BLOCKED.has(key)) continue;
+          const value = source[key];
+          target[key] = value && typeof value === "object" && !Array.isArray(value)
+            ? safeMerge(Object.hasOwn(target, key) ? target[key] : {}, value)
+            : value;
+        }
+        return target;
+      }
+      safeMerge({}, JSON.parse(attackerJson));
+      console.log("after safe merge:", {}.isAdmin);
+      ```
+
+      ## Never evaluate strings
+
+      ```js-run
+      const userInput = "2 + 2; console.log('💥 attacker code ran')";
+      // eval(userInput)  ← runs ANY code with your page's privileges — never do this
+
+      // Parse data instead of executing it
+      const safeCalc = (expr) => {
+        const m = /^\s*(-?\d+(?:\.\d+)?)\s*([+\-*/])\s*(-?\d+(?:\.\d+)?)\s*$/.exec(expr);
+        if (!m) throw new Error("Only 'number op number' is allowed");
+        const [, a, op, b] = m;
+        return { "+": (x, y) => x + y, "-": (x, y) => x - y, "*": (x, y) => x * y, "/": (x, y) => x / y }[op](+a, +b);
+      };
+      console.log(safeCalc("2 + 2"));
+      try { safeCalc(userInput); } catch (e) { console.log("rejected:", e.message); }
+      ```
+
+      ```definition
+      A **Content Security Policy (CSP)** is an HTTP header that tells the browser which scripts may run, e.g.
+      `Content-Security-Policy: script-src 'self'`. Even if an attacker injects a `<script>` or an `onerror=`
+      attribute, the browser refuses to run it. It's defence in depth on top of escaping.
+      ```
+
+      ```warning
+      **Anything in front-end JavaScript is public.** Minification isn't encryption: users can read every API key,
+      URL and "hidden" feature flag in DevTools. Secret keys (payment, database, AI APIs) must live on a server that
+      the browser calls.
+      ```
+
+      ```example
+      **Real incidents.** British Airways was fined £20 million after attackers injected 22 lines of JavaScript
+      into its payment page (2018, Magecart) and skimmed about 400,000 customers' card details. Prototype pollution
+      CVEs have hit lodash, jQuery and minimist; and GitHub's secret scanning finds thousands of leaked API keys
+      pushed to public repositories every day.
+      ```
+
+      ```interview
+      "How do you protect a front-end from XSS?" → "Escape by default (React/Vue do it), never put untrusted data
+      into innerHTML/eval/`javascript:` URLs, sanitise when HTML is required, set a strict CSP, use HttpOnly
+      cookies for sessions so scripts can't read them, and keep dependencies audited."
+      ```
+
+      ```check
+      Q: Your React app needs to call a paid AI API. Where should the secret API key live?
+      - In a VITE_ environment variable
+      - Obfuscated in the bundle
+      * On your server, which the browser calls
+      - In localStorage
+      > The browser can read anything you ship to it.
+      ```
+
+      ```flashcards
+      XSS :: Injected script runs in your page — escape output, avoid innerHTML
+      CSP :: Header limiting which scripts may run — defence in depth
+      Prototype pollution :: __proto__ keys modify Object.prototype via unsafe merges
+      eval / new Function :: Execute strings as code — never with untrusted input
+      Front-end secrets :: Don't exist — everything shipped is public
+      SameSite cookies :: A key defence against CSRF
+      ```
+
+    quiz:
+      - q: "XSS is best prevented by..."
+        options: ["Minifying code", "Escaping output / using textContent, plus CSP", "Using HTTPS only", "Obfuscation"]
+        answer: 1
+        explain: "Treat untrusted data as text."
+      - q: "Prototype pollution happens when..."
+        options: ["You use classes", "Untrusted keys like __proto__ are merged into objects", "You freeze objects", "You use Map"]
+        answer: 1
+        explain: "It modifies Object.prototype."
+      - q: "Which is safest for parsing untrusted JSON?"
+        options: ["eval(text)", "JSON.parse(text)", "new Function('return ' + text)()", "setTimeout(text)"]
+        answer: 1
+        explain: "Data only, no code execution."
+      - q: "Can you hide an API secret in front-end code by minifying it?"
+        options: ["Yes", "No — everything shipped to the browser is readable", "Only with Vite", "Only in production"]
+        answer: 1
+        explain: "Keep secrets server-side."
+      - q: "A Content Security Policy..."
+        options: ["Encrypts traffic", "Restricts which scripts and resources a page may load/run", "Validates forms", "Speeds up pages"]
+        answer: 1
+        explain: "Mitigates XSS."
+      - q: "HttpOnly cookies protect sessions because..."
+        options: ["They're encrypted", "JavaScript (including injected scripts) can't read them", "They never expire", "They're bigger"]
+        answer: 1
+        explain: "document.cookie can't see them."
+      - q: "CSRF is mitigated by..."
+        options: ["SameSite cookies and CSRF tokens", "Minification", "localStorage", "eval"]
+        answer: 0
+        explain: "Stop cross-site authenticated requests."
+      - q: "The British Airways 2018 breach was caused by..."
+        options: ["A SQL injection", "Malicious JavaScript injected into the payment page", "A weak password", "A DDoS"]
+        answer: 1
+        explain: "Magecart card skimming."
+      - q: "Which keys should a safe merge skip?"
+        options: ["id, name", "__proto__, constructor, prototype", "length", "None"]
+        answer: 1
+        explain: "They reach the prototype chain."
+      - q: "Using `Map` instead of a plain object for user-keyed data helps because..."
+        options: ["It's faster to type", "Keys like '__proto__' are just keys, not prototype links", "It's encrypted", "It's frozen"]
+        answer: 1
+        explain: "No prototype lookups on keys."
+
+  - slug: interview-prep
+    title: "Interview Prep: Classic JS Problems"
+    summary: A method for live coding, then worked solutions to deepEqual, flatten, debounce vs throttle, Promise.all, event-loop output questions, closures in loops, and an LRU cache.
+    minutes: 26
+    content: |
+      # Interview prep 🎯
+
+      ```steps
+      ## 1 · Clarify
+      Restate the problem. Ask about inputs, edge cases (empty, null, nested, huge), and the expected output.
+      ## 2 · Examples
+      Write 2–3 examples, including an edge case, before coding.
+      ## 3 · Plan out loud
+      Describe the approach and its complexity. Start simple and correct; optimise after.
+      ## 4 · Code
+      Clear names, small helpers, no clever one-liners you can't explain.
+      ## 5 · Test
+      Walk through your examples, then the edge cases. Fix bugs calmly — interviewers watch how you debug.
+      ```
+
+      ## deepEqual and flatten
+
+      ```js-run
+      function deepEqual(a, b) {
+        if (Object.is(a, b)) return true;
+        if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+        if (Array.isArray(a) !== Array.isArray(b)) return false;
+        const keysA = Object.keys(a), keysB = Object.keys(b);
+        if (keysA.length !== keysB.length) return false;
+        return keysA.every((k) => Object.hasOwn(b, k) && deepEqual(a[k], b[k]));
+      }
+      console.log(deepEqual({ a: [1, { b: 2 }] }, { a: [1, { b: 2 }] }), deepEqual({ a: 1 }, { a: "1" }), deepEqual([1, 2], { 0: 1, 1: 2 }), deepEqual(NaN, NaN));
+
+      function flatten(arr, depth = Infinity) {
+        return depth < 1 ? arr.slice() : arr.reduce((out, x) => out.concat(Array.isArray(x) ? flatten(x, depth - 1) : [x]), []);
+      }
+      console.log(flatten([1, [2, [3, [4]]]]), flatten([1, [2, [3, [4]]]], 1));
+      ```
+
+      ## Promise.all from scratch
+
+      ```js-run
+      function promiseAll(iterable) {
+        return new Promise((resolve, reject) => {
+          const items = [...iterable];
+          const results = new Array(items.length);
+          let remaining = items.length;
+          if (remaining === 0) return resolve([]);
+          items.forEach((item, i) => {
+            Promise.resolve(item).then((value) => {          // also accepts plain values
+              results[i] = value;                            // keep input order
+              if (--remaining === 0) resolve(results);
+            }, reject);                                      // first rejection wins
+          });
+        });
+      }
+      const delay = (ms, v) => new Promise((r) => setTimeout(() => r(v), ms));
+      console.log(await promiseAll([delay(30, "a"), 2, delay(10, "c")]));
+      try { await promiseAll([delay(10, 1), Promise.reject(new Error("nope"))]); } catch (e) { console.log("rejected:", e.message); }
+      ```
+
+      ## Predict the output
+
+      ```js-run
+      console.log("A");
+      setTimeout(() => console.log("B"), 0);
+      Promise.resolve()
+        .then(() => console.log("C"))
+        .then(() => console.log("D"));
+      (async () => {
+        console.log("E");
+        await null;
+        console.log("F");
+      })();
+      console.log("G");
+      // Think first: A, E, G (sync) → C, F, D (microtasks, in queue order) → B (task)
+      ```
+
+      ```js-run
+      // Closures in loops — the classic
+      const fns = [];
+      for (var i = 0; i < 3; i++) fns.push(() => i);
+      console.log(fns.map((f) => f()));                     // [3, 3, 3]
+      const fixed = [];
+      for (let j = 0; j < 3; j++) fixed.push(() => j);
+      console.log(fixed.map((f) => f()));                   // [0, 1, 2]
+
+      // this — the other classic
+      const obj = { name: "obj", regular() { return this?.name; }, arrow: () => typeof this };
+      const { regular } = obj;
+      console.log(obj.regular(), regular(), obj.arrow());   // obj undefined undefined
+      ```
+
+      ## Debounce vs throttle
+
+      ```js-run
+      function throttle(fn, ms) {
+        let last = 0;
+        return (...args) => {
+          const now = Date.now();
+          if (now - last >= ms) { last = now; fn(...args); }
+        };
+      }
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const calls = [];
+      const onScroll = throttle((y) => calls.push(y), 50);
+      for (let y = 0; y < 12; y++) { onScroll(y * 100); await sleep(15); }
+      console.log("throttled scroll positions handled:", calls);   // about one every 50 ms
+      ```
+
+      ```tip
+      **Say the complexity and the trade-offs.** "This is O(n) time and O(n) extra space because of the Set; if
+      memory were tight I'd sort first for O(n log n) and O(1) space." Interviewers reward clear reasoning as much
+      as the final code.
+      ```
+
+      ```example
+      **What companies ask.** Front-end loops at Google, Meta, Atlassian, Flipkart and Uber regularly include
+      "implement debounce/throttle", "flatten/deepClone", "Promise.all/race", "event emitter", "LRU cache",
+      "predict the output" event-loop puzzles, plus a small UI to build with the DOM or React (an autocomplete,
+      a todo list, a star rating).
+      ```
+
+      ```interview
+      "Implement an LRU cache with O(1) get and put." → "Use a `Map`, which remembers insertion order. On `get`,
+      delete and re-insert the key to mark it most recent. On `put`, insert/refresh it, and if the size exceeds the
+      capacity, delete `map.keys().next().value` — the least recently used."
+      ```
+
+      ```check
+      Q: What does the "predict the output" block print?
+      - A G E C D F B
+      * A E G C F D B
+      - A E G B C F D
+      - A C E F G D B
+      > Sync first (A, E, G); then microtasks in the order they were queued (C, F, then D); then the timeout (B).
+      ```
+
+      ```flashcards
+      Interview method :: Clarify → examples → plan + complexity → code → test
+      deepEqual :: Object.is for primitives; same keys and deep-equal values for objects
+      Promise.all :: Results in input order; first rejection rejects; [] resolves immediately
+      LRU with Map :: Re-insert on access; evict map.keys().next().value
+      Throttle vs debounce :: At most once per interval vs once after calls stop
+      ```
+
+    quiz:
+      - q: "The first step in a live coding interview is..."
+        options: ["Start typing immediately", "Clarify the problem and edge cases", "Optimise", "Write tests only"]
+        answer: 1
+        explain: "Then examples and a plan."
+      - q: "Which compares values with NaN equal to NaN?"
+        options: ["===", "==", "Object.is", "typeof"]
+        answer: 2
+        explain: "Object.is(NaN, NaN) is true."
+      - q: "`Promise.all([])` ..."
+        options: ["Never resolves", "Resolves immediately with []", "Rejects", "Throws synchronously"]
+        answer: 1
+        explain: "An important edge case."
+      - q: "In a custom Promise.all, why use `Promise.resolve(item)`?"
+        options: ["Speed", "So plain values and thenables are handled too", "To reject", "It's required syntax"]
+        answer: 1
+        explain: "Inputs may not be promises."
+      - q: "`for (var i…)` closures all print the same value because..."
+        options: ["Closures copy values", "They share one var binding, which ends at the final value", "setTimeout is broken", "var is block-scoped"]
+        answer: 1
+        explain: "let creates one per iteration."
+      - q: "Throttle guarantees..."
+        options: ["The function runs only after calls stop", "At most one call per interval", "Exactly one call ever", "Calls run in parallel"]
+        answer: 1
+        explain: "Good for scroll handlers."
+      - q: "An O(1) LRU cache in JavaScript is usually built on..."
+        options: ["An array", "A Map (insertion order)", "A Set", "JSON"]
+        answer: 1
+        explain: "Delete + re-insert marks recency."
+      - q: "After `await null` inside an async function, the rest runs..."
+        options: ["Synchronously", "As a microtask", "As a task after timeouts", "Never"]
+        answer: 1
+        explain: "Before setTimeout callbacks."
+      - q: "deepEqual([1, 2], { 0: 1, 1: 2 }) should be..."
+        options: ["true", "false", "an error", "undefined"]
+        answer: 1
+        explain: "An array isn't a plain object."
+      - q: "Why talk about complexity in an interview?"
+        options: ["It's required by law", "It shows you understand trade-offs and scalability", "To fill time", "It doesn't matter"]
+        answer: 1
+        explain: "Reasoning is assessed."
+
+project:
+  title: "Capstone: Store, Cache & Utilities"
+  summary: Implement the classics interviewers and real codebases rely on — a subscribable state store, an LRU cache, deepEqual, flatten, promiseAll and throttle — with edge cases covered.
+  deliverable: Upload `capstone.js`.
+  entrypoint: capstone.js
+  pass_mark: 70
+  starter: |
+    // capstone.js — implement everything. Keep the named exports.
+
+    // createStore(reducer, initialState) → { getState(), dispatch(action), subscribe(listener) }
+    //  - dispatch runs reducer(state, action), stores the result and calls every listener with (state, action);
+    //    it returns the action. Dispatching an action that isn't an object with a string `type` throws a TypeError.
+    //  - subscribe returns an unsubscribe function. A listener that throws must not stop the other listeners.
+    //  - On creation the store dispatches { type: "@@init" } so the reducer can fill in defaults when
+    //    initialState is undefined.
+    export function createStore(reducer, initialState) {
+      throw new Error("TODO");
+    }
+
+    // An LRU (least recently used) cache with a fixed capacity:
+    // get(key) → value or undefined (and marks it most recently used); set(key, value) → this;
+    // has(key); size (getter); when over capacity, evict the least recently used entry.
+    // A capacity below 1 throws a RangeError.
+    export class LRUCache {
+      // TODO
+    }
+
+    // Deep structural equality for primitives, plain objects, arrays, Dates and Maps/Sets of primitives.
+    // NaN equals NaN; arrays never equal plain objects; key order doesn't matter.
+    export function deepEqual(a, b) {
+      throw new Error("TODO");
+    }
+
+    // Flatten nested arrays up to `depth` levels (default Infinity), without using Array.prototype.flat.
+    export function flatten(array, depth = Infinity) {
+      throw new Error("TODO");
+    }
+
+    // Your own Promise.all (don't call Promise.all, allSettled or any): results in input order, plain values
+    // allowed, rejects with the first rejection, resolves [] for an empty input.
+    export function promiseAll(items) {
+      throw new Error("TODO");
+    }
+
+    // throttle(fn, ms): call fn immediately on the first call, then at most once per `ms`; a call that arrives
+    // during the wait is remembered and run (with the latest arguments) when the wait ends.
+    export function throttle(fn, ms) {
+      throw new Error("TODO");
+    }
+  brief: |
+    ## 🏆 The mission
+
+    Six classics, each with the edge cases interviewers love:
+
+    ```js
+    const store = createStore(counter, { count: 0 });
+    const off = store.subscribe((s) => render(s));
+    store.dispatch({ type: "inc" });                    // listeners run; off() stops them
+
+    const cache = new LRUCache(2);
+    cache.set("a", 1).set("b", 2); cache.get("a"); cache.set("c", 3);   // evicts "b"
+
+    deepEqual({ d: new Date(0), list: [1, NaN] }, { list: [1, NaN], d: new Date(0) })   // true
+    flatten([1, [2, [3, [4]]]], 2)                      // [1, 2, 3, [4]]
+    await promiseAll([fetchA(), 2, fetchC()])           // [a, 2, c]
+    const onScroll = throttle(update, 100)              // leading call + one trailing call per window
+    ```
+
+    **Graded by:** hidden Vitest tests (some use fake timers), plus a check that you didn't use the built-in
+    `Promise.all` or `.flat(`. Pass mark **70**.
+  criteria:
+    - id: no-builtins
+      title: "No Promise.all / allSettled / any / .flat( used"
+      type: static
+      category: Implementation
+      file: capstone.js
+      points: 5
+      patterns: ['export function promiseAll', 'export function flatten']
+      not_patterns: ['Promise\.(all|allSettled|any)\s*\(', '\.flat\s*\(', '\.flatMap\s*\(']
+      hint: "Implement promiseAll and flatten yourself."
+    - id: store
+      title: "createStore"
+      type: vitest
+      lang: js
+      category: Patterns
+      points: 20
+      tests: |
+        import { createStore } from "@submission/capstone";
+        const counter = (state = { count: 0 }, action) => {
+          switch (action.type) {
+            case "inc": return { count: state.count + (action.by ?? 1) };
+            case "reset": return { count: 0 };
+            default: return state;
+          }
+        };
+        test("dispatch and getState", () => {
+          const store = createStore(counter, { count: 5 });
+          expect(store.getState()).toEqual({ count: 5 });
+          const action = { type: "inc", by: 2 };
+          expect(store.dispatch(action)).toBe(action);
+          expect(store.getState()).toEqual({ count: 7 });
+        });
+        test("init fills defaults", () => {
+          expect(createStore(counter).getState()).toEqual({ count: 0 });
+        });
+        test("subscribe and unsubscribe", () => {
+          const store = createStore(counter);
+          const seen = [];
+          const off = store.subscribe((s, a) => seen.push([s.count, a.type]));
+          store.dispatch({ type: "inc" });
+          off();
+          store.dispatch({ type: "inc" });
+          expect(seen).toEqual([[1, "inc"]]);
+        });
+        test("a throwing listener doesn't stop others", () => {
+          const store = createStore(counter);
+          const good = vi.fn();
+          store.subscribe(() => { throw new Error("bad listener"); });
+          store.subscribe(good);
+          expect(() => store.dispatch({ type: "inc" })).not.toThrow();
+          expect(good).toHaveBeenCalledTimes(1);
+          expect(store.getState().count).toBe(1);
+        });
+        test("invalid actions", () => {
+          const store = createStore(counter);
+          expect(() => store.dispatch("inc")).toThrow(TypeError);
+          expect(() => store.dispatch({})).toThrow(TypeError);
+          expect(() => store.dispatch(null)).toThrow(TypeError);
+        });
+    - id: lru
+      title: "LRUCache"
+      type: vitest
+      lang: js
+      category: Data structures
+      points: 20
+      tests: |
+        import { LRUCache } from "@submission/capstone";
+        test("evicts the least recently used", () => {
+          const c = new LRUCache(2);
+          expect(c.set("a", 1)).toBe(c);
+          c.set("b", 2);
+          expect(c.get("a")).toBe(1);
+          c.set("c", 3);
+          expect(c.has("b")).toBe(false);
+          expect(c.has("a")).toBe(true);
+          expect(c.size).toBe(2);
+          c.set("a", 10);
+          c.set("d", 4);
+          expect(c.has("c")).toBe(false);
+          expect(c.get("a")).toBe(10);
+          expect(c.get("missing")).toBeUndefined();
+        });
+        test("falsy values and capacity", () => {
+          const c = new LRUCache(1);
+          c.set("z", 0);
+          expect(c.get("z")).toBe(0);
+          expect(c.has("z")).toBe(true);
+          expect(() => new LRUCache(0)).toThrow(RangeError);
+        });
+    - id: equal
+      title: "deepEqual"
+      type: vitest
+      lang: js
+      category: Algorithms
+      points: 20
+      tests: |
+        import { deepEqual } from "@submission/capstone";
+        test("equal values", () => {
+          expect(deepEqual(1, 1)).toBe(true);
+          expect(deepEqual(NaN, NaN)).toBe(true);
+          expect(deepEqual({ a: [1, { b: 2 }], c: "x" }, { c: "x", a: [1, { b: 2 }] })).toBe(true);
+          expect(deepEqual({ d: new Date(0), list: [1, NaN] }, { list: [1, NaN], d: new Date(0) })).toBe(true);
+          expect(deepEqual(new Map([["a", 1]]), new Map([["a", 1]]))).toBe(true);
+          expect(deepEqual(new Set([1, 2]), new Set([2, 1]))).toBe(true);
+          expect(deepEqual([], [])).toBe(true);
+        });
+        test("different values", () => {
+          expect(deepEqual({ a: 1 }, { a: "1" })).toBe(false);
+          expect(deepEqual([1, 2], { 0: 1, 1: 2 })).toBe(false);
+          expect(deepEqual({ a: 1 }, { a: 1, b: undefined })).toBe(false);
+          expect(deepEqual(null, {})).toBe(false);
+          expect(deepEqual(new Date(0), new Date(1))).toBe(false);
+          expect(deepEqual(new Map([["a", 1]]), new Map([["a", 2]]))).toBe(false);
+          expect(deepEqual(new Set([1]), new Set([1, 2]))).toBe(false);
+          expect(deepEqual([1, [2]], [1, [3]])).toBe(false);
+        });
+    - id: flatten
+      title: "flatten"
+      type: vitest
+      lang: js
+      category: Algorithms
+      points: 10
+      tests: |
+        import { flatten } from "@submission/capstone";
+        test("depths", () => {
+          expect(flatten([1, [2, [3, [4]]]])).toEqual([1, 2, 3, 4]);
+          expect(flatten([1, [2, [3, [4]]]], 1)).toEqual([1, 2, [3, [4]]]);
+          expect(flatten([1, [2, [3, [4]]]], 2)).toEqual([1, 2, 3, [4]]);
+          expect(flatten([[1], [2]], 0)).toEqual([[1], [2]]);
+          expect(flatten([])).toEqual([]);
+          const input = [1, [2]];
+          expect(flatten(input, 0)).not.toBe(input);
+        });
+    - id: promise-all
+      title: "promiseAll"
+      type: vitest
+      lang: js
+      category: Async
+      points: 15
+      tests: |
+        import { promiseAll } from "@submission/capstone";
+        const delay = (ms, v) => new Promise((r) => setTimeout(() => r(v), ms));
+        test("order, plain values, empty", async () => {
+          await expect(promiseAll([delay(30, "a"), 2, delay(5, "c")])).resolves.toEqual(["a", 2, "c"]);
+          await expect(promiseAll([])).resolves.toEqual([]);
+          const spy = vi.spyOn(Promise, "all");
+          await promiseAll([1]);
+          expect(spy).not.toHaveBeenCalled();
+        });
+        test("first rejection", async () => {
+          await expect(promiseAll([delay(20, 1), Promise.reject(new Error("first")), delay(5, 3)])).rejects.toThrow("first");
+        });
+    - id: throttle
+      title: "throttle (leading + trailing)"
+      type: vitest
+      lang: js
+      category: Async
+      points: 10
+      tests: |
+        import { throttle } from "@submission/capstone";
+        test("leading and trailing calls", () => {
+          vi.useFakeTimers();
+          const fn = vi.fn();
+          const t = throttle(fn, 100);
+          t(1);
+          expect(fn).toHaveBeenCalledTimes(1);
+          expect(fn).toHaveBeenLastCalledWith(1);
+          t(2); t(3);
+          expect(fn).toHaveBeenCalledTimes(1);
+          vi.advanceTimersByTime(100);
+          expect(fn).toHaveBeenCalledTimes(2);
+          expect(fn).toHaveBeenLastCalledWith(3);
+          vi.advanceTimersByTime(500);
+          expect(fn).toHaveBeenCalledTimes(2);
+          t(4);
+          expect(fn).toHaveBeenCalledTimes(3);
+        });

@@ -42,6 +42,7 @@ export default function App() {
       <Routes location={location} key={location.pathname}>
         <Route path="/login" element={<AuthPage />} />
         <Route path="/reset-password" element={<ResetPasswordPage />} />
+        <Route path="/certificate/sample/:topic" element={<CertificatePage sample />} />
         <Route path="/certificate/:code" element={<CertificatePage />} />
         <Route path="/account" element={<Protected><AccountPage /></Protected>} />
         <Route path="/planner" element={<Protected><PlannerPage /></Protected>} />

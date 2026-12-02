@@ -28,6 +28,7 @@ from .models import (
     TopicPin,
     TopicViewMode,
     User,
+    Enrollment,
 )
 
 MAX_ROWS = 20_000            # per table — far above a real learner's history
@@ -41,6 +42,7 @@ TABLES: dict[str, tuple[Any, tuple[str, ...], str | None]] = {
     "project_skips": (ProjectSkip, ("topic_slug", "module_slug"), None),
     "lesson_notes": (LessonNote, ("topic_slug", "module_slug", "section_slug"), "updated_at"),
     "topic_view_modes": (TopicViewMode, ("topic_slug",), None),
+    "enrollments": (Enrollment, ("topic_slug",), None),
     "flashcard_reviews": (FlashcardReview, ("card_id",), "last_reviewed"),
     "focus_sessions": (FocusSession, ("started_at",), None),
     "study_plans": (StudyPlan, ("topic_slug",), "created_at"),

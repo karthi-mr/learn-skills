@@ -1,10 +1,13 @@
 """Topics, modules and lessons, quizzes, module tests, the final exam and certificates — plus the helpers the other
 routers share (routers/projects.py, playground.py, study.py)."""
 
+import html
 import secrets
+from datetime import datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -14,8 +17,8 @@ from ..attempts import EXAM_PASS_MARK, EXAM_SECONDS_PER_QUESTION, EXAM_SLUG, TES
 from ..config import get_settings
 from ..content.loader import Module, Section, Topic, registry
 from ..db import get_db
-from ..models import Certificate, QuizAttempt, TopicPin, TopicViewMode, User
-from ..progress import all_progress, quiz_passed, test_passed, topic_progress
+from ..models import Certificate, Enrollment, QuizAttempt, TopicPin, TopicViewMode, User
+from ..progress import all_progress, enroll_user, quiz_passed, test_passed, topic_progress
 from ..related import related_lessons
 from ..security import get_current_user
 
@@ -56,8 +59,20 @@ VIEW_MODE_BLOCKED = ("View mode is on for this topic — lessons are read-only a
                      "paused. Turn view mode off on the topic page to take them.")
 
 
+def _require_enrolled(db: Session, user: User, topic_slug: str) -> None:
+    """A topic's lessons, quizzes, tests, projects and exam open only once the learner has enrolled in it."""
+    if not db.scalar(select(Enrollment.id).where(Enrollment.user_id == user.id, Enrollment.topic_slug == topic_slug)):
+        topic = registry.topic(topic_slug)
+        raise HTTPException(status.HTTP_403_FORBIDDEN, NOT_ENROLLED.format(title=topic.title if topic else topic_slug))
+
+
+NOT_ENROLLED = "Enroll in {title} to start learning — open the course page and press Enroll."
+
+
 def _block_if_viewing(db: Session, user: User, topic_slug: str) -> None:
-    """Quizzes, module tests, project submissions and the final exam are closed while a topic is in view mode."""
+    """Quizzes, module tests, project submissions and the final exam need an enrollment and are closed while a
+    topic is in view mode."""
+    _require_enrolled(db, user, topic_slug)
     if db.scalar(select(TopicViewMode.id).where(TopicViewMode.user_id == user.id, TopicViewMode.topic_slug == topic_slug)):
         raise HTTPException(status.HTTP_403_FORBIDDEN, VIEW_MODE_BLOCKED)
 
@@ -122,6 +137,25 @@ def set_view_mode(topic_slug: str, body: ViewModeToggle, db: DB, user: CurrentUs
     return {"slug": topic_slug, "view_mode": body.enabled}
 
 
+@router.post("/topics/{topic_slug}/enroll")
+def enroll(topic_slug: str, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Register for a course. Idempotent."""
+    _topic(topic_slug)
+    row = enroll_user(db, user, topic_slug)
+    return {"slug": topic_slug, "enrolled": True, "enrolled_at": row.created_at.isoformat()}
+
+
+@router.delete("/topics/{topic_slug}/enroll")
+def leave_course(topic_slug: str, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Leave a course. Progress, notes and certificates are kept, so enrolling again carries on where you were."""
+    _topic(topic_slug)
+    row = db.scalar(select(Enrollment).where(Enrollment.user_id == user.id, Enrollment.topic_slug == topic_slug))
+    if row is not None:
+        db.delete(row)
+        db.commit()
+    return {"slug": topic_slug, "enrolled": False}
+
+
 @router.put("/topics/{topic_slug}/pin")
 def set_topic_pin(topic_slug: str, body: PinToggle, db: DB, user: CurrentUser) -> dict[str, Any]:
     """Pin or unpin a topic on the learner's dashboard."""
@@ -158,6 +192,7 @@ def get_module(topic_slug: str, module_slug: str, db: DB, user: CurrentUser) -> 
         "topic": {"slug": topic.slug, "title": topic.title, "gradient": topic.gradient},
         "modules_total": len(topic.modules),
         "view_mode": progress["view_mode"],
+        "enrolled": progress["enrolled"],
     }
 
 
@@ -166,6 +201,7 @@ def get_section(topic_slug: str, module_slug: str, section_slug: str, db: DB, us
     topic = _topic(topic_slug)
     module = _module(topic, module_slug)
     section = _section(module, section_slug)
+    _require_enrolled(db, user, topic.slug)
     progress = topic_progress(db, user, topic)
     mp = _module_progress(progress, module_slug)
     if progress["view_mode"]:           # view mode: every lesson is readable, even in locked modules
@@ -396,11 +432,14 @@ def _certificate_out(c: Certificate) -> dict[str, Any]:
         "name": c.name,
         "topic": {"slug": c.topic_slug, "title": topic.title if topic else c.topic_slug,
                   "tagline": topic.tagline if topic else "", "gradient": topic.gradient if topic else ["#7c5cff", "#00d4ff"],
-                  "icon": topic.icon if topic else "book"},
+                  "icon": topic.icon if topic else "book", "level": topic.level if topic else "",
+                  "skills": list(topic.tags) if topic else []},
         "exam_score": c.exam_score,
         "exam_total": c.exam_total,
         "exam_percent": round(100 * c.exam_score / c.exam_total) if c.exam_total else 0,
         "issued_at": c.issued_at.isoformat(),
+        "verified": True,
+        "share_path": f"/c/{c.code}",
         **c.details,
     }
 
@@ -456,6 +495,91 @@ def claim_certificate(topic_slug: str, db: DB, user: CurrentUser) -> dict[str, A
 def my_certificates(db: DB, user: CurrentUser) -> list[dict[str, Any]]:
     certs = db.scalars(select(Certificate).where(Certificate.user_id == user.id).order_by(Certificate.issued_at.desc())).all()
     return [_certificate_out(c) for c in certs]
+
+
+SAMPLE_NAME = "Asha Rao"
+SAMPLE_PROJECT_SCORES = (96, 91, 100, 88, 94, 97, 90, 100, 93, 89, 98, 95)
+
+
+@router.get("/topics/{topic_slug}/certificate/sample")
+def sample_certificate(topic_slug: str) -> dict[str, Any]:
+    """What this track's certificate looks like — a clearly marked sample with a made-up learner, built from the
+    topic's real modules. Public (no login) so the preview can be shared, and never stored."""
+    topic = _topic(topic_slug)
+    modules = []
+    for i, m in enumerate(topic.modules):
+        if m.project is not None:
+            result = f"{SAMPLE_PROJECT_SCORES[i % len(SAMPLE_PROJECT_SCORES)]}/100 project"
+        else:
+            total = attempts.module_test_size(m)
+            result = f"{total - (i % 3)}/{total} test"
+        modules.append({"title": m.title, "result": result})
+    minutes = sum(s.minutes for m in topic.modules for s in m.sections)
+    return {
+        "sample": True,
+        "code": "SAMPLE",
+        "name": SAMPLE_NAME,
+        "topic": {"slug": topic.slug, "title": topic.title, "tagline": topic.tagline, "gradient": topic.gradient,
+                  "icon": topic.icon, "level": topic.level, "skills": list(topic.tags)},
+        "exam_score": 27,
+        "exam_total": attempts.EXAM_QUESTIONS,
+        "exam_percent": round(100 * 27 / attempts.EXAM_QUESTIONS),
+        "issued_at": "2026-01-15T10:00:00+00:00",
+        "modules": modules,
+        "hours": round(minutes / 60, 1),
+        "sections": sum(len(m.sections) for m in topic.modules),
+        "timed": True,
+    }
+
+
+def _cert_or_404(db: Session, code: str) -> Certificate:
+    cert = db.scalar(select(Certificate).where(Certificate.code == code)) if len(code) <= 32 else None
+    if cert is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Certificate not found")
+    return cert
+
+
+def _public_base(request: Request) -> str:
+    """https://host the visitor used (nginx forwards the scheme and host)."""
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme)
+    return f"{proto}://{request.headers.get('host', request.url.netloc)}"
+
+
+@router.get("/certificates/{code}/image.png")
+def certificate_image(code: str, db: DB) -> Response:
+    """The certificate as a 1200×630 picture — the preview shown when its link is shared."""
+    from ..cert_image import render_certificate_png
+    out = _certificate_out(_cert_or_404(db, code))
+    png = render_certificate_png(name=out["name"], topic=out["topic"]["title"], code=out["code"],
+                                 issued=datetime.fromisoformat(out["issued_at"]).strftime("%d %b %Y"),
+                                 gradient=out["topic"]["gradient"], exam_percent=out["exam_percent"])
+    return Response(png, media_type="image/png", headers={"Cache-Control": "public, max-age=3600"})
+
+
+@router.get("/certificates/share/{code}", response_class=HTMLResponse)
+def share_certificate(code: str, request: Request, db: DB) -> HTMLResponse:
+    """The link people share (/c/<code>, proxied here by nginx): Open Graph and Twitter tags so LinkedIn, WhatsApp,
+    Slack and X show the certificate as a preview card, then an instant redirect to the certificate page."""
+    out = _certificate_out(_cert_or_404(db, code))
+    base = _public_base(request)
+    page, image = f"{base}/certificate/{out['code']}", f"{base}/api/certificates/{out['code']}/image.png"
+    title = f"{out['name']} — {out['topic']['title']} certificate | SkillForge"
+    desc = (f"{out['name']} completed every module of {out['topic']['title']} on SkillForge and passed the final exam "
+            f"with {out['exam_percent']}%. Verified certificate ID {out['code']}.")
+    e = html.escape
+    body = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<title>{e(title)}</title>
+<meta name="description" content="{e(desc)}">
+<meta property="og:type" content="website"><meta property="og:site_name" content="SkillForge">
+<meta property="og:title" content="{e(title)}"><meta property="og:description" content="{e(desc)}">
+<meta property="og:url" content="{e(base)}/c/{e(out['code'])}"><meta property="og:image" content="{e(image)}">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="{e(title)}">
+<meta name="twitter:description" content="{e(desc)}"><meta name="twitter:image" content="{e(image)}">
+<meta http-equiv="refresh" content="0; url={e(page)}">
+<link rel="canonical" href="{e(page)}">
+</head><body><p><a href="{e(page)}">View the certificate</a></p></body></html>"""
+    return HTMLResponse(body, headers={"Cache-Control": "public, max-age=600"})
 
 
 @router.get("/certificates/{code}")

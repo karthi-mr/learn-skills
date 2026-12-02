@@ -14,7 +14,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request(path, { method = 'GET', body, form } = {}) {
+async function request(path, { method = 'GET', body, form, keepalive = false } = {}) {
   const headers = {}
   const token = tokenStore.get()
   if (token) headers.Authorization = `Bearer ${token}`
@@ -24,7 +24,7 @@ async function request(path, { method = 'GET', body, form } = {}) {
     headers['Content-Type'] = 'application/json'
     payload = JSON.stringify(body)
   }
-  const res = await fetch(`/api${path}`, { method, headers, body: payload })
+  const res = await fetch(`/api${path}`, { method, headers, body: payload, ...(keepalive ? { keepalive: true } : {}) })
   const text = await res.text()
   let data = null
   try { data = text ? JSON.parse(text) : null } catch { data = text }
@@ -43,6 +43,22 @@ async function request(path, { method = 'GET', body, form } = {}) {
 }
 
 const base = (t, m) => `/topics/${t}/modules/${m}`
+
+/** Download a file from the API (with the learner's token) and save it under the server's file name. */
+export async function downloadFile(path, fallbackName) {
+  const token = tokenStore.get()
+  const res = await fetch(`/api${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
+  if (!res.ok) {
+    let msg = `Download failed (${res.status})`
+    try { msg = (await res.json()).detail || msg } catch { /* not JSON */ }
+    throw new ApiError(res.status, msg)
+  }
+  const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') || '')?.[1] || fallbackName
+  const url = URL.createObjectURL(await res.blob())
+  const a = Object.assign(document.createElement('a'), { href: url, download: name })
+  document.body.appendChild(a); a.click(); a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
 
 export const api = {
   register: (name, email, password) => request('/auth/register', { method: 'POST', body: { name, email, password } }),
@@ -70,9 +86,12 @@ export const api = {
   exam: (t, timed = false) => request(`/topics/${t}/exam${timed ? '?timed=true' : ''}`),
   setGoals: (body) => request('/me/goals', { method: 'PUT', body }),
   submitExam: (t, answers, attempt) => request(`/topics/${t}/exam`, { method: 'POST', body: { answers, attempt } }),
+  enroll: (t) => request(`/topics/${t}/enroll`, { method: 'POST' }),
+  leaveCourse: (t) => request(`/topics/${t}/enroll`, { method: 'DELETE' }),
   claimCertificate: (t) => request(`/topics/${t}/certificate`, { method: 'POST' }),
   certificates: () => request('/me/certificates'),
   publicCertificate: (code) => request(`/certificates/${encodeURIComponent(code)}`),
+  sampleCertificate: (topic) => request(`/topics/${encodeURIComponent(topic)}/certificate/sample`),
   updateProfile: (name) => request('/auth/me', { method: 'PATCH', body: { name } }),
   changePassword: (current_password, new_password) => request('/auth/password', { method: 'POST', body: { current_password, new_password } }),
   forgotPassword: (email) => request('/auth/forgot', { method: 'POST', body: { email } }),
@@ -94,7 +113,7 @@ export const api = {
   setProblem: (slug, done) => request(`/problems/${encodeURIComponent(slug)}`, { method: 'PUT', body: { done } }),
   runPython: (code, stdin = '') => request('/playground/python', { method: 'POST', body: { code, stdin } }),
   runTypeScript: (code, stdin = '') => request('/playground/typescript', { method: 'POST', body: { code, stdin } }),
-  runJavaScript: (code, stdin = '') => request('/playground/javascript', { method: 'POST', body: { code, stdin } }),
+  runJavaScript: (code, stdin = '', html = null) => request('/playground/javascript', { method: 'POST', body: { code, stdin, ...(html == null ? {} : { html }) } }),
   runShell: (code, stdin = '', practice = false) => request('/playground/shell', { method: 'POST', body: { code, stdin, practice } }),
   shellFiles: () => request('/playground/shell/files'),
   gitScenarios: () => request('/playground/git/scenarios'),
@@ -112,7 +131,7 @@ export const api = {
   savedNotebooks: () => request('/playground/notebooks'),
   savedNotebook: (id) => request(`/playground/notebooks/${id}`),
   createNotebook: (body) => request('/playground/notebooks', { method: 'POST', body }),
-  saveNotebook: (id, body) => request(`/playground/notebooks/${id}`, { method: 'PUT', body }),
+  saveNotebook: (id, body, opts = {}) => request(`/playground/notebooks/${id}`, { method: 'PUT', body, ...opts }),
   duplicateNotebook: (id) => request(`/playground/notebooks/${id}/duplicate`, { method: 'POST' }),
   deleteNotebook: (id) => request(`/playground/notebooks/${id}`, { method: 'DELETE' }),
   runReact: (code, lang = 'jsx') => request('/playground/react', { method: 'POST', body: { code, lang } }),

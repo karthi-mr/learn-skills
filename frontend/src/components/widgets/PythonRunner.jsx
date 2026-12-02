@@ -1,24 +1,51 @@
+// Runnable lesson code: ```python-run, ```bash-run, ```ts-run and ```js-run blocks.
+//
+// A ```js-run block can carry a page for DOM lessons — the script then runs against it (document, events,
+// localStorage) and the page as it looks afterwards is shown under the output:
+//
+//   ```js-run
+//   --- html
+//   <ul id="list"></ul>
+//   --- js
+//   document.querySelector('#list').append(Object.assign(document.createElement('li'), { textContent: 'Hi' }))
+//   ```
 import { useMemo, useState } from 'react'
 import CodeEditor from '../CodeEditor'
 import { runProblems } from '../../lib/problems'
 import EditorSettingsButton from '../EditorSettings'
+import WebPreview from '../WebPreview'
 import { motion } from 'framer-motion'
-import { CheckCircle2, FileCode2, Loader2, Play, RotateCcw, SquareTerminal, XCircle } from 'lucide-react'
+import { CheckCircle2, Code2, FileCode2, Loader2, Play, RotateCcw, SquareTerminal, XCircle } from 'lucide-react'
 import { api } from '../../api'
 import { OpenInPlayground } from '../../playground/HandoffBanner'
+
+const LABEL = { bash: 'Run in bash', typescript: 'Run TypeScript', javascript: 'Run JavaScript', python: 'Run Python' }
+const EMPTY = { bash: '(no output — try echo)', typescript: '(no output — try console.log())', javascript: '(no output — try console.log())', python: '(no output — try print())' }
+
+/** Split a ```js-run block into its page and script (`--- html` / `--- js`); plain blocks are all script. */
+export function splitDomBlock(source) {
+  const m = /^--- html\s*\n([\s\S]*?)\n--- js\s*\n([\s\S]*)$/.exec(source)
+  return m ? { html: m[1], code: m[2] } : { html: null, code: source }
+}
 
 export default function PythonRunner({ source, lang = 'python' }) {
   const isShell = lang === 'bash'
   const isTs = lang === 'typescript'
-  const [code, setCode] = useState(source)
+  const isJs = lang === 'javascript'
+  const initial = useMemo(() => (isJs ? splitDomBlock(source) : { html: null, code: source }), [isJs, source])
+  const [code, setCode] = useState(initial.code)
+  const [html, setHtml] = useState(initial.html)
+  const [tab, setTab] = useState('js')
   const [result, setResult] = useState(null)
-  const problems = useMemo(() => runProblems(isShell ? 'bash' : isTs ? 'typescript' : 'python', result), [isShell, isTs, result])
+  const problems = useMemo(() => runProblems(lang, result), [lang, result])
   const [running, setRunning] = useState(false)
+  const hasPage = initial.html != null
 
   const run = async () => {
     setRunning(true)
     try {
-      setResult(await (isShell ? api.runShell(code) : isTs ? api.runTypeScript(code) : api.runPython(code)))
+      setResult(await (isShell ? api.runShell(code) : isTs ? api.runTypeScript(code)
+        : isJs ? api.runJavaScript(code, '', hasPage ? html : null) : api.runPython(code)))
     } catch (e) {
       setResult({ stdout: '', stderr: e.message, exit_code: -1, duration_ms: 0 })
     } finally {
@@ -30,15 +57,22 @@ export default function PythonRunner({ source, lang = 'python' }) {
   return (
     <div className="playground pyrun">
       <div className="pg-head">
-        <span className="pg-badge">{isTs ? <FileCode2 size={14} /> : <SquareTerminal size={14} />} {isShell ? 'Run in bash' : isTs ? 'Run TypeScript' : 'Run Python'}</span>
-        <OpenInPlayground lang={lang} code={code} />
+        <span className="pg-badge">{isTs || isJs ? <FileCode2 size={14} /> : <SquareTerminal size={14} />} {LABEL[lang]}</span>
+        {!hasPage && <OpenInPlayground lang={lang} code={code} />}
         <span className="muted small">Edit the code and press Run (⌘/Ctrl + Enter)</span>
-        <button className="icon-btn" onClick={() => { setCode(source); setResult(null) }} title="Reset"><RotateCcw size={16} /></button>
+        <button className="icon-btn" onClick={() => { setCode(initial.code); setHtml(initial.html); setResult(null) }} title="Reset"><RotateCcw size={16} /></button>
         <EditorSettingsButton compact />
       </div>
+      {hasPage && (
+        <div className="web-tabs" role="tablist" aria-label="Code">
+          <button type="button" role="tab" aria-selected={tab === 'js'} className={tab === 'js' ? 'on' : ''} onClick={() => setTab('js')}><FileCode2 size={13} /> script.js</button>
+          <button type="button" role="tab" aria-selected={tab === 'html'} className={tab === 'html' ? 'on' : ''} onClick={() => setTab('html')}><Code2 size={13} /> page.html</button>
+        </div>
+      )}
       <div className="pg-editor">
-        <CodeEditor value={code} onChange={setCode} lang={isShell ? 'bash' : isTs ? 'typescript' : 'python'}
-          tabSize={isShell || isTs ? 2 : 4} onRun={run} problems={problems} />
+        {hasPage && tab === 'html'
+          ? <CodeEditor key="html" value={html} onChange={setHtml} lang="html" tabSize={2} onRun={run} label="Page HTML" />
+          : <CodeEditor key="code" value={code} onChange={setCode} lang={lang} tabSize={isShell || isTs || isJs ? 2 : 4} onRun={run} problems={problems} />}
       </div>
       <div className="pyrun-bar">
         <button className="btn btn-run" onClick={run} disabled={running}>
@@ -70,10 +104,16 @@ export default function PythonRunner({ source, lang = 'python' }) {
               ))}
             </div>
           )}
-          {isTs && (result.stdout || result.stderr) && <div className="ts-out-label muted small">Console output</div>}
+          {(isTs || hasPage) && (result.stdout || result.stderr) && <div className="ts-out-label muted small">Console output</div>}
           {result.stdout && <pre className="out">{result.stdout}</pre>}
           {result.stderr && <pre className="err">{result.stderr}</pre>}
-          {!result.stdout && !result.stderr && <pre className="out muted">{isShell ? '(no output — try echo)' : isTs ? '(no output — try console.log())' : '(no output — try print())'}</pre>}
+          {!result.stdout && !result.stderr && !hasPage && <pre className="out muted">{EMPTY[lang]}</pre>}
+          {hasPage && result.page != null && (
+            <div className="dom-after">
+              <div className="ts-out-label muted small">The page after your script ran</div>
+              <WebPreview html={result.page} css="" autoHeight height={120} maxHeight={360} title="The page after the script ran" />
+            </div>
+          )}
         </motion.div>
       )}
     </div>

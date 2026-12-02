@@ -7,8 +7,12 @@ import { AuthProvider } from './auth'
 import { FocusProvider } from './focus'
 import { SidePlaygroundProvider } from './playground/SidePlayground'
 import { DialogHost } from './components/Dialog'
+import { CertificateHost } from './components/CertificateModal'
+import { installFormValidation } from './lib/formValidation'
 import { ThemeProvider } from './theme'
 import './styles.css'
+
+installFormValidation()
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
@@ -21,6 +25,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(
             <SidePlaygroundProvider>
               <App />
               <DialogHost />
+              <CertificateHost />
             </SidePlaygroundProvider>
           </FocusProvider>
         </AuthProvider>

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { motion } from 'framer-motion'
-import { ArrowLeft, ArrowRight, BookOpen, CheckCircle2, ClipboardCheck, Clock, Eye, FlaskConical, Lock, RotateCcw, Target, Trophy } from 'lucide-react'
+import { ArrowLeft, ArrowRight, BookOpen, GraduationCap, CheckCircle2, ClipboardCheck, Clock, Eye, FlaskConical, Lock, RotateCcw, Target, Trophy } from 'lucide-react'
 import { api } from '../api'
 import { Crumbs, ErrorState, Icon, Loader, Page, ProgressRing } from '../components/ui'
 
@@ -36,6 +36,8 @@ export default function ModulePage() {
         </div>
         <ProgressRing percent={data.percent} size={120} stroke={10} color={data.color} sub="module" />
       </section>
+
+      {!data.enrolled && <EnrollBanner topic={topic} title={data.topic.title} onEnrolled={() => api.module(topic, module).then(setData)} />}
 
       {data.view_mode && (
         <div className="preview-banner card view-mode-banner" role="note">
@@ -172,5 +174,27 @@ export default function ModulePage() {
         </aside>
       </div>
     </Page>
+  )
+}
+
+/** Not enrolled yet: the outline is open, the lessons aren't — enroll right here. */
+function EnrollBanner({ topic, title, onEnrolled }) {
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  const go = async () => {
+    setBusy(true); setErr('')
+    try { await api.enroll(topic); window.dispatchEvent(new Event('skillforge:progress')); onEnrolled() }
+    catch (e) { setErr(e.message) } finally { setBusy(false) }
+  }
+  return (
+    <div className="preview-banner card enroll-banner" role="note">
+      <div className="empty-icon"><GraduationCap size={22} /></div>
+      <div className="grow">
+        <h2>Enroll in {title} to start this module</h2>
+        <p className="muted">You can read the outline, outcomes and project brief now. Lessons, quizzes and projects open once you enroll — it's free and you can leave any time.</p>
+        {err && <div className="form-error">{err}</div>}
+      </div>
+      <button type="button" className="btn btn-primary" onClick={go} disabled={busy}><GraduationCap size={16} /> Enroll</button>
+    </div>
   )
 }

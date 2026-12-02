@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 import { Award, Download, FileText, KeyRound, Loader2, ShieldAlert, Trash2, Upload, UserRound } from 'lucide-react'
 import { confirmDialog } from '../components/Dialog'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import { Page } from '../components/ui'
+import { PATHS, chosenPath } from '../lib/paths'
+import { openCertificate } from '../components/CertificateModal'
 
 function Status({ state }) {
   if (!state) return null
@@ -70,12 +72,15 @@ function Certificates() {
     <section className="card account-card" id="certificates">
       <h2><Award size={18} /> Certificates</h2>
       {!certs ? <Loader2 size={18} className="spin" /> : certs.length === 0 ? (
-        <p className="muted">Complete every module of a track and pass its final exam to earn a certificate.</p>
+        <p className="muted">
+          Complete every module of a track and pass its final exam to earn a certificate.{' '}
+          <button type="button" className="link-btn" onClick={() => openCertificate({ sample: sampleTopic() })}>See what a certificate looks like →</button>
+        </p>
       ) : (
         <ul className="cert-list">
           {certs.map((c) => (
             <li key={c.code}>
-              <Link to={`/certificate/${c.code}`}><strong>{c.topic.title}</strong></Link>
+              <button type="button" className="link-btn" onClick={() => openCertificate({ code: c.code })}><strong>{c.topic.title}</strong></button>
               <span className="muted small">exam {c.exam_score}/{c.exam_total} · {new Date(c.issued_at).toLocaleDateString()}</span>
             </li>
           ))}
@@ -84,6 +89,9 @@ function Certificates() {
     </section>
   )
 }
+
+// The sample certificate to show: the first topic of the learner's chosen learning path, else Python.
+const sampleTopic = () => PATHS.find((p) => p.id === chosenPath())?.topics[0] ?? 'python'
 
 const saveFile = (text, name, type) => {
   const url = URL.createObjectURL(new Blob([text], { type }))

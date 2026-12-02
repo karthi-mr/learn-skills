@@ -18,7 +18,7 @@ from ..attempts import EXAM_SLUG, TEST_SLUG
 from ..content.loader import registry
 from ..glossary import glossary as build_glossary
 from ..models import LessonNote, ProblemProgress, ProjectSubmission, QuizAttempt, User
-from ..progress import all_progress, load_activity, quiz_passed, topic_progress
+from ..progress import all_progress, enroll_user, load_activity, quiz_passed, topic_progress
 from ..ratelimit import limiter
 from ..search import search as search_lessons
 from .learn import DB, CurrentUser, _attempt_label, _module, _section, _topic
@@ -305,7 +305,9 @@ def preview_plan(body: PlanPreviewIn, db: DB, user: CurrentUser, tz_offset: TzOf
 
 @router.put("/me/plans/{topic_slug}")
 def save_plan(topic_slug: str, body: PlanIn, db: DB, user: CurrentUser, tz_offset: TzOffset = 0) -> dict[str, Any]:
-    """Create or replace the plan for a topic; progress is measured from today."""
+    """Create or replace the plan for a topic; progress is measured from today. Planning a course enrolls you in it."""
+    _topic(topic_slug)
+    enroll_user(db, user, topic_slug)
     try:
         return planner.save(db, user, _topic(topic_slug), body.target_date, planner.parse_days(body.study_days), tz_offset)
     except planner.PlanError as e:
@@ -330,6 +332,9 @@ def search(db: DB, user: CurrentUser, q: str = Query("", max_length=100), topic:
         t = hit["topic"]["slug"]
         if t not in access:
             progress = topic_progress(db, user, _topic(t), activity)
-            access[t] = {(m["slug"], s["slug"]): s["unlocked"] for m in progress["modules"] for s in m["sections"]}
+            access[t] = {(m["slug"], s["slug"]): s["unlocked"] and progress["enrolled"]
+                         for m in progress["modules"] for s in m["sections"]}
+            access[t]["enrolled"] = progress["enrolled"]
+        hit["enrolled"] = access[t]["enrolled"]
         hit["unlocked"] = access[t].get((hit["module"]["slug"], hit["section"]["slug"]), False)
     return {"query": q, "results": hits}

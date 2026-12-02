@@ -1,0 +1,800 @@
+slug: async
+title: "Asynchronous JavaScript"
+subtitle: The event loop with tasks and microtasks, callbacks and promises, async/await, running work in sequence or in parallel, Promise.all/allSettled/race/any, fetch, timeouts with AbortController, and retries
+icon: clock
+color: "#8b5cf6"
+description: >
+  JavaScript runs on one thread, yet it handles network requests, timers and user clicks without freezing.
+  Learn how the event loop, the task queue and microtasks make that work; move from callbacks to promises and
+  async/await; run work in sequence or in parallel with Promise.all, allSettled, race and any; call APIs with
+  fetch; and make async code robust with timeouts, cancellation (AbortController), retries with back-off and
+  concurrency limits.
+outcomes:
+  - Explain the call stack, the event loop, tasks and microtasks, and predict output order
+  - Create, chain and handle promises, and convert callback APIs to promises
+  - Write async functions with await and try/catch, sequentially or in parallel
+  - Combine promises with all, allSettled, race and any
+  - Call APIs with fetch and add timeouts, cancellation, retries and concurrency limits
+
+sections:
+  - slug: event-loop
+    title: The Event Loop
+    summary: One thread and a call stack, blocking vs non-blocking code, Web/Node APIs, the task (macrotask) queue, the microtask queue, and predicting the order of output.
+    minutes: 22
+    content: |
+      # The event loop 🔄
+
+      ```definition
+      JavaScript executes on **one thread** with one **call stack**. Slow operations (timers, network, files) are
+      handed to the environment (browser or Node), which runs them in the background. When one finishes, its
+      callback is put in a **queue**. The **event loop** takes the next callback from a queue whenever the call
+      stack is empty. **Microtasks** (promise callbacks, `queueMicrotask`) always run before the next
+      **task** (timers, I/O, events).
+      ```
+
+      ```diagram
+      flowchart LR
+        STACK["Call stack<br/>(your code runs here)"] -->|"setTimeout, fetch, fs…"| APIS["Browser / Node APIs<br/>(work in the background)"]
+        APIS -->|"done → callback"| TQ["Task queue<br/>timers, I/O, events"]
+        PROM["Promise settles"] --> MQ["Microtask queue<br/>then/catch/await"]
+        LOOP{"Event loop:<br/>stack empty?"} -->|"1 · all microtasks"| MQ
+        LOOP -->|"2 · one task"| TQ
+        MQ --> STACK
+        TQ --> STACK
+      ```
+
+      ```js-run
+      console.log("1 · sync start");
+      setTimeout(() => console.log("5 · timeout (task)"), 0);
+      Promise.resolve().then(() => console.log("3 · promise (microtask)"));
+      queueMicrotask(() => console.log("4 · queueMicrotask (microtask)"));
+      console.log("2 · sync end");
+      ```
+
+      ```trace
+      title: Who runs when?
+      stack=main | log "1 · sync start"; setTimeout → task queue; then → microtask queue
+      stack=main | log "2 · sync end"; the script finishes, the stack is empty
+      microtasks=2 | run "3 · promise", then "4 · queueMicrotask" — ALL microtasks first
+      tasks=1 | now one task: "5 · timeout"
+      ```
+
+      ## Blocking the thread
+
+      ```js-run
+      const start = Date.now();
+      setTimeout(() => console.log(`timer asked for 10 ms, ran after ${Date.now() - start} ms`), 10);
+      // A long synchronous loop blocks EVERYTHING — timers, clicks, rendering
+      let x = 0;
+      while (Date.now() - start < 200) x++;
+      console.log("busy loop finished");
+      ```
+
+      ```warning
+      **Never block the main thread.** While synchronous code runs, a page can't scroll, repaint or respond to
+      clicks, and a Node server can't answer *any* request. Move heavy work to a **Web Worker** / Node
+      `worker_threads`, or split it into chunks.
+      ```
+
+      ```example
+      **Why Node.js scales.** Node serves thousands of connections on one thread because almost all its I/O is
+      non-blocking: while one request waits for the database, the event loop handles others. **PayPal** reported
+      roughly double the requests per second after moving an app from Java to Node — and the classic way to kill
+      that advantage is a CPU-heavy loop (or `fs.readFileSync`) inside a request handler.
+      ```
+
+      ```interview
+      "What's the output order of a `setTimeout(…, 0)`, a `Promise.resolve().then(…)` and a `console.log`?" →
+      "The log first (synchronous), then the promise callback (microtask), then the timeout (task). After each task
+      the engine drains the whole microtask queue before taking the next task."
+      ```
+
+      ```check
+      Q: What prints last? `setTimeout(() => log("A")); Promise.resolve().then(() => log("B")); log("C")`
+      * A
+      - B
+      - C
+      - It's random
+      > C is synchronous, B is a microtask, A is a task — tasks run after microtasks.
+      ```
+
+      ```flashcards
+      Call stack :: Where functions run; one at a time
+      Event loop :: Moves queued callbacks onto the stack when it's empty
+      Task (macrotask) :: setTimeout, setInterval, I/O, UI events
+      Microtask :: Promise callbacks, await continuations, queueMicrotask
+      Order :: Sync code → all microtasks → one task → all microtasks → …
+      Blocking :: Long sync code freezes timers, rendering and requests
+      ```
+
+    quiz:
+      - q: "How many threads run your JavaScript code on the main event loop?"
+        options: ["One", "One per CPU core", "One per function", "Unlimited"]
+        answer: 0
+        explain: "Concurrency comes from the event loop, not threads."
+      - q: "`setTimeout(fn, 0)` runs fn..."
+        options: ["Immediately", "After the current code and all microtasks finish", "Before promises", "Never"]
+        answer: 1
+        explain: "0 ms is a minimum, not a guarantee."
+      - q: "Promise `.then` callbacks are..."
+        options: ["Tasks", "Microtasks", "Synchronous", "Web Workers"]
+        answer: 1
+        explain: "They run before the next task."
+      - q: "What does a long `while` loop do to a web page?"
+        options: ["Nothing", "Freezes it: no clicks, timers or repaints", "Runs in the background", "Speeds it up"]
+        answer: 1
+        explain: "It blocks the only thread."
+      - q: "The event loop moves a callback to the stack when..."
+        options: ["Any time", "The call stack is empty", "The timer is created", "The page loads"]
+        answer: 1
+        explain: "Run-to-completion."
+      - q: "Where do timers actually wait?"
+        options: ["On the call stack", "In the browser/Node runtime, outside your code", "In the microtask queue", "In localStorage"]
+        answer: 1
+        explain: "Then their callback is queued."
+      - q: "Order: `log(1); setTimeout(() => log(2)); Promise.resolve().then(() => log(3)); log(4)`"
+        options: ["1 2 3 4", "1 4 3 2", "1 4 2 3", "1 3 4 2"]
+        answer: 1
+        explain: "Sync, sync, microtask, task."
+      - q: "To run CPU-heavy work without freezing the page, use..."
+        options: ["A bigger setTimeout", "A Web Worker", "More promises", "async on the function"]
+        answer: 1
+        explain: "A separate thread."
+      - q: "Why is `fs.readFileSync` bad inside a Node request handler?"
+        options: ["It's deprecated", "It blocks the event loop for every request", "It returns a promise", "It can't read files"]
+        answer: 1
+        explain: "Use fs.promises.readFile."
+      - q: "`queueMicrotask(fn)` schedules fn..."
+        options: ["As a task", "As a microtask", "In a worker", "After 1 second"]
+        answer: 1
+        explain: "Same queue as promise callbacks."
+
+  - slug: promises
+    title: "Callbacks to Promises"
+    summary: Callback style and callback hell, promise states, creating promises, then/catch/finally, chaining and returning values, error propagation, and promisifying callback APIs.
+    minutes: 22
+    content: |
+      # Promises 🤝
+
+      ```definition
+      A **promise** is an object representing a value that will be available later. It starts **pending** and
+      settles once, either **fulfilled** with a value or **rejected** with a reason (an error). You attach
+      reactions with `.then(onFulfilled)`, `.catch(onRejected)` and `.finally(onSettled)`.
+      ```
+
+      ```js-run
+      // Callback style (old Node APIs): the last argument is (err, result) => …
+      function readUserCb(id, cb) {
+        setTimeout(() => (id > 0 ? cb(null, { id, name: "Ada" }) : cb(new Error("bad id"))), 10);
+      }
+      readUserCb(1, (err, user) => {
+        if (err) return console.log("cb error", err.message);
+        console.log("cb user", user.name);
+      });
+
+      // The same as a promise
+      function readUser(id) {
+        return new Promise((resolve, reject) => {
+          setTimeout(() => (id > 0 ? resolve({ id, name: "Ada" }) : reject(new Error("bad id"))), 20);
+        });
+      }
+      readUser(1)
+        .then((user) => user.name.toUpperCase())     // return a value → the next then gets it
+        .then((upper) => console.log("promise user", upper))
+        .catch((err) => console.log("promise error", err.message))
+        .finally(() => console.log("finally: settled"));
+      ```
+
+      ## Chaining and error propagation
+
+      ```js-run
+      const wait = (ms, value) => new Promise((resolve) => setTimeout(() => resolve(value), ms));
+
+      wait(10, 2)
+        .then((n) => n * 10)                         // 20
+        .then((n) => wait(10, n + 1))                // returning a promise: the chain waits for it
+        .then((n) => { if (n > 20) throw new Error(`too big: ${n}`); return n; })
+        .then(() => console.log("skipped — an earlier step threw"))
+        .catch((err) => { console.log("caught:", err.message); return 0; })   // recover
+        .then((n) => console.log("after recovery:", n));
+      ```
+
+      ## Callback hell → flat chains
+
+      ```js
+      // 😵 Nested callbacks ("pyramid of doom")
+      getUser(id, (err, user) => {
+        if (err) return handle(err);
+        getOrders(user, (err, orders) => {
+          if (err) return handle(err);
+          getInvoice(orders[0], (err, invoice) => {
+            if (err) return handle(err);
+            show(invoice);
+          });
+        });
+      });
+
+      // 🙂 Promises: flat, one error handler
+      getUser(id).then(getOrders).then((orders) => getInvoice(orders[0])).then(show).catch(handle);
+      ```
+
+      ```js-run
+      import { promisify } from "node:util";
+      function legacyAdd(a, b, cb) { setTimeout(() => cb(null, a + b), 5); }
+      const add = promisify(legacyAdd);               // (err, result) callbacks → promise
+      add(2, 3).then((sum) => console.log("promisified:", sum));
+      console.log(Promise.resolve(42) instanceof Promise, typeof Promise.reject(new Error("x")).catch(() => {}));
+      ```
+
+      ```warning
+      **Always return inside `.then`** when you start another async step — `.then(() => { save(x) })` without
+      `return` lets the chain continue before `save` finishes, and its errors escape the `.catch`. And always end
+      a chain with `.catch` (or `await` it in a try): an unhandled rejection crashes modern Node.
+      ```
+
+      ```example
+      **The great migration.** Node's APIs were callback-based for years; `fs/promises`, `timers/promises` and
+      `util.promisify` arrived so code could move to promises. In the browser, `XMLHttpRequest`'s event callbacks
+      were replaced by the promise-based `fetch`, and jQuery's `$.ajax` deferreds gave way to standard promises.
+      ```
+
+      ```interview
+      "What are the states of a promise?" → "Pending, then settled exactly once: fulfilled with a value or
+      rejected with a reason. Handlers attached later still run. `then` returns a new promise, which is what makes
+      chaining work."
+      ```
+
+      ```check
+      Q: What does the next `.then` receive if the previous one returns a promise that resolves to 5?
+      - The promise object
+      * 5
+      - undefined
+      - An error
+      > Returned promises are adopted: the chain waits and passes the resolved value.
+      ```
+
+      ```flashcards
+      Promise states :: pending → fulfilled (value) or rejected (reason), once
+      new Promise((resolve, reject) => …) :: Wrap a callback API
+      .then(fn) :: Runs on fulfilment; returns a new promise
+      .catch(fn) :: Handles a rejection anywhere earlier in the chain
+      .finally(fn) :: Runs either way; good for clean-up
+      util.promisify :: Turns (err, result) callback functions into promise ones
+      ```
+
+    quiz:
+      - q: "A promise can settle..."
+        options: ["Many times", "Exactly once", "Only if you call then", "Never"]
+        answer: 1
+        explain: "Later resolve/reject calls are ignored."
+      - q: "What does `.then()` return?"
+        options: ["undefined", "A new promise", "The same promise", "The value"]
+        answer: 1
+        explain: "Which allows chaining."
+      - q: "If a `.then` callback throws, ..."
+        options: ["The program crashes immediately", "The returned promise rejects and the next .catch handles it", "It's ignored", "The next .then runs"]
+        answer: 1
+        explain: "Errors propagate down the chain."
+      - q: "`.catch(fn)` is shorthand for..."
+        options: [".then(fn)", ".then(undefined, fn)", ".finally(fn)", "try/catch"]
+        answer: 1
+        explain: "A rejection handler."
+      - q: "'Callback hell' refers to..."
+        options: ["Callbacks that throw", "Deeply nested callbacks that are hard to read and handle errors in", "Synchronous callbacks", "Recursion"]
+        answer: 1
+        explain: "The pyramid of doom."
+      - q: "`util.promisify` works with functions whose callback looks like..."
+        options: ["(result) => …", "(err, result) => …", "(resolve, reject) => …", "Any callback"]
+        answer: 1
+        explain: "Node's error-first convention."
+      - q: "Forgetting `return` inside a `.then` that starts another async call means..."
+        options: ["Nothing", "The chain doesn't wait for it and its errors escape the catch", "A SyntaxError", "It runs twice"]
+        answer: 1
+        explain: "Return the promise."
+      - q: "`.finally(fn)` receives..."
+        options: ["The value", "The error", "No arguments", "Both"]
+        answer: 2
+        explain: "It doesn't know the outcome; it passes it through."
+      - q: "An unhandled promise rejection in modern Node..."
+        options: ["Is silently ignored", "Crashes the process by default", "Is retried", "Becomes a warning only in all versions"]
+        answer: 1
+        explain: "Since Node 15."
+      - q: "`Promise.resolve(5)` creates..."
+        options: ["A pending promise", "A promise already fulfilled with 5", "The number 5", "A rejected promise"]
+        answer: 1
+        explain: "Useful for starting chains."
+
+  - slug: async-await
+    title: async / await
+    summary: async functions always return promises, await pauses only the function, try/catch/finally, sequential vs parallel awaits, the forEach trap, top-level await and for await...of.
+    minutes: 22
+    content: |
+      # async / await ⏳
+
+      ```definition
+      An **`async` function** always returns a promise. Inside it, **`await promise`** pauses *that function*
+      (not the whole program) until the promise settles, then gives back the value — or throws the rejection, so
+      ordinary `try/catch/finally` works. It's promise code that reads like synchronous code.
+      ```
+
+      ```js-run
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      async function getUser(id) {
+        await sleep(20);
+        if (id <= 0) throw new Error(`No user ${id}`);
+        return { id, name: id === 1 ? "Ada" : "Grace" };
+      }
+
+      async function main() {
+        try {
+          const user = await getUser(1);
+          console.log("got", user.name);
+          await getUser(0);
+          console.log("never printed");
+        } catch (err) {
+          console.log("caught:", err.message);
+        } finally {
+          console.log("done");
+        }
+      }
+      console.log("main returns:", main() instanceof Promise);
+      ```
+
+      ## Sequential vs parallel
+
+      ```js-run
+      const sleep = (ms, v) => new Promise((r) => setTimeout(() => r(v), ms));
+      const fetchPrice = (sku) => sleep(100, { sku, price: sku.length * 10 });
+
+      let t = Date.now();
+      const a = await fetchPrice("pen");          // top-level await (ES modules)
+      const b = await fetchPrice("book");         // waits for a to finish first
+      console.log("sequential:", a.price + b.price, `${Date.now() - t} ms`);
+
+      t = Date.now();
+      const [c, d] = await Promise.all([fetchPrice("pen"), fetchPrice("book")]);   // both start now
+      console.log("parallel:", c.price + d.price, `${Date.now() - t} ms`);
+      ```
+
+      ```warning
+      **`forEach` doesn't wait.** `items.forEach(async (x) => await save(x))` fires every call and moves on
+      immediately; errors become unhandled rejections. Use `for...of` with `await` for one-at-a-time, or
+      `await Promise.all(items.map(save))` for all-at-once.
+      ```
+
+      ```js-run
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const log = [];
+      const save = async (x) => { await sleep(10); log.push(x); };
+
+      [1, 2, 3].forEach(async (x) => await save(x));
+      console.log("after forEach:", [...log]);             // [] — nothing awaited
+
+      for (const x of [4, 5]) await save(x);              // one at a time, in order
+      console.log("after for...of:", [...log]);
+
+      // async iteration: for await...of over an async generator (Module 10)
+      async function* ticks(n) { for (let i = 1; i <= n; i++) { await sleep(5); yield i; } }
+      for await (const tick of ticks(3)) console.log("tick", tick);
+      ```
+
+      ```example
+      **async/await everywhere.** Express and Fastify route handlers, Next.js server components, AWS Lambda
+      handlers (`export const handler = async (event) => …`), Playwright tests (`await page.click(...)`) and the
+      OpenAI and Stripe SDKs are all written with async/await — it's the default style for modern JavaScript I/O.
+      ```
+
+      ```interview
+      "How do you run three independent requests faster?" → "Start them all, then await together:
+      `const [a, b, c] = await Promise.all([fa(), fb(), fc()])`. Awaiting each in turn makes them sequential, so the
+      total time is the sum instead of the slowest one."
+      ```
+
+      ```check
+      Q: What does an `async` function that does `return 5` actually return?
+      - 5
+      * A promise fulfilled with 5
+      - undefined
+      - A pending promise forever
+      > async functions always return promises.
+      ```
+
+      ```flashcards
+      async function :: Always returns a promise
+      await p :: Pause this function until p settles; get the value or throw
+      try/catch + await :: Handles rejections like normal errors
+      Sequential awaits :: Total time = sum of each step
+      Promise.all + await :: Independent work in parallel; time ≈ the slowest
+      forEach + async :: Doesn't wait — use for...of or Promise.all
+      ```
+
+    quiz:
+      - q: "`await` pauses..."
+        options: ["The whole program", "Only the current async function", "All timers", "The event loop"]
+        answer: 1
+        explain: "Other code keeps running."
+      - q: "If an awaited promise rejects, ..."
+        options: ["await returns undefined", "await throws the error", "The program ignores it", "It retries"]
+        answer: 1
+        explain: "Use try/catch."
+      - q: "Two independent `await`s in a row run..."
+        options: ["In parallel", "One after the other", "Randomly", "Only the first"]
+        answer: 1
+        explain: "Start both, then await Promise.all."
+      - q: "`items.forEach(async x => await f(x))` ..."
+        options: ["Waits for each f in order", "Does not wait — forEach ignores the returned promises", "Throws", "Runs synchronously"]
+        answer: 1
+        explain: "Use for...of or Promise.all."
+      - q: "Where can you use `await` outside an async function?"
+        options: ["Nowhere", "At the top level of ES modules", "In any script", "Only in classes"]
+        answer: 1
+        explain: "Top-level await."
+      - q: "An async function with no return statement returns..."
+        options: ["undefined", "A promise of undefined", "null", "Nothing"]
+        answer: 1
+        explain: "Always a promise."
+      - q: "`for await (const x of source)` iterates..."
+        options: ["Arrays only", "Async iterables such as async generators and streams", "Objects", "Promises in parallel"]
+        answer: 1
+        explain: "Each step awaits."
+      - q: "Fastest way to get three independent results?"
+        options: ["Three awaits in a row", "await Promise.all([a(), b(), c()])", "setTimeout", "A for loop with await"]
+        answer: 1
+        explain: "Run concurrently."
+      - q: "Is `async/await` a different mechanism from promises?"
+        options: ["Yes, it uses threads", "No — it's syntax over promises", "Yes, it blocks", "Only in Node"]
+        answer: 1
+        explain: "Same microtasks underneath."
+      - q: "Where should `finally` go to always hide a loading spinner?"
+        options: ["Before try", "After the awaited try/catch", "Inside then only", "Nowhere"]
+        answer: 1
+        explain: "try { await … } catch { … } finally { hide() }."
+
+  - slug: combinators-fetch
+    title: "Promise.all, race & fetch"
+    summary: Promise.all, allSettled, race and any, fetch with JSON and error statuses, timeouts and cancellation with AbortController, retries with exponential back-off, and limiting concurrency.
+    minutes: 24
+    content: |
+      # Combining promises & fetch 🌐
+
+      | Combinator | Resolves when… | Rejects when… | Use for |
+      |---|---|---|---|
+      | `Promise.all` | **all** fulfil (values in order) | **any** rejects (fail fast) | independent steps you all need |
+      | `Promise.allSettled` | all settle — never rejects | — | best-effort batches, reports |
+      | `Promise.race` | the **first** settles (either way) | the first rejects | timeouts |
+      | `Promise.any` | the **first fulfils** | all reject (`AggregateError`) | fastest mirror/fallback |
+
+      ```js-run
+      const delay = (ms, v, fail = false) => new Promise((res, rej) => setTimeout(() => (fail ? rej(new Error(v)) : res(v)), ms));
+
+      console.log(await Promise.all([delay(30, "a"), delay(10, "b")]));             // ['a', 'b'] — input order
+      try { await Promise.all([delay(10, "ok"), delay(5, "boom", true)]); }
+      catch (e) { console.log("all rejected:", e.message); }
+
+      const settled = await Promise.allSettled([delay(5, "ok"), delay(5, "fail", true)]);
+      console.log(settled.map((r) => (r.status === "fulfilled" ? `✓ ${r.value}` : `✗ ${r.reason.message}`)));
+
+      console.log("race:", await Promise.race([delay(20, "slow"), delay(5, "fast")]));
+      console.log("any:", await Promise.any([delay(5, "x", true), delay(15, "mirror-2")]));
+      ```
+
+      ## fetch
+
+      ```js
+      // Browser and Node 18+: fetch returns a promise of a Response
+      async function getRepos(user) {
+        const res = await fetch(`https://api.github.com/users/${encodeURIComponent(user)}/repos`, {
+          headers: { Accept: "application/vnd.github+json" },
+        });
+        if (!res.ok) throw new Error(`GitHub responded ${res.status}`);   // 404/500 do NOT reject!
+        return res.json();                                                // parse the body as JSON
+      }
+
+      await fetch("/api/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sku: "pen", qty: 2 }),
+      });
+      ```
+
+      ```warning
+      **`fetch` only rejects on network failure.** A 404 or 500 response *fulfils* — check `res.ok` (or
+      `res.status`) yourself. (The lessons here run without internet access, so the examples below use a fake
+      fetch.)
+      ```
+
+      ## Timeouts, cancellation and retries
+
+      ```js-run
+      // A stand-in for fetch that honours AbortSignal (real fetch does the same)
+      function fakeFetch(ms, { signal } = {}) {
+        return new Promise((resolve, reject) => {
+          const t = setTimeout(() => resolve({ ok: true, json: async () => ({ ms }) }), ms);
+          signal?.addEventListener("abort", () => { clearTimeout(t); reject(signal.reason); });
+        });
+      }
+
+      // Timeout: AbortSignal.timeout(ms) aborts automatically
+      try { await fakeFetch(200, { signal: AbortSignal.timeout(50) }); }
+      catch (e) { console.log("timed out:", e.name); }
+
+      // Manual cancel, e.g. when the user types again or leaves the page
+      const controller = new AbortController();
+      const pending = fakeFetch(100, { signal: controller.signal });
+      controller.abort();
+      try { await pending; } catch (e) { console.log("cancelled:", e.name); }
+
+      // Retry with exponential back-off: 10, 20, 40 ms…
+      async function retry(fn, { retries = 3, base = 10 } = {}) {
+        for (let attempt = 0; ; attempt++) {
+          try { return await fn(attempt); }
+          catch (err) {
+            if (attempt >= retries) throw err;
+            await new Promise((r) => setTimeout(r, base * 2 ** attempt));
+          }
+        }
+      }
+      let calls = 0;
+      const flaky = async () => { calls++; if (calls < 3) throw new Error("503"); return "ok after " + calls; };
+      console.log(await retry(flaky));
+      ```
+
+      ```js-run
+      // Limit concurrency: never more than `limit` requests in flight
+      async function mapLimit(items, limit, fn) {
+        const results = new Array(items.length);
+        let next = 0, active = 0, peak = 0;
+        async function worker() {
+          while (next < items.length) {
+            const i = next++;
+            active++; peak = Math.max(peak, active);
+            results[i] = await fn(items[i]);
+            active--;
+          }
+        }
+        await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+        return { results, peak };
+      }
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const { results, peak } = await mapLimit([1, 2, 3, 4, 5, 6], 2, async (n) => { await sleep(10); return n * n; });
+      console.log(results, "max in flight:", peak);
+      ```
+
+      ```example
+      **Resilience in production.** AWS's SDKs retry throttled calls with exponential back-off and jitter; Google
+      Search and many SPAs abort stale requests as you type with `AbortController`; and tools that call rate-limited
+      APIs (GitHub, OpenAI) cap concurrency with libraries like **p-limit** — the `mapLimit` above.
+      ```
+
+      ```interview
+      "`Promise.all` vs `Promise.allSettled`?" → "`all` fails fast on the first rejection and gives values in input
+      order; `allSettled` waits for everything and returns `{status, value|reason}` for each — use it when partial
+      success is acceptable."
+      ```
+
+      ```check
+      Q: A `fetch` returns a 404 status. What happens to the promise?
+      * It fulfils; res.ok is false
+      - It rejects with a TypeError
+      - It never settles
+      - It rejects with a 404 error
+      > fetch rejects only on network errors; check res.ok.
+      ```
+
+      ```flashcards
+      Promise.all :: All values in order; rejects on the first failure
+      Promise.allSettled :: Waits for all; never rejects; {status, value/reason}
+      Promise.race :: First to settle wins — useful for timeouts
+      Promise.any :: First to fulfil; AggregateError if all fail
+      res.ok :: true for 200–299 — fetch doesn't reject on 404/500
+      AbortController :: Cancel fetches and other async work with a signal
+      Exponential back-off :: Wait 1×, 2×, 4×… between retries
+      ```
+
+    quiz:
+      - q: "`Promise.all` rejects when..."
+        options: ["All reject", "Any one rejects", "The slowest finishes", "Never"]
+        answer: 1
+        explain: "Fail fast."
+      - q: "Which never rejects?"
+        options: ["Promise.all", "Promise.race", "Promise.allSettled", "Promise.any"]
+        answer: 2
+        explain: "It reports every outcome."
+      - q: "`Promise.any` rejects with..."
+        options: ["The first error", "An AggregateError when all reject", "undefined", "A TimeoutError"]
+        answer: 1
+        explain: ".errors lists them."
+      - q: "Does `fetch` reject on HTTP 500?"
+        options: ["Yes", "No — check res.ok / res.status", "Only in Node", "Only for POST"]
+        answer: 1
+        explain: "Only network failures reject."
+      - q: "How do you read a JSON response body?"
+        options: ["res.body", "await res.json()", "JSON.parse(res)", "res.data"]
+        answer: 1
+        explain: "It returns a promise."
+      - q: "`AbortSignal.timeout(5000)` ..."
+        options: ["Delays the request by 5 s", "Aborts the request if it takes longer than 5 s", "Retries 5 times", "Caches for 5 s"]
+        answer: 1
+        explain: "Pass it as the signal option."
+      - q: "Exponential back-off means waiting..."
+        options: ["The same time between retries", "Longer and longer (e.g. doubling) between retries", "No time", "Random times only"]
+        answer: 1
+        explain: "Gives overloaded services room to recover."
+      - q: "Why limit concurrency when processing 10,000 items?"
+        options: ["It's required by JavaScript", "To avoid overwhelming servers, rate limits and memory", "Promises are slow", "To keep order"]
+        answer: 1
+        explain: "Like p-limit."
+      - q: "What order are `Promise.all` results in?"
+        options: ["Completion order", "The same order as the input array", "Random", "Sorted"]
+        answer: 1
+        explain: "Regardless of which finished first."
+      - q: "Body for a JSON POST request:"
+        options: ["body: { a: 1 }", "body: JSON.stringify({ a: 1 }) with a Content-Type: application/json header", "json: { a: 1 }", "data: { a: 1 }"]
+        answer: 1
+        explain: "fetch sends strings, not objects."
+
+project:
+  title: "Async Toolkit"
+  summary: Write the helpers that make async code robust — sleep, timeouts, retries with back-off, a concurrency-limited map and a settle-all summary.
+  deliverable: Upload `asynckit.js`.
+  entrypoint: asynckit.js
+  pass_mark: 70
+  starter: |
+    // asynckit.js — implement each helper. Keep the exports.
+
+    // Resolves (with undefined) after `ms` milliseconds.
+    export function sleep(ms) {
+      throw new Error("TODO");
+    }
+
+    // Thrown by withTimeout. new TimeoutError(ms) → name "TimeoutError", message `Timed out after ${ms} ms`, .ms
+    export class TimeoutError extends Error {
+      // TODO
+    }
+
+    // Resolve/reject like `promise`, unless it takes longer than `ms` — then reject with a TimeoutError.
+    // Don't leave the timer running after the promise settles.
+    export function withTimeout(promise, ms) {
+      throw new Error("TODO");
+    }
+
+    // Call `fn(attempt)` (attempt = 0, 1, 2…) until it resolves. After a failure wait base × 2^attempt ms and try
+    // again, at most `retries` extra times; then reject with the LAST error. shouldRetry(err) can veto a retry.
+    export async function retry(fn, { retries = 3, base = 10, shouldRetry = () => true } = {}) {
+      throw new Error("TODO");
+    }
+
+    // Like Promise.all(items.map(fn)) but with at most `limit` calls of fn in flight at once.
+    // Results keep the input order; the first rejection rejects the whole call.
+    export async function mapLimit(items, limit, fn) {
+      throw new Error("TODO");
+    }
+
+    // Run every task (functions returning promises) at the same time and summarise:
+    // { fulfilled: [values in input order], rejected: [{ index, message }] }
+    export async function settleAll(tasks) {
+      throw new Error("TODO");
+    }
+  brief: |
+    ## ⏳ The mission
+
+    Build a small async toolkit — the helpers you'd otherwise pull from npm (`delay`, `p-timeout`, `p-retry`,
+    `p-limit`).
+
+    ```js
+    await sleep(100)
+    await withTimeout(fetch(url), 5000)              // TimeoutError after 5 s
+    await retry(() => callFlakyApi(), { retries: 4, base: 200 })   // waits 200, 400, 800, 1600 ms between tries
+    await mapLimit(urls, 3, download)                // never more than 3 downloads at once
+    await settleAll([taskA, taskB])                  // { fulfilled: [...], rejected: [{ index: 1, message: "…" }] }
+    ```
+
+    **Graded by:** hidden Vitest tests with real (short) timers. Pass mark **70**.
+  criteria:
+    - id: sleep-timeout
+      title: "sleep, TimeoutError and withTimeout"
+      type: vitest
+      lang: js
+      category: Promises
+      points: 25
+      tests: |
+        import { sleep, withTimeout, TimeoutError } from "@submission/asynckit";
+        test("sleep waits", async () => {
+          const t = Date.now();
+          await expect(sleep(40)).resolves.toBeUndefined();
+          expect(Date.now() - t).toBeGreaterThanOrEqual(35);
+        });
+        test("withTimeout passes values and errors through", async () => {
+          await expect(withTimeout(Promise.resolve(7), 50)).resolves.toBe(7);
+          await expect(withTimeout(Promise.reject(new Error("nope")), 50)).rejects.toThrow("nope");
+          await expect(withTimeout(sleep(10).then(() => "late-ish"), 100)).resolves.toBe("late-ish");
+        });
+        test("withTimeout rejects slow promises", async () => {
+          const err = await withTimeout(sleep(200), 30).catch((e) => e);
+          expect(err).toBeInstanceOf(TimeoutError);
+          expect(err).toBeInstanceOf(Error);
+          expect(err.name).toBe("TimeoutError");
+          expect(err.message).toBe("Timed out after 30 ms");
+          expect(err.ms).toBe(30);
+        });
+        test("clears its timer", async () => {
+          const spy = vi.spyOn(globalThis, "clearTimeout");
+          await withTimeout(Promise.resolve(1), 1000);
+          expect(spy).toHaveBeenCalled();
+        });
+    - id: retry
+      title: "retry with exponential back-off"
+      type: vitest
+      lang: js
+      category: Resilience
+      points: 25
+      tests: |
+        import { retry } from "@submission/asynckit";
+        test("retries until success", async () => {
+          const attempts = [];
+          const fn = vi.fn(async (attempt) => { attempts.push(attempt); if (attempt < 2) throw new Error("fail " + attempt); return "ok"; });
+          await expect(retry(fn, { retries: 3, base: 5 })).resolves.toBe("ok");
+          expect(attempts).toEqual([0, 1, 2]);
+        });
+        test("gives up with the last error", async () => {
+          const fn = vi.fn(async (a) => { throw new Error("fail " + a); });
+          await expect(retry(fn, { retries: 2, base: 1 })).rejects.toThrow("fail 2");
+          expect(fn).toHaveBeenCalledTimes(3);
+        });
+        test("waits base × 2^attempt", async () => {
+          const t = Date.now();
+          await retry(async (a) => { if (a < 3) throw new Error("x"); return a; }, { retries: 3, base: 20 }).catch(() => {});
+          expect(Date.now() - t).toBeGreaterThanOrEqual(20 + 40 + 80 - 15);
+        });
+        test("shouldRetry can stop early", async () => {
+          const fn = vi.fn(async () => { const e = new Error("bad request"); e.status = 400; throw e; });
+          await expect(retry(fn, { retries: 5, base: 1, shouldRetry: (e) => e.status >= 500 })).rejects.toThrow("bad request");
+          expect(fn).toHaveBeenCalledTimes(1);
+        });
+    - id: limit
+      title: "mapLimit"
+      type: vitest
+      lang: js
+      category: Concurrency
+      points: 30
+      tests: |
+        import { mapLimit } from "@submission/asynckit";
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        test("keeps order and respects the limit", async () => {
+          let active = 0, peak = 0;
+          const out = await mapLimit([30, 10, 20, 5, 15, 25], 2, async (ms) => {
+            active++; peak = Math.max(peak, active);
+            await wait(ms);
+            active--;
+            return ms * 2;
+          });
+          expect(out).toEqual([60, 20, 40, 10, 30, 50]);
+          expect(peak).toBe(2);
+        });
+        test("actually runs in parallel", async () => {
+          const t = Date.now();
+          await mapLimit([1, 2, 3, 4], 4, () => wait(50));
+          expect(Date.now() - t).toBeLessThan(150);
+        });
+        test("empty input and rejection", async () => {
+          await expect(mapLimit([], 3, async (x) => x)).resolves.toEqual([]);
+          await expect(mapLimit([1, 2, 3], 2, async (x) => { if (x === 2) throw new Error("two"); return x; })).rejects.toThrow("two");
+        });
+    - id: settle
+      title: "settleAll"
+      type: vitest
+      lang: js
+      category: Promises
+      points: 20
+      tests: |
+        import { settleAll } from "@submission/asynckit";
+        test("summarises outcomes", async () => {
+          const out = await settleAll([
+            async () => "a",
+            async () => { throw new Error("broke"); },
+            () => new Promise((r) => setTimeout(() => r("c"), 10)),
+            async () => { throw new Error("also broke"); },
+          ]);
+          expect(out).toEqual({ fulfilled: ["a", "c"], rejected: [{ index: 1, message: "broke" }, { index: 3, message: "also broke" }] });
+          await expect(settleAll([])).resolves.toEqual({ fulfilled: [], rejected: [] });
+        });

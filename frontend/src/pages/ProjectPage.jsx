@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
-import { ArrowRight, BookOpen, Clock, CheckCircle2, ChevronDown, Code2, Compass, Eye, EyeOff, FileCode2, FlaskConical, History, ListChecks, Loader2, Lock, ScrollText, ShieldCheck, SkipForward, Trophy, UploadCloud, X, XCircle } from 'lucide-react'
-import { api } from '../api'
+import { ArrowRight, BookOpen, Clock, CheckCircle2, ChevronDown, Code2, Compass, Eye, EyeOff, FileCode2, FlaskConical, History, ListChecks, Loader2, Lock, ScrollText, ShieldCheck, SkipForward, Trophy, UploadCloud, X, XCircle, Download } from 'lucide-react'
+import { api, downloadFile } from '../api'
 import CodeBlock from '../components/CodeBlock'
 import Markdown from '../components/Markdown'
 import Notebook from '../components/Notebook'
@@ -373,6 +373,8 @@ export default function ProjectPage() {
       {tab === 'brief' && (
         <section className="card lesson">
           <Markdown className="lesson-md">{data.brief}</Markdown>
+          {data.guide && <div className="project-guide"><Markdown className="lesson-md">{data.guide}</Markdown></div>}
+          {data.has_sample_tests && <SampleTests topic={topic} module={module} />}
           {data.starter && (
             <>
               <div className="row between center-v"><h3>Starter code</h3><button className="btn btn-ghost btn-sm" onClick={() => download(data.entrypoint, data.starter)}>Download {data.entrypoint}</button></div>
@@ -430,5 +432,30 @@ export default function ProjectPage() {
         </section>
       )}
     </Page>
+  )
+}
+
+/** "Download sample tests": a zip with one real test from every hidden check, and how to run them locally. */
+function SampleTests({ topic, module }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const get = async () => {
+    setBusy(true); setError('')
+    try { await downloadFile(`/topics/${topic}/modules/${module}/project/sample-tests`, `sample-tests-${module}.zip`) }
+    catch (e) { setError(e.message) } finally { setBusy(false) }
+  }
+  return (
+    <div className="sample-tests card">
+      <FlaskConical size={22} />
+      <div className="grow">
+        <strong>Sample tests</strong>
+        <p className="muted small">One real test from every hidden check, ready to run on your own machine (pytest or Vitest), plus
+          the requests each API check sends. Passing them is a good sign — the grader runs more cases.</p>
+        {error && <div className="form-error">{error}</div>}
+      </div>
+      <button type="button" className="btn btn-ghost" onClick={get} disabled={busy}>
+        {busy ? <Loader2 size={16} className="spin" /> : <Download size={16} />} Download sample tests
+      </button>
+    </div>
   )
 }

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
-import { ArrowRight, Eye, EyeOff, Pin, PinOff } from 'lucide-react'
+import { ArrowRight, Eye, EyeOff, Pin, PinOff, CheckCircle2 } from 'lucide-react'
 import { api } from '../api'
 import { Bar, Icon, ProgressRing } from './ui'
 
@@ -89,8 +89,9 @@ export default function TopicCard({ topic: t, onTogglePin, onToggleView, compact
           <ProgressRing percent={t.percent} size={compact ? 58 : 70} stroke={compact ? 6 : 7} color={t.gradient[0]} />
         </div>
       </div>
-      {(t.pinned || t.view_mode) && (
+      {(t.pinned || t.view_mode || t.enrolled) && (
         <div className="card-badges">
+          {t.enrolled && <span className="pinned-badge enrolled-badge"><CheckCircle2 size={12} /> Enrolled</span>}
           {t.pinned && <span className="pinned-badge"><Pin size={12} /> Pinned</span>}
           {t.view_mode && <span className="pinned-badge view-badge"><Eye size={12} /> View mode</span>}
         </div>

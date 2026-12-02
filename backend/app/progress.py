@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 from .attempts import EXAM_PASS_MARK, EXAM_QUESTIONS, EXAM_SLUG, TEST_SLUG, module_test_size
 from .config import get_settings
 from .content.loader import Topic, registry
-from .models import Certificate, ProblemProgress, ProjectSkip, ProjectSubmission, QuizAttempt, TopicViewMode, User
+from .models import Certificate, Enrollment, ProblemProgress, ProjectSkip, ProjectSubmission, QuizAttempt, TopicViewMode, User
 
 settings = get_settings()
 
@@ -47,6 +47,7 @@ class Activity:
     solved: set[str]                                                 # practice-problem slugs
     certificates: dict[str, Certificate]                             # topic → certificate earned
     view_modes: set[str]                                             # topics in view-only mode
+    enrolled: dict[str, Any]                                         # topic → enrollment date (registered courses)
 
 
 def load_activity(db: Session, user: User) -> Activity:
@@ -71,6 +72,7 @@ def load_activity(db: Session, user: User) -> Activity:
     solved = db.scalars(select(ProblemProgress.slug).where(ProblemProgress.user_id == user.id)).all()
     certificates = db.scalars(select(Certificate).where(Certificate.user_id == user.id)).all()
     view_modes = db.scalars(select(TopicViewMode.topic_slug).where(TopicViewMode.user_id == user.id)).all()
+    enrolled = db.execute(select(Enrollment.topic_slug, Enrollment.created_at).where(Enrollment.user_id == user.id)).all()
     return Activity(
         quiz_best={(t, m, s): (best, total, n) for t, m, s, best, total, n in quiz_rows},
         proj_best={(t, m): (best, n) for t, m, best, n in proj_rows},
@@ -78,7 +80,23 @@ def load_activity(db: Session, user: User) -> Activity:
         solved=set(solved),
         certificates={c.topic_slug: c for c in certificates},
         view_modes=set(view_modes),
+        enrolled={t: at for t, at in enrolled},
     )
+
+
+def enrolled_topics(db: Session, user: User) -> set[str]:
+    """Slugs of the courses the learner is enrolled in (call as progress.enrolled_topics so tests can stub it)."""
+    return set(db.scalars(select(Enrollment.topic_slug).where(Enrollment.user_id == user.id)).all())
+
+
+def enroll_user(db: Session, user: User, topic_slug: str) -> Enrollment:
+    """Enroll the learner in a course if they aren't already (idempotent; commits)."""
+    row = db.scalar(select(Enrollment).where(Enrollment.user_id == user.id, Enrollment.topic_slug == topic_slug))
+    if row is None:
+        row = Enrollment(user_id=user.id, topic_slug=topic_slug)
+        db.add(row)
+        db.commit()
+    return row
 
 
 def all_progress(db: Session, user: User, activity: Activity | None = None) -> dict[str, dict[str, Any]]:
@@ -222,6 +240,8 @@ def topic_progress(db: Session, user: User, topic: Topic, activity: Activity | N
         "tags": topic.tags,
         "playground": topic.playground,
         "view_mode": topic.slug in activity.view_modes,
+        "enrolled": topic.slug in activity.enrolled,
+        "enrolled_at": activity.enrolled[topic.slug].isoformat() if topic.slug in activity.enrolled else None,
         "modules": modules,
         "modules_completed": done,
         "projects_deferred": sum(1 for m in modules if m["project"] and m["project"]["skipped"]),

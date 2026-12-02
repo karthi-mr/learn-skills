@@ -32,6 +32,7 @@ export function Welcome({ goal, onGoal, onDone }) {
     if (byGoal && path) choosePath(path)
     setStarting(true)
     try {
+      await api.enroll(pick.slug)
       const t = await api.topic(pick.slug)
       const m = t.modules?.[0]
       const s = m?.sections?.[0]

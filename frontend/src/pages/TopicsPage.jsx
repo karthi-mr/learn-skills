@@ -25,6 +25,7 @@ export default function TopicsPage() {
   const [topics, setTopics] = useState(null)
   const [error, setError] = useState(null)
   const [query, setQuery] = useState('')
+  const [show, setShow] = useState('all')            // all | enrolled | not-enrolled
   const searchRef = useRef(null)
   const [togglePin, pinError] = useTopicPins(setTopics)
   const [toggleView, viewError] = useTopicViewModes(setTopics)
@@ -41,7 +42,8 @@ export default function TopicsPage() {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  const visible = useMemo(() => (topics || []).filter((t) => matchesTopic(t, query)), [topics, query])
+  const visible = useMemo(() => (topics || []).filter((t) => matchesTopic(t, query)
+    && (show === 'all' || (show === 'enrolled' ? t.enrolled : !t.enrolled))), [topics, query, show])
 
   if (error) return <ErrorState error={error} />
   if (!topics) return <Loader />
@@ -81,6 +83,11 @@ export default function TopicsPage() {
           <kbd className="kbd">/</kbd>
         )}
       </label>
+      <div className="seg topics-filter" role="tablist" aria-label="Show courses">
+        {[['all', 'All courses'], ['enrolled', `Enrolled (${topics.filter((t) => t.enrolled).length})`], ['not-enrolled', 'Not enrolled']].map(([v, label]) => (
+          <button key={v} type="button" role="tab" aria-selected={show === v} className={show === v ? 'on' : ''} onClick={() => setShow(v)}>{label}</button>
+        ))}
+      </div>
       {(pinError || viewError) && <p className="pin-error small">{pinError || viewError}</p>}
 
       <section className="topics-section" aria-labelledby="pinned-heading">

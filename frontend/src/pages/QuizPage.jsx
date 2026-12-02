@@ -7,6 +7,7 @@ import CodeBlock from '../components/CodeBlock'
 import Markdown from '../components/Markdown'
 import Working from '../components/Working'
 import { Crumbs, ErrorState, Loader, Page, ProgressRing, celebrate } from '../components/ui'
+import { openCertificate } from '../components/CertificateModal'
 
 export default function QuizPage({ kind = 'quiz' }) {
   const { topic, module, section } = useParams()
@@ -156,7 +157,7 @@ export default function QuizPage({ kind = 'quiz' }) {
                 <Link className="btn btn-primary btn-lg" to={`${base}/project`}><FlaskConical size={18} /> Go to the project</Link>
               ))}
               {isExam && result.certificate && (
-                <Link className="btn btn-primary btn-lg" to={`/certificate/${result.certificate.code}`}><Award size={18} /> View your certificate</Link>
+                <button type="button" className="btn btn-primary btn-lg" onClick={() => openCertificate({ code: result.certificate.code })}><Award size={18} /> View your certificate</button>
               )}
               {!isExam && isTest && result.passed && result.next_module && (
                 <Link className="btn btn-primary btn-lg" to={`/learn/${topic}/${result.next_module}`}>Next module <ArrowRight size={18} /></Link>

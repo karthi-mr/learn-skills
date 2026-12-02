@@ -142,6 +142,19 @@ class TopicViewMode(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class Enrollment(Base):
+    """A course (topic) the learner registered for. Lessons, quizzes, module tests, projects and the final exam of a
+    topic open only after enrolling; the topic page, outline and sample certificate stay visible to everyone."""
+
+    __tablename__ = "enrollments"
+    __table_args__ = (UniqueConstraint("user_id", "topic_slug", name="uq_enrollment"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    topic_slug: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class FlashcardReview(Base):
     """Spaced-repetition state of one lesson flashcard for one learner (Leitner boxes: a right answer moves the card
     up a box and spaces it further out; a miss sends it back to box 1, due tomorrow)."""

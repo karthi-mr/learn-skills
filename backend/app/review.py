@@ -17,14 +17,16 @@ from sqlalchemy.orm import Session
 
 from .content.loader import registry
 from .models import QuizAttempt, User
+from . import progress
 from .progress import quiz_passed, topic_progress
 
 
 def _pool(db: Session, user: User) -> tuple[list[tuple[str, str, str, int]], str]:
     """(topic, module, section, question index) candidates and where they came from."""
     passed = set()
+    enrolled = progress.enrolled_topics(db, user)
     for a in db.scalars(select(QuizAttempt).where(QuizAttempt.user_id == user.id)):
-        if quiz_passed(a.score, a.total):
+        if a.topic_slug in enrolled and quiz_passed(a.score, a.total):
             passed.add((a.topic_slug, a.module_slug, a.section_slug))
     pool = []
     for topic in registry.topics.values():
@@ -34,8 +36,10 @@ def _pool(db: Session, user: User) -> tuple[list[tuple[str, str, str, int]], str
                     pool += [(topic.slug, m.slug, s.slug, i) for i in range(len(s.quiz))]
     if pool:
         return pool, "passed"
-    # Nothing passed yet: a taste of each track's very first lesson (always unlocked).
+    # Nothing passed yet: a taste of the very first lesson of each enrolled course (of every course if none yet).
     for topic in sorted(registry.topics.values(), key=lambda t: t.order):
+        if enrolled and topic.slug not in enrolled:
+            continue
         if topic.modules and topic.modules[0].sections:
             m, s = topic.modules[0], topic.modules[0].sections[0]
             pool += [(topic.slug, m.slug, s.slug, i) for i in range(len(s.quiz))]

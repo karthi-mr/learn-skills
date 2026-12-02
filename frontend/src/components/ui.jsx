@@ -1,7 +1,9 @@
+import { useState } from 'react'
 import { motion } from 'framer-motion'
 import { Link, useLocation } from 'react-router'
 import confetti from 'canvas-confetti'
-import { Atom, Binary, BookOpen, Compass, Terminal, Brain, ChevronRight, Cloud, Code2, Database, FlaskConical, Gauge, Layers, Lock, Rocket, Server, ShieldCheck, Trophy, Zap, AlertTriangle, Table2, BarChart3, Filter, Sigma, Search, Users, Wand2, LayoutDashboard, Shield, Network, KeyRound, Siren, Globe, Flame, Target, GraduationCap, Timer, Award, Palette, LayoutGrid, Image as ImageIcon, TextCursorInput, Type as TypeIcon, Smartphone, Sparkles, Accessibility, FileCode2, Columns3, Box, Heading1, MapPinOff, RotateCw } from 'lucide-react'
+import { api } from '../api'
+import { Atom, Binary, BookOpen, Compass, Terminal, Brain, ChevronRight, Cloud, Code2, Database, FlaskConical, Gauge, Layers, Lock, Rocket, Server, ShieldCheck, Trophy, Zap, AlertTriangle, Table2, BarChart3, Filter, Sigma, Search, Users, Wand2, LayoutDashboard, Shield, Network, KeyRound, Siren, Globe, Flame, Target, GraduationCap, Timer, Award, Palette, LayoutGrid, Image as ImageIcon, TextCursorInput, Type as TypeIcon, Smartphone, Sparkles, Accessibility, FileCode2, Columns3, Box, Heading1, MapPinOff, RotateCw, Braces, Repeat, SquareFunction, List, Boxes, Bug, Clock, Package, MousePointerClick, Puzzle } from 'lucide-react'
 
 const ICONS = {
   rocket: Rocket, 'shield-check': ShieldCheck, layers: Layers, database: Database, lock: Lock, server: Server,
@@ -11,6 +13,7 @@ const ICONS = {
   flame: Flame, target: Target, graduation: GraduationCap, timer: Timer, award: Award,
   palette: Palette, 'layout-grid': LayoutGrid, image: ImageIcon, 'form-input': TextCursorInput, type: TypeIcon, smartphone: Smartphone,
   sparkles: Sparkles, accessibility: Accessibility, 'file-code': FileCode2, columns: Columns3, box: Box, heading: Heading1,
+  braces: Braces, repeat: Repeat, function: SquareFunction, list: List, boxes: Boxes, bug: Bug, clock: Clock, package: Package, pointer: MousePointerClick, puzzle: Puzzle,
 }
 
 export function Icon({ name, size = 22, ...rest }) {
@@ -93,6 +96,7 @@ export function Loader({ variant = 'page' }) {
 
 export function ErrorState({ error, back }) {
   if (error?.status === 404) return <NotFound message={error.message} />
+  if (error?.status === 403 && /^Enroll in /.test(error?.message || '')) return <EnrollPrompt message={error.message} />
   const locked = error?.status === 403
   return (
     <Page>
@@ -103,6 +107,34 @@ export function ErrorState({ error, back }) {
         <div className="row gap-sm wrap empty-actions">
           {back && <Link className="btn btn-primary" to={back}>Go back</Link>}
           {!locked && <button type="button" className="btn btn-ghost" onClick={() => window.location.reload()}><RotateCw size={15} /> Try again</button>}
+        </div>
+      </div>
+    </Page>
+  )
+}
+
+/** Opening a lesson, quiz, test or project of a course you haven't enrolled in: enroll right here and carry on. */
+function EnrollPrompt({ message }) {
+  const { pathname } = useLocation()
+  const topic = pathname.split('/')[2]
+  const title = /^Enroll in (.+?) to start/.exec(message)?.[1] || 'this course'
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  const go = async () => {
+    setBusy(true); setErr('')
+    try { await api.enroll(topic); window.dispatchEvent(new Event('skillforge:progress')); window.location.reload() }
+    catch (e) { setErr(e.message); setBusy(false) }
+  }
+  return (
+    <Page>
+      <div className="card empty-state">
+        <div className="empty-icon"><GraduationCap size={34} /></div>
+        <h2>Enroll in {title} to start learning</h2>
+        <p className="muted">Lessons, quizzes and projects open once you've enrolled in the course. It's free, and you can leave at any time — your progress is kept.</p>
+        {err && <div className="form-error">{err}</div>}
+        <div className="row gap-sm wrap empty-actions">
+          <button type="button" className="btn btn-primary" onClick={go} disabled={busy}><GraduationCap size={16} /> Enroll in {title}</button>
+          <Link className="btn btn-ghost" to={`/learn/${topic}`}>See the course page</Link>
         </div>
       </div>
     </Page>

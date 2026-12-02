@@ -99,3 +99,44 @@ def test_certificate_waits_for_deferred_projects(db, user):
     db.commit()
     assert topic_progress(db, user, topic)["exam"]["certificate_ready"]
     assert claim_certificate(topic.slug, db, user)["exam_score"] == EXAM_QUESTIONS
+
+
+def test_sample_certificate_previews_every_track():
+    from app.routers.learn import sample_certificate
+    for topic in registry.topics.values():
+        s = sample_certificate(topic.slug)
+        assert s["sample"] is True and s["code"] == "SAMPLE" and s["name"]
+        assert [m["title"] for m in s["modules"]] == [m.title for m in topic.modules]
+        assert all(m["result"].endswith(("project", "test")) for m in s["modules"])
+        assert s["exam_total"] == EXAM_QUESTIONS and s["exam_percent"] >= 70
+        assert s["sections"] == sum(len(m.sections) for m in topic.modules) and s["hours"] > 0
+        assert s["topic"]["level"] == topic.level and s["topic"]["skills"] == list(topic.tags)
+    with pytest.raises(HTTPException):
+        sample_certificate("no-such-topic")
+
+
+def test_share_card_and_preview_image():
+    from types import SimpleNamespace
+    from app.cert_image import render_certificate_png
+    from app.models import Certificate
+    from app.routers.learn import certificate_image, share_certificate
+    png = render_certificate_png(name="Ada Lovelace", topic="Python", issued="15 Jan 2026", code="abc123",
+                                 gradient=["#3776ab", "#ffd43b"], exam_percent=93)
+    assert png[:8] == b"\x89PNG\r\n\x1a\n" and len(png) > 5000
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        u = User(email="share@example.com", name="Ada <Lovelace>", password_hash="x")
+        db.add(u); db.commit()
+        db.add(Certificate(code="Sh4reCode", user_id=u.id, topic_slug="python", name=u.name, exam_score=28, exam_total=30,
+                           details={"modules": [], "hours": 1, "sections": 1, "timed": False}))
+        db.commit()
+        req = SimpleNamespace(headers={"host": "skill.example", "x-forwarded-proto": "https"},
+                              url=SimpleNamespace(scheme="http", netloc="x"))
+        html = share_certificate("Sh4reCode", req, db).body.decode()
+        assert 'og:image" content="https://skill.example/api/certificates/Sh4reCode/image.png"' in html
+        assert "Ada &lt;Lovelace&gt;" in html and "<Lovelace>" not in html          # escaped
+        assert 'url=https://skill.example/certificate/Sh4reCode' in html
+        assert certificate_image("Sh4reCode", db).media_type == "image/png"
+        with pytest.raises(HTTPException):
+            share_certificate("nope", req, db)

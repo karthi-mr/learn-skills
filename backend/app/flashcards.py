@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from .content.loader import registry
 from .models import FlashcardReview, QuizAttempt, User, utcnow
+from . import progress
 from .progress import quiz_passed
 
 INTERVALS = [1, 3, 7, 16, 35, 90]        # days until the next review, by box 1…6
@@ -72,7 +73,8 @@ def all_cards() -> tuple[list[Card], dict[str, Card]]:
 def _passed_sections(db: Session, user: User) -> set[tuple[str, str, str]]:
     rows = db.execute(select(QuizAttempt.topic_slug, QuizAttempt.module_slug, QuizAttempt.section_slug,
                              QuizAttempt.score, QuizAttempt.total).where(QuizAttempt.user_id == user.id))
-    return {(t, m, s) for t, m, s, score, total in rows if quiz_passed(score, total)}
+    enrolled = progress.enrolled_topics(db, user)            # only courses the learner is enrolled in
+    return {(t, m, s) for t, m, s, score, total in rows if t in enrolled and quiz_passed(score, total)}
 
 
 def local_today(offset_min: int = 0, now: datetime | None = None) -> date:
