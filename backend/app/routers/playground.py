@@ -110,6 +110,10 @@ class LintIn(BaseModel):
     lang: Literal["python", "bash"]
     code: str = Field(max_length=50_000)
     mode: Literal["full", "syntax"] = "full"
+    # the notebook's other cells: calls to functions defined there are checked too (Python only)
+    context: list[str] = Field(default_factory=list, max_length=200)
+    # the Playground's other Python files {module name: source}: calls to functions imported from them are checked
+    modules: dict[str, str] = Field(default_factory=dict, max_length=200)
 
 
 @router.post("/playground/lint")
@@ -119,7 +123,13 @@ def lint_code(body: LintIn, user: CurrentUser) -> dict[str, Any]:
     limiter.hit(f"lint:{user.id}", 240, 60, "The editor checked your code 240 times in the last minute")
     if not body.code.strip():
         return {"problems": []}
-    problems = lint_python(body.code, body.mode) if body.lang == "python" else lint_bash(body.code)
+    context = [c[:50_000] for c in body.context][:200]
+    if sum(len(c) for c in context) > 400_000:
+        context = []                                     # too big to be worth it: check the cell on its own
+    modules = {k[:200]: v[:50_000] for k, v in list(body.modules.items())[:200]}
+    if sum(len(v) for v in modules.values()) > 400_000:
+        modules = {}
+    problems = lint_python(body.code, body.mode, context, modules) if body.lang == "python" else lint_bash(body.code)
     return {"problems": problems}
 
 
@@ -369,9 +379,10 @@ class KernelRunIn(BaseModel):
     nb: str = Field(min_length=1, max_length=40)
     kernel_id: str | None = Field(default=None, max_length=40)
     setup: list[ScratchCell] = Field(default_factory=list, max_length=60)   # replayed quietly if the kernel is new
-    cells: list[ScratchCell] = Field(min_length=1, max_length=60)
+    cells: list[ScratchCell] = Field(default_factory=list, max_length=60)   # none: just start the kernel (Tab, Shift+Tab)
     files: list[NotebookFile] | None = Field(default=None, max_length=300)
     dirs: list[str] = Field(default_factory=list, max_length=100)
+    replay: bool = False      # replay `setup` even on a running kernel — one started empty, before any cell ran
 
 
 
@@ -402,7 +413,7 @@ def kernel_run(body: KernelRunIn, user: CurrentUser) -> dict[str, Any]:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "The notebook's files are too large to run (1.5 MB in all) — delete a big one.")
     try:
         return nb_kernels.run(user.id, body.nb, body.kernel_id, [c.model_dump() for c in body.setup], [c.model_dump() for c in body.cells],
-                              files, [d[:200] for d in body.dirs])
+                              files, [d[:200] for d in body.dirs], replay=body.replay)
     except SubmissionError as e:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
 
@@ -421,6 +432,22 @@ def kernel_doc(body: KernelAskIn, user: CurrentUser) -> dict[str, Any]:
     limiter.hit(f"nb-ask:{user.id}", 400, 60, "Too many lookups in a minute")
     reply = nb_kernels.ask(user.id, body.nb, {"op": "doc", "code": body.code, "pos": body.pos})
     return reply or {"error": "Run a cell first — help comes from the running kernel."}
+
+
+class KernelInputIn(KernelIn):
+    value: str = Field(default="", max_length=10_000)
+    cancel: bool = False
+
+
+@router.post("/playground/kernel/input")
+def kernel_input(body: KernelInputIn, user: CurrentUser) -> dict[str, Any]:
+    """The answer to an input() the running cell is waiting for (or cancel: Stop) → the run goes on and answers like
+    /kernel/run — the finished cells, or the next prompt."""
+    limiter.hit(f"notebook-input:{user.id}", 120, 60, "You've answered input() 120 times in the last minute")
+    try:
+        return nb_kernels.answer(user.id, body.nb, body.value, body.cancel)
+    except SubmissionError as e:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(e)) from None
 
 
 @router.post("/playground/kernel/interrupt")

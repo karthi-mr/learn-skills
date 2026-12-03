@@ -139,6 +139,71 @@ export function describeError(e, sql, offset = 0) {
   return out
 }
 
+// ---------------------------------------------------------------------------- checking as you type
+// Like VS Code with a database connected: every statement is checked against the real database, without running it.
+// Queries (SELECT, INSERT, UPDATE, DELETE…) are planned with EXPLAIN — PostgreSQL parses them and looks up every
+// table, column and function, but runs nothing. Schema changes (CREATE TABLE, ALTER, DROP…) run, so the statements
+// after them see the new tables — inside a transaction that is always rolled back, so nothing changes. Stops at the
+// first error, like a run; a statement it can't check safely (DO, CALL, COPY…) ends the check, so nothing after it
+// is reported wrongly.
+const PLANNED = new Set(['SELECT', 'WITH', 'INSERT', 'UPDATE', 'DELETE', 'VALUES', 'TABLE', 'MERGE'])
+const SCHEMA = new Set(['CREATE', 'ALTER', 'DROP', 'TRUNCATE', 'COMMENT'])
+const SKIPPED = new Set(['BEGIN', 'START', 'COMMIT', 'END', 'ROLLBACK', 'ABORT', 'SAVEPOINT', 'RELEASE', 'SHOW', 'EXPLAIN', 'ANALYZE', 'VACUUM', 'CHECKPOINT', 'LISTEN', 'NOTIFY', 'UNLISTEN', 'DISCARD', 'DEALLOCATE'])
+const bare = (text) => text.replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, ' ').trim()
+const SAVEPOINT = 'sf_check_as_you_type'
+
+/** Problems in `sql` ([{ line, col, message, code, hint }], at most one) — nothing in the database changes. */
+export async function checkScript(db, sql) {
+  const statements = splitSql(sql)
+  if (!statements.length) return []
+  let inBlock = true                                   // the session may be inside your own BEGIN … (not committed yet)
+  try { await db.exec(`SAVEPOINT ${SAVEPOINT}`) } catch (e) {
+    if (e?.code !== '25P01') return []                 // your transaction failed earlier: nothing can be checked now
+    inBlock = false
+    await db.exec('BEGIN')
+  }
+  try {
+    for (const { text, start } of statements) {
+      const plain = bare(text)
+      const word = (plain.split(/\s+/)[0] || '').toUpperCase().replace(/[^A-Z]/g, '')
+      if (SKIPPED.has(word)) continue
+      let sent = text
+      let offset = start
+      if (word === 'SET' || word === 'RESET') {
+        if (/^\s*(SET|RESET)\s+(SESSION\s+)?(search_path|role|session_authorization)\b/i.test(plain)) break   // changes what names mean
+        continue
+      }
+      if (PLANNED.has(word)) {
+        if (word === 'SELECT' && /^select\b[\s\S]*?\binto\s+(?!strict\b)/i.test(plain) && !/\binsert\s+into\b/i.test(plain)) break   // SELECT … INTO new_table
+        sent = `EXPLAIN ${text}`
+        offset = start - 'EXPLAIN '.length
+      } else if (SCHEMA.has(word)) {
+        // CREATE TABLE … AS SELECT / CREATE MATERIALIZED VIEW: create it empty — the query is checked, not run
+        if (/^create\s+(?:(?:global\s+|local\s+)?(?:temp|temporary|unlogged)\s+)?(?:table|materialized\s+view)\b[\s\S]*?\bas\b/i.test(plain) && !/\bas\s+execute\b/i.test(plain)) {
+          sent = `${text.replace(/;\s*$/, '').replace(/\bwith\s+(no\s+)?data\s*$/i, '')}\nWITH NO DATA`
+        }
+      } else break                                     // DO, CALL, COPY, PREPARE, GRANT…: stop here
+      try {
+        await db.exec(sent)
+      } catch (e) {
+        const err = describeError(e, sql, offset)
+        if (!err.line) {                               // no position: the statement's first line
+          const lead = text.length - text.trimStart().length
+          const at = start + lead
+          err.line = sql.slice(0, at).split('\n').length
+          err.col = at - sql.lastIndexOf('\n', at - 1)
+        }
+        return [{ line: err.line, col: err.col, message: err.message, code: err.code, hint: err.hint }]
+      }
+    }
+    return []
+  } finally {
+    try {
+      if (inBlock) { await db.exec(`ROLLBACK TO SAVEPOINT ${SAVEPOINT}`); await db.exec(`RELEASE SAVEPOINT ${SAVEPOINT}`) } else await db.exec('ROLLBACK')
+    } catch { /* already ended */ }
+  }
+}
+
 /** The last result that returned rows: what a challenge answer is judged on. */
 export const lastTable = (results) => [...results].reverse().find((r) => r.columns.length) || null
 

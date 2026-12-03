@@ -1,7 +1,7 @@
 // A notebook cell's outputs, in the order the kernel produced them (like Jupyter): printed text (stdout, and stderr
 // in red), display() calls, the cell's result (Out[n]), charts, DataFrames as tables, Markdown, HTML and the error
 // with its full traceback. HTML runs in a sandboxed frame with no scripts, so it can't touch the page.
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, Loader2 } from 'lucide-react'
 import Markdown from '../components/Markdown'
 import { Output } from '../components/Notebook'
@@ -11,6 +11,7 @@ export default function NotebookOutput({ out, running }) {
   if (!out) return null
   if (!Array.isArray(out.outputs)) return <Output out={out} />          // a result from before rich outputs
   const items = out.outputs
+  if (out.pending && !items.length) return null                        // paused in input() before printing anything
   if (!items.length) return out.error ? <div className="nb-out"><pre className="nb-error">{out.error}</pre></div> : <div className="nb-out"><span className="muted small">✓ ran with no output</span></div>
   return (
     <div className="nb-out nb-rich">
@@ -107,4 +108,20 @@ function HtmlFrame({ html }) {
   }, [html])
   // allow-same-origin (no allow-scripts) only lets this page measure the frame's height; nothing in it can run
   return <iframe ref={ref} className="nb-html" title="HTML output" sandbox="allow-same-origin" srcDoc={doc} style={{ height }} />
+}
+
+/** input() in a cell: the prompt and a box under the cell, like Jupyter. Enter sends, Esc stops the cell. */
+export function InputPrompt({ prompt, password, onSubmit, onCancel }) {
+  const [value, setValue] = useState('')
+  const ref = useRef(null)
+  useEffect(() => { ref.current?.focus({ preventScroll: false }) }, [])
+  return (
+    <form className="nb-input" onSubmit={(e) => { e.preventDefault(); onSubmit(value) }}>
+      {prompt && <span className="nb-input-prompt">{prompt}</span>}
+      <input ref={ref} type={password ? 'password' : 'text'} value={value} onChange={(e) => setValue(e.target.value)}
+        aria-label={prompt ? `Answer: ${prompt}` : 'Answer for input()'} autoComplete="off" spellCheck={false}
+        onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCancel() } }} />
+      <span className="nb-input-hint muted small">Enter sends · Esc stops the cell</span>
+    </form>
+  )
 }

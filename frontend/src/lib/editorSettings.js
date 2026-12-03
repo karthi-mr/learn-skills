@@ -47,6 +47,7 @@ export const DEFAULTS = {
   indentGuides: true,        // faint vertical lines at each indent level
   folding: true,             // ▸ arrows in the gutter to fold functions, classes and blocks
   hoverDocs: true,           // rest the mouse on a name to see its signature and description
+  parameterHints: true,      // typing ( or , in a call shows the signature (the parameter you're on in bold) and docstring
   autoImport: true,          // suggestions for names you haven't imported yet add the import line
   formatOnSave: false,       // ⌘/Ctrl + S formats the code first (Playground)
   statusBar: true,           // the bar under the editor: problems, Ln/Col, spaces, language

@@ -238,9 +238,9 @@ export function suggest(before, code, data, upto = code) {
   }
   if (ctx.kind === 'from') {
     const mod = data.modules[ctx.module]
-    return mod ? { options: fromMembers(mod.members), prefix: ctx.prefix } : null
+    return mod ? { options: fromMembers(mod.members), prefix: ctx.prefix, source: ctx.module } : null
   }
-  if (ctx.kind === 'attr-literal') return { options: fromMembers(data.classes.str || []), prefix: ctx.prefix }
+  if (ctx.kind === 'attr-literal') return { options: fromMembers(data.classes.str || []), prefix: ctx.prefix, source: 'str' }
   const { names, types, classes } = analyse(code)
   if (ctx.kind === 'attr' && (ctx.base === 'self' || ctx.base === 'cls')) {          // self. → the class the cursor is in
     const cls = enclosingClass(upto)
@@ -253,21 +253,23 @@ export function suggest(before, code, data, upto = code) {
   if (ctx.kind === 'subscript') {
     const t = types[ctx.base]
     const elem = t === 'pandas.DataFrame' ? 'pandas.Series' : null
-    return elem && data.classes[elem] ? { options: fromMembers(data.classes[elem]), prefix: ctx.prefix } : null
+    return elem && data.classes[elem] ? { options: fromMembers(data.classes[elem]), prefix: ctx.prefix, source: elem } : null
   }
   // attribute access: module path, class path, or a variable of a known type
   const parts = ctx.base.split('.')
   let members = null
+  let source = null                       // the module / class they're from (its whole docstrings: pythonDocs.js)
   const q = qualify(ctx.base, names)
-  if (q && data.modules[q]) members = data.modules[q].members
-  else if (q && data.classes[q]) members = data.classes[q]
+  if (q && data.modules[q]) { members = data.modules[q].members; source = q }
+  else if (q && data.classes[q]) { members = data.classes[q]; source = q }
   else if (types[parts[0]]) {
     let t = types[parts[0]]
     for (const p of parts.slice(1)) t = METHOD_RETURNS[t]?.[p] || null   // rarely needed: attribute chains
     members = t ? data.classes[t] : null
-  } else if (data.modules[ctx.base] && names[parts[0]]) members = data.modules[ctx.base].members
-  else if (parts.length === 1 && BUILTIN_CLASSES[ctx.base]) members = data.classes[BUILTIN_CLASSES[ctx.base]]   // dict. str. list. → the type's own methods
-  return members ? { options: fromMembers(members), prefix: ctx.prefix } : null
+    source = t
+  } else if (data.modules[ctx.base] && names[parts[0]]) { members = data.modules[ctx.base].members; source = ctx.base }
+  else if (parts.length === 1 && BUILTIN_CLASSES[ctx.base]) { members = data.classes[BUILTIN_CLASSES[ctx.base]]; source = BUILTIN_CLASSES[ctx.base] }   // dict. str. list. → the type's own methods
+  return members ? { options: fromMembers(members), prefix: ctx.prefix, source } : null
 }
 
 // The innermost class whose body contains the end of `upto` (the text before the cursor)
@@ -313,5 +315,31 @@ async function complete(context, before, extra) {
   const code = context.state.doc.toString()
   const res = suggest(before, code, data, context.state.doc.sliceString(0, context.pos))
   if (!res || !res.options.length) return null
-  return { from: context.pos - res.prefix.length, options: res.options, validFor: /^[\w.]*$/ }
+  // the details beside the list: the whole docstring (fetched when the option is highlighted), else its first line
+  // your own class (p. / self.): the method's signature and docstring from the code
+  const options = res.source ? res.options.map((o) => ({ ...o, info: () => docNode(res.source, o.label, o.info) }))
+    : res.options.map((o) => (o.type === 'method' && o.detail && !o.info ? { ...o, info: () => ownNode(code, o.detail, o.label) } : o))
+  return { from: context.pos - res.prefix.length, options, validFor: /^[\w.]*$/ }
+}
+
+async function ownNode(code, cls, name) {
+  const [{ pythonMember }, { renderDoc, renderSignature }] = await Promise.all([import('./hoverDocs.js'), import('../components/docView.js')])
+  const m = pythonMember(code, cls, name)
+  if (!m) return null
+  const dom = document.createElement('div')
+  dom.className = 'cm-doc-full'
+  const head = renderSignature(m.code)
+  head.classList.add('cm-doc-sig')
+  dom.append(head)
+  if (m.doc) dom.append(renderDoc(m.doc))
+  return dom
+}
+
+async function docNode(source, name, short) {
+  const [{ fullDoc }, { renderDoc }] = await Promise.all([import('./pythonDocs.js'), import('../components/docView.js')])
+  const text = (await fullDoc(source, name)) || short
+  if (!text) return null
+  const dom = renderDoc(text)                           // formatted like VS Code
+  dom.classList.add('cm-doc-full')
+  return dom
 }

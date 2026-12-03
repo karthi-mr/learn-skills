@@ -107,7 +107,8 @@ export default function SqlPlayground({ onShareData }) {
   // live schema → table/column suggestions in the editor (follows CREATE TABLE / DROP as you run them)
   const schema = useMemo(() => {
     const out = {}
-    for (const c of columns) (out[c.table_name] ||= []).push(c.column_name)
+    // with their types: the suggestion list shows them, and so does hovering a column
+    for (const c of columns) (out[c.table_name] ||= []).push({ label: c.column_name, type: 'property', detail: c.data_type })
     return out
   }, [columns])
   const [running, setRunning] = useState(false)
@@ -150,6 +151,8 @@ export default function SqlPlayground({ onShareData }) {
     : out && <span className={`status ${out.error ? 's-bad' : 's-good'}`}>{out.error ? '✗ error' : '✓ done'} · {out.ms ?? 0} ms</span>
   const editor = (
     <CodeEditor value={code} onChange={setCode} lang="sql" tabSize={2} onRun={run} schema={schema} minHeight={200} problems={sqlErrorProblems(out?.error)}
+      checkSql={(text) => session.check(text, dataset)}
+      lintKey={columns.map((c) => `${c.table_name}.${c.column_name}`).join(',')}
       placeholder="SELECT * FROM customers;" label="SQL editor" />
   )
 
@@ -167,7 +170,7 @@ export default function SqlPlayground({ onShareData }) {
               {runButton}
               <span className="pgf-status">{status}</span>
               <span className="grow" />
-              <span className="muted small pgf-hint">⌘/Ctrl + Enter runs · Esc leaves</span>
+              <span className="muted small pgf-hint">⌘/Ctrl + Enter runs · ⌘/Ctrl + Shift + F leaves</span>
               <button type="button" className={`btn btn-ghost btn-xs ${showTables ? 'on' : ''}`} onClick={() => setShowTables((v) => !v)} aria-pressed={showTables}
                 title="Show the tables and their columns next to the editor"><Table2 size={13} /> Tables</button>
               <select className="sqlpg-select" value={dataset} onChange={(e) => { setDataset(e.target.value); reset(e.target.value) }} aria-label="Dataset">

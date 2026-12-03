@@ -15,18 +15,26 @@ import {
 import { gotoLine, highlightSelectionMatches, searchKeymap } from '@codemirror/search'
 import { indentationMarkers } from '@replit/codemirror-indentation-markers'
 import { python, localCompletionSource, globalCompletion } from '@codemirror/lang-python'
-import { html as htmlLang } from '@codemirror/lang-html'
-import { css as cssLang } from '@codemirror/lang-css'
+import { html as htmlLang, htmlLanguage, htmlCompletionSource } from '@codemirror/lang-html'
+import { css as cssLang, cssLanguage, cssCompletionSource } from '@codemirror/lang-css'
 import { contextAt, loadData as loadPythonData, makePythonCompletions } from '../lib/pythonComplete'
-import { addImport, boundNames, importText, jsImportTable, jsSpecifier, projectImportTable, projectPythonModules, pythonImportTable } from '../lib/autoImport'
+import { addImport, boundNames, importText, jsImportTable, jsSpecifier, projectImportTable, projectPythonModules, pythonImportTable, pythonModuleOf } from '../lib/autoImport'
 import { quickFixes } from '../lib/quickFixes'
-import { jsHover, pythonHover } from '../lib/hoverDocs'
+import { jsDefinition, jsGlobalDoc, jsHover, pythonDefinition, wordAt } from '../lib/hoverDocs'
+import { jsCallProblems } from '../lib/jsCallCheck'
+import { pythonLookup, withFullDoc } from '../lib/pythonDocs'
+import { renderDoc, renderSignature } from './docView'
+import { sqlFunctionDoc, sqlFunctionNames, sqlHover, sqlKeywordDoc } from '../lib/sqlDocs'
+import { bashCommandDoc, bashCommandNames, bashHover, bashOwnFunctions } from '../lib/bashDocs'
+import { cssAtRuleDoc, cssFunctionDoc, cssProblems, cssPropertyDoc, cssPseudoDoc, htmlAttributeDoc, htmlTagDoc } from '../lib/webDocs'
+import { signatureHelp, signatureOpen } from './editorSignature'
+import { fStringBraces, jsKeywords, pythonKeywords, templateBraces } from './pythonEditing'
 import { canFormat, formatCode } from '../lib/format'
 import { makeJsTypeCompletions } from '../lib/jsComplete'
 import { isBuiltinType } from '../lib/codeColors'
 import { areaOf, changeFontSize, effectiveTabSize, useEditorSettings } from '../lib/editorSettings'
-import { javascript, javascriptLanguage, typescriptLanguage, scopeCompletionSource } from '@codemirror/lang-javascript'
-import { sql, PostgreSQL } from '@codemirror/lang-sql'
+import { javascript, javascriptLanguage, typescriptLanguage, scopeCompletionSource, localCompletionSource as jsLocalCompletion } from '@codemirror/lang-javascript'
+import { sql, PostgreSQL, keywordCompletionSource, schemaCompletionSource } from '@codemirror/lang-sql'
 import { api } from '../api'
 import { countProblems, toDiagnostic, treeSyntaxProblems } from '../lib/problems'
 import { shell } from '@codemirror/legacy-modes/mode/shell'
@@ -65,11 +73,16 @@ const theme = EditorView.theme({
   '.cm-selectionMatch': { backgroundColor: 'var(--code-sel-match)' },
   '.cm-placeholder': { color: 'var(--code-gutter)' },
   '.cm-tooltip': { border: '1px solid var(--code-pop-border)', backgroundColor: 'var(--code-pop-bg)', color: 'var(--code-text)', borderRadius: '8px', overflow: 'hidden', boxShadow: '0 10px 30px -12px rgba(0, 0, 0, 0.35)' },
-  '.cm-tooltip-autocomplete > ul': { fontFamily: 'var(--editor-font, var(--mono))', fontSize: '12.5px', maxHeight: '15em' },   // suggestions in the editor's font
+  // the list can't clip its details panel, which sits beside it (the list rounds its own corners instead)
+  '.cm-tooltip.cm-tooltip-autocomplete': { overflow: 'visible' },
+  '.cm-tooltip-autocomplete > ul': { fontFamily: 'var(--editor-font, var(--mono))', fontSize: '12.5px', maxHeight: '15em', borderRadius: '8px' },   // suggestions in the editor's font
   '.cm-tooltip-autocomplete > ul > li': { padding: '3px 10px 3px 6px' },
   '.cm-tooltip-autocomplete > ul > li[aria-selected]': { backgroundColor: 'var(--code-pop-active)', color: 'var(--code-pop-active-text)' },
   '.cm-completionDetail': { color: 'var(--code-pop-muted)', fontStyle: 'normal', marginLeft: '8px' },
   '.cm-completionInfo': { padding: '6px 10px', fontSize: '12.5px' },
+  // a whole docstring beside the list (Python: lib/pythonDocs.js) — line breaks kept, long ones scroll
+  '.cm-completionInfo .cm-doc-full': { maxHeight: '18em', overflow: 'auto', lineHeight: 1.45 },
+  '.cm-completionInfo .cm-doc-sig': { marginBottom: '6px', paddingBottom: '6px', borderBottom: '1px solid var(--code-pop-border)' },
   '.cm-panels': { backgroundColor: 'var(--code-pop-bg)', color: 'var(--code-text)' },
   '.cm-panels input, .cm-panels button': { color: 'inherit' },
   // problems (VS Code style): wavy underlines, gutter markers, hover cards and the Problems panel
@@ -112,9 +125,13 @@ const theme = EditorView.theme({
   // hover docs
   '.cm-tooltip-hover': { maxWidth: '560px' },
   '.cm-hover-doc': { padding: '6px 10px', fontSize: '12.5px', lineHeight: 1.45, fontFamily: 'var(--body, inherit)' },
-  '.cm-hover-doc .hd-code': { fontFamily: 'var(--editor-font, var(--mono))', fontSize: '12.5px', color: 'var(--tk-function, var(--code-text))', whiteSpace: 'pre-wrap', wordBreak: 'break-word' },
-  '.cm-hover-doc .hd-doc': { marginTop: '4px', color: 'var(--code-text)' },
+  '.cm-hover-doc .hd-code': { fontSize: '12.5px', maxHeight: '16em', overflow: 'auto' },
+  '.cm-hover-doc .hd-doc': { marginTop: '6px', paddingTop: '6px', borderTop: '1px solid var(--code-pop-border)', color: 'var(--code-text)', maxHeight: '20em', overflow: 'auto' },
   '.cm-hover-doc .hd-where': { marginTop: '4px', fontSize: '11.5px', color: 'var(--code-pop-muted)' },
+  '.cm-sig-help': { padding: '6px 10px', fontSize: '12.5px', lineHeight: 1.45, fontFamily: 'var(--body, inherit)', maxWidth: '560px' },
+  '.cm-sig-help .sh-code': { maxHeight: '12em', overflow: 'auto' },
+  '.cm-sig-help .sh-doc': { marginTop: '8px', color: 'var(--code-text)', maxHeight: '16em', overflow: 'auto', paddingTop: '8px', borderTop: '1px solid var(--code-pop-border)' },
+  '.cm-sig-help .sh-where': { marginTop: '4px', fontSize: '11.5px', color: 'var(--code-pop-muted)' },
   '.cm-tooltip-hover .cm-hover-doc + .cm-tooltip-lint, .cm-tooltip-hover .cm-tooltip-lint + .cm-hover-doc': { borderTop: '1px solid var(--code-pop-border)' },
   // folding (VS Code: the arrows show while the mouse is over the gutter; a folded block's arrow always shows)
   '.cm-foldGutter .cm-gutterElement': { opacity: 0, transition: 'opacity .15s', cursor: 'pointer', color: 'var(--code-gutter)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '0 3px' },
@@ -131,7 +148,30 @@ const theme = EditorView.theme({
   '.cm-cursor-secondary': { borderLeftColor: 'var(--code-caret)' },
 })
 
-const jsGlobals = scopeCompletionSource(globalThis)
+// globals (Math., JSON., parseInt…) — with their docs next to the suggestion, like the hover card
+const jsGlobals = withGlobalDocs(scopeCompletionSource(globalThis))
+function withGlobalDocs(source) {
+  return async (ctx) => {
+    const r = await source(ctx)
+    if (!r) return r
+    const before = ctx.state.sliceDoc(ctx.state.doc.lineAt(r.from).from, r.from)
+    const base = /([\w$]+)\.$/.exec(before)?.[1]
+    const options = r.options.map((o) => {
+      const d = jsGlobalDoc(base ? `${base}.${o.label}` : o.label)
+      return d ? { ...o, info: () => docElement(d) } : o
+    })
+    return { ...r, options }
+  }
+}
+function docElement(d) {
+  const dom = document.createElement('div')
+  dom.className = 'cm-doc-full'
+  const head = renderSignature(d.code)
+  head.classList.add('cm-doc-sig')
+  dom.append(head)
+  if (d.doc) dom.append(renderDoc(d.doc))
+  return dom
+}
 const JS_GLOBAL_NAMES = Object.getOwnPropertyNames(globalThis).filter((n) => /^[A-Za-z_$][\w$]*$/.test(n) && n.length > 2)
 const pythonModules = makePythonCompletions(syntaxTree)   // import / np. / df. suggestions (data loads on first use)
 const pythonModulesWith = (info) => (info ? makePythonCompletions(syntaxTree, () => projectPythonModules(info().files, info().fileName)) : pythonModules)
@@ -153,7 +193,7 @@ const kernelSource = (info) => async (ctx) => {
   if (!ctx.explicit && !dotted && !keyed && !quoted && !(word && word.to - word.from >= 2)) return null
   if (inStringOrComment(ctx.state, ctx.pos) && !keyed && !quoted) return null
   let res = null
-  try { res = await ask(ctx.state.doc.toString(), ctx.pos) } catch { return null }
+  try { res = await ask(ctx.state.doc.toString(), ctx.pos, ctx.explicit) } catch { return null }
   if (ctx.aborted || !res?.options?.length) return null
   const plainName = !dotted && !keyed && !quoted
   const options = res.options
@@ -161,10 +201,85 @@ const kernelSource = (info) => async (ctx) => {
     .map((o) => ({ label: o.label, type: o.type, detail: o.detail, boost: o.boost || (plainName ? 1 : 0) }))
   return options.length ? { from: res.from, options, validFor: /^[\w$./-]*$/ } : null
 }
+// your own functions and classes in the suggestion list get their docstring / JSDoc beside them, like VS Code
+function withOwnDocs(source, il, onlyDocumented = false) {
+  return async (ctx) => {
+    const r = await source(ctx)
+    if (!r) return r
+    const code = ctx.state.doc.toString()
+    const options = []
+    for (const o of r.options) {
+      if (o.type !== 'function' && o.type !== 'class') { if (!onlyDocumented) options.push(o); continue }
+      const d = il === 'python' ? pythonDefinition(code, o.label) : jsDefinition(code, o.label)
+      if (d) options.push({ ...o, info: () => docElement(d) })
+      else if (!onlyDocumented) options.push(o)
+    }
+    return options.length ? { ...r, options } : null
+  }
+}
+// JS / TS: the language's own list of local names stays; this copy (with docs) wins the de-duplication
+const jsOwnDocs = withOwnDocs(jsLocalCompletion, 'javascript', true)
+// ---- SQL: keywords (upper case), built-in functions (lower case, with their docs) and your tables and columns
+const sqlKeywords = keywordCompletionSource(PostgreSQL, true)
+const SQL_FUNCTIONS = new Set(sqlFunctionNames())
+const sqlFunctionOptions = sqlFunctionNames().map((name) => ({ label: name, type: 'function', detail: 'function', info: () => docElement(sqlFunctionDoc(name)) }))
+let sqlSchemaCache = { schema: null, source: null }
+const sqlSource = (info) => async (ctx) => {
+  if (inStringOrComment(ctx.state, ctx.pos)) return null
+  const schema = info?.().schema
+  if (sqlSchemaCache.schema !== schema) sqlSchemaCache = { schema, source: schema ? schemaCompletionSource({ dialect: PostgreSQL, schema, upperCaseKeywords: true }) : null }
+  const fromSchema = sqlSchemaCache.source ? await sqlSchemaCache.source(ctx) : null
+  if (fromSchema && /\.\w*$/.test(beforeCursor(ctx))) return fromSchema               // t. → its columns only
+  const kw = await sqlKeywords(ctx)
+  const word = ctx.matchBefore(/\w+/)
+  if (!kw && !fromSchema && !word && !ctx.explicit) return null
+  const from = kw?.from ?? fromSchema?.from ?? word?.from ?? ctx.pos
+  const keywords = (kw?.options || []).filter((o) => !SQL_FUNCTIONS.has(o.label.toLowerCase()))   // UPPER → upper(), with docs
+    .map((o) => { const d = sqlKeywordDoc(o.label); return d ? { ...o, info: () => docElement(d) } : o })
+  return { from, options: [...(fromSchema?.options || []), ...keywords, ...sqlFunctionOptions], validFor: /^\w*$/ }
+}
+// ---- Bash: commands and keywords with their docs, your functions, and $variables
+const BASH_KEYWORDS = ['if', 'then', 'else', 'elif', 'fi', 'for', 'while', 'until', 'do', 'done', 'case', 'esac', 'in', 'function', 'break', 'continue', 'return', 'select']
+const bashCommandOptions = bashCommandNames().map((name) => ({ label: name, type: 'function', detail: 'command', info: () => docElement(bashCommandDoc(name)) }))
+const bashSource = async (ctx) => {
+  const state = ctx.state
+  if (/comment/i.test(syntaxTree(state).resolveInner(ctx.pos, -1).name)) return null
+  const code = state.doc.toString()
+  const dollar = ctx.matchBefore(/\$\{?\w*/)
+  if (dollar) {
+    const names = new Set()
+    for (const m of code.matchAll(/(?:^|[\s;(])(?:local\s+|export\s+|readonly\s+|declare\s+(?:-\w+\s+)*)?([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=/gm)) names.add(m[1])
+    for (const m of code.matchAll(/\b(?:for|select)\s+([A-Za-z_]\w*)\s+in\b/g)) names.add(m[1])
+    for (const m of code.matchAll(/\bread\b([^\n;|&]*)/g)) for (const w of m[1].split(/\s+/)) if (/^[A-Za-z_]\w*$/.test(w)) names.add(w)
+    const special = ['HOME', 'PATH', 'PWD', 'USER', 'RANDOM', '@', '#', '?', '1', '2']
+    const start = dollar.from + (dollar.text.startsWith('${') ? 2 : 1)
+    return { from: start, options: [...[...names].map((n) => ({ label: n, type: 'variable' })), ...special.map((n) => ({ label: n, type: 'constant', detail: 'shell' }))], validFor: /^\w*$/ }
+  }
+  const word = ctx.matchBefore(/[\w-]+/)
+  if (!word && !ctx.explicit) return null
+  if (word && word.text.startsWith('-')) return null
+  const own = bashOwnFunctions(code).map((f) => ({ label: f.name, type: 'function', detail: 'your function', boost: 1, info: () => docElement({ code: f.code, doc: f.doc }) }))
+  const keywords = BASH_KEYWORDS.map((k) => ({ label: k, type: 'keyword' }))
+  return { from: word ? word.from : ctx.pos, options: [...own, ...bashCommandOptions, ...keywords], validFor: /^[\w-]*$/ }
+}
+// ---- CSS / HTML: the language's own suggestions, with docs beside properties, functions, tags and attributes
+const withWebDocs = (source, describe) => async (ctx) => {
+  const r = await source(ctx)
+  if (!r) return r
+  const options = []
+  for (const o of r.options) { const d = describe(o); if (d) options.push({ ...o, info: () => docElement(d) }) }
+  return options.length ? { ...r, options } : null
+}
+const cssDocs = withWebDocs(cssCompletionSource, (o) => (o.type === 'property' ? cssPropertyDoc(o.label) : o.type === 'function' || /\($/.test(o.label) ? cssFunctionDoc(o.label.replace(/\($/, '')) : null))
+const htmlDocs = withWebDocs(htmlCompletionSource, (o) => (o.type === 'type' ? htmlTagDoc(o.label) : o.type === 'property' ? htmlAttributeDoc(o.label) : null))
+const preferDocumented = (a, b) => a.label.localeCompare(b.label) || (b.info ? 1 : 0) - (a.info ? 1 : 0)
 const completionFor = (lang, onTyping = true, autoImportSource = null, info = null) => autocompletion({
   activateOnTyping: onTyping,
   icons: false,
-  ...(lang === 'python' ? { override: [kernelSource(info), pythonModulesWith(info), unlessModuleContext(localCompletionSource), unlessModuleContext(globalCompletion), ...(autoImportSource ? [autoImportSource] : [])] } : {}),
+  compareCompletions: preferDocumented,
+  ...(lang === 'sql' ? { override: [sqlSource(info)] } : {}),
+  ...(lang === 'bash' || lang === 'shell' ? { override: [bashSource] } : {}),
+  ...(lang === 'python' ? { override: [kernelSource(info), pythonModulesWith(info), unlessModuleContext(withOwnDocs(localCompletionSource, 'python')), unlessModuleContext(globalCompletion), unlessModuleContext(pythonKeywords), ...(autoImportSource ? [autoImportSource] : [])] } : {}),
 })
 const IMPORT_LANG = { python: 'python', javascript: 'javascript', js: 'javascript', typescript: 'typescript', ts: 'typescript', jsx: 'javascript', tsx: 'typescript' }
 const inStringOrComment = (state, pos) => {
@@ -228,24 +343,79 @@ function makeImportPathSource(lang, info) {
   }
 }
 
-/** Hover docs: signature + description of the name under the mouse (lib/hoverDocs.js). */
+// A name the cells above defined (the notebook): the running kernel's help for it
+async function kernelHover(code, pos, signature) {
+  const w = wordAt(code, pos)
+  if (!w) return null
+  try {
+    const k = await signature(code, w.to)
+    if (!k || k.error || !k.type) return null
+    if (!k.signature && !k.doc) return k.value != null ? { code: `${k.name || w.name}: ${k.type}`, doc: k.value, from: w.from, to: w.to } : null
+    return { code: `${k.name || w.name}${k.signature || ''}`, doc: k.doc || '', from: w.from, to: w.to }
+  } catch { return null }
+}
+
+/** Hover docs: signature + description of the name under the mouse (lib/hoverDocs.js, lib/pythonDocs.js). */
+// CSS (also inside HTML <style>) and HTML: what the parse tree says is under the mouse
+function webHover(state, pos) {
+  const tree = syntaxTree(state)
+  for (const side of [1, -1]) {
+    const node = tree.resolveInner(pos, side)
+    if (!node || pos < node.from || pos > node.to) continue
+    const text = state.sliceDoc(node.from, node.to)
+    const at = (d) => (d ? { ...d, from: node.from, to: node.to } : null)
+    switch (node.name) {
+      case 'PropertyName': return at(cssPropertyDoc(text))
+      case 'Callee': return at(cssFunctionDoc(text))
+      case 'PseudoClassName': return at(cssPseudoDoc(text))
+      case 'AtKeyword': return at(cssAtRuleDoc(text))
+      case 'TagName': return at(htmlTagDoc(text))
+      case 'AttributeName': return at(htmlAttributeDoc(text))
+      default:
+    }
+  }
+  return null
+}
+// A PostgreSQL error as a problem; "function upper(unknown, unknown) does not exist" also shows the real signature
+function sqlProblem(p) {
+  let message = p.message
+  const fn = /^function ([\w.]+)\(/.exec(message || '')
+  const known = fn && sqlFunctionDoc(fn[1].split('.').pop())
+  if (known) message += `\nExpected: ${known.code}`
+  else if (p.hint) message += `\n${p.hint}`
+  return { line: p.line, col: p.col, severity: 'error', message, source: 'PostgreSQL', code: p.code }
+}
+// Bash's tree (a stream parser) names its tokens in lower case. Strings still get docs: "Hi $name" → $name.
+const inShellComment = (state, pos) => /comment/i.test(syntaxTree(state).resolveInner(pos, -1).name)
+
+const HOVER_LANGS = new Set(['sql', 'bash', 'shell', 'css', 'html'])
+// parameter hints beyond Python / JS / TS: SQL functions, CSS functions (also in HTML <style>)
+const HINT_LANG = { sql: 'sql', css: 'css', html: 'css' }
 function makeHoverDocs(lang, info) {
   const il = IMPORT_LANG[lang]
-  if (!il) return []
+  if (!il && !HOVER_LANGS.has(lang)) return []
   return hoverTooltip(async (view, pos) => {
-    if (inStringOrComment(view.state, pos)) return null
+    if (signatureOpen(view.state)) return null                                           // the parameter hint is showing
+    if (lang === 'bash' || lang === 'shell' ? inShellComment(view.state, pos) : inStringOrComment(view.state, pos)) return null
     const code = view.state.doc.toString()
-    const { files } = info()
-    const res = il === 'python' ? pythonHover(code, pos, await loadPythonData(), files) : jsHover(code, pos, files, info().fileName)
-    if (!res) return null
+    const { files, signature } = info()
+    let res
+    if (lang === 'sql') res = sqlHover(code, pos, info().schema)
+    else if (lang === 'bash' || lang === 'shell') res = bashHover(code, pos)
+    else if (lang === 'css' || lang === 'html') res = webHover(view.state, pos)
+    else if (il === 'python') {
+      res = await withFullDoc(pythonLookup(code, pos, await loadPythonData(), files))      // the whole docstring
+      if (!res && signature) res = await kernelHover(code, pos, signature)                // the notebook: ask the kernel
+    } else res = jsHover(code, pos, files, info().fileName)
+    if (!res || signatureOpen(view.state)) return null                                  // the hint opened meanwhile
     return {
       pos: res.from, end: res.to, above: true,
       create: () => {
         const dom = document.createElement('div')
         dom.className = 'cm-hover-doc'
-        const head = document.createElement('div'); head.className = 'hd-code'; head.textContent = res.code
+        const head = renderSignature(res.code); head.classList.add('hd-code')         // one parameter per line
         dom.append(head)
-        if (res.doc) { const d = document.createElement('div'); d.className = 'hd-doc'; d.textContent = res.doc; dom.append(d) }
+        if (res.doc) { const d = renderDoc(res.doc); d.classList.add('hd-doc'); dom.append(d) }    // formatted like VS Code
         if (res.where) { const w = document.createElement('div'); w.className = 'hd-where'; w.textContent = `from ${res.where}`; dom.append(w) }
         return { dom }
       },
@@ -312,17 +482,21 @@ function builtinTypes(lang, nodeNames) {
 }
 const jsTypes = makeJsTypeCompletions(syntaxTree)    // n: string → n. lists String's methods (and Array, Map, Date…)
 
+// auto-close brackets (the setting) — plus `{` in Python f-strings and `${` in JS / TS template literals
+const STRING_BRACES = { python: fStringBraces, javascript: templateBraces, typescript: templateBraces }
+const bracketParts = (on, lang) => (on ? [closeBrackets(), ...(STRING_BRACES[IMPORT_LANG[lang]] ? [STRING_BRACES[IMPORT_LANG[lang]]] : [])] : [])
+
 function languageFor(lang, schema) {
   switch (lang) {
     case 'python': return [python(), builtinTypes('python', ['VariableName'])]
-    case 'javascript': case 'js': return [javascript(), javascriptLanguage.data.of({ autocomplete: jsGlobals }), javascriptLanguage.data.of({ autocomplete: jsTypes }), builtinTypes('javascript', ['VariableName'])]
-    case 'jsx': return [javascript({ jsx: true }), javascriptLanguage.data.of({ autocomplete: jsGlobals }), javascriptLanguage.data.of({ autocomplete: jsTypes }), builtinTypes('jsx', ['VariableName'])]
-    case 'typescript': case 'ts': return [javascript({ typescript: true }), typescriptLanguage.data.of({ autocomplete: jsGlobals }), typescriptLanguage.data.of({ autocomplete: jsTypes }), builtinTypes('typescript', ['TypeName', 'VariableName'])]
-    case 'tsx': return [javascript({ typescript: true, jsx: true }), typescriptLanguage.data.of({ autocomplete: jsGlobals }), typescriptLanguage.data.of({ autocomplete: jsTypes }), builtinTypes('tsx', ['TypeName', 'VariableName'])]
+    case 'javascript': case 'js': return [javascript(), javascriptLanguage.data.of({ autocomplete: jsGlobals }), javascriptLanguage.data.of({ autocomplete: jsTypes }), javascriptLanguage.data.of({ autocomplete: jsKeywords }), javascriptLanguage.data.of({ autocomplete: jsOwnDocs }), builtinTypes('javascript', ['VariableName'])]
+    case 'jsx': return [javascript({ jsx: true }), javascriptLanguage.data.of({ autocomplete: jsGlobals }), javascriptLanguage.data.of({ autocomplete: jsTypes }), javascriptLanguage.data.of({ autocomplete: jsKeywords }), javascriptLanguage.data.of({ autocomplete: jsOwnDocs }), builtinTypes('jsx', ['VariableName'])]
+    case 'typescript': case 'ts': return [javascript({ typescript: true }), typescriptLanguage.data.of({ autocomplete: jsGlobals }), typescriptLanguage.data.of({ autocomplete: jsTypes }), typescriptLanguage.data.of({ autocomplete: jsKeywords }), typescriptLanguage.data.of({ autocomplete: jsOwnDocs }), builtinTypes('typescript', ['TypeName', 'VariableName'])]
+    case 'tsx': return [javascript({ typescript: true, jsx: true }), typescriptLanguage.data.of({ autocomplete: jsGlobals }), typescriptLanguage.data.of({ autocomplete: jsTypes }), typescriptLanguage.data.of({ autocomplete: jsKeywords }), typescriptLanguage.data.of({ autocomplete: jsOwnDocs }), builtinTypes('tsx', ['TypeName', 'VariableName'])]
     case 'sql': return [sql({ dialect: PostgreSQL, schema: schema || undefined, upperCaseKeywords: true }), builtinTypes('sql', ['Type', 'Keyword', 'Builtin', 'Identifier'])]
     case 'bash': case 'shell': return StreamLanguage.define(shell)
-    case 'html': return htmlLang({ autoCloseTags: true, matchClosingTags: true })
-    case 'css': return cssLang()
+    case 'html': return [htmlLang({ autoCloseTags: true, matchClosingTags: true }), htmlLanguage.data.of({ autocomplete: htmlDocs }), cssLanguage.data.of({ autocomplete: cssDocs })]
+    case 'css': return [cssLang(), cssLanguage.data.of({ autocomplete: cssDocs })]
     default: return []
   }
 }
@@ -541,7 +715,21 @@ async function formatView(view, lang, tab) {
 const tabParts = (n) => [EditorState.tabSize.of(n), indentUnit.of(' '.repeat(n))]
 const gutterParts = (on) => (on ? [lineNumbers(), highlightActiveLineGutter()] : [])
 
-export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema, tabSize = 4, placeholder, minHeight = 120, label = 'Code editor', keys, onFocus, lineNumbers: showLineNumbers = true, problems, check = 'auto', files, fileName, controller, statusBar: showStatus = true, onSave, complete }) {
+/** The Playground's other Python files this code imports, as {module name: source} — so the server can check
+ * calls to `from utils import add` / `utils.add(…)` against the real signatures. */
+function importedPythonFiles(code, files = [], current = '') {
+  const out = {}
+  for (const f of files || []) {
+    if (!f || f.name === current) continue
+    const mod = pythonModuleOf(f.name)
+    if (!mod || out[mod] !== undefined) continue
+    const esc = mod.replace(/\./g, '\\.')
+    if (new RegExp(`^\\s*(?:from\\s+${esc}\\s+import|import\\s+(?:[\\w.]+\\s*(?:as\\s+\\w+)?\\s*,\\s*)*${esc}\\b)`, 'm').test(code)) out[mod] = String(f.content || '')
+  }
+  return out
+}
+
+export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema, tabSize = 4, placeholder, minHeight = 120, label = 'Code editor', keys, onFocus, lineNumbers: showLineNumbers = true, problems, check = 'auto', files, fileName, controller, statusBar: showStatus = true, onSave, complete, signature, lintContext, lintKey, checkSql }) {
   const host = useRef(null)
   // which settings this editor follows: the side panel's, the Playground page's or the lessons' (lib/editorSettings.js)
   const [area, setArea] = useState('lessons')
@@ -578,8 +766,13 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
   // what the status bar, hover docs, auto-import and quick fixes read (refs: the extensions outlive renders)
   const infoRef = useRef({})
   const fullBar = showStatus && settings.statusBar !== false
-  infoRef.current = { complete, lang, tab, lintOn: settings.problems !== false && Boolean(SERVER_CHECKED[lang] || TREE_CHECKED.has(lang)), files: files || [], fileName, format: () => view.current && formatView(view.current, lang, tab), autoImport: settings.autoImport !== false, formatOnSave: settings.formatOnSave }
+  infoRef.current = { complete, signature, schema, lang, tab, lintOn: settings.problems !== false && Boolean(SERVER_CHECKED[lang] || TREE_CHECKED.has(lang) || (lang === 'sql' && checkSql)), files: files || [], fileName, format: () => view.current && formatView(view.current, lang, tab), autoImport: settings.autoImport !== false, formatOnSave: settings.formatOnSave }
   const info = () => infoRef.current
+  // hover docs and parameter hints (Python, JavaScript, TypeScript)
+  const aidParts = () => [
+    ...(settings.hoverDocs !== false ? [makeHoverDocs(lang, info)] : []),
+    ...(settings.parameterHints !== false && (IMPORT_LANG[lang] || HINT_LANG[lang]) ? [signatureHelp(IMPORT_LANG[lang] || HINT_LANG[lang], info)] : []),
+  ]
   const onSaveRef = useRef(onSave)
   onSaveRef.current = onSave
   const flashUntil = useRef(0)          // the problems-only bar stays up while it shows a message
@@ -588,6 +781,10 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
   // what the linter reads (kept in refs: the linter outlives renders)
   const langRef = useRef(lang)
   const checkRef = useRef(check)
+  const lintContextRef = useRef(lintContext)
+  lintContextRef.current = lintContext
+  const checkSqlRef = useRef(checkSql)
+  checkSqlRef.current = checkSql
   const runProblems = useRef({ doc: null, list: [] })
   langRef.current = lang
   checkRef.current = check
@@ -599,13 +796,38 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
     const l = langRef.current
     if (mode && doc.trim()) {
       if (SERVER_CHECKED[l]) {
-        try { list = (await api.lintCode(SERVER_CHECKED[l], doc, mode === 'syntax' ? 'syntax' : 'full')).problems || [] } catch { list = [] }
+        // the notebook passes its other cells: calls to functions defined there are checked as well
+        const context = SERVER_CHECKED[l] === 'python' ? lintContextRef.current?.() : undefined
+        const modules = SERVER_CHECKED[l] === 'python' ? importedPythonFiles(doc, infoRef.current.files, infoRef.current.fileName) : undefined
+        try { list = (await api.lintCode(SERVER_CHECKED[l], doc, mode === 'syntax' ? 'syntax' : 'full', context, modules)).problems || [] } catch { list = [] }
+      } else if (l === 'sql' && checkSqlRef.current) {
+        // PostgreSQL itself checks the script (planned, not run — see lib/sqlEngine.checkScript)
+        try { list = (await checkSqlRef.current(doc)).map(sqlProblem) } catch { list = [] }
+        if (state.doc.toString() !== v.state.doc.toString()) return []
       } else if (TREE_CHECKED.has(l)) {
-        list = treeSyntaxProblems(ensureSyntaxTree(state, state.doc.length, 300) || syntaxTree(state), state.doc)
+        const tree = ensureSyntaxTree(state, state.doc.length, 300) || syntaxTree(state)
+        list = treeSyntaxProblems(tree, state.doc)
+        // wrong number of arguments: sum(2, 3, 2) → "Expected 2 arguments, but got 3." (errors in TS, warnings in JS)
+        // CSS (and HTML <style>): unknown properties and invalid values, like VS Code
+        if ((l === 'css' || l === 'html') && tree.length >= state.doc.length) {
+          try { list = list.concat(cssProblems(state.doc, tree)) } catch { /* never block the other problems */ }
+        }
+        const il = IMPORT_LANG[l]
+        if (il && tree.length >= state.doc.length) {
+          try { list = list.concat(jsCallProblems(doc, tree, { ts: il === 'typescript', files: infoRef.current.files, fileName: infoRef.current.fileName })) } catch { /* never block the other problems */ }
+        }
       }
     }
     const fromRun = runProblems.current
-    if (fromRun.doc === doc) list = list.concat(fromRun.list)
+    if (fromRun.doc === doc) {
+      // the run's checker (tsc) may report what the live check already shows: keep one of each
+      const first = (m) => String(m || '').split('\n')[0]
+      const seen = new Set(fromRun.list.map((p) => `${p.line}|${first(p.message)}`))
+      // a run's TypeError for a call the live check already flags (wrong number of arguments) is the same mistake
+      const callLines = new Set(list.filter((p) => p.code === 'reportCallIssue').map((p) => p.line))
+      list = list.filter((p) => !seen.has(`${p.line}|${first(p.message)}`))
+        .concat(fromRun.list.filter((p) => !(callLines.has(p.line) && /^TypeError\b.*argument/.test(p.message || ''))))
+    }
     if (!list.length) return []
     // quick fixes (💡): the import table and the names that "did you mean" may suggest
     const il = IMPORT_LANG[l] || l
@@ -652,10 +874,10 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
         cursorConf.current.of(drawSelection({ cursorBlinkRate: settings.cursorBlink ? 1200 : 0 })),
         indentOnInput(),
         bracketMatching(),
-        bracketsConf.current.of(settings.closeBrackets ? closeBrackets() : []),
+        bracketsConf.current.of(bracketParts(settings.closeBrackets, lang)),
         completionConf.current.of(completionFor(lang, settings.suggestions, settings.autoImport !== false ? makeAutoImportSource(lang, info) : null, info)),
         importConf.current.of(lang !== 'python' && settings.autoImport !== false && IMPORT_LANG[lang] ? EditorState.languageData.of(() => [{ autocomplete: makeAutoImportSource(lang, info) }, ...(makeImportPathSource(lang, info) ? [{ autocomplete: makeImportPathSource(lang, info) }] : [])]) : []),
-        hoverConf.current.of(settings.hoverDocs !== false ? makeHoverDocs(lang, info) : []),
+        hoverConf.current.of(aidParts()),
         foldConf.current.of(foldParts(settings.folding !== false, lang)),
         guideConf.current.of(guideParts(settings.indentGuides !== false)),
         multiCursor,
@@ -729,7 +951,7 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
     if (!v) return
     v.dispatch({ effects: [
       wrapConf.current.reconfigure(settings.wordWrap ? EditorView.lineWrapping : []),
-      bracketsConf.current.reconfigure(settings.closeBrackets ? closeBrackets() : []),
+      bracketsConf.current.reconfigure(bracketParts(settings.closeBrackets, lang)),
       activeLineConf.current.reconfigure(settings.highlightLine ? highlightActiveLine() : []),
       cursorConf.current.reconfigure(drawSelection({ cursorBlinkRate: settings.cursorBlink ? 1200 : 0 })),
       spaceConf.current.reconfigure(settings.showWhitespace ? highlightWhitespace() : []),
@@ -738,7 +960,7 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
       lintConf.current.reconfigure(lintParts(settings.problems !== false)),
       foldConf.current.reconfigure(foldParts(settings.folding !== false, lang)),
       guideConf.current.reconfigure(guideParts(settings.indentGuides !== false)),
-      hoverConf.current.reconfigure(settings.hoverDocs !== false ? makeHoverDocs(lang, info) : []),
+      hoverConf.current.reconfigure(aidParts()),
       ...langCompletionParts(),
     ] })
     v.requestMeasure()
@@ -798,7 +1020,8 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
   // language or SQL schema changed → reconfigure without losing the text or undo history
   useEffect(() => {
     view.current?.dispatch({ effects: [langConf.current.reconfigure(languageFor(lang, schema)), ...langCompletionParts(),
-      hoverConf.current.reconfigure(settings.hoverDocs !== false ? makeHoverDocs(lang, info) : []), foldConf.current.reconfigure(foldParts(settings.folding !== false, lang))] })
+      hoverConf.current.reconfigure(aidParts()), foldConf.current.reconfigure(foldParts(settings.folding !== false, lang)),
+      bracketsConf.current.reconfigure(bracketParts(settings.closeBrackets, lang))] })
   }, [lang, schema]) // eslint-disable-line react-hooks/exhaustive-deps -- the settings effect above handles `suggestions`
 
   useEffect(() => {
@@ -818,6 +1041,13 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
   }, [problemsKey])
   // the language or the kind of check changed → check again
   useEffect(() => { const v = view.current; if (v) { v.dispatch({ effects: recheck.of(null) }); forceLinting(v) } }, [lang, check])
+  // lintKey changes when what the problems depend on outside this editor changes (the notebook: a def in another cell)
+  const firstKey = useRef(true)
+  useEffect(() => {
+    if (firstKey.current) { firstKey.current = false; return }
+    const v = view.current
+    if (v && lintKey != null) v.dispatch({ effects: recheck.of(null) })          // re-checks after the linter's pause
+  }, [lintKey])
 
   // external value changes (Reset, examples) → replace the document
   useEffect(() => {

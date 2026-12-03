@@ -96,10 +96,9 @@ def test_jupyter_style_outputs_magics_and_help(km):
         cell("c", "%%writefile notes.txt\nhello"),
         cell("d", "def f(n):\n    return 1 / n\n\nf(0)"),
         cell("e", "len?"),
-        cell("f", "input('name? ')"),
         cell("g", "x = ("),
     ])
-    a, b, c, d, e, f, g = r["cells"]
+    a, b, c, d, e, g = r["cells"]
     assert [o["type"] for o in a["outputs"]] == ["stream", "display", "stream", "result"]          # in order, like Jupyter
     assert a["outputs"][1]["table"]["columns"] == ["x", "y"] and a["outputs"][1]["table"]["shape"] == [2, 2]
     assert a["outputs"][3]["text"] == "3" and a["display"] == "3"                                    # the classic fields too
@@ -108,8 +107,7 @@ def test_jupyter_style_outputs_magics_and_help(km):
     tb = d["outputs"][-1]["traceback"]
     assert d["error"].startswith("ZeroDivisionError") and "Cell In[4], line 4" in tb and "----> 2     return 1 / n" in tb
     assert e["outputs"][0].get("help") and "Signature: len(obj, /)" in e["outputs"][0]["text"]
-    assert "input() can't read from the keyboard" in f["error"]
-    assert g["outputs"][0]["traceback"].startswith("  Cell In[7], line 1") and "SyntaxError" in g["error"]
+    assert g["outputs"][0]["traceback"].startswith("  Cell In[6], line 1") and "SyntaxError" in g["error"]
     assert any(x["path"] == "notes.txt" and x["text"] == "hello\n" for x in r["files"])           # a file a cell wrote
 
 
@@ -131,3 +129,36 @@ def test_the_notebook_files_are_synced_and_importable(km):
     assert km.ask(1, "nb", {"op": "complete", "code": "open('data/st", "pos": 13})["result"]["options"][0]["label"] == "students.csv"
     doc = km.ask(1, "nb", {"op": "doc", "code": "greet(", "pos": 6})
     assert doc["signature"] == "greet(n)" and doc["file"] == "helpers.py"
+
+
+def test_input_pauses_the_cell_and_the_answer_continues_it(km):
+    r = km.run(1, "nb", None, [], [cell("a", "print('hi')"), cell("b", "name = input('Name? ')\nage = input('Age? ')\nprint(name, int(age) + 1)"), cell("c", "name")])
+    assert r["waiting"] == {"id": "b", "prompt": "Name? ", "password": False}
+    assert [c["id"] for c in r["cells"]] == ["a", "b"] and r["cells"][0]["stdout"] == "hi\n" and r["cells"][1]["pending"]
+    assert km.ask(1, "nb", {"op": "complete", "code": "na", "pos": 2}) is None, "a paused kernel answers no questions"
+    r = km.answer(1, "nb", "Asha")
+    assert r["waiting"]["prompt"] == "Age? " and r["cells"][-1]["outputs"][0]["text"] == "Name? Asha\n"
+    r = km.answer(1, "nb", "30")
+    assert "waiting" not in r and [c["id"] for c in r["cells"]] == ["a", "b", "c"]
+    assert r["cells"][1]["stdout"] == "Name? Asha\nAge? 30\nAsha 31\n" and r["cells"][2]["display"] == "'Asha'"
+
+
+def test_input_can_be_cancelled_and_is_off_while_replaying(km):
+    r = km.run(1, "nb", None, [], [cell("a", "import getpass\npw = getpass.getpass()")])
+    assert r["waiting"]["password"] and r["waiting"]["prompt"] == "Password: "
+    r = km.answer(1, "nb", "", cancel=True)
+    assert "KeyboardInterrupt" in r["cells"][0]["error"]
+    with pytest.raises(kmod.SubmissionError):
+        km.answer(1, "nb", "late")
+    r = km.run(1, "nb", "gone", [cell("s", "x = input()")], [cell("t", "1 + 1")])
+    assert r["setup_errors"] == 1 and r["cells"][0]["display"] == "2", "replayed cells can't ask for input"
+    km.run(1, "nb", r["kernel_id"], [], [cell("u", "input('?')")])
+    r = km.run(1, "nb", r["kernel_id"], [], [cell("v", "40 + 2")])
+    assert r["cells"][0]["display"] == "42", "a new run cancels a prompt left waiting"
+
+
+def test_an_empty_run_starts_the_kernel_and_replay_still_happens(km):
+    r = km.run(1, "nb", None, [], [])
+    assert r["fresh"] and r["cells"] == [] and r["kernel_id"]
+    r = km.run(1, "nb", r["kernel_id"], [cell("a", "z = 7")], [cell("b", "z * 6")], replay=True)
+    assert not r["fresh"] and r["cells"][0]["display"] == "42"

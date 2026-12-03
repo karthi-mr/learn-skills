@@ -77,7 +77,7 @@ export default function WebPlayground({ onShareData }) {
               <span className="pg-badge"><Code2 size={14} /> index.html + style.css</span>
               <span className="muted small">The preview updates as you type</span>
               <span className="grow" />
-              <span className="muted small pgf-hint">Esc leaves</span>
+              <span className="muted small pgf-hint">⌘/Ctrl + Shift + F leaves</span>
               <button type="button" className="icon-btn" onClick={download} title="Download as one .html file" aria-label="Download as an .html file"><Download size={15} /></button>
               <EditorSettingsButton compact />
               <FocusButton on onToggle={() => setFocus(false)} />

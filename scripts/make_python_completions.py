@@ -5,6 +5,11 @@
 
 Each module/class maps to its public members as [name, kind, signature, first line of the docstring], kind being
 f(unction) c(lass) m(odule) v(alue) p(roperty/attribute).
+
+With --docs it prints the whole docstrings instead — {module or class: {member: docstring, "__doc__": the module's}},
+only where there's more than the first line, and "__sigs__": {member: its whole signature} where the completion
+data shortened it — which scripts/make_python_docs.sh splits into frontend/public/pydocs/
+(one small file per module / class, fetched the first time a hover card or parameter hint needs it).
 """
 import importlib
 import inspect
@@ -73,6 +78,53 @@ def doc(obj):
     return line if len(line) <= 100 else line[:97] + "…"
 
 
+FULL_MAX = 20_000                      # characters per docstring (a few pandas ones are longer)
+
+
+def full_doc(obj):
+    try:
+        d = inspect.getdoc(obj) or ""
+    except Exception:
+        return ""
+    d = d.strip()
+    if "\n" not in d and len(d) <= 100:        # the completion data already has it whole
+        return ""
+    return d if len(d) <= FULL_MAX else d[:FULL_MAX].rstrip() + "\n\n…"
+
+
+def full_signature(obj):
+    """The whole signature, when signature() had to shorten it (it keeps the completion data small)."""
+    try:
+        s = str(inspect.signature(obj))
+    except (TypeError, ValueError):
+        return ""
+    s = s.replace("self, ", "").replace("(self)", "()").replace("(/, ", "(").replace("(/)", "()")
+    return s if len(s) > 72 else ""
+
+
+def full_docs(obj, names=None):
+    out = {}
+    sigs = {}
+    for name in sorted(names if names is not None else dir(obj)):
+        if name.startswith("_"):
+            continue
+        try:
+            value = getattr(obj, name)
+        except Exception:
+            continue
+        if not (callable(value) or inspect.ismodule(value) or isinstance(inspect.getattr_static(obj, name, None), property)):
+            continue
+        d = full_doc(value)
+        if d:
+            out[name] = d
+        sig = full_signature(value) if callable(value) else ""
+        if sig:
+            sigs[name] = sig
+    if sigs:
+        out["__sigs__"] = sigs
+    return out
+
+
 def members(obj, names=None):
     out = []
     for name in sorted(names if names is not None else dir(obj)):
@@ -100,6 +152,28 @@ def public_names(mod):
         return sorted(set(names) | set(extra))
     return base
 
+
+if "--docs" in sys.argv:
+    docs = {}
+    for name in MODULES:
+        try:
+            mod = importlib.import_module(name)
+        except Exception:
+            continue
+        entry = full_docs(mod, public_names(mod))
+        if full_doc(mod):
+            entry["__doc__"] = full_doc(mod)
+        docs[name] = entry
+    for name, cls in CLASSES.items():
+        docs[name] = full_docs(cls)
+    for dotted in DOTTED_CLASSES:
+        mod_name, _, cls_name = dotted.rpartition(".")
+        try:
+            docs[dotted] = full_docs(getattr(importlib.import_module(mod_name), cls_name))
+        except Exception:
+            continue
+    json.dump(docs, sys.stdout, separators=(",", ":"), ensure_ascii=False)
+    sys.exit(0)
 
 result = {"python": sys.version.split()[0], "modules": {}, "classes": {}}
 for name in MODULES:

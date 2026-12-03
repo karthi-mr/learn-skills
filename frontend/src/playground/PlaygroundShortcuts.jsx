@@ -8,7 +8,6 @@ const GROUPS = [
   ['Run and view', [
     ['⌘/Ctrl + Enter', 'Run the code (Python, JavaScript, TypeScript, Bash, SQL, React)'],
     ['⌘/Ctrl + Shift + F', 'Focus view on / off — the editor fills the screen, or the side panel'],
-    ['Esc', 'Leave focus view (code tabs; in the notebook and spreadsheet use the button)'],
     ['↑ · ↓', 'On the focus view divider: make the output area bigger / smaller'],
   ]],
   ['In any code editor', [

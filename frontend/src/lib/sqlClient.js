@@ -56,6 +56,8 @@ export class SqlSession {
   }
 
   run(sql, { dataset = 'shop', fresh = false } = {}) { return this.call({ op: 'run', sql, dataset, fresh }) }
+  /** Problems in `sql`, checked against the database without changing it (see sqlEngine.checkScript). */
+  async check(sql, dataset = 'shop') { const r = await this.call({ op: 'check', sql, dataset }); return r.ok ? r.problems || [] : [] }
   reset(dataset = 'shop') { return this.call({ op: 'reset', dataset }) }
   schema(dataset = 'shop') { return this.call({ op: 'schema', dataset }) }
 }

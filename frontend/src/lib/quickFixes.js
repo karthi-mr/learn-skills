@@ -211,12 +211,20 @@ function bashFixes(p) {
   }]
 }
 
+// Unknown property: 'colr'. Did you mean 'color'? → rename it (the underline covers exactly the property name)
+function cssFixes(p) {
+  const m = /^Unknown property: '([\w-]+)'\. Did you mean '([\w-]+)'\?/.exec(p.message || '')
+  if (!m) return []
+  return [{ name: `Change to '${m[2]}'`, edit: (code, from, to) => (code.slice(from, to) === m[1] ? [{ from, to, insert: m[2] }] : null) }]
+}
+
 /** The quick fixes for one problem. `ctx`: { imports: [auto-import entries], builtins: [names], indent } */
 export function quickFixes(lang, problem, ctx = {}, code = '') {
   switch (lang) {
     case 'python': return pythonFixes(problem, ctx, code)
     case 'javascript': case 'js': case 'typescript': case 'ts': return jsFixes(lang === 'js' ? 'javascript' : lang === 'ts' ? 'typescript' : lang, problem, ctx, code)
     case 'bash': case 'shell': return bashFixes(problem)
+    case 'css': case 'html': return cssFixes(problem)
     default: return []
   }
 }

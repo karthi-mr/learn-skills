@@ -144,7 +144,7 @@ export function analyse(code) {
   const declared = shapes(src)
   const shapeOf = (annotation) => {
     const name = annotation?.trim().replace(/<.*$/s, '').trim()
-    return name && declared[name] ? { members: declared[name] } : null
+    return name && declared[name] ? { members: declared[name], cls: name } : null
   }
   // let / const / var  name: Type = value   (also destructuring-free simple declarations)
   for (const m of src.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*([^=;\n]+?))?\s*(?:=\s*([^;\n]+))?(?:;|\n|$)/g)) {
@@ -189,24 +189,40 @@ function splitTop(text) {
   return out
 }
 
-/** → { options, prefix } for the text before the cursor, or null */
-export function suggest(before, code) {
-  let m = before.match(/(['"`])\.(\w*)$/)
-  if (m) return { options: membersOf('String'), prefix: m[2] }
-  if ((m = before.match(/\]\.(\w*)$/)) && !/\w\s*\[[^\]]*\]\.\w*$/.test(before)) return { options: membersOf('Array'), prefix: m[1] }
-  if ((m = before.match(/\d\)\.(\w*)$/))) return { options: membersOf('Number'), prefix: m[1] }
-  m = before.match(/(?:^|[^\w$.])([A-Za-z_$][\w$]*)\.(\w*)$/)
+/**
+ * The type of what comes before the dot that `before` ends with ('text'.  items.  this.  p.) →
+ * { type: 'String' } for a built-in type, { cls: 'Person', members } for a class / shape in the code, or null.
+ */
+export function typeBefore(before, code) {
+  if (/(['"`])\.(\w*)$/.test(before)) return { type: 'String' }
+  if (/\]\.(\w*)$/.test(before) && !/\w\s*\[[^\]]*\]\.\w*$/.test(before)) return { type: 'Array' }
+  if (/\d\)\.(\w*)$/.test(before)) return { type: 'Number' }
+  if (/\/[dgimsuyv]*\.(\w*)$/.test(before) && /\/[^/\n]+\/[dgimsuyv]*\.\w*$/.test(before)) return { type: 'RegExp' }
+  const m = before.match(/(?:^|[^\w$.])([A-Za-z_$][\w$]*)\.(\w*)$/)
   if (!m) return null
-  const [, name, prefix] = m
+  const name = m[1]
   if (STATIC[name]) return null                                     // Math., JSON.… are handled by the global completer
   if (name === 'this') {                                            // this. inside a class → its fields and methods
     const cls = [...code.matchAll(/\bclass\s+([A-Z_$][\w$]*)/g)].pop()
     const own = cls && shapes(code, { partial: true })[cls[1]]
-    return own?.length ? { options: own.map((o) => ({ ...o, detail: cls[1] })), prefix } : null
+    return own ? { cls: cls[1], members: own } : null
   }
   const t = analyse(code)[name]
-  if (t && typeof t === 'object') return t.members.length ? { options: t.members.map((o) => ({ ...o, boost: 1 })), prefix } : null
-  return t ? { options: membersOf(t), prefix } : null
+  if (t && typeof t === 'object') return { cls: t.cls || null, members: t.members }
+  return t ? { type: t } : null
+}
+
+/** → { options, prefix, type } for the text before the cursor, or null */
+export function suggest(before, code) {
+  const prefix = /\.(\w*)$/.exec(before)?.[1] ?? ''
+  const t = typeBefore(before, code)
+  if (!t) return null
+  if (t.members) {
+    if (!t.members.length) return null
+    const thisDot = /(?:^|[^\w$.])this\.\w*$/.test(before)
+    return { options: t.members.map((o) => (thisDot ? { ...o, detail: t.cls } : { ...o, boost: 1 })), prefix, cls: t.cls }
+  }
+  return { options: membersOf(t.type), prefix, type: t.type }
 }
 
 // ------------------------------------------------------------------------------------- CodeMirror adapter
@@ -218,8 +234,25 @@ export function makeJsTypeCompletions(syntaxTree) {
     if (!/\.\w*$/.test(before)) return null
     const node = syntaxTree(context.state).resolveInner(context.pos, -1)
     if (/String|Comment|Template/.test(node.name) || /String|Comment|Template/.test(node.parent?.name || '')) return null
+    const code = context.state.doc.toString()
     const res = suggest(before, context.state.doc.sliceString(0, context.pos))
     if (!res || !res.options.length) return null
-    return { from: context.pos - res.prefix.length, options: res.options, validFor: /^\w*$/ }
+    // the details panel next to a suggestion: the member's docs, like the hover card (lib/jsDocs.js, your JSDoc)
+    const options = res.options.map((o) => ({ ...o, info: () => memberInfo(res, o.label, code) }))
+    return { from: context.pos - res.prefix.length, options, validFor: /^\w*$/ }
   }
+}
+
+// { code, doc } for a suggested member → the details element (signature + formatted docs), loaded on demand
+async function memberInfo(res, label, code) {
+  const [{ jsMemberDoc }, { jsMember }, { renderDoc, renderSignature }] = await Promise.all([import('./jsDocs.js'), import('./hoverDocs.js'), import('../components/docView.js')])
+  const d = res.type ? jsMemberDoc(res.type, label) : res.cls ? jsMember(code, res.cls, label) : null
+  if (!d || (!d.doc && !d.code)) return null
+  const dom = document.createElement('div')
+  dom.className = 'cm-doc-full'
+  const head = renderSignature(d.code)
+  head.classList.add('cm-doc-sig')
+  dom.append(head)
+  if (d.doc) dom.append(renderDoc(d.doc))
+  return dom
 }

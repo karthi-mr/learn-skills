@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { PGlite } from '@electric-sql/pglite'
 import YAML from 'yaml'
-import { compareTables, lastTable, resetDb, runScript, splitSql } from './sqlEngine.js'
+import { checkScript, compareTables, lastTable, resetDb, runScript, splitSql } from './sqlEngine.js'
 
 const DIR = new URL('../../../backend/content/topics/sql-postgres/modules/', import.meta.url)
 const modules = readdirSync(DIR).filter((f) => f.endsWith('.yaml')).sort()
@@ -96,3 +96,25 @@ for (const { file, data } of modules) {
     })
   }
 }
+
+test('engine: checking as you type finds errors without changing anything', async () => {
+  await fresh()
+  const one = async (sql) => (await checkScript(db, sql))[0]
+  assert.deepEqual(await checkScript(db, 'SELECT name FROM customers;'), [])
+  assert.match((await one('SELECT nam FROM customers;')).message, /column "nam" does not exist/)
+  assert.deepEqual(await one('SELECT * FORM customers;').then((p) => [p.line, p.col]), [1, 10])
+  assert.match((await one("SELECT 1;\nSELECT upper('a', 'b');")).message, /upper\(unknown, unknown\) does not exist/)
+  assert.equal((await one('SELECT 1;\nSELECT upper(1, 2);')).line, 2)
+  // later statements see the tables made before them; CREATE TABLE … AS is checked without copying rows
+  assert.equal((await one('CREATE TABLE t (id int);\nINSERT INTO t VALUES (1);\nSELECT x FROM t;')).line, 3)
+  assert.deepEqual(await checkScript(db, 'CREATE TABLE t2 AS SELECT * FROM customers;\nSELECT name FROM t2;'), [])
+  assert.deepEqual(await checkScript(db, 'DELETE FROM customers; DROP TABLE orders CASCADE;'), [])
+  assert.deepEqual(await checkScript(db, 'DO $$ BEGIN END $$; SELECT nope FROM nowhere;'), [], 'stops at what it cannot check')
+  const left = await db.query("SELECT (SELECT count(*) FROM customers) AS n, to_regclass('t') AS t, to_regclass('orders') AS o")
+  assert.ok(Number(left.rows[0].n) > 0 && left.rows[0].t === null && left.rows[0].o === 'orders', 'nothing changed')
+  // inside your own open transaction: your work stays
+  await runScript(db, 'BEGIN; CREATE TABLE mine (a int);')
+  assert.match((await one('SELECT b FROM mine;')).message, /column "b"/)
+  assert.equal((await db.query("SELECT to_regclass('mine') AS r")).rows[0].r, 'mine')
+  await runScript(db, 'ROLLBACK;')
+})

@@ -9,6 +9,7 @@ import {
   Table2, Trash2, Undo2,
 } from 'lucide-react'
 import { DateNum, FUNCTIONS, GridSheet, XErr, colName, display, formatText } from '../lib/formula'
+import { SHEET_DOCS, unknownFunction } from './sheetDocs'
 import { SHEET_EXAMPLES } from './sheet-examples'
 import { adjustDelete, adjustInsert, fillValue, refsIn, shiftFormula } from './sheetOps'
 import { HandoffBanner, useHandoff } from './HandoffBanner'
@@ -32,29 +33,9 @@ const NUMBER_FORMATS = [
 ]
 
 // one-line syntax hints for the functions people reach for most
-const SIGNATURES = {
-  SUM: 'SUM(number1, [number2], …)', AVERAGE: 'AVERAGE(number1, [number2], …)', COUNT: 'COUNT(value1, …) — counts numbers',
-  COUNTA: 'COUNTA(value1, …) — counts non-empty cells', IF: 'IF(test, value_if_true, [value_if_false])',
-  IFS: 'IFS(test1, value1, [test2, value2], …)', IFERROR: 'IFERROR(value, value_if_error)', AND: 'AND(test1, [test2], …)', OR: 'OR(test1, [test2], …)',
-  SUMIF: 'SUMIF(range, criteria, [sum_range])', SUMIFS: 'SUMIFS(sum_range, criteria_range1, criteria1, [criteria_range2, criteria2], …)',
-  COUNTIF: 'COUNTIF(range, criteria)', COUNTIFS: 'COUNTIFS(criteria_range1, criteria1, [criteria_range2, criteria2], …)',
-  AVERAGEIFS: 'AVERAGEIFS(average_range, criteria_range1, criteria1, …)', MAXIFS: 'MAXIFS(max_range, criteria_range1, criteria1, …)',
-  MINIFS: 'MINIFS(min_range, criteria_range1, criteria1, …)',
-  XLOOKUP: 'XLOOKUP(lookup_value, lookup_array, return_array, [if_not_found], [match_mode: 0 exact, -1 next smaller, 1 next larger, 2 wildcard])',
-  VLOOKUP: 'VLOOKUP(lookup_value, table, col_index, [approximate: FALSE for exact])', HLOOKUP: 'HLOOKUP(lookup_value, table, row_index, [approximate])',
-  INDEX: 'INDEX(array, row, [column])', MATCH: 'MATCH(lookup_value, lookup_array, [match_type: 0 exact])', XMATCH: 'XMATCH(lookup_value, lookup_array, [match_mode])',
-  FILTER: 'FILTER(array, include, [if_empty])', SORT: 'SORT(array, [sort_index], [order: 1 asc, -1 desc])', SORTBY: 'SORTBY(array, by_array1, [order1], …)',
-  UNIQUE: 'UNIQUE(array)', SEQUENCE: 'SEQUENCE(rows, [columns], [start], [step])', TAKE: 'TAKE(array, rows, [columns])', DROP: 'DROP(array, rows, [columns])',
-  CHOOSECOLS: 'CHOOSECOLS(array, col1, [col2], …)', CHOOSEROWS: 'CHOOSEROWS(array, row1, [row2], …)', VSTACK: 'VSTACK(array1, [array2], …)', HSTACK: 'HSTACK(array1, [array2], …)',
-  LET: 'LET(name1, value1, [name2, value2, …], calculation)', LAMBDA: 'LAMBDA([param1, …], calculation)', MAP: 'MAP(array, LAMBDA(x, …))',
-  BYROW: 'BYROW(array, LAMBDA(row, …))', TEXT: 'TEXT(value, format) — e.g. "0.00", "#,##0", "0%", "dd mmm yyyy"', TEXTJOIN: 'TEXTJOIN(delimiter, ignore_empty, text1, …)',
-  LEFT: 'LEFT(text, [num_chars])', RIGHT: 'RIGHT(text, [num_chars])', MID: 'MID(text, start, num_chars)', FIND: 'FIND(find_text, within_text, [start]) — case-sensitive',
-  SEARCH: 'SEARCH(find_text, within_text, [start]) — wildcards, not case-sensitive', SUBSTITUTE: 'SUBSTITUTE(text, old_text, new_text, [instance])',
-  DATE: 'DATE(year, month, day)', EOMONTH: 'EOMONTH(start_date, months)', EDATE: 'EDATE(start_date, months)', DATEDIF: 'DATEDIF(start, end, unit: "y" | "m" | "d")',
-  NETWORKDAYS: 'NETWORKDAYS(start, end, [holidays])', WORKDAY: 'WORKDAY(start, days, [holidays])', ROUND: 'ROUND(number, digits)',
-  PMT: 'PMT(rate, nper, pv, [fv], [type]) — rate per period', FV: 'FV(rate, nper, pmt, [pv], [type])', NPV: 'NPV(rate, value1, [value2], …)',
-  LARGE: 'LARGE(array, k)', SMALL: 'SMALL(array, k)', SUMPRODUCT: 'SUMPRODUCT(array1, [array2], …)', SWITCH: 'SWITCH(expression, value1, result1, …, [default])',
-}
+// signatures and descriptions of all 105 functions (playground/sheetDocs.js)
+const SIGNATURES = Object.fromEntries(Object.entries(SHEET_DOCS).map(([name, [sig]]) => [name, sig]))
+const KNOWN_FUNCTIONS = new Set(FUNCTIONS)
 
 // ------------------------------------------------------------------------------------------- document
 // doc = { cells: string[][], fmts: (null | {b, i, al, nf})[][], widths: number[] } — one undo step = one doc
@@ -101,22 +82,74 @@ function parseDelimited(text) {
   return rows
 }
 
-// the function name the caret is typing, and the innermost function the caret is inside
+// the function name the caret is typing, the innermost function the caret is inside and which of its arguments
+// the caret is on (0-based — for the hint's highlight)
 function formulaContext(draft) {
-  if (!draft.startsWith('=')) return { word: '', inside: '' }
+  if (!draft.startsWith('=')) return { word: '', inside: '', arg: 0 }
   let inStr = false
-  const stack = []
+  const stack = []                                    // { name, arg }
+  let braces = 0                                      // {1, 2, 3} array constants: their commas aren't arguments
   let word = ''
   for (let i = 1; i < draft.length; i++) {
     const ch = draft[i]
     if (ch === '"') { inStr = !inStr; word = ''; continue }
     if (inStr) continue
     if (/[A-Za-z0-9._]/.test(ch)) { word += ch; continue }
-    if (ch === '(') stack.push(word.toUpperCase())
+    if (ch === '(') stack.push({ name: word.toUpperCase(), arg: 0 })
     else if (ch === ')') stack.pop()
+    else if (ch === '{') braces++
+    else if (ch === '}') braces = Math.max(0, braces - 1)
+    else if (ch === ',' && !braces && stack.length) stack[stack.length - 1].arg++
     word = ''
   }
-  return { word: inStr || /^\d/.test(word) ? '' : word, inside: stack[stack.length - 1] || '' }
+  const top = stack[stack.length - 1]
+  return { word: inStr || /^\d/.test(word) ? '' : word, inside: top?.name || '', arg: top?.arg || 0 }
+}
+
+// 'IF(test, value_if_true, [value_if_false])' → its name, arguments and note; the argument the caret is on gets
+// highlighted (like the code editors' parameter hints) and one past the last says there are too many
+function sigParts(sig) {
+  const open = sig.indexOf('(')
+  let depth = 0
+  let close = -1
+  for (let i = open; i < sig.length; i++) {
+    if ('(['.includes(sig[i])) depth++
+    else if (')]'.includes(sig[i]) && --depth === 0) { close = i; break }
+  }
+  if (open < 0 || close < 0) return null
+  const args = []
+  let cur = ''
+  depth = 0
+  for (const ch of sig.slice(open + 1, close)) {
+    if ('([{'.includes(ch)) depth++
+    else if (')]}'.includes(ch)) depth--
+    if (ch === ',' && depth === 0) { args.push(cur.trim()); cur = '' } else cur += ch
+  }
+  if (cur.trim()) args.push(cur.trim())
+  return { name: sig.slice(0, open), args, note: sig.slice(close + 1) }
+}
+function FormulaHint({ sig, arg, current }) {
+  const parts = sigParts(sig)
+  if (!parts) return <code>{sig}</code>
+  const repeats = parts.args.some((a) => a.includes('…'))
+  const last = parts.args.length - 1
+  // past the end of a repeating list (SUM(a, b, …)): the … stays highlighted
+  const on = !current ? -1 : arg <= last ? arg : repeats ? parts.args.findLastIndex((a) => a.includes('…')) : -1
+  const tooMany = current && !repeats && arg > Math.max(last, 0)
+  const desc = SHEET_DOCS[parts.name]?.[1]
+  return (
+    <>
+      <code>
+        {parts.name}(
+        {parts.args.map((a, i) => (
+          <span key={i}>{i > 0 && ', '}<span className={i === on ? 'ss-arg-on' : undefined}>{a}</span></span>
+        ))}
+        ){parts.note}
+      </code>
+      {desc && <div className="ss-sig-desc">{desc}</div>}
+      {tooMany && <div className="ss-sig-err" role="alert">Too many arguments — {parts.name} takes {last < 0 ? 'no arguments' : last + 1 === 1 ? '1 argument' : `at most ${last + 1} arguments`}.</div>}
+    </>
+  )
 }
 
 let measureCtx = null
@@ -242,12 +275,14 @@ export default function SpreadsheetPlayground({ onShareData }) {
     setTimeout(() => { const el = editing?.where === 'bar' ? barInput.current : cellInput.current; el?.focus(); el?.setSelectionRange(el.value.length, el.value.length) }, 0)
   }
 
-  const ctx = editing ? formulaContext(draft) : { word: '', inside: '' }
+  const ctx = editing ? formulaContext(draft) : { word: '', inside: '', arg: 0 }
   const suggestions = ctx.word.length >= 1 ? FUNCTIONS.filter((f) => f.startsWith(ctx.word.toUpperCase()) && f !== ctx.word.toUpperCase()).slice(0, 6) : []
   const acceptSuggestion = (name) => { setDraft((d) => d.slice(0, d.length - ctx.word.length) + name + '('); insertText('') }
   const typed = ctx.word.toUpperCase()
   const hintFor = SIGNATURES[typed] ? typed : suggestions[0] && ctx.word ? suggestions[0] : ctx.inside
-  const hint = SIGNATURES[hintFor] || (ctx.inside ? `${ctx.inside}(…)` : '')
+  const hint = SIGNATURES[hintFor] || (ctx.inside && KNOWN_FUNCTIONS.has(ctx.inside) ? `${ctx.inside}(…)` : '')
+  // a misspelled function shows as you type, not only as #NAME? after Enter
+  const unknownFn = editing ? unknownFunction(draft, KNOWN_FUNCTIONS) : null
 
   // coloured outlines on the cells the formula being typed refers to (like Excel)
   const refColor = useMemo(() => {
@@ -713,13 +748,13 @@ export default function SpreadsheetPlayground({ onShareData }) {
           <input ref={fileInput} type="file" accept=".csv,.tsv,.txt,text/csv" hidden onChange={(e) => { importCsv(e.target.files?.[0]); e.target.value = '' }} />
           <button type="button" className="icon-btn" onClick={exportCsv} title="Download the values as CSV" aria-label="Download as CSV"><Download size={15} /></button>
           <button type="button" className="icon-btn" onClick={async () => { if (await confirmDialog({ title: 'Clear the whole sheet?', message: 'Every cell, format and column width is removed. Undo (⌘/Ctrl + Z) brings it back.', confirmLabel: 'Clear sheet', danger: true })) { commitDoc(sized({}, MIN_ROWS, MIN_COLS)); setSel({ r: 0, c: 0 }); setAnchor(null) } }} title="Clear the sheet" aria-label="Clear the sheet"><Trash2 size={15} /></button>
-          <FocusButton on={focus} onToggle={() => setFocus((f) => !f)} escLeaves={false} />
+          <FocusButton on={focus} onToggle={() => setFocus((f) => !f)} />
         </div>
 
         {showFns && (
           <div className="ss-fns">
             {FUNCTIONS.map((f) => (
-              <button key={f} type="button" className="ss-fn" title={SIGNATURES[f] || f}
+              <button key={f} type="button" className="ss-fn" title={SHEET_DOCS[f] ? `${SHEET_DOCS[f][0]}\n${SHEET_DOCS[f][1]}` : f}
                 onClick={() => { if (editing && draft.startsWith('=')) insertText(`${f}(`); else startEdit('bar', 'edit', `=${f}(`); if (!editing) setTimeout(() => barInput.current?.focus(), 0) }}>{f}</button>
             ))}
           </div>
@@ -741,7 +776,7 @@ export default function SpreadsheetPlayground({ onShareData }) {
               aria-label={`Contents of ${addr(sel.r, sel.c)}`}
               placeholder="Type a value or a formula, e.g. =XLOOKUP(H2, A2:A7, B2:B7)"
             />
-            {editing && (suggestions.length > 0 || hint) && (
+            {editing && (suggestions.length > 0 || hint || unknownFn) && (
               <div className="ss-help">
                 {suggestions.length > 0 && (
                   <div className="ss-suggest">
@@ -751,7 +786,8 @@ export default function SpreadsheetPlayground({ onShareData }) {
                     <span className="muted small">Tab to insert</span>
                   </div>
                 )}
-                {hint && <div className="ss-sig"><code>{hint}</code></div>}
+                {unknownFn && <div className="ss-sig-err" role="alert">Unknown function: {unknownFn.name}{unknownFn.near ? ` — did you mean ${unknownFn.near}?` : ''} (it would show #NAME?)</div>}
+                {hint && <div className="ss-sig">{SIGNATURES[hintFor] ? <FormulaHint sig={SIGNATURES[hintFor]} arg={ctx.arg} current={hintFor === ctx.inside && !(SIGNATURES[typed] && typed !== ctx.inside)} /> : <code>{hint}</code>}</div>}
               </div>
             )}
           </div>

@@ -254,7 +254,7 @@ export default function ReactPlayground({ onShareData }) {
               <label className="rx-auto small"><input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> Auto-run</label>
               <span className="pgf-status">{running ? <span className="muted small"><Loader2 size={13} className="spin" /> compiling…</span> : status}</span>
               <span className="grow" />
-              <span className="muted small pgf-hint">⌘/Ctrl + Enter runs · Esc leaves</span>
+              <span className="muted small pgf-hint">⌘/Ctrl + Enter runs · ⌘/Ctrl + Shift + F leaves</span>
               <EditorSettingsButton compact />
               <FocusButton on onToggle={() => setFocus(false)} />
             </>

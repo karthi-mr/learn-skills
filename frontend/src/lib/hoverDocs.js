@@ -6,6 +6,8 @@
 //           your own functions and classes (with their /** JSDoc */) — in this file or another one.
 // Pure functions of (code, position, data) → tested in Node (hoverDocs.test.mjs).
 import { resolveJsSpecifier, resolvePythonModule } from './autoImport.js'
+import { typeBefore } from './jsComplete.js'
+import { jsMemberDoc } from './jsDocs.js'
 
 /** The dotted name under `pos`: { from, to, name, base } — base is what comes before the last dot ('np', 'os.path'). */
 export function wordAt(code, pos) {
@@ -36,7 +38,32 @@ function pyImports(code) {
   return { alias, from }
 }
 
-/** A def / class in Python code: its header and the first line of its docstring. */
+/** The docstring that starts at line `at` (an index in `lines`), cleaned like Python's inspect.cleandoc: the
+ * common indent removed, blank lines at the ends dropped. '' when the line doesn't start one. */
+export function docstringAt(lines, at) {
+  const first = (lines[at] || '').trim()
+  const m = /^[rRuUbB]{0,2}("""|'''|"|')/.exec(first)
+  if (!m) return ''
+  const q = m[1]
+  const rest = first.slice(m[0].length)
+  const end = rest.indexOf(q)
+  if (end >= 0) return rest.slice(0, end).trim()                 // all on one line
+  if (q.length === 1) return ''
+  const body = [rest]
+  for (let i = at + 1; i < lines.length && i < at + 400; i++) {
+    const k = lines[i].indexOf(q)
+    if (k >= 0) { body.push(lines[i].slice(0, k)); break }
+    body.push(lines[i])
+  }
+  const indents = body.slice(1).filter((l) => l.trim()).map((l) => /^[ \t]*/.exec(l)[0].length)
+  const cut = indents.length ? Math.min(...indents) : 0
+  const out = [body[0].trim(), ...body.slice(1).map((l) => l.slice(cut).trimEnd())]
+  while (out.length && !out[0]) out.shift()
+  while (out.length && !out[out.length - 1]) out.pop()
+  return out.join('\n')
+}
+
+/** A def / class in Python code: its header and its whole docstring. */
 export function pythonDefinition(code, name) {
   const lines = code.split('\n')
   const re = new RegExp(`^(\\s*)((?:async\\s+)?def\\s+${name}\\s*\\(|class\\s+${name}\\b)`)
@@ -47,13 +74,52 @@ export function pythonDefinition(code, name) {
     let j = i
     while (!/:\s*(#.*)?$/.test(header) && j + 1 < lines.length && j - i < 6) { j++; header += ' ' + lines[j].trim() }
     header = header.replace(/:\s*(#.*)?$/, '')
-    const next = (lines[j + 1] || '').trim()
-    const doc = /^[rRuU]?("""|''')(.*?)(\1)?$/.exec(next)
-    let text = doc ? doc[2].trim() : ''
-    if (doc && !text && lines[j + 2]) text = lines[j + 2].trim().replace(/("""|''')$/, '')
-    return { code: header, doc: text }
+    return { code: header, doc: docstringAt(lines, j + 1) }
   }
   return null
+}
+
+/** A method of your own class: its header ("def greet(self, to: str) -> str") and whole docstring, or null. */
+export function pythonMember(code, cls, name) {
+  const lines = code.split('\n')
+  const start = lines.findIndex((l) => new RegExp(`^\\s*class\\s+${cls}\\b`).test(l))
+  if (start < 0) return null
+  const base = /^\s*/.exec(lines[start])[0].length
+  const re = new RegExp(`^(\\s*)(?:async\\s+)?def\\s+${name}\\s*\\(`)
+  let level = null                                       // the indent of the class body
+  for (let i = start + 1; i < lines.length; i++) {
+    const t = lines[i]
+    if (!t.trim() || /^\s*#/.test(t)) continue
+    const ind = /^\s*/.exec(t)[0].length
+    if (ind <= base) break                               // the class ended
+    if (level == null) level = ind
+    const m = re.exec(t)
+    if (!m || m[1].length !== level) continue
+    let header = t.trim()
+    let j = i
+    while (!/:\s*(#.*)?$/.test(header) && j + 1 < lines.length && j - i < 12) { j++; header += ' ' + lines[j].trim() }
+    header = header.replace(/:\s*(#.*)?$/, '').replace(/\(\s+/, '(').replace(/,\s*\)/, ')')
+    const deco = i > 0 ? lines[i - 1].trim() : ''
+    return { code: header, doc: docstringAt(lines, j + 1), isStatic: deco === '@staticmethod', isClassMethod: deco === '@classmethod' }
+  }
+  return null
+}
+
+/** The class of `name` at `pos`: p = Person(…) · p: Person · self (inside a class) → 'Person', or null. */
+export function pythonClassOf(code, name, pos = code.length) {
+  if (name === 'self' || name === 'cls') {
+    const before = code.slice(0, pos).split('\n')
+    for (let i = before.length - 1; i >= 0; i--) {
+      const m = /^(\s*)class\s+(\w+)/.exec(before[i])
+      if (m) return m[2]
+    }
+    return null
+  }
+  const n = name.replace(/\$/g, '')
+  const re = new RegExp(`^\\s*${n}\\s*(?::\\s*([A-Za-z_]\\w*)\\s*)?(?:=\\s*([A-Za-z_]\\w*)\\s*\\(|$)`, 'gm')
+  let cls = null
+  for (const m of code.slice(0, pos).matchAll(re)) cls = m[1] || m[2] || cls
+  return cls && /^[A-Z]/.test(cls) || (cls && pythonDefinition(code, cls)?.code.startsWith('class ')) ? cls : null
 }
 
 const memberOf = (data, mod, name) => {
@@ -61,7 +127,9 @@ const memberOf = (data, mod, name) => {
   return hit ? { kind: hit[1], sig: hit[2], doc: hit[3] } : null
 }
 const KIND_WORD = { f: 'def', c: 'class', m: 'module', v: '', p: '' }
+// source / name: where pythonDocs.js finds the whole docstring
 const pyCard = (name, where, m) => ({
+  source: where || 'builtins', name,
   code: m.kind === 'm' ? `module ${where ? `${where}.` : ''}${name}` : `${KIND_WORD[m.kind] ? `${KIND_WORD[m.kind]} ` : ''}${name}${m.sig || ''}`,
   doc: m.doc || '', where: where && where !== 'builtins' ? where : null,
 })
@@ -90,7 +158,7 @@ export function pythonHover(code, pos, data, files = []) {
     const def = file && pythonDefinition(file.content, real)
     if (def) return { ...def, where: file.name, from: w.from, to: w.to }
   }
-  if (alias[w.name] && data?.modules?.[alias[w.name]]) return { code: `module ${alias[w.name]}`, doc: data.modules[alias[w.name]].doc || '', from: w.from, to: w.to }
+  if (alias[w.name] && data?.modules?.[alias[w.name]]) return { code: `module ${alias[w.name]}`, doc: data.modules[alias[w.name]].doc || '', source: alias[w.name], name: '', from: w.from, to: w.to }
   const b = memberOf(data, 'builtins', w.name)
   if (b) return { ...pyCard(w.name, null, b), from: w.from, to: w.to }
   return null
@@ -132,9 +200,9 @@ const JS_DOCS = {
   setInterval: ['setInterval(fn, ms?, ...args): Timeout', 'Calls fn every ms milliseconds until clearInterval.'],
   structuredClone: ['structuredClone(value)', 'A deep copy of the value.'],
   fetch: ['fetch(url, options?): Promise<Response>', 'Makes an HTTP request (no network in the sandbox).'],
-  String: ['String(value): string', 'Converts a value to a string.'],
-  Number: ['Number(value): number', 'Converts a value to a number (NaN if it is not one).'],
-  Boolean: ['Boolean(value): boolean', 'true for truthy values.'],
+  String: ['String(value?: any): string', 'Converts a value to a string.'],
+  Number: ['Number(value?: any): number', 'Converts a value to a number (NaN if it is not one).'],
+  Boolean: ['Boolean(value?: any): boolean', 'true for truthy values.'],
   isNaN: ['isNaN(value): boolean', 'true when the value converts to NaN.'],
 }
 const NODE_DOCS = {
@@ -148,23 +216,157 @@ const NODE_DOCS = {
   createInterface: ['createInterface({ input, output })', 'Reads input line by line (readline).'],
 }
 
-/** A function / class / const arrow function in JS/TS code: header and the JSDoc summary above it. */
+/** Docs of a JS global ('Math.max', 'parseInt') → { code, doc } or null (completion details use it). */
+export const jsGlobalDoc = (key) => (Object.prototype.hasOwnProperty.call(JS_DOCS, key) ? { code: JS_DOCS[key][0], doc: JS_DOCS[key][1] } : null)
+
+/** A JSDoc comment's lines (the `*` margin already gone, indents kept) → text for lib/docstring.js: the
+ * description as written, then one line per tag — "@param name {type} — what it is", "@returns {type} — …" — and
+ * each @example with its code lines as they are (they become separate highlighted cards). */
+export function jsDocText(lines) {
+  const desc = []
+  const tags = []
+  let cur = null                                     // the tag that continuation lines belong to
+  let example = null
+  const link = (t) => t.replace(/\{@link(?:code|plain)?\s+([^}|\s]+)(?:[|\s]+([^}]*))?\}/g, (_m, a, b) => (b ? `${b} (\`${a}\`)` : `\`${a}\``))
+  // a one-line comment may hold tags too: /** Says hi. @param {string} to - who */
+  const all = lines.flatMap((l) => (/\S\s+@(param|returns?|throws|example|arg|argument|type|see|deprecated)\b/.test(l) && !example ? l.split(/\s+(?=@\w)/) : [l]))
+  for (const raw of all) {
+    const l = raw.replace(/\s+$/, '')
+    const t = l.trim()
+    if (example && !/^@\w/.test(t)) { example.push(l); continue }
+    if (/^@\w/.test(t)) {
+      example = null
+      const m = /^@(\w+)\s*(?:\{([^}]*)\}\s*)?(.*)$/.exec(t)
+      const [, tag, type = '', rest0] = m
+      let rest = link(rest0 || '')
+      if (tag === 'example') {
+        example = []
+        tags.push({ example, caption: rest })
+        cur = null
+        continue
+      }
+      if (/^(param|arg|argument|prop|property)$/.test(tag)) {
+        const p = /^(\[[^\]]+\]|[\w$.]+)\s*(?:-\s*)?(.*)$/.exec(rest)
+        if (p) {
+          const opt = /^\[([^=\]]+)(?:=([^\]]*))?\]$/.exec(p[1])
+          const name = opt ? opt[1].trim() : p[1]
+          const kind = [type, opt ? (opt[2] != null ? `optional, default ${opt[2].trim()}` : 'optional') : ''].filter(Boolean).join(', ')
+          rest = `${name}${kind ? ` {${kind}}` : ''}${p[2] ? ` — ${p[2]}` : ''}`
+        }
+        cur = { text: `@${tag} ${rest}` }
+      } else if (/^(returns?|throws?|exception|yields?)$/.test(tag)) {
+        rest = rest.replace(/^-\s*/, '')
+        cur = { text: `@${tag === 'throw' ? 'throws' : tag}${type ? ` {${type}}` : ''}${rest ? ` — ${rest}` : ''}` }
+      } else cur = { text: `@${tag}${type ? ` {${type}}` : ''}${rest ? ` ${rest}` : ''}` }
+      tags.push(cur)
+    } else if (cur && t) cur.text += ` ${link(t)}`
+    else if (!tags.length) { cur = null; desc.push(link(l)) }
+  }
+  while (desc.length && !desc[desc.length - 1].trim()) desc.pop()
+  while (desc.length && !desc[0].trim()) desc.shift()
+  const out = [desc.join('\n')]
+  const tagText = []
+  for (const tg of tags) {
+    if (tg.example) {
+      while (tg.example.length && !tg.example[tg.example.length - 1].trim()) tg.example.pop()
+      tagText.push(`@example${tg.caption ? ` ${tg.caption}` : ''}`, ...tg.example)
+    } else tagText.push(tg.text)
+  }
+  if (tagText.length) out.push(tagText.join('\n'))
+  return out.filter(Boolean).join('\n\n')
+}
+
+// the JSDoc comment that ends on the line above `i` → its text for docstring.js ('' when there is none)
+function jsDocAbove(lines, i) {
+  let j = i - 1
+  while (j >= 0 && /^\s*@\w+/.test(lines[j]) && !/\*\//.test(lines[j])) j--       // decorators between comment and code
+  if (j < 0 || !/\*\/\s*$/.test(lines[j])) return ''
+  const block = []
+  while (j >= 0 && !/\/\*\*/.test(lines[j])) { block.unshift(lines[j]); j-- }
+  if (j < 0) return ''
+  block.unshift(lines[j])
+  const body = block.join('\n').replace(/^\s*\/\*\*\s?/, '').replace(/\s*\*\/\s*$/, '').split('\n').map((l) => l.replace(/^\s*\* ?/, ''))
+  return jsDocText(body)
+}
+
+// The header that starts on line i, its parameter list joined when it spans lines: "function add(a, b = 2)"
+function headerFrom(lines, i) {
+  let text = lines[i].trim()
+  let depth = 0
+  const count = (t) => { for (const c of t.replace(/(['"`])(?:\\.|(?!\1).)*\1/g, '')) { if ('(['.includes(c)) depth++; else if (')]'.includes(c)) depth-- } }
+  count(text)
+  for (let j = i + 1; depth > 0 && j < lines.length && j - i < 40; j++) {
+    const t = lines[j].trim()
+    count(t)
+    text += (/[([]$/.test(text) || /^[)\]]/.test(t) ? '' : ' ') + t
+  }
+  return text.replace(/,\s*\)/, ')')
+}
+
+const reName = (name) => name.replace(/\$/g, '\\$')
+
+/** A function / class / const arrow function in JS/TS code: header and its JSDoc comment. A class also gets
+ * `ctor`: "Person(name, age)" — the signature `new Person(…)` takes, with the constructor's own JSDoc. */
 export function jsDefinition(code, name) {
   const lines = code.split('\n')
-  const n = name.replace(/\$/g, '\\$')
-  const re = new RegExp(`^\\s*(?:export\\s+)?(?:default\\s+)?(?:(?:async\\s+)?function\\*?\\s+${n}\\s*[(<]|class\\s+${n}\\b|(?:const|let|var)\\s+${n}\\s*(?::[^=]+)?=\\s*(?:async\\s*)?(?:\\([^)]*\\)|[\\w$]+)\\s*(?::[^=]+)?=>|(?:interface|type)\\s+${n}\\b)`)
+  const n = reName(name)
+  const re = new RegExp(`^\\s*(?:export\\s+)?(?:default\\s+)?(?:declare\\s+)?(?:abstract\\s+)?(?:(?:async\\s+)?function\\*?\\s+${n}\\s*[(<]|class\\s+${n}\\b|(?:const|let|var)\\s+${n}\\s*(?::[^=]+)?=\\s*(?:async\\s*)?(?:function\\b|\\(|[\\w$]+\\s*=>|<)|(?:interface|type)\\s+${n}\\b)`)
   for (let i = 0; i < lines.length; i++) {
     if (!re.test(lines[i])) continue
-    const header = lines[i].trim().replace(/\s*\{\s*$/, '').replace(/^export\s+(default\s+)?/, '').replace(/\s*=>\s*.*$/, ' => …')
-    let doc = ''
-    let j = i - 1
-    if (j >= 0 && /\*\/\s*$/.test(lines[j])) {
-      const block = []
-      while (j >= 0 && !/\/\*\*/.test(lines[j])) { block.unshift(lines[j]); j-- }
-      if (j >= 0) block.unshift(lines[j])
-      doc = block.map((l) => l.replace(/^\s*\/?\*+\/?\s?/, '').replace(/\*\/\s*$/, '').trim()).filter((l) => l && !l.startsWith('@')).join(' ')
+    let header = headerFrom(lines, i).replace(/^export\s+(default\s+)?/, '')
+    if (!/^(declare\s+)?(interface|type)\s/.test(header)) header = header.replace(/\s*\{[^{}]*\}?\s*$/, '')      // the body of a one-line function
+    if (/=>/.test(header) || /^(const|let|var)\s/.test(header)) header = header.replace(/\s*=>\s*.*$/, ' => …')
+    const doc = jsDocAbove(lines, i)
+    const out = { code: header.replace(/\s*\{\s*$/, ''), doc }
+    if (/^(abstract\s+)?class\s/.test(header)) {
+      const ctor = jsMember(code, name, 'constructor')
+      out.ctor = { code: ctor ? `${name}${ctor.params}` : `${name}()`, doc: ctor?.doc || doc }
     }
-    return { code: header, doc }
+    return out
+  }
+  return null
+}
+
+// The body of class `cls` → the line range of its top level ([first, last] line indexes), or null
+function classLines(lines, cls) {
+  const re = new RegExp(`^\\s*(?:export\\s+)?(?:default\\s+)?(?:abstract\\s+)?class\\s+${reName(cls)}\\b`)
+  const start = lines.findIndex((l) => re.test(l))
+  if (start < 0) return null
+  let depth = 0
+  let opened = false
+  for (let i = start; i < lines.length; i++) {
+    for (const c of lines[i].replace(/(['"`])(?:\\.|(?!\1).)*\1/g, '').replace(/\/\/.*$/, '')) {
+      if (c === '{') { depth++; opened = true } else if (c === '}') depth--
+    }
+    if (opened && depth <= 0) return [start, i]
+  }
+  return [start, lines.length - 1]
+}
+
+/** A method (or the constructor) of class `cls` in `code`: { code: "Person.greet(to)", params: "(to)", doc }. */
+export function jsMember(code, cls, name) {
+  const lines = code.split('\n')
+  const range = classLines(lines, cls)
+  if (!range) return null
+  const at = lines[range[0]].indexOf('{')                   // members on the class line itself: class P { constructor(n) {} }
+  if (at >= 0) lines[range[0]] = lines[range[0]].slice(at + 1)
+  range[0] -= 1
+  const re = new RegExp(`^\\s*(?:(?:public|private|protected|static|async|override|readonly|get|set)\\s+)*\\*?${reName(name)}\\s*(?:<[^>]*>)?\\s*\\(`)
+  const arrow = new RegExp(`^\\s*(?:(?:public|private|protected|static|readonly)\\s+)*${reName(name)}\\s*(?::[^=]+)?=\\s*(?:async\\s*)?\\(`)
+  for (let i = range[0] + 1; i <= range[1]; i++) {
+    if (!re.test(lines[i]) && !arrow.test(lines[i])) continue
+    const header = headerFrom(lines, i)
+    const open = header.indexOf('(', header.indexOf(name) + name.length)
+    let depth = 0
+    let close = -1
+    for (let k = open; k < header.length; k++) {
+      if (header[k] === '(') depth++
+      else if (header[k] === ')' && --depth === 0) { close = k; break }
+    }
+    const params = header.slice(open, close + 1)
+    const ret = /^\s*:\s*([^{=]+?)\s*(?:\{|=>|$)/.exec(header.slice(close + 1))?.[1] || ''
+    const isStatic = /^\s*(?:\w+\s+)*static\s/.test(lines[i])
+    return { code: `${name === 'constructor' ? `constructor` : `${cls}.${name}`}${params}${ret ? `: ${ret}` : ''}`, params, doc: jsDocAbove(lines, i), isStatic }
   }
   return null
 }
@@ -174,18 +376,42 @@ export function jsHover(code, pos, files = [], current = null) {
   if (!w) return null
   const key = w.base ? `${w.base}.${w.name}` : w.name
   if (JS_DOCS[key]) return { code: JS_DOCS[key][0], doc: JS_DOCS[key][1], from: w.from, to: w.to }
+  // x.method — a method of your own class, or of a built-in type ('text'.split, items.map, ages.get…)
+  if (code[w.from - 1] === '.') {
+    const t = typeBefore(code.slice(0, w.from), code)
+    if (t?.cls) {
+      const m = jsMember(code, t.cls, w.name)
+      return m ? { code: m.code, doc: m.doc, from: w.from, to: w.to, method: true } : null
+    }
+    if (t?.type) {
+      const d = jsMemberDoc(t.type, w.name)
+      return d ? { ...d, from: w.from, to: w.to, method: true } : null
+    }
+    if (w.base && /^[A-Z]/.test(w.base) && !w.base.includes('.')) {         // a static method: Person.create(…)
+      const m = jsMember(code, w.base, w.name)
+      if (m) return { code: m.code, doc: m.doc, from: w.from, to: w.to }
+    }
+    return null
+  }
   if (w.base) return null
   const own = jsDefinition(code, w.name)
   if (own) return { ...own, from: w.from, to: w.to }
   // imported from another Playground file or from Node
   const imp = new RegExp(`import\\s*\\{[^}]*\\b${w.name.replace(/\$/g, '\\$')}\\b[^}]*\\}\\s*from\\s*['"]([^'"]+)['"]`).exec(code)
-  if (imp) {
-    const spec = imp[1]
+  const def = new RegExp(`import\\s+${w.name.replace(/\$/g, '\\$')}\\s*(?:,\\s*\\{[^}]*\\})?\\s*from\\s*['"]([^'"]+)['"]`).exec(code)
+  const spec = imp?.[1] || def?.[1]
+  if (spec) {
     if (spec.startsWith('.')) {
       const file = resolveJsSpecifier(current || '', spec, files)
-      const def = file && jsDefinition(file.content, w.name)
-      if (def) return { ...def, where: file.name, from: w.from, to: w.to }
+      const d = file && (jsDefinition(file.content, w.name) || (def && jsDefaultExport(file.content)))
+      if (d) return { ...d, where: file.name, from: w.from, to: w.to }
     } else if (NODE_DOCS[w.name]) return { code: NODE_DOCS[w.name][0], doc: NODE_DOCS[w.name][1], where: spec, from: w.from, to: w.to }
   }
   return null
+}
+
+// `export default function name(…)` / `export default class X` → its definition
+function jsDefaultExport(code) {
+  const m = /^\s*export\s+default\s+(?:async\s+)?(?:function\*?|class)\s+([\w$]+)/m.exec(code)
+  return m ? jsDefinition(code, m[1]) : null
 }

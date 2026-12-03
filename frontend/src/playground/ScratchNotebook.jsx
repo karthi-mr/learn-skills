@@ -21,7 +21,7 @@ import {
 import { api } from '../api'
 import CodeEditor from '../components/CodeEditor'
 import { importLineFor } from '../lib/autoImport'
-import NotebookOutput from './notebookOutput'
+import NotebookOutput, { InputPrompt } from './notebookOutput'
 import FileExplorer from './FileExplorer'
 import { FileTabs } from './CodeProject'
 import { deleteFolder, dirName, fileLang, maxFiles, renameFolder, starterContent } from './projectFiles'
@@ -30,6 +30,9 @@ import { HandoffBanner, useHandoff } from './HandoffBanner'
 import { confirmDialog } from '../components/Dialog'
 import EditorSettingsButton from '../components/EditorSettings'
 import { FocusButton, FocusFrame, useFocusShortcut } from './FocusView'
+import DocText, { SignatureText } from '../components/DocText'
+import { callAt } from '../lib/signatureHelp'
+import { wordAt } from '../lib/hoverDocs'
 import {
   Datasets, FindBar, MarkdownCell, NotebookMenu, ShortcutsHelp, TocPanel, VarsPanel, foldState, headingLevel, replaceAllIn,
 } from './notebookParts'
@@ -134,6 +137,7 @@ export default function ScratchNotebook({ onShareData }) {
   const [outputs, setOutputs] = useState({})
   const [counts, setCounts] = useState({})
   const [running, setRunning] = useState(null)      // ids of the cells being run
+  const [waiting, setWaiting] = useState(null)      // a cell paused in input(): { id, prompt, password, seq }
   const [error, setError] = useState('')
   const [editing, setEditing] = useState({})        // markdown cells being edited
   const [showData, setShowData] = useState(false)
@@ -161,6 +165,8 @@ export default function ScratchNotebook({ onShareData }) {
   const [kernelId, setKernelId] = useState(null)
   const [vars, setVars] = useState([])
   const replay = useRef(true)                       // replay the cells above when a run lands on a new kernel
+  const emptyKernel = useRef(false)                       // the kernel was started empty (for Tab / Shift+Tab): still replay
+  const starting = useRef(null)
   // saved notebooks
   const [docs, setDocs] = useState(null)
   const [docId, setDocId] = useState(null)          // null: the scratch notebook in this browser
@@ -180,6 +186,9 @@ export default function ScratchNotebook({ onShareData }) {
   const trash = useRef([])
   const lastKey = useRef({ key: '', at: 0 })
   const cellsRef = useRef(cells)
+  // the functions and classes the cells define (their headers): when one changes, every cell re-checks its calls
+  const defsKey = useMemo(() => cells.filter((c) => c.type === 'code')
+    .map((c) => (c.source.match(/^[ \t]*(?:async\s+)?(?:def|class)\s+\w+.*$|^[ \t]*\w+\s*=/gm) || []).join('\n')).join('\n'), [cells])
   cellsRef.current = cells
   const nbKey = docId ? `saved-${docId}` : 'local'
   const lo = Math.min(sel, anchor)
@@ -243,7 +252,7 @@ export default function ScratchNotebook({ onShareData }) {
     saved.current = doc ? docJson(next, nextFiles) : ''
     setNbFiles(nextFiles); setFileTabs([]); setFileTab(null); setDocTip(null)
     setDocId(doc ? doc.id : null); setTitle(doc ? doc.title : ''); setSaveState('saved')
-    setKernelId(null); setVars([]); replay.current = true
+    setKernelId(null); setVars([]); replay.current = true; emptyKernel.current = false
     store.set(CURRENT, doc ? String(doc.id) : null)
     if (keep) setCells(next)
     else reset(next)
@@ -397,29 +406,72 @@ export default function ScratchNotebook({ onShareData }) {
     const first = code.findIndex((c) => c.id === targets[0].id)
     const toReq = (c) => ({ id: c.id, code: c.source })
     setRunning(targets.map((c) => c.id)); setError('')
-    const setup = replay.current && !fresh ? code.slice(0, first).map(toReq) : []
+    const force = emptyKernel.current && !fresh
+    const setup = (replay.current || force) && !fresh ? code.slice(0, first).map(toReq) : []
     const had = kernelId
     const fs = filesRef.current
-    const files = fs.files.map((f) => (f.content == null ? { path: f.path, keep: true } : { path: f.path, content: f.content, encoding: f.encoding || 'utf-8' }))
+    let paused = false
     try {
-      const r = await api.kernelRun({ nb: nbKey, kernel_id: fresh ? null : kernelId, setup, cells: targets.map(toReq), files, dirs: fs.dirs })
-      if (Array.isArray(r.files)) mergeListing(r)
-      if (r.file_problems?.length) setToast(`Some files couldn't be written: ${r.file_problems.join('; ')}`)
-      setOutputs((o) => { const n = { ...o }; for (const c of r.cells) n[c.id] = c; return n })
-      setCounts((o) => { const n = { ...o }; for (const c of r.cells) if (c.count != null) n[c.id] = c.count; return n })
-      setHidden((h) => { const n = { ...h }; for (const c of r.cells) delete n[c.id]; return n })
-      setVars(r.vars || [])
-      setKernelId(r.kernel_id || null)
+      const r = await api.kernelRun({ nb: nbKey, kernel_id: fresh ? null : kernelId, setup, cells: targets.map(toReq), files: fileReq(fs), dirs: fs.dirs, replay: force })
+      emptyKernel.current = false
+      applyReply(r)
       replay.current = true
       setMs(r.ms)
+      paused = Boolean(r.waiting)
       const n = setup.length
       if (r.setup_errors) setToast(`${r.setup_errors} cell${r.setup_errors > 1 ? 's' : ''} above failed while being replayed — Run all to see why`)
       else if (r.fresh && n && !r.died) setToast(`${had ? 'The kernel had closed — a new one' : 'Kernel started —'} replayed the ${n} code cell${n > 1 ? 's' : ''} above first`)
     } catch (e) {
       setError(e.message)
     } finally {
-      setRunning(null)
+      if (!paused) setRunning(null)
     }
+  }
+  // a run's reply → the cells' outputs (a cell paused in input() comes back with what it printed so far)
+  const applyReply = (r) => {
+    if (Array.isArray(r.files)) mergeListing(r)
+    if (r.file_problems?.length) setToast(`Some files couldn't be written: ${r.file_problems.join('; ')}`)
+    setOutputs((o) => { const n = { ...o }; for (const c of r.cells) n[c.id] = c; return n })
+    setCounts((o) => { const n = { ...o }; for (const c of r.cells) if (c.count != null) n[c.id] = c.count; return n })
+    setHidden((h) => { const n = { ...h }; for (const c of r.cells) delete n[c.id]; return n })
+    if (!r.waiting) setVars(r.vars || [])
+    setKernelId(r.kernel_id || null)
+    setWaiting(r.waiting ? { ...r.waiting, seq: Date.now() } : null)
+  }
+  // the answer typed under a cell that called input() (cancel: Stop / Esc) → the run goes on
+  const answerInput = async (value, cancel = false) => {
+    if (!waiting) return
+    setWaiting(null)
+    try {
+      const r = await api.kernelInput(nbKey, value, cancel)
+      applyReply(r)
+      if (r.waiting) return
+      setMs(r.ms)
+    } catch (e) {
+      setError(e.message)
+    }
+    setRunning(null)
+  }
+  const fileReq = (fs) => fs.files.map((f) => (f.content == null ? { path: f.path, keep: true } : { path: f.path, content: f.content, encoding: f.encoding || 'utf-8' }))
+  // Tab / Shift+Tab before any run: start the kernel quietly, with nothing run in it (like opening a notebook in
+  // Jupyter) — it knows your files and the libraries; the first real run still replays the cells above
+  const startKernel = () => {
+    if (kernelId) return Promise.resolve(kernelId)
+    if (running) return Promise.resolve(null)
+    if (!starting.current) {
+      starting.current = (async () => {
+        try {
+          const fs = filesRef.current
+          const r = await api.kernelRun({ nb: nbKey, kernel_id: null, setup: [], cells: [], files: fileReq(fs), dirs: fs.dirs })
+          if (Array.isArray(r.files)) mergeListing(r)
+          setVars(r.vars || [])
+          setKernelId(r.kernel_id || null)
+          if (r.fresh) emptyKernel.current = true
+          return r.kernel_id || null
+        } catch { return null } finally { starting.current = null }
+      })()
+    }
+    return starting.current
   }
   // the kernel's folder after a run → the file browser: new and changed files come with their text, the others keep
   // what the browser has; files only the kernel has (a saved chart, a big file) are listed without content
@@ -442,7 +494,7 @@ export default function ScratchNotebook({ onShareData }) {
   const runAll = () => runCells(codeIds(0, cellsRef.current.length - 1))
   const runAbove = () => runCells(codeIds(0, sel - 1))
   const runBelow = () => runCells(codeIds(sel, cellsRef.current.length - 1))
-  const stop = () => api.kernelInterrupt(nbKey).catch(() => {})
+  const stop = () => (waiting ? answerInput('', true) : api.kernelInterrupt(nbKey).catch(() => {}))
   const restart = async ({ thenRunAll = false, ask = true } = {}) => {
     if (ask && !await confirmDialog({
       title: thenRunAll ? 'Restart the kernel and run every cell?' : 'Restart the kernel?',
@@ -450,7 +502,7 @@ export default function ScratchNotebook({ onShareData }) {
       confirmLabel: thenRunAll ? 'Restart & run all' : 'Restart', danger: !thenRunAll,
     })) return
     await api.kernelRestart(nbKey).catch(() => {})
-    setKernelId(null); setVars([]); replay.current = false
+    setKernelId(null); setVars([]); replay.current = false; emptyKernel.current = false
     if (thenRunAll) { setCounts({}); runCells(codeIds(0, cellsRef.current.length - 1), { fresh: true }) }
     else setToast('Kernel restarted — variables cleared')
   }
@@ -481,12 +533,27 @@ export default function ScratchNotebook({ onShareData }) {
   const showDoc = async (index, code, pos) => {
     const cell = cellsRef.current[index]
     if (!cell) return
-    if (!kernelId) { setDocTip({ cellId: cell.id, error: 'Run a cell first — help comes from the running kernel.' }); return }
     if (running) { setDocTip({ cellId: cell.id, error: 'The kernel is busy running — try again when it is done.' }); return }
+    if (!kernelId) {
+      setDocTip({ cellId: cell.id, error: 'Starting the kernel…' })
+      if (!(await startKernel())) { setDocTip({ cellId: cell.id, error: "The kernel couldn't start — run a cell to try again." }); return }
+    }
+    // like Jupyter: on an argument (or just after the `(`), the help is for the function being called
+    const w = wordAt(code, pos) || wordAt(code, Math.max(0, pos - 1))
+    if (!w || /^\d/.test(w.name) || code[pos - 1] === '(' || code[pos - 1] === ',') {
+      const call = callAt(code, pos, 'python')
+      if (call) pos = call.calleeTo
+    }
     try { const info = await api.kernelDoc(nbKey, code, pos); setDocTip({ cellId: cell.id, ...(info.error ? { error: info.error } : { info }) }) }
     catch (e) { setDocTip({ cellId: cell.id, error: e.message }) }
   }
-  const complete = (code, pos) => (kernelId && !running ? api.kernelComplete(nbKey, code, pos).then((r) => r.result) : Promise.resolve(null))
+  // parameter hints for names the editor doesn't know (defined in other cells): ask the running kernel, if idle
+  const signature = (code, pos) => (kernelId && !running && !waiting ? api.kernelDoc(nbKey, code, pos) : Promise.resolve(null))
+  const complete = async (code, pos, explicit) => {
+    if (running) return null
+    if (!kernelId && !(explicit && await startKernel())) return null     // Tab starts it; typing alone doesn't
+    return api.kernelComplete(nbKey, code, pos).then((r) => r.result)
+  }
 
   // ---- the working folder (file browser) ----
   const setFiles = (fn) => setNbFiles((cur) => ({ ...cur, ...fn(cur) }))
@@ -721,7 +788,7 @@ export default function ScratchNotebook({ onShareData }) {
           </span>
           <span className={`snb-mode ${mode}`} title={mode === 'edit' ? 'Edit mode — Esc for command mode' : 'Command mode — Enter to edit the selected cell'}>{mode === 'edit' ? '✎ Edit' : '⌘ Command'}</span>
           <EditorSettingsButton compact />
-          <FocusButton on={focus} onToggle={() => setFocus((f) => !f)} escLeaves={false} />
+          <FocusButton on={focus} onToggle={() => setFocus((f) => !f)} />
           <button type="button" className="icon-btn" onClick={() => fileInput.current?.click()} title="Open a .ipynb notebook (as a new notebook)" aria-label="Open a .ipynb notebook"><FileUp size={15} /></button>
           <input ref={fileInput} type="file" accept=".ipynb,application/json" hidden onChange={(e) => { open(e.target.files?.[0]); e.target.value = '' }} />
           <button type="button" className="icon-btn" onClick={download} title="Download as .ipynb (opens in Jupyter, VS Code, Colab)" aria-label="Download as .ipynb"><Download size={15} /></button>
@@ -766,7 +833,7 @@ export default function ScratchNotebook({ onShareData }) {
           <div className="snb-cells" hidden={Boolean(fileTab)}>
             {cells.map((c, i) => {
               if (folded.has(c.id)) return null
-              const isRunning = !!running?.includes(c.id)
+              const isRunning = !!running?.includes(c.id) && waiting?.id !== c.id
               const inRange = i >= lo && i <= hi
               const level = c.type === 'markdown' ? headingLevel(c) : null
               const out = outputs[c.id]
@@ -808,17 +875,20 @@ export default function ScratchNotebook({ onShareData }) {
                         <CodeEditor value={c.source} onChange={(v) => update(c.id, v)} lang="python" tabSize={4} onRun={() => runAnd(i, i, 'stay')}
                           keys={editorKeys(i)} onFocus={() => { selectOnly(i); setMode('edit') }} lineNumbers={lineNumbers}
                           minHeight={60} label={`Code cell ${i + 1}`} placeholder="# Python code — Shift+Enter to run · Tab completes · Shift+Tab shows help" check="syntax" statusBar={false}
-                          complete={complete} files={nbFiles.files.filter((f) => f.content != null && f.encoding !== 'base64').map((f) => ({ name: f.path, content: f.content }))} fileName="__notebook__.py" />
+                          lintContext={() => cellsRef.current.filter((o) => o.type === 'code' && o.id !== c.id).map((o) => o.source)} lintKey={defsKey}
+                          complete={complete} signature={signature} files={nbFiles.files.filter((f) => f.content != null && f.encoding !== 'base64').map((f) => ({ name: f.path, content: f.content }))} fileName="__notebook__.py" />
                       </div>
                       {docTip?.cellId === c.id && (
                         <div className="snb-doc-tip" role="note">
                           <button type="button" className="icon-btn snb-doc-x" onClick={() => setDocTip(null)} aria-label="Close the help"><X size={13} /></button>
                           {docTip.error ? <span className="muted small">{docTip.error}</span> : (
                             <>
-                              <code className="snb-doc-sig">{docTip.info.signature || docTip.info.name}</code>
-                              <span className="muted small"> · {docTip.info.type}{docTip.info.file ? ` · ${docTip.info.file}` : ''}</span>
+                              {docTip.info.signature
+                                ? <SignatureText className="snb-doc-sig" code={docTip.info.signature} />
+                                : <code className="snb-doc-sig">{docTip.info.name}</code>}
+                              <span className="muted small snb-doc-type">{docTip.info.type}{docTip.info.file ? ` · ${docTip.info.file}` : ''}</span>
                               {docTip.info.value && <pre className="snb-doc-val">{docTip.info.value}</pre>}
-                              {docTip.info.doc && <pre className="snb-doc-text">{docTip.info.doc}</pre>}
+                              {docTip.info.doc && <DocText className="snb-doc-text" text={docTip.info.doc} />}
                             </>
                           )}
                         </div>
@@ -826,6 +896,10 @@ export default function ScratchNotebook({ onShareData }) {
                       {hidden[c.id]
                         ? (out && <button type="button" className="snb-hidden-out" onClick={() => setHidden((h) => ({ ...h, [c.id]: false }))}>Output hidden — press O or click to show</button>)
                         : <NotebookOutput out={out} running={isRunning} />}
+                      {waiting?.id === c.id && (
+                        <InputPrompt key={waiting.seq} prompt={waiting.prompt} password={waiting.password}
+                          onSubmit={(v) => answerInput(v)} onCancel={() => answerInput('', true)} />
+                      )}
                     </>
                   ) : (
                     <MarkdownCell cell={c} editing={!!editing[c.id]} setEditing={(v) => setEditing((e) => ({ ...e, [c.id]: v }))} onChange={(v) => update(c.id, v)}

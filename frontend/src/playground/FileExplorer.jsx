@@ -29,6 +29,13 @@ function dataLine(lang, path) {
   return `readFileSync('${path}', 'utf8')`
 }
 
+const WIDTH_KEY = 'skillforge.explorer.width'
+const MIN_W = 150
+const MAX_W = 520
+const readWidth = () => {
+  try { const w = Number(localStorage.getItem(WIDTH_KEY)); return w >= MIN_W && w <= MAX_W ? w : null } catch { return null }
+}
+
 export default function FileExplorer({
   lang, files, folders, mainName, current, problemsByFile = {}, onOpen, onCreateFile, onCreateFolder, onRenameFile,
   onRenameFolder, onDeleteFile, onDeleteFolder, onImport, onHide, limit = maxFiles(lang), badges = {}, readOnly = null,
@@ -36,6 +43,36 @@ export default function FileExplorer({
 }) {
   const [closed, setClosed] = useState(() => new Set())       // folders you closed
   const [edit, setEdit] = useState(null)                       // { kind: 'file'|'folder', parent, from (rename) | null, value, error }
+  const editRef = useRef(null)
+  editRef.current = edit
+  const commitRef = useRef(null)
+  // its width: drag the right edge (or arrow keys on it) — remembered in this browser; double-click resets it
+  const [width, setWidth] = useState(readWidth)
+  const resizeTo = (w, el) => {
+    const room = el?.parentElement?.getBoundingClientRect().width || window.innerWidth
+    const next = Math.round(Math.min(Math.max(w, MIN_W), Math.max(MIN_W, Math.min(MAX_W, room * 0.6))))
+    setWidth(next)
+    try { localStorage.setItem(WIDTH_KEY, String(next)) } catch { /* private mode */ }
+  }
+  const startResize = (e) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    const el = box.current
+    const left = el.getBoundingClientRect().left
+    const move = (ev) => resizeTo(ev.clientX - left, el)
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); document.body.classList.remove('fx-resizing') }
+    document.body.classList.add('fx-resizing')
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
+  const resizeKeys = (e) => {
+    const cur = box.current?.getBoundingClientRect().width || 220
+    const step = e.shiftKey ? 40 : 10
+    if (e.key === 'ArrowLeft') { e.preventDefault(); resizeTo(cur - step, box.current) }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); resizeTo(cur + step, box.current) }
+    else if (e.key === 'Home') { e.preventDefault(); resetWidth() }
+  }
+  const resetWidth = () => { setWidth(null); try { localStorage.removeItem(WIDTH_KEY) } catch { /* private mode */ } }
   const [menu, setMenu] = useState(null)                       // { path, top, left } — the import menu of a file
   const [drag, setDrag] = useState(null)                       // path being dragged
   const [over, setOver] = useState(null)                       // folder path ('' = top level) a file is dragged over
@@ -74,6 +111,7 @@ export default function FileExplorer({
   }
   const startRename = (kind, path) => !disabled && !locked(path) && setEdit({ kind, parent: dirName(path), from: path, value: baseName(path), error: '' })
   const commit = () => {
+    const edit = editRef.current
     if (!edit) return
     const value = edit.value.trim().replace(/^\/+|\/+$/g, '')
     const path = joinPath(edit.parent, value)
@@ -94,6 +132,7 @@ export default function FileExplorer({
     }
     setEdit(null)
   }
+  commitRef.current = commit
   const editor = (depth) => (
     <div className="fx-row fx-edit" style={{ '--depth': depth }}>
       {edit.kind === 'folder' ? <Folder size={14} className="fx-ic" /> : <FileCode2 size={14} className="fx-ic" />}
@@ -108,7 +147,12 @@ export default function FileExplorer({
           }}
           onChange={(e) => setEdit({ ...edit, value: e.target.value, error: '' })}
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit() } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setEdit(null) } }}
-          onBlur={() => { if (!edit.error) commit() }} />
+          onBlur={(e) => {
+            // a click elsewhere saves the name; a blur because the box was re-drawn (the tree updated while you
+            // rename — e.g. the first click of a double-click opened the file) mustn't close it
+            const el = e.currentTarget
+            setTimeout(() => { if (el.isConnected && document.activeElement !== el && !editRef.current?.error) commitRef.current() }, 0)
+          }} />
         {edit.error && <span className="fx-error" role="alert">{edit.error}</span>}
       </span>
     </div>
@@ -230,7 +274,10 @@ export default function FileExplorer({
 
   const folderCount = allFolders(files, folders).size
   return (
-    <aside className="fx" ref={box} aria-label="Files">
+    <aside className="fx" ref={box} aria-label="Files" style={width ? { width } : undefined}>
+      <div className="fx-resize" role="separator" aria-orientation="vertical" aria-label="Resize the explorer" tabIndex={0}
+        aria-valuenow={width || undefined} aria-valuemin={MIN_W} aria-valuemax={MAX_W}
+        title="Drag to resize · double-click to reset" onPointerDown={startResize} onKeyDown={resizeKeys} onDoubleClick={resetWidth} />
       <div className="fx-head">
         <span className="fx-title">{title}</span>
         <span className="grow" />

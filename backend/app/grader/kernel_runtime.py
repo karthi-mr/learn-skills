@@ -76,7 +76,9 @@ except Exception:
 
 ns = {"__name__": "__main__", "__builtins__": builtins}
 requests = queue.Queue()
+inputs = queue.Queue()         # answers to input() from the browser
 state = {"busy": False}
+_progress = {"done": [], "rec": None, "stdin": False}   # the run so far, sent along when a cell asks for input
 execution = [0]
 history = [""]                 # In
 results = {}                   # Out
@@ -91,6 +93,8 @@ def _reader():
         if msg.get("op") == "interrupt":
             if state["busy"]:
                 _thread.interrupt_main()
+        elif msg.get("op") == "input":
+            inputs.put(msg)
         else:
             requests.put(msg)
     requests.put(None)
@@ -324,13 +328,43 @@ def clear_output(wait=False):
         _current[0].clear()
 
 
-def _no_input(prompt=""):
-    raise RuntimeError("input() can't read from the keyboard in the notebook — put the value in a variable instead, "
-                       "e.g. name = \"Asha\"")
+def _input(prompt="", password=False):
+    """input(), like Jupyter's: the cell pauses, the browser shows a box under it, and the answer comes back here.
+    (Not while the cells above are replayed quietly — nobody would see the box.)"""
+    prompt = "" if prompt is None else str(prompt)
+    out = _current[0]
+    rec = _progress["rec"]
+    if out is None or rec is None or not _progress["stdin"]:
+        raise RuntimeError("input() can't ask for a value here (the cells above are being replayed) — run this cell "
+                           "on its own to answer it")
+    while not inputs.empty():                       # an answer left over from a cancelled prompt
+        inputs.get_nowait()
+    _send({"input_request": {"prompt": prompt[:500], "password": bool(password)}, "done": _progress["done"],
+           "current": {"id": rec["id"], "count": rec["count"], "outputs": list(out.items)}})
+    while True:                                     # short waits, so Stop (KeyboardInterrupt) gets through
+        try:
+            msg = inputs.get(timeout=0.2)
+            break
+        except queue.Empty:
+            continue
+    if msg.get("cancel"):
+        raise KeyboardInterrupt("input cancelled")
+    value = str(msg.get("value", ""))[:10_000]
+    out.stream("stdout", prompt + ("" if password else value) + "\n")
+    return value
+
+
+def _getpass(prompt="Password: ", stream=None):
+    return _input(prompt, password=True)
 
 
 builtins.display = display
-builtins.input = _no_input
+builtins.input = _input
+try:
+    import getpass as _getpass_mod
+    _getpass_mod.getpass = _getpass
+except Exception:
+    pass
 
 # `from IPython.display import display, HTML` works without IPython
 _ip = types.ModuleType("IPython")
@@ -770,7 +804,7 @@ def _doc_info(dotted, detail=False):
         info["value"] = " ".join(_summary(obj)["value"].split())[:300]
     doc = inspect.getdoc(obj) if (callable(obj) or isinstance(obj, types.ModuleType)) else None
     if doc:
-        info["doc"] = doc[:4000]
+        info["doc"] = doc[:20000]
     if detail:
         with contextlib.suppress(Exception):
             info["source"] = inspect.getsource(obj)[:8000]
@@ -879,6 +913,7 @@ def _run_cell(cell):
     linecache.cache[fname] = (len(src), None, src.splitlines(True), fname)     # for tracebacks and inspect
     out = Outputs()
     rec = {"id": cell.get("id"), "count": n, "error": None}
+    _progress["rec"] = rec
     t0 = time.perf_counter()
     _current[0] = out
     _patch_show()
@@ -1256,6 +1291,7 @@ while True:
         if op == "run":
             problems = _sync(msg.get("files"), msg.get("dirs")) if "files" in msg else []
             results_ = []
+            _progress.update(done=results_, rec=None, stdin=bool(msg.get("stdin", True)))
             stop = False
             for cell in msg.get("cells", []):
                 if stop:

@@ -48,18 +48,19 @@ export function useFocusShortcut(anchor, isOpen, toggle) {
 }
 
 /** The button that turns focus view on and off. */
-export function FocusButton({ on, onToggle, escLeaves = true }) {
+export function FocusButton({ on, onToggle }) {
   return (
     <button type="button" className={`icon-btn pgf-toggle ${on ? 'on' : ''}`} onClick={onToggle} aria-pressed={on}
-      title={on ? `Leave focus view (⌘/Ctrl + Shift + F${escLeaves ? ' or Esc' : ''})` : 'Focus view — fill the screen or the side panel (⌘/Ctrl + Shift + F)'}
+      title={on ? 'Leave focus view (⌘/Ctrl + Shift + F)' : 'Focus view — fill the screen or the side panel (⌘/Ctrl + Shift + F)'}
       aria-label={on ? 'Leave focus view' : 'Focus view'}>
       {on ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
     </button>
   )
 }
 
-/** Where the focus layer goes (the side panel the playground sits in, or the whole window), page-scroll lock and Esc. */
-function useFocusLayer(anchor, active, onClose, escLeaves) {
+/** Where the focus layer goes (the side panel the playground sits in, or the whole window) and the page-scroll lock.
+ * Esc never leaves focus view — it belongs to the editor, hints, menus and dialogs; the button or ⌘/Ctrl + Shift + F do. */
+function useFocusLayer(anchor, active) {
   const [host, setHost] = useState(null)
   const [area, setArea] = useState('playground')   // the layer keeps the editor settings of where it came from
   useEffect(() => {
@@ -74,17 +75,6 @@ function useFocusLayer(anchor, active, onClose, escLeaves) {
     return () => document.body.classList.remove('pgf-open')
   }, [full])
 
-  useEffect(() => {                                // Esc leaves — unless it's closing something smaller first
-    if (!active || !escLeaves) return undefined
-    const key = (e) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return
-      if (document.querySelector('.cm-tooltip-autocomplete, .es-panel, .dlg-overlay')) return
-      onClose()
-    }
-    window.addEventListener('keydown', key)
-    return () => window.removeEventListener('keydown', key)
-  }, [active, escLeaves, onClose])
-
   return { host, full, area }
 }
 
@@ -93,8 +83,8 @@ function useFocusLayer(anchor, active, onClose, escLeaves) {
  * panel, otherwise the whole window. `head` is the top bar, `editor` the editor area, `aside` an optional list on the
  * editor's left (practice files, tables), `dock` the bottom area (output / input / preview).
  */
-export default function FocusView({ anchor, onClose, head, editor, aside, dock, label = 'Focus view', kind = 'code', defaultShare = 0.3, beside = false }) {
-  const { host, full, area } = useFocusLayer(anchor, true, onClose, true)
+export default function FocusView({ anchor, head, editor, aside, dock, label = 'Focus view', kind = 'code', defaultShare = 0.3, beside = false }) {
+  const { host, full, area } = useFocusLayer(anchor, true)
   // `beside`: the dock sits on the editor's right (full window only — the side panel is too narrow) with its own width
   const across = beside && full
   const key = across ? `${kind}.beside` : kind
@@ -146,13 +136,13 @@ export default function FocusView({ anchor, onClose, head, editor, aside, dock, 
 /**
  * Notebook / spreadsheet. Renders `children` once, into a detached element that sits inline normally and is moved
  * into the focus layer while `focus` is on. Esc belongs to the notebook (command mode) and the sheet (cancel an
- * edit), so here only the button leaves focus view.
+ * edit); the button or ⌘/Ctrl + Shift + F leave focus view.
  */
 export function FocusFrame({ focus, onClose, label, kind, title, scroll = true, children }) {
   const slot = useRef(null)
   const body = useRef(null)
   const [node] = useState(() => { const d = document.createElement('div'); d.className = 'pgf-movable'; return d })
-  const { host, full, area } = useFocusLayer(slot, focus, onClose, false)
+  const { host, full, area } = useFocusLayer(slot, focus)
 
   useLayoutEffect(() => {                          // keep the element where it belongs: inline, or in the focus layer
     const target = focus && host && body.current ? body.current : slot.current
@@ -172,7 +162,7 @@ export function FocusFrame({ focus, onClose, label, kind, title, scroll = true, 
             <strong className="pgf-title">{title}</strong>
             <span className="grow" />
             <span className="muted small pgf-hint">Focus view · the button leaves</span>
-            <FocusButton on onToggle={onClose} escLeaves={false} />
+            <FocusButton on onToggle={onClose} />
           </div>
           <div className={`pgf-body ${scroll ? 'scroll' : ''}`} ref={body} />
         </div>,

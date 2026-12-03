@@ -3,6 +3,7 @@ way — Check runs the grader without saving, Submit saves a submission."""
 from pathlib import Path
 
 import pytest
+from _paths import NO_REFERENCE, REFERENCE_SOLUTIONS
 from fastapi import HTTPException
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
@@ -14,7 +15,7 @@ from app.grader.service import SubmissionError, grade
 from app.models import ProjectSubmission, QuizAttempt, User
 from app.routers.projects import CodeFilesIn, check_project_code, files_to_zip, submit_project_code
 
-REF = Path(__file__).resolve().parent.parent / "reference_solutions"
+REF = REFERENCE_SOLUTIONS or Path("reference_solutions")
 
 
 @pytest.fixture(scope="module")
@@ -33,6 +34,8 @@ def db():
 
 
 def _solution(topic, module):
+    if REFERENCE_SOLUTIONS is None:
+        pytest.skip(NO_REFERENCE)
     folder = next(p for p in (REF / topic.slug).iterdir() if p.name.endswith(module.slug))
     return (folder / module.project.entrypoint).read_text(encoding="utf-8")
 

@@ -12,12 +12,14 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from _paths import NO_REFERENCE, REFERENCE_SOLUTIONS
 
 from app.config import get_settings
 from app.content.loader import ContentRegistry
 from app.grader.service import grade
 
-REF = Path(__file__).resolve().parent.parent / "reference_solutions"
+REF = REFERENCE_SOLUTIONS or Path("reference_solutions")
+pytestmark = pytest.mark.skipif(REFERENCE_SOLUTIONS is None, reason=NO_REFERENCE)
 
 registry = ContentRegistry()
 registry.load(get_settings().content_dir)

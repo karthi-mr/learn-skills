@@ -90,6 +90,7 @@ export function EditorSettingsPanel({ onClose, style, panelRef, scope = GLOBAL }
         <Toggle label="Indent guides" hint="vertical lines at each indent level" value={s.indentGuides} onChange={(v) => set({ indentGuides: v })} />
         <Toggle label="Code folding" hint="▸ arrows beside functions and blocks · ⌘/Ctrl + Alt + [ / ]" value={s.folding} onChange={(v) => set({ folding: v })} />
         <Toggle label="Hover docs" hint="rest the mouse on a name to see what it does" value={s.hoverDocs} onChange={(v) => set({ hoverDocs: v })} />
+        <Toggle label="Parameter hints" hint="typing ( in a call shows its parameters and docstring" value={s.parameterHints !== false} onChange={(v) => set({ parameterHints: v })} />
         <Toggle label="Auto-import" hint="suggests names you haven't imported yet and adds the import" value={s.autoImport} onChange={(v) => set({ autoImport: v })} />
         <Toggle label="Format on save" hint="⌘/Ctrl + S tidies the code first (Playground)" value={s.formatOnSave} onChange={(v) => set({ formatOnSave: v })} />
         <Toggle label="Status bar" hint="problems, line and column, spaces and language under the editor" value={s.statusBar} onChange={(v) => set({ statusBar: v })} />

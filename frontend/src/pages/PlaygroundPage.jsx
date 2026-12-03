@@ -1,20 +1,21 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import CodeEditor from '../components/CodeEditor'
 import { Globe, Atom, Clock, Columns2, FileSpreadsheet, FolderOpen, FolderTree, GitBranch, ChevronDown, ChevronRight, Code2, Database, FileCode2, Keyboard, Loader2, NotebookPen, Play, RotateCcw, Rows2, SquareTerminal, Terminal } from 'lucide-react'
 import { api } from '../api'
 import { Page } from '../components/ui'
-import SqlPlayground from './SqlPlaygroundPage'
 import PracticeFiles from '../playground/PracticeFiles'
 import { HandoffBanner, useHandoff } from '../playground/HandoffBanner'
 import { putHandoff } from '../playground/handoff'
 import ShareControls from '../playground/ShareControls'
 import EditorSettingsButton from '../components/EditorSettings'
-import ScratchNotebook from '../playground/ScratchNotebook'
-import ReactPlayground from '../playground/ReactPlayground'
-import SpreadsheetPlayground from '../playground/SpreadsheetPlayground'
-import GitPlayground from '../playground/GitPlayground'
-import WebPlayground from '../playground/WebPlayground'
+// each of these playgrounds loads only when its tab is opened (you use one at a time)
+const SqlPlayground = lazy(() => import('./SqlPlaygroundPage'))
+const ScratchNotebook = lazy(() => import('../playground/ScratchNotebook'))
+const ReactPlayground = lazy(() => import('../playground/ReactPlayground'))
+const SpreadsheetPlayground = lazy(() => import('../playground/SpreadsheetPlayground'))
+const GitPlayground = lazy(() => import('../playground/GitPlayground'))
+const WebPlayground = lazy(() => import('../playground/WebPlayground'))
 import FocusView, { FocusButton, useFocusShortcut } from '../playground/FocusView'
 import ShortcutsButton from '../playground/PlaygroundShortcuts'
 import { runProblems } from '../lib/problems'
@@ -347,7 +348,7 @@ function CodePlayground({ lang, onShareData }) {
               {runButton}
               <span className="pgf-status">{status}</span>
               <span className="grow" />
-              <span className="muted small pgf-hint">⌘/Ctrl + Enter runs · Esc leaves</span>
+              <span className="muted small pgf-hint">⌘/Ctrl + Enter runs · ⌘/Ctrl + Shift + F leaves</span>
               {tools(true)}
               {cfg.files && (
                 <button type="button" className={`btn btn-ghost btn-xs ${showFiles ? 'on' : ''}`} onClick={() => setShowFiles((v) => !v)} aria-pressed={showFiles}
@@ -547,6 +548,14 @@ export function PlaygroundTabs({ lang, onLang, register, reload = 0, compact = f
 }
 
 function PlaygroundTab({ lang, register }) {
+  return (
+    <Suspense fallback={<div className="pg-loading muted small"><Loader2 size={15} className="spin" /> Loading the playground…</div>}>
+      <PlaygroundFor lang={lang} register={register} />
+    </Suspense>
+  )
+}
+
+function PlaygroundFor({ lang, register }) {
   if (lang === 'postgresql') return <SqlPlayground onShareData={register} />
   if (lang === 'notebook') return <ScratchNotebook onShareData={register} />
   if (lang === 'react') return <ReactPlayground onShareData={register} />

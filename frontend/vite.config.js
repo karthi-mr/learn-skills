@@ -12,8 +12,9 @@ export default defineConfig({
   optimizeDeps: { exclude: ['@electric-sql/pglite'] },
   worker: { format: 'es' },
   build: {
-    // the largest file left is the Python autocomplete data (~530 kB), fetched only when a Python editor opens
-    chunkSizeWarningLimit: 600,
+    // the largest files are loaded only when needed: Mermaid's diagram code (~650–700 kB, when a lesson shows a
+    // diagram) and the Python autocomplete data (~530 kB, when a Python editor opens). Anything bigger is a mistake.
+    chunkSizeWarningLimit: 720,
     rollupOptions: {
       output: {
         // big libraries in their own files: they change less often than the app, so browsers keep them cached

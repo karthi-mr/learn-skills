@@ -1,7 +1,7 @@
 // Runs PostgreSQL (PGlite, compiled to WebAssembly) off the main thread, so a slow or endless query can be
 // stopped by terminating the worker without freezing the page. Everything stays in this browser tab.
 import { PGlite } from '@electric-sql/pglite'
-import { resetDb, runScript } from './sqlEngine.js'
+import { checkScript, resetDb, runScript } from './sqlEngine.js'
 
 let db = null
 let dataset = null
@@ -23,6 +23,9 @@ self.onmessage = async ({ data }) => {
     } else if (op === 'run') {
       await ensure(name, data.fresh)                  // lesson blocks: every run starts from a clean dataset
       self.postMessage({ id, ok: true, ...(await runScript(db, sql)) })
+    } else if (op === 'check') {
+      await ensure(name)
+      self.postMessage({ id, ok: true, problems: await checkScript(db, sql) })
     } else if (op === 'schema') {
       await ensure(name)
       const r = await db.query(`

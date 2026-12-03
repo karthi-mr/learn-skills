@@ -122,7 +122,7 @@ test('hover docs: javascript', () => {
   assert.match(jsHover(code, at('max'), []).code, /^Math\.max/)
   assert.match(jsHover(code, at('log'), []).doc, /Prints/)
   const files = [{ name: 'utils.js', content: '/**\n * Doubles a number.\n * @param {number} n\n */\nexport const double = (n) => n * 2\n' }]
-  assert.equal(jsHover("import { double } from './utils.js'\ndouble(2)\n", 38, files).doc, 'Doubles a number.')
+  assert.equal(jsHover("import { double } from './utils.js'\ndouble(2)\n", 38, files).doc, 'Doubles a number.\n\n@param n {number}')
   assert.equal(jsDefinition('interface User { name: string }', 'User').code, 'interface User { name: string }')
 })
 

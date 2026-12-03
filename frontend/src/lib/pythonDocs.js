@@ -1,0 +1,71 @@
+// Whole docstrings for the Python hover cards, parameter hints and completion details (like VS Code's), from
+// public/pydocs/<module or class>.json — made by scripts/make_python_docs.sh from the sandbox's own Python. The
+// completion data only has each docstring's first line; a module's file is fetched the first time it's needed.
+import { pythonClassOf, pythonDefinition, pythonHover, pythonMember, wordAt } from './hoverDocs.js'
+import { suggest } from './pythonComplete.js'
+
+const files = new Map()
+
+function load(source) {
+  if (!files.has(source)) {
+    const url = `${import.meta.env?.BASE_URL || '/'}pydocs/${encodeURIComponent(source)}.json`
+    files.set(source, fetch(url).then((r) => (r.ok ? r.json() : {})).catch(() => ({})))
+  }
+  return files.get(source)
+}
+
+/** The whole docstring of `name` in `source` (a module like 'math', or a class like 'str' / 'pandas.DataFrame');
+ * '' for the module's own. null when there's nothing more than the first line. */
+export async function fullDoc(source, name) {
+  if (!source) return null
+  const file = await load(source)
+  return file?.[name || '__doc__'] || null
+}
+
+/** `res` ({ code, doc, source, name }) with its doc made whole — and its signature, when the completion data had to
+ * shorten it ("merge(right: …, on: 'IndexLa…)"). */
+export async function withFullDoc(res) {
+  if (!res?.source) return res
+  const file = await load(res.source)
+  const doc = file?.[res.name || '__doc__']
+  const sig = res.name && file?.__sigs__?.[res.name]
+  let out = doc ? { ...res, doc } : res
+  if (sig && res.code?.includes('…')) {
+    const open = res.code.indexOf('(')
+    if (open >= 0) out = { ...out, code: res.code.slice(0, open) + sig }
+  }
+  return out
+}
+
+/** What hover cards and parameter hints show for the name at `pos`: hoverDocs' pythonHover (built-ins, modules,
+ * your own defs and files), else a method of a variable of a known type — s.split, df.merge, path.read_text.
+ * → { code, doc, where, source, name, method?, from, to } or null (`doc`: the first line; see withFullDoc). */
+export function pythonLookup(code, pos, data, files = []) {
+  const res = pythonHover(code, pos, data, files)
+  if (res) return res
+  const w = wordAt(code, pos)
+  if (!w?.base) return null
+  // p.greet / self.greet — a method of your own class (in this file or another file of the Playground)
+  if (/^\w+$/.test(w.base)) {
+    const cls = pythonClassOf(code, w.base, w.from)
+    if (cls) {
+      const home = pythonDefinition(code, cls) ? { content: code, name: null } : files.find((f) => pythonDefinition(f.content || '', cls))
+      const m = home && pythonMember(home.content, cls, w.name)
+      if (m) return { code: m.code, doc: m.doc, where: home.name, name: w.name, method: !m.isStatic, from: w.from, to: w.to }
+    }
+  }
+  const line = code.lastIndexOf('\n', w.from - 1) + 1
+  const out = suggest(code.slice(line, w.to), code, data, code.slice(0, w.to))
+  const hit = out?.options?.find((o) => o.label === w.name)
+  if (!hit) return null
+  const info = hit.info || ''
+  // the signature: from the data, or the C style at the start of the docstring ("S.count(sub[, start[, end]]) -> int")
+  const cStyle = info.match(/^[\w.]*\(.*?\)(\s*->\s*\S+)?/)?.[0]
+  const sig = hit.detail?.startsWith('(') ? `${w.name}${hit.detail}` : cStyle ? cStyle.replace(/^[\w.]*\(/, `${w.name}(`) : w.name
+  const kind = hit.type === 'function' || hit.type === 'method' ? 'def ' : hit.type === 'class' ? 'class ' : ''
+  const doc = cStyle && !hit.detail ? info.slice(cStyle.length).trim() : info
+  return {
+    code: `${kind}${sig}`, doc, where: out.source && out.source !== 'builtins' ? out.source : null,
+    source: out.source, name: w.name, method: true, from: w.from, to: w.to,
+  }
+}

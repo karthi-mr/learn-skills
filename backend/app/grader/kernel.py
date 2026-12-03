@@ -42,6 +42,10 @@ class KernelDead(Exception):
     pass
 
 
+class KernelWaiting(Exception):
+    """The kernel is paused in input(), waiting for the learner's answer."""
+
+
 def _kill_group(pid: int) -> None:
     """Kill a kernel and anything it started. The kernel runs as the sandbox user, so in Docker the kill is sent as
     that user too (the server itself can't signal it)."""
@@ -78,6 +82,8 @@ class Kernel:
         self.lock = threading.Lock()          # one request at a time
         self.write_lock = threading.Lock()
         self.busy = False
+        self.waiting: dict[str, Any] | None = None      # a run paused in input(): what's needed to finish it
+        self.left = 0.0                                 # the run's time left when it paused (waiting doesn't count)
         self.started = self.last_used = time.monotonic()
         threading.Thread(target=self._read, daemon=True, name=f"kernel-{self.id}").start()
 
@@ -123,24 +129,45 @@ class Kernel:
     def request(self, msg: dict[str, Any], timeout: float) -> tuple[dict[str, Any], bool]:
         """Send one request and wait for its answer → (reply, timed_out). Past the time limit the run is interrupted;
         if even that gets no answer, the kernel is killed (KernelDead)."""
+        if self.waiting is not None:
+            raise KernelWaiting()
         while not self.replies.empty():         # an answer that arrived after an earlier interrupt
             if self.replies.get_nowait() is None:
                 raise KernelDead()
         self.busy = True
         try:
             self.send(msg)
-            reply = self._wait(timeout)
-            if reply is not None:
-                return reply, False
-            self.send({"op": "interrupt"})
-            reply = self._wait(5)
-            if reply is None:
-                self.close()
-                raise KernelDead()
-            return reply, True
+            return self._await(timeout)
         finally:
             self.busy = False
             self.last_used = time.monotonic()
+
+    def answer(self, value: str, cancel: bool = False) -> tuple[dict[str, Any], bool]:
+        """The learner's answer to input() → the run goes on: (its next reply, timed_out), like request()."""
+        self.busy = True
+        try:
+            self.send({"op": "input", "value": value, "cancel": cancel})
+            return self._await(self.left)
+        finally:
+            self.busy = False
+            self.last_used = time.monotonic()
+
+    def _await(self, timeout: float) -> tuple[dict[str, Any], bool]:
+        t0 = time.monotonic()
+        reply = self._wait(timeout)
+        if reply is not None:
+            if "input_request" in reply:
+                self.left = max(1.0, timeout - (time.monotonic() - t0))
+            return reply, False
+        self.send({"op": "interrupt"})
+        reply = self._wait(5)
+        if reply is not None and "input_request" in reply:      # it asked for input just as time ran out
+            self.send({"op": "input", "cancel": True})
+            reply = self._wait(5)
+        if reply is None:
+            self.close()
+            raise KernelDead()
+        return reply, True
 
     def interrupt(self) -> None:
         if self.busy:
@@ -230,8 +257,9 @@ class KernelManager:
         return kn
 
     def run(self, user_id: int, nb: str, kernel_id: str | None, setup: list[dict[str, Any]], cells: list[dict[str, Any]],
-            files: list[dict[str, Any]] | None = None, dirs: list[str] | None = None) -> dict[str, Any]:
-        """Run `cells` (after replaying `setup` on a new kernel). `files` / `dirs` — the notebook's files, when the
+            files: list[dict[str, Any]] | None = None, dirs: list[str] | None = None, replay: bool = False) -> dict[str, Any]:
+        """Run `cells` (after replaying `setup` on a new kernel, or when `replay`: one started empty for Tab help).
+        No cells just starts the kernel. `files` / `dirs` — the notebook's files, when the
         browser sends them — are written into the kernel's folder first; the reply lists the folder back."""
         started = time.perf_counter()
         sync = {"files": files or [], "dirs": dirs or []} if files is not None else {}
@@ -243,34 +271,80 @@ class KernelManager:
         if not kn.lock.acquire(timeout=2):
             raise SubmissionError("This notebook is still running — wait for it to finish, or press Stop.")
         try:
+            for _ in range(3):                  # a cell left waiting for input (the page was reloaded): cancel it
+                if kn.waiting is None:
+                    break
+                kn.waiting = None
+                reply, _timed_out = kn.answer("", cancel=True)
+                if "input_request" in reply:
+                    kn.waiting = {}
+            if kn.waiting is not None:
+                raise SubmissionError("A cell is still waiting for input — press Restart.")
             setup_errors = 0
-            if fresh and setup:
-                reply, timed_out = kn.request({"op": "run", "cells": setup, "list": False, **sync}, TIMEOUT)
+            if (fresh or replay) and setup:
+                reply, timed_out = kn.request({"op": "run", "cells": setup, "list": False, "stdin": False, **sync}, TIMEOUT)
                 setup_errors = sum(1 for c in reply.get("cells", []) if c.get("error"))
                 if timed_out:
                     return {"kernel_id": kn.id, "fresh": True, "setup_errors": setup_errors, "vars": reply.get("vars", []),
                             "ms": round((time.perf_counter() - started) * 1000),
                             "cells": [_not_run(c, f"⏱️ The cells above took more than {TIMEOUT} s to replay, so this one didn't run.") for c in cells]}
             reply, timed_out = kn.request({"op": "run", "cells": cells, **sync}, TIMEOUT)
-            out = reply.get("cells", [])
-            if timed_out:
-                for c in out:
-                    if c.get("interrupted"):
-                        c["error"] = f"⏱️ Stopped after {TIMEOUT} seconds (an infinite loop, or a very slow cell?) — your variables are kept."
-                        for o in c.get("outputs", []):
-                            if o.get("type") == "error":
-                                o["traceback"] = c["error"]
-            result = {"kernel_id": kn.id, "fresh": fresh, "setup_errors": setup_errors, "cells": out, "vars": reply.get("vars", []),
-                      "ms": round((time.perf_counter() - started) * 1000)}
-            for key in ("files", "dirs", "truncated", "file_problems"):
-                if key in reply:
-                    result[key] = reply[key]
-            return result
+            return self._finish(kn, reply, timed_out, {"cells": cells, "fresh": fresh, "setup_errors": setup_errors, "started": started})
         except KernelDead:
             self.shutdown(user_id, nb)
             return {"kernel_id": None, "fresh": fresh, "setup_errors": 0, "vars": [], "died": True,
                     "ms": round((time.perf_counter() - started) * 1000),
                     "cells": [_not_run(c, "💥 The kernel stopped (it ran out of time or memory, or crashed) — its variables are gone. Run again to start a new one.") for c in cells]}
+        finally:
+            kn.lock.release()
+
+
+    def _finish(self, kn: Kernel, reply: dict[str, Any], timed_out: bool, ctx: dict[str, Any]) -> dict[str, Any]:
+        """A run's reply → the answer for the browser. A cell paused in input() → the outputs so far and `waiting`
+        (the prompt); the run then goes on with answer()."""
+        fresh, setup_errors, started = ctx["fresh"], ctx["setup_errors"], ctx["started"]
+        if "input_request" in reply:
+            kn.waiting = ctx
+            cur = reply.get("current") or {}
+            req = reply["input_request"]
+            return {"kernel_id": kn.id, "fresh": fresh, "setup_errors": setup_errors, "vars": [],
+                    "ms": round((time.perf_counter() - started) * 1000),
+                    "waiting": {"id": cur.get("id"), "prompt": req.get("prompt", ""), "password": bool(req.get("password"))},
+                    "cells": [*reply.get("done", []), {"id": cur.get("id"), "count": cur.get("count"), "outputs": cur.get("outputs", []),
+                                                       "stdout": "", "display": None, "images": [], "error": None, "pending": True}]}
+        kn.waiting = None
+        out = reply.get("cells", [])
+        if timed_out:
+            for c in out:
+                if c.get("interrupted"):
+                    c["error"] = f"⏱️ Stopped after {TIMEOUT} seconds (an infinite loop, or a very slow cell?) — your variables are kept."
+                    for o in c.get("outputs", []):
+                        if o.get("type") == "error":
+                            o["traceback"] = c["error"]
+        result = {"kernel_id": kn.id, "fresh": fresh, "setup_errors": setup_errors, "cells": out, "vars": reply.get("vars", []),
+                  "ms": round((time.perf_counter() - started) * 1000)}
+        for key in ("files", "dirs", "truncated", "file_problems"):
+            if key in reply:
+                result[key] = reply[key]
+        return result
+
+    def answer(self, user_id: int, nb: str, value: str, cancel: bool = False) -> dict[str, Any]:
+        """The learner typed an answer to input() (or pressed Stop: cancel) → the run goes on, as run() answers."""
+        kn = self.get(user_id, nb)
+        if kn is None or kn.waiting is None:
+            raise SubmissionError("Nothing is waiting for input — run the cell again.")
+        if not kn.lock.acquire(timeout=2):
+            raise SubmissionError("This notebook is busy — try again in a moment.")
+        ctx = kn.waiting
+        try:
+            kn.waiting = None
+            reply, timed_out = kn.answer(value, cancel)
+            return self._finish(kn, reply, timed_out, ctx)
+        except KernelDead:
+            self.shutdown(user_id, nb)
+            return {"kernel_id": None, "fresh": ctx["fresh"], "setup_errors": 0, "vars": [], "died": True,
+                    "ms": round((time.perf_counter() - ctx["started"]) * 1000),
+                    "cells": [_not_run(c, "💥 The kernel stopped while running — its variables are gone. Run again to start a new one.") for c in ctx["cells"]]}
         finally:
             kn.lock.release()
 
@@ -290,6 +364,8 @@ class KernelManager:
         try:
             reply, _ = kn.request({"op": "inspect", "name": name}, 10)
             return reply
+        except KernelWaiting:
+            return {"error": "A cell is waiting for input — answer it first."}
         except KernelDead:
             self.shutdown(user_id, nb)
             return {"error": "The kernel has stopped — run a cell to start it again."}
@@ -305,6 +381,8 @@ class KernelManager:
         try:
             reply, timed_out = kn.request(msg, timeout)
             return None if timed_out else reply
+        except KernelWaiting:
+            return None
         except KernelDead:
             self.shutdown(user_id, nb)
             return None
