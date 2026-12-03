@@ -62,8 +62,9 @@ def test_forgot_and_reset_password_link_works_once(client):
     same = client.post("/api/auth/forgot", json={"email": "nobody@example.com"})
     r = client.post("/api/auth/forgot", json={"email": "ACCT@example.com"})
     assert r.status_code == same.status_code == 202 and r.json() == same.json()   # doesn't reveal who has an account
-    assert len(client.sent) == 1
-    link = next(line for line in client.sent[0][1].splitlines() if "reset-password#token=" in line)
+    resets = [body for _, body in client.sent if "reset-password#token=" in body]   # (sign-up sent a confirm-your-email)
+    assert len(resets) == 1
+    link = next(line for line in resets[0].splitlines() if "reset-password#token=" in line)
     token = link.split("#token=")[1]
     assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"}).status_code == 401   # not a login
     assert client.post("/api/auth/reset", json={"token": token, "new_password": "brandnew1"}).status_code == 200

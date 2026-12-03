@@ -34,7 +34,17 @@ from ..models import (
 )
 from ..passwords import NewPassword, same_as_email
 from ..ratelimit import client_ip, limiter
-from ..security import create_access_token, create_reset_token, get_current_user, hash_password, user_from_reset_token, verify_password
+from ..security import (
+    create_access_token,
+    create_reset_token,
+    create_verify_token,
+    get_current_user,
+    hash_password,
+    is_admin,
+    user_from_reset_token,
+    user_from_verify_token,
+    verify_password,
+)
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 settings = get_settings()
@@ -68,6 +78,13 @@ class UserOut(BaseModel):
     id: int
     name: str
     email: str
+    email_verified: bool = False
+    is_admin: bool = False
+
+
+def _user_out(user: User) -> UserOut:
+    return UserOut(id=user.id, name=user.name, email=user.email,
+                   email_verified=user.email_verified_at is not None, is_admin=is_admin(user))
 
 
 class TokenOut(BaseModel):
@@ -77,11 +94,11 @@ class TokenOut(BaseModel):
 
 
 def _token_for(user: User) -> TokenOut:
-    return TokenOut(access_token=create_access_token(user), user=UserOut(id=user.id, name=user.name, email=user.email))
+    return TokenOut(access_token=create_access_token(user), user=_user_out(user))
 
 
 @router.post("/register", response_model=TokenOut, status_code=status.HTTP_201_CREATED)
-def register(body: RegisterIn, request: Request, db: Annotated[Session, Depends(get_db)]):
+def register(body: RegisterIn, request: Request, background: BackgroundTasks, db: Annotated[Session, Depends(get_db)]):
     limiter.hit(f"register-ip:{client_ip(request)}", settings.registrations_per_ip, 3600)
     email = body.email.lower()
     if db.scalar(select(User).where(User.email == email)):
@@ -90,6 +107,9 @@ def register(body: RegisterIn, request: Request, db: Annotated[Session, Depends(
     db.add(user)
     db.commit()
     db.refresh(user)
+    subject, text = _verify_email(user)                 # "confirm your email" (you can use the app meanwhile)
+    background.add_task(mailer.send, user.email, subject, text, user.id)
+    limiter.hit(f"verify-mail:{user.id}", settings.verification_emails_per_account, 3600)
     return _token_for(user)
 
 
@@ -116,7 +136,7 @@ def token(form: Annotated[OAuth2PasswordRequestForm, Depends()], request: Reques
 
 @router.get("/me", response_model=UserOut)
 def me(user: Annotated[User, Depends(get_current_user)]):
-    return user
+    return _user_out(user)
 
 
 # ---------------------------------------------------------------- account self-service
@@ -132,7 +152,7 @@ class ProfileIn(BaseModel):
 def update_profile(body: ProfileIn, user: CurrentUser, db: DB):
     user.name = body.name.strip() or user.name
     db.commit()
-    return user
+    return _user_out(user)
 
 
 class PasswordChangeIn(BaseModel):
@@ -186,6 +206,45 @@ def forgot_password(body: ForgotIn, request: Request, background: BackgroundTask
         subject, text = _reset_email(user)
         background.add_task(mailer.send, user.email, subject, text, user.id)
     return FORGOT_REPLY
+
+
+# ---------------------------------------------------------------- confirm your email
+def _verify_email(user: User) -> tuple[str, str]:
+    link = f"{settings.public_url.rstrip('/')}/verify-email#token={create_verify_token(user)}"
+    days = max(1, settings.verify_token_minutes // (24 * 60))
+    body = (f"Hi {user.name},\n\nWelcome to SkillForge! Please confirm that this is your email address "
+            f"by opening this link within {days} day{'s' if days != 1 else ''}:\n\n{link}\n\n"
+            "If you didn't create a SkillForge account, ignore this email.\n")
+    return "Confirm your SkillForge email", body
+
+
+class VerifyIn(BaseModel):
+    token: str = Field(max_length=2000)
+
+
+@router.post("/verify")
+def verify_email(body: VerifyIn, request: Request, db: DB):
+    """Open the link from the email (no sign-in needed: it may be opened on another device)."""
+    limiter.hit(f"verify-ip:{client_ip(request)}", settings.login_attempts_per_ip, LOGIN_WINDOW)
+    user = user_from_verify_token(body.token, db)
+    if user is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "This confirmation link is invalid or has expired. "
+                                                         "Sign in and ask for a new one.")
+    if user.email_verified_at is None:
+        user.email_verified_at = datetime.now(UTC)
+        db.commit()
+    return {"detail": "Your email is confirmed. Thank you!", "email": user.email}
+
+
+@router.post("/verify/resend", status_code=status.HTTP_202_ACCEPTED)
+def resend_verification(user: CurrentUser, background: BackgroundTasks):
+    if user.email_verified_at is not None:
+        return {"detail": "Your email is already confirmed."}
+    limiter.hit(f"verify-mail:{user.id}", settings.verification_emails_per_account, 3600,
+                action=f"You've asked for {settings.verification_emails_per_account} confirmation emails in the last hour")
+    subject, text = _verify_email(user)
+    background.add_task(mailer.send, user.email, subject, text, user.id)
+    return {"detail": f"We sent a new link to {user.email}. It may take a minute to arrive."}
 
 
 class ResetIn(BaseModel):

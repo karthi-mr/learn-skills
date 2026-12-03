@@ -9,14 +9,12 @@ import {
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { acceptCompletion, autocompletion, startCompletion, closeBrackets, closeBracketsKeymap, completionKeymap, completionStatus, pickedCompletion } from '@codemirror/autocomplete'
 import {
-  bracketMatching, ensureSyntaxTree, indentOnInput, indentUnit, syntaxHighlighting, syntaxTree, HighlightStyle, StreamLanguage,
+  bracketMatching, ensureSyntaxTree, indentOnInput, indentUnit, syntaxHighlighting, syntaxTree, HighlightStyle,
   codeFolding, foldGutter, foldKeymap, foldService,
 } from '@codemirror/language'
 import { gotoLine, highlightSelectionMatches, searchKeymap } from '@codemirror/search'
 import { indentationMarkers } from '@replit/codemirror-indentation-markers'
 import { python, localCompletionSource, globalCompletion } from '@codemirror/lang-python'
-import { html as htmlLang, htmlLanguage, htmlCompletionSource } from '@codemirror/lang-html'
-import { css as cssLang, cssLanguage, cssCompletionSource } from '@codemirror/lang-css'
 import { contextAt, loadData as loadPythonData, makePythonCompletions } from '../lib/pythonComplete'
 import { addImport, boundNames, importText, jsImportTable, jsSpecifier, projectImportTable, projectPythonModules, pythonImportTable, pythonModuleOf } from '../lib/autoImport'
 import { quickFixes } from '../lib/quickFixes'
@@ -24,9 +22,7 @@ import { jsDefinition, jsGlobalDoc, jsHover, pythonDefinition, wordAt } from '..
 import { jsCallProblems } from '../lib/jsCallCheck'
 import { pythonLookup, withFullDoc } from '../lib/pythonDocs'
 import { renderDoc, renderSignature } from './docView'
-import { sqlFunctionDoc, sqlFunctionNames, sqlHover, sqlKeywordDoc } from '../lib/sqlDocs'
-import { bashCommandDoc, bashCommandNames, bashHover, bashOwnFunctions } from '../lib/bashDocs'
-import { cssAtRuleDoc, cssFunctionDoc, cssProblems, cssPropertyDoc, cssPseudoDoc, htmlAttributeDoc, htmlTagDoc } from '../lib/webDocs'
+import { packs } from './langPacks'
 import { signatureHelp, signatureOpen } from './editorSignature'
 import { fStringBraces, jsKeywords, pythonKeywords, templateBraces } from './pythonEditing'
 import { canFormat, formatCode } from '../lib/format'
@@ -34,10 +30,8 @@ import { makeJsTypeCompletions } from '../lib/jsComplete'
 import { isBuiltinType } from '../lib/codeColors'
 import { areaOf, changeFontSize, effectiveTabSize, useEditorSettings } from '../lib/editorSettings'
 import { javascript, javascriptLanguage, typescriptLanguage, scopeCompletionSource, localCompletionSource as jsLocalCompletion } from '@codemirror/lang-javascript'
-import { sql, PostgreSQL, keywordCompletionSource, schemaCompletionSource } from '@codemirror/lang-sql'
 import { api } from '../api'
 import { countProblems, toDiagnostic, treeSyntaxProblems } from '../lib/problems'
-import { shell } from '@codemirror/legacy-modes/mode/shell'
 import { tags as t } from '@lezer/highlight'
 
 // Same palette as the lesson code blocks: colours come from the --tk-* / --code-* CSS variables, so the editor follows
@@ -220,14 +214,20 @@ function withOwnDocs(source, il, onlyDocumented = false) {
 // JS / TS: the language's own list of local names stays; this copy (with docs) wins the de-duplication
 const jsOwnDocs = withOwnDocs(jsLocalCompletion, 'javascript', true)
 // ---- SQL: keywords (upper case), built-in functions (lower case, with their docs) and your tables and columns
-const sqlKeywords = keywordCompletionSource(PostgreSQL, true)
-const SQL_FUNCTIONS = new Set(sqlFunctionNames())
-const sqlFunctionOptions = sqlFunctionNames().map((name) => ({ label: name, type: 'function', detail: 'function', info: () => docElement(sqlFunctionDoc(name)) }))
+// (built once the SQL pack has loaded — see langPacks.js)
+let sqlBits = null
+const sqlParts = (s) => (sqlBits ||= {
+  keywords: s.keywordCompletionSource(s.PostgreSQL, true),
+  functions: new Set(s.sqlFunctionNames()),
+  options: s.sqlFunctionNames().map((name) => ({ label: name, type: 'function', detail: 'function', info: () => docElement(s.sqlFunctionDoc(name)) })),
+})
 let sqlSchemaCache = { schema: null, source: null }
 const sqlSource = (info) => async (ctx) => {
-  if (inStringOrComment(ctx.state, ctx.pos)) return null
+  const s = packs.sql
+  if (!s || inStringOrComment(ctx.state, ctx.pos)) return null
+  const { keywords: sqlKeywords, functions: SQL_FUNCTIONS, options: sqlFunctionOptions } = sqlParts(s)
   const schema = info?.().schema
-  if (sqlSchemaCache.schema !== schema) sqlSchemaCache = { schema, source: schema ? schemaCompletionSource({ dialect: PostgreSQL, schema, upperCaseKeywords: true }) : null }
+  if (sqlSchemaCache.schema !== schema) sqlSchemaCache = { schema, source: schema ? s.schemaCompletionSource({ dialect: s.PostgreSQL, schema, upperCaseKeywords: true }) : null }
   const fromSchema = sqlSchemaCache.source ? await sqlSchemaCache.source(ctx) : null
   if (fromSchema && /\.\w*$/.test(beforeCursor(ctx))) return fromSchema               // t. → its columns only
   const kw = await sqlKeywords(ctx)
@@ -235,13 +235,16 @@ const sqlSource = (info) => async (ctx) => {
   if (!kw && !fromSchema && !word && !ctx.explicit) return null
   const from = kw?.from ?? fromSchema?.from ?? word?.from ?? ctx.pos
   const keywords = (kw?.options || []).filter((o) => !SQL_FUNCTIONS.has(o.label.toLowerCase()))   // UPPER → upper(), with docs
-    .map((o) => { const d = sqlKeywordDoc(o.label); return d ? { ...o, info: () => docElement(d) } : o })
+    .map((o) => { const d = s.sqlKeywordDoc(o.label); return d ? { ...o, info: () => docElement(d) } : o })
   return { from, options: [...(fromSchema?.options || []), ...keywords, ...sqlFunctionOptions], validFor: /^\w*$/ }
 }
 // ---- Bash: commands and keywords with their docs, your functions, and $variables
 const BASH_KEYWORDS = ['if', 'then', 'else', 'elif', 'fi', 'for', 'while', 'until', 'do', 'done', 'case', 'esac', 'in', 'function', 'break', 'continue', 'return', 'select']
-const bashCommandOptions = bashCommandNames().map((name) => ({ label: name, type: 'function', detail: 'command', info: () => docElement(bashCommandDoc(name)) }))
+let bashCommandList = null
+const bashCommandOptions = (b) => (bashCommandList ||= b.bashCommandNames().map((name) => ({ label: name, type: 'function', detail: 'command', info: () => docElement(b.bashCommandDoc(name)) })))
 const bashSource = async (ctx) => {
+  const b = packs.bash
+  if (!b) return null
   const state = ctx.state
   if (/comment/i.test(syntaxTree(state).resolveInner(ctx.pos, -1).name)) return null
   const code = state.doc.toString()
@@ -258,9 +261,9 @@ const bashSource = async (ctx) => {
   const word = ctx.matchBefore(/[\w-]+/)
   if (!word && !ctx.explicit) return null
   if (word && word.text.startsWith('-')) return null
-  const own = bashOwnFunctions(code).map((f) => ({ label: f.name, type: 'function', detail: 'your function', boost: 1, info: () => docElement({ code: f.code, doc: f.doc }) }))
+  const own = b.bashOwnFunctions(code).map((f) => ({ label: f.name, type: 'function', detail: 'your function', boost: 1, info: () => docElement({ code: f.code, doc: f.doc }) }))
   const keywords = BASH_KEYWORDS.map((k) => ({ label: k, type: 'keyword' }))
-  return { from: word ? word.from : ctx.pos, options: [...own, ...bashCommandOptions, ...keywords], validFor: /^[\w-]*$/ }
+  return { from: word ? word.from : ctx.pos, options: [...own, ...bashCommandOptions(b), ...keywords], validFor: /^[\w-]*$/ }
 }
 // ---- CSS / HTML: the language's own suggestions, with docs beside properties, functions, tags and attributes
 const withWebDocs = (source, describe) => async (ctx) => {
@@ -270,8 +273,11 @@ const withWebDocs = (source, describe) => async (ctx) => {
   for (const o of r.options) { const d = describe(o); if (d) options.push({ ...o, info: () => docElement(d) }) }
   return options.length ? { ...r, options } : null
 }
-const cssDocs = withWebDocs(cssCompletionSource, (o) => (o.type === 'property' ? cssPropertyDoc(o.label) : o.type === 'function' || /\($/.test(o.label) ? cssFunctionDoc(o.label.replace(/\($/, '')) : null))
-const htmlDocs = withWebDocs(htmlCompletionSource, (o) => (o.type === 'type' ? htmlTagDoc(o.label) : o.type === 'property' ? htmlAttributeDoc(o.label) : null))
+let webBits = null
+const webParts = (w) => (webBits ||= {
+  cssDocs: withWebDocs(w.cssCompletionSource, (o) => (o.type === 'property' ? w.cssPropertyDoc(o.label) : o.type === 'function' || /\($/.test(o.label) ? w.cssFunctionDoc(o.label.replace(/\($/, '')) : null)),
+  htmlDocs: withWebDocs(w.htmlCompletionSource, (o) => (o.type === 'type' ? w.htmlTagDoc(o.label) : o.type === 'property' ? w.htmlAttributeDoc(o.label) : null)),
+})
 const preferDocumented = (a, b) => a.label.localeCompare(b.label) || (b.info ? 1 : 0) - (a.info ? 1 : 0)
 const completionFor = (lang, onTyping = true, autoImportSource = null, info = null) => autocompletion({
   activateOnTyping: onTyping,
@@ -358,6 +364,8 @@ async function kernelHover(code, pos, signature) {
 /** Hover docs: signature + description of the name under the mouse (lib/hoverDocs.js, lib/pythonDocs.js). */
 // CSS (also inside HTML <style>) and HTML: what the parse tree says is under the mouse
 function webHover(state, pos) {
+  const w = packs.web
+  if (!w) return null
   const tree = syntaxTree(state)
   for (const side of [1, -1]) {
     const node = tree.resolveInner(pos, side)
@@ -365,12 +373,12 @@ function webHover(state, pos) {
     const text = state.sliceDoc(node.from, node.to)
     const at = (d) => (d ? { ...d, from: node.from, to: node.to } : null)
     switch (node.name) {
-      case 'PropertyName': return at(cssPropertyDoc(text))
-      case 'Callee': return at(cssFunctionDoc(text))
-      case 'PseudoClassName': return at(cssPseudoDoc(text))
-      case 'AtKeyword': return at(cssAtRuleDoc(text))
-      case 'TagName': return at(htmlTagDoc(text))
-      case 'AttributeName': return at(htmlAttributeDoc(text))
+      case 'PropertyName': return at(w.cssPropertyDoc(text))
+      case 'Callee': return at(w.cssFunctionDoc(text))
+      case 'PseudoClassName': return at(w.cssPseudoDoc(text))
+      case 'AtKeyword': return at(w.cssAtRuleDoc(text))
+      case 'TagName': return at(w.htmlTagDoc(text))
+      case 'AttributeName': return at(w.htmlAttributeDoc(text))
       default:
     }
   }
@@ -380,7 +388,7 @@ function webHover(state, pos) {
 function sqlProblem(p) {
   let message = p.message
   const fn = /^function ([\w.]+)\(/.exec(message || '')
-  const known = fn && sqlFunctionDoc(fn[1].split('.').pop())
+  const known = fn && packs.sql?.sqlFunctionDoc(fn[1].split('.').pop())
   if (known) message += `\nExpected: ${known.code}`
   else if (p.hint) message += `\n${p.hint}`
   return { line: p.line, col: p.col, severity: 'error', message, source: 'PostgreSQL', code: p.code }
@@ -400,8 +408,8 @@ function makeHoverDocs(lang, info) {
     const code = view.state.doc.toString()
     const { files, signature } = info()
     let res
-    if (lang === 'sql') res = sqlHover(code, pos, info().schema)
-    else if (lang === 'bash' || lang === 'shell') res = bashHover(code, pos)
+    if (lang === 'sql') res = packs.sql?.sqlHover(code, pos, info().schema)
+    else if (lang === 'bash' || lang === 'shell') res = packs.bash?.bashHover(code, pos)
     else if (lang === 'css' || lang === 'html') res = webHover(view.state, pos)
     else if (il === 'python') {
       res = await withFullDoc(pythonLookup(code, pos, await loadPythonData(), files))      // the whole docstring
@@ -493,10 +501,11 @@ function languageFor(lang, schema) {
     case 'jsx': return [javascript({ jsx: true }), javascriptLanguage.data.of({ autocomplete: jsGlobals }), javascriptLanguage.data.of({ autocomplete: jsTypes }), javascriptLanguage.data.of({ autocomplete: jsKeywords }), javascriptLanguage.data.of({ autocomplete: jsOwnDocs }), builtinTypes('jsx', ['VariableName'])]
     case 'typescript': case 'ts': return [javascript({ typescript: true }), typescriptLanguage.data.of({ autocomplete: jsGlobals }), typescriptLanguage.data.of({ autocomplete: jsTypes }), typescriptLanguage.data.of({ autocomplete: jsKeywords }), typescriptLanguage.data.of({ autocomplete: jsOwnDocs }), builtinTypes('typescript', ['TypeName', 'VariableName'])]
     case 'tsx': return [javascript({ typescript: true, jsx: true }), typescriptLanguage.data.of({ autocomplete: jsGlobals }), typescriptLanguage.data.of({ autocomplete: jsTypes }), typescriptLanguage.data.of({ autocomplete: jsKeywords }), typescriptLanguage.data.of({ autocomplete: jsOwnDocs }), builtinTypes('tsx', ['TypeName', 'VariableName'])]
-    case 'sql': return [sql({ dialect: PostgreSQL, schema: schema || undefined, upperCaseKeywords: true }), builtinTypes('sql', ['Type', 'Keyword', 'Builtin', 'Identifier'])]
-    case 'bash': case 'shell': return StreamLanguage.define(shell)
-    case 'html': return [htmlLang({ autoCloseTags: true, matchClosingTags: true }), htmlLanguage.data.of({ autocomplete: htmlDocs }), cssLanguage.data.of({ autocomplete: cssDocs })]
-    case 'css': return [cssLang(), cssLanguage.data.of({ autocomplete: cssDocs })]
+    // SQL, Bash, HTML and CSS come from their packs (langPacks.js): plain text until the pack has loaded
+    case 'sql': { const s = packs.sql; return s ? [s.sql({ dialect: s.PostgreSQL, schema: schema || undefined, upperCaseKeywords: true }), builtinTypes('sql', ['Type', 'Keyword', 'Builtin', 'Identifier'])] : [] }
+    case 'bash': case 'shell': return packs.bash ? packs.bash.shellLanguage : []
+    case 'html': { const w = packs.web; return w ? [w.html({ autoCloseTags: true, matchClosingTags: true }), w.htmlLanguage.data.of({ autocomplete: webParts(w).htmlDocs }), w.cssLanguage.data.of({ autocomplete: webParts(w).cssDocs })] : [] }
+    case 'css': { const w = packs.web; return w ? [w.css(), w.cssLanguage.data.of({ autocomplete: webParts(w).cssDocs })] : [] }
     default: return []
   }
 }
@@ -729,7 +738,7 @@ function importedPythonFiles(code, files = [], current = '') {
   return out
 }
 
-export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema, tabSize = 4, placeholder, minHeight = 120, label = 'Code editor', keys, onFocus, lineNumbers: showLineNumbers = true, problems, check = 'auto', files, fileName, controller, statusBar: showStatus = true, onSave, complete, signature, lintContext, lintKey, checkSql }) {
+export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema, tabSize = 4, placeholder, minHeight = 120, label = 'Code editor', keys, onFocus, lineNumbers: showLineNumbers = true, problems, check = 'auto', files, fileName, controller, statusBar: showStatus = true, onSave, complete, signature, lintContext, lintKey, checkSql, packTick }) {
   const host = useRef(null)
   // which settings this editor follows: the side panel's, the Playground page's or the lessons' (lib/editorSettings.js)
   const [area, setArea] = useState('lessons')
@@ -809,8 +818,8 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
         list = treeSyntaxProblems(tree, state.doc)
         // wrong number of arguments: sum(2, 3, 2) → "Expected 2 arguments, but got 3." (errors in TS, warnings in JS)
         // CSS (and HTML <style>): unknown properties and invalid values, like VS Code
-        if ((l === 'css' || l === 'html') && tree.length >= state.doc.length) {
-          try { list = list.concat(cssProblems(state.doc, tree)) } catch { /* never block the other problems */ }
+        if ((l === 'css' || l === 'html') && packs.web && tree.length >= state.doc.length) {
+          try { list = list.concat(packs.web.cssProblems(state.doc, tree)) } catch { /* never block the other problems */ }
         }
         const il = IMPORT_LANG[l]
         if (il && tree.length >= state.doc.length) {
@@ -1017,12 +1026,12 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
     return () => { alive = false }
   }, [fontKey])
 
-  // language or SQL schema changed → reconfigure without losing the text or undo history
+  // language or SQL schema changed, or a language's pack arrived (packTick) → reconfigure without losing the text or undo history
   useEffect(() => {
     view.current?.dispatch({ effects: [langConf.current.reconfigure(languageFor(lang, schema)), ...langCompletionParts(),
       hoverConf.current.reconfigure(aidParts()), foldConf.current.reconfigure(foldParts(settings.folding !== false, lang)),
       bracketsConf.current.reconfigure(bracketParts(settings.closeBrackets, lang))] })
-  }, [lang, schema]) // eslint-disable-line react-hooks/exhaustive-deps -- the settings effect above handles `suggestions`
+  }, [lang, schema, packTick]) // eslint-disable-line react-hooks/exhaustive-deps -- the settings effect above handles `suggestions`
 
   useEffect(() => {
     view.current?.dispatch({ effects: gutterConf.current.reconfigure(gutterParts(showLineNumbers && settings.lineNumbers)) })
@@ -1040,7 +1049,7 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
     forceLinting(v)
   }, [problemsKey])
   // the language or the kind of check changed → check again
-  useEffect(() => { const v = view.current; if (v) { v.dispatch({ effects: recheck.of(null) }); forceLinting(v) } }, [lang, check])
+  useEffect(() => { const v = view.current; if (v) { v.dispatch({ effects: recheck.of(null) }); forceLinting(v) } }, [lang, check, packTick])
   // lintKey changes when what the problems depend on outside this editor changes (the notebook: a def in another cell)
   const firstKey = useRef(true)
   useEffect(() => {

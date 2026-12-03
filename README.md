@@ -76,6 +76,21 @@ Pass marks are configurable via env vars `QUIZ_PASS_MARK` / `PROJECT_PASS_MARK` 
   aren't imported (their codes are unique per server).
 - **Delete account:** password + typing `DELETE`; removes the account, progress, notes and certificates.
 - **Certificates:** links to every certificate you've earned.
+- **Confirm your email:** signing up sends a link (valid 3 days). Until you open it, a banner under the top bar
+  asks you to, with **Resend email** (3 emails an hour). Everything works meanwhile. Without SMTP the link is in
+  the server log (`docker compose logs backend | grep verify-email`). Accounts made before v1.0.105 count as
+  confirmed.
+
+## 🛡️ Admin page (avatar menu → Admin)
+
+Read-only: how many learners there are, sign-ups this week and month, who was active in the last 7 days
+(quizzes, projects, solved problems, focus time), how many confirmed their email, enrollments per course, the
+latest certificates, and a searchable, sortable list of every learner with their courses, quizzes, projects,
+certificates and last activity. **Reload course content** re-reads the course files after you edit them.
+
+Only accounts named in `ADMIN_EMAILS` (comma-separated, in `.env`) **with a confirmed email** see it. Nothing in
+the app can make someone an admin, and the API answers everyone else with 403. After changing `ADMIN_EMAILS`,
+restart the backend: `docker compose up -d backend`.
 
 ## 🎯 Goals & streaks (Dashboard)
 
@@ -1034,7 +1049,7 @@ backend/content/topics/<topic-slug>/
 ```
 
 With Docker the content folder is mounted read-only, so after editing YAML just call
-`POST /api/admin/reload-content` with a logged-in user's Bearer token (or restart the backend). Copy an existing module file as a template.
+`POST /api/admin/reload-content` with an admin's Bearer token — or **Reload course content** on the Admin page (or restart the backend). Copy an existing module file as a template.
 
 ### Lesson markdown widgets
 

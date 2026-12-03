@@ -57,6 +57,32 @@ def user_from_reset_token(token: str, db: Session) -> User | None:
     return user
 
 
+def create_verify_token(user: User) -> str:
+    """The link in the confirm-your-email message. It names the address, so it only ever confirms that one."""
+    expire = datetime.now(UTC) + timedelta(minutes=settings.verify_token_minutes)
+    return jwt.encode({"sub": str(user.id), "purpose": "verify", "em": user.email, "exp": expire},
+                      settings.jwt_secret, algorithm=settings.jwt_algorithm)
+
+
+def user_from_verify_token(token: str, db: Session) -> User | None:
+    try:
+        payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
+        if payload.get("purpose") != "verify":
+            return None
+        user = db.get(User, int(payload["sub"]))
+    except (jwt.PyJWTError, KeyError, ValueError):
+        return None
+    if user is None or payload.get("em") != user.email:
+        return None
+    return user
+
+
+def is_admin(user: User) -> bool:
+    """Admins are named in the server's ADMIN_EMAILS setting — never by anything the app itself can change —
+    and must have confirmed that email."""
+    return user.email_verified_at is not None and user.email.lower() in settings.admin_email_set
+
+
 def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
     unauthorized = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -73,4 +99,10 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
     user = db.get(User, user_id)
     if user is None or payload.get("fp") != password_fingerprint(user):
         raise unauthorized
+    return user
+
+
+def require_admin(user: User = Depends(get_current_user)) -> User:
+    if not is_admin(user):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only admins can do that")
     return user

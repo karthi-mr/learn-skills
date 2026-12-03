@@ -5,11 +5,7 @@
 import { highlightCode, classHighlighter } from '@lezer/highlight'
 import { pythonLanguage } from '@codemirror/lang-python'
 import { typescriptLanguage } from '@codemirror/lang-javascript'
-import { PostgreSQL } from '@codemirror/lang-sql'
-import { cssLanguage } from '@codemirror/lang-css'
-import { htmlLanguage } from '@codemirror/lang-html'
-import { StreamLanguage } from '@codemirror/language'
-import { shell } from '@codemirror/legacy-modes/mode/shell'
+import { packs } from './langPacks'
 import { inline, parseDocstring } from '../lib/docstring'
 import { parseSignature } from '../lib/signatureHelp'
 
@@ -43,14 +39,14 @@ function highlightInto(parent, code, language = pythonLanguage) {
   highlightCode(code, tree, classHighlighter, (text, cls) => parent.append(cls ? el('span', cls, text) : text), () => parent.append('\n'))
 }
 const pythonInto = (parent, code) => highlightInto(parent, code)
-let shellLanguage = null
-const OTHER = { sql: () => PostgreSQL.language, css: () => cssLanguage, html: () => htmlLanguage, bash: () => (shellLanguage ||= StreamLanguage.define(shell)) }
+// SQL, CSS, HTML and Bash examples are highlighted with the language's pack (langPacks.js) — plain text if it isn't loaded
+const OTHER = { sql: () => packs.sql?.PostgreSQL.language, css: () => packs.web?.cssLanguage, html: () => packs.web?.htmlLanguage, bash: () => packs.bash?.shellLanguage }
 
 function codeBlock(b) {
   const pre = el('pre', 'dv-code')
   if (b.lang === 'python') pythonInto(pre, b.text)
   else if (b.lang === 'js') highlightInto(pre, b.text, typescriptLanguage)      // JSDoc @example (TS parses plain JS too)
-  else if (OTHER[b.lang]) highlightInto(pre, b.text, OTHER[b.lang]())               // SQL, Bash, CSS, HTML examples
+  else if (OTHER[b.lang]?.()) highlightInto(pre, b.text, OTHER[b.lang]())             // SQL, Bash, CSS, HTML examples
   else if (b.lang === 'pycon') {
     // >>> / ... lines are code (highlighted, prompt dimmed); the rest is their output
     const lines = b.text.split('\n')

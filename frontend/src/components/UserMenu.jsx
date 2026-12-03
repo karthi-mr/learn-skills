@@ -2,7 +2,7 @@
 // keeps room for the navigation and search. Esc or a click outside closes it; ↑ / ↓ move between the items.
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { Award, LogOut, UserRound } from 'lucide-react'
+import { Award, LogOut, ShieldCheck, UserRound } from 'lucide-react'
 import ThemeSwitch from './ThemeSwitch'
 
 export default function UserMenu({ user, onLogout }) {
@@ -41,6 +41,7 @@ export default function UserMenu({ user, onLogout }) {
           </div>
           <Link to="/account" role="menuitem" className="um-item" onClick={() => setOpen(false)}><UserRound size={15} /> Account settings</Link>
           <Link to="/account#certificates" role="menuitem" className="um-item" onClick={() => setOpen(false)}><Award size={15} /> Certificates</Link>
+          {user?.is_admin && <Link to="/admin" role="menuitem" className="um-item" onClick={() => setOpen(false)}><ShieldCheck size={15} /> Admin</Link>}
           <div className="um-theme"><span className="muted small">Theme</span><ThemeSwitch /></div>
           <button type="button" role="menuitem" className="um-item um-logout" onClick={() => { setOpen(false); onLogout() }}><LogOut size={15} /> Log out</button>
         </div>

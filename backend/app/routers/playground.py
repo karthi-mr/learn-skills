@@ -50,7 +50,7 @@ RUN_LIMIT_MESSAGE = f"You've run code {RUNS_PER_MINUTE} times in the last minute
 def playground(body: PlaygroundIn, user: CurrentUser) -> dict[str, Any]:
     limiter.hit(f"run:{user.id}", RUNS_PER_MINUTE, 60, RUN_LIMIT_MESSAGE)
     if not body.path.startswith("/"):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Path must start with /")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Path must start with /")
     req: dict[str, Any] = {"method": body.method, "path": body.path}
     if body.json_body is not None:
         req["json"] = body.json_body
@@ -74,7 +74,7 @@ class PythonRunIn(BaseModel):
 
 
 def _bad_file(e: ProjectFileError) -> HTTPException:
-    return HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e))
+    return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e))
 
 
 @router.post("/playground/python")
@@ -103,7 +103,7 @@ def format_document(body: FormatIn, user: CurrentUser) -> dict[str, Any]:
     try:
         return {"code": format_code(body.lang, body.code, body.indent)}
     except FormatError as e:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e)) from e
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from e
 
 
 class LintIn(BaseModel):
@@ -175,7 +175,7 @@ def git_playground(body: GitRunIn, user: CurrentUser) -> dict[str, Any]:
             raise gitbox.GitBoxError("A check is too long.")
         return gitbox.run(body.command, body.state, body.scenario, write, body.setup, body.checks)
     except gitbox.GitBoxError as e:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e)) from e
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from e
 
 
 class ShareIn(BaseModel):
@@ -191,7 +191,7 @@ def share_playground(body: ShareIn, db: DB, user: CurrentUser) -> dict[str, Any]
     try:
         return playground_shares.create(db, user, body.kind, body.title, body.payload)
     except playground_shares.ShareError as e:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e)) from e
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from e
 
 
 @router.get("/playground/shares/{share_id}")
@@ -222,7 +222,7 @@ class SavedNotebookIn(BaseModel):
 
 
 def _notebook_error(e: saved_notebooks.NotebookError) -> HTTPException:
-    return HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e))
+    return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e))
 
 
 @router.get("/playground/notebooks")
@@ -288,7 +288,7 @@ class SnippetIn(BaseModel):
 
 
 def _snippet_error(e: snippets.SnippetError) -> HTTPException:
-    return HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e))
+    return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e))
 
 
 @router.get("/playground/snippets")
@@ -356,7 +356,7 @@ def notebook_playground(body: ScratchNotebookIn, user: CurrentUser) -> dict[str,
     Jupyter. The sample datasets are available as data/*.csv; charts come back as PNG images."""
     limiter.hit(f"notebook:{user.id}", 40, 60, "You've run notebook cells 40 times in the last minute")
     if sum(len(c.code) for c in body.cells) > 100_000:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "The notebook is too large to run (100 000 characters max).")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "The notebook is too large to run (100 000 characters max).")
     cells = []
     for c in body.cells:
         cells.append({"id": c.id, "code": c.code, "check": None})
@@ -405,12 +405,12 @@ def kernel_run(body: KernelRunIn, user: CurrentUser) -> dict[str, Any]:
     first run, or it was closed while idle — the `setup` cells (those above) are replayed first, quietly."""
     limiter.hit(f"notebook:{user.id}", 40, 60, "You've run notebook cells 40 times in the last minute")
     if sum(len(c.code) for c in [*body.setup, *body.cells]) > 100_000:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "The notebook is too large to run (100 000 characters max).")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "The notebook is too large to run (100 000 characters max).")
     files = None
     if body.files is not None:
         files = [f.model_dump() for f in body.files]
         if sum(len(f["content"] or "") for f in files) > nb_kernel_mod.MAX_SYNC_BYTES:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "The notebook's files are too large to run (1.5 MB in all) — delete a big one.")
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "The notebook's files are too large to run (1.5 MB in all) — delete a big one.")
     try:
         return nb_kernels.run(user.id, body.nb, body.kernel_id, [c.model_dump() for c in body.setup], [c.model_dump() for c in body.cells],
                               files, [d[:200] for d in body.dirs], replay=body.replay)

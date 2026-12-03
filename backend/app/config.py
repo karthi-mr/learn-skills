@@ -58,6 +58,15 @@ class Settings(BaseSettings):
     smtp_password: str | None = None
     smtp_from: str = "SkillForge <no-reply@localhost>"
     smtp_starttls: bool = True
+    # Confirm-your-email links (sent on sign-up, and again from the banner): how long they work, how many per hour
+    verify_token_minutes: int = 3 * 24 * 60
+    verification_emails_per_account: int = 3
+    # Who can open the Admin page (comma-separated emails; the account's email must be confirmed). Empty = nobody.
+    admin_emails: str = ""
+
+    @property
+    def admin_email_set(self) -> set[str]:
+        return {e.strip().lower() for e in self.admin_emails.split(",") if e.strip()}
 
 
 @lru_cache

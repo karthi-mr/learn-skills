@@ -187,7 +187,7 @@ def timing(token: str) -> tuple[bool, int, int | None]:
 
 def read_token(token: str | None, user_id: int, kind: str, topic: Topic, scope: str) -> list[Ref]:
     if not token:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Missing `attempt` — load the quiz again.")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Missing `attempt` — load the quiz again.")
     try:
         data = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
     except jwt.PyJWTError:
@@ -207,7 +207,7 @@ def grade(topic: Topic, refs: list[Ref], answers: list[int | None], with_source:
           with_context: bool = False) -> tuple[int, list[dict], list[dict]]:
     """Score answers given in SHOWN positions. Returns (score, review in shown order, answers in original positions)."""
     if len(answers) != len(refs):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Expected {len(refs)} answers")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"Expected {len(refs)} answers")
     score, review, original = 0, [], []
     for ref, chosen in zip(refs, answers):
         q = _question(topic, ref)

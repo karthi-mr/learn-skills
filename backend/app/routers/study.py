@@ -41,7 +41,7 @@ class ProblemToggle(BaseModel):
 @router.put("/problems/{slug}")
 def set_problem(slug: str, body: ProblemToggle, db: DB, user: CurrentUser) -> dict[str, Any]:
     if not slug or len(slug) > 200:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Invalid problem slug")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Invalid problem slug")
     row = db.scalar(select(ProblemProgress).where(ProblemProgress.user_id == user.id, ProblemProgress.slug == slug))
     if body.done and row is None:
         db.add(ProblemProgress(user_id=user.id, slug=slug))
@@ -300,7 +300,7 @@ def preview_plan(body: PlanPreviewIn, db: DB, user: CurrentUser, tz_offset: TzOf
     try:
         return planner.preview(db, user, _topic(body.topic), body.target_date, planner.parse_days(body.study_days), tz_offset)
     except planner.PlanError as e:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e)) from e
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from e
 
 
 @router.put("/me/plans/{topic_slug}")
@@ -311,7 +311,7 @@ def save_plan(topic_slug: str, body: PlanIn, db: DB, user: CurrentUser, tz_offse
     try:
         return planner.save(db, user, _topic(topic_slug), body.target_date, planner.parse_days(body.study_days), tz_offset)
     except planner.PlanError as e:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e)) from e
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from e
 
 
 @router.delete("/me/plans/{topic_slug}", status_code=status.HTTP_204_NO_CONTENT)

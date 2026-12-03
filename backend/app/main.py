@@ -1,9 +1,8 @@
 import logging
 import secrets
 from contextlib import asynccontextmanager
-from typing import Annotated
 
-from fastapi import Depends, FastAPI
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from . import models  # noqa: F401  (register tables)
@@ -13,9 +12,7 @@ from .db import engine, wait_for_db
 from .grader.kernel import kernels as nb_kernels
 from .grader.service import sandbox_self_check
 from .migrate import run_migrations
-from .models import User
-from .routers import auth, learn, playground, projects, study
-from .security import get_current_user
+from .routers import admin, auth, learn, playground, projects, study
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("skillforge")
@@ -55,7 +52,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=f"{settings.app_name} API",
-    version="1.0.104",
+    version="1.0.105",
     lifespan=lifespan,
     docs_url="/api/docs",
     redoc_url="/api/redoc",
@@ -73,6 +70,7 @@ app.include_router(learn.router)
 app.include_router(projects.router)
 app.include_router(playground.router)
 app.include_router(study.router)
+app.include_router(admin.router)
 
 
 @app.get("/api/health", tags=["meta"])
@@ -80,8 +78,3 @@ def health():
     return {"status": "ok", "topics": len(registry.topics)}
 
 
-@app.post("/api/admin/reload-content", tags=["meta"])
-def reload_content(user: Annotated[User, Depends(get_current_user)]):
-    """Re-read topic YAML from disk (handy while authoring new topics)."""
-    registry.load(settings.content_dir, settings.project_pass_mark)
-    return {"topics": list(registry.topics)}

@@ -12,8 +12,7 @@ import { renderDoc, renderParamDoc, renderSignature } from './docView'
 import { jsHover, pythonDefinition } from '../lib/hoverDocs'
 import { loadData as loadPythonData } from '../lib/pythonComplete'
 import { pythonLookup, withFullDoc } from '../lib/pythonDocs'
-import { sqlFunctionDoc } from '../lib/sqlDocs'
-import { cssFunctionDoc } from '../lib/webDocs'
+import { packs } from './langPacks'
 
 const setSig = StateEffect.define()
 
@@ -64,7 +63,7 @@ async function resolve(lang, code, call, info) {
     let from = call.calleeFrom
     if (lang === 'css') while (from > 0 && /[\w-]/.test(code[from - 1])) from--
     const name = code.slice(from, call.calleeTo)
-    const d = lang === 'sql' ? sqlFunctionDoc(name) : cssFunctionDoc(name)
+    const d = lang === 'sql' ? packs.sql?.sqlFunctionDoc(name) : packs.web?.cssFunctionDoc(name)     // from the loaded pack (langPacks.js)
     return d && parseSignature(d.code) ? { label: d.code, doc: d.doc, method: false } : null
   }
   if (lang === 'python') {
