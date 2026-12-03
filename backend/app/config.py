@@ -61,6 +61,10 @@ class Settings(BaseSettings):
     # Confirm-your-email links (sent on sign-up, and again from the banner): how long they work, how many per hour
     verify_token_minutes: int = 3 * 24 * 60
     verification_emails_per_account: int = 3
+    # Razorpay (course payments). Without the keys, paying is off — XP and coupons still unlock courses.
+    razorpay_key_id: str | None = None
+    razorpay_key_secret: str | None = None
+    razorpay_webhook_secret: str | None = None
     # Who can open the Admin page (comma-separated emails; the account's email must be confirmed). Empty = nobody.
     admin_emails: str = ""
 

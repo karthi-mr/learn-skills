@@ -3,6 +3,7 @@ import { Link } from 'react-router'
 import { ArrowRight, Eye, EyeOff, Pin, PinOff, CheckCircle2 } from 'lucide-react'
 import { api } from '../api'
 import { Bar, Icon, ProgressRing } from './ui'
+import { PriceChip, bestOffer, useOffers } from './UnlockDialog'
 
 // Pinned topics first (oldest pin first), then the rest in their normal course order.
 export function sortTopics(list) {
@@ -58,6 +59,8 @@ export function useTopicViewModes(setTopics) {
 }
 
 export default function TopicCard({ topic: t, onTogglePin, onToggleView, compact = false }) {
+  const offers = useOffers()
+  const locked = t.access && !t.access.unlocked && !t.access.free
   return (
     <Link to={`/learn/${t.slug}`} className={`topic-card card ${t.pinned ? 'is-pinned' : ''} ${compact ? 'compact' : ''}`} style={{ '--g1': t.gradient[0], '--g2': t.gradient[1] }}>
       <div className="topic-glow" />
@@ -101,6 +104,7 @@ export default function TopicCard({ topic: t, onTogglePin, onToggleView, compact
       <div className="tag-row">{(compact ? t.tags.slice(0, 5) : t.tags).map((tag) => <span key={tag} className="tag">{tag}</span>)}</div>
       <div className="topic-meta">
         <span>{t.modules_total} modules</span><span>·</span><span>{t.sections_total} sections</span><span>·</span><span>{t.level}</span>
+        {locked && <PriceChip access={t.access} compact offer={bestOffer(offers, t.slug, t.access.price_paise)} />}
       </div>
       <Bar percent={t.percent} color={`linear-gradient(90deg, ${t.gradient[0]}, ${t.gradient[1]})`} />
       <div className="topic-cta">

@@ -1,6 +1,6 @@
 from datetime import UTC, date, datetime
 
-from sqlalchemy import JSON, Date, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Date, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -22,6 +22,9 @@ class User(Base):
     weekly_goal: Mapped[int] = mapped_column(Integer, default=3, server_default="3")     # lessons mastered per week
     # set when the learner opens the link in their confirmation email (accounts from before this existed count as confirmed)
     email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # XP that arrived with "Import a data file" (scores from another install can't be checked): it counts toward
+    # the level but can't be spent on courses (app/pricing.py xp_balance)
+    xp_imported: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
     quiz_attempts: Mapped[list["QuizAttempt"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     submissions: Mapped[list["ProjectSubmission"]] = relationship(back_populates="user", cascade="all, delete-orphan")
@@ -253,4 +256,85 @@ class PlaygroundNotebook(Base):
     # the files of its working folder: {"files": [{path, content, encoding}], "dirs": [...]} (None: none yet)
     files: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ---------------------------------------------------------------- pricing (app/pricing.py)
+class CourseUnlock(Base):
+    """Paid-for access to a whole course. Module 1 of every course is a free preview; the rest opens once the
+    course is unlocked — by paying, with XP, with a 100% coupon, by an admin, or (for learners who were enrolled
+    before prices existed) automatically. Leaving a course keeps its unlock."""
+
+    __tablename__ = "course_unlocks"
+    __table_args__ = (UniqueConstraint("user_id", "topic_slug", name="uq_course_unlock"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    topic_slug: Mapped[str] = mapped_column(String(100))
+    method: Mapped[str] = mapped_column(String(20))              # paid · xp · coupon · admin · legacy
+    amount_paise: Mapped[int] = mapped_column(Integer, default=0)
+    xp_spent: Mapped[int] = mapped_column(Integer, default=0)
+    order_id: Mapped[int | None] = mapped_column(ForeignKey("payment_orders.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PaymentOrder(Base):
+    """One Razorpay order. Kept when the account is deleted (user_id → NULL): sales records must be kept."""
+
+    __tablename__ = "payment_orders"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    email: Mapped[str] = mapped_column(String(255))               # the buyer's email when they paid (receipts)
+    topic_slug: Mapped[str] = mapped_column(String(100))
+    list_price_paise: Mapped[int] = mapped_column(Integer)
+    discount_paise: Mapped[int] = mapped_column(Integer, default=0)
+    amount_paise: Mapped[int] = mapped_column(Integer)
+    coupon_id: Mapped[int | None] = mapped_column(ForeignKey("coupons.id", ondelete="SET NULL"), nullable=True)
+    razorpay_order_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    razorpay_payment_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="created")       # created · paid
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Coupon(Base):
+    """A discount code made by an admin: a percentage or a flat amount off one course (topic_slug) or every course
+    (NULL). Optional expiry and total uses; each learner can use a code once. Discounts apply to rupee prices."""
+
+    __tablename__ = "coupons"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(20), unique=True, index=True)       # upper case
+    percent_off: Mapped[int | None] = mapped_column(Integer, nullable=True)       # 1–100
+    amount_off_paise: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    topic_slug: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    max_uses: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    featured: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())   # shown on course cards
+    note: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CouponRedemption(Base):
+    __tablename__ = "coupon_redemptions"
+    __table_args__ = (UniqueConstraint("coupon_id", "user_id", name="uq_coupon_user"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    coupon_id: Mapped[int] = mapped_column(ForeignKey("coupons.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    topic_slug: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CoursePrice(Base):
+    """An admin's price for a course, replacing the default in app/pricing.py. 0 rupees = free for everyone;
+    xp_cost 0 = it can't be unlocked with XP."""
+
+    __tablename__ = "course_prices"
+
+    topic_slug: Mapped[str] = mapped_column(String(100), primary_key=True)
+    price_paise: Mapped[int] = mapped_column(Integer)
+    xp_cost: Mapped[int] = mapped_column(Integer)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

@@ -1,0 +1,230 @@
+"""Unlocking courses: see the price (with a coupon), unlock with XP, pay with Razorpay, and your purchases.
+The rules (prices, XP balance, coupons, module 1 free) are in app/pricing.py; Razorpay is in app/payments.py."""
+
+import json
+import logging
+from datetime import UTC, datetime
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from .. import payments, pricing
+from ..config import get_settings
+from ..content.loader import registry
+from ..db import get_db
+from ..models import CourseUnlock, Enrollment, PaymentOrder, User
+from ..ratelimit import limiter
+from ..security import get_current_user
+
+router = APIRouter(prefix="/api", tags=["pricing"])
+log = logging.getLogger("skillforge.shop")
+DB = Annotated[Session, Depends(get_db)]
+CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+def _topic(slug: str):
+    topic = registry.topic(slug)
+    if topic is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Course not found")
+    return topic
+
+
+def _unlock_row(db: Session, user: User, slug: str) -> CourseUnlock | None:
+    return db.scalar(select(CourseUnlock).where(CourseUnlock.user_id == user.id, CourseUnlock.topic_slug == slug))
+
+
+def receipt_no(order: PaymentOrder) -> str:
+    return f"SF-{order.created_at:%Y%m}-{order.id:05d}"
+
+
+@router.get("/topics/{topic_slug}/access")
+def course_access(topic_slug: str, db: DB, user: CurrentUser,
+                  coupon: Annotated[str, Query(max_length=40)] = "") -> dict[str, Any]:
+    """What unlocking this course costs you now: price, XP, your XP balance, and a coupon's effect."""
+    topic = _topic(topic_slug)
+    price = pricing.price_of(db, topic_slug)
+    row = _unlock_row(db, user, topic_slug)
+    out: dict[str, Any] = {
+        "slug": topic_slug, "title": topic.title, "preview_module": topic.modules[0].slug if topic.modules else None,
+        "unlocked": row is not None or price.free, "method": row.method if row else ("free" if price.free else None),
+        "free": price.free, "price_paise": price.price_paise, "xp_cost": price.xp_cost,
+        "xp_balance": pricing.xp_balance(db, user), "payments_enabled": payments.enabled(),
+        "coupon": None, "final_paise": price.price_paise,
+    }
+    if coupon.strip():
+        limiter.hit(f"coupon-check:{user.id}", 30, 600, "You've tried 30 coupon codes in 10 minutes")
+        try:
+            c = pricing.find_coupon(db, user, coupon, topic_slug)
+            off = pricing.discount_paise(c, price.price_paise)
+            out["coupon"] = {"code": c.code, "valid": True, "discount_paise": off, "message": pricing.describe_coupon(c)}
+            out["final_paise"] = price.price_paise - off
+        except HTTPException as exc:
+            out["coupon"] = {"code": pricing.normalize_code(coupon), "valid": False, "discount_paise": 0, "message": exc.detail}
+    return out
+
+
+@router.post("/topics/{topic_slug}/unlock/xp")
+def unlock_with_xp(topic_slug: str, db: DB, user: CurrentUser) -> dict[str, Any]:
+    topic = _topic(topic_slug)
+    pricing.lock_user(db, user)
+    price = pricing.price_of(db, topic_slug)
+    if price.free or _unlock_row(db, user, topic_slug):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{topic.title} is already open to you.")
+    if not price.xp_cost:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{topic.title} can't be unlocked with XP.")
+    balance = pricing.xp_balance(db, user)
+    if balance < price.xp_cost:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            f"You need {price.xp_cost - balance:,} more XP to unlock {topic.title} "
+                            f"(you have {balance:,} of {price.xp_cost:,}).")
+    pricing.grant(db, user.id, topic_slug, "xp", xp_spent=price.xp_cost)
+    db.commit()
+    return {"slug": topic_slug, "unlocked": True, "method": "xp", "xp_balance": balance - price.xp_cost}
+
+
+class CheckoutIn(BaseModel):
+    coupon: str = Field(default="", max_length=40)
+
+
+@router.post("/topics/{topic_slug}/checkout")
+def checkout(topic_slug: str, body: CheckoutIn, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Start paying for a course. A coupon that covers the whole price unlocks it straight away; otherwise this
+    returns a Razorpay order for the browser's Checkout."""
+    topic = _topic(topic_slug)
+    limiter.hit(f"checkout:{user.id}", 20, 3600, "You've started 20 payments in the last hour")
+    pricing.lock_user(db, user)
+    price = pricing.price_of(db, topic_slug)
+    if price.free or _unlock_row(db, user, topic_slug):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{topic.title} is already open to you.")
+    coupon = pricing.find_coupon(db, user, body.coupon, topic_slug, lock=True) if body.coupon.strip() else None
+    off = pricing.discount_paise(coupon, price.price_paise) if coupon else 0
+    amount = price.price_paise - off
+    if amount <= 0:                                       # a 100% coupon: no payment needed
+        pricing.grant(db, user.id, topic_slug, "coupon")
+        pricing.redeem(db, coupon.id, user.id, topic_slug)
+        db.commit()
+        return {"unlocked": True, "method": "coupon"}
+    receipt = f"sf-{user.id}-{int(datetime.now(UTC).timestamp())}"
+    order_id = payments.create_order(amount, receipt, {"course": topic_slug, "user_id": str(user.id)})
+    order = PaymentOrder(user_id=user.id, email=user.email, topic_slug=topic_slug, list_price_paise=price.price_paise,
+                         discount_paise=off, amount_paise=amount, coupon_id=coupon.id if coupon else None,
+                         razorpay_order_id=order_id)
+    db.add(order)
+    db.commit()
+    return {
+        "unlocked": False,
+        "order": {
+            "key": get_settings().razorpay_key_id, "order_id": order_id, "amount": amount, "currency": "INR",
+            "name": "SkillForge", "description": f"{topic.title} — full course",
+            "prefill": {"name": user.name, "email": user.email},
+        },
+    }
+
+
+def complete_order(db: Session, order: PaymentOrder, payment_id: str) -> None:
+    """Mark a Razorpay order paid and unlock its course. Safe to call twice (browser + webhook)."""
+    if order.status != "paid":
+        order.status, order.paid_at, order.razorpay_payment_id = "paid", datetime.now(UTC), payment_id
+    if order.user_id is not None:
+        pricing.grant(db, order.user_id, order.topic_slug, "paid", amount_paise=order.amount_paise, order_id=order.id)
+        if order.coupon_id:
+            pricing.redeem(db, order.coupon_id, order.user_id, order.topic_slug)
+    db.commit()
+
+
+class VerifyIn(BaseModel):
+    razorpay_order_id: str = Field(max_length=64)
+    razorpay_payment_id: str = Field(max_length=64)
+    razorpay_signature: str = Field(max_length=256)
+
+
+@router.post("/payments/verify")
+def verify_payment(body: VerifyIn, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Razorpay Checkout says the payment went through — check its signature, then unlock."""
+    order = db.scalar(select(PaymentOrder).where(PaymentOrder.razorpay_order_id == body.razorpay_order_id,
+                                                 PaymentOrder.user_id == user.id))
+    if order is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "We couldn't find that payment.")
+    if not payments.payment_signature_ok(body.razorpay_order_id, body.razorpay_payment_id, body.razorpay_signature):
+        log.warning("Bad Razorpay signature for order %s (user %s)", order.id, user.id)
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            "We couldn't verify this payment. If money left your account, it will be matched "
+                            "automatically within a few minutes — or contact us with your payment ID.")
+    complete_order(db, order, body.razorpay_payment_id)
+    topic = registry.topic(order.topic_slug)
+    return {"unlocked": True, "slug": order.topic_slug, "title": topic.title if topic else order.topic_slug,
+            "receipt": receipt_no(order)}
+
+
+@router.post("/payments/razorpay/webhook", include_in_schema=False)
+async def razorpay_webhook(request: Request, db: DB) -> dict[str, Any]:
+    """Razorpay calls this when a payment is captured — unlocks the course even if the browser closed first."""
+    body = await request.body()
+    if not payments.webhook_signature_ok(body, request.headers.get("X-Razorpay-Signature", "")):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Bad signature")
+    try:
+        event = json.loads(body)
+        payload = event.get("payload", {})
+        payment = (payload.get("payment") or {}).get("entity") or {}
+        order_id = ((payload.get("order") or {}).get("entity") or {}).get("id") or payment.get("order_id")
+    except (ValueError, AttributeError):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Bad payload") from None
+    if event.get("event") not in ("order.paid", "payment.captured") or not order_id:
+        return {"ok": True, "ignored": True}
+    order = db.scalar(select(PaymentOrder).where(PaymentOrder.razorpay_order_id == order_id))
+    if order is None:
+        log.warning("Webhook for unknown Razorpay order %s", order_id)
+        return {"ok": True, "ignored": True}
+    if payment.get("amount") is not None and int(payment["amount"]) != order.amount_paise:
+        log.error("Webhook amount %s doesn't match order %s (%s)", payment.get("amount"), order.id, order.amount_paise)
+        return {"ok": True, "ignored": True}
+    complete_order(db, order, payment.get("id") or order.razorpay_payment_id or "")
+    return {"ok": True}
+
+
+@router.get("/me/offers")
+def my_offers(db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Offers to show the learner (featured coupons they can still use) and the course their XP is closest to
+    unlocking — enrolled courses first."""
+    prices = pricing.all_prices(db)
+    unlocked = pricing.unlocked_topics(db, user, prices)
+    offers = []
+    for c in pricing.featured_offers(db, user):
+        offers.append({"code": c.code, "label": pricing.describe_coupon(c), "topic_slug": c.topic_slug,
+                       "percent_off": c.percent_off, "amount_off_paise": c.amount_off_paise,
+                       "valid_until": c.valid_until.isoformat() if c.valid_until else None})
+    balance = pricing.xp_balance(db, user)
+    enrolled = set(db.scalars(select(Enrollment.topic_slug).where(Enrollment.user_id == user.id)))
+    order = {slug: i for i, slug in enumerate(registry.topics)}
+    candidates = [(slug, p) for slug, p in prices.items() if slug not in unlocked and p.xp_cost > 0]
+    candidates.sort(key=lambda sp: (sp[0] not in enrolled, max(0, sp[1].xp_cost - balance), order[sp[0]]))
+    nxt = None
+    if candidates:
+        slug, p = candidates[0]
+        nxt = {"slug": slug, "title": registry.topic(slug).title, "xp_cost": p.xp_cost, "xp_needed": max(0, p.xp_cost - balance),
+               "enrolled": slug in enrolled, "price_paise": p.price_paise}
+    affordable = sum(1 for _, p in candidates if p.xp_cost <= balance)
+    return {"offers": offers, "xp_balance": balance, "next_xp_unlock": nxt, "xp_affordable": affordable}
+
+
+@router.get("/me/purchases")
+def my_purchases(db: DB, user: CurrentUser) -> list[dict[str, Any]]:
+    """Every course you've unlocked and how — with receipts for the ones you paid for."""
+    rows = db.execute(
+        select(CourseUnlock, PaymentOrder).outerjoin(PaymentOrder, PaymentOrder.id == CourseUnlock.order_id)
+        .where(CourseUnlock.user_id == user.id).order_by(CourseUnlock.created_at.desc())
+    ).all()
+    out = []
+    for u, o in rows:
+        topic = registry.topic(u.topic_slug)
+        out.append({
+            "slug": u.topic_slug, "title": topic.title if topic else u.topic_slug, "method": u.method,
+            "method_label": pricing.METHOD_LABEL.get(u.method, u.method), "at": u.created_at.isoformat(),
+            "amount_paise": u.amount_paise, "xp_spent": u.xp_spent,
+            "receipt": receipt_no(o) if o else None, "payment_id": o.razorpay_payment_id if o else None,
+            "list_price_paise": o.list_price_paise if o else None, "discount_paise": o.discount_paise if o else None,
+        })
+    return out

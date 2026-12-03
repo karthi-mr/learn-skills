@@ -3,6 +3,7 @@ import { motion } from 'framer-motion'
 import { Link, useLocation } from 'react-router'
 import confetti from 'canvas-confetti'
 import { api } from '../api'
+import UnlockDialog from './UnlockDialog'
 import { Atom, Binary, BookOpen, Compass, Terminal, Brain, ChevronRight, Cloud, Code2, Database, FlaskConical, Gauge, Layers, Lock, Rocket, Server, ShieldCheck, Trophy, Zap, AlertTriangle, Table2, BarChart3, Filter, Sigma, Search, Users, Wand2, LayoutDashboard, Shield, Network, KeyRound, Siren, Globe, Flame, Target, GraduationCap, Timer, Award, Palette, LayoutGrid, Image as ImageIcon, TextCursorInput, Type as TypeIcon, Smartphone, Sparkles, Accessibility, FileCode2, Columns3, Box, Heading1, MapPinOff, RotateCw, Braces, Repeat, SquareFunction, List, Boxes, Bug, Clock, Package, MousePointerClick, Puzzle } from 'lucide-react'
 
 const ICONS = {
@@ -97,6 +98,7 @@ export function Loader({ variant = 'page' }) {
 export function ErrorState({ error, back }) {
   if (error?.status === 404) return <NotFound message={error.message} />
   if (error?.status === 403 && /^Enroll in /.test(error?.message || '')) return <EnrollPrompt message={error.message} />
+  if (error?.status === 402) return <PaywallPrompt message={error.message} />
   const locked = error?.status === 403
   return (
     <Page>
@@ -109,6 +111,28 @@ export function ErrorState({ error, back }) {
           {!locked && <button type="button" className="btn btn-ghost" onClick={() => window.location.reload()}><RotateCw size={15} /> Try again</button>}
         </div>
       </div>
+    </Page>
+  )
+}
+
+/** Past module 1 of a course that isn't unlocked yet: unlock it right here (pay, XP or coupon) and carry on. */
+function PaywallPrompt({ message }) {
+  const { pathname } = useLocation()
+  const topic = pathname.split('/')[2]
+  const [open, setOpen] = useState(false)
+  const [unlocked, setUnlocked] = useState(false)
+  return (
+    <Page>
+      <div className="card empty-state">
+        <div className="empty-icon locked"><Lock size={34} /></div>
+        <h2>Unlock the full course</h2>
+        <p className="muted">{message}</p>
+        <div className="row gap-sm wrap empty-actions">
+          <button type="button" className="btn btn-primary" onClick={() => setOpen(true)}><Lock size={16} /> Unlock the course</button>
+          <Link className="btn btn-ghost" to={`/learn/${topic}`}>See the course page</Link>
+        </div>
+      </div>
+      {open && <UnlockDialog topic={topic} onClose={() => { setOpen(false); if (unlocked) window.location.reload() }} onUnlocked={() => setUnlocked(true)} />}
     </Page>
   )
 }

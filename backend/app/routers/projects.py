@@ -173,7 +173,7 @@ def grade_web(project: Any, body: WebSubmitIn) -> dict[str, Any]:
 def submit_web(topic_slug: str, module_slug: str, body: WebSubmitIn, db: DB, user: CurrentUser) -> dict[str, Any]:
     """Save an HTML & CSS skills test: the browser runs each task's checks against the learner's page (real layout and
     computed styles need a browser) and sends the answers with the results; the score is worked out here."""
-    _block_if_viewing(db, user, topic_slug)
+    _block_if_viewing(db, user, topic_slug, module_slug)
     topic = _topic(topic_slug)
     module = _project_module(topic, module_slug)
     if not module.project.web:
@@ -214,7 +214,7 @@ def run_notebook(topic_slug: str, module_slug: str, body: NotebookIn, db: DB, us
 @router.post("/topics/{topic_slug}/modules/{module_slug}/project/notebook/submit")
 def submit_notebook(topic_slug: str, module_slug: str, body: NotebookIn, db: DB, user: CurrentUser) -> dict[str, Any]:
     """Run the whole notebook, score the tasks and save the result as a project submission."""
-    _block_if_viewing(db, user, topic_slug)
+    _block_if_viewing(db, user, topic_slug, module_slug)
     topic, module, mp = _notebook_project(db, user, topic_slug, module_slug, body)
     result = nb_runner.grade_notebook(module.project, body.answers)
     task_ids = {c["id"] for c in module.project.criteria}
@@ -284,7 +284,7 @@ def check_project_code(topic_slug: str, module_slug: str, body: CodeFilesIn, db:
 @router.post("/topics/{topic_slug}/modules/{module_slug}/project/submit-code")
 def submit_project_code(topic_slug: str, module_slug: str, body: CodeFilesIn, db: DB, user: CurrentUser) -> dict[str, Any]:
     """Submit code written (or pasted) in the browser editor — graded and saved exactly like an uploaded file."""
-    _block_if_viewing(db, user, topic_slug)
+    _block_if_viewing(db, user, topic_slug, module_slug)
     limiter.hit(f"project-submit:{user.id}", 30, 600, "You've submitted this project 30 times in 10 minutes")
     topic, module, mp, result = _grade_editor(topic_slug, module_slug, body, db, user)
     return _save_submission(db, user, topic, module, mp, "editor", result)
@@ -292,7 +292,7 @@ def submit_project_code(topic_slug: str, module_slug: str, body: CodeFilesIn, db
 
 @router.post("/topics/{topic_slug}/modules/{module_slug}/project/submit")
 def submit_project(topic_slug: str, module_slug: str, db: DB, user: CurrentUser, file: Annotated[UploadFile, File()]) -> dict[str, Any]:
-    _block_if_viewing(db, user, topic_slug)
+    _block_if_viewing(db, user, topic_slug, module_slug)
     limiter.hit(f"project-submit:{user.id}", 30, 600, "You've submitted this project 30 times in 10 minutes")
     topic = _topic(topic_slug)
     module = _project_module(topic, module_slug)
@@ -340,7 +340,7 @@ def _save_submission(db: Session, user: User, topic: Topic, module: Module, mp: 
 def skip_project(topic_slug: str, module_slug: str, db: DB, user: CurrentUser) -> dict[str, Any]:
     """Do this module's project later: once every quiz is passed, the next module unlocks without it.
     The project stays open — passing it later completes the module and clears the deferral."""
-    _block_if_viewing(db, user, topic_slug)
+    _block_if_viewing(db, user, topic_slug, module_slug)
     topic = _topic(topic_slug)
     module = _project_module(topic, module_slug)
     mp = _module_progress(topic_progress(db, user, topic), module_slug)

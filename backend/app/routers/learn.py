@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import attempts
+from .. import attempts, pricing
 from ..attempts import EXAM_PASS_MARK, EXAM_SECONDS_PER_QUESTION, EXAM_SLUG, TEST_SLUG
 from ..config import get_settings
 from ..content.loader import Module, Section, Topic, registry
@@ -59,20 +59,23 @@ VIEW_MODE_BLOCKED = ("View mode is on for this topic — lessons are read-only a
                      "paused. Turn view mode off on the topic page to take them.")
 
 
-def _require_enrolled(db: Session, user: User, topic_slug: str) -> None:
-    """A topic's lessons, quizzes, tests, projects and exam open only once the learner has enrolled in it."""
+def _require_enrolled(db: Session, user: User, topic_slug: str, module_slug: str | None = None) -> None:
+    """A topic's lessons, quizzes, tests, projects and exam open only once the learner has enrolled in it — and,
+    past module 1 (a free preview), once the course is unlocked (app/pricing.py). module_slug=None: the whole
+    course (exam, certificate)."""
     if not db.scalar(select(Enrollment.id).where(Enrollment.user_id == user.id, Enrollment.topic_slug == topic_slug)):
         topic = registry.topic(topic_slug)
         raise HTTPException(status.HTTP_403_FORBIDDEN, NOT_ENROLLED.format(title=topic.title if topic else topic_slug))
+    pricing.require_access(db, user, topic_slug, module_slug)
 
 
 NOT_ENROLLED = "Enroll in {title} to start learning — open the course page and press Enroll."
 
 
-def _block_if_viewing(db: Session, user: User, topic_slug: str) -> None:
+def _block_if_viewing(db: Session, user: User, topic_slug: str, module_slug: str | None = None) -> None:
     """Quizzes, module tests, project submissions and the final exam need an enrollment and are closed while a
     topic is in view mode."""
-    _require_enrolled(db, user, topic_slug)
+    _require_enrolled(db, user, topic_slug, module_slug)
     if db.scalar(select(TopicViewMode.id).where(TopicViewMode.user_id == user.id, TopicViewMode.topic_slug == topic_slug)):
         raise HTTPException(status.HTTP_403_FORBIDDEN, VIEW_MODE_BLOCKED)
 
@@ -201,7 +204,7 @@ def get_section(topic_slug: str, module_slug: str, section_slug: str, db: DB, us
     topic = _topic(topic_slug)
     module = _module(topic, module_slug)
     section = _section(module, section_slug)
-    _require_enrolled(db, user, topic.slug)
+    _require_enrolled(db, user, topic.slug, module_slug)
     progress = topic_progress(db, user, topic)
     mp = _module_progress(progress, module_slug)
     if progress["view_mode"]:           # view mode: every lesson is readable, even in locked modules
@@ -231,7 +234,7 @@ def get_section(topic_slug: str, module_slug: str, section_slug: str, db: DB, us
 # ---------------------------------------------------------------- quiz
 @router.get("/topics/{topic_slug}/modules/{module_slug}/sections/{section_slug}/quiz")
 def get_quiz(topic_slug: str, module_slug: str, section_slug: str, db: DB, user: CurrentUser) -> dict[str, Any]:
-    _block_if_viewing(db, user, topic_slug)
+    _block_if_viewing(db, user, topic_slug, module_slug)
     topic = _topic(topic_slug)
     module = _module(topic, module_slug)
     section = _section(module, section_slug)
@@ -254,7 +257,7 @@ class QuizSubmission(BaseModel):
 
 @router.post("/topics/{topic_slug}/modules/{module_slug}/sections/{section_slug}/quiz")
 def submit_quiz(topic_slug: str, module_slug: str, section_slug: str, body: QuizSubmission, db: DB, user: CurrentUser) -> dict[str, Any]:
-    _block_if_viewing(db, user, topic_slug)
+    _block_if_viewing(db, user, topic_slug, module_slug)
     topic = _topic(topic_slug)
     module = _module(topic, module_slug)
     section = _section(module, section_slug)
@@ -299,7 +302,7 @@ def _test_module(topic_slug: str, module_slug: str) -> tuple[Topic, Module]:
 
 @router.get("/topics/{topic_slug}/modules/{module_slug}/test")
 def get_module_test(topic_slug: str, module_slug: str, db: DB, user: CurrentUser) -> dict[str, Any]:
-    _block_if_viewing(db, user, topic_slug)
+    _block_if_viewing(db, user, topic_slug, module_slug)
     topic, module = _test_module(topic_slug, module_slug)
     mp = _module_progress(topic_progress(db, user, topic), module_slug)
     if not mp["test"]["unlocked"]:
@@ -320,7 +323,7 @@ def get_module_test(topic_slug: str, module_slug: str, db: DB, user: CurrentUser
 
 @router.post("/topics/{topic_slug}/modules/{module_slug}/test")
 def submit_module_test(topic_slug: str, module_slug: str, body: QuizSubmission, db: DB, user: CurrentUser) -> dict[str, Any]:
-    _block_if_viewing(db, user, topic_slug)
+    _block_if_viewing(db, user, topic_slug, module_slug)
     topic, module = _test_module(topic_slug, module_slug)
     mp_before = _module_progress(topic_progress(db, user, topic), module_slug)
     if not mp_before["test"]["unlocked"]:
@@ -485,6 +488,7 @@ def submit_exam(topic_slug: str, body: QuizSubmission, db: DB, user: CurrentUser
 def claim_certificate(topic_slug: str, db: DB, user: CurrentUser) -> dict[str, Any]:
     """Issue the certificate once it's earned — e.g. the exam was passed before a deferred project was finished."""
     topic = _topic(topic_slug)
+    _require_enrolled(db, user, topic_slug)
     cert = _issue_certificate(db, user, topic, topic_progress(db, user, topic))
     if cert is None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Complete every module and pass the final exam to earn this certificate.")

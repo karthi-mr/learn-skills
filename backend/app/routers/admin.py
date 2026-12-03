@@ -1,18 +1,32 @@
 """The Admin page: who has signed up, what they're taking, which certificates were issued — read-only.
 Admins are the confirmed accounts named in ADMIN_EMAILS (security.is_admin); everyone else gets 403."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func, or_, select, union_all
 from sqlalchemy.orm import Session
 
+from .. import payments, pricing
 from ..config import get_settings
 from ..content.loader import registry
 from ..db import get_db
-from ..models import Certificate, Enrollment, FocusSession, ProblemProgress, ProjectSubmission, QuizAttempt, User
+from ..models import (
+    Certificate,
+    Coupon,
+    CouponRedemption,
+    CoursePrice,
+    CourseUnlock,
+    Enrollment,
+    FocusSession,
+    PaymentOrder,
+    ProblemProgress,
+    ProjectSubmission,
+    QuizAttempt,
+    User,
+)
 from ..security import is_admin, require_admin
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -49,7 +63,16 @@ def overview(_: Admin, db: DB):
         select(Certificate.code, Certificate.name, Certificate.topic_slug, Certificate.issued_at)
         .order_by(Certificate.issued_at.desc()).limit(10)
     ).all()
+    paid = select(func.coalesce(func.sum(PaymentOrder.amount_paise), 0)).where(PaymentOrder.status == "paid")
+    by_method = dict(db.execute(select(CourseUnlock.method, func.count()).group_by(CourseUnlock.method)).all())
     return {
+        "revenue_paise": count(paid),
+        "revenue_30d_paise": count(paid.where(PaymentOrder.paid_at >= month)),
+        "sales": count(select(func.count()).select_from(PaymentOrder).where(PaymentOrder.status == "paid")),
+        "sales_7d": count(select(func.count()).select_from(PaymentOrder).where(PaymentOrder.status == "paid",
+                                                                              PaymentOrder.paid_at >= week)),
+        "unlocks_by_method": by_method,
+        "payments_enabled": payments.enabled(),
         "users": count(select(func.count()).select_from(User)),
         "verified": count(select(func.count()).select_from(User).where(User.email_verified_at.is_not(None))),
         "new_7d": count(select(func.count()).select_from(User).where(User.created_at >= week)),
@@ -127,3 +150,204 @@ def reload_content(_: Admin):
     """Re-read topic YAML from disk (handy while authoring new topics)."""
     registry.load(settings.content_dir, settings.project_pass_mark)
     return {"topics": list(registry.topics)}
+
+
+# ---------------------------------------------------------------- prices
+@router.get("/pricing")
+def course_prices(_: Admin, db: DB):
+    prices = pricing.all_prices(db)
+    sales = dict(db.execute(select(PaymentOrder.topic_slug, func.count()).where(PaymentOrder.status == "paid")
+                            .group_by(PaymentOrder.topic_slug)).all())
+    revenue = dict(db.execute(select(PaymentOrder.topic_slug, func.sum(PaymentOrder.amount_paise))
+                              .where(PaymentOrder.status == "paid").group_by(PaymentOrder.topic_slug)).all())
+    unlocks = dict(db.execute(select(CourseUnlock.topic_slug, func.count()).group_by(CourseUnlock.topic_slug)).all())
+    out = []
+    for slug, topic in registry.topics.items():
+        p, d = prices[slug], pricing.default_price(topic)
+        out.append({"slug": slug, "title": topic.title, "tier": pricing.tier_of(topic), "modules": len(topic.modules),
+                    "price_paise": p.price_paise, "xp_cost": p.xp_cost, "custom": p.custom,
+                    "default_price_paise": d.price_paise, "default_xp_cost": d.xp_cost,
+                    "sales": sales.get(slug, 0), "revenue_paise": revenue.get(slug, 0) or 0, "unlocks": unlocks.get(slug, 0)})
+    return out
+
+
+class PriceIn(BaseModel):
+    price_rupees: int = Field(ge=0, le=100_000)          # 0 = free for everyone
+    xp_cost: int = Field(ge=0, le=1_000_000)             # 0 = can't be unlocked with XP
+
+
+def _known(slug: str):
+    topic = registry.topic(slug)
+    if topic is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Course not found")
+    return topic
+
+
+@router.put("/pricing/{topic_slug}")
+def set_price(topic_slug: str, body: PriceIn, _: Admin, db: DB):
+    _known(topic_slug)
+    row = db.get(CoursePrice, topic_slug) or CoursePrice(topic_slug=topic_slug)
+    row.price_paise, row.xp_cost, row.updated_at = body.price_rupees * 100, body.xp_cost, datetime.now(UTC)
+    db.add(row)
+    db.commit()
+    return {"slug": topic_slug, "price_paise": row.price_paise, "xp_cost": row.xp_cost, "custom": True}
+
+
+@router.delete("/pricing/{topic_slug}")
+def reset_price(topic_slug: str, _: Admin, db: DB):
+    topic = _known(topic_slug)
+    row = db.get(CoursePrice, topic_slug)
+    if row is not None:
+        db.delete(row)
+        db.commit()
+    d = pricing.default_price(topic)
+    return {"slug": topic_slug, "price_paise": d.price_paise, "xp_cost": d.xp_cost, "custom": False}
+
+
+# ---------------------------------------------------------------- coupons
+def _coupon_out(c: Coupon, uses: int) -> dict:
+    topic = registry.topic(c.topic_slug) if c.topic_slug else None
+    expired = c.valid_until is not None and (c.valid_until if c.valid_until.tzinfo else c.valid_until.replace(tzinfo=UTC)) < datetime.now(UTC)
+    used_up = c.max_uses is not None and uses >= c.max_uses
+    return {"id": c.id, "code": c.code, "percent_off": c.percent_off, "amount_off_paise": c.amount_off_paise,
+            "topic_slug": c.topic_slug, "course": topic.title if topic else None, "max_uses": c.max_uses, "uses": uses,
+            "valid_until": c.valid_until, "active": c.active, "featured": c.featured, "note": c.note, "created_at": c.created_at,
+            "label": pricing.describe_coupon(c),
+            "state": "off" if not c.active else "expired" if expired else "used up" if used_up else "live"}
+
+
+@router.get("/coupons")
+def list_coupons(_: Admin, db: DB):
+    uses = dict(db.execute(select(CouponRedemption.coupon_id, func.count()).group_by(CouponRedemption.coupon_id)).all())
+    return [_coupon_out(c, uses.get(c.id, 0)) for c in db.scalars(select(Coupon).order_by(Coupon.created_at.desc()))]
+
+
+class CouponIn(BaseModel):
+    code: str = Field(min_length=4, max_length=20)
+    percent_off: int | None = Field(default=None, ge=1, le=100)
+    amount_off_rupees: int | None = Field(default=None, ge=1, le=100_000)
+    topic_slug: str | None = Field(default=None, max_length=100)        # None = every course
+    max_uses: int | None = Field(default=None, ge=1, le=1_000_000)
+    valid_until: date | None = None                                     # the last day it works (India time)
+    featured: bool = False                                              # show it to learners on course cards
+    note: str = Field(default="", max_length=200)
+
+    @model_validator(mode="after")
+    def _one_discount(self) -> "CouponIn":
+        if (self.percent_off is None) == (self.amount_off_rupees is None):
+            raise ValueError("Give either a percentage or a rupee amount off")
+        return self
+
+
+IST = timedelta(hours=5, minutes=30)
+
+
+@router.post("/coupons", status_code=status.HTTP_201_CREATED)
+def create_coupon(body: CouponIn, _: Admin, db: DB):
+    code = pricing.normalize_code(body.code)
+    if not pricing.CODE_RE.match(code):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Codes are 4–20 letters, digits, - or _ (e.g. WELCOME20).")
+    if body.topic_slug:
+        _known(body.topic_slug)
+    if db.scalar(select(Coupon.id).where(Coupon.code == code)):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"There's already a coupon called {code}.")
+    until = None
+    if body.valid_until:       # works through the end of that day in India
+        until = datetime.combine(body.valid_until, time(23, 59, 59), tzinfo=UTC) - IST
+        if until < datetime.now(UTC):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "The last day is already past.")
+    c = Coupon(code=code, percent_off=body.percent_off,
+               amount_off_paise=body.amount_off_rupees * 100 if body.amount_off_rupees else None,
+               topic_slug=body.topic_slug or None, max_uses=body.max_uses, valid_until=until, featured=body.featured,
+               note=body.note.strip())
+    db.add(c)
+    db.commit()
+    return _coupon_out(c, 0)
+
+
+class CouponPatch(BaseModel):
+    active: bool | None = None
+    featured: bool | None = None
+
+
+@router.patch("/coupons/{coupon_id}")
+def toggle_coupon(coupon_id: int, body: CouponPatch, _: Admin, db: DB):
+    c = db.get(Coupon, coupon_id)
+    if c is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Coupon not found")
+    if body.active is not None:
+        c.active = body.active
+    if body.featured is not None:
+        c.featured = body.featured
+    db.commit()
+    return _coupon_out(c, pricing.coupon_uses(db, c.id))
+
+
+@router.delete("/coupons/{coupon_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_coupon(coupon_id: int, _: Admin, db: DB):
+    c = db.get(Coupon, coupon_id)
+    if c is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Coupon not found")
+    if pricing.coupon_uses(db, c.id):
+        raise HTTPException(status.HTTP_409_CONFLICT, "This coupon has been used, so it stays on record — switch it off instead.")
+    db.delete(c)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ---------------------------------------------------------------- payments
+@router.get("/payments")
+def list_payments(_: Admin, db: DB, offset: Annotated[int, Query(ge=0)] = 0,
+                  limit: Annotated[int, Query(ge=1, le=100)] = 50):
+    from .shop import receipt_no
+    q = select(PaymentOrder, Coupon.code).outerjoin(Coupon, Coupon.id == PaymentOrder.coupon_id).where(PaymentOrder.status == "paid")
+    rows = db.execute(q.order_by(PaymentOrder.paid_at.desc()).offset(offset).limit(limit)).all()
+    total = db.scalar(select(func.count()).select_from(PaymentOrder).where(PaymentOrder.status == "paid")) or 0
+    return {"total": total, "payments": [
+        {"id": o.id, "receipt": receipt_no(o), "email": o.email, "user_id": o.user_id,
+         "course": (registry.topic(o.topic_slug).title if registry.topic(o.topic_slug) else o.topic_slug),
+         "list_price_paise": o.list_price_paise, "discount_paise": o.discount_paise, "amount_paise": o.amount_paise,
+         "coupon": code, "payment_id": o.razorpay_payment_id, "paid_at": o.paid_at}
+        for o, code in rows]}
+
+
+# ---------------------------------------------------------------- a learner's courses
+def _user(db: Session, user_id: int) -> User:
+    u = db.get(User, user_id)
+    if u is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Learner not found")
+    return u
+
+
+@router.get("/users/{user_id}/access")
+def user_access(user_id: int, _: Admin, db: DB):
+    u = _user(db, user_id)
+    rows = {r.topic_slug: r for r in db.scalars(select(CourseUnlock).where(CourseUnlock.user_id == u.id))}
+    prices = pricing.all_prices(db)
+    return {"user": {"id": u.id, "name": u.name, "email": u.email}, "courses": [
+        {"slug": slug, "title": t.title, "free": prices[slug].free, "unlocked": slug in rows or prices[slug].free,
+         "method": rows[slug].method if slug in rows else ("free" if prices[slug].free else None),
+         "method_label": pricing.METHOD_LABEL.get(rows[slug].method) if slug in rows else None,
+         "at": rows[slug].created_at if slug in rows else None}
+        for slug, t in registry.topics.items()]}
+
+
+@router.post("/users/{user_id}/access/{topic_slug}")
+def grant_access(user_id: int, topic_slug: str, _: Admin, db: DB):
+    u = _user(db, user_id)
+    _known(topic_slug)
+    pricing.grant(db, u.id, topic_slug, "admin")
+    db.commit()
+    return {"slug": topic_slug, "unlocked": True}
+
+
+@router.delete("/users/{user_id}/access/{topic_slug}")
+def revoke_access(user_id: int, topic_slug: str, _: Admin, db: DB):
+    """Take a course away (e.g. after a refund in the Razorpay dashboard). Their progress is kept."""
+    u = _user(db, user_id)
+    _known(topic_slug)
+    row = db.scalar(select(CourseUnlock).where(CourseUnlock.user_id == u.id, CourseUnlock.topic_slug == topic_slug))
+    if row is not None:
+        db.delete(row)            # XP spent on it is given back (the balance is earned − spent)
+        db.commit()
+    return {"slug": topic_slug, "unlocked": False}

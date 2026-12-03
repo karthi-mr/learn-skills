@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { motion } from 'framer-motion'
-import { ArrowRight, Award, CalendarDays, CheckCircle2, Circle, ClipboardCheck, Clock, Eye, FlaskConical, Database, GraduationCap, Lock, PlayCircle, Timer, Trophy } from 'lucide-react'
+import { ArrowRight, Award, BadgeCheck, BadgePercent, CalendarDays, CheckCircle2, Circle, ClipboardCheck, Clock, Eye, FlaskConical, Database, GraduationCap, Lock, PlayCircle, Timer, Trophy } from 'lucide-react'
 import { api } from '../api'
 import { Bar, Crumbs, ErrorState, Icon, Loader, Page, ProgressRing } from '../components/ui'
 import LessonLinks from '../components/LessonLinks'
 import { confirmDialog } from '../components/Dialog'
 import { openCertificate } from '../components/CertificateModal'
+import UnlockDialog, { bestOffer, rupees, useOffers, xpText } from '../components/UnlockDialog'
 
 const STATUS_LABEL = { completed: 'Completed', in_progress: 'In progress', available: 'Ready to start', locked: 'Locked', deferred: 'Project deferred' }
 
@@ -17,8 +18,11 @@ export default function TopicPage() {
   const [error, setError] = useState(null)
   const [enrolling, setEnrolling] = useState(false)
   const [enrollError, setEnrollError] = useState('')
+  const [unlockOpen, setUnlockOpen] = useState(false)
+  const offers = useOffers()
 
-  useEffect(() => { api.topic(topic).then(setData).catch(setError) }, [topic])
+  const reload = () => api.topic(topic).then(setData).catch(setError)
+  useEffect(() => { reload() }, [topic]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const setEnrolled = async (on) => {
     if (!on && !(await confirmDialog({ title: `Leave ${data.title}?`, message: 'Your progress, notes and certificate are kept — enroll again any time to carry on where you left off.', confirmLabel: 'Leave course', danger: true }))) return
@@ -35,6 +39,9 @@ export default function TopicPage() {
 
   const current = data.modules.find((m) => m.unlocked && !m.completed && !m.project?.skipped)
   const deferred = data.modules.filter((m) => m.project?.skipped)
+  const access = data.access || { unlocked: true, free: true }
+  const locked = !access.unlocked && !access.free
+  const openUnlock = () => setUnlockOpen(true)
 
   return (
     <Page>
@@ -64,10 +71,15 @@ export default function TopicPage() {
                   <GraduationCap size={18} /> Enroll in this course
                 </button>
               )}
-              {data.enrolled && current && (
+              {data.enrolled && current && !current.paywalled && (
                 <Link className="btn btn-primary btn-lg" to={`/learn/${topic}/${current.slug}`}>
                   <PlayCircle size={18} /> {current.status === 'available' ? 'Start' : 'Continue'} module {current.index}: {current.title}
                 </Link>
+              )}
+              {locked && (
+                <button type="button" className={`btn ${data.enrolled && current?.paywalled ? 'btn-primary' : 'btn-ghost'} btn-lg unlock-cta`} onClick={openUnlock}>
+                  <Lock size={17} /> Unlock full course · {rupees(access.price_paise)}
+                </button>
               )}
               {data.enrolled && !data.completed && (
                 <Link className="btn btn-ghost" to={`/planner?topic=${topic}`}><CalendarDays size={16} /> Plan this topic</Link>
@@ -83,8 +95,26 @@ export default function TopicPage() {
                 {' · '}<button type="button" className="link-btn small" onClick={() => setEnrolled(false)} disabled={enrolling}>Leave course</button>
               </p>
             ) : (
-              <p className="muted small enroll-note">Free · enroll to open the lessons, quizzes, projects and final exam. The outline below is open to everyone.</p>
+              <p className="muted small enroll-note">{locked ? 'Enrolling is free, and module 1 is a free preview.' : 'Free · enroll to open the lessons, quizzes, projects and final exam.'} The outline below is open to everyone.</p>
             )}
+            {locked ? (
+              <p className="access-line small">
+                <Lock size={13} /> Module 1 free · unlock all {data.modules_total} modules, the final exam and certificate for <strong>{rupees(access.price_paise)}</strong>
+                {access.xp_cost > 0 && <> or <strong>{xpText(access.xp_cost)}</strong></>} · one-time, yours for good
+              </p>
+            ) : null}
+            {locked && (() => {
+              const offer = bestOffer(offers, topic, access.price_paise)
+              return offer && (
+                <p className="access-line offer small">
+                  <BadgePercent size={14} /> Offer: use <strong className="mono">{offer.code}</strong> for {offer.short} — <s>{rupees(access.price_paise)}</s> <strong>{rupees(offer.final)}</strong>
+                  {offer.valid_until && <span className="muted"> · until {new Date(offer.valid_until).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}</span>}
+                </p>
+              )
+            })()}
+            {locked ? null : !access.free ? (
+              <p className="access-line owned small"><BadgeCheck size={14} /> Full course unlocked</p>
+            ) : null}
             {enrollError && <div className="form-error">{enrollError}</div>}
             {deferred.length > 0 && (
               <div className="deferred-note">
@@ -117,7 +147,8 @@ export default function TopicPage() {
             <div className="road-card card">
               <div className="road-head">
                 <div>
-                  <div className="eyebrow">Module {m.index} · <span className={`status-pill sp-${m.status}`}>{STATUS_LABEL[m.status]}</span></div>
+                  <div className="eyebrow">Module {m.index} · <span className={`status-pill sp-${m.status}`}>{STATUS_LABEL[m.status]}</span>
+                    {locked && m.index === 1 && <span className="status-pill sp-preview">Free preview</span>}</div>
                   <h3>{m.title}</h3>
                   <p className="muted">{m.subtitle}</p>
                 </div>
@@ -140,7 +171,12 @@ export default function TopicPage() {
                   </span>
                 )}
               </div>
-              {m.unlocked || data.view_mode ? (
+              {m.paywalled ? (
+                <div className="road-locked-row">
+                  <div className="road-locked"><Lock size={14} /> Part of the full course — unlock for {rupees(access.price_paise)}{access.xp_cost > 0 ? ` or ${xpText(access.xp_cost)}` : ''}</div>
+                  <button type="button" className="road-preview link-btn" onClick={openUnlock}><Lock size={15} /> Unlock course</button>
+                </div>
+              ) : m.unlocked || data.view_mode ? (
                 <Link className="road-cta" to={`/learn/${topic}/${m.slug}`}>
                   {m.completed ? 'Review module' : !m.unlocked ? <><Eye size={15} /> Read module</> : 'Open module'} <ArrowRight size={16} />
                 </Link>
@@ -154,8 +190,9 @@ export default function TopicPage() {
           </motion.div>
         ))}
       </div>
-      {data.exam && <FinalExam topic={topic} exam={data.exam} title={data.title} viewMode={data.view_mode} onClaim={(cert) => setData({ ...data, exam: { ...data.exam, certificate: cert } })} />}
+      {data.exam && <FinalExam topic={topic} exam={data.exam} title={data.title} viewMode={data.view_mode} paywalled={locked} onUnlock={openUnlock} onClaim={(cert) => setData({ ...data, exam: { ...data.exam, certificate: cert } })} />}
       <LessonLinks reading={data.further_reading} topic={topic} />
+      {unlockOpen && <UnlockDialog topic={topic} onClose={() => setUnlockOpen(false)} onUnlocked={reload} />}
     </Page>
   )
 }
@@ -213,7 +250,7 @@ function CertificateCard({ topic, title, gradient, modules, exam }) {
   )
 }
 
-function FinalExam({ topic, exam, title, onClaim, viewMode }) {
+function FinalExam({ topic, exam, title, onClaim, viewMode, paywalled, onUnlock }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const claim = async () => {
@@ -231,7 +268,8 @@ function FinalExam({ topic, exam, title, onClaim, viewMode }) {
           {exam.questions} questions drawn from every module, a fresh mix each attempt · pass with {exam.pass_mark}%
           {exam.best_score != null && <> · best <strong>{exam.best_score}/{exam.total}</strong> ({exam.attempts} attempt{exam.attempts === 1 ? '' : 's'})</>}
         </p>
-        {!exam.unlocked && <p className="muted small"><Lock size={12} /> Unlocks when every module is cleared.</p>}
+        {paywalled && !cert && <p className="muted small"><Lock size={12} /> Part of the full course. <button type="button" className="link-btn" onClick={onUnlock}>Unlock the course</button></p>}
+        {!exam.unlocked && !paywalled && <p className="muted small"><Lock size={12} /> Unlocks when every module is cleared.</p>}
         {exam.passed && !cert && !exam.certificate_ready && <p className="muted small">Exam passed ✓ — finish your deferred projects to receive the certificate.</p>}
         {!cert && <p className="small cert-preview-link"><button type="button" className="link-btn" onClick={() => openCertificate({ sample: topic })}><Award size={13} /> See what your certificate will look like</button></p>}
         {error && <div className="form-error">{error}</div>}

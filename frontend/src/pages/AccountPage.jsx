@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
-import { Award, Download, FileText, KeyRound, Loader2, ShieldAlert, Trash2, Upload, UserRound } from 'lucide-react'
+import { Award, Download, Receipt, FileText, KeyRound, Loader2, ShieldAlert, Trash2, Upload, UserRound } from 'lucide-react'
 import { confirmDialog } from '../components/Dialog'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import { Page } from '../components/ui'
 import { PATHS, chosenPath } from '../lib/paths'
 import { openCertificate } from '../components/CertificateModal'
+import { rupees, xpText } from '../components/UnlockDialog'
 
 function Status({ state }) {
   if (!state) return null
@@ -135,6 +136,37 @@ export function notesMarkdown(data, titles = {}) {
   return lines.join('\n')
 }
 
+function Purchases() {
+  const [rows, setRows] = useState(null)
+  const [error, setError] = useState('')
+  useEffect(() => { api.myPurchases().then(setRows).catch((e) => setError(e.message)) }, [])
+  const date = (iso) => new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
+  return (
+    <section className="card account-card" id="purchases">
+      <h2><Receipt size={18} /> Purchases</h2>
+      <p className="muted small">Courses you've unlocked and how. Prices include GST. Need help with a payment? Contact us with the receipt number.</p>
+      {error && <div className="form-error">{error}</div>}
+      {rows && !rows.length && <p className="muted">Nothing yet — module 1 of every course is free, and you can unlock a whole course with a payment, XP or a coupon.</p>}
+      {rows?.length > 0 && (
+        <ul className="purchase-list">
+          {rows.map((r) => (
+            <li key={r.slug}>
+              <div className="grow">
+                <strong>{r.title}</strong>
+                <div className="muted small">{r.method_label} · {date(r.at)}{r.receipt && <> · receipt {r.receipt}</>}</div>
+              </div>
+              <div className="purchase-amount">
+                {r.method === 'paid' ? <>{rupees(r.amount_paise)}{r.discount_paise > 0 && <div className="muted small">saved {rupees(r.discount_paise)}</div>}</>
+                  : r.method === 'xp' ? xpText(r.xp_spent) : <span className="muted">₹0</span>}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
 function ExportData() {
   const a = useAction()
   const file = useRef(null)
@@ -218,6 +250,7 @@ export default function AccountPage() {
         <Profile />
         <Password />
         <Certificates />
+        <Purchases />
         <ExportData />
         <DeleteAccount />
       </div>

@@ -9,6 +9,16 @@ import pytest
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "enrollment: run with the real course-enrollment check")
+    config.addinivalue_line("markers", "pricing: run with the real paywall (module 1 free, the rest needs an unlock)")
+
+
+@pytest.fixture(autouse=True)
+def _skip_paywall(request, monkeypatch):
+    """Courses past module 1 need an unlock (app/pricing.py); tests that aren't about that skip the check."""
+    if request.node.get_closest_marker("pricing"):
+        return
+    from app import pricing
+    monkeypatch.setattr(pricing, "require_access", lambda *a, **k: None)
 
 
 @pytest.fixture(autouse=True)
@@ -18,5 +28,5 @@ def _skip_enrollment_check(request, monkeypatch):
     from app import progress
     from app.content.loader import registry
     from app.routers import learn
-    monkeypatch.setattr(learn, "_require_enrolled", lambda db, user, topic_slug: None)
+    monkeypatch.setattr(learn, "_require_enrolled", lambda *a, **k: None)
     monkeypatch.setattr(progress, "enrolled_topics", lambda db, user: set(registry.topics))

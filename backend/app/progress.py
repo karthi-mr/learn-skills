@@ -15,12 +15,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from . import pricing
 from .attempts import EXAM_PASS_MARK, EXAM_QUESTIONS, EXAM_SLUG, TEST_SLUG, module_test_size
 from .config import get_settings
 from .content.loader import Topic, registry
@@ -48,6 +49,8 @@ class Activity:
     certificates: dict[str, Certificate]                             # topic → certificate earned
     view_modes: set[str]                                             # topics in view-only mode
     enrolled: dict[str, Any]                                         # topic → enrollment date (registered courses)
+    unlocked: set[str] = field(default_factory=set)                  # courses fully open (app/pricing.py)
+    prices: dict[str, Any] = field(default_factory=dict)             # topic → pricing.Price
 
 
 def load_activity(db: Session, user: User) -> Activity:
@@ -73,6 +76,7 @@ def load_activity(db: Session, user: User) -> Activity:
     certificates = db.scalars(select(Certificate).where(Certificate.user_id == user.id)).all()
     view_modes = db.scalars(select(TopicViewMode.topic_slug).where(TopicViewMode.user_id == user.id)).all()
     enrolled = db.execute(select(Enrollment.topic_slug, Enrollment.created_at).where(Enrollment.user_id == user.id)).all()
+    prices = pricing.all_prices(db)
     return Activity(
         quiz_best={(t, m, s): (best, total, n) for t, m, s, best, total, n in quiz_rows},
         proj_best={(t, m): (best, n) for t, m, best, n in proj_rows},
@@ -81,6 +85,8 @@ def load_activity(db: Session, user: User) -> Activity:
         certificates={c.topic_slug: c for c in certificates},
         view_modes=set(view_modes),
         enrolled={t: at for t, at in enrolled},
+        unlocked=pricing.unlocked_topics(db, user, prices),
+        prices=prices,
     )
 
 
@@ -97,6 +103,12 @@ def enroll_user(db: Session, user: User, topic_slug: str) -> Enrollment:
         db.add(row)
         db.commit()
     return row
+
+
+def _access(slug: str, activity: Activity) -> dict[str, Any]:
+    price = activity.prices.get(slug) or pricing.price_of_default(slug)
+    return {"unlocked": slug in activity.unlocked, "free": price.free, "price_paise": price.price_paise,
+            "xp_cost": price.xp_cost}
 
 
 def all_progress(db: Session, user: User, activity: Activity | None = None) -> dict[str, dict[str, Any]]:
@@ -188,6 +200,8 @@ def topic_progress(db: Session, user: User, topic: Topic, activity: Activity | N
             "outcomes": m.outcomes,
             "status": status,
             "unlocked": unlocked,
+            # past the free preview (module 1) of a course that isn't unlocked yet
+            "paywalled": index > 0 and topic.slug not in activity.unlocked,
             "completed": completed,
             "cleared": cleared,
             "percent": round(100 * steps_done / steps_total),
@@ -241,6 +255,7 @@ def topic_progress(db: Session, user: User, topic: Topic, activity: Activity | N
         "playground": topic.playground,
         "view_mode": topic.slug in activity.view_modes,
         "enrolled": topic.slug in activity.enrolled,
+        "access": _access(topic.slug, activity),
         "enrolled_at": activity.enrolled[topic.slug].isoformat() if topic.slug in activity.enrolled else None,
         "modules": modules,
         "modules_completed": done,

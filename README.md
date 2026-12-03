@@ -83,10 +83,12 @@ Pass marks are configurable via env vars `QUIZ_PASS_MARK` / `PROJECT_PASS_MARK` 
 
 ## 🛡️ Admin page (avatar menu → Admin)
 
-Read-only: how many learners there are, sign-ups this week and month, who was active in the last 7 days
+How many learners there are, sign-ups this week and month, who was active in the last 7 days
 (quizzes, projects, solved problems, focus time), how many confirmed their email, enrollments per course, the
 latest certificates, and a searchable, sortable list of every learner with their courses, quizzes, projects,
 certificates and last activity. **Reload course content** re-reads the course files after you edit them.
+It also shows revenue, sets **course prices**, creates **coupons**, lists **payments**, and — via **Courses** on a
+learner's row — gives a course to one learner or takes it back (see *Course prices* below).
 
 Only accounts named in `ADMIN_EMAILS` (comma-separated, in `.env`) **with a confirmed email** see it. Nothing in
 the app can make someone an admin, and the API answers everyone else with 403. After changing `ADMIN_EMAILS`,
@@ -608,6 +610,39 @@ learning") until then, and the app shows an **Enroll** button right there. Topic
 getting-started card enrolls you in the course you pick, and migration `0009` enrolls existing learners in every topic
 they had already started. Every topic page also shows a **certificate card** (a mini certificate and what it takes to
 earn it) linking to the sample — or to your own certificate once earned.
+
+## 💳 Course prices (India, ₹)
+
+Enrolling is free and **module 1 of every course is a free preview**. The rest of the course — its other modules,
+projects, final exam and certificate — opens once the learner **unlocks** it, in one of three ways:
+
+| | Short courses (6 modules) | Standard | Large (20+ hours) |
+|---|---|---|---|
+| **Pay once** (GST included) | ₹249 | ₹449 | ₹599 |
+| **or spend XP** | 4,000 XP | 7,500 XP | 10,000 XP |
+
+- Short: SQL & PostgreSQL, Docker & Kubernetes, AWS, AI & LLM Engineering, NumPy & pandas, Matplotlib & Seaborn,
+  Networking & Security, Excel & Google Sheets. Standard: Python, JavaScript, HTML & CSS, Linux, Git & CI/CD, FastAPI,
+  Maths for AI/ML & DSA. Large: DSA, React, System Design, TypeScript. Admins can change any price (₹0 = free).
+- **XP** comes from best scores (quiz best × 10, module test or project, final exam), so finishing a standard course
+  well (~5,500 XP) earns most of the next one. Spending XP lowers the *balance*, never the level. XP added by
+  *Import a data file* counts for the level but can't be spent.
+- **Coupons** (admin page): % or ₹ off, for one course or every course, optional use limit and last day (India time),
+  once per learner. A 100% coupon unlocks without a payment.
+  Tick **Show as an offer on course cards** (or flip *On cards* in the list) to **feature** a coupon: learners
+  then see it on course cards (struck-through price and the offer price), on the course page and as a one-click
+  **Apply** in the unlock dialog — until it expires, runs out, is switched off, or they've used it.
+- The **dashboard** shows the course a learner's XP is closest to unlocking ("1,200 XP more to unlock React for
+  free"), enrolled courses first; once they have enough it offers **Unlock with XP** right there.
+- **Payments** go through **Razorpay** (UPI, cards, netbanking, wallets). Put `RAZORPAY_KEY_ID`,
+  `RAZORPAY_KEY_SECRET` and `RAZORPAY_WEBHOOK_SECRET` in `.env` (see `.env.example`), and in the Razorpay dashboard add
+  a webhook to `https://<your-domain>/api/payments/razorpay/webhook` for `payment.captured` and `order.paid` — it
+  unlocks the course even if the learner closes the browser mid-payment. Without keys, paying is switched off and
+  XP and coupons still work. Use test keys (`rzp_test_…`) until you're ready to take real money.
+- Locked lessons, quizzes, tests and the exam answer **402** with what it costs; the app offers **Unlock** right there.
+  Account → **Purchases** lists every unlock with receipts (`SF-YYYYMM-00001`). Leaving a course keeps its unlock;
+  refunds are done in the Razorpay dashboard, then the admin takes the course back.
+- Migration `0014` adds featured coupons. Migration `0013` gives everyone who had enrolled or earned a certificate before prices their courses for free.
 
 ## 🏅 Sample certificates
 

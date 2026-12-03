@@ -60,7 +60,7 @@ export default function Layout({ children }) {
         <div className="topbar-right">
           {stats && (
             <>
-              <div className="chip chip-xp topbar-progress" title={`Level ${stats.level} · ${stats.xp.toLocaleString()} XP · ${stats.level_progress}% of the way to level ${stats.level + 1} (${500 - (stats.xp % 500)} XP to go)`}>
+              <div className="chip chip-xp topbar-progress" title={`Level ${stats.level} · ${stats.xp.toLocaleString()} XP · ${stats.level_progress}% of the way to level ${stats.level + 1} (${500 - (stats.xp % 500)} XP to go)${stats.xp_balance != null ? ` · ${stats.xp_balance.toLocaleString()} XP to spend on unlocking courses` : ''}`}>
                 <Flame size={15} /> Lv {stats.level} <span className="topbar-progress-sep" aria-hidden>·</span> <Sparkles size={14} /> {stats.xp.toLocaleString()} XP
                 <span className="topbar-level-bar" aria-hidden><span style={{ width: `${stats.level_progress}%` }} /></span>
               </div>

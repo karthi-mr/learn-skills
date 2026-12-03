@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from .. import flashcards as flashcard_srs
 from .. import focus as focus_log
 from .. import insights as learner_insights
-from .. import planner
+from .. import planner, pricing
 from .. import review as daily_review
 from ..attempts import EXAM_SLUG, TEST_SLUG
 from ..content.loader import registry
@@ -78,8 +78,12 @@ def _stats(db: Session, user: User, progress: dict[str, dict] | None = None) -> 
     ]
     activity.sort(key=lambda a: a["at"], reverse=True)
     level = 1 + xp // 500
+    spent = pricing.xp_spent(db, user)
     return {
         "xp": xp,
+        "xp_spent": spent,                                # unlocking courses with XP spends it…
+        "xp_balance": max(0, xp - (user.xp_imported or 0) - spent),   # …but the level stays with everything earned
+        "xp_imported": user.xp_imported or 0,
         "level": level,
         "level_progress": round((xp % 500) / 5),
         "modules_completed": modules_done,

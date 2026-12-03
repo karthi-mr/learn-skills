@@ -12,6 +12,7 @@ import FocusCard from '../components/FocusCard'
 import PlanCard from '../components/PlanCard'
 import { ContinueCard, ResumeStrip, Welcome, shouldWelcome } from '../components/DashboardStart'
 import MyCourses from '../components/MyCourses'
+import XpUnlockCard from '../components/XpUnlockCard'
 // the review cards render Markdown, maths and code — loaded after the rest of the dashboard, so the first page is light
 const DailyReview = lazy(() => import('../components/DailyReview'))
 const FlashcardReview = lazy(() => import('../components/FlashcardReview'))
@@ -133,6 +134,7 @@ export default function Dashboard() {
         : <>{steps[0] && <ContinueCard step={steps[0]} link={stepLink(steps[0])} />}<ResumeStrip /></>}
 
       <MyCourses />
+      <XpUnlockCard />
 
       {fresh ? (
         <p className="muted small fresh-note"><Sparkles size={14} /> Your XP, streak and mastered sections show up here after your first lesson.</p>

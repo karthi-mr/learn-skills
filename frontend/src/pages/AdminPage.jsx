@@ -1,4 +1,5 @@
-// Admin (read-only): sign-ups, confirmed emails, who's active, what people take and which certificates were issued.
+// Admin: sign-ups, confirmed emails, who's active, what people take, certificates — and prices, coupons, payments
+// and opening a course for one learner.
 // Only accounts named in the server's ADMIN_EMAILS setting (with a confirmed email) see it; the API checks that too.
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
@@ -6,6 +7,7 @@ import { Activity, Award, BookOpen, ChevronLeft, ChevronRight, MailCheck, Refres
 import { api } from '../api'
 import { useAuth } from '../auth'
 import { Crumbs, ErrorState, Loader, Page } from '../components/ui'
+import { CouponsCard, LearnerAccess, PaymentsCard, PricesCard, RevenueSummary } from '../components/AdminShop'
 
 const PAGE = 50
 const fmtDate = (s) => (s ? new Date(s).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '—')
@@ -34,6 +36,7 @@ export default function AdminPage() {
   const [typed, setTyped] = useState('')
   const [rows, setRows] = useState(null)
   const [reload, setReload] = useState(null)
+  const [accessFor, setAccessFor] = useState(null)
 
   useEffect(() => { if (user?.is_admin) api.adminOverview().then(setOverview).catch((e) => setError(e.message)) }, [user])
   useEffect(() => {
@@ -60,7 +63,7 @@ export default function AdminPage() {
       </Page>
     )
   }
-  if (error) return <Page><ErrorState message={error} /></Page>
+  if (error) return <ErrorState error={{ message: error }} back="/" />
   if (!overview) return <Loader />
 
   const o = overview
@@ -78,7 +81,7 @@ export default function AdminPage() {
         <div>
           <p className="eyebrow">Running SkillForge</p>
           <h1 className="page-title">Admin</h1>
-          <p className="lead">Who's learning here, what they're taking, and the certificates they've earned.</p>
+          <p className="lead">Who's learning here, what they're taking and buying, and the certificates they've earned.</p>
         </div>
         <div className="admin-tools">
           <button type="button" className="btn btn-ghost btn-sm" onClick={reloadContent} disabled={reload?.busy} title="Re-read the course files from disk (after editing them)">
@@ -94,6 +97,8 @@ export default function AdminPage() {
         <Kpi icon={Activity} tone="teal" label="Active this week" value={o.active_7d} sub={`${pct(o.active_7d)}% of learners · quizzes, projects, problems, focus`} />
         <Kpi icon={MailCheck} tone="amber" label="Confirmed emails" value={`${pct(o.verified)}%`} sub={`${o.verified} of ${o.users}`} />
       </section>
+
+      <RevenueSummary o={o} />
 
       <div className="insights-grid">
         <section className="card insights-card">
@@ -137,7 +142,7 @@ export default function AdminPage() {
           <>
             <div className="admin-table-wrap">
               <table className="insights-table admin-users">
-                <thead><tr><th>Learner</th><th>Joined</th><th>Last active</th><th className="num">Courses</th><th className="num">Quizzes</th><th className="num">Projects</th><th className="num">Certificates</th></tr></thead>
+                <thead><tr><th>Learner</th><th>Joined</th><th>Last active</th><th className="num">Courses</th><th className="num">Quizzes</th><th className="num">Projects</th><th className="num">Certificates</th><th /></tr></thead>
                 <tbody>{rows.users.map((u) => (
                   <tr key={u.id}>
                     <td>
@@ -147,6 +152,7 @@ export default function AdminPage() {
                     <td className="admin-nowrap">{fmtDate(u.created_at)}</td>
                     <td className="admin-nowrap">{ago(u.last_active)}</td>
                     <td className="num">{u.enrollments}</td><td className="num">{u.quizzes}</td><td className="num">{u.projects}</td><td className="num">{u.certificates}</td>
+                    <td><button type="button" className="btn btn-ghost btn-sm" onClick={() => setAccessFor(u)}>Courses</button></td>
                   </tr>
                 ))}</tbody>
               </table>
@@ -161,6 +167,11 @@ export default function AdminPage() {
           </>
         ) : <p className="muted">No learners match “{query.q}”.</p>}
       </section>
+
+      <PricesCard />
+      <CouponsCard />
+      <PaymentsCard />
+      {accessFor && <LearnerAccess user={accessFor} onClose={() => setAccessFor(null)} />}
     </Page>
   )
 }

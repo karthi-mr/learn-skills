@@ -12,7 +12,7 @@ from .db import engine, wait_for_db
 from .grader.kernel import kernels as nb_kernels
 from .grader.service import sandbox_self_check
 from .migrate import run_migrations
-from .routers import admin, auth, learn, playground, projects, study
+from .routers import admin, auth, learn, playground, projects, shop, study
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("skillforge")
@@ -52,7 +52,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=f"{settings.app_name} API",
-    version="1.0.105",
+    version="1.0.108",
     lifespan=lifespan,
     docs_url="/api/docs",
     redoc_url="/api/redoc",
@@ -71,6 +71,7 @@ app.include_router(projects.router)
 app.include_router(playground.router)
 app.include_router(study.router)
 app.include_router(admin.router)
+app.include_router(shop.router)
 
 
 @app.get("/api/health", tags=["meta"])

@@ -7,19 +7,22 @@ from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel, EmailStr, Field, model_validator
 from pydantic_core import PydanticCustomError
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
-from .. import mailer
+from .. import mailer, pricing
 from ..config import get_settings
 from ..data_import import ImportError_, import_data
 from ..db import get_db
 from ..models import (
     Certificate,
+    CouponRedemption,
+    CourseUnlock,
     Enrollment,
     FlashcardReview,
     FocusSession,
     LessonNote,
+    PaymentOrder,
     PlaygroundNotebook,
     PlaygroundSnippet,
     ProblemProgress,
@@ -266,7 +269,7 @@ def reset_password(body: ResetIn, request: Request, db: DB):
 
 USER_TABLES = (QuizAttempt, ProjectSubmission, ProblemProgress, TopicPin, ProjectSkip, LessonNote, Certificate,
                TopicViewMode, Enrollment, FlashcardReview, FocusSession, StudyPlan, SharedPlayground, PlaygroundNotebook,
-               PlaygroundSnippet)
+               PlaygroundSnippet, CourseUnlock, CouponRedemption)
 
 
 def _row(obj: Any, skip: tuple[str, ...] = ("id", "user_id")) -> dict[str, Any]:
@@ -291,6 +294,9 @@ def export_data(user: CurrentUser, db: DB):
     for model in USER_TABLES:
         rows = db.scalars(select(model).where(model.user_id == user.id).order_by(model.id)).all()
         data[model.__tablename__] = [_row(r) for r in rows]
+    orders = db.scalars(select(PaymentOrder).where(PaymentOrder.user_id == user.id, PaymentOrder.status == "paid")
+                        .order_by(PaymentOrder.id)).all()
+    data["payments"] = [_row(o) for o in orders]
     stamp = datetime.now(UTC).strftime("%Y%m%d")
     return JSONResponse(data, headers={"Content-Disposition": f'attachment; filename="skillforge-export-{stamp}.json"'})
 
@@ -309,10 +315,17 @@ async def import_my_data(request: Request, user: CurrentUser, db: DB) -> dict[st
         data = json.loads(body)
     except ValueError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "That file isn't valid JSON") from exc
+    before = pricing.xp_earned(db, user)
     try:
-        return import_data(db, user, data)
+        report = import_data(db, user, data)
     except ImportError_ as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    # scores from another install can't be checked: the XP they add counts toward your level, not toward unlocking
+    gained = max(0, pricing.xp_earned(db, user) - before)
+    if gained:
+        user.xp_imported = (user.xp_imported or 0) + gained
+        db.commit()
+    return {**report, "xp_imported": gained}
 
 
 class DeleteIn(BaseModel):
@@ -328,6 +341,8 @@ def delete_account(body: DeleteIn, user: CurrentUser, db: DB):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Your password is incorrect")
     for model in USER_TABLES:
         db.execute(delete(model).where(model.user_id == user.id))
+    # payment records stay (sales must be kept on record) but no longer point at the account
+    db.execute(update(PaymentOrder).where(PaymentOrder.user_id == user.id).values(user_id=None))
     db.delete(user)
     db.commit()
     from ..grader.kernel import kernels

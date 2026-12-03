@@ -50,7 +50,7 @@ TABLES: dict[str, tuple[Any, tuple[str, ...], str | None]] = {
     "playground_notebooks": (PlaygroundNotebook, ("title", "created_at"), None),
     "playground_snippets": (PlaygroundSnippet, ("title", "created_at"), "updated_at"),
 }
-NOT_IMPORTED = ("certificates", "shared_playgrounds")
+NOT_IMPORTED = ("certificates", "shared_playgrounds", "course_unlocks", "coupon_redemptions", "payments")
 
 
 class ImportError_(ValueError):

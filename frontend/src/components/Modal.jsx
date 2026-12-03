@@ -1,6 +1,7 @@
 // A general in-app modal (lists, forms): centred card over a dimmed page. Esc, the close button or a click outside
 // closes it; Tab stays inside; focus goes to [data-autofocus] (or the close button) and returns afterwards.
 import { useEffect, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 
 export default function Modal({ title, icon: Icon, onClose, children, footer, wide = false, label }) {
@@ -26,7 +27,8 @@ export default function Modal({ title, icon: Icon, onClose, children, footer, wi
       setTimeout(() => { if (restore && document.contains(restore)) restore.focus({ preventScroll: true }) }, 0)
     }
   }, [])
-  return (
+  // rendered into <body>, so a parent with a transform or backdrop-filter (cards do) can't trap the fixed overlay
+  return createPortal(
     <div className="dlg-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
       <div ref={card} className={`app-modal ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-label={label || title}>
         <div className="app-modal-head">
@@ -37,6 +39,7 @@ export default function Modal({ title, icon: Icon, onClose, children, footer, wi
         <div className="app-modal-body">{children}</div>
         {footer && <div className="app-modal-foot">{footer}</div>}
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
