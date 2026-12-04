@@ -5,15 +5,16 @@
 // ADMIN_EMAILS see it; the API checks that too.
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
-import { Activity, Award, BookOpen, ChevronLeft, ChevronRight, GraduationCap, History, LayoutDashboard, MailCheck, RefreshCw, Search, ShieldCheck, UserPlus, Users } from 'lucide-react'
+import { Activity, Award, BookOpen, ChevronLeft, ChevronRight, GraduationCap, History, LayoutDashboard, MailCheck, RefreshCw, Search, ShieldCheck, TrendingDown, UserPlus, Users } from 'lucide-react'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import { Crumbs, ErrorState, Loader, Page } from '../components/ui'
 import { CouponsCard, LearnerAccess, PaymentsCard, PricesCard, RevenueSummary } from '../components/AdminShop'
 import AdminCourses from '../components/AdminCourses'
 import AdminActivity from '../components/AdminActivity'
+import AdminInsights from '../components/AdminInsights'
 
-const TABS = [['overview', 'Overview', LayoutDashboard], ['courses', 'Courses', GraduationCap], ['activity', 'Activity', History]]
+const TABS = [['overview', 'Overview', LayoutDashboard], ['courses', 'Courses', GraduationCap], ['insights', 'Insights', TrendingDown], ['activity', 'Activity', History]]
 
 const PAGE = 50
 const fmtDate = (s) => (s ? new Date(s).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '—')
@@ -107,6 +108,7 @@ export default function AdminPage() {
       </div>
 
       {tab === 'courses' && <AdminCourses />}
+      {tab === 'insights' && <AdminInsights />}
       {tab === 'activity' && <AdminActivity />}
       {tab === 'overview' && <>
       <section className="tiles insights-tiles">

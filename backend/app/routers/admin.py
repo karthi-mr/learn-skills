@@ -3,15 +3,17 @@ payments, course access, the activity log and the course builder.
 Admins are the admin account made with `python -m app.create_admin` (plus any confirmed account named in
 ADMIN_EMAILS — security.is_admin); everyone else gets 403. Every change an admin makes is logged (app/audit.py)."""
 
+import secrets
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from pydantic import BaseModel, Field, model_validator
+import yaml
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
+from pydantic import BaseModel, Field, ValidationError, model_validator
 from sqlalchemy import func, or_, select, union_all
 from sqlalchemy.orm import Session
 
-from .. import audit, custom_courses, payments, pricing
+from .. import audit, course_insights, custom_courses, payments, pricing
 from ..config import get_settings
 from ..content.loader import registry
 from ..db import get_db
@@ -20,6 +22,7 @@ from ..models import (
     Certificate,
     Coupon,
     CouponRedemption,
+    CourseImage,
     CoursePrice,
     CourseUnlock,
     CustomCourse,
@@ -476,3 +479,96 @@ def delete_course(slug: str, admin: Admin, db: DB):
     audit.record(db, admin, "course.delete", row.title, f"/learn/{slug}")
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def _free_slug(db: Session, base: str) -> str:
+    base = custom_courses.slugify(base, "course")[:44].strip("-") or "course"
+    slug, n = base, 2
+    while slug in registry.file_topics or db.get(CustomCourse, slug) is not None:
+        slug, n = f"{base}-{n}", n + 1
+    return slug
+
+
+@router.post("/courses/{slug}/duplicate", status_code=status.HTTP_201_CREATED)
+def duplicate_course(slug: str, admin: Admin, db: DB):
+    """A draft copy to start a new course from (lesson and module addresses are kept inside the copy)."""
+    src = _course(db, slug)
+    new = _free_slug(db, f"{slug}-copy")
+    data = {**src.data, "slug": new, "title": f"Copy of {src.title}"[:120]}
+    row = CustomCourse(slug=new, title=data["title"], data=data, published=False, created_by=admin.id)
+    db.add(row)
+    audit.record(db, admin, "course.duplicate", src.title, f"→ /learn/{new} · draft")
+    db.commit()
+    return _course_out(row)
+
+
+@router.get("/courses/{slug}/export")
+def export_course(slug: str, _: Admin, db: DB):
+    """The whole course as one YAML file (the builder's format) — a backup, or to import on another server."""
+    row = _course(db, slug)
+    text = "# SkillForge course — import it under Admin → Courses → Import\n" + yaml.safe_dump(
+        row.data, sort_keys=False, allow_unicode=True, width=120)
+    return Response(text, media_type="application/x-yaml; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{slug}.course.yaml"'})
+
+
+class ImportIn(BaseModel):
+    text: str = Field(min_length=1, max_length=1_500_000)
+
+
+@router.post("/courses/import", status_code=status.HTTP_201_CREATED)
+def import_course(body: ImportIn, admin: Admin, db: DB):
+    """Make a draft from an exported .course.yaml. A taken address gets a free one (e.g. intro-to-git-2)."""
+    try:
+        raw = yaml.safe_load(body.text)
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        where = f" (line {mark.line + 1})" if mark else ""
+        raise HTTPException(422, f"That file isn't valid YAML{where} — export a course from SkillForge and import that file.") from exc
+    if not isinstance(raw, dict) or "modules" not in raw:
+        raise HTTPException(422, "That isn't a SkillForge course file — it needs a title and modules (use Export on a course).")
+    try:
+        parsed = custom_courses.CourseIn.model_validate(raw)
+    except ValidationError as exc:
+        raise HTTPException(422, [{"loc": ["body", *e["loc"]], "msg": e["msg"]} for e in exc.errors()]) from exc
+    slug = _free_slug(db, parsed.slug or parsed.title)
+    data = _checked(parsed, slug)
+    row = CustomCourse(slug=slug, title=data["title"], data=data, published=False, created_by=admin.id)
+    db.add(row)
+    audit.record(db, admin, "course.import", data["title"], f"/learn/{slug} · draft")
+    db.commit()
+    return _course_out(row)
+
+
+# ---------------------------------------------------------------- lesson pictures
+@router.post("/images", status_code=status.HTTP_201_CREATED)
+def upload_image(admin: Admin, db: DB, file: Annotated[UploadFile, File()]):
+    """A picture for a lesson (PNG, JPEG, GIF or WebP, up to 2 MB). Returns the markdown to put in the lesson."""
+    from .media import MAX_IMAGE_BYTES, sniff_image
+    data = file.file.read(MAX_IMAGE_BYTES + 1)
+    if len(data) > MAX_IMAGE_BYTES:
+        raise HTTPException(413, "That picture is over 2 MB — make it smaller (e.g. save it as a JPEG) and try again.")
+    kind = sniff_image(data)
+    if kind is None:
+        raise HTTPException(415, "Use a PNG, JPEG, GIF or WebP picture.")
+    name = (file.filename or "picture").rsplit("/", 1)[-1][:200]
+    img = CourseImage(id=secrets.token_hex(16), content_type=kind, data=data, size=len(data), name=name, created_by=admin.id)
+    db.add(img)
+    audit.record(db, admin, "image.upload", name, f"{len(data) // 1024} KB")
+    db.commit()
+    alt = name.rsplit(".", 1)[0].replace("-", " ").replace("_", " ").strip() or "picture"
+    url = f"/api/media/{img.id}"
+    return {"id": img.id, "url": url, "markdown": f"![{alt}]({url})", "size": len(data)}
+
+
+# ---------------------------------------------------------------- insights
+@router.get("/insights/courses")
+def insight_courses(_: Admin):
+    return [{"slug": slug, "title": t.title, "built_here": registry.is_custom(slug)} for slug, t in registry.topics.items()]
+
+
+@router.get("/insights/{topic_slug}")
+def course_insight(topic_slug: str, _: Admin, db: DB):
+    topic = _known(topic_slug)
+    return {"slug": topic.slug, "title": topic.title, "funnel": course_insights.funnel(db, topic),
+            "questions": course_insights.question_stats(db, topic)}

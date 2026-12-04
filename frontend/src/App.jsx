@@ -24,6 +24,7 @@ const PlaygroundPage = lazy(() => import('./pages/PlaygroundPage'))
 const PlannerPage = lazy(() => import('./pages/PlannerPage'))
 const AdminPage = lazy(() => import('./pages/AdminPage'))
 const VerifyEmailPage = lazy(() => import('./pages/VerifyEmailPage'))
+const CatalogPage = lazy(() => import('./pages/CatalogPage'))
 
 function Protected({ children }) {
   const { user, loading } = useAuth()
@@ -43,6 +44,7 @@ export default function App() {
     <AnimatePresence mode="wait">
       <Routes location={location} key={location.pathname}>
         <Route path="/login" element={<AuthPage />} />
+        <Route path="/courses" element={<CatalogPage />} />
         <Route path="/reset-password" element={<ResetPasswordPage />} />
         <Route path="/verify-email" element={<VerifyEmailPage />} />
         <Route path="/admin" element={<Protected><AdminPage /></Protected>} />

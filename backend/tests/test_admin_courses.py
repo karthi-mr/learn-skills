@@ -207,3 +207,112 @@ def test_the_builder_rejects_broken_courses(client, admin):
     assert client.post("/api/admin/courses", headers=admin, json=_course()).status_code == 409   # same address twice
     with client.Session() as s:
         assert s.scalar(select(AdminAction.action).where(AdminAction.action == "course.create")) == "course.create"
+
+
+# ---------------------------------------------------------------- one-module courses, copies, export / import
+def test_a_course_needs_two_modules(client, admin):
+    one = _course()
+    one["modules"] = one["modules"][:1]
+    r = client.post("/api/admin/courses", headers=admin, json=one)
+    assert r.status_code == 422 and "free preview" in r.text
+    # a stored one-module draft (from before the rule) can't be published either
+    assert client.post("/api/admin/courses", headers=admin, json=_course()).status_code == 201
+    with client.Session() as s:
+        from app.models import CustomCourse
+        row = s.get(CustomCourse, "intro-to-git")
+        row.data = {**row.data, "modules": row.data["modules"][:1]}
+        s.commit()
+    r = client.post("/api/admin/courses/intro-to-git/publish", headers=admin, json={"published": True})
+    assert r.status_code == 422 and "at least 2 modules" in r.text
+
+
+def test_duplicate_export_and_import(client, admin):
+    assert client.post("/api/admin/courses", headers=admin, json=_course()).status_code == 201
+    copy = client.post("/api/admin/courses/intro-to-git/duplicate", headers=admin)
+    assert copy.status_code == 201
+    assert copy.json()["slug"] == "intro-to-git-copy" and copy.json()["title"] == "Copy of Intro to Git"
+    assert copy.json()["published"] is False
+
+    exported = client.get("/api/admin/courses/intro-to-git/export", headers=admin)
+    assert exported.status_code == 200 and "intro-to-git.course.yaml" in exported.headers["content-disposition"]
+    assert "title: Intro to Git" in exported.text
+    imported = client.post("/api/admin/courses/import", headers=admin, json={"text": exported.text})
+    assert imported.status_code == 201, imported.text
+    assert imported.json()["slug"] == "intro-to-git-2"                # the address was taken
+    assert imported.json()["data"]["modules"] == client.get("/api/admin/courses/intro-to-git", headers=admin).json()["data"]["modules"]
+
+    assert client.post("/api/admin/courses/import", headers=admin, json={"text": "title: [unclosed"}).status_code == 422
+    assert client.post("/api/admin/courses/import", headers=admin, json={"text": "just: a mapping"}).status_code == 422
+    bad = exported.text.replace("answer: 1", "answer: 9", 1)
+    r = client.post("/api/admin/courses/import", headers=admin, json={"text": bad})
+    assert r.status_code == 422 and isinstance(r.json()["detail"], list)
+    learner = _learner(client)
+    assert client.get("/api/admin/courses/intro-to-git/export", headers=learner).status_code == 403
+    actions = [i["action"] for i in client.get("/api/admin/activity?action=course", headers=admin).json()["items"]]
+    assert actions[:2] == ["course.import", "course.duplicate"]
+
+
+# ---------------------------------------------------------------- lesson pictures
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+
+
+def test_lesson_pictures(client, admin):
+    learner = _learner(client)
+    up = lambda h, name, data, kind="image/png": client.post("/api/admin/images", headers=h, files={"file": (name, data, kind)})  # noqa: E731
+    assert up(learner, "a.png", PNG).status_code == 403
+    r = up(admin, "My Diagram.png", PNG)
+    assert r.status_code == 201
+    body = r.json()
+    assert body["markdown"] == f"![My Diagram]({body['url']})"
+    got = client.get(body["url"])                                     # public, no sign-in
+    assert got.status_code == 200 and got.content == PNG and got.headers["content-type"] == "image/png"
+    assert "immutable" in got.headers["cache-control"] and got.headers["x-content-type-options"] == "nosniff"
+    # the type comes from the bytes, not the name or the browser's claim
+    assert up(admin, "evil.png", b"<svg onload=alert(1)>", "image/png").status_code == 415
+    assert up(admin, "big.png", PNG + b"\x00" * (2 * 1024 * 1024)).status_code == 413
+    assert client.get("/api/media/" + "0" * 32).status_code == 404
+    assert client.get("/api/media/not-an-id").status_code == 404
+
+
+# ---------------------------------------------------------------- insights
+def test_course_funnel_and_question_stats(client, admin):
+    from app.models import Enrollment, QuizAttempt
+    assert client.post("/api/admin/courses", headers=admin, json=_course()).status_code == 201
+    assert client.post("/api/admin/courses/intro-to-git/publish", headers=admin, json={"published": True}).status_code == 200
+    topic = registry.topic("intro-to-git")
+    q = topic.modules[0].sections[0].quiz[0]
+    wrong = (q.answer + 1) % len(q.options)
+    _learner(client, "a@example.com")
+    _learner(client, "b@example.com")
+    with client.Session() as s:
+        ids = [u.id for u in s.query(User).filter(User.email.in_(["a@example.com", "b@example.com"]))]
+        for uid in ids:
+            s.add(Enrollment(user_id=uid, topic_slug="intro-to-git"))
+        s.add(QuizAttempt(user_id=ids[0], topic_slug="intro-to-git", module_slug="first-steps", section_slug="what-is-git",
+                          score=1, total=1, answers={"answers": [q.answer]}))
+        s.add(QuizAttempt(user_id=ids[1], topic_slug="intro-to-git", module_slug="first-steps", section_slug="what-is-git",
+                          score=0, total=1, answers={"answers": [wrong]}))
+        s.commit()
+    r = client.get("/api/admin/insights/intro-to-git", headers=admin)
+    assert r.status_code == 200
+    steps = {st["label"]: st["count"] for st in r.json()["funnel"]["steps"]}
+    assert steps["Enrolled"] == 2 and steps["Passed a lesson quiz"] == 1 and steps["Finished module 1"] == 0
+    assert steps["Certificate"] == 0
+    (stat,) = r.json()["questions"]
+    assert stat["answered"] == 2 and stat["correct"] == 1 and stat["percent"] == 50 and stat["where"] == "What is Git?"
+    assert any(c["slug"] == "intro-to-git" and c["built_here"] for c in client.get("/api/admin/insights/courses", headers=admin).json())
+    assert client.get("/api/admin/insights/intro-to-git", headers=_learner(client, "c@example.com")).status_code == 403
+
+
+# ---------------------------------------------------------------- public catalogue
+def test_public_catalogue(client, admin):
+    assert client.post("/api/admin/courses", headers=admin, json=_course()).status_code == 201
+    cat = client.get("/api/catalog")                                   # no sign-in
+    assert cat.status_code == 200
+    slugs = {c["slug"]: c for c in cat.json()}
+    assert "python" in slugs and "intro-to-git" not in slugs            # drafts stay hidden
+    py = slugs["python"]
+    assert py["price_paise"] > 0 and py["modules"] and py["lessons"] > 0 and "learners" not in py
+    client.post("/api/admin/courses/intro-to-git/publish", headers=admin, json={"published": True})
+    git = {c["slug"]: c for c in client.get("/api/catalog").json()}["intro-to-git"]
+    assert [m["ends_with"] for m in git["modules"]] == ["test", "test"]

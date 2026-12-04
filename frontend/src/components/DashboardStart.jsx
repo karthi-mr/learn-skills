@@ -108,7 +108,7 @@ export function Welcome({ goal, onGoal, onDone }) {
 
       {step === 3 && pick && (
         <div className="welcome-body">
-          <p>You picked <strong>{pick.title}</strong>. Each lesson takes about 10–20 minutes and ends with a 10-question quiz — pass it with 7 or more to unlock the next one.</p>
+          <p>You picked <strong>{pick.title}</strong>. Each lesson takes about 10–20 minutes and ends with a short quiz — get 70% or more to unlock the next one.</p>
           <div className="welcome-actions">
             <button type="button" className="btn btn-ghost" onClick={() => setStep(2)}>Back</button>
             <button type="button" className="btn btn-primary btn-lg" onClick={start} disabled={starting}>

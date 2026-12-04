@@ -1,13 +1,13 @@
 // Admin → Courses: build a new course in the app — course details, modules, lessons (markdown + quiz) and an
 // end-of-module test per module. Saved as a draft; publishing puts it next to the file courses for every learner.
 // The server checks a course exactly as learners will get it (backend/app/custom_courses.py).
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import {
-  AlertTriangle, ArrowDown, ArrowRight, ArrowUp, BookOpen, CheckCircle2, ChevronLeft, ClipboardCheck, ExternalLink, Eye, EyeOff, FilePlus2, GraduationCap, Layers,
-  Pencil, Plus, Save, Trash2, X,
+  AlertTriangle, ArrowDown, ArrowRight, ArrowUp, BookOpen, CheckCircle2, ChevronLeft, ClipboardCheck, Copy, Download, ExternalLink, Eye, EyeOff, FilePlus2, GraduationCap, Layers,
+  ImagePlus, Pencil, Plus, RotateCcw, Save, Trash2, Upload, X,
 } from 'lucide-react'
-import { api } from '../api'
+import { api, downloadFile } from '../api'
 import { ICONS, Icon, Loader } from './ui'
 import Markdown from './Markdown'
 import { confirmDialog } from './Dialog'
@@ -27,7 +27,7 @@ const newModule = () => ({
 })
 const newCourse = () => ({
   slug: '', title: '', tagline: '', description: '', icon: 'book', level: 'Beginner', tags: [], order: 200,
-  gradient: ['#7c5cff', '#00d4ff'], modules: [newModule()],
+  gradient: ['#7c5cff', '#00d4ff'], modules: [newModule(), newModule()],
 })
 
 /** Give every list item a React key (stored courses don't have them). */
@@ -42,6 +42,25 @@ function withKeys(c) {
     })),
   }
 }
+/** A copy of a module or lesson with new React keys and no addresses (the server gives the copy its own). */
+function freshCopy(x) {
+  const c = structuredClone(x)
+  const walk = (v) => {
+    if (Array.isArray(v)) v.forEach(walk)
+    else if (v && typeof v === 'object') { if ('_k' in v) v._k = key(); if ('slug' in v) v.slug = ''; Object.values(v).forEach(walk) }
+  }
+  walk(c)
+  return c
+}
+
+// ---- autosave: a copy of unsaved work on this computer, offered back if the tab closes or the sign-in expires
+const draftKey = (slug) => `skillforge_course_draft:${slug || 'new'}`
+const localDraft = {
+  read: (slug) => { try { return JSON.parse(localStorage.getItem(draftKey(slug)) || 'null') } catch { return null } },
+  write: (slug, course) => { try { localStorage.setItem(draftKey(slug), JSON.stringify({ at: Date.now(), course: stripKeys(course) })) } catch { /* storage full or off */ } },
+  clear: (slug) => { try { localStorage.removeItem(draftKey(slug)) } catch { /* ignore */ } },
+}
+
 /** The course as the API wants it (no React keys). */
 function stripKeys(v) {
   if (Array.isArray(v)) return v.map(stripKeys)
@@ -116,6 +135,7 @@ function problems(c) {
     if (new Set(seen).size !== seen.length) add(where, 'Two options are the same — every option needs different text.', sel)
   }
   if (c.title.trim().length < 3) add('Course details', 'The course needs a title of at least 3 characters.', { kind: 'course' })
+  if (c.modules.length < 2) add('Course outline', 'Add a second module — module 1 is always the free preview, so a one-module course would give the whole course away.', { kind: 'course' })
   if (c.slug && !/^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$/.test(c.slug)) add('Course details › Address', 'The address can use a–z, 0–9 and dashes, and can’t start or end with a dash.', { kind: 'course' })
   c.modules.forEach((m, mi) => {
     if (!m.title.trim()) add(moduleName(c, mi), 'The module needs a title.', { kind: 'module', m: mi })
@@ -134,11 +154,11 @@ function problems(c) {
 }
 
 /** The centred "can't save yet" dialog: every problem, where it is, and a button that goes there. */
-function ProblemsDialog({ title, items, onGo, onClose }) {
+function ProblemsDialog({ title, lead, items, onGo, onClose }) {
   return (
     <Modal title={title} icon={AlertTriangle} onClose={onClose} wide
       footer={<button type="button" className="btn btn-primary" onClick={onClose} data-autofocus>OK, I'll fix them</button>}>
-      <p className="muted cb-problems-lead">{items.length === 1 ? 'One thing needs fixing' : `${items.length} things need fixing`} before the course can be saved. Nothing was saved yet — your work is still here.</p>
+      <p className="muted cb-problems-lead">{items.length === 1 ? 'One thing needs fixing' : `${items.length} things need fixing`} {lead ? `. ${lead}` : ' before the course can be saved. Nothing was saved yet — your work is still here.'}</p>
       <ol className="cb-problems">
         {items.slice(0, 30).map((p, i) => (
           <li key={i}>
@@ -168,6 +188,9 @@ export default function AdminCourses() {
   const [rows, setRows] = useState(null)
   const [error, setError] = useState('')
   const [editing, setEditing] = useState(null)        // 'new' | slug
+  const [issues, setIssues] = useState(null)          // { title, lead, items } — the centred problems dialog
+  const [busy, setBusy] = useState('')
+  const fileRef = useRef(null)
   const load = () => api.adminCourses().then(setRows).catch((e) => setError(e.message))
   useEffect(() => { load() }, [])
 
@@ -175,7 +198,29 @@ export default function AdminCourses() {
 
   const togglePublish = async (r) => {
     if (r.published && !(await confirmDialog({ title: `Unpublish ${r.title}?`, message: 'Learners stop seeing it straight away. Their progress is kept and comes back if you publish it again.', confirmLabel: 'Unpublish' }))) return
-    try { await api.adminPublishCourse(r.slug, !r.published); load() } catch (e) { setError(e.message) }
+    try { await api.adminPublishCourse(r.slug, !r.published); load() } catch (e) {
+      setIssues({ title: `${r.title} couldn’t be published`, lead: 'Fix this in the editor, save, then publish again.', items: serverProblems(e, { modules: [] }).map((p) => ({ ...p, sel: null })) })
+    }
+  }
+  const duplicate = async (r) => {
+    setBusy(`dup:${r.slug}`)
+    try { const c = await api.adminDuplicateCourse(r.slug); setEditing(c.slug) } catch (e) { setError(e.message) } finally { setBusy('') }
+  }
+  const exportCourse = async (r) => {
+    try { await downloadFile(`/admin/courses/${r.slug}/export`, `${r.slug}.course.yaml`) } catch (e) { setError(e.message) }
+  }
+  const importFile = async (e) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    if (file.size > 1_500_000) { setIssues({ title: 'That file is too big', lead: 'Course files are at most 1.5 MB.', items: [{ where: file.name, what: 'Pick a .course.yaml file exported from SkillForge.' }] }); return }
+    setBusy('import'); setError('')
+    try {
+      const c = await api.adminImportCourse(await file.text())
+      setEditing(c.slug)
+    } catch (err) {
+      setIssues({ title: `${file.name} couldn’t be imported`, lead: 'Nothing was imported — fix these in the file and import it again.', items: serverProblems(err, { modules: [] }).map((p) => ({ ...p, sel: null })) })
+    } finally { setBusy('') }
   }
   const remove = async (r) => {
     if (!(await confirmDialog({ title: `Delete ${r.title}?`, message: 'The draft and everything in it is deleted. This can’t be undone.', confirmLabel: 'Delete', danger: true }))) return
@@ -186,8 +231,15 @@ export default function AdminCourses() {
     <section className="card insights-card">
       <div className="row between center-v wrap admin-users-head">
         <h2 className="section-title"><GraduationCap size={18} /> Courses you've built {rows && <span className="muted small">· {rows.length}</span>}</h2>
-        <button type="button" className="btn btn-primary btn-sm" onClick={() => setEditing('new')}><FilePlus2 size={15} /> New course</button>
+        <div className="row center-v cb-list-tools">
+          <input ref={fileRef} type="file" accept=".yaml,.yml,application/x-yaml,text/yaml" hidden onChange={importFile} />
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => fileRef.current?.click()} disabled={busy === 'import'} title="Make a draft from a .course.yaml file exported from SkillForge">
+            <Upload size={15} /> {busy === 'import' ? 'Importing…' : 'Import'}
+          </button>
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => setEditing('new')}><FilePlus2 size={15} /> New course</button>
+        </div>
       </div>
+      {issues && <ProblemsDialog {...issues} onClose={() => setIssues(null)} onGo={() => setIssues(null)} />}
       <p className="muted small cb-lead">Write lessons in markdown, add quiz questions and a test for each module. A new course starts as a draft only admins can see; publish it when it's ready. Module 1 is the free preview, like every course — set its price under Overview → Course prices.</p>
       {error && <div className="form-error">{error}</div>}
       {!rows ? <Loader variant="inline" /> : rows.length ? (
@@ -205,6 +257,8 @@ export default function AdminCourses() {
                     {r.live && <Link className="btn btn-ghost btn-sm" to={`/learn/${r.slug}`}><Eye size={14} /> View</Link>}
                     <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditing(r.slug)}><Pencil size={14} /> Edit</button>
                     <button type="button" className="btn btn-ghost btn-sm" onClick={() => togglePublish(r)}>{r.published ? <><EyeOff size={14} /> Unpublish</> : <><CheckCircle2 size={14} /> Publish</>}</button>
+                    <button type="button" className="icon-btn" onClick={() => duplicate(r)} disabled={!!busy} aria-label={`Duplicate ${r.title}`} title="Duplicate — a draft copy to start a new course from"><Copy size={15} /></button>
+                    <button type="button" className="icon-btn" onClick={() => exportCourse(r)} aria-label={`Export ${r.title}`} title="Export as a .course.yaml file (a backup, or to import on another server)"><Download size={15} /></button>
                     {!r.published && <button type="button" className="icon-btn" onClick={() => remove(r)} aria-label={`Delete ${r.title}`} title="Delete this draft"><Trash2 size={15} /></button>}
                   </div>
                 </td>
@@ -233,11 +287,23 @@ function CourseBuilder({ slug, onClose, onCreated }) {
   const [msg, setMsg] = useState(null)                // { text, bad } — the small note in the bar (successes)
   const [issues, setIssues] = useState(null)          // { title, items } — the centred problems dialog
   const [preview, setPreview] = useState(false)       // show the course as learners will see it
+  const [restore, setRestore] = useState(null)        // { at, course } — unsaved work found on this computer
 
   useEffect(() => {
-    if (!slug) return
-    api.adminCourse(slug).then((r) => { setCourse(withKeys(r.data)); setMeta(r) }).catch((e) => setMsg({ text: e.message, bad: true }))
+    const offer = (server) => {
+      const local = localDraft.read(slug)
+      if (local?.course && JSON.stringify(local.course) !== JSON.stringify(server)) setRestore(local)
+      else localDraft.clear(slug)
+    }
+    if (!slug) { offer(stripKeys(newCourse())); return }
+    api.adminCourse(slug).then((r) => { setCourse(withKeys(r.data)); setMeta(r); offer(r.data) }).catch((e) => setMsg({ text: e.message, bad: true }))
   }, [slug])
+  // keep a copy of unsaved work on this computer (a second after the last change)
+  useEffect(() => {
+    if (!dirty || !course) return undefined
+    const t = setTimeout(() => localDraft.write(slug, course), 800)
+    return () => clearTimeout(t)
+  }, [course, dirty, slug])
 
   const update = (fn) => { setCourse((c) => fn(structuredClone(c))); setDirty(true); setMsg(null) }
   const todo = useMemo(() => (course ? problems(course) : []), [course])
@@ -253,6 +319,7 @@ function CourseBuilder({ slug, onClose, onCreated }) {
       body.modules.forEach((mod) => { mod.outcomes = mod.outcomes.map((o) => o.trim()).filter(Boolean) })
       const r = slug ? await api.adminUpdateCourse(slug, body) : await api.adminCreateCourse(body)
       setDirty(false)
+      localDraft.clear(slug)
       if (!slug) { onCreated(r.slug); return }
       setCourse(withKeys(r.data)); setMeta(r)
       setMsg({ text: r.published ? 'Saved — learners see the changes now.' : 'Draft saved.' })
@@ -269,6 +336,7 @@ function CourseBuilder({ slug, onClose, onCreated }) {
   }
   const back = async () => {
     if (dirty && !(await confirmDialog({ title: 'Leave without saving?', message: 'Your changes since the last save will be lost.', confirmLabel: 'Leave', danger: true }))) return
+    localDraft.clear(slug)
     onClose()
   }
 
@@ -295,6 +363,14 @@ function CourseBuilder({ slug, onClose, onCreated }) {
         </div>
       </div>
 
+      {restore && (
+        <div className="cb-restore card" role="status">
+          <RotateCcw size={16} />
+          <span className="grow">Unsaved changes to this course from <strong>{new Date(restore.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</strong> were kept on this computer.</span>
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => { setCourse(withKeys(restore.course)); setDirty(true); setRestore(null); setSel({ kind: 'course' }) }}>Restore them</button>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => { localDraft.clear(slug); setRestore(null) }}>Discard</button>
+        </div>
+      )}
       {issues && <ProblemsDialog title={issues.title} items={issues.items} onClose={() => setIssues(null)}
         onGo={(where) => { setIssues(null); setPreview(false); setSel(where) }} />}
 
@@ -336,13 +412,15 @@ function CourseBuilder({ slug, onClose, onCreated }) {
               onDelete={async () => {
                 if (!(await confirmDialog({ title: `Delete module ${sel.m + 1}?`, message: 'Its lessons and test go with it (nothing is saved until you press Save).', confirmLabel: 'Delete', danger: true }))) return
                 update((c) => { c.modules.splice(sel.m, 1); return c }); setSel({ kind: 'course' })
-              }} />
+              }}
+              onDuplicate={() => { update((c) => { const copy = freshCopy(c.modules[sel.m]); copy.title = `${copy.title} (copy)`.slice(0, 120); c.modules.splice(sel.m + 1, 0, copy); return c }); setSel({ kind: 'module', m: sel.m + 1 }) }} />
           )}
           {sel.kind === 'lesson' && m?.sections[sel.s] && (
             <LessonForm lesson={m.sections[sel.s]} where={`Module ${sel.m + 1} · Lesson ${sel.s + 1}`} count={m.sections.length} index={sel.s}
               setLesson={(fn) => setModule((mod) => fn(mod.sections[sel.s]))}
               onMove={(d) => { setModule((mod) => { mod.sections = move(mod.sections, sel.s, d) }); setSel({ ...sel, s: Math.max(0, Math.min(m.sections.length - 1, sel.s + d)) }) }}
-              onDelete={() => { setModule((mod) => { mod.sections.splice(sel.s, 1) }); setSel({ kind: 'module', m: sel.m }) }} />
+              onDelete={() => { setModule((mod) => { mod.sections.splice(sel.s, 1) }); setSel({ kind: 'module', m: sel.m }) }}
+              onDuplicate={() => { setModule((mod) => { const copy = freshCopy(mod.sections[sel.s]); copy.title = `${copy.title} (copy)`.slice(0, 120); mod.sections.splice(sel.s + 1, 0, copy) }); setSel({ ...sel, s: sel.s + 1 }) }} />
           )}
           {sel.kind === 'test' && m && <TestForm test={m.test} where={`Module ${sel.m + 1}`} setTest={(fn) => setModule((mod) => fn(mod.test))} />}
         </div>
@@ -403,13 +481,13 @@ function CourseForm({ course, isNew, update }) {
   )
 }
 
-function ModuleForm({ module: m, index, count, setModule, onMove, onDelete }) {
+function ModuleForm({ module: m, index, count, setModule, onMove, onDelete, onDuplicate }) {
   const set = (k) => (e) => { const v = e.target.value; setModule((mod) => { mod[k] = v }) }
   return (
     <>
       <div className="row between center-v">
         <h3 className="cb-pane-title">Module {index + 1}{index === 0 && <span className="muted small"> · free preview</span>}</h3>
-        <ItemTools index={index} count={count} onMove={onMove} onDelete={count > 1 ? onDelete : null} what="module" />
+        <ItemTools index={index} count={count} onMove={onMove} onDelete={count > 1 ? onDelete : null} onDuplicate={count < 40 ? onDuplicate : null} what="module" />
       </div>
       <div className="cb-form">
         <Field label="Title" wide><input value={m.title} onChange={set('title')} maxLength={120} placeholder="e.g. Your first repository" /></Field>
@@ -424,14 +502,38 @@ function ModuleForm({ module: m, index, count, setModule, onMove, onDelete }) {
   )
 }
 
-function LessonForm({ lesson: s, where, index, count, setLesson, onMove, onDelete }) {
+function LessonForm({ lesson: s, where, index, count, setLesson, onMove, onDelete, onDuplicate }) {
   const [preview, setPreview] = useState(false)
+  const [pic, setPic] = useState(null)               // { busy } | { error }
+  const area = useRef(null)
+  const picInput = useRef(null)
   const set = (k, num) => (e) => { const v = num ? Number(e.target.value) || 1 : e.target.value; setLesson((l) => { l[k] = v }) }
+  /** Upload a picture and put its markdown where the cursor is (on its own line). */
+  const addPicture = async (file) => {
+    if (!file) return
+    if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type)) { setPic({ error: 'Use a PNG, JPEG, GIF or WebP picture.' }); return }
+    if (file.size > 2 * 1024 * 1024) { setPic({ error: `${file.name} is over 2 MB — make it smaller (e.g. save it as a JPEG).` }); return }
+    const at = area.current ? area.current.selectionStart : s.content.length
+    setPic({ busy: true })
+    try {
+      const r = await api.adminUploadImage(file)
+      setLesson((l) => {
+        const before = l.content.slice(0, at)
+        const after = l.content.slice(at)
+        l.content = `${before}${before && !before.endsWith('\n\n') ? (before.endsWith('\n') ? '\n' : '\n\n') : ''}${r.markdown}\n\n${after.replace(/^\n+/, '')}`
+      })
+      setPic(null)
+    } catch (e) { setPic({ error: e.message }) }
+  }
+  const onPaste = (e) => {
+    const file = [...(e.clipboardData?.files || [])].find((f) => f.type.startsWith('image/'))
+    if (file) { e.preventDefault(); addPicture(file) }
+  }
   return (
     <>
       <div className="row between center-v">
         <h3 className="cb-pane-title">{where}</h3>
-        <ItemTools index={index} count={count} onMove={onMove} onDelete={count > 1 ? onDelete : null} what="lesson" />
+        <ItemTools index={index} count={count} onMove={onMove} onDelete={count > 1 ? onDelete : null} onDuplicate={count < 30 ? onDuplicate : null} what="lesson" />
       </div>
       <div className="cb-form">
         <Field label="Title" wide><input value={s.title} onChange={set('title')} maxLength={120} placeholder="e.g. What is a commit?" /></Field>
@@ -439,15 +541,22 @@ function LessonForm({ lesson: s, where, index, count, setLesson, onMove, onDelet
         <Field label="Minutes"><input type="number" min={1} max={240} value={s.minutes} onChange={set('minutes', true)} /></Field>
         <div className="cb-field wide">
           <div className="row between center-v">
-            <span>Lesson <em className="muted">· markdown: # headings, **bold**, `code`, ```python fenced blocks```, lists, tables</em></span>
+            <span>Lesson <em className="muted">· markdown: # headings, **bold**, `code`, ```python fenced blocks```, lists, tables, pictures</em></span>
+            <div className="row center-v cb-md-tools">
+            <input ref={picInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={(e) => { addPicture(e.target.files?.[0]); e.target.value = '' }} />
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setPreview(false); picInput.current?.click() }} disabled={pic?.busy} title="Add a picture (PNG, JPEG, GIF or WebP, up to 2 MB) where the cursor is — you can also paste one">
+              <ImagePlus size={14} /> {pic?.busy ? 'Uploading…' : 'Picture'}
+            </button>
             <div className="seg" role="tablist">
               <button type="button" className={!preview ? 'on' : ''} onClick={() => setPreview(false)}>Write</button>
               <button type="button" className={preview ? 'on' : ''} onClick={() => setPreview(true)}>Preview</button>
             </div>
+            </div>
           </div>
+          {pic?.error && <div className="form-error small" role="alert">{pic.error}</div>}
           {preview
             ? <div className="cb-md-preview">{s.content.trim() ? <Markdown>{s.content}</Markdown> : <p className="muted">Nothing written yet.</p>}</div>
-            : <textarea className="cb-md" rows={16} value={s.content} onChange={set('content')} maxLength={60000} spellCheck placeholder={'## Why it matters\n\nExplain the idea, then show an example:\n\n```bash\ngit commit -m "First commit"\n```'} aria-label="Lesson text (markdown)" />}
+            : <textarea ref={area} className="cb-md" rows={16} value={s.content} onChange={set('content')} onPaste={onPaste} maxLength={60000} spellCheck placeholder={'## Why it matters\n\nExplain the idea, then show an example:\n\n```bash\ngit commit -m "First commit"\n```'} aria-label="Lesson text (markdown)" />}
         </div>
       </div>
       <QuestionList title="Quiz" hint="at least one · passing it unlocks the next lesson" questions={s.quiz} setQuestions={(fn) => setLesson((l) => fn(l.quiz))} max={30} min={1} />
@@ -471,11 +580,12 @@ function TestForm({ test: t, where, setTest }) {
   )
 }
 
-function ItemTools({ index, count, onMove, onDelete, what }) {
+function ItemTools({ index, count, onMove, onDelete, onDuplicate, what }) {
   return (
     <div className="row center-v cb-tools">
       <button type="button" className="icon-btn" onClick={() => onMove(-1)} disabled={index === 0} aria-label={`Move ${what} up`} title="Move up"><ArrowUp size={15} /></button>
       <button type="button" className="icon-btn" onClick={() => onMove(1)} disabled={index >= count - 1} aria-label={`Move ${what} down`} title="Move down"><ArrowDown size={15} /></button>
+      {onDuplicate && <button type="button" className="icon-btn" onClick={onDuplicate} aria-label={`Duplicate ${what}`} title={`Duplicate this ${what} (the copy goes right after it)`}><Copy size={15} /></button>}
       {onDelete && <button type="button" className="icon-btn" onClick={onDelete} aria-label={`Delete ${what}`} title={`Delete ${what}`}><Trash2 size={15} /></button>}
     </div>
   )

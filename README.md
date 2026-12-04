@@ -108,6 +108,17 @@ someone an admin, and the API answers everyone else with 403. Confirmed accounts
 (comma-separated, in `.env`) still count as admins too; leave it empty if the admin account should be the only
 one. After changing `ADMIN_EMAILS`, restart the backend with `docker compose up -d backend`.
 
+### Admin → Insights
+
+Pick a course to see two things:
+
+- **Where learners drop off.** How many enrolled learners passed a lesson quiz, finished each module, passed the
+  final exam and got the certificate. The step that loses the most learners is highlighted. The numbers use the
+  same rules learners see on their own course page.
+- **Quiz questions.** Every question answered in lesson quizzes, module tests and the final exam: how many times
+  it was answered and the share of right answers, hardest first. You can show only questions under 50% right
+  (possibly too hard, unclear, or with the wrong answer marked), or 95% and above (possibly too easy).
+
 ### Admin → Activity
 
 This is a log of every change an admin makes: prices set or reset, coupons created, switched on or off, featured
@@ -125,7 +136,9 @@ when it happened, which admin made the change, what changed and what it affected
   saved), tagline, description, level, tags, card colours, position in the course list and icon.
 - **Module.** Title, subtitle, description and "what learners can do after it" (one line each).
 - **Lesson.** Title, one-line summary and minutes. The lesson itself is markdown (headings, code blocks, lists and
-  tables, plus the same widgets as the course files), with a **Preview** tab. Each lesson needs a quiz of at
+  tables, plus the same widgets as the course files), with a **Preview** tab. **Picture** adds an image (PNG,
+  JPEG, GIF or WebP, up to 2 MB) where the cursor is; pasting an image into the text does the same. Each lesson
+  needs a quiz of at
   least one question, because passing it unlocks the next lesson. A question has 2–6 options, a radio button
   marks the right one, and an optional explanation is shown after answering.
 - **Module test.** Every module ends with one. It has a pass mark, an optional introduction and at least one
@@ -141,6 +154,17 @@ problem. Each entry says where the problem is (for example *Module 2 › Lesson 
 about it, and **Go to it** opens that part of the course. The count under the outline opens the same list at any
 time.
 
+A course needs **at least 2 modules**. Module 1 is always the free preview, so a one-module course would give the
+whole course away.
+
+The builder keeps a copy of unsaved work on this computer as you type. If the tab closes or your sign-in expires
+before you save, opening the course again offers **Restore them** or **Discard**.
+
+The tools next to a module or lesson move it up or down, **duplicate** it (the copy goes right after it) or
+delete it. In the course list, the icons on each row **duplicate** the whole course as a new draft and **export**
+it as a `.course.yaml` file. **Import** turns such a file back into a draft, on this server or another one. Use it
+for backups, or to move a course between servers. A taken address gets a free one, for example `intro-to-git-2`.
+
 **Save draft** checks the course exactly as learners will get it. Learners don't see a draft. **Publish** adds it to
 every learner's course list. Module 1 is the free preview, and the price follows the usual tiers (change it under
 Overview → *Course prices*). Edits to a published course reach learners as soon as you save. Lesson and module
@@ -150,6 +174,13 @@ and learners' progress is kept. Only drafts nobody has enrolled in can be delete
 Courses built here live in the database (the `custom_courses` table), not in the course files. Projects with
 graded code uploads, notebooks and HTML & CSS labs still need a course file (see *Adding a new topic*). A course
 file takes priority if a built course has the same address.
+
+## 📚 Public course catalogue (`/courses`)
+
+People who haven't signed up yet can browse every course at `/courses`. The sign-in page links to it. Each course
+card shows the level, price (Module 1 is free), number of modules and lessons, and graded projects or module
+tests. You can open the module list and search or filter by level. **Start free** creates an account and goes
+straight to that course. Drafts never appear, and nothing about learners is shown.
 
 ## 🎯 Goals & streaks (Dashboard)
 

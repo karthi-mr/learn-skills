@@ -25,6 +25,9 @@ settings = get_settings()
 SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$")
 HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 MAX_JSON_BYTES = 1_000_000
+MIN_MODULES = 2
+ONE_MODULE = ("A course needs at least 2 modules. Module 1 is always the free preview, so a one-module course "
+              "would give the whole course away — add a second module")
 
 Text = lambda n: Annotated[str, StringConstraints(strip_whitespace=True, max_length=n)]  # noqa: E731
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
@@ -85,6 +88,13 @@ class CourseIn(BaseModel):
     order: int = Field(default=200, ge=1, le=10_000)
     modules: list[ModuleIn] = Field(min_length=1, max_length=40)
 
+    @field_validator("modules")
+    @classmethod
+    def _two_modules(cls, v: list) -> list:
+        if len(v) < MIN_MODULES:
+            raise ValueError(ONE_MODULE)
+        return v
+
     @field_validator("gradient")
     @classmethod
     def _colors(cls, v: list[str]) -> list[str]:
@@ -132,6 +142,8 @@ def normalise(body: CourseIn, slug: str) -> dict[str, Any]:
 
 def check(data: dict[str, Any]) -> Topic:
     """Parse the course exactly as learners will get it; raises ValueError with a readable reason."""
+    if len(data.get("modules") or []) < MIN_MODULES:
+        raise ValueError(ONE_MODULE)
     if len(json.dumps(data).encode()) > MAX_JSON_BYTES:
         raise ValueError("This course is too big to save in one go (over 1 MB) — split it into two courses")
     try:

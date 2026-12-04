@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import { Navigate, useLocation, useNavigate } from 'react-router'
+import { Link, Navigate, useLocation, useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
-import { Brain, FlaskConical, Loader2, Lock, Trophy } from 'lucide-react'
+import { ArrowRight, Brain, FlaskConical, Loader2, Lock, Trophy } from 'lucide-react'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import ThemeSwitch from '../components/ThemeSwitch'
@@ -9,7 +9,7 @@ import { APP_VERSION } from '../version'
 
 const FEATURES = [
   { icon: Brain, title: 'Interactive lessons', text: 'Live code playgrounds, flashcards, step-throughs and instant knowledge checks.' },
-  { icon: Trophy, title: '10-question quizzes', text: 'Every section ends with a scored quiz. Pass 7/10 to unlock the next one.' },
+  { icon: Trophy, title: 'Scored quizzes', text: 'Every section ends with a scored quiz. Get 70% or more to unlock the next one.' },
   { icon: FlaskConical, title: 'Auto-graded projects', text: 'Upload your code — we run hidden tests and real requests against it and score it out of 100.' },
   { icon: Lock, title: 'Mastery-based path', text: 'Modules unlock only when you have truly mastered the previous one.' },
 ]
@@ -18,7 +18,7 @@ export default function AuthPage() {
   const { user, login, register } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
-  const [mode, setMode] = useState('login')
+  const [mode, setMode] = useState(location.state?.signup ? 'register' : 'login')
   const [form, setForm] = useState({ name: '', email: '', password: '' })
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -54,6 +54,7 @@ export default function AuthPage() {
         <div className="brand big"><span className="brand-mark">⚡</span><span>Skill<span className="grad-text">Forge</span></span></div>
         <h1 className="hero-title">Stop reading.<br /><span className="grad-text">Start building.</span></h1>
         <p className="hero-sub">An interactive learning platform where every concept is something you run, test and ship.</p>
+        <Link className="catalog-link" to="/courses">Browse all the courses — module 1 of each is free <ArrowRight size={16} /></Link>
         <div className="feature-grid">
           {FEATURES.map((f, i) => (
             <motion.div key={f.title} className="feature" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.15 + i * 0.08 }}>
