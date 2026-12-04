@@ -11,6 +11,8 @@ RUN npm run build
 # that we don't use), with all Alpine security updates applied at build time.
 FROM nginx:stable-alpine-slim
 RUN apk upgrade --no-cache
+# our own main config (after apk upgrade, which may swap in Alpine's) — it loads conf.d inside the http block
+COPY nginx-main.conf /etc/nginx/nginx.conf
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY security-headers.conf /etc/nginx/security-headers.conf
 COPY --from=build /app/dist /usr/share/nginx/html
