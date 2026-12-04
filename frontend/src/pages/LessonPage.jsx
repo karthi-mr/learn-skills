@@ -13,6 +13,12 @@ import { useFocus } from '../focus'
 import { useSidePlayground } from '../playground/sideContext'
 import { OnThisPage, useHeadings, useLessonKeys, useScrollMemory } from '../components/LessonAids'
 
+/** "10 questions · pass with 7 or more" — quizzes pass at 70% (backend progress.quiz_passed). */
+function quizLine(n = 10) {
+  const need = Math.ceil((n * 7) / 10)
+  return n === 1 ? '1 question · answer it right' : `${n} questions · pass with ${need} or more`
+}
+
 export default function LessonPage() {
   const { topic, module, section } = useParams()
   const [data, setData] = useState(null)
@@ -158,7 +164,7 @@ export default function LessonPage() {
             <div className="quiz-cta-icon"><Trophy size={30} /></div>
             <div className="grow">
               <h3>{prog.passed ? 'Want to beat your score?' : 'Ready to prove it?'}</h3>
-              <p className="muted">10 questions · pass with 7 or more to {data.next ? 'unlock the next section' : 'move closer to the module project'}.</p>
+              <p className="muted">{quizLine(data.progress?.questions)} to {data.next ? 'unlock the next section' : 'move closer to the module project'}.</p>
             </div>
             <Link className="btn btn-primary btn-lg" to={`${base}/${s.slug}/quiz`}>{prog.passed ? 'Retake quiz' : 'Take the quiz'} <ArrowRight size={18} /></Link>
           </div>

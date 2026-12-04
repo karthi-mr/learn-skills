@@ -25,6 +25,8 @@ class User(Base):
     # XP that arrived with "Import a data file" (scores from another install can't be checked): it counts toward
     # the level but can't be spent on courses (app/pricing.py xp_balance)
     xp_imported: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # the admin account: set only from the server's command line (python -m app.create_admin), never through the API
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
     quiz_attempts: Mapped[list["QuizAttempt"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     submissions: Mapped[list["ProjectSubmission"]] = relationship(back_populates="user", cascade="all, delete-orphan")
@@ -337,4 +339,33 @@ class CoursePrice(Base):
     topic_slug: Mapped[str] = mapped_column(String(100), primary_key=True)
     price_paise: Mapped[int] = mapped_column(Integer)
     xp_cost: Mapped[int] = mapped_column(Integer)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AdminAction(Base):
+    """Audit log of what admins change (prices, coupons, course access, courses). Only admins can read it."""
+
+    __tablename__ = "admin_actions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    admin_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    admin_email: Mapped[str] = mapped_column(String(255))          # kept if the account is deleted later
+    action: Mapped[str] = mapped_column(String(60))                # e.g. "coupon.create", "course.publish"
+    target: Mapped[str] = mapped_column(String(200), default="")
+    detail: Mapped[str] = mapped_column(String(500), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class CustomCourse(Base):
+    """A course an admin built in the app's course builder. `data` has the same shape as the YAML course files
+    (topic fields + modules with sections, quizzes and a module test); published ones are served next to them."""
+
+    __tablename__ = "custom_courses"
+
+    slug: Mapped[str] = mapped_column(String(60), primary_key=True)
+    title: Mapped[str] = mapped_column(String(120))
+    data: Mapped[dict] = mapped_column(JSON)
+    published: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

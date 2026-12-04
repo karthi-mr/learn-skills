@@ -129,7 +129,11 @@ def _shuffle_options(question: Question, key: str) -> None:
 
 
 def _parse_module(path: Path, default_pass_mark: int) -> Module:
-    raw = _load_yaml(path)
+    return parse_module_dict(_load_yaml(path), path, default_pass_mark)
+
+
+def parse_module_dict(raw: dict[str, Any], path: Path, default_pass_mark: int) -> Module:
+    """One module from its YAML mapping; `path` names it in error messages (and seeds the stable option shuffle)."""
     def questions(items: list[dict], where: str) -> list[Question]:
         out = []
         for i, q in enumerate(items):
@@ -337,9 +341,52 @@ def _project(raw: dict[str, Any], path: Path, default_pass_mark: int) -> Project
     )
 
 
+def topic_from_dict(meta: dict[str, Any], modules: list[Module], path: Path) -> Topic:
+    return Topic(
+        slug=meta["slug"],
+        title=meta["title"],
+        tagline=meta.get("tagline", ""),
+        description=meta.get("description", ""),
+        icon=meta.get("icon", "book"),
+        gradient=meta.get("gradient", ["#7c5cff", "#00d4ff"]),
+        level=meta.get("level", "Beginner → Advanced"),
+        modules=modules,
+        order=int(meta.get("order", 100)),
+        tags=[_as_text(t) for t in meta.get("tags", [])],
+        playground=meta.get("playground"),
+        further_reading=_reading(meta.get("further_reading"), path),
+    )
+
+
+def parse_course_dict(data: dict[str, Any], default_pass_mark: int = 70) -> Topic:
+    """A whole course from one mapping — the topic fields plus `modules: [...]` (courses built in the app)."""
+    where = Path(f"{data.get('slug', 'course')}/topic")
+    modules = [parse_module_dict(m, Path(f"{data.get('slug', 'course')}/{i + 1:02d}-{m.get('slug', 'module')}.yaml"), default_pass_mark)
+               for i, m in enumerate(data.get("modules") or [])]
+    if not modules:
+        raise ContentError("A course needs at least one module")
+    return topic_from_dict(data, modules, where)
+
+
 class ContentRegistry:
+    """Courses from the YAML files plus the published courses admins built in the app (app/custom_courses.py).
+    `topics` is replaced by a new dict on every change — caches elsewhere key on id(registry.topics)."""
+
     def __init__(self) -> None:
         self.topics: dict[str, Topic] = {}
+        self.file_topics: dict[str, Topic] = {}
+        self.custom_topics: dict[str, Topic] = {}
+
+    def _combine(self) -> None:
+        merged = {**self.custom_topics, **self.file_topics}       # a file course wins a slug clash
+        self.topics = dict(sorted(merged.items(), key=lambda kv: kv[1].order))
+
+    def set_custom(self, topics: dict[str, Topic]) -> None:
+        self.custom_topics = dict(topics)
+        self._combine()
+
+    def is_custom(self, slug: str) -> bool:
+        return slug in self.custom_topics and slug not in self.file_topics
 
     def load(self, root: Path, default_pass_mark: int = 70) -> None:
         topics: dict[str, Topic] = {}
@@ -354,23 +401,11 @@ class ContentRegistry:
                 _parse_module(mp, default_pass_mark)
                 for mp in sorted((topic_dir / "modules").glob("*.yaml"))
             ]
-            topic = Topic(
-                slug=meta["slug"],
-                title=meta["title"],
-                tagline=meta.get("tagline", ""),
-                description=meta.get("description", ""),
-                icon=meta.get("icon", "book"),
-                gradient=meta.get("gradient", ["#7c5cff", "#00d4ff"]),
-                level=meta.get("level", "Beginner → Advanced"),
-                modules=modules,
-                order=int(meta.get("order", 100)),
-                tags=[_as_text(t) for t in meta.get("tags", [])],
-                playground=meta.get("playground"),
-                further_reading=_reading(meta.get("further_reading"), meta_path),
-            )
+            topic = topic_from_dict(meta, modules, meta_path)
             topics[topic.slug] = topic
             log.info("Loaded topic %s with %d modules", topic.slug, len(modules))
-        self.topics = dict(sorted(topics.items(), key=lambda kv: kv[1].order))
+        self.file_topics = topics
+        self._combine()
 
     def topic(self, slug: str) -> Topic | None:
         return self.topics.get(slug)

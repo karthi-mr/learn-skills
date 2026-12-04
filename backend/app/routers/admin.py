@@ -1,5 +1,7 @@
-"""The Admin page: who has signed up, what they're taking, which certificates were issued — read-only.
-Admins are the confirmed accounts named in ADMIN_EMAILS (security.is_admin); everyone else gets 403."""
+"""The Admin page: who has signed up, what they're taking, which certificates were issued, prices, coupons,
+payments, course access, the activity log and the course builder.
+Admins are the admin account made with `python -m app.create_admin` (plus any confirmed account named in
+ADMIN_EMAILS — security.is_admin); everyone else gets 403. Every change an admin makes is logged (app/audit.py)."""
 
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated, Literal
@@ -9,16 +11,18 @@ from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func, or_, select, union_all
 from sqlalchemy.orm import Session
 
-from .. import payments, pricing
+from .. import audit, custom_courses, payments, pricing
 from ..config import get_settings
 from ..content.loader import registry
 from ..db import get_db
 from ..models import (
+    AdminAction,
     Certificate,
     Coupon,
     CouponRedemption,
     CoursePrice,
     CourseUnlock,
+    CustomCourse,
     Enrollment,
     FocusSession,
     PaymentOrder,
@@ -146,9 +150,12 @@ def users(
 
 
 @router.post("/reload-content")
-def reload_content(_: Admin):
-    """Re-read topic YAML from disk (handy while authoring new topics)."""
+def reload_content(admin: Admin, db: DB):
+    """Re-read topic YAML from disk (handy while authoring new topics), plus the published courses built here."""
     registry.load(settings.content_dir, settings.project_pass_mark)
+    custom_courses.refresh(db)
+    audit.record(db, admin, "content.reload", detail=f"{len(registry.topics)} courses")
+    db.commit()
     return {"topics": list(registry.topics)}
 
 
@@ -184,21 +191,23 @@ def _known(slug: str):
 
 
 @router.put("/pricing/{topic_slug}")
-def set_price(topic_slug: str, body: PriceIn, _: Admin, db: DB):
+def set_price(topic_slug: str, body: PriceIn, admin: Admin, db: DB):
     _known(topic_slug)
     row = db.get(CoursePrice, topic_slug) or CoursePrice(topic_slug=topic_slug)
     row.price_paise, row.xp_cost, row.updated_at = body.price_rupees * 100, body.xp_cost, datetime.now(UTC)
     db.add(row)
+    audit.record(db, admin, "price.set", _topic_title(topic_slug), f"₹{body.price_rupees} or {body.xp_cost} XP")
     db.commit()
     return {"slug": topic_slug, "price_paise": row.price_paise, "xp_cost": row.xp_cost, "custom": True}
 
 
 @router.delete("/pricing/{topic_slug}")
-def reset_price(topic_slug: str, _: Admin, db: DB):
+def reset_price(topic_slug: str, admin: Admin, db: DB):
     topic = _known(topic_slug)
     row = db.get(CoursePrice, topic_slug)
     if row is not None:
         db.delete(row)
+        audit.record(db, admin, "price.reset", topic.title, "back to the default price")
         db.commit()
     d = pricing.default_price(topic)
     return {"slug": topic_slug, "price_paise": d.price_paise, "xp_cost": d.xp_cost, "custom": False}
@@ -243,7 +252,7 @@ IST = timedelta(hours=5, minutes=30)
 
 
 @router.post("/coupons", status_code=status.HTTP_201_CREATED)
-def create_coupon(body: CouponIn, _: Admin, db: DB):
+def create_coupon(body: CouponIn, admin: Admin, db: DB):
     code = pricing.normalize_code(body.code)
     if not pricing.CODE_RE.match(code):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Codes are 4–20 letters, digits, - or _ (e.g. WELCOME20).")
@@ -261,6 +270,7 @@ def create_coupon(body: CouponIn, _: Admin, db: DB):
                topic_slug=body.topic_slug or None, max_uses=body.max_uses, valid_until=until, featured=body.featured,
                note=body.note.strip())
     db.add(c)
+    audit.record(db, admin, "coupon.create", code, pricing.describe_coupon(c) + (f" · {_topic_title(c.topic_slug)}" if c.topic_slug else ""))
     db.commit()
     return _coupon_out(c, 0)
 
@@ -271,7 +281,7 @@ class CouponPatch(BaseModel):
 
 
 @router.patch("/coupons/{coupon_id}")
-def toggle_coupon(coupon_id: int, body: CouponPatch, _: Admin, db: DB):
+def toggle_coupon(coupon_id: int, body: CouponPatch, admin: Admin, db: DB):
     c = db.get(Coupon, coupon_id)
     if c is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Coupon not found")
@@ -279,18 +289,21 @@ def toggle_coupon(coupon_id: int, body: CouponPatch, _: Admin, db: DB):
         c.active = body.active
     if body.featured is not None:
         c.featured = body.featured
+    changes = [f"{k} {'on' if v else 'off'}" for k, v in (("active", body.active), ("featured", body.featured)) if v is not None]
+    audit.record(db, admin, "coupon.update", c.code, ", ".join(changes))
     db.commit()
     return _coupon_out(c, pricing.coupon_uses(db, c.id))
 
 
 @router.delete("/coupons/{coupon_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_coupon(coupon_id: int, _: Admin, db: DB):
+def delete_coupon(coupon_id: int, admin: Admin, db: DB):
     c = db.get(Coupon, coupon_id)
     if c is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Coupon not found")
     if pricing.coupon_uses(db, c.id):
         raise HTTPException(status.HTTP_409_CONFLICT, "This coupon has been used, so it stays on record — switch it off instead.")
     db.delete(c)
+    audit.record(db, admin, "coupon.delete", c.code)
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -333,21 +346,133 @@ def user_access(user_id: int, _: Admin, db: DB):
 
 
 @router.post("/users/{user_id}/access/{topic_slug}")
-def grant_access(user_id: int, topic_slug: str, _: Admin, db: DB):
+def grant_access(user_id: int, topic_slug: str, admin: Admin, db: DB):
     u = _user(db, user_id)
-    _known(topic_slug)
+    topic = _known(topic_slug)
     pricing.grant(db, u.id, topic_slug, "admin")
+    audit.record(db, admin, "access.grant", u.email, topic.title)
     db.commit()
     return {"slug": topic_slug, "unlocked": True}
 
 
 @router.delete("/users/{user_id}/access/{topic_slug}")
-def revoke_access(user_id: int, topic_slug: str, _: Admin, db: DB):
+def revoke_access(user_id: int, topic_slug: str, admin: Admin, db: DB):
     """Take a course away (e.g. after a refund in the Razorpay dashboard). Their progress is kept."""
     u = _user(db, user_id)
-    _known(topic_slug)
+    topic = _known(topic_slug)
     row = db.scalar(select(CourseUnlock).where(CourseUnlock.user_id == u.id, CourseUnlock.topic_slug == topic_slug))
     if row is not None:
         db.delete(row)            # XP spent on it is given back (the balance is earned − spent)
+        audit.record(db, admin, "access.revoke", u.email, topic.title)
         db.commit()
     return {"slug": topic_slug, "unlocked": False}
+
+
+# ---------------------------------------------------------------- activity log
+@router.get("/activity")
+def activity(_: Admin, db: DB, offset: Annotated[int, Query(ge=0)] = 0, limit: Annotated[int, Query(ge=1, le=100)] = 50,
+             action: Annotated[str, Query(max_length=60)] = ""):
+    """What admins changed, newest first. `action` filters by prefix: "coupon", "course", "price", "access"…"""
+    q = select(AdminAction)
+    if action:
+        q = q.where(AdminAction.action.startswith(action))
+    total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
+    rows = db.scalars(q.order_by(AdminAction.created_at.desc(), AdminAction.id.desc()).offset(offset).limit(limit)).all()
+    return {"total": total, "items": [
+        {"id": r.id, "at": r.created_at, "admin": r.admin_email, "action": r.action, "target": r.target, "detail": r.detail}
+        for r in rows]}
+
+
+# ---------------------------------------------------------------- course builder
+def _course(db: Session, slug: str) -> CustomCourse:
+    row = db.get(CustomCourse, slug)
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Course not found")
+    return row
+
+
+def _checked(body: custom_courses.CourseIn, slug: str) -> dict:
+    data = custom_courses.normalise(body, slug)
+    try:
+        custom_courses.check(data)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return data
+
+
+def _course_out(row: CustomCourse) -> dict:
+    return {**custom_courses.summary(row), "data": row.data}
+
+
+@router.get("/courses")
+def list_courses(_: Admin, db: DB):
+    rows = db.scalars(select(CustomCourse).order_by(CustomCourse.updated_at.desc())).all()
+    enrolled = dict(db.execute(select(Enrollment.topic_slug, func.count())
+                               .where(Enrollment.topic_slug.in_([r.slug for r in rows])).group_by(Enrollment.topic_slug)).all()) if rows else {}
+    return [{**custom_courses.summary(r), "enrolled": enrolled.get(r.slug, 0)} for r in rows]
+
+
+@router.get("/courses/{slug}")
+def get_course(slug: str, _: Admin, db: DB):
+    return _course_out(_course(db, slug))
+
+
+@router.post("/courses", status_code=status.HTTP_201_CREATED)
+def create_course(body: custom_courses.CourseIn, admin: Admin, db: DB):
+    """Save a new course as a draft (learners don't see it until it's published)."""
+    wanted = (body.slug or "").lower() or custom_courses.slugify(body.title, "course")
+    if not custom_courses.SLUG_RE.match(wanted):
+        raise HTTPException(422, "The course address can use a–z, 0–9 and dashes (e.g. intro-to-git).")
+    if wanted in registry.file_topics or db.get(CustomCourse, wanted) is not None or wanted.startswith("__"):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"There's already a course at /learn/{wanted} — pick another address.")
+    data = _checked(body, wanted)
+    row = CustomCourse(slug=wanted, title=data["title"], data=data, published=False, created_by=admin.id)
+    db.add(row)
+    audit.record(db, admin, "course.create", data["title"], f"/learn/{wanted} · draft")
+    db.commit()
+    return _course_out(row)
+
+
+@router.put("/courses/{slug}")
+def update_course(slug: str, body: custom_courses.CourseIn, admin: Admin, db: DB):
+    """Save changes. A published course updates for learners straight away (lesson and module addresses are kept)."""
+    row = _course(db, slug)
+    data = _checked(body, slug)
+    row.data, row.title, row.updated_at = data, data["title"], datetime.now(UTC)
+    audit.record(db, admin, "course.update", data["title"], f"{len(data['modules'])} modules" + (" · live" if row.published else " · draft"))
+    db.commit()
+    if row.published:
+        custom_courses.refresh(db)
+    return _course_out(row)
+
+
+class PublishIn(BaseModel):
+    published: bool
+
+
+@router.post("/courses/{slug}/publish")
+def publish_course(slug: str, body: PublishIn, admin: Admin, db: DB):
+    row = _course(db, slug)
+    if body.published:
+        try:
+            custom_courses.check(row.data)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    row.published, row.updated_at = body.published, datetime.now(UTC)
+    audit.record(db, admin, "course.publish" if body.published else "course.unpublish", row.title, f"/learn/{slug}")
+    db.commit()
+    custom_courses.refresh(db)
+    return _course_out(row)
+
+
+@router.delete("/courses/{slug}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_course(slug: str, admin: Admin, db: DB):
+    row = _course(db, slug)
+    if row.published:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Unpublish the course first — learners can still see it.")
+    if db.scalar(select(func.count()).select_from(Enrollment).where(Enrollment.topic_slug == slug)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Learners have enrolled in this course, so it stays on record — keep it unpublished instead.")
+    db.delete(row)
+    audit.record(db, admin, "course.delete", row.title, f"/learn/{slug}")
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

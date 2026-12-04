@@ -78,9 +78,9 @@ def user_from_verify_token(token: str, db: Session) -> User | None:
 
 
 def is_admin(user: User) -> bool:
-    """Admins are named in the server's ADMIN_EMAILS setting — never by anything the app itself can change —
-    and must have confirmed that email."""
-    return user.email_verified_at is not None and user.email.lower() in settings.admin_email_set
+    """The admin account is made on the server's command line (python -m app.create_admin), and accounts named in the
+    server's ADMIN_EMAILS setting count too — never anything the app itself can change. The email must be confirmed."""
+    return user.email_verified_at is not None and (bool(user.is_admin) or user.email.lower() in settings.admin_email_set)
 
 
 def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:

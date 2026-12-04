@@ -60,7 +60,7 @@ export default function TopicPage() {
             <div className="hero-stats">
               <span><strong>{data.modules_total}</strong> modules</span>
               <span><strong>{data.sections_total}</strong> sections</span>
-              <span><strong>{data.sections_total * 10}</strong> quiz questions</span>
+              <span><strong>{data.modules.reduce((n, m) => n + m.sections.reduce((a, s) => a + (s.questions || 0), 0), 0)}</strong> quiz questions</span>
               {data.projects_total > 0 && <span><strong>{data.projects_total}</strong> graded projects</span>}
               {data.tests_total > 0 && <span><strong>{data.tests_total}</strong> module tests</span>}
               {data.problems_total > 0 && <span><strong>{data.problems_solved}/{data.problems_total}</strong> LeetCode problems solved</span>}

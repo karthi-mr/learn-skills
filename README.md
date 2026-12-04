@@ -90,9 +90,66 @@ certificates and last activity. **Reload course content** re-reads the course fi
 It also shows revenue, sets **course prices**, creates **coupons**, lists **payments**, and — via **Courses** on a
 learner's row — gives a course to one learner or takes it back (see *Course prices* below).
 
-Only accounts named in `ADMIN_EMAILS` (comma-separated, in `.env`) **with a confirmed email** see it. Nothing in
-the app can make someone an admin, and the API answers everyone else with 403. After changing `ADMIN_EMAILS`,
-restart the backend: `docker compose up -d backend`.
+### The admin account
+
+Make the admin account on the server — the command asks for the password itself, so it never lands in your shell
+history:
+
+```bash
+docker compose exec backend python -m app.create_admin admin@yourdomain.com --name "Site admin"
+```
+
+Then sign in with that email and password and open **Admin** from the avatar menu. Running it for an account that
+already exists makes that account the admin and keeps its password (add `--reset-password` to set a new one).
+`--list` shows the admin accounts and `--revoke` takes admin rights away.
+
+Only the admin account sees the Admin page, its activity log and the course builder. Nothing in the app can make
+someone an admin, and the API answers everyone else with 403. Confirmed accounts named in `ADMIN_EMAILS`
+(comma-separated, in `.env`) still count as admins too; leave it empty if the admin account should be the only
+one. After changing `ADMIN_EMAILS`, restart the backend with `docker compose up -d backend`.
+
+### Admin → Activity
+
+This is a log of every change an admin makes: prices set or reset, coupons created, switched on or off, featured
+or deleted, courses opened for or taken from a learner, content reloads, and courses created, edited, published,
+unpublished or deleted. Changes to the admin account made on the command line are logged too. Each entry shows
+when it happened, which admin made the change, what changed and what it affected. You can filter it by kind.
+
+### Admin → Courses: build a new course in the app
+
+**New course** opens the course builder:
+
+- **Outline (left).** The course details, each module, its lessons and its module test. Add, reorder or delete
+  modules and lessons here.
+- **Course details.** Title, address (`/learn/<address>`, made from the title if left empty and fixed once
+  saved), tagline, description, level, tags, card colours, position in the course list and icon.
+- **Module.** Title, subtitle, description and "what learners can do after it" (one line each).
+- **Lesson.** Title, one-line summary and minutes. The lesson itself is markdown (headings, code blocks, lists and
+  tables, plus the same widgets as the course files), with a **Preview** tab. Each lesson needs a quiz of at
+  least one question, because passing it unlocks the next lesson. A question has 2–6 options, a radio button
+  marks the right one, and an optional explanation is shown after answering.
+- **Module test.** Every module ends with one. It has a pass mark, an optional introduction and at least one
+  question. These questions also feed the course's final exam and certificate.
+
+**Preview** (in the builder's top bar) shows the course as learners will see it, including drafts and unsaved
+edits. You get the course page with its outline, every lesson rendered from its markdown, and each quiz and module
+test. Click an option to check it against the right answer and see the explanation. Locks are lifted in the preview
+and nothing is saved or scored. **Open live** opens the real course page of a published course in a new tab.
+
+If something is missing or wrong when you save or publish, a dialog in the middle of the screen lists every
+problem. Each entry says where the problem is (for example *Module 2 › Lesson 1 › Question 3*) and what to do
+about it, and **Go to it** opens that part of the course. The count under the outline opens the same list at any
+time.
+
+**Save draft** checks the course exactly as learners will get it. Learners don't see a draft. **Publish** adds it to
+every learner's course list. Module 1 is the free preview, and the price follows the usual tiers (change it under
+Overview → *Course prices*). Edits to a published course reach learners as soon as you save. Lesson and module
+addresses stay the same when you rename them, so learners keep their progress. **Unpublish** hides a course again,
+and learners' progress is kept. Only drafts nobody has enrolled in can be deleted.
+
+Courses built here live in the database (the `custom_courses` table), not in the course files. Projects with
+graded code uploads, notebooks and HTML & CSS labs still need a course file (see *Adding a new topic*). A course
+file takes priority if a built course has the same address.
 
 ## 🎯 Goals & streaks (Dashboard)
 

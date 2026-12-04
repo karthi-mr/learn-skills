@@ -5,10 +5,10 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from . import models  # noqa: F401  (register tables)
+from . import custom_courses, models  # noqa: F401  (register tables)
 from .config import get_settings
 from .content.loader import registry
-from .db import engine, wait_for_db
+from .db import SessionLocal, engine, wait_for_db
 from .grader.kernel import kernels as nb_kernels
 from .grader.service import sandbox_self_check
 from .migrate import run_migrations
@@ -46,13 +46,15 @@ async def lifespan(app: FastAPI):
     wait_for_db()
     log.info("database schema at revision %s", run_migrations(engine))
     registry.load(settings.content_dir, settings.project_pass_mark)
+    with SessionLocal() as db:
+        log.info("courses built in the app: %d published", custom_courses.refresh(db))
     yield
     nb_kernels.shutdown_all()
 
 
 app = FastAPI(
     title=f"{settings.app_name} API",
-    version="1.0.111",
+    version="1.0.113",
     lifespan=lifespan,
     docs_url="/api/docs",
     redoc_url="/api/redoc",

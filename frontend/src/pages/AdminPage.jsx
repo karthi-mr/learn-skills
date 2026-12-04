@@ -1,13 +1,19 @@
 // Admin: sign-ups, confirmed emails, who's active, what people take, certificates — and prices, coupons, payments
 // and opening a course for one learner.
-// Only accounts named in the server's ADMIN_EMAILS setting (with a confirmed email) see it; the API checks that too.
+// Tabs: Overview, Courses (the course builder) and Activity (the admin activity log).
+// Only the admin account (made with `python -m app.create_admin` on the server) and confirmed accounts named in
+// ADMIN_EMAILS see it; the API checks that too.
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router'
-import { Activity, Award, BookOpen, ChevronLeft, ChevronRight, MailCheck, RefreshCw, Search, ShieldCheck, UserPlus, Users } from 'lucide-react'
+import { Link, useSearchParams } from 'react-router'
+import { Activity, Award, BookOpen, ChevronLeft, ChevronRight, GraduationCap, History, LayoutDashboard, MailCheck, RefreshCw, Search, ShieldCheck, UserPlus, Users } from 'lucide-react'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import { Crumbs, ErrorState, Loader, Page } from '../components/ui'
 import { CouponsCard, LearnerAccess, PaymentsCard, PricesCard, RevenueSummary } from '../components/AdminShop'
+import AdminCourses from '../components/AdminCourses'
+import AdminActivity from '../components/AdminActivity'
+
+const TABS = [['overview', 'Overview', LayoutDashboard], ['courses', 'Courses', GraduationCap], ['activity', 'Activity', History]]
 
 const PAGE = 50
 const fmtDate = (s) => (s ? new Date(s).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '—')
@@ -37,6 +43,8 @@ export default function AdminPage() {
   const [rows, setRows] = useState(null)
   const [reload, setReload] = useState(null)
   const [accessFor, setAccessFor] = useState(null)
+  const [params, setParams] = useSearchParams()
+  const tab = TABS.some(([t]) => t === params.get('tab')) ? params.get('tab') : 'overview'
 
   useEffect(() => { if (user?.is_admin) api.adminOverview().then(setOverview).catch((e) => setError(e.message)) }, [user])
   useEffect(() => {
@@ -91,6 +99,16 @@ export default function AdminPage() {
         </div>
       </header>
 
+      <div className="tabs admin-tabs" role="tablist" aria-label="Admin sections">
+        {TABS.map(([t, label, I]) => (
+          <button key={t} type="button" role="tab" aria-selected={tab === t} className={tab === t ? 'on' : ''}
+            onClick={() => setParams(t === 'overview' ? {} : { tab: t })}><I size={14} /> {label}</button>
+        ))}
+      </div>
+
+      {tab === 'courses' && <AdminCourses />}
+      {tab === 'activity' && <AdminActivity />}
+      {tab === 'overview' && <>
       <section className="tiles insights-tiles">
         <Kpi icon={Users} tone="violet" label="Learners" value={o.users} sub={`${o.new_30d} joined in the last 30 days`} />
         <Kpi icon={UserPlus} tone="pink" label="New this week" value={o.new_7d} sub="sign-ups in the last 7 days" />
@@ -171,6 +189,7 @@ export default function AdminPage() {
       <PricesCard />
       <CouponsCard />
       <PaymentsCard />
+      </>}
       {accessFor && <LearnerAccess user={accessFor} onClose={() => setAccessFor(null)} />}
     </Page>
   )
