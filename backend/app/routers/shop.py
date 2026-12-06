@@ -52,22 +52,31 @@ def course_access(topic_slug: str, db: DB, user: CurrentUser,
         "unlocked": row is not None or price.free, "method": row.method if row else ("free" if price.free else None),
         "free": price.free, "price_paise": price.price_paise, "xp_cost": price.xp_cost,
         "xp_balance": pricing.xp_balance(db, user), "payments_enabled": payments.enabled(),
-        "coupon": None, "final_paise": price.price_paise,
+        "coupon": None, "final_paise": price.price_paise, "final_xp": price.xp_cost,
     }
     if coupon.strip():
         limiter.hit(f"coupon-check:{user.id}", 30, 600, "You've tried 30 coupon codes in 10 minutes")
         try:
             c = pricing.find_coupon(db, user, coupon, topic_slug)
             off = pricing.discount_paise(c, price.price_paise)
-            out["coupon"] = {"code": c.code, "valid": True, "discount_paise": off, "message": pricing.describe_coupon(c)}
+            off_xp = pricing.discount_xp(c, price.xp_cost)
+            out["coupon"] = {"code": c.code, "valid": True, "discount_paise": off, "discount_xp": off_xp,
+                             "message": pricing.describe_coupon(c)}
             out["final_paise"] = price.price_paise - off
+            out["final_xp"] = price.xp_cost - off_xp
         except HTTPException as exc:
-            out["coupon"] = {"code": pricing.normalize_code(coupon), "valid": False, "discount_paise": 0, "message": exc.detail}
+            out["coupon"] = {"code": pricing.normalize_code(coupon), "valid": False, "discount_paise": 0, "discount_xp": 0,
+                             "message": exc.detail}
     return out
 
 
+class CheckoutIn(BaseModel):
+    coupon: str = Field(default="", max_length=40)
+
+
 @router.post("/topics/{topic_slug}/unlock/xp")
-def unlock_with_xp(topic_slug: str, db: DB, user: CurrentUser) -> dict[str, Any]:
+def unlock_with_xp(topic_slug: str, db: DB, user: CurrentUser, body: CheckoutIn | None = None) -> dict[str, Any]:
+    """Spend XP on a course. A percentage coupon takes the same share off the XP; at 100% nothing is spent."""
     topic = _topic(topic_slug)
     pricing.lock_user(db, user)
     price = pricing.price_of(db, topic_slug)
@@ -75,18 +84,20 @@ def unlock_with_xp(topic_slug: str, db: DB, user: CurrentUser) -> dict[str, Any]
         raise HTTPException(status.HTTP_409_CONFLICT, f"{topic.title} is already open to you.")
     if not price.xp_cost:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{topic.title} can't be unlocked with XP.")
+    code = body.coupon.strip() if body else ""
+    coupon = pricing.find_coupon(db, user, code, topic_slug, lock=True) if code else None
+    cost = price.xp_cost - (pricing.discount_xp(coupon, price.xp_cost) if coupon else 0)
     balance = pricing.xp_balance(db, user)
-    if balance < price.xp_cost:
+    if balance < cost:
         raise HTTPException(status.HTTP_400_BAD_REQUEST,
-                            f"You need {price.xp_cost - balance:,} more XP to unlock {topic.title} "
-                            f"(you have {balance:,} of {price.xp_cost:,}).")
-    pricing.grant(db, user.id, topic_slug, "xp", xp_spent=price.xp_cost)
+                            f"You need {cost - balance:,} more XP to unlock {topic.title} "
+                            f"(you have {balance:,} of {cost:,}).")
+    method = "coupon" if cost <= 0 else "xp"
+    pricing.grant(db, user.id, topic_slug, method, xp_spent=max(cost, 0))
+    if coupon:
+        pricing.redeem(db, coupon.id, user.id, topic_slug)
     db.commit()
-    return {"slug": topic_slug, "unlocked": True, "method": "xp", "xp_balance": balance - price.xp_cost}
-
-
-class CheckoutIn(BaseModel):
-    coupon: str = Field(default="", max_length=40)
+    return {"slug": topic_slug, "unlocked": True, "method": method, "xp_spent": max(cost, 0), "xp_balance": balance - max(cost, 0)}
 
 
 @router.post("/topics/{topic_slug}/checkout")

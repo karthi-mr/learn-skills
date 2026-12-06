@@ -100,7 +100,7 @@ export const api = {
   resendVerification: () => request('/auth/verify/resend', { method: 'POST' }),
   adminOverview: () => request('/admin/overview'),
   courseAccess: (t, coupon = '') => request(`/topics/${t}/access${coupon ? `?${new URLSearchParams({ coupon })}` : ''}`),
-  unlockWithXp: (t) => request(`/topics/${t}/unlock/xp`, { method: 'POST' }),
+  unlockWithXp: (t, coupon = '') => request(`/topics/${t}/unlock/xp`, { method: 'POST', body: { coupon } }),
   checkout: (t, coupon = '') => request(`/topics/${t}/checkout`, { method: 'POST', body: { coupon } }),
   verifyPayment: (r) => request('/payments/verify', { method: 'POST', body: { razorpay_order_id: r.razorpay_order_id, razorpay_payment_id: r.razorpay_payment_id, razorpay_signature: r.razorpay_signature } }),
   myPurchases: () => request('/me/purchases'),

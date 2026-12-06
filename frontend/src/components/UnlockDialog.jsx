@@ -118,7 +118,7 @@ export default function UnlockDialog({ topic, onClose, onUnlocked }) {
 
   const spendXp = async () => {
     setBusy('xp'); setError('')
-    try { await api.unlockWithXp(topic); finish('xp') } catch (err) { setError(err.message) } finally { setBusy('') }
+    try { const r = await api.unlockWithXp(topic, coupon?.code || ''); finish(r.method === 'coupon' ? 'coupon' : 'xp') } catch (err) { setError(err.message) } finally { setBusy('') }
   }
 
   const title = info ? `Unlock ${info.title}` : 'Unlock this course'
@@ -139,8 +139,9 @@ export default function UnlockDialog({ topic, onClose, onUnlocked }) {
     )
   }
 
-  const xpShort = info ? Math.max(0, info.xp_cost - info.xp_balance) : 0
-  const xpPct = info?.xp_cost ? Math.min(100, Math.round((info.xp_balance / info.xp_cost) * 100)) : 0
+  const xpCost = info ? (info.final_xp ?? info.xp_cost) : 0     // after a percentage coupon
+  const xpShort = info ? Math.max(0, xpCost - info.xp_balance) : 0
+  const xpPct = !info?.xp_cost ? 0 : xpCost === 0 ? 100 : Math.min(100, Math.round((info.xp_balance / xpCost) * 100))
   return (
     <Modal title={title} icon={Lock} onClose={onClose}>
       {!info ? (error ? <div className="form-error">{error}</div> : <p className="muted">Loading the price…</p>) : info.unlocked ? (
@@ -177,7 +178,7 @@ export default function UnlockDialog({ topic, onClose, onUnlocked }) {
             )}
             {info.coupon && (
               <p className={`small unlock-coupon-msg ${info.coupon.valid ? 'ok' : 'bad'}`}>
-                {info.coupon.valid ? <><BadgePercent size={13} /> {info.coupon.code}: {info.coupon.message} — you save {rupees(info.coupon.discount_paise)}</> : info.coupon.message}
+                {info.coupon.valid ? <><BadgePercent size={13} /> {info.coupon.code}: {info.coupon.message} — you save {rupees(info.coupon.discount_paise)}{info.coupon.discount_xp > 0 && <> or {xpText(info.coupon.discount_xp)}</>}</> : info.coupon.message}
               </p>
             )}
             {info.final_paise === 0 ? (
@@ -193,7 +194,7 @@ export default function UnlockDialog({ topic, onClose, onUnlocked }) {
             )}
           </section>
 
-          {info.xp_cost > 0 && (
+          {info.xp_cost > 0 && !(coupon && info.final_paise === 0) && (     /* a 100% coupon: the button above already unlocks it */
             <section className="unlock-option">
               <div className="unlock-option-head">
                 <Sparkles size={18} />
@@ -201,14 +202,17 @@ export default function UnlockDialog({ topic, onClose, onUnlocked }) {
                   <strong>Unlock with XP</strong>
                   <div className="muted small">Earn XP from quizzes, module tests, projects and final exams in any course</div>
                 </div>
-                <div className="unlock-price"><strong>{xpText(info.xp_cost)}</strong></div>
+                <div className="unlock-price">
+                  {xpCost !== info.xp_cost && <s className="muted">{xpText(info.xp_cost)}</s>}
+                  <strong>{xpCost === 0 ? 'Free' : xpText(xpCost)}</strong>
+                </div>
               </div>
               <div className="unlock-xp-bar" aria-hidden><span style={{ width: `${xpPct}%` }} /></div>
               <p className="muted small">
                 You have <strong>{xpText(info.xp_balance)}</strong> to spend{xpShort > 0 ? <> — {xpText(xpShort)} to go. Your level stays the same when you spend XP.</> : '. Your level stays the same when you spend XP.'}
               </p>
               <button type="button" className="btn btn-ghost unlock-btn" onClick={spendXp} disabled={!!busy || xpShort > 0}>
-                <Sparkles size={16} /> {busy === 'xp' ? 'Unlocking…' : `Spend ${xpText(info.xp_cost)}`}
+                <Sparkles size={16} /> {busy === 'xp' ? 'Unlocking…' : xpCost === 0 ? 'Unlock free with this coupon' : `Spend ${xpText(xpCost)}`}
               </button>
             </section>
           )}

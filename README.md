@@ -716,7 +716,18 @@ projects, final exam and certificate — opens once the learner **unlocks** it, 
   well (~5,500 XP) earns most of the next one. Spending XP lowers the *balance*, never the level. XP added by
   *Import a data file* counts for the level but can't be spent.
 - **Coupons** (admin page): % or ₹ off, for one course or every course, optional use limit and last day (India time),
-  once per learner. A 100% coupon unlocks without a payment.
+  once per learner. A 100% coupon unlocks without a payment. **% coupons count for XP too**: 80% off takes a
+  7,500 XP course down to 1,500 XP, and 100% unlocks it without spending any. A ₹ amount only comes off the price.
+- **Built-in coupons** — every install has these, switched on, for every course (once per learner, no limit):
+
+  | Code | Off | Price ₹449 / 7,500 XP becomes |
+  | --- | --- | --- |
+  | `FREE100` | 100% | free — no payment, no XP |
+  | `SAVE80` | 80% | ₹90 or 1,500 XP |
+
+  Migration `0017` adds them once, so they work on a fresh Docker install on any machine. Switch them off, edit or
+  delete them under **Admin → Coupons** (a restart won't bring them back). On a public server, switch `FREE100`
+  off or give it a use limit: anyone who knows the code can open any one course for free.
   Tick **Show as an offer on course cards** (or flip *On cards* in the list) to **feature** a coupon: learners
   then see it on course cards (struck-through price and the offer price), on the course page and as a one-click
   **Apply** in the unlock dialog — until it expires, runs out, is switched off, or they've used it.

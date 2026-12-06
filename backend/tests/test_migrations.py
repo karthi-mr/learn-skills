@@ -48,6 +48,13 @@ def test_fresh_database_matches_the_models(engine):
     assert run_migrations(engine) == head_revision()          # running again is a no-op
 
 
+def test_fresh_database_has_the_built_in_coupons(engine):
+    run_migrations(engine)
+    with engine.connect() as conn:
+        rows = conn.execute(text("SELECT code, percent_off, active, topic_slug, max_uses FROM coupons ORDER BY code")).all()
+    assert [tuple(r) for r in rows] == [("FREE100", 100, True, None, None), ("SAVE80", 80, True, None, None)]
+
+
 def test_database_from_before_migrations_is_adopted(engine):
     # A v1.0.16-era database: the v1.0.17 schema minus the certificates table, and no alembic_version.
     with engine.begin() as conn:

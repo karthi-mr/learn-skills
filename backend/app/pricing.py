@@ -205,6 +205,14 @@ def discount_paise(coupon: Coupon, list_paise: int) -> int:
     return max(0, min(list_paise, off))
 
 
+def discount_xp(coupon: Coupon, xp_cost: int) -> int:
+    """XP off an XP unlock. Percentage coupons count for XP too (rounded in the learner's favour); a flat rupee
+    amount has no XP equivalent, so it takes nothing off."""
+    if not coupon.percent_off or xp_cost <= 0:
+        return 0
+    return max(0, min(xp_cost, (xp_cost * coupon.percent_off + 99) // 100))
+
+
 def redeem(db: Session, coupon_id: int, user_id: int, topic_slug: str) -> None:
     if not db.scalar(select(CouponRedemption.id).where(CouponRedemption.coupon_id == coupon_id,
                                                        CouponRedemption.user_id == user_id)):

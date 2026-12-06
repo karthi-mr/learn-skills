@@ -132,6 +132,29 @@ def test_imported_scores_cannot_buy_courses(client):
     assert client.get(f"/api/topics/{COURSE}/access", headers=h).json()["unlocked"] is False
 
 
+def test_percent_coupons_also_take_xp_off(client):
+    boss, _ = _user(client, "boss@example.com", "Boss")
+    h, uid = _user(client, "xpcoupon@example.com")
+    client.post("/api/admin/coupons", headers=boss, json={"code": "SAVE80", "percent_off": 80})
+    client.post("/api/admin/coupons", headers=boss, json={"code": "FREE100", "percent_off": 100})
+    client.post("/api/admin/coupons", headers=boss, json={"code": "FLAT50", "amount_off_rupees": 50})
+    a = client.get(f"/api/topics/{COURSE}/access?coupon=save80", headers=h).json()
+    assert (a["final_paise"], a["final_xp"], a["coupon"]["discount_xp"]) == (9000, 1500, 6000)    # ₹449 → ₹90, 7,500 → 1,500 XP
+    a = client.get(f"/api/topics/{COURSE}/access?coupon=FLAT50", headers=h).json()
+    assert (a["final_xp"], a["coupon"]["discount_xp"]) == (7500, 0)          # a rupee amount has no XP equivalent
+
+    r = client.post(f"/api/topics/{COURSE}/unlock/xp", json={"coupon": "SAVE80"}, headers=h)
+    assert r.status_code == 400 and "1,500 more XP" in r.json()["detail"]
+    _xp(client, uid, 2000)
+    r = client.post(f"/api/topics/{COURSE}/unlock/xp", json={"coupon": "SAVE80"}, headers=h)
+    assert r.status_code == 200 and (r.json()["method"], r.json()["xp_spent"], r.json()["xp_balance"]) == ("xp", 1500, 500)
+    assert client.get("/api/topics/dsa/access?coupon=SAVE80", headers=h).json()["coupon"]["message"] == "You've already used this coupon."
+
+    r = client.post("/api/topics/dsa/unlock/xp", json={"coupon": "FREE100"}, headers=h)          # 100%: no XP spent
+    assert r.status_code == 200 and (r.json()["method"], r.json()["xp_spent"], r.json()["xp_balance"]) == ("coupon", 0, 500)
+    assert client.post("/api/topics/react/unlock/xp", headers=h).status_code == 400               # no coupon: full price
+
+
 def test_coupons_from_the_admin(client):
     boss, _ = _user(client, "boss@example.com", "Boss")
     h, _ = _user(client, "learner@example.com")
