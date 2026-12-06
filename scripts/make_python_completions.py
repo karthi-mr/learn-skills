@@ -14,7 +14,9 @@ data shortened it — which scripts/make_python_docs.sh splits into frontend/pub
 import importlib
 import inspect
 import json
+import re
 import sys
+import typing
 import warnings
 
 warnings.filterwarnings("ignore")
@@ -34,6 +36,18 @@ MODULES = [
     "scipy", "scipy.stats", "scipy.optimize", "sklearn", "sklearn.model_selection", "sklearn.linear_model",
     "sklearn.metrics", "sklearn.preprocessing", "sklearn.tree", "sklearn.ensemble", "sklearn.cluster",
     "sklearn.datasets", "sklearn.neighbors", "requests",
+    # more of the standard library the projects use
+    "binascii", "concurrent", "concurrent.futures", "dis", "zlib",
+    # web APIs, databases, testing and ops — what the FastAPI, System Design, Git & CI/CD projects import
+    # (scripts/check_python_completions.py checks every project's imports are here)
+    "fastapi", "fastapi.responses", "fastapi.security", "fastapi.testclient", "fastapi.exceptions", "fastapi.encoders",
+    "fastapi.middleware", "fastapi.middleware.cors", "fastapi.staticfiles", "starlette", "starlette.status", "pydantic",
+    "pydantic_settings", "sqlalchemy", "sqlalchemy.orm", "sqlalchemy.exc", "sqlalchemy.pool", "httpx", "pytest", "jwt",
+    "bcrypt", "redis", "prometheus_client", "yaml", "uvicorn",
+    # what the lessons' examples import too (scripts/check_python_completions.py --lessons)
+    "contextvars", "multiprocessing", "matplotlib.animation", "matplotlib.dates", "matplotlib.ticker", "sklearn.decomposition",
+    "PIL", "PIL.Image", "joblib", "alembic", "celery", "celery.result", "pwdlib", "pydantic.alias_generators", "redis.asyncio",
+    "slowapi", "slowapi.errors", "slowapi.util", "sqlalchemy.ext.asyncio", "starlette.concurrency", "starlette.exceptions",
 ]
 CLASSES = {
     "str": str, "list": list, "dict": dict, "set": set, "tuple": tuple, "int": int, "float": float, "bytes": bytes,
@@ -44,8 +58,33 @@ DOTTED_CLASSES = [
     "datetime.datetime", "datetime.date", "datetime.timedelta", "pathlib.Path", "collections.Counter",
     "collections.defaultdict", "collections.deque", "collections.OrderedDict", "re.Match", "re.Pattern",
     "matplotlib.axes.Axes", "matplotlib.figure.Figure", "io.TextIOWrapper", "requests.Response", "decimal.Decimal",
-    "fractions.Fraction",
+    "fractions.Fraction", "concurrent.futures.ThreadPoolExecutor", "concurrent.futures.Future",
+    # FastAPI & co: `app.`, `router.`, `request.`, `client.`, `response.`, `db.` and your pydantic models' own methods
+    "fastapi.FastAPI", "fastapi.APIRouter", "fastapi.Request", "fastapi.Response", "fastapi.BackgroundTasks",
+    "fastapi.WebSocket", "fastapi.HTTPException", "fastapi.testclient.TestClient", "httpx.Response", "httpx.Client",
+    "pydantic.BaseModel", "pydantic_settings.BaseSettings", "sqlalchemy.orm.Session", "sqlalchemy.engine.Engine",
+    "sqlalchemy.engine.Result", "sqlalchemy.sql.Select", "redis.Redis", "pytest.MonkeyPatch",
 ]
+
+# Attributes set in __init__ (response.status_code, app.dependency_overrides…) aren't on the class: one sample object
+# of these classes adds them. Each builder takes the imported module of the class.
+SAMPLES = {
+    "httpx.Response": lambda httpx: httpx.Response(200, request=httpx.Request("GET", "http://example.com")),
+    "fastapi.HTTPException": lambda fastapi: fastapi.HTTPException(404, "Not found"),
+    "fastapi.FastAPI": lambda fastapi: fastapi.FastAPI(),
+    "fastapi.APIRouter": lambda fastapi: fastapi.APIRouter(),
+}
+
+
+def instance_members(dotted, known):
+    """[name, 'p', '', type] for the attributes a sample object has that its class doesn't."""
+    if dotted not in SAMPLES:
+        return []
+    try:
+        obj = SAMPLES[dotted](importlib.import_module(dotted.rpartition(".")[0]))
+    except Exception:
+        return []
+    return [[n, "p", "", type(v).__name__] for n, v in sorted(vars(obj).items()) if not n.startswith("_") and n not in known]
 
 
 def kind(obj):
@@ -60,12 +99,30 @@ def kind(obj):
     return "v"
 
 
-def signature(obj):
+def _plain(annotation):
+    """Annotated[int, Doc("…")] → int: FastAPI documents every parameter that way, which buries the type."""
+    if typing.get_origin(annotation) is typing.Annotated:
+        return typing.get_args(annotation)[0]
+    return annotation
+
+
+def clean_signature(obj):
+    """The signature as text, readable: no self, no Annotated[…, Doc(…)] wrappers, no memory addresses."""
     try:
-        s = str(inspect.signature(obj))
+        sig = inspect.signature(obj)
     except (TypeError, ValueError):
         return ""
-    s = s.replace("self, ", "").replace("(self)", "()").replace("(/, ", "(").replace("(/)", "()")
+    try:
+        sig = sig.replace(parameters=[p.replace(annotation=_plain(p.annotation)) for p in sig.parameters.values()],
+                          return_annotation=_plain(sig.return_annotation))
+    except (TypeError, ValueError):
+        pass
+    s = str(sig).replace("self, ", "").replace("(self)", "()").replace("(/, ", "(").replace("(/)", "()")
+    return re.sub(r" at 0x[0-9a-f]+>", ">", s)
+
+
+def signature(obj):
+    s = clean_signature(obj)
     return s if len(s) <= 72 else s[:69] + "…)"
 
 
@@ -74,7 +131,8 @@ def doc(obj):
         d = inspect.getdoc(obj) or ""
     except Exception:
         return ""
-    line = next((x.strip() for x in d.splitlines() if x.strip()), "")
+    # the first real sentence: pydantic / FastAPI docstrings open with mkdocs banners ("!!! abstract …") and doc links
+    line = next((x.strip() for x in d.splitlines() if x.strip() and not x.strip().startswith(("!!!", "[", "<", ":::", "```"))), "")
     return line if len(line) <= 100 else line[:97] + "…"
 
 
@@ -94,11 +152,7 @@ def full_doc(obj):
 
 def full_signature(obj):
     """The whole signature, when signature() had to shorten it (it keeps the completion data small)."""
-    try:
-        s = str(inspect.signature(obj))
-    except (TypeError, ValueError):
-        return ""
-    s = s.replace("self, ", "").replace("(self)", "()").replace("(/, ", "(").replace("(/)", "()")
+    s = clean_signature(obj)
     return s if len(s) > 72 else ""
 
 
@@ -127,8 +181,9 @@ def full_docs(obj, names=None):
 
 def members(obj, names=None):
     out = []
+    exported = set(getattr(obj, "__all__", None) or []) if inspect.ismodule(obj) else set()
     for name in sorted(names if names is not None else dir(obj)):
-        if name.startswith("_"):
+        if name.startswith("__") or (name.startswith("_") and name not in exported):   # __all__ wins: slowapi._rate_limit_exceeded_handler
             continue
         try:
             value = inspect.getattr_static(obj, name) if inspect.isclass(obj) else getattr(obj, name)
@@ -182,6 +237,11 @@ for name in MODULES:
     except Exception:
         continue
     result["modules"][name] = {"doc": doc(mod), "members": members(mod, public_names(mod))}
+# modules re-exported under another name: `from fastapi import status` is starlette.status
+ALIASES = {"fastapi.status": "starlette.status"}
+for alias, real in ALIASES.items():
+    if real in result["modules"]:
+        result["modules"][alias] = result["modules"][real]
 for name, cls in CLASSES.items():
     result["classes"][name] = members(cls)
 for dotted in DOTTED_CLASSES:
@@ -190,6 +250,7 @@ for dotted in DOTTED_CLASSES:
         cls = getattr(importlib.import_module(mod_name), cls_name)
     except Exception:
         continue
-    result["classes"][dotted] = members(cls)
+    own = members(cls)
+    result["classes"][dotted] = sorted(own + instance_members(dotted, {m[0] for m in own}))
 
 json.dump(result, sys.stdout, separators=(",", ":"), ensure_ascii=False)

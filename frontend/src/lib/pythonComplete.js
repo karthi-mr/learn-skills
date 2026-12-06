@@ -2,7 +2,11 @@
 // `np.`, `pd.` (following `import numpy as np` and `from x import y`), and methods of common objects — `df.` after
 // `df = pd.read_csv(...)`, `s.` for strings, `ax.` after `fig, ax = plt.subplots()`, `df["col"].` for a Series…
 // The data (scripts/make_python_completions.py) comes from the sandbox's own Python, so it matches what runs.
+// Inside a call it suggests the keyword arguments: `Field(min_l` → min_length=, `app.get("/", resp` → response_model=,
+// `TaskCreate(ti` → title= (your own pydantic model / dataclass fields).
 // Pure functions of (code before the cursor, data) → testable in Node; the CodeMirror adapter is at the bottom.
+import { callAt } from './signatureHelp.js'
+import { pythonDefinition, pythonMember } from './hoverDocs.js'
 
 const KIND = { f: 'function', c: 'class', m: 'namespace', v: 'constant', p: 'property' }
 
@@ -25,6 +29,15 @@ const RETURNS = {
   'decimal.Decimal': 'decimal.Decimal', 'fractions.Fraction': 'fractions.Fraction', 'open': 'io.TextIOWrapper',
   'str': 'str', 'list': 'list', 'dict': 'dict', 'set': 'set', 'tuple': 'tuple', 'int': 'int', 'float': 'float',
   'sorted': 'list', 'input': 'str', 'bool': 'int', 'bytes': 'bytes', 'frozenset': 'set', 'enumerate': null, 'reversed': null,
+  // FastAPI, pydantic, SQLAlchemy, httpx, redis — the web-API projects
+  'fastapi.FastAPI': 'fastapi.FastAPI', 'fastapi.APIRouter': 'fastapi.APIRouter', 'fastapi.BackgroundTasks': 'fastapi.BackgroundTasks',
+  'fastapi.Response': 'fastapi.Response', 'fastapi.HTTPException': 'fastapi.HTTPException',
+  'fastapi.testclient.TestClient': 'fastapi.testclient.TestClient', 'starlette.testclient.TestClient': 'fastapi.testclient.TestClient',
+  'httpx.Client': 'httpx.Client', 'httpx.get': 'httpx.Response', 'httpx.post': 'httpx.Response',
+  'sqlalchemy.create_engine': 'sqlalchemy.engine.Engine', 'sqlalchemy.orm.Session': 'sqlalchemy.orm.Session',
+  'sqlalchemy.select': 'sqlalchemy.sql.Select', 'sqlalchemy.Select': 'sqlalchemy.sql.Select',
+  'redis.Redis': 'redis.Redis', 'redis.from_url': 'redis.Redis', 'redis.Redis.from_url': 'redis.Redis',
+  'concurrent.futures.ThreadPoolExecutor': 'concurrent.futures.ThreadPoolExecutor',
 }
 // methods whose result has a known type (a few common chains)
 const METHOD_RETURNS = {
@@ -35,7 +48,15 @@ const METHOD_RETURNS = {
   'pandas.Series': { head: 'pandas.Series', sort_values: 'pandas.Series', value_counts: 'pandas.Series', unique: 'numpy.ndarray', to_numpy: 'numpy.ndarray',
     dropna: 'pandas.Series', fillna: 'pandas.Series', apply: 'pandas.Series', map: 'pandas.Series', astype: 'pandas.Series' },
   str: { upper: 'str', lower: 'str', strip: 'str', title: 'str', replace: 'str', split: 'list', join: 'str', format: 'str' },
+  'fastapi.testclient.TestClient': Object.fromEntries(['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'request'].map((m) => [m, 'httpx.Response'])),
+  'httpx.Client': Object.fromEntries(['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'request'].map((m) => [m, 'httpx.Response'])),
+  'sqlalchemy.sql.Select': Object.fromEntries(['where', 'filter', 'filter_by', 'order_by', 'limit', 'offset', 'join', 'outerjoin', 'group_by', 'having', 'distinct'].map((m) => [m, 'sqlalchemy.sql.Select'])),
+  'sqlalchemy.orm.Session': { execute: 'sqlalchemy.engine.Result' },
+  'sqlalchemy.engine.Engine': { connect: null },
+  'concurrent.futures.ThreadPoolExecutor': { submit: 'concurrent.futures.Future' },
 }
+// pytest fixtures a test takes by name (no annotation needed)
+const FIXTURES = { monkeypatch: 'pytest.MonkeyPatch' }
 
 // Built-in type names typed on their own (`dict.`, `str.`) → class in data.classes (bool has int's methods)
 const BUILTIN_CLASSES = { str: 'str', int: 'int', bool: 'int', float: 'float', bytes: 'bytes', bytearray: 'bytes', list: 'list', dict: 'dict',
@@ -54,7 +75,9 @@ const NOT_NAMES = new Set(['else', 'try', 'finally', 'lambda', 'case', 'match', 
 /** `str`, `list[int]`, `Optional[str]`, `str | None`, `"Path"`, `pd.DataFrame` → class name (or null) */
 export function typeOfAnnotation(annotation, names = {}) {
   let a = annotation.trim().replace(/^["']|["']$/g, '')
-  let m = a.match(/^(?:typing\.)?Optional\[(.+)\]$/)
+  let m = a.match(/^(?:typing\.)?Annotated\[(.+)\]$/s)          // Annotated[Session, Depends(get_db)] → Session
+  if (m) a = splitTop(m[1])[0] || a
+  m = a.match(/^(?:typing\.)?Optional\[(.+)\]$/)
   if (m) a = m[1].trim()
   if ((m = a.match(/^(?:typing\.)?Union\[(.+)\]$/))) a = splitTop(m[1]).find((x) => x !== 'None') || a
   if (splitTop(a, '|').length > 1) a = splitTop(a, '|').find((x) => x !== 'None') || a
@@ -158,6 +181,7 @@ export function analyse(code) {
     if ((m = line.match(/^\s*(?:async\s+)?def\s+\w+\s*\((.*)\)\s*(?:->.*)?:\s*$/))) {
       for (const param of splitTop(m[1])) {
         const p = param.match(/^\*{0,2}(\w+)\s*:\s*(.+?)(?:\s*=.*)?$/s)
+        if (!p && FIXTURES[param.trim()]) { types[param.trim()] = FIXTURES[param.trim()]; continue }
         if (!p || p[1] === 'self' || p[1] === 'cls') continue
         const t = typeOfAnnotation(p[2], names) || userType(p[2])
         if (t) types[p[1]] = t
@@ -242,13 +266,25 @@ export function suggest(before, code, data, upto = code) {
   }
   if (ctx.kind === 'attr-literal') return { options: fromMembers(data.classes.str || []), prefix: ctx.prefix, source: 'str' }
   const { names, types, classes } = analyse(code)
+  const own = (cls) => {                                // your class's members, then a library base's (BaseModel → model_dump…)
+    const out = [...(classes[cls] || [])]
+    for (const q of libraryBases(code, names)[cls] || []) {
+      for (const o of fromMembers(data.classes[q] || [])) if (!out.some((x) => x.label === o.label)) out.push(o)
+    }
+    return out
+  }
   if (ctx.kind === 'attr' && (ctx.base === 'self' || ctx.base === 'cls')) {          // self. → the class the cursor is in
     const cls = enclosingClass(upto)
-    return cls && classes[cls]?.length ? { options: classes[cls], prefix: ctx.prefix } : null
+    const members = cls ? own(cls) : []
+    return members.length ? { options: members, prefix: ctx.prefix } : null
   }
   if (ctx.kind === 'attr' && types[ctx.base]?.startsWith('user:')) {
-    const members = classes[types[ctx.base].slice(5)]
-    return members?.length ? { options: members, prefix: ctx.prefix } : null
+    const members = own(types[ctx.base].slice(5))
+    return members.length ? { options: members, prefix: ctx.prefix } : null
+  }
+  if (ctx.kind === 'attr' && classes[ctx.base] && !names[ctx.base]) {              // TaskCreate. → model_validate, your methods…
+    const members = own(ctx.base)
+    return members.length ? { options: members, prefix: ctx.prefix } : null
   }
   if (ctx.kind === 'subscript') {
     const t = types[ctx.base]
@@ -270,6 +306,105 @@ export function suggest(before, code, data, upto = code) {
   } else if (data.modules[ctx.base] && names[parts[0]]) { members = data.modules[ctx.base].members; source = ctx.base }
   else if (parts.length === 1 && BUILTIN_CLASSES[ctx.base]) { members = data.classes[BUILTIN_CLASSES[ctx.base]]; source = BUILTIN_CLASSES[ctx.base] }   // dict. str. list. → the type's own methods
   return members ? { options: fromMembers(members), prefix: ctx.prefix, source } : null
+}
+
+/** Library classes your classes inherit from, through your own classes too:
+ * `class Base(BaseModel)` + `class TaskCreate(Base)` → { Base: ['pydantic.BaseModel'], TaskCreate: ['pydantic.BaseModel'] } */
+export function libraryBases(code, names) {
+  const direct = {}
+  for (const m of code.matchAll(/^[ \t]*class\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*:/gm)) direct[m[1]] = splitTop(m[2]).filter((b) => !b.includes('='))
+  const out = {}
+  const walk = (cls, seen = new Set()) => {
+    if (seen.has(cls)) return []
+    seen.add(cls)
+    const found = []
+    for (const b of direct[cls] || []) {
+      if (direct[b]) found.push(...walk(b, seen))
+      else { const q = qualify(b, names); if (q) found.push(q) }
+    }
+    return found
+  }
+  for (const cls of Object.keys(direct)) out[cls] = [...new Set(walk(cls))]
+  return out
+}
+
+// ------------------------------------------------------------------------------------------ keyword arguments
+/** The parameters a signature takes by keyword: "(default=…, *, min_length: int | None = None, **extra)" →
+ * [{ name, annotation, default }] — not self / cls, *args / **kwargs, or the positional-only ones before `/`. */
+export function keywordParams(sig) {
+  if (!sig) return []
+  const open = sig.indexOf('(')
+  let depth = 0
+  let close = -1
+  for (let i = open; i < sig.length; i++) {
+    if ('([{'.includes(sig[i])) depth++
+    else if (')]}'.includes(sig[i])) { depth--; if (depth === 0) { close = i; break } }
+  }
+  const inner = sig.slice(open + 1, close < 0 ? sig.length : close).replace(/…$/, '')
+  const parts = splitTop(inner)
+  const slash = parts.indexOf('/')
+  const out = []
+  parts.forEach((part, i) => {
+    if (i <= slash || part.startsWith('*') || part === '/') return
+    const m = part.match(/^(\w+)\s*(?::\s*(.+?))?\s*(?:=\s*(.+))?$/s)
+    if (!m || m[1] === 'self' || m[1] === 'cls') return
+    out.push({ name: m[1], annotation: (m[2] || '').trim(), default: (m[3] || '').trim() })
+  })
+  return out
+}
+
+/** Inside a call, typing an argument name: which function / class it is and what's typed so far.
+ * → { prefix, used: [names already given], source, name, sig } (library) or { prefix, used, fields } (your class), or null */
+export function keywordTarget(code, pos, data) {
+  const call = callAt(code, pos)
+  if (!call) return null
+  const m = call.argText.match(/^\s*(\w*)$/)
+  if (!m) return null                                  // after `=`, or in the middle of a value
+  const inside = code.slice(call.open + 1, pos)
+  const used = [...inside.matchAll(/(?:^|[,(]\s*)(\w+)\s*=(?!=)/g)].map((x) => x[1])
+  const { names, types, classes } = analyse(code)
+  const base = { prefix: m[1], used }
+  if (!call.base && classes[call.name] && !names[call.name]) {   // TaskCreate(  → its fields (pydantic model, dataclass)
+    const init = pythonMember(code, call.name, '__init__')
+    if (init) return { ...base, sig: init.code.replace(/^.*?\(/, '(') }        // a class with its own __init__
+    if ((libraryBases(code, names)[call.name] || []).some((b) => /^enum\./.test(b))) return null   // Priority("high") — not by keyword
+    const own = (classes[call.name] || []).filter((x) => x.type === 'property' && !/^model_config$/.test(x.label))
+    return own.length ? { ...base, fields: own.map((x) => x.label), cls: call.name } : null
+  }
+  if (!call.base && !names[call.name]) {                        // your own function: def make(a, b=1)
+    const def = pythonDefinition(code, call.name)
+    if (def?.code.startsWith('def ') || def?.code.startsWith('async def ')) return { ...base, sig: def.code.replace(/^.*?\(/, '(') }
+  }
+  const dotted = call.base ? `${call.base}.${call.name}` : call.name
+  const q = qualify(dotted, names)
+  const find = (list, name) => (list || []).find((x) => x[0] === name)
+  if (q) {                                           // pydantic.Field, fastapi.Query, fastapi.FastAPI (its constructor)
+    const dot = q.lastIndexOf('.')
+    const mod = q.slice(0, dot)
+    const hit = find(data.modules[mod]?.members, q.slice(dot + 1))
+    if (hit) return { ...base, source: mod, name: hit[0], sig: hit[2] }
+    const cls = data.classes[mod] && find(data.classes[mod], q.slice(dot + 1))   // fastapi.FastAPI.get
+    if (cls) return { ...base, source: mod, name: cls[0], sig: cls[2] }
+  }
+  const [v, ...rest] = dotted.split('.')
+  let t = types[v]
+  if (t && !t.startsWith('user:') && rest.length) {        // app.get(  client.post(  db.execute(
+    for (const p of rest.slice(0, -1)) t = METHOD_RETURNS[t]?.[p] || null
+    const hit = t && find(data.classes[t], rest.at(-1))
+    if (hit) return { ...base, source: t, name: hit[0], sig: hit[2] }
+  }
+  return null
+}
+
+/** The options for `keywordTarget`'s result, given the whole signature: `min_length=` … (ones already given left out) */
+export function keywordOptions(target, sig = target.sig) {
+  if (target.fields) {
+    return target.fields.filter((n) => !target.used.includes(n)).map((n) => ({ label: `${n}=`, type: 'property', detail: `${target.cls} field`, boost: 2 }))
+  }
+  return keywordParams(sig).filter((p) => !target.used.includes(p.name)).map((p) => ({
+    label: `${p.name}=`, type: 'property', boost: 2,
+    detail: [p.annotation, p.default && `= ${p.default.length > 40 ? `${p.default.slice(0, 37)}…` : p.default}`].filter(Boolean).join(' ') || undefined,
+  }))
 }
 
 // The innermost class whose body contains the end of `upto` (the text before the cursor)
@@ -300,12 +435,29 @@ export function makePythonCompletions(syntaxTree, extra = null) {
     const line = context.state.doc.lineAt(context.pos)
     const before = line.text.slice(0, context.pos - line.from)
     const ctx = contextAt(before)
-    if (!ctx) return null
     // never inside a string or a comment (the 'text'.method case is outside the quotes, so it still works)
     const node = syntaxTree(context.state).resolveInner(context.pos, -1)
     if (/String|Comment/.test(node.name) || /String|Comment/.test(node.parent?.name || '')) return null
+    if (!ctx) return keywords(context)
     return complete(context, before, extra)
   }
+}
+
+// keyword arguments of the call the cursor is in: as soon as you type a letter (or on Ctrl+Space right after `(` / `,`)
+async function keywords(context) {
+  const word = context.matchBefore(/\w*/)
+  if (!context.explicit && !word?.text) return null
+  const data = await loadData()
+  const code = context.state.doc.toString()
+  const target = keywordTarget(code, context.pos, data)
+  if (!target) return null
+  let sig = target.sig
+  if (sig?.includes('…')) {                            // the data shortens long signatures: the whole one is in pydocs
+    const { fullSignature } = await import('./pythonDocs.js')
+    sig = (await fullSignature(target.source, target.name)) || sig
+  }
+  const options = keywordOptions(target, sig)
+  return options.length ? { from: context.pos - target.prefix.length, options, validFor: /^\w*$/ } : null
 }
 
 async function complete(context, before, extra) {

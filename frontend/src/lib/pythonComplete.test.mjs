@@ -113,3 +113,76 @@ test('classes defined in the code: instances, typed parameters, self. and inheri
   assert.deepEqual(at('class Animal:\n    def __init__(self):\n        self.name = 1\n    def speak(self):\n        self.'), ['name', 'speak'])
   assert.ok(!at(`${cls}a = Animal()\na.`).includes('__init__'), 'dunder methods stay hidden')
 })
+
+// ---------------------------------------------------------------- FastAPI / pydantic / SQLAlchemy (the web-API projects)
+import { keywordOptions, keywordParams, keywordTarget, libraryBases } from './pythonComplete.js'
+const pydoc = (source) => JSON.parse(readFileSync(new URL(`../../public/pydocs/${source}.json`, import.meta.url), 'utf8'))
+/** What the editor offers at the end of `code`: the keyword arguments of the call the cursor is in. */
+const kwargs = (code) => {
+  const t = keywordTarget(code, code.length, data)
+  if (!t) return []
+  const sig = t.sig?.includes('…') ? pydoc(t.source).__sigs__?.[t.name] || t.sig : t.sig
+  return keywordOptions(t, sig).map((o) => o.label)
+}
+const API = `from datetime import date, datetime
+from enum import Enum
+from typing import Annotated
+
+from fastapi import FastAPI, HTTPException, Path, Query, Request, status
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field, field_validator
+
+app = FastAPI(title="Task Manager API")
+
+class Priority(str, Enum):
+    low = "low"
+    high = "high"
+
+class TaskCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=100)
+    priority: Priority = Priority.low
+    due: date | None = None
+`
+
+test('the FastAPI, pydantic, SQLAlchemy and testing libraries are in the data', () => {
+  for (const m of ['fastapi', 'fastapi.responses', 'fastapi.security', 'fastapi.testclient', 'pydantic', 'pydantic_settings', 'sqlalchemy', 'sqlalchemy.orm', 'httpx', 'pytest', 'jwt', 'bcrypt', 'redis', 'yaml']) assert.ok(data.modules[m], m)
+  for (const c of ['fastapi.FastAPI', 'fastapi.APIRouter', 'fastapi.Request', 'fastapi.testclient.TestClient', 'httpx.Response', 'pydantic.BaseModel', 'sqlalchemy.orm.Session']) assert.ok(data.classes[c], c)
+  assert.ok(labels('from fastapi import ').includes('Depends'))
+  assert.ok(labels('from pydantic import Fi').includes('Field'))
+  assert.ok(labels('from fastapi.responses import ').includes('JSONResponse'))
+  assert.ok(labels('status.', `${API}status.`).includes('HTTP_404_NOT_FOUND'))
+  // pydantic's docstrings open with a docs banner: the one-line description skips it
+  assert.equal(data.modules.pydantic.members.find((m) => m[0] === 'Field')[3], 'Create a field for objects that can be configured.')
+})
+
+test('keyword arguments inside a call: Field(, Query(, app.get(, HTTPException(', () => {
+  const field = kwargs(`${API}    done: bool = Field(`)
+  for (const k of ['default=', 'min_length=', 'max_length=', 'description=', 'gt=', 'ge=', 'pattern=', 'examples=']) assert.ok(field.includes(k), k)
+  assert.ok(!kwargs(`${API}    x: int = Field(ge=0, `).includes('ge='))                        // given already: not again
+  assert.deepEqual(kwargs(`${API}    x: int = Field(ge=`), [])                                    // typing the value: nothing
+  assert.ok(kwargs(`${API}def f(limit: int = Query(`).includes('le='))
+  assert.ok(kwargs(`${API}@app.get("/tasks", `).includes('response_model='))
+  assert.ok(kwargs(`${API}@app.post("/tasks", status_code=201, `).includes('summary='))
+  assert.ok(kwargs(`${API}raise HTTPException(`).includes('detail='))
+  assert.ok(kwargs(`${API}app = FastAPI(`).includes('title='))
+  // your own model: its fields; an enum: not by keyword; your own function: its parameters
+  assert.deepEqual(kwargs(`${API}t = TaskCreate(`), ['title=', 'priority=', 'due='])
+  assert.deepEqual(kwargs(`${API}p = Priority(`), [])
+  assert.deepEqual(kwargs(`${API}def make(name, size: int = 3, *args, **opts):\n    pass\nmake(`), ['name=', 'size='])
+  assert.deepEqual(keywordParams('(x, /, y, *, z=1, **kw)').map((p) => p.name), ['y', 'z'])
+})
+
+test('pydantic models, FastAPI objects, sessions and test clients get their methods', () => {
+  assert.deepEqual(libraryBases(`${API}class Base(BaseModel):\n    pass\nclass Task(Base):\n    id: int\n`, analyse(API).names).Task, ['pydantic.BaseModel'])
+  const t = labels('t.', `${API}t = TaskCreate(title="x")\nt.`)
+  for (const k of ['title', 'priority', 'model_dump', 'model_copy']) assert.ok(t.includes(k), k)     // its fields, then BaseModel's
+  assert.ok(labels('TaskCreate.', `${API}TaskCreate.`).includes('model_validate'))
+  assert.ok(labels('self.', `${API}    @field_validator("title")\n    def check(cls, v):\n        self.`).includes('model_dump'))
+  assert.ok(labels('app.', `${API}app.`).includes('include_router'))
+  assert.ok(labels('request.', `${API}def h(request: Request):\n    request.`).includes('headers'))
+  const db = 'from typing import Annotated\nfrom fastapi import Depends\nfrom sqlalchemy.orm import Session\ndef h(db: Annotated[Session, Depends(get_db)]):\n    db.'
+  assert.ok(labels('db.', db).includes('commit'))
+  const client = 'from fastapi.testclient import TestClient\nclient = TestClient(app)\nr = client.get("/")\nr.'
+  assert.ok(labels('r.', client).includes('status_code') && labels('r.', client).includes('json'))
+  assert.ok(labels('monkeypatch.', 'def test_x(monkeypatch):\n    monkeypatch.').includes('setattr'))
+})

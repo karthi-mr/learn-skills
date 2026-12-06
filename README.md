@@ -370,11 +370,23 @@ indents). Python editors (Playground, notebooks, lesson runners) also suggest:
   `datetime.`… Aliases (`import numpy as np`) and `from x import y` are followed.
 - methods of common objects: `df.` after `df = pd.read_csv(…)` or `.groupby(…)`, `df["col"].` (a Series), strings,
   lists, dicts, `Counter`, `Path`, `ax.` after `fig, ax = plt.subplots()`, and more.
+- web-API objects: `app.` / `router.` (FastAPI, APIRouter), `request.`, `db.` (a SQLAlchemy `Session`, also through
+  `Annotated[Session, Depends(…)]`), `client.get(…).` (TestClient → response), `monkeypatch.` in tests, and the
+  pydantic methods (`model_dump`, `model_validate`…) on your own `BaseModel` classes.
+- **keyword arguments** inside a call: `Field(` → `min_length=`, `max_length=`, `ge=`…; `Query(`, `app.get("/", `,
+  `HTTPException(`, `FastAPI(` likewise, and your own functions and classes (`TaskCreate(` offers its fields).
+  Type a letter or press Ctrl+Space to see them.
 
 Python's own keyword and word suggestions are left out after `import` and `x.`, so they don't crowd the list there.
-The data covers 81 modules (the common standard library plus numpy, pandas, matplotlib, seaborn, scipy, scikit-learn
-and requests) and 32 classes. It is generated from the sandbox's own Python by `scripts/make_python_completions.py`
-into `src/lib/pythonCompletions.json`, which is loaded only the first time a Python editor needs it (~120 KB
+The data covers 134 modules (the common standard library plus numpy, pandas, matplotlib, seaborn, scipy, scikit-learn,
+requests, and FastAPI, pydantic, SQLAlchemy, httpx, pytest, redis… — everything the projects and lessons import) and
+52 classes. `scripts/check_python_completions.py` (add `--lessons` for lesson examples too) checks that every module
+and name a project imports has suggestions:
+
+    docker compose run --rm --no-deps -v "$PWD:/repo:ro" -w /repo backend python scripts/check_python_completions.py
+
+The data is generated from the sandbox's own Python by `scripts/make_python_completions.py`
+into `src/lib/pythonCompletions.json`, which is loaded only the first time a Python editor needs it (~200 KB
 compressed). The logic is in `src/lib/pythonComplete.js`, with tests.
 
 **Open in Playground** (`frontend/src/playground/handoff.js`, `HandoffBanner.jsx`): lesson code blocks and runnable

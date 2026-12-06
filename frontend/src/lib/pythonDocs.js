@@ -22,6 +22,13 @@ export async function fullDoc(source, name) {
   return file?.[name || '__doc__'] || null
 }
 
+/** The whole signature of `name` in `source` when the completion data had to shorten it; null otherwise. */
+export async function fullSignature(source, name) {
+  if (!source || !name) return null
+  const file = await load(source)
+  return file?.__sigs__?.[name] || null
+}
+
 /** `res` ({ code, doc, source, name }) with its doc made whole — and its signature, when the completion data had to
  * shorten it ("merge(right: …, on: 'IndexLa…)"). */
 export async function withFullDoc(res) {
