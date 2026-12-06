@@ -144,8 +144,8 @@ class RemoteClient:
 
 def run(root: Path, module: str, checks: list[dict], tmp: Path, timeout: float) -> dict[str, Any]:
     """Start the learner's app (sandboxed, as the run's own user) and run `checks` against it from here."""
-    from .service import SANDBOX_BROKEN, SubmissionError, _sandbox_env, _sandboxed, _uid_for
     from .kernel import _kill_group
+    from .service import SANDBOX_BROKEN, SubmissionError, _sandbox_env, _sandboxed, _uid_for
 
     if SANDBOX_BROKEN:
         raise SubmissionError("Code execution is disabled on this server: " + SANDBOX_BROKEN)

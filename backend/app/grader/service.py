@@ -22,9 +22,9 @@ import logging
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
-import struct
 import tempfile
 import threading
 import zipfile
