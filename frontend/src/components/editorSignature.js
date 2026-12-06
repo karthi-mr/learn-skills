@@ -10,7 +10,7 @@ import { activeParam, callAt, parseSignature } from '../lib/signatureHelp'
 import { paramDocBlocks } from '../lib/docstring'
 import { renderDoc, renderParamDoc, renderSignature } from './docView'
 import { jsHover, pythonClassInit } from '../lib/hoverDocs'
-import { loadDataFor as loadPythonData } from '../lib/pythonComplete'
+import { loadDataFor as loadPythonData, withImportedClasses } from '../lib/pythonComplete'
 import { pythonLookup, withFullDoc } from '../lib/pythonDocs'
 import { packs } from './langPacks'
 
@@ -49,7 +49,7 @@ const inStringOrComment = (state, pos) => {
 
 /** The call's signature → { label, doc, where, method } or null. `info()` gives files, the notebook's kernel help. */
 async function resolve(lang, code, call, info) {
-  const { files = [], fileName, signature } = info() || {}
+  const { files = [], fileName, signature, cells } = info() || {}
   if (lang === 'sql' || lang === 'css') {
     // built-in SQL functions (round, coalesce…) and CSS functions (clamp, minmax, linear-gradient…)
     let from = call.calleeFrom
@@ -59,6 +59,7 @@ async function resolve(lang, code, call, info) {
     return d && parseSignature(d.code) ? { label: d.code, doc: d.doc, method: false } : null
   }
   if (lang === 'python') {
+    code = withImportedClasses(code, [], null, cells?.())              // a notebook: classes from the other cells
     const data = await loadPythonData(code)
     let res = pythonLookup(code, call.calleeFrom, data, files)     // built-ins, modules, your defs, s.split, df.merge…
     if (res?.code?.startsWith('class ')) {

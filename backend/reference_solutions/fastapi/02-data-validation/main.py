@@ -1,19 +1,18 @@
-from datetime import date, datetime, timezone
-from enum import Enum
+# The entry point: the grader runs `uvicorn main:app`. The code lives in modules, by what it does:
+#   errors.py   Custom exceptions
+#   schemas.py  Pydantic models and their validators
+
+from datetime import datetime, timezone
 from typing import Annotated
 
+from errors import TaskNotFound
 from fastapi import FastAPI, Path, Query, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, field_validator
+from schemas import Priority, Summary, Task, TaskCreate, TaskUpdate
 
 app = FastAPI(title="Task Manager API")
-
-
-class TaskNotFound(Exception):
-    def __init__(self, task_id: int):
-        self.task_id = task_id
 
 
 @app.exception_handler(TaskNotFound)
@@ -26,83 +25,8 @@ async def validation_error(request: Request, exc: RequestValidationError):
     return JSONResponse(status_code=422, content={"error": "validation_error", "details": jsonable_encoder(exc.errors())})
 
 
-class Priority(str, Enum):
-    low = "low"
-    medium = "medium"
-    high = "high"
-
-
-def _clean_title(v: str | None) -> str | None:
-    if v is None:
-        return v
-    v = v.strip()
-    if not v:
-        raise ValueError("title must not be blank")
-    if not 3 <= len(v) <= 100:
-        raise ValueError("title must be 3-100 characters")
-    return v
-
-
-def _clean_tags(v: list[str] | None) -> list[str] | None:
-    if v is None:
-        return v
-    out: list[str] = []
-    for t in (x.strip().lower() for x in v):
-        if t and t not in out:
-            out.append(t)
-    return out
-
-
-def _check_due(v: date | None) -> date | None:
-    if v is not None and v < date.today():
-        raise ValueError("due_date cannot be in the past")
-    return v
-
-
-class TaskCreate(BaseModel):
-    title: str
-    description: str | None = Field(default=None, max_length=500)
-    priority: Priority = Priority.medium
-    due_date: date | None = None
-    tags: list[str] = Field(default_factory=list, max_length=5)
-
-    _title = field_validator("title")(classmethod(lambda cls, v: _clean_title(v)))
-    _tags = field_validator("tags")(classmethod(lambda cls, v: _clean_tags(v)))
-    _due = field_validator("due_date")(classmethod(lambda cls, v: _check_due(v)))
-
-
-class TaskUpdate(BaseModel):
-    title: str | None = None
-    description: str | None = Field(default=None, max_length=500)
-    priority: Priority | None = None
-    due_date: date | None = None
-    tags: list[str] | None = Field(default=None, max_length=5)
-    completed: bool | None = None
-
-    _title = field_validator("title")(classmethod(lambda cls, v: _clean_title(v)))
-    _tags = field_validator("tags")(classmethod(lambda cls, v: _clean_tags(v)))
-    _due = field_validator("due_date")(classmethod(lambda cls, v: _check_due(v)))
-
-
-class Task(BaseModel):
-    id: int
-    title: str
-    description: str | None = None
-    priority: Priority
-    due_date: date | None = None
-    tags: list[str] = []
-    completed: bool = False
-    created_at: datetime
-
-
-class Summary(BaseModel):
-    total: int
-    completed: int
-    pending: int
-    by_priority: dict[str, int]
-
-
 TASKS: dict[int, Task] = {}
+
 _next_id = 1
 
 

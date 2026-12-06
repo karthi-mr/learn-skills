@@ -109,7 +109,9 @@ def _focus(c: dict[str, Any], entry_stem: str, entry_name: str = "") -> tuple[st
             return ("The grader sends: " + "; ".join(f"`{r}`" for r in reqs)
                     + ". Call these yourself (e.g. in /docs or with curl) and compare the responses.", reqs, paths + title_words)
     if kind == "static":
-        where = f" in `{c['file']}`" if c.get("file") else ""
+        f = c.get("file") or ""
+        where = (f" in every `{f.rsplit('/', 1)[-1].lstrip('*')}` file of your project" if "*" in f
+                 else f" in `{f}`" if f else "")
         return (f"This is a code check{where}: the grader looks for specific constructs named in the title — "
                 f"“{c['title']}”.", [], title_words)
     if kind == "pytest" and c.get("mutation"):

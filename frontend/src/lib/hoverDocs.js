@@ -6,7 +6,7 @@
 //           your own functions and classes (with their /** JSDoc */) — in this file or another one.
 // Pure functions of (code, position, data) → tested in Node (hoverDocs.test.mjs).
 import { resolveJsSpecifier, resolvePythonModule } from './autoImport.js'
-import { typeBefore } from './jsComplete.js'
+import { importedDeclarations, typeBefore } from './jsComplete.js'
 import { jsMemberDoc } from './jsDocs.js'
 
 /** The dotted name under `pos`: { from, to, name, base } — base is what comes before the last dot ('np', 'os.path'). */
@@ -587,6 +587,39 @@ function classLines(lines, cls) {
   return [start, lines.length - 1]
 }
 
+/** A field of your interface / class / type / JSDoc @typedef `cls`: { code: "limit: number = 20", doc, where } — the
+ * declaration and the comment above it; a field it inherits (`extends Base`) says where it comes from. */
+export function jsField(code, cls, name, seen = new Set()) {
+  if (seen.has(cls) || seen.size > 10) return null
+  seen.add(cls)
+  const lines = code.split('\n')
+  const head = new RegExp(`^\\s*(?:export\\s+)?(?:default\\s+)?(?:declare\\s+)?(?:abstract\\s+)?(interface|class|type)\\s+${reName(cls)}\\b`)
+  const start = lines.findIndex((l) => head.test(l))
+  if (start < 0) {                                       // /** @typedef {Object} Cls  @property {T} name  description */
+    const td = new RegExp(`/\\*\\*(?:(?!\\*/)[\\s\\S])*@typedef\\s+\\{[^}]*\\}\\s+${reName(cls)}\\b(?:(?!\\*/)[\\s\\S])*\\*/`).exec(code)
+    const p = td && new RegExp(`@prop(?:erty)?\\s+\\{([^}]*)\\}\\s+\\[?${reName(name)}(?:=([^\\]]*))?\\]?\\s*(?:-\\s*)?([^\\n*]*)`).exec(td[0])
+    return p ? { code: `${name}: ${p[1].trim()}${p[2] ? ` = ${p[2].trim()}` : ''}`, doc: p[3].trim(), where: cls } : null
+  }
+  let depth = 0
+  let opened = false
+  const field = new RegExp(`^\\s*(?:(?:public|private|protected|readonly|static|declare|override)\\s+)*['"]?${reName(name)}['"]?\\s*[?!]?\\s*[:=;,]?`)
+  for (let i = start; i < lines.length; i++) {
+    const text = lines[i].replace(/(['"`])(?:\\.|(?!\1).)*\1/g, '""').replace(/\/\/.*$/, '')
+    const top = depth === 1
+    if (opened && top && field.test(lines[i]) && !new RegExp(`^\\s*${reName(name)}\\s*\\(`).test(lines[i])) {
+      const decl = lines[i].trim().replace(/^(?:(?:public|private|protected|static|declare|override)\s+)+/, '').replace(/[;,]\s*$/, '')
+      return { code: decl, doc: jsDocAbove(lines, i), where: cls }
+    }
+    for (const c of text) { if (c === '{') { depth++; opened = true } else if (c === '}') depth-- }
+    if (opened && depth <= 0) {
+      const ext = /\bextends\s+([A-Za-z_$][\w$]*)/.exec(lines.slice(start, i + 1).join(' ').split('{')[0])
+      const up = ext && jsField(code, ext[1], name, seen)
+      return up ? { ...up, where: `${cls} (from ${up.where})` } : null
+    }
+  }
+  return null
+}
+
 /** A method (or the constructor) of class `cls` in `code`: { code: "Person.greet(to)", params: "(to)", doc }. */
 export function jsMember(code, cls, name) {
   const lines = code.split('\n')
@@ -622,10 +655,14 @@ export function jsHover(code, pos, files = [], current = null) {
   if (JS_DOCS[key]) return { code: JS_DOCS[key][0], doc: JS_DOCS[key][1], from: w.from, to: w.to }
   // x.method — a method of your own class, or of a built-in type ('text'.split, items.map, ages.get…)
   if (code[w.from - 1] === '.') {
-    const t = typeBefore(code.slice(0, w.from), code)
+    const extra = importedDeclarations(code, files, current)               // types imported from your other files
+    const t = typeBefore(code.slice(0, w.from), code, extra)
     if (t?.cls) {
-      const m = jsMember(code, t.cls, w.name)
-      return m ? { code: m.code, doc: m.doc, from: w.from, to: w.to, method: true } : null
+      const all = extra ? `${code}\n${extra}` : code
+      const m = jsMember(all, t.cls, w.name)
+      if (m) return { code: m.code, doc: m.doc, from: w.from, to: w.to, method: true }
+      const f = jsField(all, t.cls, w.name)                                  // filter.limit → "limit: number = 20"
+      return f ? { ...f, from: w.from, to: w.to } : null
     }
     if (t?.type) {
       const d = jsMemberDoc(t.type, w.name)

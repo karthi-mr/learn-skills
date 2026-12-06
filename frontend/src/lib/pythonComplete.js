@@ -537,10 +537,10 @@ export async function loadDataFor(code) {
  * `code` with those classes (and the bases they take from the same file, and that file's imports) added at the end,
  * so `filter.`, `FilterParams(` and the rest know their fields as if they were defined here. Nothing is added before
  * the cursor, so positions stay as they are. `files` = [{ name, content }], `current` = this file's name. */
-export function withImportedClasses(code, files = [], current = null) {
-  if (!files?.length) return code
+export function withImportedClasses(code, files = [], current = null, cells = []) {
+  if (!files?.length && !cells?.length) return code
   const byModule = {}
-  for (const f of files) { const m = f && f.name !== current && pythonModuleOf(f.name); if (m) byModule[m] = String(f.content || '') }
+  for (const f of files || []) { const m = f && f.name !== current && pythonModuleOf(f.name); if (m) byModule[m] = String(f.content || '') }
   const fileOf = (mod) => {
     const bare = mod.replace(/^\.+/, '')
     if (!bare) return null
@@ -576,6 +576,14 @@ export function withImportedClasses(code, files = [], current = null) {
       if (/^[A-Za-z_]\w*$/.test(name || '')) take(src, name, alias || name)
     }
   }
+  // a notebook's other cells: every class they define (and their imports), as the kernel would have them
+  for (const cell of cells || []) {
+    const src = String(cell || '')
+    const names = [...src.matchAll(/^class\s+([A-Za-z_]\w*)/gm)].map((m) => m[1]).filter((n) => !new RegExp(`^class\\s+${n}\\b`, 'm').test(code))
+    if (!names.length) continue
+    for (const l of src.split('\n')) if (/^(from\s+\S+\s+)?import\s/.test(l)) imports.add(l)
+    for (const n of names) take(src, n, n)
+  }
   if (!added.length) return code
   return `${code}\n\n${[...imports].join('\n')}\n\n${added.join('\n\n')}\n`
 }
@@ -589,8 +597,8 @@ export function makePythonCompletions(syntaxTree, extra = null, project = null) 
     const node = syntaxTree(context.state).resolveInner(context.pos, -1)
     if (/String|Comment/.test(node.name) || /String|Comment/.test(node.parent?.name || '')) return null
     // your other files' classes this file imports (from schemas import FilterParams) count as if defined here
-    const { files, fileName } = project?.() || {}
-    const code = withImportedClasses(context.state.doc.toString(), files, fileName)
+    const { files, fileName, cells } = project?.() || {}
+    const code = withImportedClasses(context.state.doc.toString(), files, fileName, cells?.())
     if (!ctx) return keywords(context, code)
     return complete(context, before, extra, code)
   }

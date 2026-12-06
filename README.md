@@ -386,7 +386,19 @@ indents). Python editors (Playground, notebooks, lesson runners) also suggest:
   import Task as T`), and so do the suggestions: the keyword arguments of `Task(`, and after `task.` or
   `filter.` (a parameter typed `Annotated[FilterParams, Query()]`) the model's fields first — its own and inherited —
   then pydantic's `model_*` methods, and the deprecated v1 ones (`dict`, `json`, `copy`…) last. In a project and in the
-  Playground alike. A class with an `__init__` shows that.
+  Playground alike. A class with an `__init__` shows that. In the **Python notebook** a cell knows the classes the
+  other cells define — `def f(filter: FilterParams): filter.` works before anything has run (the kernel can't know a
+  parameter's type).
+- **the same in JavaScript and TypeScript** (`lib/jsComplete.js`, also in `.jsx` / `.tsx`): a parameter or variable
+  typed with your `interface`, `type X = { }` or `class` — on one line or several, `filter?: T`, `Partial<T>`,
+  `Readonly<T>`, `Required<T>`, `T | null | undefined` — gets its fields after `filter.` (inherited ones too, the type
+  beside each); in plain JavaScript a JSDoc `@param {T} filter` / `@type {T}` with a `@typedef {Object} T` and its
+  `@property` lines does the same. Types imported from your other files count (`import { T } from './schemas'`,
+  `import type { T as U }`, `import Task from './task'`). Inside an object typed as one of them — `const p: T = { `,
+  `load(1, { ` / `new Repo({ ` where that parameter is typed, `return { ` in a function returning it — the fields
+  you haven't written yet are suggested (`completed: ` is inserted), like Python's keyword arguments. Hovering a field
+  shows its declaration and its comment (`limit: number` · "page size" · from `FilterParams (from Base)`);
+  `constructor(public page: number)` parameters are fields too.
 
 Python's own keyword and word suggestions are left out after `import` and `x.`, so they don't crowd the list there.
 The data covers 134 modules (the common standard library plus numpy, pandas, matplotlib, seaborn, scipy, scikit-learn,
@@ -1436,6 +1448,24 @@ WebSocket steps:
 ```
 
 Projects can ship multiple starter files with `starter_files: {path: content}`.
+
+**Projects are multi-file, like real code.** Every project that is more than one short script is split by what each
+part does, and its brief has a **🗂️ Project layout** table (file → what goes in it):
+
+- **Python, DSA, System Design:** the entry file (`solution.py`, …) the grader imports, plus a module per concern
+  (models, storage, services, …); the entry just imports and re-exports them.
+- **JavaScript, TypeScript, React:** the entry re-exports from `lib/`, `components/`, `hooks/`, `pages/`, `routes/`, …
+- **FastAPI:** `main.py` (app + `include_router`), `database.py`, `models.py`, `schemas.py`, `security.py`,
+  `routers/*.py` (from Phase 4 on — the first two phases keep routes in `main.py` before `APIRouter` is taught).
+- **Linux (Bash 06–09):** the entry script `source`s `lib/*.sh`; `shellcheck -x` follows them.
+- **Git & CI/CD:** the security auditor is `wfaudit.py` + `checks.py`. The short Git exercises and the workflow files
+  (`ci.yml`, `deploy.yml` — GitHub needs one file per workflow) stay single files on purpose.
+
+Code checks with `file:` accept a glob (`"**/*.ts"`): the grader reads every matching file except your own tests.
+**Download all (.zip)** on the project page (`GET …/project/starter`) gives the whole starter folder.
+The project editor opens with every starter file in its explorer. If you saved code before a project was split, the new
+files are added next to it (your code is untouched) and a notice offers **Use the new layout** — that resets to the new
+starter and keeps your old entry file as `previous/<entry>.txt` — or **Keep my code**.
 
 The grader runs the submission in a separate Python process with a timeout, inside a temp
 directory, as a non-root user — see `backend/app/grader/`.

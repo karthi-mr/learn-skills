@@ -289,3 +289,14 @@ def fetch_all_tasks(
   const t = keywordTarget(withImportedClasses(call, files, 'main.py'), call.length, data)
   assert.deepEqual(keywordOptions(t, t.sig).map((o) => o.label).sort(), ['completed=', 'limit='])
 })
+
+test("a notebook cell knows the models the other cells define (the kernel doesn't know a parameter's type)", async () => {
+  const { withImportedClasses } = await import('./pythonComplete.js')
+  const cells = ['from pydantic import BaseModel\n\nclass FilterParams(BaseModel):\n    completed: bool = False\n    limit: int = 20\n', 'x = 1']
+  const code = 'from typing import Annotated\nfrom fastapi import Query\n\ndef f(filter: Annotated[FilterParams, Query()]):\n    filter.'
+  const full = withImportedClasses(code, [], null, cells)
+  assert.ok(full.startsWith(code))
+  assert.deepEqual(labels('    filter.', full).slice(0, 2).sort(), ['completed', 'limit'])
+  // a class this cell defines itself wins over another cell's
+  assert.equal(withImportedClasses('class FilterParams:\n    pass\n', [], null, cells), 'class FilterParams:\n    pass\n')
+})

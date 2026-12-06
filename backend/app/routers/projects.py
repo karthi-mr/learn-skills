@@ -111,6 +111,25 @@ def sample_tests(topic_slug: str, module_slug: str, user: CurrentUser) -> Respon
     return Response(data, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
+@router.get("/topics/{topic_slug}/modules/{module_slug}/project/starter")
+def starter_zip(topic_slug: str, module_slug: str, user: CurrentUser) -> Response:
+    """The whole starter project — the entry file and every starter file at its path — as one .zip."""
+    import io
+    import zipfile
+
+    module = _project_module(_topic(topic_slug), module_slug)
+    project = module.project
+    files = {**(project.starter_files or {}), **({project.entrypoint: project.starter} if project.starter else {})}
+    if not files:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This project has no starter code.")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for path, content in sorted(files.items()):
+            zf.writestr(f"{module_slug}/{path}", content or "")
+    name = f"{module_slug}-starter.zip"
+    return Response(buf.getvalue(), media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
 def _public_notebook(notebook: dict[str, Any], subs: list[ProjectSubmission]) -> dict[str, Any]:
     """Notebook cells without the hidden checks; solutions only once the learner has submitted at least once.
     `answers` restores the learner's latest submitted code."""

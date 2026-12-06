@@ -630,107 +630,145 @@ sections:
 project:
   title: Resilience Toolkit
   summary: Implement token bucket, sliding window log and sliding window counter rate limiters, a circuit breaker state machine, retries with full-jitter backoff and a bulkhead.
-  deliverable: Upload `resilience.py`.
+  deliverable: Submit the project folder — `resilience.py` and its 4 modules — from the editor, or upload it as a `.zip`.
   entrypoint: resilience.py
   pass_mark: 70
   starter: |
     """Resilience Toolkit — implement every class/function. `clock` callables return seconds."""
-    import math
-    import random
-    import threading
-    import time
-    from collections import deque
-    from typing import Any, Callable
+
+    # The entry point: the grader imports this file. The code lives in modules, by what it does:
+    #   rate_limiters.py       Rate limiters: token bucket, sliding windows
+    #   circuit_breaker.py     A circuit breaker
+    #   retry.py               Retries with back-off
+    #   bulkhead.py            Bulkheads
+    # Write your code in those files; this one just brings it all together.
+
+    from rate_limiters import TokenBucket, SlidingWindowLog, SlidingWindowCounter
+    from circuit_breaker import CircuitOpenError, CircuitBreaker
+    from retry import retry
+    from bulkhead import BulkheadFull, Bulkhead
+
+    __all__ = [
+        "TokenBucket",
+        "SlidingWindowLog",
+        "SlidingWindowCounter",
+        "CircuitOpenError",
+        "CircuitBreaker",
+        "retry",
+        "BulkheadFull",
+        "Bulkhead",
+    ]
+  starter_files:
+    rate_limiters.py: |
+      """Rate limiters: token bucket, sliding windows."""
+
+      import time
+      from typing import Any, Callable
 
 
-    class TokenBucket:
-        """Starts full. Refills continuously at `rate` tokens/second up to `capacity`."""
+      class TokenBucket:
+          """Starts full. Refills continuously at `rate` tokens/second up to `capacity`."""
 
-        def __init__(self, capacity: float, rate: float, clock: Callable[[], float] = time.monotonic):
-            """ValueError if capacity <= 0 or rate < 0."""
-            raise NotImplementedError
+          def __init__(self, capacity: float, rate: float, clock: Callable[[], float] = time.monotonic):
+              """ValueError if capacity <= 0 or rate < 0."""
+              raise NotImplementedError
 
-        def allow(self, cost: float = 1) -> bool:
-            """Refill based on elapsed time, then take `cost` tokens if available (True) or take nothing (False)."""
-            raise NotImplementedError
+          def allow(self, cost: float = 1) -> bool:
+              """Refill based on elapsed time, then take `cost` tokens if available (True) or take nothing (False)."""
+              raise NotImplementedError
 
-        @property
-        def tokens(self) -> float:
-            """Current tokens after refilling."""
-            raise NotImplementedError
-
-
-    class SlidingWindowLog:
-        """At most `limit` allowed requests in any window of `window` seconds: a request at time t counts allowed
-        requests with timestamp > t - window. Rejected requests are not recorded."""
-
-        def __init__(self, limit: int, window: float, clock: Callable[[], float] = time.monotonic):
-            raise NotImplementedError
-
-        def allow(self) -> bool: raise NotImplementedError
+          @property
+          def tokens(self) -> float:
+              """Current tokens after refilling."""
+              raise NotImplementedError
 
 
-    class SlidingWindowCounter:
-        """Windows are aligned: current window starts at floor(now / window) * window.
-        estimate = previous_window_count * (1 - elapsed_in_current / window) + current_window_count.
-        Allow (and count in the current window) when estimate + 1 <= limit. 'previous' means the window immediately
-        before the current one (0 if that window had no requests or is older)."""
+      class SlidingWindowLog:
+          """At most `limit` allowed requests in any window of `window` seconds: a request at time t counts allowed
+          requests with timestamp > t - window. Rejected requests are not recorded."""
 
-        def __init__(self, limit: int, window: float, clock: Callable[[], float] = time.monotonic):
-            raise NotImplementedError
+          def __init__(self, limit: int, window: float, clock: Callable[[], float] = time.monotonic):
+              raise NotImplementedError
 
-        def allow(self) -> bool: raise NotImplementedError
+          def allow(self) -> bool: raise NotImplementedError
 
 
-    class CircuitOpenError(Exception):
-        pass
+      class SlidingWindowCounter:
+          """Windows are aligned: current window starts at floor(now / window) * window.
+          estimate = previous_window_count * (1 - elapsed_in_current / window) + current_window_count.
+          Allow (and count in the current window) when estimate + 1 <= limit. 'previous' means the window immediately
+          before the current one (0 if that window had no requests or is older)."""
+
+          def __init__(self, limit: int, window: float, clock: Callable[[], float] = time.monotonic):
+              raise NotImplementedError
+
+          def allow(self) -> bool: raise NotImplementedError
+    circuit_breaker.py: |
+      """A circuit breaker."""
+
+      import time
+      from typing import Any, Callable
 
 
-    class CircuitBreaker:
-        """States 'closed', 'open', 'half_open'.
-        closed: call fn; a failure increments the consecutive-failure count (a success resets it); reaching
-                failure_threshold opens the breaker (remember when).
-        open: if recovery_timeout has not elapsed since opening, raise CircuitOpenError WITHOUT calling fn;
-              otherwise move to half_open and continue.
-        half_open: call fn once as a trial: success → closed (count reset); failure → open again (timer restarts).
-        Exceptions from fn are always re-raised to the caller."""
-
-        def __init__(self, failure_threshold: int = 5, recovery_timeout: float = 30.0,
-                     clock: Callable[[], float] = time.monotonic):
-            raise NotImplementedError
-
-        @property
-        def state(self) -> str:
-            """Report 'open' while cooling down, 'half_open' once recovery_timeout has elapsed (even before the next call)."""
-            raise NotImplementedError
-
-        def call(self, fn: Callable[[], Any]) -> Any: raise NotImplementedError
+      class CircuitOpenError(Exception):
+          pass
 
 
-    def retry(fn: Callable[[], Any], attempts: int = 3, base: float = 0.1, cap: float = 5.0,
-              retry_on: tuple[type[BaseException], ...] = (Exception,),
-              sleep: Callable[[float], None] = time.sleep, rng: random.Random | None = None) -> Any:
-        """Call fn up to `attempts` times. On an exception in retry_on (and attempts left), sleep for a full-jitter
-        delay rng.uniform(0, min(cap, base * 2 ** i)) where i is the 0-based index of the failed attempt, then retry.
-        Exceptions not in retry_on propagate immediately; after the last attempt re-raise the last exception.
-        ValueError if attempts < 1. rng defaults to the random module."""
-        raise NotImplementedError
+      class CircuitBreaker:
+          """States 'closed', 'open', 'half_open'.
+          closed: call fn; a failure increments the consecutive-failure count (a success resets it); reaching
+                  failure_threshold opens the breaker (remember when).
+          open: if recovery_timeout has not elapsed since opening, raise CircuitOpenError WITHOUT calling fn;
+                otherwise move to half_open and continue.
+          half_open: call fn once as a trial: success → closed (count reset); failure → open again (timer restarts).
+          Exceptions from fn are always re-raised to the caller."""
+
+          def __init__(self, failure_threshold: int = 5, recovery_timeout: float = 30.0,
+                       clock: Callable[[], float] = time.monotonic):
+              raise NotImplementedError
+
+          @property
+          def state(self) -> str:
+              """Report 'open' while cooling down, 'half_open' once recovery_timeout has elapsed (even before the next call)."""
+              raise NotImplementedError
+
+          def call(self, fn: Callable[[], Any]) -> Any: raise NotImplementedError
+    retry.py: |
+      """Retries with back-off."""
+
+      import random
+      import time
+      from typing import Any, Callable
 
 
-    class BulkheadFull(Exception):
-        pass
+      def retry(fn: Callable[[], Any], attempts: int = 3, base: float = 0.1, cap: float = 5.0,
+                retry_on: tuple[type[BaseException], ...] = (Exception,),
+                sleep: Callable[[float], None] = time.sleep, rng: random.Random | None = None) -> Any:
+          """Call fn up to `attempts` times. On an exception in retry_on (and attempts left), sleep for a full-jitter
+          delay rng.uniform(0, min(cap, base * 2 ** i)) where i is the 0-based index of the failed attempt, then retry.
+          Exceptions not in retry_on propagate immediately; after the last attempt re-raise the last exception.
+          ValueError if attempts < 1. rng defaults to the random module."""
+          raise NotImplementedError
+    bulkhead.py: |
+      """Bulkheads."""
+
+      from typing import Any, Callable
 
 
-    class Bulkhead:
-        """At most max_concurrent calls of run() at once (thread-safe); extra calls raise BulkheadFull immediately."""
+      class BulkheadFull(Exception):
+          pass
 
-        def __init__(self, max_concurrent: int):
-            raise NotImplementedError
 
-        def run(self, fn: Callable[[], Any]) -> Any: raise NotImplementedError
+      class Bulkhead:
+          """At most max_concurrent calls of run() at once (thread-safe); extra calls raise BulkheadFull immediately."""
 
-        @property
-        def active(self) -> int: raise NotImplementedError
+          def __init__(self, max_concurrent: int):
+              raise NotImplementedError
+
+          def run(self, fn: Callable[[], Any]) -> Any: raise NotImplementedError
+
+          @property
+          def active(self) -> int: raise NotImplementedError
   brief: |
     ## 🛡️ The mission
 
@@ -745,6 +783,19 @@ project:
     ```
 
     Tests use fake clocks, fake sleep and seeded randomness. Pass mark **70**.
+
+    ## 🗂️ Project layout
+    Real projects are split by what each part does — so is this one. Start from these files (they're in the editor); add more if you like.
+
+    | File | What goes in it |
+    |---|---|
+    | `resilience.py` | The entry point the grader imports — it brings every function and class in from the modules below. Leave it as it is. |
+    | `rate_limiters.py` | Rate limiters: token bucket, sliding windows |
+    | `circuit_breaker.py` | A circuit breaker |
+    | `retry.py` | Retries with back-off |
+    | `bulkhead.py` | Bulkheads |
+
+    Submit the whole folder: from the editor, or as a `.zip` upload.
   criteria:
     - id: token-bucket
       title: "Token bucket: bursts, refill, cost"

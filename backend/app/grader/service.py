@@ -221,6 +221,20 @@ def prepare_workdir(filename: str, data: bytes, entrypoint: str) -> tuple[Path, 
     return tmp, root
 
 
+def _checked_files(root: Path, pattern: str) -> str | None:
+    """The text a file-scoped static check reads: one file, or every file a glob such as `src/**/*.ts` matches
+    (a multi-file project), joined; your own test files are left out. None when nothing matches."""
+    if not any(ch in pattern for ch in "*?["):
+        target = root / pattern
+        return target.read_text(encoding="utf-8", errors="replace") if target.is_file() else None
+    files = sorted(p for p in root.glob(pattern)
+                   if p.is_file() and not any(part in IGNORED_DIRS for part in p.relative_to(root).parts)
+                   and not re.search(r"\.(test|spec)\.[cm]?[jt]sx?$|(^|/)tests?/|(^|/)test_[^/]*\.py$", p.relative_to(root).as_posix()))
+    if not files:
+        return None
+    return "\n".join(f"// ==== {p.relative_to(root)} ====\n" + p.read_text(encoding="utf-8", errors="replace") for p in files)
+
+
 def _all_source(root: Path) -> str:
     chunks = []
     for p in sorted({f for g in SOURCE_GLOBS for f in root.rglob(g)}):
@@ -866,11 +880,11 @@ def grade(project, filename: str, data: bytes) -> dict[str, Any]:
             ok, msg = False, None
             if c["type"] == "static":
                 if c.get("file"):
-                    target = root / c["file"]
-                    if not target.exists():
+                    text = _checked_files(root, c["file"])
+                    if text is None:
                         ok, msg = False, f"Expected file `{c['file']}` was not found"
                     else:
-                        ok, msg = _static_check(c, target.read_text(encoding="utf-8", errors="replace"), root)
+                        ok, msg = _static_check(c, text, root)
                 else:
                     ok, msg = _static_check(c, source, root)
             elif c["type"] == "http":

@@ -52,14 +52,27 @@ export default function ProjectEditor({ data, topic, module, onSubmit, renderChe
   const key = storeKey(topic, module)
   const main = data.entrypoint
   const starter = useMemo(() => startFiles(data), [data])
-  const [files, setFiles] = useState(() => {
-    const saved = load(key)
-    return saved && saved[main] != null ? saved : starter
+  // Saved code wins, but starter files it doesn't have yet are added (a project that was split into several files
+  // after you started it shows them too; your own code isn't touched).
+  const [saved] = useState(() => { const v = load(key); return v && v[main] != null ? v : null })
+  const added = useMemo(() => (saved ? Object.keys(starter).filter((p) => !(p in saved)) : []), [saved, starter])
+  const [files, setFiles] = useState(() => (saved ? { ...saved, ...Object.fromEntries(added.map((p) => [p, starter[p]])) } : starter))
+  const layoutKey = `${key}.layout-seen`
+  const [newLayout, setNewLayout] = useState(() => {
+    try { if (localStorage.getItem(layoutKey)) return false } catch { /* ask anyway */ }
+    return added.length > 0 && saved[main] !== starter[main]
   })
+  const dismissLayout = () => { setNewLayout(false); try { localStorage.setItem(layoutKey, '1') } catch { /* not remembered */ } }
+  const useNewLayout = async () => {
+    const old = `previous/${main}.txt`
+    if (!await confirmDialog({ title: 'Switch to the new file layout?', message: `Every file goes back to the new starter. Your earlier ${main} is kept as ${old} so you can copy your code into the new files.`, confirmLabel: 'Switch layout' })) return
+    setFiles({ ...starter, [old]: files[main] }); setTabs([main, old]); setActive(main); setRun(null); setCheck(null)
+    dismissLayout()
+  }
   const [folders, setFolders] = useState(() => loadFolders(key))    // empty folders you made (others come from the paths)
   const [tabs, setTabs] = useState([main])                           // the open files
   const [active, setActive] = useState(main)
-  const [showExplorer, setShowExplorer] = useState(readExplorer)
+  const [showExplorer, setShowExplorer] = useState(() => readExplorer() || Object.keys(starter).length > 1)   // a multi-file starter shows its files
   const [pasting, setPasting] = useState(false)
   const [busy, setBusy] = useState(null)              // 'run' | 'check' | 'submit'
   const [run, setRun] = useState(null)
@@ -176,6 +189,15 @@ export default function ProjectEditor({ data, topic, module, onSubmit, renderChe
         <EditorSettingsButton compact />
       </div>
 
+      {newLayout && (
+        <div className="pe-layout-note" role="status">
+          <span><strong>This project now has {Object.keys(starter).length} files</strong>, split by what each part does (see <em>Project layout</em> in the brief).
+            {' '}{added.length === 1 ? 'The new file was' : `The ${added.length} new files were`} added to the explorer; your code in <code>{main}</code> is unchanged.</span>
+          <span className="grow" />
+          <button type="button" className="btn btn-primary btn-xs" onClick={useNewLayout}>Use the new layout</button>
+          <button type="button" className="btn btn-ghost btn-xs" onClick={dismissLayout}>Keep my code</button>
+        </div>
+      )}
       <div className="pg-editor pe-code">
         <div className={`pg-ide ${showExplorer ? 'with-fx' : ''}`}>
           {showExplorer && (

@@ -1,27 +1,10 @@
 // Reference solution — Module 0: Unit Converter & Value Helpers
 
-export function celsiusToFahrenheit(c) {
-  return Math.round((c * 9 / 5 + 32) * 10) / 10;
-}
+// The entry point: the grader imports this file. The code lives in modules, by what it does:
+//   units.js     Unit conversions
+//   types.js     Looking at values: their type, whether they're falsy
+//   defaults.js  Defaults and optional chaining
 
-export function kmToMiles(km) {
-  return Math.round((km / 1.609344) * 100) / 100;
-}
-
-export function describeType(value) {
-  if (value === null) return "null";
-  if (Array.isArray(value)) return "array";
-  return typeof value;
-}
-
-export function withDefault(value, fallback) {
-  return value ?? fallback;
-}
-
-export function cityOf(user) {
-  return user?.address?.city ?? "Unknown";
-}
-
-export function isFalsy(value) {
-  return !value;
-}
+export { celsiusToFahrenheit, kmToMiles } from './units.js'
+export { describeType, isFalsy } from './types.js'
+export { withDefault, cityOf } from './defaults.js'

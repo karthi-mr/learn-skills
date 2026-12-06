@@ -33,11 +33,25 @@ def db():
         yield s
 
 
-def _solution(topic, module):
+def _solution(topic, module) -> dict[str, str]:
+    """Every file of the reference solution (projects are multi-file), by its path in the project."""
     if REFERENCE_SOLUTIONS is None:
         pytest.skip(NO_REFERENCE)
     folder = next(p for p in (REF / topic.slug).iterdir() if p.name.endswith(module.slug))
-    return (folder / module.project.entrypoint).read_text(encoding="utf-8")
+    return {p.relative_to(folder).as_posix(): p.read_text(encoding="utf-8")
+            for p in sorted(folder.rglob("*")) if p.is_file() and "__pycache__" not in p.parts}
+
+
+def _upload_zip(files: dict[str, str]) -> bytes:
+    """The same files as a learner's .zip upload: inside one top-level folder, like a zipped project folder."""
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for path, content in files.items():
+            zf.writestr(f"project/{path}", content)
+    return buf.getvalue()
 
 
 def test_paths_and_sizes_are_validated():
@@ -57,11 +71,12 @@ def test_paths_and_sizes_are_validated():
 
 def test_editor_code_is_graded_like_an_upload(python_m1):
     topic, module = python_m1
-    code = _solution(topic, module)
-    from_editor = grade(module.project, "editor.zip", files_to_zip(module.project.entrypoint, {module.project.entrypoint: code}))
-    uploaded = grade(module.project, module.project.entrypoint, code.encode())
+    files = _solution(topic, module)
+    from_editor = grade(module.project, "editor.zip", files_to_zip(module.project.entrypoint, files))
+    uploaded = grade(module.project, "upload.zip", _upload_zip(files))
     assert from_editor["score"] == uploaded["score"] == 100
-    starter = grade(module.project, "editor.zip", files_to_zip(module.project.entrypoint, {module.project.entrypoint: module.project.starter}))
+    starter_files = {**module.project.starter_files, module.project.entrypoint: module.project.starter}
+    starter = grade(module.project, "editor.zip", files_to_zip(module.project.entrypoint, starter_files))
     assert starter["score"] < module.project.pass_mark
 
 
@@ -70,7 +85,7 @@ def test_check_saves_nothing_and_submit_saves(db, python_m1, monkeypatch):
     monkeypatch.setattr("app.ratelimit.limiter.hit", lambda *a, **k: None)
     u = User(email="editor@example.com", name="Ed", password_hash="x")
     db.add(u); db.commit()
-    body = CodeFilesIn(files={module.project.entrypoint: _solution(topic, module)})
+    body = CodeFilesIn(files=_solution(topic, module))
 
     with pytest.raises(HTTPException) as locked:                     # quizzes not passed yet → locked
         check_project_code(topic.slug, module.slug, body, db, u)

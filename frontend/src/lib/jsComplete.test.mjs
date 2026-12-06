@@ -65,3 +65,70 @@ test('object literals, interfaces, type aliases and classes declared in the code
   assert.deepEqual(jsLabels(`${dog}const d = new Dog("rex")\nd.`), ['name', 'bark', 'legs'], 'instances: no static members')
   assert.deepEqual(jsLabels('class Dog {\n  bark() {}\n  run() {\n    this.'), ['bark', 'run'], 'this. inside a class still being typed')
 })
+
+// ---- the same model / typed-parameter cases the Python editor handles (FastAPI-style code), in JS and TS
+const IFACE = `interface Base {
+  /** page size */
+  limit: number
+}
+interface FilterParams extends Base {
+  completed?: boolean
+  label(): string
+}
+`
+const fieldsAfter = (code, extra = '') => (suggest(code.split('\n').pop(), code, extra)?.options || []).map((o) => o.label).sort()
+
+test('a parameter typed with your interface gets its fields — one line or several, wrapped or optional', () => {
+  const want = ['completed', 'label', 'limit']
+  for (const params of ['filter: FilterParams', '\n  filter: FilterParams,\n  page = 1,\n', 'filter?: FilterParams', 'filter: Partial<FilterParams>',
+    'filter: Readonly<FilterParams>', 'filter: FilterParams | undefined', 'filter: FilterParams | null = null']) {
+    assert.deepEqual(fieldsAfter(`${IFACE}function f(${params}) {\n  filter.`), want, params)
+  }
+  assert.deepEqual(fieldsAfter(`${IFACE}const g = async (\n  filter: FilterParams,\n): Promise<void> => {\n  filter.`), want)
+})
+
+test('constructor parameter properties are fields; JSDoc types work in plain JavaScript', () => {
+  const cls = 'class Repo {\n  constructor(public page: number, private readonly db: object, name: string) {}\n}\nconst r = new Repo(1, {}, "x")\nr.'
+  assert.deepEqual(fieldsAfter(cls), ['db', 'page'])
+  const td = '/**\n * @typedef {Object} FilterParams\n * @property {boolean} completed - done or not\n * @property {number} [limit=20] - how many\n */\n'
+  assert.deepEqual(fieldsAfter(`${td}/**\n * @param {FilterParams} filter\n */\nfunction f(filter) {\n  filter.`), ['completed', 'limit'])
+  assert.deepEqual(fieldsAfter(`${td}/** @type {FilterParams} */\nconst f = {}\nf.`), ['completed', 'limit'])
+})
+
+test('types imported from your other files: interfaces, aliases, default classes, JSDoc typedefs', async () => {
+  const { importedDeclarations } = await import('./jsComplete.js')
+  const files = [
+    { name: 'main.ts', content: '' },
+    { name: 'schemas.ts', content: `export ${IFACE.replace('interface FilterParams', 'export interface FilterParams')}` },
+    { name: 'lib/task.js', content: '/**\n * @typedef {Object} Opts\n * @property {number} retries\n */\nexport default class Task {\n  constructor(title) {\n    this.title = title\n  }\n  done() {}\n}\n' },
+  ]
+  const run = (code, from = 'main.ts') => fieldsAfter(code, importedDeclarations(code, files, from))
+  assert.deepEqual(run("import { FilterParams } from './schemas'\nfunction f(filter: FilterParams) {\n  filter."), ['completed', 'label', 'limit'])
+  assert.deepEqual(run("import type { FilterParams as FP } from './schemas'\nconst g = (filter: FP) => {\n  filter."), ['completed', 'label', 'limit'])
+  assert.deepEqual(run("import Task from './lib/task'\nconst t = new Task('x')\nt."), ['done', 'title'])
+  assert.deepEqual(run("import { Opts } from './lib/task.js'\n/** @param {Opts} o */\nfunction f(o) {\n  o.", 'main.js'), ['retries'])
+  assert.equal(importedDeclarations("import fs from 'node:fs'", files, 'main.ts'), '')
+})
+
+test('inside an object typed as your interface: the fields not written yet (like Python keyword arguments)', async () => {
+  const { objectFields } = await import('./jsComplete.js')
+  const keys = (code, extra) => (objectFields(code, extra)?.options || []).map((o) => o.label).sort()
+  assert.deepEqual(keys(`${IFACE}const p: FilterParams = { `), ['completed', 'limit'])
+  assert.deepEqual(keys(`${IFACE}const p: FilterParams = {\n  limit: 3,\n  `), ['completed'])
+  assert.deepEqual(keys(`${IFACE}function load(id: number, filter: Partial<FilterParams>) {}\nload(1, { `), ['completed', 'limit'])
+  assert.deepEqual(keys(`${IFACE}class Repo {\n  constructor(opts: FilterParams) {}\n}\nnew Repo({ co`), ['completed', 'limit'])
+  assert.deepEqual(keys(`${IFACE}function make(): FilterParams {\n  return { `), ['completed', 'limit'])
+  assert.equal(objectFields(`${IFACE}function f() {\n  `), null)                  // a function body isn't an object
+  assert.equal(objectFields('const p = { '), null)                                  // an untyped object
+  assert.equal(objectFields(`${IFACE}const p: FilterParams = { `).options[0].apply, 'completed: ')
+})
+
+test('hovering a field shows its declaration and comment; an inherited one says where it is from', async () => {
+  const { jsHover } = await import('./hoverDocs.js')
+  const at = (code, files, from) => jsHover(code, code.length - 2, files, from)
+  const own = `${IFACE}function f(filter: FilterParams) {\n  filter.limit`
+  assert.deepEqual((({ code, doc, where }) => ({ code, doc, where }))(at(own)), { code: 'limit: number', doc: 'page size', where: 'FilterParams (from Base)' })
+  const files = [{ name: 'schemas.ts', content: IFACE }]
+  const imported = "import { FilterParams } from './schemas'\nfunction f(filter: FilterParams) {\n  filter.completed"
+  assert.equal(at(imported, files, 'main.ts').code, 'completed?: boolean')
+})

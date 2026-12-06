@@ -3,6 +3,8 @@
 // on. Members come from the running JavaScript engine's own prototypes, so they're always real.
 // Pure functions of (code, text before the cursor) → testable in Node; the CodeMirror adapter is at the bottom.
 
+import { resolveJsSpecifier } from './autoImport.js'
+
 const PROTOS = {
   String: String.prototype, Number: Number.prototype, Boolean: Boolean.prototype, BigInt: BigInt.prototype,
   Array: Array.prototype, Map: Map.prototype, Set: Set.prototype, WeakMap: WeakMap.prototype, WeakSet: WeakSet.prototype,
@@ -35,11 +37,25 @@ export function membersOf(type) {
   return memo[type]
 }
 
+/** The type an annotation is about: `Partial<T>`, `Readonly<T>`, `Required<T>`, `NonNullable<T>`, `T | null`,
+ * `T | undefined`, `(T)`, `readonly T` → T (like Python's Annotated[…] / Optional[…] / `| None`). */
+export function plainType(annotation) {
+  let a = String(annotation || '').trim()
+  for (let k = 0; k < 6; k++) {
+    const before = a
+    const parts = splitTop(a.replace(/^\|/, ''), '|').filter((x) => x && !['null', 'undefined', 'void'].includes(x))
+    if (parts.length === 1) a = parts[0]
+    a = a.replace(/^\((.*)\)$/s, '$1').replace(/^readonly\s+(?=\w+\s*<)/, '').trim()
+    const w = /^(?:Partial|Readonly|Required|NonNullable|Awaited)\s*<(.*)>$/s.exec(a)
+    if (w) a = w[1].trim()
+    if (a === before) break
+  }
+  return a
+}
+
 /** TypeScript annotation → runtime type name: 'string' → 'String', 'number[]' / 'Array<T>' → 'Array'… */
 export function typeOfAnnotation(annotation) {
-  let a = annotation.trim()
-  const parts = a.split('|').map((x) => x.trim()).filter((x) => x && !['null', 'undefined'].includes(x))
-  if (parts.length === 1) a = parts[0]
+  let a = plainType(annotation)
   if (/\[\]$/.test(a) || /^(Readonly)?Array\s*</.test(a) || /^readonly\s+\w+\[\]$/.test(a)) return 'Array'
   const head = a.replace(/<.*$/s, '').trim()
   const map = { string: 'String', number: 'Number', boolean: 'Boolean', bigint: 'BigInt', String: 'String', Number: 'Number', Boolean: 'Boolean',
@@ -115,14 +131,29 @@ function membersOfBody(body, isClass = false) {
     else if ((m = t.match(/^['"]?([A-Za-z_$#][\w$]*)['"]?\s*[?:=]/))) add(m[1], 'property')
     else if ((m = t.match(/^([A-Za-z_$][\w$]*)$/))) add(m[1], 'property')     // shorthand { name, age }
   }
-  if (isClass) for (const m of body.matchAll(/\bthis\.([A-Za-z_$#][\w$]*)\s*=(?!=)/g)) add(m[1], 'property')
+  if (isClass) {
+    for (const m of body.matchAll(/\bthis\.([A-Za-z_$#][\w$]*)\s*=(?!=)/g)) add(m[1], 'property')
+    // constructor(public page: number, private readonly db: Db) → page and db are fields too (TypeScript)
+    const ctor = /\bconstructor\s*\(([^)]*)\)/.exec(body)
+    for (const p of ctor ? splitTop(ctor[1]) : []) {
+      const m = /^(?:public|private|protected|readonly|override|\s)+\s([A-Za-z_$][\w$]*)/.exec(` ${p}`)
+      if (m && /^\s*(public|private|protected|readonly|override)\b/.test(p)) add(m[1], 'property')
+    }
+  }
   return [...out].map(([label, type]) => ({ label, type }))
 }
 
-/** Shapes declared in the code: interface / type X = { } / class X { } → { X: [members] } */
+/** Shapes declared in the code: interface / type X = { } / class X { } → { X: [members] }; in JavaScript, a JSDoc
+ * `@typedef {Object} X` with its `@property {T} name` lines too. */
 export function shapes(code, { partial = false } = {}) {
-  const src = code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
   const out = {}
+  for (const c of code.matchAll(/\/\*\*([\s\S]*?)\*\//g)) {
+    const t = /@typedef\s+\{\s*(?:Object|object)\s*\}\s+([A-Za-z_$][\w$]*)/.exec(c[1])
+    if (!t) continue
+    const props = [...c[1].matchAll(/@prop(?:erty)?\s+\{([^}]*)\}\s+\[?([A-Za-z_$][\w$]*)/g)]
+    out[t[1]] = props.map((p) => ({ label: p[2], type: /=>|^\s*function\b/i.test(p[1]) ? 'method' : 'property' }))
+  }
+  const src = code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
   for (const m of src.matchAll(/\b(interface|class|type)\s+([A-Z_$][\w$]*)(?:\s*<[^>{]*>)?[^{=]*?(=\s*)?\{/g)) {
     if (m[1] === 'type' && !m[3]) continue
     const open = m.index + m[0].length - 1
@@ -138,12 +169,13 @@ export function shapes(code, { partial = false } = {}) {
 
 /** variable name → runtime type name, from declarations, parameters and class fields in the code.
  * Variables whose shape is declared in the code (object literals, interfaces, classes) get `{ members }` instead. */
-export function analyse(code) {
+export function analyse(code, extra = '') {
   const types = {}
   const src = code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
-  const declared = shapes(src)
+  // your interfaces / classes / types here, plus `extra`: the ones you import from your other files (importedDeclarations)
+  const declared = shapes(extra ? `${code}\n${extra}` : code)
   const shapeOf = (annotation) => {
-    const name = annotation?.trim().replace(/<.*$/s, '').trim()
+    const name = plainType(annotation).replace(/<.*$/s, '').trim()
     return name && declared[name] ? { members: declared[name], cls: name } : null
   }
   // let / const / var  name: Type = value   (also destructuring-free simple declarations)
@@ -160,7 +192,8 @@ export function analyse(code) {
     if (t) types[m[1]] = t
   }
   // parameters: function f(a: string, b: number[] = []) / (x: Date) => / method(y: Map<string, number>)
-  for (const m of src.matchAll(/\(([^()]*)\)\s*(?::\s*[^={]+)?\s*(?:=>|\{)/g)) {
+  // (a return type stays on its line: `label(): string` in an interface must not swallow the next function's parameters)
+  for (const m of src.matchAll(/\(([^()]*)\)\s*(?::[ \t]*[^={;()\n]+)?\s*(?:=>|\{)/g)) {
     for (const param of splitTop(m[1])) {
       const p = param.match(/^(?:\.\.\.)?(?:public|private|protected|readonly|\s)*([A-Za-z_$][\w$]*)\??\s*:\s*(.+?)(?:\s*=.*)?$/s)
       if (p) { const t = typeOfAnnotation(p[2]) || shapeOf(p[2]); if (t) types[p[1]] = t }
@@ -170,20 +203,31 @@ export function analyse(code) {
       }
     }
   }
+  // JavaScript's annotations (they win over what the value looks like): JSDoc `@param {FilterParams} filter` and `@type {FilterParams}` on the next declaration
+  for (const c of code.matchAll(/\/\*\*([\s\S]*?)\*\/\s*(?:(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*))?/g)) {
+    for (const p of c[1].matchAll(/@param\s+\{([^}]+)\}\s+\[?([A-Za-z_$][\w$]*)/g)) {
+      const t = typeOfAnnotation(p[1]) || shapeOf(p[1])
+      if (t) types[p[2]] = t
+    }
+    const ty = /@type\s+\{([^}]+)\}/.exec(c[1])
+    if (ty && c[2]) { const t = typeOfAnnotation(ty[1]) || shapeOf(ty[1]); if (t) types[c[2]] = t }
+  }
   return types
 }
 
-function splitTop(text) {
+function splitTop(text, sep = ',') {
   const out = []
   let depth = 0
   let cur = ''
   let quote = null
-  for (const ch of text) {
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
     if (quote) { cur += ch; if (ch === quote) quote = null; continue }     // commas inside strings don't split
     if ('\'"`'.includes(ch)) { quote = ch; cur += ch; continue }
+    if (ch === '>' && text[i - 1] === '=') { cur += ch; continue }         // => isn't a closing >
     if ('([{<'.includes(ch)) depth++
     else if (')]}>'.includes(ch)) depth--
-    if (ch === ',' && depth === 0) { out.push(cur.trim()); cur = '' } else cur += ch
+    if (ch === sep && depth === 0) { out.push(cur.trim()); cur = '' } else cur += ch
   }
   if (cur.trim()) out.push(cur.trim())
   return out
@@ -193,7 +237,7 @@ function splitTop(text) {
  * The type of what comes before the dot that `before` ends with ('text'.  items.  this.  p.) →
  * { type: 'String' } for a built-in type, { cls: 'Person', members } for a class / shape in the code, or null.
  */
-export function typeBefore(before, code) {
+export function typeBefore(before, code, extra = '') {
   if (/(['"`])\.(\w*)$/.test(before)) return { type: 'String' }
   if (/\]\.(\w*)$/.test(before) && !/\w\s*\[[^\]]*\]\.\w*$/.test(before)) return { type: 'Array' }
   if (/\d\)\.(\w*)$/.test(before)) return { type: 'Number' }
@@ -204,49 +248,183 @@ export function typeBefore(before, code) {
   if (STATIC[name]) return null                                     // Math., JSON.… are handled by the global completer
   if (name === 'this') {                                            // this. inside a class → its fields and methods
     const cls = [...code.matchAll(/\bclass\s+([A-Z_$][\w$]*)/g)].pop()
-    const own = cls && shapes(code, { partial: true })[cls[1]]
+    const own = cls && shapes(extra ? `${code}\n${extra}` : code, { partial: true })[cls[1]]
     return own ? { cls: cls[1], members: own } : null
   }
-  const t = analyse(code)[name]
+  const t = analyse(code, extra)[name]
   if (t && typeof t === 'object') return { cls: t.cls || null, members: t.members }
   return t ? { type: t } : null
 }
 
 /** → { options, prefix, type } for the text before the cursor, or null */
-export function suggest(before, code) {
+export function suggest(before, code, extra = '') {
   const prefix = /\.(\w*)$/.exec(before)?.[1] ?? ''
-  const t = typeBefore(before, code)
+  const t = typeBefore(before, code, extra)
   if (!t) return null
   if (t.members) {
     if (!t.members.length) return null
     const thisDot = /(?:^|[^\w$.])this\.\w*$/.test(before)
-    return { options: t.members.map((o) => (thisDot ? { ...o, detail: t.cls } : { ...o, boost: 1 })), prefix, cls: t.cls }
+    return { options: t.members.map((o) => (thisDot ? { ...o, detail: t.cls } : { ...o, detail: o.detail || t.cls || undefined, boost: 1 })), prefix, cls: t.cls }
   }
   return { options: membersOf(t.type), prefix, type: t.type }
 }
 
+/** Your interfaces / classes / types imported from your other files — `import { FilterParams } from './schemas'`,
+ * `import type { Task as T } from '../types'`, `import Task from './task'` — as declaration text (with the ones they
+ * extend from the same file), for analyse / typeBefore's `extra`. `files` = [{ name, content }], `current` = this file. */
+export function importedDeclarations(code, files = [], current = null) {
+  if (!files?.length) return ''
+  const out = []
+  const seen = new Set()
+  const take = (src, name, alias) => {
+    if (seen.has(`${name}:${alias}`) || seen.size > 40) return
+    seen.add(`${name}:${alias}`)
+    const decl = new RegExp(`(?:^|\\n)[ \\t]*(?:export\\s+)?(?:default\\s+)?(?:declare\\s+)?(?:abstract\\s+)?(interface|class|type)\\s+${name.replace(/\$/g, '\\$')}\\b`).exec(src)
+    let at = decl ? decl.index + (decl[0].startsWith('\n') ? 1 : 0) : -1
+    if (at < 0) {                                       // a JSDoc @typedef in a .js file
+      const td = new RegExp(`/\\*\\*(?:(?!\\*/)[\\s\\S])*@typedef\\s+\\{\\s*(?:Object|object)\\s*\\}\\s+${name.replace(/\$/g, '\\$')}\\b[\\s\\S]*?\\*/`).exec(src)
+      if (td) out.push(alias === name ? td[0] : td[0].replace(new RegExp(`(@typedef\\s+\\{[^}]*\\}\\s+)${name}\\b`), `$1${alias}`))
+      return
+    }
+    const doc = /\/\*\*(?:(?!\*\/)[\s\S])*\*\/\s*$/.exec(src.slice(0, at))       // its JSDoc, for the hover card
+    const open = src.indexOf('{', at)
+    if (open < 0) return
+    const body = braceBody(src, open)
+    if (body == null) return
+    let text = src.slice(at, open) + `{${body}}`
+    const ext = /\bextends\s+([A-Za-z_$][\w$]*)/.exec(src.slice(at, open))
+    if (ext) take(src, ext[1], ext[1])
+    text = text.replace(/^[ \t]*(?:export\s+)?(?:default\s+)?(?:declare\s+)?/, '')
+    if (alias !== name) text = text.replace(new RegExp(`^((?:abstract\\s+)?(?:interface|class|type)\\s+)${name}\\b`), `$1${alias}`)
+    out.push((doc ? `${doc[0].trim()}\n` : '') + text)
+  }
+  for (const m of code.matchAll(/\bimport\s+(?:type\s+)?([A-Za-z_$][\w$]*)?\s*,?\s*(?:\{([^}]*)\})?\s*from\s*['"](\.[^'"]+)['"]/g)) {
+    const file = resolveJsSpecifier(current || '', m[3], files)
+    if (!file) continue
+    const src = String(file.content || '')
+    if (m[1]) {                                         // import Task from './task' → its default export
+      const d = /export\s+default\s+(?:abstract\s+)?(?:class|interface)\s+([A-Za-z_$][\w$]*)/.exec(src)
+      if (d) take(src, d[1], m[1])
+    }
+    for (const part of (m[2] || '').split(',')) {
+      const [name, alias] = part.trim().replace(/^type\s+/, '').split(/\s+as\s+/)
+      if (/^[A-Za-z_$][\w$]*$/.test(name || '')) take(src, name, alias || name)
+    }
+  }
+  return out.join('\n\n')
+}
+
+/**
+ * Inside an object literal whose type is one of your shapes — `const p: FilterParams = { |`, `f({ |` / `new Task({ |`
+ * where that parameter is typed, `return { |` in a function returning it, `{ … } satisfies T` — the fields you haven't
+ * written yet, like Python's keyword arguments for `FilterParams(`. → { options, prefix, cls } or null.
+ */
+export function objectFields(before, extra = '') {
+  const word = /([A-Za-z_$][\w$]*)?$/.exec(before)
+  const prefix = word[1] || ''
+  const head = before.slice(0, before.length - prefix.length)
+  if (!/(?:^|[{,]\s*|\n\s*)$/.test(head) || !/[{,\n]\s*$/.test(head)) return null      // at a key's place
+  // the `{` we're in (strings and nested brackets skipped)
+  let depth = 0
+  let open = -1
+  for (let i = head.length - 1; i >= 0; i--) {
+    const ch = head[i]
+    if ('}])'.includes(ch)) depth++
+    else if ('{[('.includes(ch)) { if (depth === 0) { if (ch === '{') open = i; break } depth-- }
+  }
+  if (open < 0) return null
+  const lead = head.slice(0, open).replace(/\s+$/, '')
+  const code = before
+  const declared = shapes(extra ? `${code}\n${extra}` : code, { partial: true })
+  const shapeNamed = (ann) => { const n = plainType(ann).replace(/<.*$/s, '').trim(); return declared[n] ? n : null }
+  let cls = null
+  let m
+  if ((m = /:\s*([^=;{}]+?)\s*=$/.exec(lead))) cls = shapeNamed(m[1])                       // const p: T = {
+  else if ((m = /\breturn$/.exec(lead))) {                                                   // return { in a function returning T
+    const fns = [...head.slice(0, open).matchAll(/\)\s*:\s*([A-Za-z_$][\w$<>|\s]*?)\s*(?:=>\s*)?\{/g)]
+    if (fns.length) cls = shapeNamed(fns[fns.length - 1][1])
+  } else if (/[(,]$/.test(lead)) {                                                            // f({ / new T({ / f(a, {
+    let d = 0
+    let callOpen = -1
+    let index = 0
+    for (let i = lead.length - 1; i >= 0; i--) {
+      const ch = lead[i]
+      if ('}])'.includes(ch)) d++
+      else if ('{[('.includes(ch)) { if (d === 0) { callOpen = i; break } d-- } else if (ch === ',' && d === 0) index++
+    }
+    const callee = callOpen >= 0 && /(?:\bnew\s+)?([A-Za-z_$][\w$]*)\s*$/.exec(lead.slice(0, callOpen))
+    if (callee) {
+      const name = callee[1]
+      const params = paramsOf(`${code}\n${extra}`, name)
+      const p = params?.[index]?.match(/^(?:\.\.\.)?(?:public|private|protected|readonly|\s)*[A-Za-z_$][\w$]*\??\s*:\s*(.+?)(?:\s*=.*)?$/s)
+      if (p) cls = shapeNamed(p[1])
+    }
+  }
+  if (!cls) return null
+  const written = new Set([...head.slice(open + 1).matchAll(/(?:^|[{,]|\n)\s*['"]?([A-Za-z_$][\w$]*)['"]?\s*:/g)].map((x) => x[1]))
+  const options = declared[cls].filter((f) => f.type === 'property' && !written.has(f.label))
+    .map((f) => ({ label: f.label, type: 'property', detail: `${cls} field`, apply: `${f.label}: `, boost: 2 }))
+  return options.length ? { options, prefix, cls } : null
+}
+
+// the parameter list of a function / class constructor named `name` → ['a: T', 'b = 1'] or null
+function paramsOf(code, name) {
+  const n = name.replace(/\$/g, '\\$')
+  const res = [
+    new RegExp(`\\bfunction\\s*\\*?\\s*${n}\\s*(?:<[^>]*>)?\\s*\\(`),
+    new RegExp(`\\b(?:const|let|var)\\s+${n}\\s*(?::[^=]+)?=\\s*(?:async\\s*)?(?:function\\s*\\*?\\s*)?\\(`),
+  ]
+  for (const re of res) {
+    const m = re.exec(code)
+    if (m) return splitTop(argsAt(code, m.index + m[0].length - 1) ?? '')
+  }
+  const cls = new RegExp(`\\bclass\\s+${n}\\b[^{]*\\{`).exec(code)
+  if (cls) {
+    const body = braceBody(code, cls.index + cls[0].length - 1) ?? ''
+    const c = /\bconstructor\s*\(/.exec(body)
+    if (c) return splitTop(argsAt(body, c.index + c[0].length - 1) ?? '')
+  }
+  return null
+}
+function argsAt(src, open) {
+  let depth = 0
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === '(') depth++
+    else if (src[i] === ')' && --depth === 0) return src.slice(open + 1, i)
+  }
+  return null
+}
+
 // ------------------------------------------------------------------------------------- CodeMirror adapter
 // `syntaxTree` comes from @codemirror/language; passed in so this module stays loadable in Node tests.
-export function makeJsTypeCompletions(syntaxTree) {
+// `project(state)` → { files, fileName }: your other files, for the types this one imports (the editor's files).
+export function makeJsTypeCompletions(syntaxTree, project = null) {
   return function jsTypeCompletions(context) {
     const line = context.state.doc.lineAt(context.pos)
     const before = line.text.slice(0, context.pos - line.from)
-    if (!/\.\w*$/.test(before)) return null
     const node = syntaxTree(context.state).resolveInner(context.pos, -1)
     if (/String|Comment|Template/.test(node.name) || /String|Comment|Template/.test(node.parent?.name || '')) return null
     const code = context.state.doc.toString()
-    const res = suggest(before, context.state.doc.sliceString(0, context.pos))
+    const { files, fileName } = project?.(context.state) || {}
+    const extra = importedDeclarations(code, files, fileName)
+    const upto = context.state.doc.sliceString(0, context.pos)
+    if (!/\.\w*$/.test(before)) {                 // { |  in an object typed as one of your shapes → its fields
+      const obj = objectFields(upto, extra)
+      if (!obj || (!obj.prefix && !context.explicit && !/[{,]\s*$/.test(before))) return null
+      return { from: context.pos - obj.prefix.length, options: obj.options.map((o) => ({ ...o, info: () => memberInfo({ cls: obj.cls }, o.label, `${code}\n${extra}`) })), validFor: /^[\w$]*$/ }
+    }
+    const res = suggest(before, upto, extra)
     if (!res || !res.options.length) return null
     // the details panel next to a suggestion: the member's docs, like the hover card (lib/jsDocs.js, your JSDoc)
-    const options = res.options.map((o) => ({ ...o, info: () => memberInfo(res, o.label, code) }))
+    const options = res.options.map((o) => ({ ...o, info: () => memberInfo(res, o.label, extra ? `${code}\n${extra}` : code) }))
     return { from: context.pos - res.prefix.length, options, validFor: /^\w*$/ }
   }
 }
 
 // { code, doc } for a suggested member → the details element (signature + formatted docs), loaded on demand
 async function memberInfo(res, label, code) {
-  const [{ jsMemberDoc }, { jsMember }, { renderDoc, renderSignature }] = await Promise.all([import('./jsDocs.js'), import('./hoverDocs.js'), import('../components/docView.js')])
-  const d = res.type ? jsMemberDoc(res.type, label) : res.cls ? jsMember(code, res.cls, label) : null
+  const [{ jsMemberDoc }, { jsMember, jsField }, { renderDoc, renderSignature }] = await Promise.all([import('./jsDocs.js'), import('./hoverDocs.js'), import('../components/docView.js')])
+  const d = res.type ? jsMemberDoc(res.type, label) : res.cls ? jsMember(code, res.cls, label) || jsField(code, res.cls, label) : null
   if (!d || (!d.doc && !d.code)) return null
   const dom = document.createElement('div')
   dom.className = 'cm-doc-full'

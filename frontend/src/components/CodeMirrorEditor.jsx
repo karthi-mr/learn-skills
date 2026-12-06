@@ -1,7 +1,7 @@
 // The real editor (CodeMirror 6). Loaded lazily through CodeEditor.jsx so pages without an editor don't pay for it.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { forceLinting, forEachDiagnostic, lintGutter, linter } from '@codemirror/lint'
-import { EditorState, EditorSelection, Compartment, Prec, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state'
+import { EditorState, EditorSelection, Compartment, Facet, Prec, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state'
 import {
   EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, placeholder as cmPlaceholder, tooltips,
   Decoration, ViewPlugin, highlightWhitespace, showPanel, showTooltip, hoverTooltip, rectangularSelection,
@@ -15,7 +15,7 @@ import {
 import { gotoLine, highlightSelectionMatches, searchKeymap } from '@codemirror/search'
 import { indentationMarkers } from '@replit/codemirror-indentation-markers'
 import { python, localCompletionSource, globalCompletion } from '@codemirror/lang-python'
-import { contextAt, loadData as loadPythonData, loadDataFor as loadPythonDataFor, makePythonCompletions } from '../lib/pythonComplete'
+import { contextAt, loadData as loadPythonData, loadDataFor as loadPythonDataFor, makePythonCompletions, withImportedClasses } from '../lib/pythonComplete'
 import { addImport, boundNames, importText, jsImportTable, jsSpecifier, projectImportTable, projectPythonModules, pythonImportTable, pythonModuleOf } from '../lib/autoImport'
 import { quickFixes } from '../lib/quickFixes'
 import { jsDefinition, jsGlobalDoc, jsHover, pythonDefinition, wordAt } from '../lib/hoverDocs'
@@ -278,15 +278,17 @@ const webParts = (w) => (webBits ||= {
   cssDocs: withWebDocs(w.cssCompletionSource, (o) => (o.type === 'property' ? w.cssPropertyDoc(o.label) : o.type === 'function' || /\($/.test(o.label) ? w.cssFunctionDoc(o.label.replace(/\($/, '')) : null)),
   htmlDocs: withWebDocs(w.htmlCompletionSource, (o) => (o.type === 'type' ? w.htmlTagDoc(o.label) : o.type === 'property' ? w.htmlAttributeDoc(o.label) : null)),
 })
+// this editor's `info()` ({ files, fileName }), for suggestions that read your other files (the types you import)
+const editorInfo = Facet.define({ combine: (v) => v[0] || null })
 const preferDocumented = (a, b) => a.label.localeCompare(b.label) || (b.info ? 1 : 0) - (a.info ? 1 : 0)
-const completionFor = (lang, onTyping = true, autoImportSource = null, info = null) => autocompletion({
+const completionFor = (lang, onTyping = true, autoImportSource = null, info = null) => [editorInfo.of(info), autocompletion({
   activateOnTyping: onTyping,
   icons: false,
   compareCompletions: preferDocumented,
   ...(lang === 'sql' ? { override: [sqlSource(info)] } : {}),
   ...(lang === 'bash' || lang === 'shell' ? { override: [bashSource] } : {}),
   ...(lang === 'python' ? { override: [kernelSource(info), pythonModulesWith(info), unlessModuleContext(withOwnDocs(localCompletionSource, 'python')), unlessModuleContext(globalCompletion), unlessModuleContext(pythonKeywords), ...(autoImportSource ? [autoImportSource] : [])] } : {}),
-})
+})]
 const IMPORT_LANG = { python: 'python', javascript: 'javascript', js: 'javascript', typescript: 'typescript', ts: 'typescript', jsx: 'javascript', tsx: 'typescript' }
 const inStringOrComment = (state, pos) => {
   const node = syntaxTree(state).resolveInner(pos, -1)
@@ -412,7 +414,8 @@ function makeHoverDocs(lang, info) {
     else if (lang === 'bash' || lang === 'shell') res = packs.bash?.bashHover(code, pos)
     else if (lang === 'css' || lang === 'html') res = webHover(view.state, pos)
     else if (il === 'python') {
-      res = await withFullDoc(pythonLookup(code, pos, await loadPythonDataFor(code), files))      // the whole docstring
+      const all = withImportedClasses(code, [], null, info().cells?.())                    // a notebook: classes from the other cells
+      res = await withFullDoc(pythonLookup(all, pos, await loadPythonDataFor(code), files))      // the whole docstring
       if (!res && signature) res = await kernelHover(code, pos, signature)                // the notebook: ask the kernel
     } else res = jsHover(code, pos, files, info().fileName)
     if (!res || signatureOpen(view.state)) return null                                  // the hint opened meanwhile
@@ -488,7 +491,7 @@ function builtinTypes(lang, nodeNames) {
     update(u) { if (u.docChanged || u.viewportChanged || syntaxTree(u.startState) !== syntaxTree(u.state)) this.decorations = build(u.view) }
   }, { decorations: (v) => v.decorations })
 }
-const jsTypes = makeJsTypeCompletions(syntaxTree)    // n: string → n. lists String's methods (and Array, Map, Date…)
+const jsTypes = makeJsTypeCompletions(syntaxTree, (state) => state.facet(editorInfo)?.())    // n: string → n. lists String's methods (and Array, Map, Date…); your types, imported ones too
 
 // auto-close brackets (the setting) — plus `{` in Python f-strings and `${` in JS / TS template literals
 const STRING_BRACES = { python: fStringBraces, javascript: templateBraces, typescript: templateBraces }
@@ -775,7 +778,7 @@ export default function CodeMirrorEditor({ value, onChange, lang, onRun, schema,
   // what the status bar, hover docs, auto-import and quick fixes read (refs: the extensions outlive renders)
   const infoRef = useRef({})
   const fullBar = showStatus && settings.statusBar !== false
-  infoRef.current = { complete, signature, schema, lang, tab, lintOn: settings.problems !== false && Boolean(SERVER_CHECKED[lang] || TREE_CHECKED.has(lang) || (lang === 'sql' && checkSql)), files: files || [], fileName, format: () => view.current && formatView(view.current, lang, tab), autoImport: settings.autoImport !== false, formatOnSave: settings.formatOnSave }
+  infoRef.current = { complete, signature, schema, lang, tab, lintOn: settings.problems !== false && Boolean(SERVER_CHECKED[lang] || TREE_CHECKED.has(lang) || (lang === 'sql' && checkSql)), files: files || [], fileName, format: () => view.current && formatView(view.current, lang, tab), autoImport: settings.autoImport !== false, formatOnSave: settings.formatOnSave, cells: lintContext }
   const info = () => infoRef.current
   // hover docs and parameter hints (Python, JavaScript, TypeScript)
   const aidParts = () => [

@@ -243,6 +243,7 @@ export default function ProjectPage() {
     URL.revokeObjectURL(a.href)
   }
   const starterFiles = Object.entries(data.starter_files || {})
+  const downloadStarter = () => downloadFile(`/topics/${topic}/modules/${module}/project/starter`, `${module}-starter.zip`).catch((e) => setUploadErr(e.message))
 
   const byCat = data.criteria.reduce((acc, c) => { (acc[c.category] ||= []).push(c); return acc }, {})
 
@@ -379,14 +380,19 @@ export default function ProjectPage() {
             {data.has_sample_tests && <SampleTests topic={topic} module={module} />}
             {data.starter && (
               <>
-                <div className="row between center-v"><h3>Starter code</h3><button className="btn btn-ghost btn-sm" onClick={() => download(data.entrypoint, data.starter)}>Download {data.entrypoint}</button></div>
+                <div className="row between center-v"><h3>Starter code</h3>
+                  <div className="row gap-sm">
+                    {starterFiles.length > 0 && <button className="btn btn-ghost btn-sm" onClick={downloadStarter}><Download size={14} /> Download all (.zip)</button>}
+                    <button className="btn btn-ghost btn-sm" onClick={() => download(data.entrypoint, data.starter)}>Download {data.entrypoint}</button>
+                  </div>
+                </div>
                 <CodeBlock code={data.starter} lang={ext === "sh" ? "bash" : ext === "py" ? "python" : ext} title={data.entrypoint} />
               </>
             )}
             {starterFiles.length > 0 && (
               <>
                 <h3>Starter files</h3>
-                <p className="muted small">Recreate these files at exactly these paths in your project folder.</p>
+                <p className="muted small">They are already in the editor. Working locally? Recreate them at exactly these paths — or use <strong>Download all (.zip)</strong> above.</p>
                 {starterFiles.map(([path, content]) => (
                   <div key={path}>
                     <div className="row between center-v starter-file-head">

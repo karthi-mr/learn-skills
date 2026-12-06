@@ -1,10 +1,12 @@
-// Each test signs in as a new throwaway learner (deleted afterwards) and fails on any uncaught page error or
-// console error — a crash that the unit tests can't see.
+// The tests sign in as a throwaway learner — one per worker, deleted when it finishes (sign-ups are rate-limited per
+// IP, 20 an hour, so not one per test); each test still gets a fresh browser. A test fails on any uncaught page error
+// or console error — a crash that the unit tests can't see.
 import { test as base, expect } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 
 export const test = base.extend({
-  account: async ({ request }, use) => {
+  account: [async ({ playwright }, use, workerInfo) => {
+    const request = await playwright.request.newContext({ baseURL: workerInfo.project.use.baseURL })
     const password = `E2e-${randomUUID()}`
     const email = `e2e-${Date.now()}-${randomUUID().slice(0, 6)}@example.com`
     const res = await request.post('/api/auth/register', { data: { name: 'E2E Learner', email, password } })
@@ -12,7 +14,8 @@ export const test = base.extend({
     const { access_token: token } = await res.json()
     await use({ email, password, token })
     await request.delete('/api/auth/me', { headers: { Authorization: `Bearer ${token}` }, data: { password, confirm: 'DELETE' } })
-  },
+    await request.dispose()
+  }, { scope: 'worker' }],
   page: async ({ page, account }, use) => {
     const problems = []
     page.on('pageerror', (e) => problems.push(`page error: ${e.message}`))
