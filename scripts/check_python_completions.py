@@ -1,5 +1,6 @@
 """Check that the Python editors can suggest everything the module projects use: every module imported by a project's
-starter code, starter files or reference solution is in frontend/src/lib/pythonCompletions.json, and every name taken
+starter code, starter files or reference solution is in the completion data (frontend/src/lib/pythonCompletions.json
+and the package files in frontend/public/pycomplete/), and every name taken
 `from x import name` is among that module's members. Run it with the backend's Python (it has PyYAML):
 
     docker compose run --rm --no-deps -v "$PWD:/repo:ro" -w /repo backend python scripts/check_python_completions.py
@@ -18,6 +19,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = json.loads((ROOT / "frontend/src/lib/pythonCompletions.json").read_text())
+for _part in sorted((ROOT / "frontend/public/pycomplete").glob("*.json")):      # the core + every package, whole
+    DATA["modules"].update(json.loads(_part.read_text())["modules"])
 MODULES = DATA["modules"]
 # the project's own packages and files (app.models, tests.conftest, solution…) — the editor knows them from the code
 LOCAL = ("app", "tests", "solution", "conftest", "src")

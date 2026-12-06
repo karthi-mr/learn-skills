@@ -76,6 +76,16 @@ export const api = {
   project: (t, m) => request(`${base(t, m)}/project`),
   checkProjectCode: (t, m, files) => request(`${base(t, m)}/project/check`, { method: 'POST', body: { files } }),
   submitProjectCode: (t, m, files) => request(`${base(t, m)}/project/submit-code`, { method: 'POST', body: { files } }),
+  // a FastAPI project running live, opened in a browser tab (/docs too)
+  startProjectApp: (t, m, files) => request(`${base(t, m)}/project/app`, { method: 'POST', body: { files } }),
+  projectAppStatus: (t, m) => request(`${base(t, m)}/project/app`),
+  stopProjectApp: (t, m) => request(`${base(t, m)}/project/app`, { method: 'DELETE' }),
+  previewReactProject: (t, m, files) => request(`${base(t, m)}/project/preview`, { method: 'POST', body: { files } }),
+  // the Playground's Python tab as a live app, and an HTML & CSS page in a tab of its own
+  startPlaygroundApp: (code, files = []) => request('/playground/app', { method: 'POST', body: { code, files } }),
+  playgroundAppStatus: () => request('/playground/app'),
+  stopPlaygroundApp: () => request('/playground/app', { method: 'DELETE' }),
+  openWebPage: (html, css) => request('/playground/web/page', { method: 'POST', body: { html, css } }),
   submitProject: (t, m, file) => {
     const fd = new FormData()
     fd.append('file', file)

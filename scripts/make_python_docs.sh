@@ -1,6 +1,7 @@
 #!/usr/bin/env sh
 # Whole docstrings for the Python hover cards and parameter hints, from the sandbox's own Python (see
-# scripts/make_python_completions.py --docs): one JSON file per module / class in frontend/public/pydocs/.
+# scripts/make_python_completions.py --docs): one JSON file per module / class in frontend/public/pydocs/, the big
+# ones then split into shards (scripts/shard_python_docs.py) so a hover card downloads a few KB.
 #   ./scripts/make_python_docs.sh            (with `docker compose up` running)
 set -eu
 cd "$(dirname "$0")/.."
@@ -23,3 +24,4 @@ for key, entry in docs.items():
     total += os.path.getsize(path)
 print(f"{len(docs)} modules and classes, {total // 1024} KB in {out}", file=sys.stderr)
 ' "$out"
+python3 scripts/shard_python_docs.py

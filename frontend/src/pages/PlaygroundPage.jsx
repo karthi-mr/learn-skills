@@ -23,6 +23,7 @@ import SplitPane from '../components/SplitPane'
 import { confirmDialog } from '../components/Dialog'
 import { FileTabs, HistoryModal, OutputPanel, SnippetsModal } from '../playground/CodeProject'
 import FileExplorer from '../playground/FileExplorer'
+import { LiveAppPanel, OpenAppButton, buildsWebApp, useLiveApp } from '../components/LiveApp'
 import { baseName, deleteFolder, dirName, fileLang, historyEntry, loadHistory, normaliseFiles, pushHistory, renameFolder, saveHistory, starterContent } from '../playground/projectFiles'
 import { addImport, importLineFor, insertImportLine, jsSpecifier, pythonModuleOf } from '../lib/autoImport'
 
@@ -36,6 +37,36 @@ export const LANGS = {
       ['Lists & dicts', `orders = [\n    {"id": 1, "city": "Mumbai", "total": 1199.0},\n    {"id": 2, "city": "London", "total": 93.0},\n    {"id": 3, "city": "Mumbai", "total": 59.99},\n]\n\nby_city = {}\nfor o in orders:\n    by_city[o["city"]] = by_city.get(o["city"], 0) + o["total"]\n\nfor city, total in sorted(by_city.items(), key=lambda kv: -kv[1]):\n    print(f"{city:<8} {total:>9.2f}")\n`],
       ['Classes', `from dataclasses import dataclass\n\n@dataclass\nclass Account:\n    owner: str\n    balance: float = 0.0\n\n    def deposit(self, amount: float) -> None:\n        if amount <= 0:\n            raise ValueError("amount must be positive")\n        self.balance += amount\n\nacc = Account("Asha")\nacc.deposit(50)\nprint(acc)\n`],
       ['pandas', `import pandas as pd\n\ndf = pd.DataFrame({\n    "product": ["Kettle", "Hub", "Kettle", "Lamp"],\n    "qty": [2, 1, 1, 3],\n    "price": [59.99, 45.0, 59.99, 35.0],\n})\ndf["revenue"] = df.qty * df.price\nprint(df.groupby("product")["revenue"].sum().sort_values(ascending=False))\n`],
+      ['FastAPI app', `from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
+
+app = FastAPI(title="Todo API")
+todos: dict[int, dict] = {}
+
+
+class TodoIn(BaseModel):
+    title: str = Field(min_length=1, max_length=100)
+    done: bool = False
+
+
+@app.get("/")
+def home():
+    return {"message": "Press Open app, then try the routes at /docs"}
+
+
+@app.post("/todos", status_code=201)
+def add_todo(todo: TodoIn):
+    todo_id = len(todos) + 1
+    todos[todo_id] = {"id": todo_id, **todo.model_dump()}
+    return todos[todo_id]
+
+
+@app.get("/todos/{todo_id}")
+def get_todo(todo_id: int):
+    if todo_id not in todos:
+        raise HTTPException(status_code=404, detail="Todo not found")
+    return todos[todo_id]
+`],
     ],
   },
   javascript: {
@@ -124,6 +155,17 @@ function CodePlayground({ lang, onShareData }) {
 
   const code = files[0].content
   const extra = files.slice(1)
+  // Python code that builds a FastAPI app gets "Open app": it runs as a live server, opened in a new tab at /docs
+  const filesRef = useRef(files)
+  filesRef.current = files
+  const appApi = useMemo(() => ({
+    start: () => api.startPlaygroundApp(filesRef.current[0].content, filesRef.current.slice(1).map(({ name, content }) => ({ name, content }))),
+    status: () => api.playgroundAppStatus(),
+    stop: () => api.stopPlaygroundApp(),
+  }), [])
+  const webApp = lang === 'python' && buildsWebApp(files.map((f) => f.content))
+  const live = useLiveApp(appApi, webApp)
+  const appButton = webApp && <OpenAppButton live={live} disabled={running} />
   const setCode = (v) => setFiles((fs) => [{ ...fs[0], content: v }, ...fs.slice(1)])
   const setFileContent = (name, v) => setFiles((fs) => fs.map((f) => (f.name === name ? { ...f, content: v } : f)))
   const ctrl = (name) => (ctrls.current[name] ||= { current: null })
@@ -346,6 +388,7 @@ function CodePlayground({ lang, onShareData }) {
               <span className="pg-badge"><cfg.icon size={14} /> {cfg.label}</span>
               {where}
               {runButton}
+              {appButton}
               <span className="pgf-status">{status}</span>
               <span className="grow" />
               <span className="muted small pgf-hint">⌘/Ctrl + Enter runs · ⌘/Ctrl + Shift + F leaves</span>
@@ -392,6 +435,7 @@ function CodePlayground({ lang, onShareData }) {
       )}
       <div className="pyrun-bar">
         {runButton}
+        {appButton}
         {status}
       </div>
     </div>
@@ -426,6 +470,8 @@ function CodePlayground({ lang, onShareData }) {
           </>
         )}
       </div>
+      {webApp && live.error && <div className="form-error">{live.error}</div>}
+      {webApp && <div className="pg-app"><LiveAppPanel live={live} /></div>}
       {modals}
     </div>
   )

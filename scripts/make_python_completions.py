@@ -1,7 +1,9 @@
-"""Build frontend/src/lib/pythonCompletions.json — what the Python editors suggest after `import `, `math.`, `np.`,
-`df.` … Run it with the backend's Python, so suggestions match what really runs in the sandbox:
+"""Build the Python completion data — what the Python editors suggest after `import `, `math.`, `np.`, `df.` … Run it
+with the backend's Python, so suggestions match what really runs in the sandbox, then split it into the editor's
+core (frontend/src/lib/pythonCompletions.json) and one file per package (frontend/public/pycomplete/):
 
-    docker compose exec -T backend python - < scripts/make_python_completions.py > frontend/src/lib/pythonCompletions.json
+    docker compose exec -T backend python - < scripts/make_python_completions.py > /tmp/py.json
+    python3 scripts/split_python_completions.py /tmp/py.json
 
 Each module/class maps to its public members as [name, kind, signature, first line of the docstring], kind being
 f(unction) c(lass) m(odule) v(alue) p(roperty/attribute).

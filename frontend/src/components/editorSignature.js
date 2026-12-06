@@ -10,7 +10,7 @@ import { activeParam, callAt, parseSignature } from '../lib/signatureHelp'
 import { paramDocBlocks } from '../lib/docstring'
 import { renderDoc, renderParamDoc, renderSignature } from './docView'
 import { jsHover, pythonDefinition } from '../lib/hoverDocs'
-import { loadData as loadPythonData } from '../lib/pythonComplete'
+import { loadDataFor as loadPythonData } from '../lib/pythonComplete'
 import { pythonLookup, withFullDoc } from '../lib/pythonDocs'
 import { packs } from './langPacks'
 
@@ -67,7 +67,7 @@ async function resolve(lang, code, call, info) {
     return d && parseSignature(d.code) ? { label: d.code, doc: d.doc, method: false } : null
   }
   if (lang === 'python') {
-    const data = await loadPythonData()
+    const data = await loadPythonData(code)
     let res = pythonLookup(code, call.calleeFrom, data, files)     // built-ins, modules, your defs, s.split, df.merge…
     if (res?.code?.startsWith('class ')) {
       // your own class → its __init__ (self skipped); a library class (Counter, Path) → the signature in the data

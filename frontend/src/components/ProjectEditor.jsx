@@ -2,14 +2,18 @@
 // (new file / new folder, rename, drag onto a folder to move, delete) next to the editor, with a tab for each open
 // file. "Run" executes a single-file program, "Check my code" runs the real grader without saving (practice), "Paste
 // code" replaces a file with code from elsewhere, and "Submit for grading" saves a submission like an upload does.
+// Web-app projects (FastAPI) also get "Open app": the files run as a live server and open in a new browser tab at
+// their own URL — /docs (Swagger UI), /redoc and every route — with the app's printed output shown here. React
+// projects (.jsx / .tsx) get "Preview": the files built and opened in a new tab.
 // Work in progress (files and empty folders) is kept in this browser.
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ClipboardPaste, FlaskConical, Loader2, Play, RotateCcw, ShieldCheck, Terminal, X } from 'lucide-react'
+import { ClipboardPaste, Eye, FlaskConical, Loader2, Play, RotateCcw, ShieldCheck, Terminal, X } from 'lucide-react'
 import { api } from '../api'
 import CodeEditor from './CodeEditor'
 import EditorSettingsButton from './EditorSettings'
 import { confirmDialog } from './Dialog'
 import FileExplorer from '../playground/FileExplorer'
+import { LiveAppPanel, OpenAppButton, buildsWebApp, openInNewTab, useLiveApp } from './LiveApp'
 import { FileTabs } from '../playground/CodeProject'
 import { deleteFolder, dirName, maxFiles, renameFolder } from '../playground/projectFiles'
 
@@ -38,6 +42,10 @@ function load(key) {
 function loadFolders(key) {
   try { const v = JSON.parse(localStorage.getItem(`${key}.folders`) || '[]'); return Array.isArray(v) ? v.filter((d) => typeof d === 'string') : [] } catch { return [] }
 }
+// a project that builds a web app (FastAPI / Starlette) runs live; a React one is previewed
+const isWebAppProject = (topic, main, files) => main.endsWith('.py') && (topic === 'fastapi' || buildsWebApp(Object.values(files)))
+const isReactProject = (main) => /\.(jsx|tsx)$/.test(main)
+
 const readExplorer = () => { try { return localStorage.getItem(EXPLORER_KEY) !== '0' } catch { return true } }
 
 export default function ProjectEditor({ data, topic, module, onSubmit, renderCheck, tall = false }) {
@@ -58,6 +66,16 @@ export default function ProjectEditor({ data, topic, module, onSubmit, renderChe
   const [check, setCheck] = useState(null)
   const [error, setError] = useState('')
   const outRef = useRef(null)
+  const webApp = isWebAppProject(topic, main, files)
+  const react = isReactProject(main)
+  const appApi = useMemo(() => ({
+    start: () => api.startProjectApp(topic, module, filesRef.current),
+    status: () => api.projectAppStatus(topic, module),
+    stop: () => api.stopProjectApp(topic, module),
+  }), [topic, module])
+  const filesRef = useRef(files)
+  filesRef.current = files
+  const live = useLiveApp(appApi, webApp)
 
   useEffect(() => { try { localStorage.setItem(key, JSON.stringify(files)) } catch { /* not remembered */ } }, [key, files])
   useEffect(() => { try { localStorage.setItem(`${key}.folders`, JSON.stringify(folders)) } catch { /* not remembered */ } }, [key, folders])
@@ -129,6 +147,18 @@ export default function ProjectEditor({ data, topic, module, onSubmit, renderChe
     try { setCheck(await api.checkProjectCode(topic, module, files)) } catch (e) { setError(e.message) } finally { setBusy(null) }
     setTimeout(() => outRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 50)
   }
+  // A React project, built and opened in a new tab (its default export, or every component it exports)
+  const doPreview = async () => {
+    setBusy('preview'); setError('')
+    try {
+      await openInNewTab(async () => {
+        const res = await api.previewReactProject(topic, module, files)
+        if (!res.ok) { setRun({ exit_code: 1, stdout: '', stderr: res.error }); return null }
+        return `/api/preview/${res.preview_id}`
+      }, 'Building your preview…')
+    } catch (e) { setError(e.message) } finally { setBusy(null) }
+  }
+
   const doSubmit = async (which = files) => {
     try { localStorage.setItem(key, JSON.stringify(which)) } catch { /* not remembered */ }
     setBusy('submit'); setError('')
@@ -169,6 +199,12 @@ export default function ProjectEditor({ data, topic, module, onSubmit, renderChe
             {busy === 'run' ? <Loader2 size={16} className="spin" /> : <Play size={16} />} Run
           </button>
         )}
+        {webApp && <OpenAppButton live={live} disabled={!!busy} />}
+        {react && (
+          <button type="button" className="btn btn-ghost" onClick={doPreview} disabled={!!busy} title="Build your components and open them in a new browser tab">
+            {busy === 'preview' ? <Loader2 size={16} className="spin" /> : <Eye size={16} />} Preview
+          </button>
+        )}
         <button type="button" className="btn btn-ghost" onClick={doCheck} disabled={!!busy} title="Run every grading check — nothing is saved">
           {busy === 'check' ? <Loader2 size={16} className="spin" /> : <ShieldCheck size={16} />} Check my code
         </button>
@@ -176,10 +212,10 @@ export default function ProjectEditor({ data, topic, module, onSubmit, renderChe
           {busy === 'submit' ? <Loader2 size={16} className="spin" /> : <FlaskConical size={16} />} Submit for grading
         </button>
         <span className="muted small pe-note">
-          {busy === 'check' || busy === 'submit' ? 'Running the hidden tests — this can take 10–30 seconds…' : 'Saved in this browser as you type. Check is practice; Submit records a score.'}
+          {live.starting ? 'Starting your app…' : busy === 'preview' ? 'Building your preview…' : busy === 'check' || busy === 'submit' ? 'Running the hidden tests — this can take 10–30 seconds…' : 'Saved in this browser as you type. Check is practice; Submit records a score.'}
         </span>
       </div>
-      {error && <div className="form-error">{error}</div>}
+      {(error || live.error) && <div className="form-error">{error || live.error}</div>}
 
       <div ref={outRef}>
         {run && (
@@ -191,6 +227,7 @@ export default function ProjectEditor({ data, topic, module, onSubmit, renderChe
             {!run.stdout && !run.stderr && <pre className="pyrun-out muted">(no output — print something to see it here; the grader tests your functions directly)</pre>}
           </div>
         )}
+        {webApp && <LiveAppPanel live={live} />}
         {check && renderCheck(check, () => setCheck(null))}
       </div>
 
@@ -235,3 +272,4 @@ function PasteDialog({ paths, active, onClose, onApply }) {
     </div>
   )
 }
+

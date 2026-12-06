@@ -13,6 +13,7 @@ from ..grader import kernel as nb_kernel_mod
 from ..grader import notebook as nb_runner
 from ..grader.kernel import kernels as nb_kernels
 from ..grader.lint import FormatError, format_code, lint_bash, lint_python
+from ..grader.live_apps import apps as live_apps
 from ..grader.service import (
     PRACTICE_FILES,
     SAMPLE_DATA,
@@ -28,6 +29,7 @@ from ..grader.service import (
 )
 from ..ratelimit import limiter
 from .learn import DB, CurrentUser
+from .projects import clean_files
 
 router = APIRouter(prefix="/api", tags=["playground"])
 
@@ -543,6 +545,60 @@ def web_runner_page() -> Response:
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer",
     })
+
+
+class WebPageIn(BaseModel):
+    html: str = Field(default="", max_length=200_000)
+    css: str = Field(default="", max_length=200_000)
+
+
+@router.post("/playground/web/page")
+def open_web_page(body: WebPageIn, user: CurrentUser) -> dict[str, Any]:
+    """Keep an HTML & CSS page for an hour so it opens in a tab of its own (/api/preview/page/<id>)."""
+    limiter.hit(f"webpage:{user.id}", 60, 60, "You've opened 60 pages in a new tab in the last minute")
+    pid = web_runner.save_page(body.html, body.css)
+    return {"id": pid, "url": f"/api/preview/page/{pid}"}
+
+
+@router.get("/preview/page/{page_id}", include_in_schema=False)
+def web_page(page_id: str) -> Response:
+    page = web_runner.load_page(page_id)
+    headers = {"Content-Security-Policy": web_runner.PAGE_CSP, "Cache-Control": "no-store",
+               "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"}
+    if page is None:
+        return HTMLResponse("<p style='font-family:sans-serif'>This page expired — open it in a new tab again.</p>",
+                            status_code=404, headers=headers)
+    return HTMLResponse(page, headers=headers)
+
+
+# ---- the Python tab's FastAPI app, live in a browser tab (like a project's "Open app") ----
+
+class PlaygroundAppIn(BaseModel):
+    code: str = Field(max_length=20_000)
+    files: list[ProjectFile] = Field(default_factory=list, max_length=20)
+
+
+PLAYGROUND_APP = "playground/python"
+
+
+@router.post("/playground/app")
+def start_playground_app(body: PlaygroundAppIn, user: CurrentUser) -> dict[str, Any]:
+    limiter.hit(f"project-app:{user.id}", 40, 600, "You've started your app 40 times in 10 minutes")
+    files = {"main.py": body.code, **{f.name: f.content for f in body.files}}
+    try:
+        return live_apps.start(user.id, PLAYGROUND_APP, "main.py", clean_files("main.py", files))
+    except SubmissionError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+
+
+@router.get("/playground/app")
+def playground_app_status(user: CurrentUser) -> dict[str, Any]:
+    return live_apps.status(user.id, PLAYGROUND_APP)
+
+
+@router.delete("/playground/app")
+def stop_playground_app(user: CurrentUser) -> dict[str, Any]:
+    return {"stopped": live_apps.stop(user.id, PLAYGROUND_APP)}
 
 
 @router.get("/preview/{preview_id}", include_in_schema=False)

@@ -99,7 +99,7 @@ export default function WebPlayground({ onShareData }) {
             <section className="pgf-pane pgf-out pgf-preview" aria-label="Preview">
               <div className="pgf-label">Preview <span className="grow" />{devices(true)}</div>
               <div className="pgf-frame-box">
-                <WebPreview html={html} css={css} device={device} height={480} onEvent={(m) => setNote(previewNote(m))} />
+                <WebPreview html={html} css={css} device={device} height={480} onEvent={(m) => setNote(previewNote(m))} newTab />
               </div>
               {note && <p className="muted small web-note pgf-note">{note}</p>}
             </section>
@@ -148,7 +148,7 @@ export default function WebPlayground({ onShareData }) {
             <button type="button" className="btn btn-ghost btn-xs" onClick={() => setLayout((l) => (l === 'split' ? 'stack' : 'split'))} title="Preview beside or below the code">{layout === 'split' ? 'Preview below' : 'Preview beside'}</button>
             <button type="button" className="icon-btn" onClick={download} title="Download as one .html file" aria-label="Download as an .html file"><Download size={15} /></button>
           </div>
-          <WebPreview html={html} css={css} device={device} height={layout === 'split' ? 560 : 480} onEvent={(m) => setNote(previewNote(m))} />
+          <WebPreview html={html} css={css} device={device} height={layout === 'split' ? 560 : 480} onEvent={(m) => setNote(previewNote(m))} newTab />
           {note && <p className="muted small web-note">{note}</p>}
         </section>
           )} />
@@ -176,7 +176,7 @@ export default function WebPlayground({ onShareData }) {
             <button type="button" className="btn btn-ghost btn-xs" onClick={() => setLayout((l) => (l === 'split' ? 'stack' : 'split'))} title="Preview beside or below the code">{layout === 'split' ? 'Preview below' : 'Preview beside'}</button>
             <button type="button" className="icon-btn" onClick={download} title="Download as one .html file" aria-label="Download as an .html file"><Download size={15} /></button>
           </div>
-          <WebPreview html={html} css={css} device={device} height={layout === 'split' ? 560 : 480} onEvent={(m) => setNote(previewNote(m))} />
+          <WebPreview html={html} css={css} device={device} height={layout === 'split' ? 560 : 480} onEvent={(m) => setNote(previewNote(m))} newTab />
           {note && <p className="muted small web-note">{note}</p>}
         </section>
         </div>

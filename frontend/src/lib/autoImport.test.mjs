@@ -1,14 +1,14 @@
 // Auto-import, quick fixes and hover docs:  node --test src/lib/autoImport.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { fullPythonData } from './pythonData.testutil.mjs'
 import {
   addJsImport, addPythonImport, fileExports, importLineFor, jsBoundNames, jsExports, projectImportTable, pythonBoundNames, pythonExports, pythonImportTable,
 } from './autoImport.js'
 import { closest, quickFixes } from './quickFixes.js'
 import { jsDefinition, jsHover, pythonDefinition, pythonHover, wordAt } from './hoverDocs.js'
 
-const data = JSON.parse(readFileSync(new URL('./pythonCompletions.json', import.meta.url)))
+const data = fullPythonData()
 const apply = (code, c) => (c ? code.slice(0, c.from) + c.insert + code.slice(c.to) : code)
 const applyAll = (code, changes) => [...changes].sort((a, b) => b.from - a.from).reduce((src, c) => apply(src, c), code)
 const py = (name) => pythonImportTable(data).find((e) => (e.alias || e.name) === name)

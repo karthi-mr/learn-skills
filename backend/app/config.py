@@ -37,6 +37,11 @@ class Settings(BaseSettings):
     notebook_kernels_max: int = 8                 # across all users (each holds pandas/matplotlib in memory)
     notebook_kernel_idle_seconds: int = 600
     notebook_kernel_lifetime_seconds: int = 3 * 3600
+    # Live web apps: a learner's FastAPI project kept running so it opens in a browser tab (/docs and all)
+    live_apps_max: int = 6                        # across all users
+    live_app_idle_seconds: int = 900
+    live_app_lifetime_seconds: int = 3600
+    live_app_request_seconds: int = 20            # one request; past it the app is restarted
 
     # Node toolkit for React lessons and grading (installed in the Docker image)
     react_kit: Path = Path("/opt/react-kit")

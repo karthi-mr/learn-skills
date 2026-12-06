@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import html
 import secrets
+import threading
+import time
 
 RUNNER_JS = r"""
 (function () {
@@ -181,3 +183,51 @@ def csp(nonce: str) -> str:
         "img-src data: blob: https:; font-src data: https:; media-src data: blob: https:; connect-src 'none'; "
         "base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms"
     )
+
+
+# ---- "Open in new tab": the learner's HTML + CSS as a page of its own ----------------------------------------------
+# Kept for an hour under an unguessable id. Unlike the runner above, the page's own <script>s run here, as a browser
+# would run them — still sandboxed (an opaque origin: no access to this site's storage or login), with no network.
+
+PAGE_TTL_SECONDS = 3600
+PAGE_MAX = 500
+_pages: dict[str, tuple[float, str]] = {}
+_pages_lock = threading.Lock()
+
+
+def standalone(html_src: str, css: str) -> str:
+    """The learner's document with their CSS added at the end of <head> (or at the top when there's no head)."""
+    style = "<style>\n" + css.replace("</style", "<\\/style") + "\n</style>" if css.strip() else ""
+    low = html_src.lower()
+    i = low.find("</head>")
+    if i >= 0:
+        return html_src[:i] + style + html_src[i:]
+    if "<html" in low or "<body" in low or "<!doctype" in low:
+        j = low.find("<body")
+        return html_src[:j] + style + html_src[j:] if j >= 0 else style + html_src
+    return ("<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" "
+            "content=\"width=device-width, initial-scale=1\"><title>My page</title>" + style + "</head><body>"
+            + html_src + "</body></html>")
+
+
+def save_page(html_src: str, css: str) -> str:
+    pid = secrets.token_urlsafe(24)
+    now = time.monotonic()
+    with _pages_lock:
+        for k in [k for k, (exp, _) in _pages.items() if exp < now]:
+            del _pages[k]
+        while len(_pages) >= PAGE_MAX:
+            _pages.pop(next(iter(_pages)))
+        _pages[pid] = (now + PAGE_TTL_SECONDS, standalone(html_src, css))
+    return pid
+
+
+def load_page(pid: str) -> str | None:
+    with _pages_lock:
+        item = _pages.get(pid)
+    return item[1] if item and item[0] >= time.monotonic() else None
+
+
+PAGE_CSP = ("default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; "
+            "img-src data: blob: https:; font-src data: https:; media-src data: blob: https:; connect-src 'none'; "
+            "base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-forms allow-modals allow-popups")

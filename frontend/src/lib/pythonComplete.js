@@ -5,6 +5,7 @@
 // Inside a call it suggests the keyword arguments: `Field(min_l` → min_length=, `app.get("/", resp` → response_model=,
 // `TaskCreate(ti` → title= (your own pydantic model / dataclass fields).
 // Pure functions of (code before the cursor, data) → testable in Node; the CodeMirror adapter is at the bottom.
+import { APP_VERSION } from '../version.js'
 import { callAt } from './signatureHelp.js'
 import { pythonDefinition, pythonMember } from './hoverDocs.js'
 
@@ -424,9 +425,80 @@ function enclosingClass(upto) {
 }
 
 // ------------------------------------------------------------------------------------- CodeMirror adapter
+// The data comes in parts (scripts/split_python_completions.py): the core — every module's name and doc line, the
+// built-ins — is bundled with the editor; each package's members and classes (numpy, pandas, fastapi, os…) are a
+// small file of their own under /pycomplete/, fetched the first time code imports that package, then kept. All
+// of them fill in one shared object, so anything holding the data sees a package as soon as it's in.
 let dataPromise = null
-/** The completion data (module members, signatures, docs) — also used for hover docs and auto-import. */
-export const loadData = () => (dataPromise ||= import('./pythonCompletions.json').then((m) => m.default))
+const loaded = new Map()                                // package → promise of it being merged in
+// ?v=<release>: the files are cached for good (nginx), and a new release asks for new ones
+let fetchPackage = (name) => fetch(`/pycomplete/${name}.json?v=${APP_VERSION}`).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+let loadCore = () => import('./pythonCompletions.json').then((m) => m.default)
+/** Tests (Node) read the core and the package files from disk instead. */
+export function setPackageLoader(fn, core = null) {
+  fetchPackage = fn
+  if (core) { loadCore = async () => core; dataPromise = null; loaded.clear(); lastCode = null }
+}
+
+/** The core data: module names and docs, built-ins (no package members yet — see loadDataFor). */
+export const loadData = () => (dataPromise ||= loadCore()
+  .then((d) => ({ ...d, modules: { ...d.modules }, classes: { ...d.classes } })))
+
+// other packages whose classes a package's calls return (TestClient().get() → httpx.Response; starlette's TestClient
+// is fastapi's), worked out from the type tables above
+const top = (name) => (name && name.includes('.') ? name.split('.')[0] : null)
+const DEPENDS = (() => {
+  const deps = {}
+  const add = (from, to) => { const a = top(from), b = top(to); if (b && a !== b) (deps[a || 'builtins'] ||= new Set()).add(b) }
+  for (const [k, v] of Object.entries(RETURNS)) add(k, v)
+  for (const [cls, methods] of Object.entries(METHOD_RETURNS)) for (const v of Object.values(methods)) add(cls, v)
+  return deps
+})()
+// names commonly used without their own import line in sight (a notebook cell after `import pandas as pd` ran above)
+const USUAL_ALIASES = { np: 'numpy', pd: 'pandas', plt: 'matplotlib', sns: 'seaborn', mpl: 'matplotlib', sp: 'scipy', tf: 'tensorflow' }
+
+/** The packages code needs: what it imports (`import x`, `from x.y import z`, even half-typed), names it uses with a
+ * dot that are packages (`math.`), the usual aliases, pytest for tests — and what those depend on. */
+export function packagesFor(code, packages) {
+  const known = new Set(packages)
+  const want = new Set()
+  for (const m of code.matchAll(/^[ \t]*from[ \t]+([A-Za-z_]\w*)/gm)) want.add(m[1])
+  for (const m of code.matchAll(/^[ \t]*import[ \t]+([^\n#;]+)/gm)) {
+    for (const part of m[1].split(',')) { const n = part.trim().match(/^([A-Za-z_]\w*)/); if (n) want.add(n[1]) }
+  }
+  for (const m of code.matchAll(/\b([A-Za-z_]\w*)\s*\./g)) want.add(USUAL_ALIASES[m[1]] || m[1])
+  if (/\bdef\s+test_|\bmonkeypatch\b/.test(code)) want.add('pytest')
+  for (const fixture of Object.values(FIXTURES)) if (code.includes(fixture.split('.').pop())) want.add(top(fixture))
+  const out = new Set()
+  const visit = (p) => { if (!p || out.has(p) || !known.has(p)) return; out.add(p); for (const d of DEPENDS[p] || []) visit(d) }
+  for (const p of want) visit(p)
+  for (const d of DEPENDS.builtins || []) visit(d)
+  return [...out]
+}
+
+/** Load these packages into the shared data (each once) → the data. */
+export async function loadPackages(names) {
+  const data = await loadData()
+  await Promise.all(names.map((name) => {
+    if (!loaded.has(name)) {
+      loaded.set(name, fetchPackage(name).then((part) => {
+        if (!part) { loaded.delete(name); return }          // try again next time (offline, a deploy in between)
+        Object.assign(data.modules, part.modules)
+        Object.assign(data.classes, part.classes)
+      }))
+    }
+    return loaded.get(name)
+  }))
+  return data
+}
+
+let lastCode = null, lastNames = []                     // suggestions, hints and hover often ask about the same text
+/** The data with everything `code` needs loaded — what suggestions, hover cards and parameter hints use. */
+export async function loadDataFor(code) {
+  const data = await loadData()
+  if (code !== lastCode) { lastCode = code; lastNames = packagesFor(code, data.packages || []) }
+  return loadPackages(lastNames)
+}
 
 // `syntaxTree` comes from @codemirror/language; passed in so this module stays loadable in Node tests.
 /** `extra()` → more modules in the same shape as the data's (the Playground's own files and packages). */
@@ -447,8 +519,8 @@ export function makePythonCompletions(syntaxTree, extra = null) {
 async function keywords(context) {
   const word = context.matchBefore(/\w*/)
   if (!context.explicit && !word?.text) return null
-  const data = await loadData()
   const code = context.state.doc.toString()
+  const data = await loadDataFor(code)
   const target = keywordTarget(code, context.pos, data)
   if (!target) return null
   let sig = target.sig
@@ -461,10 +533,10 @@ async function keywords(context) {
 }
 
 async function complete(context, before, extra) {
-  const base = await loadData()
+  const code = context.state.doc.toString()
+  const base = await loadDataFor(code)
   const more = extra ? extra() : null
   const data = more && Object.keys(more).length ? { ...base, modules: { ...more, ...base.modules } } : base
-  const code = context.state.doc.toString()
   const res = suggest(before, code, data, context.state.doc.sliceString(0, context.pos))
   if (!res || !res.options.length) return null
   // the details beside the list: the whole docstring (fetched when the option is highlighted), else its first line

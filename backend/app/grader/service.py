@@ -486,6 +486,91 @@ def run_tsc(root: Path, tmp: Path, c: dict) -> tuple[bool, str]:
     return False, out[-2000:]
 
 
+# A React project's preview: its default export, or — when the file only has named exports (components.jsx…) — every
+# exported component, one under the other, each with its name and its own error boundary (one that needs props it
+# isn't given shows its error without hiding the rest).
+REACT_GALLERY_ENTRY = """import * as React from 'react';
+import { createRoot } from 'react-dom/client';
+import * as Mod from '__APP__';
+__ROUTER_IMPORT__
+const h = React.createElement;
+// A component that needs a router (useLocation, <Link>…) is shown again inside an in-memory one.
+class Boundary extends React.Component {
+  constructor(p) { super(p); this.state = { error: null, routed: false }; }
+  static getDerivedStateFromError(error) { return { error }; }
+  componentDidCatch(error) {
+    if (Router && !this.state.routed && /<Router>|Router context|useHref|useNavigate|useLocation/.test(String(error && error.message))) {
+      this.setState({ error: null, routed: true }); return;
+    }
+    console.error(String(error && error.stack || error));
+  }
+  render() {
+    if (this.state.error) return h('pre', { className: '__sf_err' }, String(this.state.error.message || this.state.error));
+    return this.state.routed ? h(Router, null, this.props.children) : this.props.children;
+  }
+}
+const isClass = (v) => /^class[\\s{]/.test(Function.prototype.toString.call(v));
+const isComponent = (name, v) => /^[A-Z]/.test(name) && (
+  (typeof v === 'function' && (!isClass(v) || (v.prototype && v.prototype.isReactComponent)))
+  || (v && typeof v === 'object' && v.$$typeof && !('Provider' in v) && !('_context' in v)));
+const root = createRoot(document.getElementById('root'));
+if (isComponent('Default', Mod.default)) {
+  root.render(h(Boundary, null, h(Mod.default)));
+} else {
+  const all = Object.entries(Mod).filter(([k, v]) => k !== 'default' && isComponent(k, v));
+  root.render(all.length
+    ? h('div', { className: '__sf_gallery' },
+        h('p', { className: '__sf_note' }, 'Your file has no default export, so each exported component is shown on its own, with no props. '
+          + 'One that needs props or a provider shows the error React gives. To preview your whole app, add: export default function App() { … }'),
+        all.map(([name, C]) => h('section', { key: name, className: '__sf_item' },
+          h('div', { className: '__sf_name' }, '<' + name + ' />'), h(Boundary, null, h(C)))))
+    : h('pre', { className: '__sf_err' }, 'Nothing to show: export a component, e.g.\\nexport default function App() { ... }'));
+}
+"""
+GALLERY_CSS = (".__sf_gallery{display:grid;gap:18px}.__sf_item{border:1px dashed #8886;border-radius:10px;padding:12px}"
+               ".__sf_name{font:600 12px ui-monospace,monospace;opacity:.65;margin-bottom:8px}"
+               ".__sf_note{margin:0;font-size:13px;opacity:.7}")
+
+
+def compile_react_project(entrypoint: str, files: dict[str, str]) -> dict[str, Any]:
+    """Bundle a React project's files for a browser preview: every file written at its own path, the entry file's
+    default export (or all its exported components) rendered. Same sandboxed esbuild as compile_react."""
+    tmp = _new_tmp("rxp_")
+    try:
+        _link_react_kit(tmp)
+        for rel, content in files.items():
+            if rel.split("/")[0] in ("node_modules", "__sf_entry.jsx", "out.js", "out.css"):
+                continue
+            (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tmp / rel).write_text(content, encoding="utf-8")
+        routed = any("react-router" in c for c in files.values())       # only then is a router bundled
+        entry = REACT_GALLERY_ENTRY.replace("__APP__", f"./{entrypoint}").replace(
+            "__ROUTER_IMPORT__", "import { MemoryRouter as Router } from 'react-router-dom';" if routed else "const Router = null;")
+        (tmp / "__sf_entry.jsx").write_text(entry, encoding="utf-8")
+        return _esbuild(tmp, "__sf_entry.jsx", extra_css=GALLERY_CSS)
+    finally:
+        _cleanup(tmp)
+
+
+def _esbuild(tmp: Path, entry: str, extra_css: str = "") -> dict[str, Any]:
+    esbuild = settings.react_kit / "node_modules" / "esbuild" / "bin" / "esbuild"
+    try:
+        proc = _run(
+            [str(esbuild), str(tmp / entry), "--bundle", "--format=iife", "--jsx=automatic",
+             "--minify", "--target=es2020", "--loader:.js=jsx", "--loader:.md=text", "--loader:.txt=text", "--log-level=error", "--charset=utf8",
+             "--define:process.env.NODE_ENV=\"development\"", f"--outfile={tmp / 'out.js'}"],
+            cwd=tmp, env=_sandbox_env(tmp), timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "Compilation timed out"}
+    if proc.returncode != 0 or not (tmp / "out.js").exists():
+        err = re.sub(r"\x1b\[[0-9;]*m", "", proc.stderr or proc.stdout).replace(str(tmp) + "/", "")
+        return {"ok": False, "error": err.strip()[-3000:] or "Compilation failed"}
+    css = tmp / "out.css"
+    return {"ok": True, "js": (tmp / "out.js").read_text(encoding="utf-8"),
+            "css": extra_css + (css.read_text(encoding="utf-8") if css.is_file() else "")}
+
+
 def compile_react(code: str, lang: str = "jsx", files: list[dict[str, str]] | None = None) -> dict[str, Any]:
     """Bundle a lesson snippet (which must `export default` a component) into one browser script.
 
@@ -499,21 +584,7 @@ def compile_react(code: str, lang: str = "jsx", files: list[dict[str, str]] | No
         (tmp / f"App.{lang}").write_text(code, encoding="utf-8")
         write_project_files(tmp, files, pattern=REACT_FILE, reserved=REACT_RESERVED)
         (tmp / "entry.jsx").write_text(REACT_ENTRY.replace("__APP__", f"./App.{lang}"), encoding="utf-8")
-        esbuild = settings.react_kit / "node_modules" / "esbuild" / "bin" / "esbuild"
-        proc = _run(
-            [str(esbuild), str(tmp / "entry.jsx"), "--bundle", "--format=iife", "--jsx=automatic",
-             "--minify", "--target=es2020", "--loader:.js=jsx", "--loader:.md=text", "--loader:.txt=text", "--log-level=error", "--charset=utf8",
-             "--define:process.env.NODE_ENV=\"development\"", f"--outfile={tmp / 'out.js'}"],
-            cwd=tmp, env=_sandbox_env(tmp), timeout=30,
-        )
-        if proc.returncode != 0 or not (tmp / "out.js").exists():
-            err = re.sub(r"\x1b\[[0-9;]*m", "", proc.stderr or proc.stdout).replace(str(tmp) + "/", "")
-            return {"ok": False, "error": err.strip()[-3000:] or "Compilation failed"}
-        css = tmp / "out.css"
-        return {"ok": True, "js": (tmp / "out.js").read_text(encoding="utf-8"),
-                "css": css.read_text(encoding="utf-8") if css.is_file() else ""}
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "error": "Compilation timed out"}
+        return _esbuild(tmp, "entry.jsx")
     finally:
         _cleanup(tmp)
 

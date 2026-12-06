@@ -40,7 +40,7 @@ function Task({ task, index, answer, onChange, result, onCheck, checking, soluti
               <div className="wp-devices small" role="group" aria-label="Preview width">
                 {DEVICES.map((d) => <button key={d.id} type="button" className={device === d.id ? 'on' : ''} aria-pressed={device === d.id} onClick={() => setDevice(d.id)}>{d.label}{d.width ? ` ${d.width}` : ''}</button>)}
               </div>
-              <WebPreview html={answer.html} css={answer.css} device={device} height={300} autoHeight={device === 'fit'} maxHeight={520} onEvent={(m) => setNote(previewNote(m))} />
+              <WebPreview html={answer.html} css={answer.css} device={device} height={300} autoHeight={device === 'fit'} maxHeight={520} onEvent={(m) => setNote(previewNote(m))} newTab />
               {note && <p className="muted small web-note">{note}</p>}
             </div>
             )} />

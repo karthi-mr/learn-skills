@@ -10,6 +10,8 @@ from .config import get_settings
 from .content.loader import registry
 from .db import SessionLocal, engine, wait_for_db
 from .grader.kernel import kernels as nb_kernels
+from .grader.live_apps import PREFIX as LIVE_APP_PREFIX
+from .grader.live_apps import apps as live_apps
 from .grader.service import sandbox_self_check
 from .migrate import run_migrations
 from .routers import admin, auth, catalog, learn, media, playground, projects, shop, study
@@ -50,18 +52,31 @@ async def lifespan(app: FastAPI):
         log.info("courses built in the app: %d published", custom_courses.refresh(db))
     yield
     nb_kernels.shutdown_all()
+    live_apps.shutdown_all()
 
 
 app = FastAPI(
     title=f"{settings.app_name} API",
-    version="1.0.117",
+    version="1.0.118",
     lifespan=lifespan,
     docs_url="/api/docs",
     redoc_url="/api/redoc",
     openapi_url="/api/openapi.json",
 )
+
+
+class PlatformCORS(CORSMiddleware):
+    """The site's CORS rules — except on learners' running apps (/api/preview/app/…), which answer their own
+    preflights: their pages are sandboxed (origin "null"), so Swagger UI's requests are cross-origin."""
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["path"].startswith(LIVE_APP_PREFIX):
+            return await self.app(scope, receive, send)
+        return await super().__call__(scope, receive, send)
+
+
 app.add_middleware(
-    CORSMiddleware,
+    PlatformCORS,
     allow_origins=settings.cors_origins,
     allow_credentials=True,
     allow_methods=["*"],

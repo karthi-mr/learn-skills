@@ -57,7 +57,7 @@ export default function WebRunner({ source }) {
         left={<WebEditors html={html} css={css} onHtml={setHtml} onCss={setCss} hasHtml={parts.html !== undefined} hasCss={parts.css !== undefined || parts.html === undefined} />}
         right={(
           <div className="web-run-out">
-            <WebPreview html={html} css={css} autoHeight height={Number(meta.height) || 180} maxHeight={Number(meta.height) ? Math.max(Number(meta.height), 420) : 420} onEvent={(m) => setNote(previewNote(m))} />
+            <WebPreview html={html} css={css} autoHeight height={Number(meta.height) || 180} maxHeight={Number(meta.height) ? Math.max(Number(meta.height), 420) : 420} onEvent={(m) => setNote(previewNote(m))} newTab />
             {note && <p className="muted small web-note">{note}</p>}
           </div>
         )} />
@@ -126,7 +126,7 @@ export function WebChallenge({ source }) {
         left={<WebEditors html={html} css={css} onHtml={edit(setHtml, 'html')} onCss={edit(setCss, 'css')} hasHtml={parts.html !== undefined} hasCss={parts.css !== undefined} onRun={check} />}
         right={(
           <div className="web-run-out">
-            <WebPreview html={html} css={css} autoHeight height={Number(meta.height) || 180} maxHeight={420} onEvent={(m) => setNote(previewNote(m))} />
+            <WebPreview html={html} css={css} autoHeight height={Number(meta.height) || 180} maxHeight={420} onEvent={(m) => setNote(previewNote(m))} newTab />
             {note && <p className="muted small web-note">{note}</p>}
           </div>
         )} />

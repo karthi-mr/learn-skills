@@ -2,9 +2,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { fullPythonData } from './pythonData.testutil.mjs'
 import { analyse, contextAt, suggest } from './pythonComplete.js'
 
-const data = JSON.parse(readFileSync(new URL('./pythonCompletions.json', import.meta.url), 'utf8'))
+const data = fullPythonData()
 const labels = (before, code = before) => (suggest(before, code, data)?.options || []).map((o) => o.label)
 
 test('the data comes from the sandbox Python and covers the libraries the courses use', () => {
@@ -185,4 +186,28 @@ test('pydantic models, FastAPI objects, sessions and test clients get their meth
   const client = 'from fastapi.testclient import TestClient\nclient = TestClient(app)\nr = client.get("/")\nr.'
   assert.ok(labels('r.', client).includes('status_code') && labels('r.', client).includes('json'))
   assert.ok(labels('monkeypatch.', 'def test_x(monkeypatch):\n    monkeypatch.').includes('setattr'))
+})
+
+
+test('the data is split: a small core, and a package file fetched when code imports it', async () => {
+  const { readPackage } = await import('./pythonData.testutil.mjs')
+  const { loadPackages, packagesFor, setPackageLoader } = await import('./pythonComplete.js')
+  const core = JSON.parse(readFileSync(new URL('./pythonCompletions.json', import.meta.url), 'utf8'))
+  assert.ok(core.modules.numpy && core.modules.numpy.members.length === 0)          // named (import suggestions)…
+  assert.ok(core.modules.builtins.members.length > 100 && core.classes.str)         // …built-ins whole
+  assert.ok(core.packages.includes('pandas') && core.packages.includes('fastapi'))
+  const pk = (code) => packagesFor(code, core.packages).sort()
+  assert.deepEqual(pk('import math'), ['io', 'math'])                                // io: open() returns a text file
+  assert.deepEqual(pk('import numpy as np, os\nfrom pandas import DataFrame'), ['io', 'numpy', 'os', 'pandas'])
+  assert.ok(pk('from fastapi.testclient import TestClient').includes('httpx'))      // client.get() → httpx.Response
+  assert.ok(pk('from fastapi import ').includes('fastapi'))                          // half-typed import line
+  assert.ok(pk('df = pd.read_csv("x.csv")').includes('pandas'))                     // a notebook cell: the usual alias
+  assert.ok(pk('def test_x(monkeypatch):\n    pass').includes('pytest'))
+  assert.ok(!pk('x = 1').includes('pandas'))
+  const asked = []
+  setPackageLoader(async (name) => { asked.push(name); return readPackage(name) }, core)
+  const data = await loadPackages(['math', 'math', 'nosuchpackage'])
+  assert.ok(data.modules.math.members.some((m) => m[0] === 'sqrt'))
+  await loadPackages(['math'])
+  assert.deepEqual(asked.filter((n) => n === 'math'), ['math'])                      // fetched once
 })

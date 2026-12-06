@@ -385,9 +385,22 @@ and name a project imports has suggestions:
 
     docker compose run --rm --no-deps -v "$PWD:/repo:ro" -w /repo backend python scripts/check_python_completions.py
 
-The data is generated from the sandbox's own Python by `scripts/make_python_completions.py`
-into `src/lib/pythonCompletions.json`, which is loaded only the first time a Python editor needs it (~200 KB
-compressed). The logic is in `src/lib/pythonComplete.js`, with tests.
+The data is generated from the sandbox's own Python by `scripts/make_python_completions.py`, then split by
+`scripts/split_python_completions.py` so an editor downloads only what the code uses:
+- `src/lib/pythonCompletions.json` — the core, bundled with the editor (~10 KB compressed): every module's name and
+  doc line (for `import ` suggestions and auto-import) and the built-ins (`print`, `str`, `list`…) whole;
+- `public/pycomplete/<package>.json` — one per top-level package (`numpy`, `pandas`, `fastapi`, `os`…: 88 of them,
+  1–20 KB compressed each), fetched the first time the code imports that package (`import x`, `from x.y import`, a
+  half-typed import line, `pd.`/`np.` in a notebook cell), plus the packages its return types come from
+  (`TestClient().get()` → `httpx`), then kept for the page.
+
+The full docstrings and long signatures are in `public/pydocs/<module or class>.json` (`scripts/make_python_docs.sh`),
+fetched on the first hover. The big ones (`numpy`, `scipy.stats`, `pandas.DataFrame`… 39 files) are split by
+`scripts/shard_python_docs.py` into a small index (long signatures, shard count) and shards picked by a hash of the
+name, so a hover card downloads at most ~16 KB instead of up to 315 KB. Both are fetched with `?v=<version>` and
+cached by the browser for good (`nginx.conf`), so a page downloads each file once per release. The logic is in
+`src/lib/pythonComplete.js`
+and `src/lib/pythonDocs.js`, with tests.
 
 **Open in Playground** (`frontend/src/playground/handoff.js`, `HandoffBanner.jsx`): lesson code blocks and runnable
 examples have an *Open in Playground* button that loads the code into the matching tab.
@@ -1277,6 +1290,39 @@ criterion without saving anything (`POST …/project/check`, practice); **Paste 
 own editor, optionally submitting at once; **Submit for grading** saves a normal submission (`POST …/project/submit-code`).
 The files are packed into the same `.zip` an upload would be and graded by the same code, so the score is identical either
 way (`tests/test_project_editor.py`). Work in progress is kept in the browser; **Upload a file** still works as before.
+
+**Opening a web-app project in the browser.** FastAPI projects (the FastAPI course, the System Design capstone — any
+Python project whose code creates `FastAPI(…)` or `Starlette(…)`) also get **Open app**. It runs your files as a live
+server and opens it in a new tab at its own URL, `/api/preview/app/<token>/` — straight to **`/docs`** (Swagger UI, with
+*Try it out*), and `/redoc`, `/openapi.json` and every route work too, as they would under `uvicorn main:app --reload`.
+The project page shows the URL (**Copy URL** for curl, Postman or a frontend), links to the docs and your GET routes,
+and what the app printed (`print()`, logging, tracebacks; **Refresh log**). Data kept in memory or in a SQLite file
+lasts between requests; **Restart & open app** reloads your latest code (the URL stays the same — refresh an open tab).
+An exception in a route shows its traceback, like a debug server.
+
+How it works (`app/grader/live_apps.py`, `live_app_runtime.py`): the files go into a sandboxed Python process (same
+user, limits and no-network firewall as every code run) that imports your app, runs its startup/lifespan, and answers
+requests with Starlette's TestClient over stdin/stdout — no port is opened. `/api/preview/app/<token>/…` passes each
+browser request to it (`root_path` is set, so `/docs` finds `openapi.json`). The token is unguessable and the same for
+your project across restarts. Pages are served with a `sandbox` CSP (an opaque origin), so an app's scripts can't read
+SkillForge's storage or act as you; cookies are kept under the app's path. One app per learner (opening another
+project's app stops the previous one), `LIVE_APPS_MAX` (6) across the server, stopped after `LIVE_APP_IDLE_SECONDS`
+(900) idle and always within `LIVE_APP_LIFETIME_SECONDS` (3600); a request taking over `LIVE_APP_REQUEST_SECONDS` (20)
+restarts it. WebSockets aren't passed through. Endpoints: `POST`/`GET`/`DELETE …/project/app` (start, status + log,
+stop). The panel lists every route from the app's OpenAPI schema, so routers added with `include_router` show too.
+
+**Everything else you build opens in a browser tab too:**
+
+| Where | Button | What opens |
+|---|---|---|
+| FastAPI projects, System Design capstone | **Open app** | the app live, at `/docs` (above) |
+| Playground → **Python** tab (and the side panel), when the code creates `FastAPI(…)` | **Open app** | the same live app — your other files import as usual; try the **FastAPI app** example (`POST`/`GET`/`DELETE /api/playground/app`) |
+| React projects (`.jsx` / `.tsx`) | **Preview** | the files built with esbuild (`POST …/project/preview` → `/api/preview/<id>`): the main file's default export, or — when it only has named exports — every exported component, each with its name and own error boundary (one that needs props or a provider shows React's error). Components that use React Router are wrapped in a `MemoryRouter` |
+| Playground → **React** tab, ```` ```jsx-run ```` lessons | **new tab** (already there) | the compiled preview |
+| HTML & CSS projects, Playground → **HTML & CSS**, ```` ```web-run ```` / ```` ```web-challenge ```` lessons | **↗** on the preview | the page on its own (`POST /api/playground/web/page` → `/api/preview/page/<id>`, kept an hour): your CSS added to its `<head>`, and its own `<script>`s run as a browser would run them |
+
+Every one of these pages is served with a `sandbox` CSP (an opaque origin: it can't read SkillForge's storage or act as
+you); the React and HTML pages also get `connect-src 'none'` (no network). Tests: `tests/test_live_apps.py`.
 
 
 Criteria must add up to **100 points**. Types:

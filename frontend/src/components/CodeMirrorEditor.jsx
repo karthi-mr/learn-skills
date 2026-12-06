@@ -15,7 +15,7 @@ import {
 import { gotoLine, highlightSelectionMatches, searchKeymap } from '@codemirror/search'
 import { indentationMarkers } from '@replit/codemirror-indentation-markers'
 import { python, localCompletionSource, globalCompletion } from '@codemirror/lang-python'
-import { contextAt, loadData as loadPythonData, makePythonCompletions } from '../lib/pythonComplete'
+import { contextAt, loadData as loadPythonData, loadDataFor as loadPythonDataFor, makePythonCompletions } from '../lib/pythonComplete'
 import { addImport, boundNames, importText, jsImportTable, jsSpecifier, projectImportTable, projectPythonModules, pythonImportTable, pythonModuleOf } from '../lib/autoImport'
 import { quickFixes } from '../lib/quickFixes'
 import { jsDefinition, jsGlobalDoc, jsHover, pythonDefinition, wordAt } from '../lib/hoverDocs'
@@ -412,7 +412,7 @@ function makeHoverDocs(lang, info) {
     else if (lang === 'bash' || lang === 'shell') res = packs.bash?.bashHover(code, pos)
     else if (lang === 'css' || lang === 'html') res = webHover(view.state, pos)
     else if (il === 'python') {
-      res = await withFullDoc(pythonLookup(code, pos, await loadPythonData(), files))      // the whole docstring
+      res = await withFullDoc(pythonLookup(code, pos, await loadPythonDataFor(code), files))      // the whole docstring
       if (!res && signature) res = await kernelHover(code, pos, signature)                // the notebook: ask the kernel
     } else res = jsHover(code, pos, files, info().fileName)
     if (!res || signatureOpen(view.state)) return null                                  // the hint opened meanwhile

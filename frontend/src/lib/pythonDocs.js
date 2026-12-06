@@ -1,25 +1,51 @@
 // Whole docstrings for the Python hover cards, parameter hints and completion details (like VS Code's), from
 // public/pydocs/<module or class>.json — made by scripts/make_python_docs.sh from the sandbox's own Python. The
-// completion data only has each docstring's first line; a module's file is fetched the first time it's needed.
+// completion data only has each docstring's first line; a module's file is fetched the first time it's needed. A big
+// module (numpy, scipy.stats…) is split by scripts/shard_python_docs.py: its file is a small index (the long
+// signatures and the shard count) and each docstring is in <module>~<k>.json, k from a hash of its name — so a hover
+// downloads a few KB, not the whole module's docs.
 import { pythonClassOf, pythonDefinition, pythonHover, pythonMember, wordAt } from './hoverDocs.js'
 import { suggest } from './pythonComplete.js'
+import { APP_VERSION } from '../version.js'
 
 const files = new Map()
 
+// ?v=<release>: the files are cached for good (nginx), and a new release asks for new ones. null = not loaded
+let fetchFile = (file) => fetch(`${import.meta.env?.BASE_URL || '/'}pydocs/${encodeURIComponent(file)}.json?v=${APP_VERSION}`)
+  .then((r) => (r.ok ? r.json() : null)).catch(() => null)
+/** Tests (Node) read the files from disk instead. */
+export function setDocsLoader(fn) { fetchFile = fn; files.clear() }
+
 function load(source) {
   if (!files.has(source)) {
-    const url = `${import.meta.env?.BASE_URL || '/'}pydocs/${encodeURIComponent(source)}.json`
-    files.set(source, fetch(url).then((r) => (r.ok ? r.json() : {})).catch(() => ({})))
+    files.set(source, Promise.resolve(fetchFile(source)).then((doc) => {
+      if (!doc) files.delete(source)                    // offline, a deploy in between: try again next time
+      return doc || {}
+    }))
   }
   return files.get(source)
+}
+
+/** FNV-1a, 32-bit — the same hash scripts/shard_python_docs.py uses to pick a name's shard. */
+export function fnv1a(name) {
+  let h = 0x811c9dc5
+  for (let i = 0; i < name.length; i++) { h ^= name.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0 }
+  return h >>> 0
+}
+
+/** The whole docstring of `name` ('__doc__' for the module's own) — from the file, or from its shard. */
+async function docOf(source, name) {
+  const file = await load(source)
+  if (!file?.__shards__) return file?.[name] || null
+  const part = await load(`${source}~${fnv1a(name) % file.__shards__}`)
+  return part?.[name] || null
 }
 
 /** The whole docstring of `name` in `source` (a module like 'math', or a class like 'str' / 'pandas.DataFrame');
  * '' for the module's own. null when there's nothing more than the first line. */
 export async function fullDoc(source, name) {
   if (!source) return null
-  const file = await load(source)
-  return file?.[name || '__doc__'] || null
+  return docOf(source, name || '__doc__')
 }
 
 /** The whole signature of `name` in `source` when the completion data had to shorten it; null otherwise. */
@@ -34,7 +60,7 @@ export async function fullSignature(source, name) {
 export async function withFullDoc(res) {
   if (!res?.source) return res
   const file = await load(res.source)
-  const doc = file?.[res.name || '__doc__']
+  const doc = await docOf(res.source, res.name || '__doc__')
   const sig = res.name && file?.__sigs__?.[res.name]
   let out = doc ? { ...res, doc } : res
   if (sig && res.code?.includes('…')) {

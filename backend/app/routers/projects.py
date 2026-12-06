@@ -1,20 +1,26 @@
 """Module projects: the brief and rubric, the in-browser project editor (check / submit), zip uploads, notebook and
 HTML & CSS skills-test projects, and skipping a project. Shared helpers live in routers/learn.py."""
+import base64
 import re
 from typing import Annotated, Any
 
-from fastapi import APIRouter, File, HTTPException, UploadFile, status
-from fastapi.responses import Response
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile, status
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
+from .. import react_preview
 from ..content.loader import Module, Topic
 from ..content.project_guide import project_guide
 from ..content.sample_tests import build as build_sample_tests
 from ..grader import notebook as nb_runner
+from ..grader.live_apps import PREFIX as APP_PREFIX
+from ..grader.live_apps import apps as live_apps
 from ..grader.service import (
     SubmissionError,
+    compile_react_project,
     grade,
 )
 from ..hints import build_hints, failure_counts
@@ -233,11 +239,8 @@ class CodeFilesIn(BaseModel):
 CODE_PATH = re.compile(r"^[A-Za-z0-9_.][A-Za-z0-9_.\-]*(/[A-Za-z0-9_.][A-Za-z0-9_.\-]*)*$")
 
 
-def files_to_zip(entrypoint: str, files: dict[str, str]) -> bytes:
-    """Pack editor files into the same .zip an upload would be, so they're graded exactly like an upload."""
-    import io
-    import zipfile
-
+def clean_files(entrypoint: str, files: dict[str, str]) -> dict[str, str]:
+    """Editor files with safe relative paths and sane sizes (SubmissionError otherwise)."""
     total = 0
     clean: dict[str, str] = {}
     for path, content in files.items():
@@ -252,6 +255,15 @@ def files_to_zip(entrypoint: str, files: dict[str, str]) -> bytes:
         raise SubmissionError("Your files are too large altogether (2 MB max).")
     if not clean.get(entrypoint, "").strip():
         raise SubmissionError(f"`{entrypoint}` is empty — write your solution in it first.")
+    return clean
+
+
+def files_to_zip(entrypoint: str, files: dict[str, str]) -> bytes:
+    """Pack editor files into the same .zip an upload would be, so they're graded exactly like an upload."""
+    import io
+    import zipfile
+
+    clean = clean_files(entrypoint, files)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for path, content in sorted(clean.items()):
@@ -360,3 +372,135 @@ def skip_project(topic_slug: str, module_slug: str, db: DB, user: CurrentUser) -
         "next_module": topic.modules[idx].slug if idx < len(topic.modules) else None,
         "status": _module_progress(topic_progress(db, user, topic), module_slug)["project"],
     }
+
+
+# ---- Live web app: run the project's FastAPI app and open it in a browser tab (/docs, /redoc, your routes) ----
+
+def _app_project(topic_slug: str, module_slug: str, db: Session, user: User) -> tuple[Module, str]:
+    topic = _topic(topic_slug)
+    module = _project_module(topic, module_slug)
+    if module.project.notebook or module.project.web or not module.project.entrypoint.endswith(".py"):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Only Python web-app projects can be opened in the browser.")
+    mp = _module_progress(topic_progress(db, user, topic), module_slug)
+    if not mp["project"]["unlocked"]:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Pass every section quiz in this module to unlock the project.")
+    return module, f"{topic_slug}/{module_slug}"
+
+
+@router.post("/topics/{topic_slug}/modules/{module_slug}/project/app")
+def start_project_app(topic_slug: str, module_slug: str, body: CodeFilesIn, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """(Re)start the project's web app with the editor's files → the URL to open it at (its /docs too)."""
+    limiter.hit(f"project-app:{user.id}", 40, 600, "You've started your app 40 times in 10 minutes")
+    module, key = _app_project(topic_slug, module_slug, db, user)
+    try:
+        files = clean_files(module.project.entrypoint, body.files)
+        return live_apps.start(user.id, key, module.project.entrypoint, files)
+    except SubmissionError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+
+
+@router.post("/topics/{topic_slug}/modules/{module_slug}/project/preview")
+def preview_react_project(topic_slug: str, module_slug: str, body: CodeFilesIn, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """A React project (.jsx / .tsx) built for the browser → a preview to open in a new tab (/api/preview/<id>):
+    the main file's default export, or every component it exports."""
+    limiter.hit(f"react:{user.id}", 60, 60, "The React preview has rebuilt 60 times in the last minute")
+    topic = _topic(topic_slug)
+    module = _project_module(topic, module_slug)
+    if not module.project.entrypoint.endswith((".jsx", ".tsx")):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Only React projects (.jsx / .tsx) have a browser preview.")
+    mp = _module_progress(topic_progress(db, user, topic), module_slug)
+    if not mp["project"]["unlocked"]:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Pass every section quiz in this module to unlock the project.")
+    try:
+        result = compile_react_project(module.project.entrypoint, clean_files(module.project.entrypoint, body.files))
+    except SubmissionError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    if not result["ok"]:
+        return {"ok": False, "error": result["error"]}
+    return {"ok": True, "preview_id": react_preview.save(result["js"], result["css"])}
+
+
+@router.get("/topics/{topic_slug}/modules/{module_slug}/project/app")
+def project_app_status(topic_slug: str, module_slug: str, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Is the app running? Its URL and the latest of what it printed (print(), logging, tracebacks)."""
+    _, key = _app_project(topic_slug, module_slug, db, user)
+    return live_apps.status(user.id, key)
+
+
+@router.delete("/topics/{topic_slug}/modules/{module_slug}/project/app")
+def stop_project_app(topic_slug: str, module_slug: str, db: DB, user: CurrentUser) -> dict[str, Any]:
+    _, key = _app_project(topic_slug, module_slug, db, user)
+    return {"stopped": live_apps.stop(user.id, key)}
+
+
+# Request headers that belong to this hop, not to the learner's app
+_DROP_REQUEST = {"host", "connection", "content-length", "accept-encoding", "x-forwarded-for", "x-forwarded-proto",
+                 "x-real-ip", "keep-alive", "upgrade", "te", "transfer-encoding"}
+_DROP_RESPONSE = {"content-length", "content-encoding", "transfer-encoding", "connection", "keep-alive",
+                  "access-control-allow-origin", "access-control-allow-credentials"}
+# The app's pages run in a sandbox: an opaque origin, so its scripts can't read this site's storage or act as the
+# learner. Scripts, forms and popups work (Swagger UI and ReDoc load from their CDN).
+_APP_CSP = ("sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals "
+            "allow-downloads; frame-ancestors 'self'")
+_APP_HEADERS = {"Content-Security-Policy": _APP_CSP, "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer", "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"}
+
+
+def _app_page(code: int, title: str, text: str) -> HTMLResponse:
+    page = ("<!doctype html><meta charset=utf-8><title>SkillForge app</title>"
+            "<body style='font:15px system-ui;margin:3rem auto;max-width:640px;color:#222'>"
+            f"<h2>{title}</h2><p>{text}</p>")
+    return HTMLResponse(page, status_code=code, headers=_APP_HEADERS)
+
+
+def _cookie_path(value: str, prefix: str) -> str:
+    """Keep the app's cookies on its own URL: Path → under the app, Domain dropped."""
+    parts = [p for p in value.split(";") if p.strip().split("=", 1)[0].strip().lower() not in ("path", "domain")]
+    return "; ".join(p.strip() for p in parts) + f"; Path={prefix}/"
+
+
+@router.get(APP_PREFIX.removeprefix("/api") + "{token}", include_in_schema=False)
+def project_app_root(token: str) -> Response:
+    return RedirectResponse(f"{APP_PREFIX}{token}/", status_code=307)
+
+
+@router.api_route(APP_PREFIX.removeprefix("/api") + "{token}/{path:path}", include_in_schema=False,
+                  methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
+async def project_app_proxy(token: str, path: str, request: Request) -> Response:
+    """Pass one browser request to the learner's running app and its answer back. No login: the token in the URL
+    is unguessable and only its owner gets it (a new browser tab can't send the app's login header)."""
+    if request.method == "OPTIONS" and "access-control-request-method" in request.headers:     # CORS preflight
+        return Response(status_code=204, headers={**_APP_HEADERS, "Access-Control-Allow-Methods": "*",
+                        "Access-Control-Allow-Headers": request.headers.get("access-control-request-headers", "*"),
+                        "Access-Control-Max-Age": "600"})
+    limiter.hit(f"project-app-req:{token}", 600, 60, "Your app has had 600 requests in the last minute")
+    if live_apps.get(token) is None:
+        return _app_page(404, "This app isn't running",
+                         "It stops after 15 idle minutes, or when you start another project's app. Go back to the "
+                         "project and press <b>Open app</b> to start it again, then refresh this tab.")
+    prefix = APP_PREFIX + token
+    raw = request.scope.get("raw_path", b"").decode("latin-1") or request.url.path
+    query = request.scope.get("query_string", b"").decode("latin-1")
+    origin = f"{request.url.scheme}://{request.headers.get('host', 'localhost')}"
+    msg = {
+        "method": request.method,
+        "url": origin + raw + (f"?{query}" if query else ""),
+        "headers": [[k, v] for k, v in request.headers.items() if k not in _DROP_REQUEST],
+        "body": base64.b64encode(await request.body()).decode(),
+    }
+    reply = await run_in_threadpool(live_apps.forward, token, msg)
+    if reply is None:
+        return _app_page(502, "Your app stopped", "Press <b>Open app</b> on the project page to start it again.")
+    if reply.get("timeout"):
+        return _app_page(504, "Your app took too long to answer",
+                         "It didn't reply within 20 seconds, so it was stopped — is there an infinite loop or a "
+                         "blocking call? Fix it, press <b>Open app</b> again and refresh this tab.")
+    resp = Response(content=base64.b64decode(reply.get("body") or ""), status_code=int(reply.get("status", 500)))
+    for k, v in reply.get("headers", []):
+        lk = k.lower()
+        if lk in _DROP_RESPONSE or lk in ("content-security-policy", "x-frame-options"):
+            continue
+        resp.headers.append(k, _cookie_path(v, prefix) if lk == "set-cookie" else v)
+    for k, v in _APP_HEADERS.items():
+        resp.headers[k] = v
+    return resp
