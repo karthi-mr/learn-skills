@@ -376,6 +376,17 @@ indents). Python editors (Playground, notebooks, lesson runners) also suggest:
 - **keyword arguments** inside a call: `Field(` → `min_length=`, `max_length=`, `ge=`…; `Query(`, `app.get("/", `,
   `HTTPException(`, `FastAPI(` likewise, and your own functions and classes (`TaskCreate(` offers its fields).
   Type a letter or press Ctrl+Space to see them.
+- **your own models** — pydantic `BaseModel` / `SQLModel` / `BaseSettings`, `@dataclass`, `TypedDict`, `NamedTuple`:
+  `Task(` shows what calling it takes, as Pylance does — `Task(*, title: str, description: str | None = None, …)`, the
+  fields it inherits first (`class Task(TaskCreate)`), defaults read from `Field(default=…)`, `Field(None)`,
+  `default_factory=list`, aliases as their alias, `Field(init=False)` / `ClassVar` / `_private` left out. The same
+  signature is in the parameter hint, the hover card (with the class's docstring, a parent's, or "A pydantic model —
+  inherits from TaskCreate") and the keyword suggestions (each field with its type and default). The hint and hover
+  card work for a model imported from another file of the project too (`from app.schemas import Task`, `from .models
+  import Task as T`), and so do the suggestions: the keyword arguments of `Task(`, and after `task.` or
+  `filter.` (a parameter typed `Annotated[FilterParams, Query()]`) the model's fields first — its own and inherited —
+  then pydantic's `model_*` methods, and the deprecated v1 ones (`dict`, `json`, `copy`…) last. In a project and in the
+  Playground alike. A class with an `__init__` shows that.
 
 Python's own keyword and word suggestions are left out after `import` and `x.`, so they don't crowd the list there.
 The data covers 134 modules (the common standard library plus numpy, pandas, matplotlib, seaborn, scipy, scikit-learn,
@@ -1281,6 +1292,11 @@ test:
 Design) can also be done on its project page with **Write code here**. The page is a workspace: the **brief, grading rubric
 and submissions on the left** (they scroll on their own and stay in view), **your code on the right**, with a divider you
 drag to resize (remembered; double-click resets). **Side by side / Stacked** switches to the old one-column page.
+**Full screen** (on every project page — upload projects, HTML & CSS skills tests and notebook labs, in every topic) leaves
+only the brief and your work: the app's top bar, navigation and footer are covered, a slim bar shows the title, pass mark,
+best score and **Exit full screen**, each side scrolls on its own, and the editor takes the height the window has left so
+**Run / Check my code / Submit** stay in view. Switching keeps your code, its output and a running app as they are; the
+page always opens in the normal view.
 The editor has the Playground's **file explorer**: the starter code and starter files as a tree, **new file / new folder**
 (here or inside a folder), rename (F2 or double-click), drag a file onto a folder to move it, delete, and a tab for each
 open file. Any plain file name works — `tests/test_app.py`, `Dockerfile`, `.github/workflows/ci.yml` — up to 60 files;
@@ -1292,19 +1308,28 @@ The files are packed into the same `.zip` an upload would be and graded by the s
 way (`tests/test_project_editor.py`). Work in progress is kept in the browser; **Upload a file** still works as before.
 
 **Opening a web-app project in the browser.** FastAPI projects (the FastAPI course, the System Design capstone — any
-Python project whose code creates `FastAPI(…)` or `Starlette(…)`) also get **Open app**. It runs your files as a live
-server and opens it in a new tab at its own URL, `/api/preview/app/<token>/` — straight to **`/docs`** (Swagger UI, with
-*Try it out*), and `/redoc`, `/openapi.json` and every route work too, as they would under `uvicorn main:app --reload`.
+Python project whose code creates `FastAPI(…)` or `Starlette(…)`) also get **Run** and **Open app**. It runs your files as a live
+server and opens it in a new tab at its own URL, `/api/preview/app/<token>/` — straight to **`/scalar`**, a
+[Scalar](https://github.com/scalar/scalar) API reference with a request client (**Send** in each endpoint), added by the
+platform (`scalar-fastapi`, telemetry off, no request proxy; `/_docs/scalar` if your app has a `/scalar` of its own).
+Swagger UI stays at `/docs`, and `/redoc`, `/openapi.json` and every route work too, as they would under
+`uvicorn main:app --reload`.
 The project page shows the URL (**Copy URL** for curl, Postman or a frontend), links to the docs and your GET routes,
 and what the app printed (`print()`, logging, tracebacks; **Refresh log**). Data kept in memory or in a SQLite file
-lasts between requests; **Restart & open app** reloads your latest code (the URL stays the same — refresh an open tab).
+lasts between requests. **Run** (or ⌘/Ctrl + Enter) starts the app right there, without a tab — the panel below the
+editor shows its URL and log — and becomes **Restart** while it runs: your latest code, same URL (refresh an open tab).
+The URL is the same every time for your project — even after the app stopped idle or the server restarted — so a tab
+you left open works again after **Run**: just refresh it.
+**Open app** opens the running app in a new tab as it is (it starts it only if it isn't running). In a web-app project
+**Run** starts the server instead of running the file as a script.
 An exception in a route shows its traceback, like a debug server.
 
 How it works (`app/grader/live_apps.py`, `live_app_runtime.py`): the files go into a sandboxed Python process (same
 user, limits and no-network firewall as every code run) that imports your app, runs its startup/lifespan, and answers
 requests with Starlette's TestClient over stdin/stdout — no port is opened. `/api/preview/app/<token>/…` passes each
 browser request to it (`root_path` is set, so `/docs` finds `openapi.json`). The token is unguessable and the same for
-your project across restarts. Pages are served with a `sandbox` CSP (an opaque origin), so an app's scripts can't read
+your project across restarts — an HMAC of (learner, project) keyed with `JWT_SECRET`, so a server restart or redeploy
+keeps it too. Pages are served with a `sandbox` CSP (an opaque origin), so an app's scripts can't read
 SkillForge's storage or act as you; cookies are kept under the app's path. One app per learner (opening another
 project's app stops the previous one), `LIVE_APPS_MAX` (6) across the server, stopped after `LIVE_APP_IDLE_SECONDS`
 (900) idle and always within `LIVE_APP_LIFETIME_SECONDS` (3600); a request taking over `LIVE_APP_REQUEST_SECONDS` (20)
@@ -1315,8 +1340,8 @@ stop). The panel lists every route from the app's OpenAPI schema, so routers add
 
 | Where | Button | What opens |
 |---|---|---|
-| FastAPI projects, System Design capstone | **Open app** | the app live, at `/docs` (above) |
-| Playground → **Python** tab (and the side panel), when the code creates `FastAPI(…)` | **Open app** | the same live app — your other files import as usual; try the **FastAPI app** example (`POST`/`GET`/`DELETE /api/playground/app`) |
+| FastAPI projects, System Design capstone | **Run**, **Open app** | the app live, at `/scalar` (above) |
+| Playground → **Python** tab (and the side panel), when the code creates `FastAPI(…)` | **Run**, **Open app** | the same live app — your other files import as usual; try the **FastAPI app** example (`POST`/`GET`/`DELETE /api/playground/app`) |
 | React projects (`.jsx` / `.tsx`) | **Preview** | the files built with esbuild (`POST …/project/preview` → `/api/preview/<id>`): the main file's default export, or — when it only has named exports — every exported component, each with its name and own error boundary (one that needs props or a provider shows React's error). Components that use React Router are wrapped in a `MemoryRouter` |
 | Playground → **React** tab, ```` ```jsx-run ```` lessons | **new tab** (already there) | the compiled preview |
 | HTML & CSS projects, Playground → **HTML & CSS**, ```` ```web-run ```` / ```` ```web-challenge ```` lessons | **↗** on the preview | the page on its own (`POST /api/playground/web/page` → `/api/preview/page/<id>`, kept an hour): your CSS added to its `<head>`, and its own `<script>`s run as a browser would run them |

@@ -57,7 +57,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=f"{settings.app_name} API",
-    version="1.0.118",
+    version="1.0.119",
     lifespan=lifespan,
     docs_url="/api/docs",
     redoc_url="/api/redoc",
@@ -67,7 +67,7 @@ app = FastAPI(
 
 class PlatformCORS(CORSMiddleware):
     """The site's CORS rules — except on learners' running apps (/api/preview/app/…), which answer their own
-    preflights: their pages are sandboxed (origin "null"), so Swagger UI's requests are cross-origin."""
+    preflights: their pages are sandboxed (origin "null"), so the API reference's (Scalar, Swagger UI) requests are cross-origin."""
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http" and scope["path"].startswith(LIVE_APP_PREFIX):

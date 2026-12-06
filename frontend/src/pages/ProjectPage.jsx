@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
-import { ArrowRight, BookOpen, Clock, CheckCircle2, ChevronDown, Code2, Columns2, Rows2, Compass, Eye, EyeOff, FileCode2, FlaskConical, History, ListChecks, Loader2, Lock, ScrollText, ShieldCheck, SkipForward, Trophy, UploadCloud, X, XCircle, Download } from 'lucide-react'
+import { ArrowRight, BookOpen, Clock, CheckCircle2, ChevronDown, Code2, Columns2, Rows2, Compass, Maximize2, Minimize2, Eye, EyeOff, FileCode2, FlaskConical, History, ListChecks, Loader2, Lock, ScrollText, ShieldCheck, SkipForward, Trophy, UploadCloud, X, XCircle, Download } from 'lucide-react'
 import { api, downloadFile } from '../api'
 import CodeBlock from '../components/CodeBlock'
 import Markdown from '../components/Markdown'
@@ -144,11 +144,19 @@ export default function ProjectPage() {
   const [skipping, setSkipping] = useState(false)
   const [mode, setMode] = useState(() => { try { return localStorage.getItem('skillforge.project.mode') || 'editor' } catch { return 'editor' } })
   const [layout, setLayout] = useState(() => { try { return localStorage.getItem('skillforge.project.layout') || 'split' } catch { return 'split' } })
+  const [full, setFull] = useState(false)                // full screen: only the brief and your work, nothing else
   const inputRef = useRef(null)
+  const mainRef = useRef(null)
   const navigate = useNavigate()
 
   const load = () => api.project(topic, module).then(setData).catch(setError)
   useEffect(() => { load() }, [topic, module]) // eslint-disable-line react-hooks/exhaustive-deps -- reload when the project changes
+
+  useEffect(() => {                                     // full screen covers the app's top bar, navigation and footer
+    document.body.classList.toggle('proj-fullscreen', full)
+    return () => document.body.classList.remove('proj-fullscreen')
+  }, [full])
+  useEffect(() => { setFull(false) }, [topic, module])
 
   useEffect(() => {
     if (!grading) return
@@ -192,6 +200,12 @@ export default function ProjectPage() {
 
   const chooseLayout = (l) => { setLayout(l); try { localStorage.setItem('skillforge.project.layout', l) } catch { /* not remembered */ } }
   const splitable = st.unlocked && !data.web && !data.notebook
+  const toTop = () => (full ? mainRef.current?.scrollTo({ top: 0, behavior: 'smooth' }) : window.scrollTo({ top: 0, behavior: 'smooth' }))
+  const fullButton = (
+    <button type="button" className="btn btn-ghost btn-sm proj-full-btn" onClick={() => setFull(true)} title="Only the brief and your work, filling the window">
+      <Maximize2 size={14} /> Full screen
+    </button>
+  )
   const chooseMode = (m) => { setMode(m); setUploadErr(''); try { localStorage.setItem('skillforge.project.mode', m) } catch { /* not remembered */ } }
   const submitCode = async (files) => {
     setGrading(true); setGradeStep(0); setResult(null); setUploadErr('')
@@ -257,7 +271,7 @@ export default function ProjectPage() {
               window.dispatchEvent(new Event('skillforge:progress'))
               if (r.module_newly_completed) celebrate(true)
               else if (r.passed) celebrate(false)
-              window.scrollTo({ top: 0, behavior: 'smooth' })
+              toTop()
               load()
             }} />
           </motion.div>
@@ -268,7 +282,7 @@ export default function ProjectPage() {
               window.dispatchEvent(new Event('skillforge:progress'))
               if (r.module_newly_completed) celebrate(true)
               else if (r.passed) celebrate(false)
-              window.scrollTo({ top: 0, behavior: 'smooth' })
+              toTop()
               load()
             }} />
           </motion.div>
@@ -294,7 +308,7 @@ export default function ProjectPage() {
                 </div>
                 {mode === 'editor' ? (
                   <>
-                    <ProjectEditor data={data} topic={topic} module={module} onSubmit={submitCode} tall={layout === 'split'}
+                    <ProjectEditor data={data} topic={topic} module={module} onSubmit={submitCode} tall={full || layout === 'split'}
                       renderCheck={(r, close) => <PracticeCheck r={r} onClose={close} topic={topic} module={module} hints={data.hints} />} />
                     {uploadErr && <div className="form-error">{uploadErr}</div>}
                   </>
@@ -359,6 +373,7 @@ export default function ProjectPage() {
 
         {tab === 'brief' && (
           <section className="card lesson">
+            {full && data.summary && <p className="proj-summary">{data.summary}</p>}
             <Markdown className="lesson-md">{data.brief}</Markdown>
             {data.guide && <div className="project-guide"><Markdown className="lesson-md">{data.guide}</Markdown></div>}
             {data.has_sample_tests && <SampleTests topic={topic} module={module} />}
@@ -412,7 +427,7 @@ export default function ProjectPage() {
                   <div className="activity-label">{s.filename}</div>
                   <div className="muted small">{new Date(s.created_at).toLocaleString()} · {s.criteria.filter((c) => c.passed).length}/{s.criteria.length} criteria passed</div>
                 </div>
-                <button className="btn btn-ghost btn-sm" onClick={() => { setResult(s); window.scrollTo({ top: 0, behavior: 'smooth' }) }}>View</button>
+                <button className="btn btn-ghost btn-sm" onClick={() => { setResult(s); toTop() }}>View</button>
                 <div className={`score-pill ${s.passed ? 'ok' : 'bad'}`}>{s.score}/100</div>
               </div>
             ))}
@@ -421,9 +436,27 @@ export default function ProjectPage() {
     </>
   )
 
+  // One element tree for every view (normal, side by side, stacked, full screen), so switching never resets the editor,
+  // its output or a running app: the brief is the left pane and your work the right one; stacked, the work comes first.
+  const split = full || (splitable && layout === 'split')
+  const kind = data.notebook ? 'Notebook lab' : data.web ? 'Skills test' : 'Project'
   return (
-    <Page className={splitable ? 'proj-page' : ''}>
-      <Crumbs items={[{ label: data.topic.title, to: `/learn/${topic}` }, { label: `Module ${data.module.index}`, to: base }, { label: data.notebook ? 'Notebook' : data.web ? 'Skills test' : 'Project' }]} />
+    <Page className={`${splitable || full ? 'proj-page' : ''} ${full ? 'proj-full' : ''}`}>
+      {full && (
+        <header className="proj-ws-bar" style={{ '--mc': data.module.color }}>
+          <span className="proj-ws-kind"><FlaskConical size={14} /> {kind}</span>
+          <h1 className="proj-ws-title" title={data.summary}>{data.title}</h1>
+          <span className="grow" />
+          <span className="proj-ws-meta muted small">
+            <span><ListChecks size={14} /> {data.criteria.length} criteria</span>
+            <span><Trophy size={14} /> pass {data.pass_mark}/100</span>
+            {st.best_score != null && <span className={`score-pill ${st.passed ? 'ok' : 'bad'}`} title="Your best score">best {st.best_score}</span>}
+          </span>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setFull(false)} title="Back to the normal page"><Minimize2 size={14} /> Exit full screen</button>
+        </header>
+      )}
+      {!full && <Crumbs items={[{ label: data.topic.title, to: `/learn/${topic}` }, { label: `Module ${data.module.index}`, to: base }, { label: data.notebook ? 'Notebook' : data.web ? 'Skills test' : 'Project' }]} />}
+      {!full && (
       <section className="project-hero card" style={{ '--mc': data.module.color }}>
         <div className="module-hero-glow" />
         <div className="module-icon"><FlaskConical size={34} /></div>
@@ -438,38 +471,25 @@ export default function ProjectPage() {
           </div>
         </div>
         {st.best_score != null && <ProgressRing percent={st.best_score} size={110} stroke={10} color={st.passed ? 'var(--ok)' : 'var(--bad)'} label={st.best_score} sub="best" />}
+        <div className="proj-hero-actions">{fullButton}</div>
       </section>
+      )}
 
-      {!st.unlocked ? (
-        <>
-          {lockedCard}
-          {info}
-        </>
-      ) : !splitable ? (
-        <>
-          {work}
-          {info}
-        </>
-      ) : (
-        <div className="proj-work">
+      <div className="proj-work">
+        {!full && splitable && (
           <div className="row center-v proj-layout-bar">
             <span className="muted small grow">{layout === 'split' ? 'The brief on the left, your code on the right — drag the divider to resize.' : 'The brief and rubric are below your code.'}</span>
             <div className="seg" role="group" aria-label="Layout">
               <button type="button" className={layout === 'split' ? 'on' : ''} aria-pressed={layout === 'split'} onClick={() => chooseLayout('split')}><Columns2 size={14} /> Side by side</button>
               <button type="button" className={layout === 'stacked' ? 'on' : ''} aria-pressed={layout === 'stacked'} onClick={() => chooseLayout('stacked')}><Rows2 size={14} /> Stacked</button>
             </div>
+            {fullButton}
           </div>
-          {layout === 'split' ? (
-            <SplitPane id="project" initial={0.4} min={0.25} max={0.65} stackBelow={900} label="Resize the brief and the editor"
-              left={<div className="proj-side">{info}</div>} right={<div className="proj-main">{work}</div>} />
-          ) : (
-            <>
-              {work}
-              {info}
-            </>
-          )}
-        </div>
-      )}
+        )}
+        <SplitPane id="project" className="proj-split" stack={!split} initial={0.4} min={0.22} max={0.65} stackBelow={full ? 700 : 900} label="Resize the brief and the editor"
+          left={<div className="proj-side">{info}</div>}
+          right={<div className="proj-main" ref={mainRef}>{st.unlocked ? work : lockedCard}</div>} />
+      </div>
     </Page>
   )
 }

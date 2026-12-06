@@ -2,7 +2,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { fullPythonData } from './pythonData.testutil.mjs'
-import { docstringAt, jsDefinition, pythonDefinition } from './hoverDocs.js'
+import { docstringAt, jsDefinition, pythonClassInit, pythonDefinition, pythonHover } from './hoverDocs.js'
+import { keywordOptions, keywordTarget } from './pythonComplete.js'
 import { pythonLookup } from './pythonDocs.js'
 
 const data = fullPythonData()
@@ -51,4 +52,98 @@ test('big doc files are sharded: a hover fetches only the shard that has the nam
   assert.match(await fullDoc('pandas.DataFrame', 'merge'), /Merge DataFrame/)
   assert.ok((await fullSignature('pandas.DataFrame', 'merge')).length > 72)        // long signatures stay in the index
   assert.match(await fullDoc('math', 'sqrt') ?? 'whole in its first line', /./)    // small files are unchanged
+})
+
+// ---------------------------------------------------------------- calling your own class
+const TASKS = `from datetime import date, datetime
+from enum import Enum
+from pydantic import BaseModel, Field, field_validator
+
+class Priority(str, Enum):
+    low = "low"
+
+class TaskCreate(BaseModel):
+    title: str = Field(min_length=3, max_length=100)
+    description: str | None = Field(default=None, max_length=500)
+    priority: Priority = Field(default=Priority.low)
+    due_date: date | None
+    tags: list[str] = Field(max_length=5)
+
+    @field_validator("title")
+    @classmethod
+    def title_no_space(cls, v: str) -> str:
+        v = v.strip()
+        return v
+
+class Task(TaskCreate):
+    id: int
+    completed: bool = Field(default=False)
+    created_at: datetime
+
+class TaskUpdate(BaseModel):
+    """Only the fields to change."""
+    title: str | None = Field(default=None, min_length=3, max_length=100)
+    tags: list[str] = Field(max_length=5, default=[])
+    completed: bool | None = Field(default=None)
+`
+
+test('a pydantic model takes its fields by keyword — its parents\' first, with types and defaults', () => {
+  assert.deepEqual(pythonClassInit(TASKS, 'Task'), {
+    sig: '(*, title: str, description: str | None = None, priority: Priority = Priority.low, due_date: date | None, tags: list[str], id: int, completed: bool = False, created_at: datetime)',
+    method: false, kind: 'pydantic model', doc: '',
+  })
+  assert.equal(pythonClassInit(TASKS, 'TaskUpdate').sig, '(*, title: str | None = None, tags: list[str] = [], completed: bool | None = None)')
+  assert.equal(pythonClassInit(TASKS, 'Priority'), null)                       // an enum isn't called with fields
+  // hover: what calling it takes, and its docstring — or what it is when it has none
+  const at = (code, word) => code.lastIndexOf(word) + 1
+  const code = `${TASKS}\nt = Task(`
+  const card = pythonHover(code, at(code, 'Task('), data)
+  assert.equal(card.code, `class Task${pythonClassInit(TASKS, 'Task').sig}`)
+  assert.equal(card.doc, 'A pydantic model — inherits from TaskCreate.')
+  const upd = `${TASKS}\nTaskUpdate(`
+  assert.equal(pythonHover(upd, at(upd, 'TaskUpdate('), data).doc, 'Only the fields to change.')
+  // keyword suggestions: each field with its type and default
+  const opts = keywordOptions(keywordTarget(code + 'ti', code.length + 2, data))
+  assert.deepEqual(opts.slice(0, 3).map((o) => [o.label, o.detail]), [['title=', 'str'], ['description=', 'str | None = None'], ['priority=', 'Priority = Priority.low']])
+  assert.equal(opts.length, 8)
+})
+
+test('dataclasses, SQLModel, aliases, docstrings, several lines, __init__, and a model from another file', () => {
+  const dc = `from dataclasses import dataclass, field
+
+@dataclass
+class Point:
+    """A point.
+
+    x: not a field — this is the docstring
+    """
+    x: float
+    y: float = 0.0
+    tags: list[str] = field(default_factory=list)
+    cache: dict = field(init=False, default_factory=dict)
+    _hidden: int = 0
+
+@dataclass(kw_only=True)
+class Point3(Point):
+    z: float = field(
+        default=1.0,
+        metadata={"unit": "m"},
+    )
+`
+  assert.deepEqual(pythonClassInit(dc, 'Point'), { sig: '(x: float, y: float = 0.0, tags: list[str] = list())', method: false, kind: 'dataclass', doc: 'A point.\n\nx: not a field — this is the docstring' })
+  assert.equal(pythonClassInit(dc, 'Point3').sig, '(*, x: float, y: float = 0.0, tags: list[str] = list(), z: float = 1.0)')
+  const sql = 'from sqlmodel import SQLModel, Field\n\nclass Hero(SQLModel, table=True):\n    id: int | None = Field(default=None, primary_key=True)\n    name: str = Field(index=True)\n    secret: str = Field(alias="secretName")\n    model_config = {"x": 1}\n'
+  assert.deepEqual(pythonClassInit(sql, 'Hero'), { sig: '(*, id: int | None = None, name: str, secretName: str)', method: false, kind: 'SQLModel model', doc: '' })
+  const own = 'class Person:\n    """Someone."""\n    name: str\n\n    def __init__(self, name: str, age: int = 0):\n        self.name = name\n\nclass Child(Person):\n    pass\n'
+  assert.deepEqual(pythonClassInit(own, 'Person'), { sig: '(self, name: str, age: int = 0)', method: true, kind: null, doc: 'Someone.' })
+  assert.equal(pythonClassInit(own, 'Child').sig, '(self, name: str, age: int = 0)')       // a parent's __init__
+  assert.equal(pythonHover(own + 'Person(', own.length + 2, data).code, 'class Person(name: str, age: int = 0)')
+  assert.equal(pythonClassInit('class Plain:\n    x = 1\n', 'Plain'), null)
+  // a model in another file of the project (from app.schemas import Task)
+  const files = [{ name: 'app/schemas.py', content: TASKS }]
+  const main = 'from app.schemas import Task\n\nTask('
+  const card = pythonHover(main, main.lastIndexOf('Task(') + 1, data, files)
+  assert.equal(card.code, `class Task${pythonClassInit(TASKS, 'Task').sig}`)
+  assert.equal(card.where, 'app/schemas.py')
+  assert.equal(pythonClassInit(main, 'Task', files).sig, pythonClassInit(TASKS, 'Task').sig)
 })

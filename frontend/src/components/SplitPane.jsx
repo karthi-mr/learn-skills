@@ -1,12 +1,12 @@
 // Two panes side by side with a draggable divider (mouse, touch, or arrow keys when the divider has focus;
-// double-click resets). The split is remembered per `id`. Narrower than `stackBelow` px, the panes stack instead.
+// double-click resets). The split is remembered per `id`. Narrower than `stackBelow` px, or with `stack`, the panes stack instead.
 import { useEffect, useRef, useState } from 'react'
 
 const read = (id, initial) => {
   try { const v = Number(localStorage.getItem(`skillforge.split.${id}`)); return v > 0 && v < 1 ? v : initial } catch { return initial }
 }
 
-export default function SplitPane({ id, left, right, initial = 0.5, min = 0.25, max = 0.75, stackBelow = 760, className = '', label = 'Resize the panes' }) {
+export default function SplitPane({ id, left, right, initial = 0.5, min = 0.25, max = 0.75, stackBelow = 760, stack = false, className = '', label = 'Resize the panes' }) {
   const box = useRef(null)
   const [ratio, setRatio] = useState(() => read(id, initial))
   const [width, setWidth] = useState(0)
@@ -43,7 +43,7 @@ export default function SplitPane({ id, left, right, initial = 0.5, min = 0.25, 
     else if (e.key === 'End') { e.preventDefault(); setRatio(max) }
   }
 
-  const stacked = width > 0 && width < stackBelow
+  const stacked = stack || (width > 0 && width < stackBelow)
   return (
     <div ref={box} className={`split ${stacked ? 'stacked' : ''} ${className}`}
       style={stacked ? undefined : { gridTemplateColumns: `minmax(0, ${ratio}fr) 12px minmax(0, ${1 - ratio}fr)` }}>

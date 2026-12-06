@@ -439,7 +439,7 @@ _DROP_REQUEST = {"host", "connection", "content-length", "accept-encoding", "x-f
 _DROP_RESPONSE = {"content-length", "content-encoding", "transfer-encoding", "connection", "keep-alive",
                   "access-control-allow-origin", "access-control-allow-credentials"}
 # The app's pages run in a sandbox: an opaque origin, so its scripts can't read this site's storage or act as the
-# learner. Scripts, forms and popups work (Swagger UI and ReDoc load from their CDN).
+# learner. Scripts, forms and popups work (Scalar, Swagger UI and ReDoc load from their CDN).
 _APP_CSP = ("sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals "
             "allow-downloads; frame-ancestors 'self'")
 _APP_HEADERS = {"Content-Security-Policy": _APP_CSP, "X-Content-Type-Options": "nosniff",
@@ -477,7 +477,7 @@ async def project_app_proxy(token: str, path: str, request: Request) -> Response
     if live_apps.get(token) is None:
         return _app_page(404, "This app isn't running",
                          "It stops after 15 idle minutes, or when you start another project's app. Go back to the "
-                         "project and press <b>Open app</b> to start it again, then refresh this tab.")
+                         "project and press <b>Run</b> to start it again, then refresh this tab.")
     prefix = APP_PREFIX + token
     raw = request.scope.get("raw_path", b"").decode("latin-1") or request.url.path
     query = request.scope.get("query_string", b"").decode("latin-1")
@@ -490,11 +490,11 @@ async def project_app_proxy(token: str, path: str, request: Request) -> Response
     }
     reply = await run_in_threadpool(live_apps.forward, token, msg)
     if reply is None:
-        return _app_page(502, "Your app stopped", "Press <b>Open app</b> on the project page to start it again.")
+        return _app_page(502, "Your app stopped", "Press <b>Run</b> on the project page to start it again.")
     if reply.get("timeout"):
         return _app_page(504, "Your app took too long to answer",
                          "It didn't reply within 20 seconds, so it was stopped — is there an infinite loop or a "
-                         "blocking call? Fix it, press <b>Open app</b> again and refresh this tab.")
+                         "blocking call? Fix it, press <b>Run</b> again and refresh this tab.")
     resp = Response(content=base64.b64decode(reply.get("body") or ""), status_code=int(reply.get("status", 500)))
     for k, v in reply.get("headers", []):
         lk = k.lower()

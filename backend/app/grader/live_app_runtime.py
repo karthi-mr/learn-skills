@@ -63,8 +63,8 @@ def error_page(title, detail):
             "<body style='font:15px system-ui;margin:2rem;max-width:960px'>"
             f"<h2 style='color:#b42318'>{html.escape(title)}</h2>"
             f"<pre style='background:#f6f6f6;padding:1rem;overflow:auto;font-size:13px'>{html.escape(detail)}</pre>"
-            "<p style='color:#666'>Fix the code in the project editor, then press <b>Open app</b> again "
-            "(or <b>Restart app</b>) and refresh this tab.</p>")
+            "<p style='color:#666'>Fix the code in the editor, then press <b>Restart</b> there and refresh this "
+            "tab.</p>")
     return {"status": 500, "headers": [["content-type", "text/html; charset=utf-8"]],
             "body": base64.b64encode(body.encode()).decode()}
 
@@ -82,6 +82,53 @@ except BaseException:                        # noqa: BLE001 — SystemExit etc. 
     send({"ready": True, "error": "".join(lines[-16:]), "log": log_tail()})
     sys.exit(0)
 
+# The app's pages are sandboxed with an opaque origin (no allow-same-origin), where reading localStorage throws —
+# Scalar reads it as it starts and would stop there. Give it storage that lasts as long as the tab.
+MEMORY_STORAGE = """<script>(function () {
+  function memory() {
+    var d = new Map()
+    return { get length() { return d.size }, key: function (i) { var k = Array.from(d.keys())[i]; return k === undefined ? null : k },
+      getItem: function (k) { k = String(k); return d.has(k) ? d.get(k) : null },
+      setItem: function (k, v) { d.set(String(k), String(v)) }, removeItem: function (k) { d.delete(String(k)) },
+      clear: function () { d.clear() } }
+  }
+  ['localStorage', 'sessionStorage'].forEach(function (name) {
+    try { window[name] } catch (e) { try { Object.defineProperty(window, name, { value: memory(), configurable: true }) } catch (e2) {} }
+  })
+})()</script>
+"""
+
+
+def add_scalar():
+    """Serve a Scalar API reference for a FastAPI app — at /scalar, or /_docs/scalar when the app has a /scalar of its
+    own. It reads the spec under this app's URL prefix (scalar_fastapi's add_scalar_reference() would ask for
+    /openapi.json at the site's root). Telemetry off, no request proxy ("Send" goes straight from the browser to the
+    app) and none of scalar.com's services, so the learner's API spec never leaves the platform. → its path, or None (a Starlette app, openapi_url=None, the package missing)."""
+    spec = getattr(app, "openapi_url", None)
+    if type(app).__name__ != "FastAPI" or not spec:
+        return None
+    try:
+        from scalar_fastapi import AgentScalarConfig, get_scalar_api_reference
+    except ImportError:
+        return None
+    taken = {getattr(r, "path", None) for r in app.router.routes}
+    path = "/scalar" if "/scalar" not in taken else "/_docs/scalar"
+    if path in taken:
+        return None
+    page = get_scalar_api_reference(openapi_url=PREFIX.rstrip("/") + spec, title=f"{app.title} — API reference",
+                                    telemetry=False, scalar_proxy_url="", hide_client_button=True,
+                                    # no scalar.com services (Ask AI, Share, Generate SDK, Deploy): the spec stays here
+                                    show_developer_tools="never", agent=AgentScalarConfig(disabled=True), integration=None)
+    from fastapi.responses import HTMLResponse
+    page = HTMLResponse(page.body.decode().replace("<script", MEMORY_STORAGE + "<script", 1))
+
+    def scalar():
+        return page
+
+    app.add_api_route(path, scalar, methods=["GET"], include_in_schema=False)
+    return path
+
+
 def list_routes():
     """[{path, methods}] — from the OpenAPI schema (it sees routes added with include_router at any depth), else
     from app.routes (a Starlette app)."""
@@ -98,8 +145,11 @@ def list_routes():
     return out
 
 
+scalar_path = None
+with contextlib.suppress(Exception):
+    scalar_path = add_scalar()
 routes = list_routes()
-send({"ready": True, "error": None, "log": log_tail(), "routes": routes[:200],
+send({"ready": True, "error": None, "log": log_tail(), "routes": routes[:200], "scalar": scalar_path,
       "docs": getattr(app, "docs_url", None), "redoc": getattr(app, "redoc_url", None)})
 
 for line in _requests_in:

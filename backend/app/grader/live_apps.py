@@ -5,8 +5,9 @@ gives back a URL: /api/preview/app/<token>/. Every request to that URL is passed
 (no network socket in the sandbox), answered by the learner's app, and sent back to the browser. Variables, an
 in-memory "database" or a SQLite file survive between requests, like a real server, until the app is restarted.
 
-- The token is unguessable and stays the same for a learner's project, so a tab left open keeps working after
-  "Restart app" (refresh it to see the new code).
+- The token is unguessable and always the same for a learner's project — an HMAC of (learner, project) with the
+  server's secret, so it survives a server restart or redeploy too: a tab left open works again after "Run" /
+  "Restart" (refresh it to see the new code), with no need to press "Open app" for a new one.
 - One app per learner (opening another project's app stops the previous one) and a cap across all learners; apps
   close after some idle minutes and always within an hour.
 - A request that takes too long kills the process; the next "Open app" starts it again.
@@ -14,6 +15,9 @@ in-memory "database" or a SQLite file survive between requests, like a real serv
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import json
 import os
 import queue
@@ -138,7 +142,6 @@ class LiveApp:
 class LiveAppManager:
     def __init__(self) -> None:
         self.apps: dict[str, LiveApp] = {}              # token → app
-        self.tokens: dict[tuple[int, str], str] = {}     # (user id, "topic/module") → token, kept across restarts
         self.lock = threading.Lock()
         self._reaper: threading.Thread | None = None
 
@@ -162,9 +165,11 @@ class LiveAppManager:
             a.close()
         return len(gone)
 
-    def token_for(self, user_id: int, project: str) -> str:
-        with self.lock:
-            return self.tokens.setdefault((user_id, project), secrets.token_urlsafe(18))
+    @staticmethod
+    def token_for(user_id: int, project: str) -> str:
+        """(learner, "topic/module") → the app's URL token: the same every time, even after a server restart."""
+        digest = hmac.new(f"live-app:{settings.jwt_secret}".encode(), f"{user_id}:{project}".encode(), hashlib.sha256).digest()
+        return base64.urlsafe_b64encode(digest[:18]).decode()
 
     def start(self, user_id: int, project: str, entrypoint: str, files: dict[str, str]) -> dict[str, Any]:
         """(Re)start a learner's app with these files → {url, error, log, routes, docs}."""
@@ -195,12 +200,12 @@ class LiveAppManager:
             self.apps[token] = app
         self._start_reaper()
         return {"running": True, "url": app.prefix + "/", "error": None, "log": info.get("log", ""),
-                "routes": info.get("routes", []), "docs": info.get("docs"), "redoc": info.get("redoc")}
+                "routes": info.get("routes", []), "docs": info.get("docs"), "redoc": info.get("redoc"), "scalar": info.get("scalar")}
 
     def status(self, user_id: int, project: str) -> dict[str, Any]:
+        token = self.token_for(user_id, project)
         with self.lock:
-            token = self.tokens.get((user_id, project))
-            app = self.apps.get(token) if token else None
+            app = self.apps.get(token)
         if not app or not app.alive:
             return {"running": False}
         log = ""
@@ -209,12 +214,12 @@ class LiveAppManager:
         except AppDead:
             return {"running": False}
         return {"running": True, "url": app.prefix + "/", "log": log, "routes": app.info.get("routes", []),
-                "docs": app.info.get("docs"), "redoc": app.info.get("redoc")}
+                "docs": app.info.get("docs"), "redoc": app.info.get("redoc"), "scalar": app.info.get("scalar")}
 
     def stop(self, user_id: int, project: str) -> bool:
+        token = self.token_for(user_id, project)
         with self.lock:
-            token = self.tokens.get((user_id, project))
-            app = self.apps.pop(token, None) if token else None
+            app = self.apps.pop(token, None)
         if app:
             app.close()
         return app is not None

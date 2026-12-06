@@ -168,7 +168,7 @@ function docElement(d) {
 }
 const JS_GLOBAL_NAMES = Object.getOwnPropertyNames(globalThis).filter((n) => /^[A-Za-z_$][\w$]*$/.test(n) && n.length > 2)
 const pythonModules = makePythonCompletions(syntaxTree)   // import / np. / df. suggestions (data loads on first use)
-const pythonModulesWith = (info) => (info ? makePythonCompletions(syntaxTree, () => projectPythonModules(info().files, info().fileName)) : pythonModules)
+const pythonModulesWith = (info) => (info ? makePythonCompletions(syntaxTree, () => projectPythonModules(info().files, info().fileName), info) : pythonModules)
 // Python's own word/keyword suggestions, except where module suggestions apply (after `import`, `from … import`, `x.`):
 // there they'd only add noise — `map`/`max` after `import ma`, or the half-typed name itself.
 const beforeCursor = (ctx) => { const line = ctx.state.doc.lineAt(ctx.pos); return line.text.slice(0, ctx.pos - line.from) }

@@ -2,8 +2,8 @@
 // (new file / new folder, rename, drag onto a folder to move, delete) next to the editor, with a tab for each open
 // file. "Run" executes a single-file program, "Check my code" runs the real grader without saving (practice), "Paste
 // code" replaces a file with code from elsewhere, and "Submit for grading" saves a submission like an upload does.
-// Web-app projects (FastAPI) also get "Open app": the files run as a live server and open in a new browser tab at
-// their own URL — /docs (Swagger UI), /redoc and every route — with the app's printed output shown here. React
+// Web-app projects (FastAPI) also get "Run" (starts the app here) and "Open app": the files run as a live server and open in a new browser tab at
+// their own URL — /scalar (the API reference it opens at), /docs (Swagger UI), /redoc and every route — with the app's printed output shown here. React
 // projects (.jsx / .tsx) get "Preview": the files built and opened in a new tab.
 // Work in progress (files and empty folders) is kept in this browser.
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -91,7 +91,7 @@ export default function ProjectEditor({ data, topic, module, onSubmit, renderChe
   const paths = list.map((f) => f.name)
   const ext = extOf(active)
   const runner = RUNNERS[ext]
-  const canRun = !!runner && paths.length === 1
+  const canRun = !!runner && paths.length === 1 && !webApp            // a web app's Run starts its server (OpenAppButton)
   const setActiveCode = (code) => setFiles((f) => ({ ...f, [active]: code }))
 
   // the explorer: open, add, rename / move, delete — files and folders
@@ -188,7 +188,8 @@ export default function ProjectEditor({ data, topic, module, onSubmit, renderChe
             <FileTabs files={openFiles} mainName={main} active={active} onSelect={setActive} onClose={closeTab}
               explorerShown={showExplorer} onShowExplorer={() => setShowExplorer(true)} />
             <CodeEditor key={active} value={files[active] ?? ''} onChange={setActiveCode} lang={LANG[ext] || 'text'} tabSize={ext === 'py' ? 4 : 2}
-              minHeight={tall ? 560 : 380} label={`${active} code`} onRun={canRun ? doRun : doCheck} />
+              minHeight={tall ? 560 : 380} label={`${active} code`} onRun={webApp ? live.restart : canRun ? doRun : doCheck}
+              files={list} fileName={active} />
           </div>
         </div>
       </div>

@@ -9,7 +9,7 @@ import { completionStatus } from '@codemirror/autocomplete'
 import { activeParam, callAt, parseSignature } from '../lib/signatureHelp'
 import { paramDocBlocks } from '../lib/docstring'
 import { renderDoc, renderParamDoc, renderSignature } from './docView'
-import { jsHover, pythonDefinition } from '../lib/hoverDocs'
+import { jsHover, pythonClassInit } from '../lib/hoverDocs'
 import { loadDataFor as loadPythonData } from '../lib/pythonComplete'
 import { pythonLookup, withFullDoc } from '../lib/pythonDocs'
 import { packs } from './langPacks'
@@ -47,14 +47,6 @@ const inStringOrComment = (state, pos) => {
   return /String|Comment|Template/.test(node.name) && !/FormatString/.test(node.name)
 }
 
-// "class Person(Base)" → the signature of its __init__ (without self), when the class is in `code`
-function constructorOf(code, name) {
-  const at = code.search(new RegExp(`^\\s*class\\s+${name}\\b`, 'm'))
-  if (at < 0) return null
-  const m = /\n(\s+)def\s+__init__\s*\(([^)]*)\)/.exec(code.slice(at))
-  return m ? `${name}(${m[2]})` : `${name}()`
-}
-
 /** The call's signature → { label, doc, where, method } or null. `info()` gives files, the notebook's kernel help. */
 async function resolve(lang, code, call, info) {
   const { files = [], fileName, signature } = info() || {}
@@ -70,9 +62,10 @@ async function resolve(lang, code, call, info) {
     const data = await loadPythonData(code)
     let res = pythonLookup(code, call.calleeFrom, data, files)     // built-ins, modules, your defs, s.split, df.merge…
     if (res?.code?.startsWith('class ')) {
-      // your own class → its __init__ (self skipped); a library class (Counter, Path) → the signature in the data
-      const ctor = pythonDefinition(code, call.name) ? constructorOf(code, call.name) : null
-      res = ctor ? { ...res, code: ctor, method: true } : { ...res, code: res.code.replace(/^class\s+/, '') }
+      // your own class (this file or another one) → what calling it takes: its __init__ (self skipped), or a pydantic
+      // model's / dataclass's fields; a library class (Counter, Path) → the signature in the data
+      const init = pythonClassInit(code, call.name, files)
+      res = init ? { ...res, code: `${call.name}${init.sig}`, method: init.method } : { ...res, code: res.code.replace(/^class\s+/, '') }
     }
     if (res && parseSignature(res.code)) {
       res = await withFullDoc(res)                                     // the whole docstring, like VS Code

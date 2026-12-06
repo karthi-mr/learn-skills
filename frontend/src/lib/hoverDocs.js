@@ -116,10 +116,254 @@ export function pythonClassOf(code, name, pos = code.length) {
     return null
   }
   const n = name.replace(/\$/g, '')
-  const re = new RegExp(`^\\s*${n}\\s*(?::\\s*([A-Za-z_]\\w*)\\s*)?(?:=\\s*([A-Za-z_]\\w*)\\s*\\(|$)`, 'gm')
+  const before = code.slice(0, pos)
   let cls = null
-  for (const m of code.slice(0, pos).matchAll(re)) cls = m[1] || m[2] || cls
+  let at = -1
+  const re = new RegExp(`^\\s*${n}\\s*(?::\\s*([A-Za-z_]\\w*)\\s*)?(?:=\\s*([A-Za-z_]\\w*)\\s*\\(|$)`, 'gm')
+  for (const m of before.matchAll(re)) { cls = m[1] || m[2] || cls; at = m.index }
+  // an annotation anywhere on the line, a parameter's too: (filter: Annotated[FilterParams, Query()]) · t: Task | None = None
+  const ann = new RegExp(`(?:^|[(,])[ \\t]*${n}[ \\t]*:[ \\t]*`, 'gm')
+  for (const m of before.matchAll(ann)) {
+    if (m.index < at) continue
+    let depth = 0
+    let end = m.index + m[0].length
+    for (; end < before.length; end++) {
+      const c = before[end]
+      if ('([{'.includes(c)) depth++
+      else if (')]}'.includes(c)) { if (depth === 0) break; depth-- }
+      else if ((c === ',' || c === '=' || c === '\n') && depth === 0) break
+    }
+    const t = plainAnnotation(before.slice(m.index + m[0].length, end))
+    if (/^[A-Za-z_]\w*$/.test(t)) cls = t
+  }
   return cls && /^[A-Z]/.test(cls) || (cls && pythonDefinition(code, cls)?.code.startsWith('class ')) ? cls : null
+}
+
+// ---------------------------------------------------------------- what calling your own class takes
+// pydantic models (BaseModel, SQLModel, BaseSettings), dataclasses, TypedDict and NamedTuple get their __init__ from
+// their fields, like Pylance shows it: the parents' fields first (a field redefined keeps its place), then the class's
+// own; `Field(default=…)`, `Field(None)`, `default_factory=list` give defaults, `Field(...)` / no value is required.
+const MODEL_BASES = /^(?:BaseModel|SQLModel|BaseSettings|RootModel|GenericModel|TypedDict|NamedTuple)$/
+const KEYWORD_ONLY = /^(?:BaseModel|SQLModel|BaseSettings|RootModel|GenericModel|TypedDict)$/
+const TRIPLE = /("""|''')/
+
+// split "a, b=(1, 2), c" at top-level commas
+function splitArgs(text) {
+  const out = []
+  let depth = 0
+  let cur = ''
+  let q = null
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (q) { cur += c; if (c === '\\') cur += text[++i] ?? ''; else if (c === q) q = null; continue }
+    if (c === '"' || c === "'") { q = c; cur += c; continue }
+    if ('([{'.includes(c)) depth++
+    else if (')]}'.includes(c)) depth--
+    if (c === ',' && depth === 0) { out.push(cur.trim()); cur = '' } else cur += c
+  }
+  if (cur.trim()) out.push(cur.trim())
+  return out
+}
+// the index of the top-level `=` of an assignment ("x: int = 3"): not `==`, `<=`, or one inside brackets / strings
+function assignAt(text) {
+  let depth = 0
+  let q = null
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (q) { if (c === '\\') i++; else if (c === q) q = null; continue }
+    if (c === '"' || c === "'") q = c
+    else if ('([{'.includes(c)) depth++
+    else if (')]}'.includes(c)) depth--
+    else if (c === '=' && depth === 0 && text[i + 1] !== '=' && !'=!<>'.includes(text[i - 1])) return i
+  }
+  return -1
+}
+const shorten = (v) => (v.length > 40 ? `${v.slice(0, 37)}…` : v)
+
+// "Field(default=None, max_length=500)" → { default: 'None' } · "Field(max_length=5)" → required · field(init=False) → skip
+function fieldValue(value) {
+  const v = value.trim()
+  const call = /^(?:[\w.]*\.)?(Field|field|PrivateAttr)\s*\(([\s\S]*)\)$/.exec(v)
+  if (!call) return { default: shorten(v) }
+  if (call[1] === 'PrivateAttr') return { skip: true }
+  const kw = {}
+  const pos = []
+  for (const a of splitArgs(call[2])) { const k = /^(\w+)\s*=(?!=)\s*([\s\S]+)$/.exec(a); if (k) kw[k[1]] = k[2].trim(); else pos.push(a) }
+  if (kw.init === 'False') return { skip: true }
+  const out = { alias: kw.alias ? kw.alias.replace(/^['"]|['"]$/g, '') : null }
+  const def = kw.default ?? (call[1] === 'Field' ? pos[0] : undefined)
+  if (def !== undefined && !['...', 'Ellipsis', 'PydanticUndefined'].includes(def)) return { ...out, default: shorten(def) }
+  if (kw.default_factory) return { ...out, default: /^[\w.]+$/.test(kw.default_factory) ? `${kw.default_factory}()` : '…' }
+  return out
+}
+
+/** A class in `code`, or else in one of `files`: { src, lines, at, indent } or null */
+function findClass(code, name, files = []) {
+  const re = new RegExp(`^([ \\t]*)class\\s+${name}\\b`)
+  for (const src of [code, ...files.map((f) => f.content || '')]) {
+    const lines = src.split('\n')
+    const at = lines.findIndex((l) => re.test(l))
+    if (at >= 0) return { src, lines, at, indent: re.exec(lines[at])[1].length }
+  }
+  return null
+}
+
+// a class's bases, decorators, docstring, fields and whether it has an __init__ of its own
+function classParts(found) {
+  const { lines, at, indent } = found
+  let header = lines[at].trim()
+  let j = at
+  while (!/:\s*(#.*)?$/.test(header) && j + 1 < lines.length && j - at < 8) { j++; header += ' ' + lines[j].trim() }
+  const inner = /^class\s+\w+\s*(?:\[[^\]]*\])?\s*\(([\s\S]*)\)\s*:/.exec(header)?.[1] || ''
+  const bases = splitArgs(inner).filter((b) => !/^\w+\s*=/.test(b))           // not table=True, metaclass=…
+  const decorators = []
+  for (let i = at - 1; i >= 0 && /^\s*@/.test(lines[i]); i--) decorators.push(lines[i].trim())
+  const fields = []
+  let hasInit = false
+  let level = null
+  let inDoc = null                                         // inside a triple-quoted string (a docstring)
+  for (let i = j + 1; i < lines.length; i++) {
+    const t = lines[i]
+    if (inDoc) { if (t.split(inDoc).length % 2 === 0) inDoc = null; continue }
+    if (!t.trim() || /^\s*#/.test(t)) continue
+    const ind = /^\s*/.exec(t)[0].length
+    if (ind <= indent) break                               // the class ended
+    if (level == null) level = ind
+    const quote = TRIPLE.exec(t)?.[1]
+    if (quote && t.split(quote).length % 2 === 0) { inDoc = quote; continue }
+    if (ind !== level) continue
+    if (/^\s*(?:async\s+)?def\s+__init__\s*\(/.test(t)) hasInit = true
+    const m = /^\s*([A-Za-z_]\w*)\s*:(?!=)\s*(.*)$/.exec(t)
+    if (!m) continue
+    let rest = m[2]
+    let depth = (rest.match(/[([{]/g) || []).length - (rest.match(/[)\]}]/g) || []).length
+    for (let k = i + 1; depth > 0 && k < lines.length && k - i < 30; k++) {      // a value over several lines
+      rest += ' ' + lines[k].trim()
+      depth += (lines[k].match(/[([{]/g) || []).length - (lines[k].match(/[)\]}]/g) || []).length
+      i = k
+    }
+    rest = rest.replace(/\s+#.*$/, '').trim()
+    const eq = assignAt(rest)
+    const annotation = (eq < 0 ? rest : rest.slice(0, eq)).trim()
+    if (m[1].startsWith('_') || m[1] === 'model_config' || /^(?:typing\.)?ClassVar\b/.test(annotation)) continue
+    const val = eq < 0 ? {} : fieldValue(rest.slice(eq + 1))
+    let k = i + 1                                          // a docstring right below a field documents it
+    while (k < lines.length && !lines[k].trim()) k++
+    const doc = /^\s*[rRuU]?("|')/.test(lines[k] || '') && /^\s*/.exec(lines[k])[0].length === level ? docstringAt(lines, k) : ''
+    if (!val.skip) fields.push({ name: val.alias || m[1], field: m[1], annotation, default: val.default ?? null, value: eq < 0 ? '' : rest.slice(eq + 1).trim(), doc })
+  }
+  return { bases, decorators, fields, hasInit, doc: docstringAt(lines, j + 1) }
+}
+
+const mergeFields = (into, more) => {
+  for (const f of more) { const k = into.findIndex((x) => x.name === f.name); if (k >= 0) into[k] = f; else into.push(f) }
+}
+
+/** What calling your class takes, from its code and the code of the classes it inherits from (this file, or `files`):
+ * → { sig: '(*, title: str, done: bool = False)', method: false, kind: 'pydantic model', doc } for a model / dataclass,
+ *   { sig: '(self, name: str)', method: true, kind: null, doc } for a class with an __init__ (its own or a parent's),
+ *   or null (a plain class, or a class that isn't in the code). */
+export function pythonClassInit(code, name, files = []) {
+  const seen = new Set()
+  const walk = (cls, home) => {                             // → { fields, model, keywordOnly, init, doc }
+    if (seen.has(cls)) return null
+    seen.add(cls)
+    const found = (home && findClass(home, cls)) || findClass(code, cls, files)
+    if (!found) return null
+    const parts = classParts(found)
+    const dc = parts.decorators.find((d) => /^@(?:[\w.]*\.)?dataclass\b/.test(d))
+    let model = dc ? 'dataclass' : null
+    let keywordOnly = dc ? /kw_only\s*=\s*True/.test(dc) : false
+    let init = null
+    let doc = parts.doc
+    const fields = []
+    for (const b of [...parts.bases].reverse()) {           // the parents' fields come first
+      const last = b.split('.').pop().replace(/\[.*$/, '')
+      if (MODEL_BASES.test(last)) {
+        model ||= { TypedDict: 'TypedDict', NamedTuple: 'NamedTuple', SQLModel: 'SQLModel model' }[last] || 'pydantic model'
+        keywordOnly ||= KEYWORD_ONLY.test(last)
+        continue
+      }
+      const parent = walk(last, found.src)
+      if (!parent) continue
+      model ||= parent.model
+      keywordOnly ||= parent.keywordOnly
+      init ||= parent.init
+      doc ||= parent.doc
+      mergeFields(fields, parent.fields)
+    }
+    mergeFields(fields, parts.fields)
+    if (parts.hasInit) init = { src: found.src, cls }
+    return { fields, model, keywordOnly, init, doc }
+  }
+  const info = walk(name, null)
+  if (!info) return null
+  if (info.init && (!info.model || info.init.cls === name)) {   // an __init__ of its own (or a plain parent's) wins
+    const m = pythonMember(info.init.src, info.init.cls, '__init__')
+    if (m) return { sig: m.code.replace(/^.*?\(/, '('), method: true, kind: null, doc: info.doc }
+  }
+  if (!info.model) return null
+  const params = info.fields.map((f) => `${f.name}${f.annotation ? `: ${f.annotation}` : ''}${f.default != null ? ` = ${f.default}` : ''}`)
+  return { sig: `(${info.keywordOnly && params.length ? '*, ' : ''}${params.join(', ')})`, method: false, kind: info.model, doc: info.doc }
+}
+
+// the hover card of your class: "class Task(*, title: str, …)" — what calling it takes — and its docstring (or a
+// parent's); without one, what kind of class it is and what it inherits from
+function classCard(def, src, name, files) {
+  if (!def?.code.startsWith('class ')) return def
+  const init = pythonClassInit(src, name, files)
+  if (!init) return def
+  const sig = init.method ? init.sig.replace(/^\(\s*self\s*,?\s*/, '(') : init.sig
+  const bases = /^class\s+\w+\s*\((.*)\)\s*$/.exec(def.code)?.[1]
+  const note = [init.kind && `A ${init.kind}`, bases && `${init.kind ? 'inherits' : 'Inherits'} from ${bases}`].filter(Boolean).join(' — ')
+  return { ...def, code: `class ${name}${sig}`, doc: def.doc || init.doc || (note ? `${note}.` : '') }
+}
+
+/** The class an annotation names, unwrapped: "Annotated[FilterParams, Query()]" · "Optional[Task]" · "Task | None" ·
+ * "'Task'" → 'FilterParams' / 'Task' (or the text as it is when there's nothing to unwrap) */
+export function plainAnnotation(text) {
+  let a = (text || '').trim().replace(/^["']|["']$/g, '')
+  for (let i = 0; i < 4; i++) {
+    let m = /^(?:typing\.|typing_extensions\.)?Annotated\[([\s\S]+)\]$/.exec(a)
+    if (m) { a = splitArgs(m[1])[0] || a; continue }
+    m = /^(?:typing\.)?Optional\[([\s\S]+)\]$/.exec(a)
+    if (m) { a = m[1].trim(); continue }
+    m = /^(?:typing\.)?Union\[([\s\S]+)\]$/.exec(a)
+    if (m) { a = splitArgs(m[1]).find((x) => x !== 'None') || a; continue }
+    const parts = splitTop(a, '|')
+    if (parts.length > 1) { a = parts.find((x) => x !== 'None') || a; continue }
+    break
+  }
+  return a.replace(/^["']|["']$/g, '')
+}
+function splitTop(text, sep) {
+  const out = []
+  let depth = 0
+  let cur = ''
+  for (const ch of text) {
+    if ('([{'.includes(ch)) depth++
+    else if (')]}'.includes(ch)) depth--
+    if (ch === sep && depth === 0) { out.push(cur.trim()); cur = '' } else cur += ch
+  }
+  if (cur.trim()) out.push(cur.trim())
+  return out
+}
+
+/** A field of your class (or one it inherits): "limit: int = Field(default=20, le=100, ge=1)" → { code, doc } or null */
+export function pythonField(code, cls, name, files = []) {
+  const seen = new Set()
+  const walk = (c, home) => {
+    if (seen.has(c)) return null
+    seen.add(c)
+    const found = (home && findClass(home, c)) || findClass(code, c, files)
+    if (!found) return null
+    const parts = classParts(found)
+    const f = parts.fields.find((x) => x.field === name)
+    if (f) return { code: `${name}: ${f.annotation}${f.value ? ` = ${f.value}` : ''}`, doc: f.doc || '', where: c }
+    for (const b of parts.bases) { const hit = walk(b.split('.').pop().replace(/\[.*$/, ''), found.src); if (hit) return hit }
+    return null
+  }
+  return walk(cls, null)
 }
 
 const memberOf = (data, mod, name) => {
@@ -145,17 +389,17 @@ export function pythonHover(code, pos, data, files = []) {
     if (m) return { ...pyCard(w.name, mod, m), from: w.from, to: w.to }
     // module.function from another Playground file (import utils · utils.add)
     const file = resolvePythonModule(mod, files)
-    const def = file && pythonDefinition(file.content, w.name)
+    const def = file && classCard(pythonDefinition(file.content, w.name), file.content, w.name, files)
     return def ? { ...def, where: file.name, from: w.from, to: w.to } : null
   }
-  const own = pythonDefinition(code, w.name)
+  const own = classCard(pythonDefinition(code, w.name), code, w.name, files)
   if (own) return { ...own, from: w.from, to: w.to }
   if (from[w.name]) {
     const [mod, real] = from[w.name]
     const m = memberOf(data, mod, real)
     if (m) return { ...pyCard(real, mod, m), from: w.from, to: w.to }
     const file = resolvePythonModule(mod, files)
-    const def = file && pythonDefinition(file.content, real)
+    const def = file && classCard(pythonDefinition(file.content, real), file.content, real, files)
     if (def) return { ...def, where: file.name, from: w.from, to: w.to }
   }
   if (alias[w.name] && data?.modules?.[alias[w.name]]) return { code: `module ${alias[w.name]}`, doc: data.modules[alias[w.name]].doc || '', source: alias[w.name], name: '', from: w.from, to: w.to }

@@ -51,7 +51,7 @@ class TodoIn(BaseModel):
 
 @app.get("/")
 def home():
-    return {"message": "Press Open app, then try the routes at /docs"}
+    return {"message": "Press Run, then Open app and try the routes in the API reference"}
 
 
 @app.post("/todos", status_code=201)
@@ -155,7 +155,7 @@ function CodePlayground({ lang, onShareData }) {
 
   const code = files[0].content
   const extra = files.slice(1)
-  // Python code that builds a FastAPI app gets "Open app": it runs as a live server, opened in a new tab at /docs
+  // Python code that builds a FastAPI app gets "Open app": it runs as a live server, opened in a new tab at its API reference (/scalar)
   const filesRef = useRef(files)
   filesRef.current = files
   const appApi = useMemo(() => ({
@@ -314,7 +314,7 @@ function CodePlayground({ lang, onShareData }) {
       )}
     </>
   )
-  const runButton = <button className="btn btn-run" onClick={run} disabled={running}>{running ? <Loader2 size={16} className="spin" /> : <Play size={16} />} Run</button>
+  const runButton = webApp ? null : <button className="btn btn-run" onClick={run} disabled={running}>{running ? <Loader2 size={16} className="spin" /> : <Play size={16} />} Run</button>
   const fileNames = files.map((f) => f.name)
   const openFiles = openTabs.map((n) => files.find((f) => f.name === n)).filter(Boolean)
   const editors = (minHeight) => (
@@ -329,7 +329,7 @@ function CodePlayground({ lang, onShareData }) {
           explorerShown={showExplorer} onShowExplorer={() => setShowExplorer(true)} />
         {files.map((f) => (
           <div key={f.name} className="pg-file-editor" hidden={f.name !== active}>
-            <CodeEditor value={f.content} onChange={(v) => setFileContent(f.name, v)} lang={fileLang(lang === 'bash' ? 'bash' : lang, f.name)} tabSize={cfg.tab} onRun={run}
+            <CodeEditor value={f.content} onChange={(v) => setFileContent(f.name, v)} lang={fileLang(lang === 'bash' ? 'bash' : lang, f.name)} tabSize={cfg.tab} onRun={webApp ? live.restart : run}
               minHeight={minHeight} label={`${f.name} — ${cfg.label} code`} problems={problemsFor[f.name]} files={files} fileName={f.name} controller={ctrl(f.name)} onSave={saveNow} />
           </div>
         ))}

@@ -61,7 +61,7 @@ def test_module_names():
 
 def test_the_app_runs_with_docs_and_keeps_its_state(manager, client):
     r = manager.start(1, "fastapi/m1", "app/main.py", {"app/main.py": APP, "app/__init__.py": ""})
-    assert r["running"] and r["error"] is None and r["docs"] == "/docs"
+    assert r["running"] and r["error"] is None and r["docs"] == "/docs" and r["scalar"] == "/scalar"
     url = r["url"]
     assert url.startswith("/api/preview/app/") and url.endswith("/")
     assert {"path": "/items", "methods": ["POST"]} in r["routes"]
@@ -97,6 +97,13 @@ def test_restart_keeps_the_url_and_resets_the_state(manager, client):
     again = manager.start(1, "fastapi/m1", "main.py", {"main.py": APP})
     assert again["url"] == first["url"]                                            # an open tab keeps working
     assert client.get(again["url"] + "items/1").status_code == 404
+
+
+def test_the_url_survives_a_server_restart():
+    # a fresh manager (the server restarted or was redeployed) gives the same URL, so an open tab works again after Run
+    token = LiveAppManager().token_for(1, "fastapi/m1")
+    assert LiveAppManager().token_for(1, "fastapi/m1") == token and len(token) == 24
+    assert len({token, LiveAppManager.token_for(2, "fastapi/m1"), LiveAppManager.token_for(1, "fastapi/m2")}) == 3
 
 
 def test_one_app_per_learner_and_stop(manager, client):
@@ -195,3 +202,25 @@ def test_a_react_project_builds_for_a_preview():
     assert routed["ok"]
     broken = compile_react_project("app.jsx", {"app.jsx": "export default function App( { return }"})
     assert not broken["ok"] and broken["error"]
+
+
+def test_the_app_opens_at_a_scalar_api_reference(manager, client):
+    r = manager.start(1, "fastapi/m1", "main.py", {"main.py": APP})
+    url = r["url"]
+    page = client.get(url + "scalar")
+    assert page.status_code == 200 and "Scalar.createApiReference" in page.text
+    assert f'"{url}openapi.json"' in page.text                                     # the spec under the app's prefix
+    assert '"telemetry": false' in page.text and "proxyUrl" not in page.text        # no telemetry, no request proxy
+    assert '"showDeveloperTools": "never"' in page.text and "_integration" not in page.text   # no scalar.com services
+    assert page.text.index("Object.defineProperty(window, name") < page.text.index("cdn.jsdelivr.net")   # storage first
+    assert "/scalar" not in [x["path"] for x in r["routes"]]                         # not one of the learner's routes
+    assert "/scalar" not in client.get(url + "openapi.json").json()["paths"]
+
+
+def test_scalar_steps_aside_for_an_app_with_its_own_scalar_route(manager):
+    own = "from fastapi import FastAPI\napp = FastAPI()\n\n@app.get('/scalar')\ndef mine():\n    return {'mine': True}\n"
+    assert manager.start(1, "fastapi/m1", "main.py", {"main.py": own})["scalar"] == "/_docs/scalar"
+    no_docs = "from fastapi import FastAPI\napp = FastAPI(openapi_url=None)\n"
+    assert manager.start(1, "fastapi/m1", "main.py", {"main.py": no_docs})["scalar"] is None
+    starlette = "from starlette.applications import Starlette\napp = Starlette()\n"
+    assert manager.start(1, "fastapi/m1", "main.py", {"main.py": starlette})["scalar"] is None

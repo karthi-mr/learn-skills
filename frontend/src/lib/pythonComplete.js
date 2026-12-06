@@ -7,9 +7,12 @@
 // Pure functions of (code before the cursor, data) → testable in Node; the CodeMirror adapter is at the bottom.
 import { APP_VERSION } from '../version.js'
 import { callAt } from './signatureHelp.js'
-import { pythonDefinition, pythonMember } from './hoverDocs.js'
+import { pythonModuleOf } from './autoImport.js'
+import { plainAnnotation, pythonClassInit, pythonDefinition, pythonMember } from './hoverDocs.js'
 
 const KIND = { f: 'function', c: 'class', m: 'namespace', v: 'constant', p: 'property' }
+// pydantic v1 names BaseModel keeps for old code (model_dump, model_validate… replace them): listed after the rest
+const PYDANTIC_V1 = new Set(['construct', 'copy', 'dict', 'from_orm', 'json', 'parse_file', 'parse_obj', 'parse_raw', 'schema', 'schema_json', 'update_forward_refs', 'validate'])
 
 // What a call returns, for guessing variables' types: qualified function → class name in data.classes
 const RETURNS = {
@@ -144,10 +147,33 @@ export function userClasses(code) {
   return Object.fromEntries(Object.keys(classes).map((n) => [n, all(n)]))
 }
 
+// a def header written over several lines, joined into one ("def f(\n    a: int,\n    b: Task,\n):" → one line);
+// its own lines stay too, so nothing that matched before stops matching
+function logicalLines(lines) {
+  const out = []
+  const after = {}                                       // line index → the joined header, read after that line
+  for (let i = 0; i < lines.length; i++) {
+    out.push(lines[i])
+    if (after[i]) out.push(after[i])
+    if (!/^\s*(?:async\s+)?def\s+\w+\s*\(/.test(lines[i])) continue
+    let text = lines[i].replace(/#.*$/, '')
+    let depth = (text.match(/\(/g) || []).length - (text.match(/\)/g) || []).length
+    let j = i
+    while (depth > 0 && j + 1 < lines.length && j - i < 40) {
+      j++
+      const t = lines[j].replace(/#.*$/, '').trim()
+      text += ' ' + t
+      depth += (t.match(/\(/g) || []).length - (t.match(/\)/g) || []).length
+    }
+    if (j > i) after[j] = text.replace(/\(\s+/, '(').replace(/,\s*\)/, ')')
+  }
+  return out
+}
+
 export function analyse(code) {
   const own = userClasses(code)
   const userType = (text) => {                                  // Person(...) or a Person annotation → 'user:Person'
-    const n = text?.trim().replace(/^["']|["']$/g, '').match(/^([A-Za-z_]\w*)\s*(\(|$)/)
+    const n = plainAnnotation(text || '').match(/^([A-Za-z_]\w*)\s*(\(|$)/)
     return n && own[n[1]] ? `user:${n[1]}` : null
   }
   const names = {}                        // local name → qualified module/class/function name
@@ -166,11 +192,11 @@ export function analyse(code) {
     } else if ((m = line.match(/^\s*from\s+([\w.]+)\s+import\s+\(?(.+?)\)?\s*$/))) {
       for (const part of m[2].split(',')) {
         const p = part.trim().match(/^(\w+)(?:\s+as\s+(\w+))?$/)
-        if (p) names[p[2] || p[1]] = `${m[1]}.${p[1]}`
+        if (p && !own[p[2] || p[1]]) names[p[2] || p[1]] = `${m[1]}.${p[1]}`     // your class (this file or another one) wins
       }
     }
   }
-  for (const raw of lines) {
+  for (const raw of logicalLines(lines)) {
     const line = raw.replace(/#.*$/, '')
     let m
     if ((m = line.match(/^\s*(\w+)\s*,\s*(\w+)\s*=\s*(\w+)\.subplots\s*\(/)) && qualify(m[3], names) === 'matplotlib.pyplot') {
@@ -196,7 +222,7 @@ export function analyse(code) {
       continue
     }
     // name: Type   or   name: Type = value — the annotation wins over a guess from the value
-    if ((m = line.match(/^\s*(\w+)\s*:\s*([^=]+?)\s*(?:=\s*(.+))?$/)) && !NOT_NAMES.has(m[1]) && m[2].trim()) {
+    if ((m = line.replace(/,\s*$/, '').match(/^\s*(\w+)\s*:\s*([^=]+?)\s*(?:=\s*(.+))?$/)) && !NOT_NAMES.has(m[1]) && m[2].trim()) {   // a parameter on its own line ends in ','
       const t = typeOfAnnotation(m[2], names) || userType(m[2]) || (m[3] ? typeOfExpression(m[3].trim(), names, types) || userType(m[3]) : null)
       if (t) types[m[1]] = t
       continue
@@ -268,9 +294,12 @@ export function suggest(before, code, data, upto = code) {
   if (ctx.kind === 'attr-literal') return { options: fromMembers(data.classes.str || []), prefix: ctx.prefix, source: 'str' }
   const { names, types, classes } = analyse(code)
   const own = (cls) => {                                // your class's members, then a library base's (BaseModel → model_dump…)
-    const out = [...(classes[cls] || [])]
+    const out = (classes[cls] || []).map((o) => ({ ...o, boost: 1 }))       // yours first (completed, limit…)
     for (const q of libraryBases(code, names)[cls] || []) {
-      for (const o of fromMembers(data.classes[q] || [])) if (!out.some((x) => x.label === o.label)) out.push(o)
+      const v1 = /pydantic|sqlmodel/i.test(q)                         // pydantic's deprecated v1 methods (dict, json…) last
+      for (const o of fromMembers(data.classes[q] || [])) {
+        if (!out.some((x) => x.label === o.label)) out.push(v1 && PYDANTIC_V1.has(o.label) ? { ...o, boost: -1 } : o)
+      }
     }
     return out
   }
@@ -368,6 +397,8 @@ export function keywordTarget(code, pos, data) {
   if (!call.base && classes[call.name] && !names[call.name]) {   // TaskCreate(  → its fields (pydantic model, dataclass)
     const init = pythonMember(code, call.name, '__init__')
     if (init) return { ...base, sig: init.code.replace(/^.*?\(/, '(') }        // a class with its own __init__
+    const made = pythonClassInit(code, call.name)                              // a model / dataclass: its fields, typed
+    if (made?.sig && made.sig !== '()') return { ...base, sig: made.sig }
     if ((libraryBases(code, names)[call.name] || []).some((b) => /^enum\./.test(b))) return null   // Priority("high") — not by keyword
     const own = (classes[call.name] || []).filter((x) => x.type === 'property' && !/^model_config$/.test(x.label))
     return own.length ? { ...base, fields: own.map((x) => x.label), cls: call.name } : null
@@ -502,7 +533,54 @@ export async function loadDataFor(code) {
 
 // `syntaxTree` comes from @codemirror/language; passed in so this module stays loadable in Node tests.
 /** `extra()` → more modules in the same shape as the data's (the Playground's own files and packages). */
-export function makePythonCompletions(syntaxTree, extra = null) {
+/** Your classes from your other files: `from schemas import FilterParams` (or `from .models import Task as T`) →
+ * `code` with those classes (and the bases they take from the same file, and that file's imports) added at the end,
+ * so `filter.`, `FilterParams(` and the rest know their fields as if they were defined here. Nothing is added before
+ * the cursor, so positions stay as they are. `files` = [{ name, content }], `current` = this file's name. */
+export function withImportedClasses(code, files = [], current = null) {
+  if (!files?.length) return code
+  const byModule = {}
+  for (const f of files) { const m = f && f.name !== current && pythonModuleOf(f.name); if (m) byModule[m] = String(f.content || '') }
+  const fileOf = (mod) => {
+    const bare = mod.replace(/^\.+/, '')
+    if (!bare) return null
+    const hit = Object.keys(byModule).find((m) => m === bare || m.endsWith(`.${bare}`))
+    return hit ? byModule[hit] : null
+  }
+  const added = []
+  const seen = new Set()
+  const take = (src, name, alias) => {                 // a top-level class block (decorators included), and its bases
+    const key = `${name}:${alias}`
+    if (seen.has(key) || seen.size > 40) return
+    seen.add(key)
+    const lines = src.split('\n')
+    const at = lines.findIndex((l) => new RegExp(`^class\\s+${name}\\b`).test(l))
+    if (at < 0) return
+    let from = at
+    while (from > 0 && /^@/.test(lines[from - 1])) from--
+    let to = at + 1
+    while (to < lines.length && (!lines[to].trim() || /^\s/.test(lines[to]))) to++
+    const block = lines.slice(from, to)
+    if (alias !== name) block[at - from] = block[at - from].replace(new RegExp(`^class\\s+${name}\\b`), `class ${alias}`)
+    const bases = /^class\s+\w+\s*\(([^)]*)\)/.exec(lines[at])?.[1] || ''
+    for (const b of bases.split(',').map((x) => x.trim().split('[')[0])) if (/^[A-Za-z_]\w*$/.test(b)) take(src, b, b)
+    added.push(block.join('\n'))
+  }
+  const imports = new Set()
+  for (const m of code.matchAll(/^[ \t]*from[ \t]+(\.*[\w.]*)[ \t]+import[ \t]+\(?([^)\n]*)/gm)) {
+    const src = fileOf(m[1])
+    if (!src) continue
+    for (const l of src.split('\n')) if (/^(from\s+\S+\s+)?import\s/.test(l)) imports.add(l)
+    for (const part of m[2].split(',')) {
+      const [name, alias] = part.trim().split(/\s+as\s+/)
+      if (/^[A-Za-z_]\w*$/.test(name || '')) take(src, name, alias || name)
+    }
+  }
+  if (!added.length) return code
+  return `${code}\n\n${[...imports].join('\n')}\n\n${added.join('\n\n')}\n`
+}
+
+export function makePythonCompletions(syntaxTree, extra = null, project = null) {
   return async function pythonModuleCompletions(context) {
     const line = context.state.doc.lineAt(context.pos)
     const before = line.text.slice(0, context.pos - line.from)
@@ -510,16 +588,18 @@ export function makePythonCompletions(syntaxTree, extra = null) {
     // never inside a string or a comment (the 'text'.method case is outside the quotes, so it still works)
     const node = syntaxTree(context.state).resolveInner(context.pos, -1)
     if (/String|Comment/.test(node.name) || /String|Comment/.test(node.parent?.name || '')) return null
-    if (!ctx) return keywords(context)
-    return complete(context, before, extra)
+    // your other files' classes this file imports (from schemas import FilterParams) count as if defined here
+    const { files, fileName } = project?.() || {}
+    const code = withImportedClasses(context.state.doc.toString(), files, fileName)
+    if (!ctx) return keywords(context, code)
+    return complete(context, before, extra, code)
   }
 }
 
 // keyword arguments of the call the cursor is in: as soon as you type a letter (or on Ctrl+Space right after `(` / `,`)
-async function keywords(context) {
+async function keywords(context, code = context.state.doc.toString()) {
   const word = context.matchBefore(/\w*/)
   if (!context.explicit && !word?.text) return null
-  const code = context.state.doc.toString()
   const data = await loadDataFor(code)
   const target = keywordTarget(code, context.pos, data)
   if (!target) return null
@@ -532,8 +612,7 @@ async function keywords(context) {
   return options.length ? { from: context.pos - target.prefix.length, options, validFor: /^\w*$/ } : null
 }
 
-async function complete(context, before, extra) {
-  const code = context.state.doc.toString()
+async function complete(context, before, extra, code = context.state.doc.toString()) {
   const base = await loadDataFor(code)
   const more = extra ? extra() : null
   const data = more && Object.keys(more).length ? { ...base, modules: { ...more, ...base.modules } } : base

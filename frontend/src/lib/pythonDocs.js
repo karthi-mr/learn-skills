@@ -4,7 +4,7 @@
 // module (numpy, scipy.stats…) is split by scripts/shard_python_docs.py: its file is a small index (the long
 // signatures and the shard count) and each docstring is in <module>~<k>.json, k from a hash of its name — so a hover
 // downloads a few KB, not the whole module's docs.
-import { pythonClassOf, pythonDefinition, pythonHover, pythonMember, wordAt } from './hoverDocs.js'
+import { pythonClassOf, pythonDefinition, pythonField, pythonHover, pythonMember, wordAt } from './hoverDocs.js'
 import { suggest } from './pythonComplete.js'
 import { APP_VERSION } from '../version.js'
 
@@ -85,6 +85,8 @@ export function pythonLookup(code, pos, data, files = []) {
       const home = pythonDefinition(code, cls) ? { content: code, name: null } : files.find((f) => pythonDefinition(f.content || '', cls))
       const m = home && pythonMember(home.content, cls, w.name)
       if (m) return { code: m.code, doc: m.doc, where: home.name, name: w.name, method: !m.isStatic, from: w.from, to: w.to }
+      const f = home && pythonField(home.content, cls, w.name, files)                  // a field: filter.limit
+      if (f) return { code: f.code, doc: f.doc, where: f.where !== cls ? `${cls} (from ${f.where})` : cls, name: w.name, from: w.from, to: w.to }
     }
   }
   const line = code.lastIndexOf('\n', w.from - 1) + 1

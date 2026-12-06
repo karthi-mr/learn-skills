@@ -211,3 +211,81 @@ test('the data is split: a small core, and a package file fetched when code impo
   await loadPackages(['math'])
   assert.deepEqual(asked.filter((n) => n === 'math'), ['math'])                      // fetched once
 })
+
+test('a parameter typed with your model inside Annotated[…] / Optional[…] / | None gets its fields', async () => {
+  const { pythonLookup } = await import('./pythonDocs.js')
+  const models = `from typing import Annotated, Optional
+from fastapi import Depends, FastAPI, Query
+from pydantic import BaseModel, Field
+
+app = FastAPI()
+
+class Base(BaseModel):
+    limit: int = Field(default=20, le=100, ge=1)
+    """How many to return."""
+
+class FilterParams(Base):
+    completed: bool | None = Field(default=None)
+`
+  const fields = (code) => labels('    filter.', code).slice(0, 2).sort().reverse()          // its two fields come first
+  // a def header over several lines, as FastAPI code usually has it
+  const multi = `${models}\n@app.get("/tasks")\ndef fetch_all_tasks(\n    filter: Annotated[FilterParams, Query()],\n    page: int = 1,\n):\n    filter.`
+  assert.deepEqual(fields(multi), ['limit', 'completed'])                          // its own field and the parent's
+  // the list order: your fields first, BaseModel's model_* next, pydantic's deprecated v1 methods (dict, json…) last
+  const boost = Object.fromEntries(suggest('    filter.', multi, data).options.map((o) => [o.label, o.boost || 0]))
+  assert.deepEqual([boost.limit, boost.completed, boost.model_dump, boost.dict, boost.json, boost.construct], [1, 1, 0, -1, -1, -1])
+  for (const ann of ['Annotated[FilterParams, Depends()]', 'Optional[FilterParams]', 'FilterParams | None = None', "'FilterParams'"]) {
+    assert.deepEqual(fields(`${models}\ndef f(filter: ${ann}):\n    filter.`), ['limit', 'completed'], ann)
+  }
+  assert.deepEqual(fields(`${models}\nfilter: Annotated[FilterParams, Query()] = None\nfilter.`.replace(/\n {4}filter\.$/, '')), ['limit', 'completed'])
+  // hover on a field: its declaration and the docstring below it; inherited ones say where they come from
+  const code = multi.replace(/filter\.$/, 'filter.limit')
+  const card = pythonLookup(code, code.length - 2, data, [])
+  assert.deepEqual([card.code, card.doc, card.where], ['limit: int = Field(default=20, le=100, ge=1)', 'How many to return.', 'FilterParams (from Base)'])
+})
+
+test('your models from another file (from schemas import FilterParams) get their fields too', async () => {
+  const { withImportedClasses } = await import('./pythonComplete.js')
+  const files = [
+    { name: 'main.py', content: '' },
+    { name: 'app/schemas.py', content: `from pydantic import BaseModel, Field
+
+
+class Base(BaseModel):
+    limit: int = Field(default=20, le=100, ge=1)
+
+
+class FilterParams(Base):
+    completed: bool | None = None
+
+    def is_done(self):
+        return self.completed
+` },
+  ]
+  const main = (imp) => `from typing import Annotated
+from fastapi import FastAPI, Query
+${imp}
+
+app = FastAPI()
+
+@app.get("/tasks")
+def fetch_all_tasks(
+    filter: Annotated[FilterParams, Query()],
+):
+    filter.`
+  for (const imp of ['from schemas import FilterParams', 'from app.schemas import FilterParams', 'from .schemas import (FilterParams)']) {
+    const code = main(imp)
+    const full = withImportedClasses(code, files, 'main.py')
+    const got = labels('    filter.', full)
+    for (const n of ['completed', 'limit', 'is_done', 'model_dump']) assert.ok(got.includes(n), `${imp}: ${n}`)
+    assert.ok(full.startsWith(code))                                               // added after, never before the cursor
+  }
+  // an alias, and nothing added when nothing is imported from your files
+  const aliased = withImportedClasses(main('from schemas import FilterParams as FP').replace('FilterParams, Query', 'FP, Query'), files, 'main.py')
+  assert.ok(labels('    filter.', aliased).includes('completed'))
+  assert.equal(withImportedClasses('import os\nos.', files, 'main.py'), 'import os\nos.')
+  // FilterParams( → its fields as keyword arguments
+  const call = `${main('from schemas import FilterParams').replace(/\n {4}filter\.$/, '\n    return FilterParams(')}`
+  const t = keywordTarget(withImportedClasses(call, files, 'main.py'), call.length, data)
+  assert.deepEqual(keywordOptions(t, t.sig).map((o) => o.label).sort(), ['completed=', 'limit='])
+})
