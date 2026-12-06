@@ -67,6 +67,7 @@ def test_sign_up_sends_a_link_that_confirms_the_email(client):
 
 def test_resend_is_limited_and_old_links_stop_at_another_address(client):
     h, _ = _register(client, "slow@example.com")
+    client.cookies.clear()                                          # the sign-up left a session cookie behind
     assert client.post("/api/auth/verify/resend").status_code == 401
     assert client.post("/api/auth/verify/resend", headers=h).status_code == 202
     assert client.post("/api/auth/verify/resend", headers=h).status_code == 202
@@ -90,6 +91,7 @@ def test_admin_page_only_for_confirmed_admins(client):
     assert client.get("/api/admin/overview", headers=learner_h).status_code == 403
     assert client.get("/api/admin/users", headers=learner_h).status_code == 403
     assert client.post("/api/admin/reload-content", headers=learner_h).status_code == 403   # was open to anyone
+    client.cookies.clear()
     assert client.get("/api/admin/overview").status_code == 401
 
     topic = next(iter(registry.topics))

@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     # Learner-code sandbox (set in the Docker image; unset = local development, no user switch)
     sandbox_uid: int | None = None
     sandbox_gid: int | None = None
+    sandbox_uid_pool: int = 999                   # runs use uids SANDBOX_UID+1 … +pool, one per run (0: all share SANDBOX_UID)
     sandbox_tmp: Path = Path("/tmp/skillforge-runs")
     sandbox_max_procs: int = 256                  # per sandbox user, across all concurrent runs
     sandbox_max_file_bytes: int = 100 * 1024 * 1024
@@ -49,6 +50,9 @@ class Settings(BaseSettings):
     # Brute-force protection (per client IP / per account, sliding windows)
     login_attempts_per_ip: int = 30               # per 15 minutes
     login_attempts_per_account: int = 10          # per 15 minutes
+    login_lockout_after: int = 10                 # wrong passwords in a row before the account is locked …
+    login_lockout_minutes: int = 15               # … for this long (kept in the database, survives restarts)
+    admin_require_2fa: bool = False               # admin pages only for a login made with a two-step sign-in code
     registrations_per_ip: int = 20                # per hour
     password_resets_per_ip: int = 10              # per hour
     password_resets_per_account: int = 3          # per hour
@@ -72,6 +76,8 @@ class Settings(BaseSettings):
     razorpay_webhook_secret: str | None = None
     # Who can open the Admin page (comma-separated emails; the account's email must be confirmed). Empty = nobody.
     admin_emails: str = ""
+    private_signup: bool = False                  # sign-up never reveals whether an email has an account (needs SMTP)
+    api_docs: bool = True                         # /api/docs, /api/redoc, /api/openapi.json (set API_DOCS=false in production)
 
     @property
     def admin_email_set(self) -> set[str]:

@@ -49,13 +49,18 @@ jobs:
         run: |
           alembic upgrade head
           alembic check
-      - name: Unit & API tests (project grading runs in the Docker job)
-        run: python -m pytest tests -q -p no:cacheprovider --ignore=tests/test_reference_solutions.py
+      - name: Migration tests on Postgres (every other test runs in the Docker job, in the real image)
+        run: python -m pytest tests/test_migrations.py -q -p no:cacheprovider -n 0
 
   backend-image:
-    name: Docker image + full suite (graders, sandbox, every reference solution)
+    # The suite is split across 3 machines (SHARD, tests/conftest.py), and each runs its share in parallel (xdist).
+    name: Docker image + full suite, part ${{ matrix.shard }}/3 (graders, sandbox, every reference solution)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -69,10 +74,10 @@ jobs:
           cache-to: type=gha,mode=max,scope=backend
       - name: Run every test inside the image
         run: |
-          docker run --rm --memory 2g --pids-limit 512 -w /code \
+          docker run --rm --memory 8g --pids-limit 2048 -w /code -e SHARD=${{ matrix.shard }}/3 \
             -v "$PWD/backend/tests:/verify/tests:ro" \
             -v "$PWD/backend/reference_solutions:/verify/reference_solutions:ro" \
-            skillforge-backend:ci python -m pytest /verify/tests -q -p no:cacheprovider
+            skillforge-backend:ci python -m pytest /verify/tests -q -p no:cacheprovider -n auto --dist loadfile --durations=15
 
   frontend:
     name: Frontend formula + SQL course tests + build
@@ -85,15 +90,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci --no-audit --no-fund
       - name: Lint (ESLint)
         run: npm run lint
-      - run: npm run test:formula
-      - name: SQL course — every query, challenge and test answer runs in real PostgreSQL (PGlite)
-        run: npm run test:sql
+      - name: Unit tests, and the SQL course — every query, challenge and test answer runs in real PostgreSQL (PGlite)
+        run: npm test
       - run: npm run build
 
   frontend-image:
@@ -122,7 +126,7 @@ jobs:
           docker compose up -d --build --wait --wait-timeout 600
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
           cache-dependency-path: e2e/package-lock.json
       - name: Install Playwright

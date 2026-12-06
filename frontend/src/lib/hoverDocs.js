@@ -602,13 +602,31 @@ export function jsField(code, cls, name, seen = new Set()) {
   }
   let depth = 0
   let opened = false
-  const field = new RegExp(`^\\s*(?:(?:public|private|protected|readonly|static|declare|override)\\s+)*['"]?${reName(name)}['"]?\\s*[?!]?\\s*[:=;,]?`)
+  // the whole name (`id` isn't `idx`), then its type / value / end: `id: string`, `id?: T`, `id = 1`, `id;`
+  const field = new RegExp(`^\\s*(?:(?:public|private|protected|readonly|static|declare|override)\\s+)*['"]?${reName(name)}(?![\\w$])['"]?\\s*[?!]?\\s*(?:[:=;,]|$)`)
+  const isMethod = (t) => new RegExp(`^\\s*${reName(name)}\\s*[(<]`).test(t)
+  const tidy = (t) => t.trim().replace(/^(?:(?:public|private|protected|static|declare|override)\s+)+/, '').replace(/[;,]\s*$/, '')
+  // fields on the declaration's own line: interface Props { label: string; onClick?: () => void }
+  const sameLine = lines[start].replace(/\/\/.*$/, '')
+  const brace = sameLine.indexOf('{')
+  if (brace >= 0) {
+    let d = 0
+    let part = ''
+    for (const c of `${sameLine.slice(brace + 1)};`) {
+      if ('([{<'.includes(c)) d++
+      else if (')]}>'.includes(c) && !(c === '>' && part.endsWith('='))) { if (d === 0) break; d-- }   // the closing } ends it
+      if ((c === ';' || c === ',') && d === 0) {
+        if (field.test(part) && !isMethod(part)) return { code: tidy(part), doc: '', where: cls }
+        part = ''
+      } else part += c
+    }
+    if (part.trim() && field.test(part) && !isMethod(part)) return { code: tidy(part), doc: '', where: cls }
+  }
   for (let i = start; i < lines.length; i++) {
     const text = lines[i].replace(/(['"`])(?:\\.|(?!\1).)*\1/g, '""').replace(/\/\/.*$/, '')
     const top = depth === 1
-    if (opened && top && field.test(lines[i]) && !new RegExp(`^\\s*${reName(name)}\\s*\\(`).test(lines[i])) {
-      const decl = lines[i].trim().replace(/^(?:(?:public|private|protected|static|declare|override)\s+)+/, '').replace(/[;,]\s*$/, '')
-      return { code: decl, doc: jsDocAbove(lines, i), where: cls }
+    if (opened && top && field.test(lines[i]) && !isMethod(lines[i])) {
+      return { code: tidy(lines[i]), doc: jsDocAbove(lines, i), where: cls }
     }
     for (const c of text) { if (c === '{') { depth++; opened = true } else if (c === '}') depth-- }
     if (opened && depth <= 0) {

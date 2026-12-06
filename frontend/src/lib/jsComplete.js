@@ -169,7 +169,10 @@ export function shapes(code, { partial = false } = {}) {
 
 /** variable name → runtime type name, from declarations, parameters and class fields in the code.
  * Variables whose shape is declared in the code (object literals, interfaces, classes) get `{ members }` instead. */
-export function analyse(code, extra = '') {
+// the function a JSDoc comment documents, up to its body's `{`: function f(…) {, const f = (…) => {, method(…) {
+const JSDOC_FN = /^\s*(?:(?:export\s+)?(?:default\s+)?(?:async\s+)?function\b[^{(]*|(?:export\s+)?(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*(?:async\s+)?(?:function\b[^{(]*)?|(?:(?:static|async|get|set|public|private|protected)\s+)*[A-Za-z_$#][\w$]*\s*)\([^()]*\)[^{;]*?\{/
+
+export function analyse(code, extra = '', at = code.length) {
   const types = {}
   const src = code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
   // your interfaces / classes / types here, plus `extra`: the ones you import from your other files (importedDeclarations)
@@ -203,11 +206,25 @@ export function analyse(code, extra = '') {
       }
     }
   }
-  // JavaScript's annotations (they win over what the value looks like): JSDoc `@param {FilterParams} filter` and `@type {FilterParams}` on the next declaration
+  // JavaScript's annotations (they win over what the value looks like): JSDoc `@type {FilterParams}` on the next
+  // declaration, and `@param {FilterParams} filter` — only inside the function the comment documents, so another
+  // function's `filter` keeps its own type. `at` = where the cursor is (no function known → only an untyped name).
   for (const c of code.matchAll(/\/\*\*([\s\S]*?)\*\/\s*(?:(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*))?/g)) {
-    for (const p of c[1].matchAll(/@param\s+\{([^}]+)\}\s+\[?([A-Za-z_$][\w$]*)/g)) {
-      const t = typeOfAnnotation(p[1]) || shapeOf(p[1])
-      if (t) types[p[2]] = t
+    const params = [...c[1].matchAll(/@param\s+\{([^}]+)\}\s+\[?([A-Za-z_$][\w$]*)/g)]
+    if (params.length) {
+      const after = c.index + c[0].indexOf('*/') + 2          // the code right after the comment
+      const fn = JSDOC_FN.exec(code.slice(after))
+      let inside = null                                   // null: we can't tell which function → don't override
+      if (fn) {
+        const open = after + fn[0].length - 1
+        const body = braceBody(code, open)                // unclosed (the cursor is in it) → to the end
+        inside = at >= after && at <= (body == null ? code.length : open + body.length + 1)
+      }
+      for (const p of params) {
+        if (inside === false || (inside === null && types[p[2]])) continue
+        const t = typeOfAnnotation(p[1]) || shapeOf(p[1])
+        if (t) types[p[2]] = t
+      }
     }
     const ty = /@type\s+\{([^}]+)\}/.exec(c[1])
     if (ty && c[2]) { const t = typeOfAnnotation(ty[1]) || shapeOf(ty[1]); if (t) types[c[2]] = t }
@@ -251,7 +268,9 @@ export function typeBefore(before, code, extra = '') {
     const own = cls && shapes(extra ? `${code}\n${extra}` : code, { partial: true })[cls[1]]
     return own ? { cls: cls[1], members: own } : null
   }
-  const t = analyse(code, extra)[name]
+  // where the cursor is in `code`: completion passes the text up to it, hover the whole file and the text before the word
+  const at = code.endsWith(before) ? code.length : code.startsWith(before) ? before.length : code.length
+  const t = analyse(code, extra, at)[name]
   if (t && typeof t === 'object') return { cls: t.cls || null, members: t.members }
   return t ? { type: t } : null
 }
@@ -316,10 +335,12 @@ export function importedDeclarations(code, files = [], current = null) {
 
 /**
  * Inside an object literal whose type is one of your shapes — `const p: FilterParams = { |`, `f({ |` / `new Task({ |`
- * where that parameter is typed, `return { |` in a function returning it, `{ … } satisfies T` — the fields you haven't
+ * where that parameter is typed, `return { |` in a function returning it — the fields you haven't
  * written yet, like Python's keyword arguments for `FilterParams(`. → { options, prefix, cls } or null.
  */
-export function objectFields(before, extra = '') {
+// `full` = the whole document (`before` is the text up to the cursor): types and functions declared after the cursor
+// count, and keys you already wrote after it aren't offered again. `extra` may be a function (only called when needed).
+export function objectFields(before, extra = '', full = before) {
   const word = /([A-Za-z_$][\w$]*)?$/.exec(before)
   const prefix = word[1] || ''
   const head = before.slice(0, before.length - prefix.length)
@@ -334,7 +355,9 @@ export function objectFields(before, extra = '') {
   }
   if (open < 0) return null
   const lead = head.slice(0, open).replace(/\s+$/, '')
-  const code = before
+  if (!/(?:=|\breturn|[(,])$/.test(lead)) return null          // not where a typed object goes: = { / return { / f({
+  const code = full
+  if (typeof extra === 'function') extra = extra() || ''
   const declared = shapes(extra ? `${code}\n${extra}` : code, { partial: true })
   const shapeNamed = (ann) => { const n = plainType(ann).replace(/<.*$/s, '').trim(); return declared[n] ? n : null }
   let cls = null
@@ -361,7 +384,16 @@ export function objectFields(before, extra = '') {
     }
   }
   if (!cls) return null
-  const written = new Set([...head.slice(open + 1).matchAll(/(?:^|[{,]|\n)\s*['"]?([A-Za-z_$][\w$]*)['"]?\s*:/g)].map((x) => x[1]))
+  // the rest of this object after the cursor, up to its closing }
+  let rest = ''
+  for (let i = before.length, d = 0; i < full.length; i++) {
+    const ch = full[i]
+    if ('{[('.includes(ch)) d++
+    else if ('}])'.includes(ch)) { if (d === 0) break; d-- }
+    rest += ch
+  }
+  const keyRe = /(?:^|[{,]|\n)\s*['"]?([A-Za-z_$][\w$]*)['"]?\s*:/g
+  const written = new Set([...head.slice(open + 1).matchAll(keyRe), ...`,${rest}`.matchAll(keyRe)].map((x) => x[1]))
   const options = declared[cls].filter((f) => f.type === 'property' && !written.has(f.label))
     .map((f) => ({ label: f.label, type: 'property', detail: `${cls} field`, apply: `${f.label}: `, boost: 2 }))
   return options.length ? { options, prefix, cls } : null
@@ -396,6 +428,16 @@ function argsAt(src, open) {
 }
 
 // ------------------------------------------------------------------------------------- CodeMirror adapter
+// importedDeclarations for the last (document, files) seen: typing in one file doesn't re-read the others every keystroke
+let importCache = { key: null, text: '' }
+function cachedImports(code, files, fileName) {
+  // what the answer depends on: this file's import lines and the other files' text (not what you type elsewhere here)
+  const key = [fileName, ...(code.match(/\bimport\b[^;\n]*/g) || []), '\0',
+    ...(files || []).filter((f) => f && f.name !== fileName).map((f) => `${f.name}\0${f.content}`)].join('\n')
+  if (importCache.key !== key) importCache = { key, text: importedDeclarations(code, files, fileName) }
+  return importCache.text
+}
+
 // `syntaxTree` comes from @codemirror/language; passed in so this module stays loadable in Node tests.
 // `project(state)` → { files, fileName }: your other files, for the types this one imports (the editor's files).
 export function makeJsTypeCompletions(syntaxTree, project = null) {
@@ -404,15 +446,20 @@ export function makeJsTypeCompletions(syntaxTree, project = null) {
     const before = line.text.slice(0, context.pos - line.from)
     const node = syntaxTree(context.state).resolveInner(context.pos, -1)
     if (/String|Comment|Template/.test(node.name) || /String|Comment|Template/.test(node.parent?.name || '')) return null
+    const dot = /\.\w*$/.test(before)
+    // a key's place in an object literal is cheap to rule out: most keystrokes stop here, before any file is read
+    if (!dot && !/(?:^\s*|[{,]\s*)[A-Za-z_$]?[\w$]*$/.test(before)) return null
     const code = context.state.doc.toString()
     const { files, fileName } = project?.(context.state) || {}
-    const extra = importedDeclarations(code, files, fileName)
+    let extra = null
+    const imported = () => (extra ??= cachedImports(code, files, fileName))   // your other files' types, read once
     const upto = context.state.doc.sliceString(0, context.pos)
-    if (!/\.\w*$/.test(before)) {                 // { |  in an object typed as one of your shapes → its fields
-      const obj = objectFields(upto, extra)
+    if (!dot) {                                   // { |  in an object typed as one of your shapes → its fields
+      const obj = objectFields(upto, imported, code)
       if (!obj || (!obj.prefix && !context.explicit && !/[{,]\s*$/.test(before))) return null
-      return { from: context.pos - obj.prefix.length, options: obj.options.map((o) => ({ ...o, info: () => memberInfo({ cls: obj.cls }, o.label, `${code}\n${extra}`) })), validFor: /^[\w$]*$/ }
+      return { from: context.pos - obj.prefix.length, options: obj.options.map((o) => ({ ...o, info: () => memberInfo({ cls: obj.cls }, o.label, `${code}\n${imported()}`) })), validFor: /^[\w$]*$/ }
     }
+    imported()
     const res = suggest(before, upto, extra)
     if (!res || !res.options.length) return null
     // the details panel next to a suggestion: the member's docs, like the hover card (lib/jsDocs.js, your JSDoc)

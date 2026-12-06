@@ -1,5 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
-import { api, tokenStore } from './api'
+import { adoptLegacyToken, api, tokenStore } from './api'
+
+const legacy = adoptLegacyToken().catch(() => null)     // once per page load, before anything asks who's signed in
 
 const AuthContext = createContext(null)
 
@@ -8,8 +10,11 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    if (!tokenStore.get()) { setLoading(false); return }
-    api.me().then(setUser).catch(() => tokenStore.clear()).finally(() => setLoading(false))
+    legacy.then((adopted) => {
+      if (adopted) { setUser(adopted); setLoading(false); return }
+      if (!tokenStore.get()) { setLoading(false); return }
+      api.me().then(setUser).catch(() => tokenStore.clear()).finally(() => setLoading(false))
+    })
   }, [])
 
   useEffect(() => {
@@ -19,7 +24,7 @@ export function AuthProvider({ children }) {
   }, [])
 
   const handleToken = useCallback((res) => {
-    tokenStore.set(res.access_token)
+    tokenStore.set()                              // the token itself arrived as an HttpOnly cookie
     setUser(res.user)
     return res.user
   }, [])
@@ -27,9 +32,13 @@ export function AuthProvider({ children }) {
   const value = {
     user,
     loading,
-    login: async (email, password) => handleToken(await api.login(email, password)),
-    register: async (name, email, password) => handleToken(await api.register(name, email, password)),
-    logout: () => { tokenStore.clear(); setUser(null) },
+    login: async (email, password, code) => handleToken(await api.login(email, password, code)),
+    register: async (name, email, password) => {
+      const res = await api.register(name, email, password)
+      return res.pending ? res : handleToken(res)            // PRIVATE_SIGNUP: confirm the email first
+    },
+    // the server cancels this login token too, so a copy of it (another tab, a stolen one) stops working
+    logout: () => { api.logout().catch(() => {}); tokenStore.clear(); setUser(null) },
     acceptToken: handleToken,                     // after a password change/reset: the new session token
     setUser,
   }

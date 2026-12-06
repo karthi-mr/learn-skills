@@ -300,3 +300,21 @@ test("a notebook cell knows the models the other cells define (the kernel doesn'
   // a class this cell defines itself wins over another cell's
   assert.equal(withImportedClasses('class FilterParams:\n    pass\n', [], null, cells), 'class FilterParams:\n    pass\n')
 })
+
+test('relative imports: from .x / ..x resolve from the current file, not by name alone', async () => {
+  const { absolutePythonModule, withImportedClasses } = await import('./pythonComplete.js')
+  assert.equal(absolutePythonModule('.schemas', 'app/routers/items.py'), 'app.routers.schemas')
+  assert.equal(absolutePythonModule('..models', 'app/routers/items.py'), 'app.models')
+  assert.equal(absolutePythonModule('.', 'app/main.py'), 'app')
+  assert.equal(absolutePythonModule('.x', 'main.py'), null)              // the top folder isn't a package
+  assert.equal(absolutePythonModule('..x', 'app/main.py'), null)
+  assert.equal(absolutePythonModule('os.path', 'main.py'), 'os.path')
+  const files = [
+    { name: 'schemas.py', content: 'class Task:\n    top: int\n' },
+    { name: 'app/schemas.py', content: 'class Task:\n    inner: int\n' },
+    { name: 'app/routers/items.py', content: '' },
+  ]
+  assert.match(withImportedClasses('from .schemas import Task\n', files, 'app/main.py'), /inner: int/)
+  assert.match(withImportedClasses('from ..schemas import Task\n', files, 'app/routers/items.py'), /inner: int/)
+  assert.match(withImportedClasses('from schemas import Task\n', files, 'app/main.py'), /top: int/)
+})

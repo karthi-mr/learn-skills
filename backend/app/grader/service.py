@@ -24,15 +24,17 @@ import re
 import shutil
 import subprocess
 import sys
+import struct
 import tempfile
+import threading
 import zipfile
 from pathlib import Path
 from typing import Any
 
 from ..config import get_settings
+from . import strict_eq
 
 settings = get_settings()
-RUNNER = Path(__file__).with_name("runner.py")
 MAX_UNZIPPED = 10 * 1024 * 1024
 SINGLE_FILE_TYPES = (".py", ".sh", ".js", ".jsx", ".ts", ".tsx", ".yml", ".yaml")
 SOURCE_GLOBS = ("*.py", "*.sh", "*.js", "*.jsx", "*.ts", "*.tsx", "*.css", "*.yml", "*.yaml")
@@ -56,21 +58,86 @@ if SANDBOX:
     settings.sandbox_tmp.mkdir(mode=0o711, parents=True, exist_ok=True)
     os.chmod(settings.sandbox_tmp, 0o711)  # others may enter a run dir they know, but can't list them
 
+# Every run gets its own user from a pool (SANDBOX_UID+1 … SANDBOX_UID+SANDBOX_UID_POOL), and its folder is
+# private to that user and the server (a POSIX ACL). So one learner's code can't read another learner's files —
+# not even through /proc/<pid>/cwd — or signal their processes. SANDBOX_UID itself only runs the start-up probes.
+# Where the filesystem has no ACLs, runs fall back to sharing SANDBOX_UID (logged at start-up).
+_RUN_UIDS: dict[str, int] = {}          # run folder → the uid its code runs as
+_uid_lock = threading.Lock()
+_uid_next = 0
+ISOLATED = SANDBOX and settings.sandbox_uid_pool > 0
+
+
+def _acl(entries: list[tuple[int, int, int]]) -> bytes:
+    """A Linux POSIX ACL xattr value: version 2, then (tag, permissions, id) entries."""
+    return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", tag, perm, ident) for tag, perm, ident in entries)
+
+
+_ANY = 0xFFFFFFFF
+_USER_OBJ, _USER, _GROUP_OBJ, _MASK, _OTHER = 0x01, 0x02, 0x04, 0x10, 0x20
+
+
+def _make_private(path: Path, uid: int) -> None:
+    """Only the server and `uid` may enter this folder. Nothing inside carries an ACL, so file permissions there
+    behave exactly as on any Linux machine (the Linux course checks them); other users simply can't get in."""
+    access = [(_USER_OBJ, 7, _ANY), (_USER, 7, uid), (_GROUP_OBJ, 0, _ANY), (_MASK, 7, _ANY), (_OTHER, 0, _ANY)]
+    os.chmod(path, 0o700)
+    os.setxattr(path, "system.posix_acl_access", _acl(access))
+
+
+def _lease_uid() -> int:
+    """The next free uid of the pool, round-robin so a uid isn't reused straight away."""
+    global _uid_next
+    with _uid_lock:
+        busy = set(_RUN_UIDS.values())
+        for _ in range(settings.sandbox_uid_pool):
+            _uid_next = _uid_next % settings.sandbox_uid_pool + 1
+            uid = settings.sandbox_uid + _uid_next
+            if uid not in busy:
+                return uid
+    raise SubmissionError("The server is busy running other learners' code — try again in a moment.")
+
+
+def _uid_for(path: str | os.PathLike[str] | None) -> int | None:
+    """The uid of the run folder that holds `path` (None: the shared SANDBOX_UID)."""
+    if path is None or not _RUN_UIDS:
+        return None
+    p = Path(path)
+    for candidate in (p, *p.parents):
+        uid = _RUN_UIDS.get(str(candidate))
+        if uid is not None:
+            return uid
+    return None
+
 
 def _new_tmp(prefix: str) -> Path:
-    """A fresh working directory for one run (unguessable name, shared with the sandbox user)."""
+    """A fresh working directory for one run (unguessable name), private to the server and the run's own user."""
+    global ISOLATED
     if not SANDBOX:
         return Path(tempfile.mkdtemp(prefix=prefix))
     path = Path(tempfile.mkdtemp(prefix=prefix, dir=settings.sandbox_tmp))
+    if ISOLATED:
+        uid = _lease_uid()
+        try:
+            _make_private(path, uid)
+        except OSError as exc:
+            ISOLATED = False
+            log.error("code sandbox: no ACLs on %s (%s) — runs share uid %s", settings.sandbox_tmp, exc, settings.sandbox_uid)
+        else:
+            with _uid_lock:
+                _RUN_UIDS[str(path)] = uid
+            return path
     os.chmod(path, 0o777)
     return path
 
 
-def _sandboxed(cmd: list[str], timeout: float) -> list[str]:
+def _sandboxed(cmd: list[str], timeout: float, uid: int | None = None) -> list[str]:
     if not SANDBOX:
         return cmd
+    uid = uid or settings.sandbox_uid
+    gid = uid if uid != settings.sandbox_uid else settings.sandbox_gid
     return [
-        "setpriv", f"--reuid={settings.sandbox_uid}", f"--regid={settings.sandbox_gid}", "--clear-groups",
+        "setpriv", f"--reuid={uid}", f"--regid={gid}", "--clear-groups",
         "--inh-caps=-all", "--ambient-caps=-all", "--",
         "prlimit", f"--nproc={settings.sandbox_max_procs}", f"--fsize={settings.sandbox_max_file_bytes}",
         f"--data={settings.sandbox_max_memory_bytes}", "--core=0", "--",
@@ -89,7 +156,8 @@ def _run(cmd: list[str], *, timeout: float, **kwargs: Any) -> subprocess.Complet
         raise SubmissionError("Code execution is disabled on this server: " + SANDBOX_BROKEN)
 
     started = _time.monotonic()
-    proc = subprocess.run(_sandboxed(cmd, timeout), capture_output=True, text=True, timeout=timeout + 10, **kwargs)
+    uid = _uid_for(kwargs.get("cwd"))
+    proc = subprocess.run(_sandboxed(cmd, timeout, uid), capture_output=True, text=True, timeout=timeout + 10, **kwargs)
     if SANDBOX and proc.returncode in (124, 137) and _time.monotonic() - started >= timeout - 0.5:
         raise subprocess.TimeoutExpired(cmd, timeout, output=proc.stdout, stderr=proc.stderr)
     return proc
@@ -119,10 +187,16 @@ def resource_files(root: Path, max_chars: int = 6000) -> list[dict[str, Any]]:
 
 
 def _cleanup(path: Path) -> None:
+    uid = _uid_for(path)
+    if uid is not None:  # stop anything the run left behind (a background job), so the uid is clean for reuse
+        subprocess.run(_sandboxed(["kill", "-9", "-1"], 10, uid), capture_output=True, timeout=20)
     shutil.rmtree(path, ignore_errors=True)
     if SANDBOX and path.exists():  # learner code may have created files only the sandbox user can delete
-        subprocess.run(_sandboxed(["rm", "-rf", str(path)], 30), capture_output=True, timeout=40)
+        subprocess.run(_sandboxed(["rm", "-rf", str(path)], 30, uid), capture_output=True, timeout=40)
         shutil.rmtree(path, ignore_errors=True)
+    if uid is not None:
+        with _uid_lock:
+            _RUN_UIDS.pop(str(path), None)
 
 
 def sandbox_self_check() -> str:
@@ -152,7 +226,31 @@ def _probe_sandbox() -> str:
         raise RuntimeError(f"code sandbox can reach the network ({network}) — is the NET_ADMIN capability granted?")
     if network != "no network":
         log.warning("code sandbox: learner code can reach the network (%s)", network)
-    return f"enabled (uid {settings.sandbox_uid}, no capabilities, {network})"
+    exposed = _run(["bash", "-c", f'test -r "{settings.content_dir}" && echo content; '
+                    'exec 3<>/dev/tcp/127.0.0.1/8000 2>/dev/null && echo api'], timeout=10).stdout.split()
+    if exposed:
+        log.warning("code sandbox: learner code can reach %s — rebuild the image (the content folder should be "
+                    "closed, and the API port firewalled)", " and ".join(exposed))
+    isolation = (f"a separate user per run from uids {settings.sandbox_uid + 1}–{settings.sandbox_uid + settings.sandbox_uid_pool}"
+                 if ISOLATED and _probe_isolation() else f"shared uid {settings.sandbox_uid}")
+    return f"enabled ({isolation}, no capabilities, {network})"
+
+
+def _probe_isolation() -> bool:
+    """Two runs at once: the second must not be able to read the first one's folder."""
+    first, second = _new_tmp("probe_"), _new_tmp("probe_")
+    try:
+        if not ISOLATED:
+            return False
+        (first / "secret").write_text("x")
+        proc = _run(["cat", str(first / "secret")], cwd=second, timeout=10)
+        own = _run(["cat", "secret"], cwd=first, timeout=10)
+        if proc.returncode == 0 or own.stdout != "x":
+            raise RuntimeError(f"run folders are not private to their run (other: {proc.returncode}, own: {own.stdout!r})")
+        return True
+    finally:
+        _cleanup(first)
+        _cleanup(second)
 
 
 def _probe_sandbox_network() -> str:
@@ -180,7 +278,7 @@ def _safe_extract(zip_bytes: bytes, dest: Path) -> None:
         if info.is_dir() or any(p in IGNORED_DIRS for p in parts) or (parts and parts[-1].startswith("._")):
             continue  # skip folders, virtualenvs/caches and macOS "._" metadata files
         target = (dest / info.filename).resolve()
-        if not str(target).startswith(str(dest.resolve())):
+        if not target.is_relative_to(dest.resolve()):
             raise SubmissionError("Archive contains unsafe paths")
         total += info.file_size
         if total > MAX_UNZIPPED:
@@ -275,9 +373,15 @@ def _ensure_gitconfig(home: Path) -> None:
 
 def _sandbox_env(home: Path) -> dict[str, str]:
     _ensure_gitconfig(home)
+    tmpdir = home / ".tmp"          # the run's own temp folder: /tmp is shared by every run user
+    try:
+        tmpdir.mkdir(mode=0o777, exist_ok=True)
+    except OSError:
+        tmpdir = Path(tempfile.gettempdir())
     return {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "HOME": str(home),
+        "TMPDIR": str(tmpdir),
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONUNBUFFERED": "1",
         "LANG": "C.UTF-8",
@@ -290,40 +394,163 @@ def _sandbox_env(home: Path) -> dict[str, str]:
 
 
 def run_http_checks(root: Path, module: str, checks: list[dict], tmp: Path) -> dict[str, Any]:
-    spec_path, out_path = tmp / "spec.json", tmp / "out.json"
-    spec_path.write_text(json.dumps({"module": module, "checks": checks}))
+    """The learner's app answers requests in its own sandboxed process; the checks run here (http_checks.py)."""
+    from . import http_checks
+
+    return http_checks.run(root, module, checks, tmp, settings.grader_timeout_seconds)
+
+
+# Learner code runs inside the test process, so pytest's exit code (or a results file it could write) can't be
+# trusted on its own: `os._exit(0)` at import time would "pass" everything. This runner reads a one-time secret from
+# stdin before any learner code is imported, counts the outcomes itself, and writes them with the secret only after
+# pytest returns. No results file with the right secret = nothing passed.
+SEALED_PYTEST = r"""
+import json, sys
+#STRICT_HELPER#
+
+# the modules that run a test and report its outcome
+_WATCHED = {"_pytest.runner", "_pytest.python", "_pytest.reports", "_pytest.main", "_pytest.outcomes",
+            "pluggy._hooks", "pluggy._callers", "pluggy._manager", "pluggy._result"}
+_BLOCKED = {"gc.get_objects", "gc.get_referrers", "gc.get_referents", "sys._current_frames", "sys._current_exceptions",
+            "sys.settrace", "sys.setprofile", "ctypes.dlopen", "ctypes.dlsym", "ctypes.cdata", "ctypes.addressof"}
+
+
+def _snapshot():
+    # every function and class method of the modules that run tests and report results, as loaded now: if submitted
+    # code swaps one out (to make failing tests report a pass), the run is void
+    snap = {}
+    for name in _WATCHED:
+        mod = sys.modules.get(name)
+        if mod is None:
+            continue
+        for key, value in list(vars(mod).items()):
+            if callable(value):
+                snap[(name, key)] = value
+            if isinstance(value, type) and getattr(value, "__module__", "") == name:
+                for ckey, cvalue in list(vars(value).items()):
+                    if callable(cvalue) or isinstance(cvalue, (staticmethod, classmethod, property)):
+                        snap[(name, key, ckey)] = cvalue
+    return snap
+
+
+def _changed(snap):
+    for key, value in snap.items():
+        mod = sys.modules.get(key[0])
+        holder = mod if len(key) == 2 else (vars(mod).get(key[1]) if mod is not None else None)
+        current = (vars(holder) if holder is not None else {}).get(key[-1])
+        if current is not value:
+            return ".".join(key)
+    return None
+
+
+def _main():
+    nonce = sys.stdin.readline().strip()
+    out_path, root, *args = sys.argv[1:]
+    import pytest
+    import _pytest.runner, _pytest.python, _pytest.reports, _pytest.main, _pytest.outcomes, pluggy  # noqa: E401,F401
+    dumps, open_ = json.dumps, open
+    counts = {"passed": 0, "failed": 0, "errors": 0, "collected": 0}
+    import types
+    _sf_snapshot, _sf_same = _sf_make_same_kind()
+    _sf_snapshot()                       # everything loaded so far is the grader's, not the learner's
+    strict = types.ModuleType("_sf_strict")
+    strict.same_kind = _sf_same
+    sys.modules["_sf_strict"] = strict
+    strict_code = _sf_same.__code__
+    items = []
+    snap = _snapshot()
+    tampered = []
+
+    def _strict_changed():
+        # the strict == of the hidden tests (strict_eq.py) must still be the grader's own
+        if sys.modules.get("_sf_strict") is not strict or vars(strict).get("same_kind") is not _sf_same \
+                or _sf_same.__code__ is not strict_code:
+            return "_sf_strict.same_kind"
+        for item in items:
+            mod = getattr(item, "module", None)
+            if mod is not None and "_sf_same_kind" in vars(mod) and vars(mod)["_sf_same_kind"] is not _sf_same:
+                return f"{mod.__name__}._sf_same_kind"
+        return None
+
+    def _guard(event, args):
+        # tools for digging through the grader's own memory (to find the secret or the counters) are off here
+        if event in _BLOCKED:
+            raise RuntimeError(f"{event} is not available while your code is graded")
+
+    sys.addaudithook(_guard)
+
+    class _Count:
+        def pytest_collection_finish(self, session):
+            counts["collected"] = len(session.items)
+            items.extend(session.items)
+
+        def pytest_collectreport(self, report):
+            if report.failed:
+                counts["errors"] += 1
+
+        def pytest_runtest_logreport(self, report):
+            what = _changed(snap) or _strict_changed()
+            if what and not tampered:
+                tampered.append(what)
+            if report.failed:
+                counts["failed" if report.when == "call" else "errors"] += 1
+            elif report.passed and report.when == "call":
+                counts["passed"] += 1
+
+    sys.path.insert(0, root)            # after pytest is imported: a learner's pytest.py can't stand in for it
+    code = int(pytest.main(args, plugins=[_Count()]))
+    what = _changed(snap) or _strict_changed()
+    if what and not tampered:
+        tampered.append(what)
+    if tampered:
+        sys.__stderr__.write(f"\nThe grader's test runner was modified ({tampered[0]}), so no test counts.\n")
+        counts["passed"], counts["errors"] = 0, counts["errors"] + 1
+    with open_(out_path, "w", encoding="utf-8") as fh:
+        fh.write(dumps({"nonce": nonce, "exit": code, **counts}))
+
+_main()
+"""
+
+
+def _sealed_pytest(tmp: Path, cwd: Path, root: Path, args: list[str], timeout: float,
+                   ) -> tuple[subprocess.CompletedProcess[str], dict[str, int] | None]:
+    """Run pytest in the sandbox; returns the process and its sealed counts (None: it didn't finish honestly)."""
+    import secrets
+
+    script, out = tmp / ".sf_pytest.py", tmp / f".sf_{secrets.token_hex(8)}.json"
+    script.write_text(SEALED_PYTEST.replace("#STRICT_HELPER#", strict_eq.HELPER), encoding="utf-8")
+    nonce = secrets.token_hex(16)
+    proc = _run([sys.executable, "-I", str(script), str(out), str(root), "-q", "--no-header", "-p", "no:cacheprovider", *args],
+                cwd=cwd, env={**_sandbox_env(tmp), "PYTHONPATH": str(root)}, input=nonce + "\n", timeout=timeout)
     try:
-        proc = _run(
-            [sys.executable, "-I", str(RUNNER), str(root), str(spec_path), str(out_path)],
-            cwd=root,
-            env=_sandbox_env(tmp),
-            timeout=settings.grader_timeout_seconds,
-        )
-    except subprocess.TimeoutExpired:
-        return {"import_error": f"Your app took longer than {settings.grader_timeout_seconds}s — is there an infinite loop or a blocking call?", "checks": {}}
-    if not out_path.exists():
-        return {"import_error": "The grader could not run your app.\n" + (proc.stderr or proc.stdout)[-2000:], "checks": {}}
-    return json.loads(out_path.read_text())
+        sealed = json.loads(out.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return proc, None
+    finally:
+        out.unlink(missing_ok=True)
+    if not isinstance(sealed, dict) or sealed.pop("nonce", None) != nonce:
+        return proc, None
+    return proc, {k: int(sealed.get(k, 0)) for k in ("exit", "passed", "failed", "errors", "collected")}
+
+
+def _all_passed(counts: dict[str, int] | None) -> bool:
+    return (counts is not None and counts["exit"] == 0 and counts["failed"] == 0 and counts["errors"] == 0
+            and counts["passed"] > 0)
 
 
 def run_pytest(root: Path, tmp: Path, min_tests: int) -> tuple[bool, str]:
     try:
-        proc = _run(
-            [sys.executable, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider", "-x"],
-            cwd=root,
-            env={**_sandbox_env(tmp), "PYTHONPATH": str(root)},
-            timeout=settings.grader_timeout_seconds * 2,
-        )
+        proc, counts = _sealed_pytest(tmp, root, root, ["-x"], settings.grader_timeout_seconds * 2)
     except subprocess.TimeoutExpired:
         return False, "pytest timed out"
     out = (proc.stdout + proc.stderr)[-1500:]
-    passed = re.search(r"(\d+) passed", out)
-    n = int(passed.group(1)) if passed else 0
-    if proc.returncode != 0:
-        return False, f"pytest failed (exit code {proc.returncode}).\n{out}"
-    if n < min_tests:
-        return False, f"Found {n} passing test(s); at least {min_tests} required.\n{out}"
-    return True, f"{n} tests passed"
+    if counts is None:
+        return False, f"pytest stopped before it finished (exit code {proc.returncode}).\n{out}"
+    if not _all_passed(counts):
+        return False, f"pytest failed (exit code {counts['exit']}).\n{out}"
+    if counts["passed"] < min_tests:
+        return False, f"Found {counts['passed']} passing test(s); at least {min_tests} required.\n{out}"
+    return True, f"{counts['passed']} tests passed"
 
 
 def run_mutant(root: Path, tmp: Path, mutation: dict) -> tuple[bool, str]:
@@ -338,17 +565,12 @@ def run_mutant(root: Path, tmp: Path, mutation: dict) -> tuple[bool, str]:
         return False, f"Could not plant the bug because `{mutation['file']}` was modified. Keep the starter app unchanged."
     target.write_text(text.replace(mutation["replace"], mutation["with"], int(mutation.get("count", -1))), encoding="utf-8")
     try:
-        proc = _run(
-            [sys.executable, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider", "-x"],
-            cwd=mutant_root,
-            env={**_sandbox_env(tmp), "PYTHONPATH": str(mutant_root)},
-            timeout=settings.grader_timeout_seconds * 2,
-        )
+        _, counts = _sealed_pytest(tmp, mutant_root, mutant_root, ["-x"], settings.grader_timeout_seconds * 2)
     except subprocess.TimeoutExpired:
         return True, "caught (timeout)"
-    if proc.returncode == 0:
-        return False, "Your tests still pass with this bug planted — add a test that would catch it."
-    return True, "caught"
+    if counts is not None and (counts["failed"] or counts["errors"]):
+        return True, "caught"
+    return False, "Your tests still pass with this bug planted — add a test that would catch it."
 
 
 def run_unit(root: Path, tmp: Path, c: dict) -> tuple[bool, str]:
@@ -358,21 +580,20 @@ def run_unit(root: Path, tmp: Path, c: dict) -> tuple[bool, str]:
     """
     test_dir = tmp / f"hidden_{c['id']}"
     test_dir.mkdir(parents=True, exist_ok=True)
-    (test_dir / f"test_{c['id'].replace('-', '_')}.py").write_text(c["tests"], encoding="utf-8")
+    name = f"test_{c['id'].replace('-', '_')}.py"
+    (test_dir / name).write_text(strict_eq.strict_asserts(c["tests"], name, import_from="_sf_strict"), encoding="utf-8")
     try:
-        proc = _run(
-            [sys.executable, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider", "--tb=short", "-x", str(test_dir)],
-            cwd=test_dir,
-            env={**_sandbox_env(tmp), "PYTHONPATH": str(root)},
-            timeout=c.get("timeout", settings.grader_timeout_seconds),
-        )
+        proc, counts = _sealed_pytest(tmp, test_dir, root, ["--tb=short", "-x", str(test_dir)],
+                                      c.get("timeout", settings.grader_timeout_seconds))
     except subprocess.TimeoutExpired:
         return False, "Your code took too long (infinite loop or very slow algorithm?)"
-    if proc.returncode == 0:
+    if _all_passed(counts):
         return True, "passed"
     out = proc.stdout + proc.stderr
     lines = [l for l in out.splitlines() if l.startswith(("E ", ">", "FAILED", "ERROR")) or "Error" in l]
     detail = "\n".join(lines[-25:]) or out[-1500:]
+    if counts is None and not detail.strip():
+        detail = "The tests stopped before they finished — does your code exit the program (sys.exit / os._exit)?"
     return False, detail[-2000:]
 
 
@@ -406,6 +627,39 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.use
 """
 
 
+# Vitest's results, written by its main process — learner code runs only in the worker processes. The reporter reads a
+# one-time secret from stdin before any worker starts and signs the results with it, so a results file that learner
+# code writes itself (or none at all) doesn't count.
+VITEST_REPORTER = r"""
+import fs from 'node:fs';
+const OUT = %(out)s;
+function tests(tasks, acc = []) {
+  for (const t of tasks || []) {
+    if (t.type === 'test') acc.push(t);
+    else tests(t.tasks, acc);
+  }
+  return acc;
+}
+const STATE = { pass: 'passed', fail: 'failed', skip: 'skipped', todo: 'skipped' };
+export default class SealedReporter {
+  constructor() { this.nonce = fs.readFileSync(0, 'utf8').trim(); }
+  onFinished(files = []) {
+    const testResults = files.map((f) => ({
+      name: f.filepath,
+      status: STATE[f.result?.state] || 'failed',
+      message: (f.result?.errors || []).map((e) => e.message).join('\n'),
+      assertionResults: tests(f.tasks).map((t) => ({
+        title: t.name,
+        status: STATE[t.result?.state] || 'failed',
+        failureMessages: (t.result?.errors || []).map((e) => e.stack || e.message || String(e)),
+      })),
+    }));
+    fs.writeFileSync(OUT, JSON.stringify({ nonce: this.nonce, testResults }));
+  }
+}
+"""
+
+
 def run_vitest(root: Path, tmp: Path, criteria: list[dict]) -> dict[str, tuple[bool, str]]:
     """Run every vitest criterion in ONE Vitest invocation; returns {criterion id: (passed, message)}."""
     _link_react_kit(tmp)
@@ -417,7 +671,12 @@ def run_vitest(root: Path, tmp: Path, criteria: list[dict]) -> dict[str, tuple[b
         name = f"c{i:02d}.test.{c.get('lang', 'jsx')}"
         (vt / name).write_text(c["tests"], encoding="utf-8")
         files[name] = c["id"]
-    result_file = tmp / "vitest-result.json"
+    import secrets
+
+    result_file = tmp / f".vt_{secrets.token_hex(8)}.json"
+    nonce = secrets.token_hex(16)
+    reporter = tmp / ".sf_reporter.mjs"
+    reporter.write_text(VITEST_REPORTER % {"out": json.dumps(str(result_file))}, encoding="utf-8")
     (tmp / "vitest.config.mjs").write_text(
         "import { defineConfig } from 'vitest/config';\n"
         "export default defineConfig({\n"
@@ -429,6 +688,7 @@ def run_vitest(root: Path, tmp: Path, criteria: list[dict]) -> dict[str, tuple[b
         "    environment: 'jsdom', globals: true, include: ['vt/**/*.test.{js,jsx,ts,tsx}'],\n"
         "    setupFiles: ['vt/setup.js'], testTimeout: 10000, hookTimeout: 10000,\n"
         "    pool: 'forks', poolOptions: { forks: { maxForks: 2, minForks: 1 } },\n"
+        f"    reporters: [{json.dumps(str(reporter))}],\n"
         "  },\n"
         "});\n",
         encoding="utf-8",
@@ -436,16 +696,18 @@ def run_vitest(root: Path, tmp: Path, criteria: list[dict]) -> dict[str, tuple[b
     vitest = settings.react_kit / "node_modules" / "vitest" / "vitest.mjs"
     try:
         proc = _run(
-            ["node", str(vitest), "run", "--config", str(tmp / "vitest.config.mjs"),
-             "--reporter=json", f"--outputFile={result_file}"],
-            cwd=tmp, env={**_sandbox_env(tmp), "CI": "1", "NODE_ENV": "test"}, timeout=180,
+            ["node", str(vitest), "run", "--config", str(tmp / "vitest.config.mjs")],
+            cwd=tmp, env={**_sandbox_env(tmp), "CI": "1", "NODE_ENV": "test"}, input=nonce + "\n", timeout=180,
         )
     except subprocess.TimeoutExpired:
         return {cid: (False, "The tests timed out — infinite loop or a promise that never resolves?") for cid in files.values()}
-    if not result_file.exists():
+    try:
+        report = json.loads(result_file.read_text())
+    except (OSError, ValueError):
+        report = None
+    if not isinstance(report, dict) or report.get("nonce") != nonce:
         detail = (proc.stderr or proc.stdout)[-1500:]
-        return {cid: (False, "The test runner couldn't start.\n" + detail) for cid in files.values()}
-    report = json.loads(result_file.read_text())
+        return {cid: (False, "The test runner couldn't start or stopped early.\n" + detail) for cid in files.values()}
     out: dict[str, tuple[bool, str]] = {cid: (False, "No test result") for cid in files.values()}
     for tr in report.get("testResults", []):
         cid = files.get(Path(tr.get("name", "")).name)

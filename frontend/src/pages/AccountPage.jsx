@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
-import { Award, Download, Receipt, FileText, KeyRound, Loader2, ShieldAlert, Trash2, Upload, UserRound } from 'lucide-react'
+import { Award, Download, Receipt, FileText, KeyRound, Laptop, Loader2, LogOut, ShieldAlert, ShieldCheck, Trash2, Upload, UserRound } from 'lucide-react'
 import { confirmDialog } from '../components/Dialog'
 import { api } from '../api'
 import { useAuth } from '../auth'
@@ -62,6 +62,122 @@ function Password() {
         <Status state={a.state} />
         <button className="btn btn-primary" disabled={a.busy}>{a.busy && <Loader2 size={16} className="spin" />} Change password</button>
       </form>
+    </section>
+  )
+}
+
+/** "Chrome on macOS" from a User-Agent string (an API client or script shows as such). */
+export function deviceName(ua) {
+  if (!ua) return 'Unknown device'
+  const browser = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Firefox\//.test(ua) ? 'Firefox'
+    : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : null
+  const os = /iPhone|iPad/.test(ua) ? 'iOS' : /Android/.test(ua) ? 'Android' : /Mac OS X|Macintosh/.test(ua) ? 'macOS'
+    : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : null
+  if (browser) return os ? `${browser} on ${os}` : browser
+  return ua.split(/[ /]/)[0].slice(0, 40) || 'API client'
+}
+
+const when = (iso) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+
+function Devices() {
+  const [list, setList] = useState(null)
+  const a = useAction()
+  const { logout } = useAuth()
+  const navigate = useNavigate()
+  const load = () => api.sessions().then(setList).catch((e) => a.setState({ ok: false, text: e.message }))
+  useEffect(() => { load() }, [])                 // eslint-disable-line react-hooks/exhaustive-deps
+  const signOut = (s) => a.run(async () => {
+    await api.signOutSession(s.id)
+    if (s.current) { logout(); navigate('/login', { replace: true }); return }
+    await load()
+  })
+  const others = (list || []).filter((s) => !s.current).length
+  return (
+    <section className="card account-card" id="devices">
+      <h2><Laptop size={18} /> Signed-in devices</h2>
+      <p className="muted small">Every browser or app signed in to your account. Sign out any you don't recognise — and change your password if you didn't sign in there.</p>
+      {list === null ? <p className="muted"><Loader2 size={14} className="spin" /> Loading…</p> : (
+        <ul className="device-list">
+          {list.map((s) => (
+            <li key={s.id} className="device-row">
+              <span className="grow">
+                <strong>{deviceName(s.user_agent)}</strong>{s.current && <span className="tagline"> this device</span>}
+                {s.two_factor && <span className="tagline" title="Signed in with a two-step code"> 2-step</span>}
+                <span className="muted small">{s.ip ? `${s.ip} · ` : ''}signed in {when(s.created_at)} · last active {when(s.last_seen_at)}</span>
+              </span>
+              <button type="button" className="btn btn-ghost btn-sm" disabled={a.busy} onClick={() => signOut(s)}
+                aria-label={`Sign out ${deviceName(s.user_agent)}${s.current ? ' (this device)' : ''}`}><LogOut size={14} /> Sign out</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <Status state={a.state} />
+      <button type="button" className="btn btn-ghost" disabled={a.busy || !others}
+        onClick={() => a.run(async () => { const r = await api.signOutOthers(); await load(); return r }, 'Every other device is signed out.')}>
+        <LogOut size={16} /> Sign out everywhere else
+      </button>
+    </section>
+  )
+}
+
+function TwoFactor() {
+  const { user, setUser, acceptToken } = useAuth()
+  const [setup, setSetup] = useState(null)        // { secret, uri, qr }
+  const [f, setF] = useState({ password: '', code: '' })
+  const a = useAction()
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
+  const start = (e) => {
+    e.preventDefault()
+    a.run(async () => {
+      const s = await api.twoFactorSetup(f.password)
+      const QRCode = (await import('qrcode')).default
+      setSetup({ ...s, qr: await QRCode.toDataURL(s.uri, { margin: 1, width: 180 }) })
+      setF({ password: '', code: '' })
+    })
+  }
+  const enable = (e) => {
+    e.preventDefault()
+    a.run(async () => { acceptToken(await api.twoFactorEnable(f.code)); setSetup(null); setF({ password: '', code: '' }) },
+      'Two-step sign-in is on. Other devices have been signed out.')
+  }
+  const disable = (e) => {
+    e.preventDefault()
+    a.run(async () => { setUser(await api.twoFactorDisable(f.password, f.code)); setF({ password: '', code: '' }) }, 'Two-step sign-in is off.')
+  }
+  const codeInput = (
+    <label><span>6-digit code from the app</span><input value={f.code} onChange={set('code')} inputMode="numeric" autoComplete="one-time-code"
+      placeholder="123456" pattern="[0-9 ]{6,7}" maxLength={7} required /></label>
+  )
+  return (
+    <section className="card account-card" id="two-step">
+      <h2><ShieldCheck size={18} /> Two-step sign-in</h2>
+      {user.two_factor ? (<>
+        <p className="muted small"><strong>On.</strong> Signing in needs your password and a code from your authenticator app.</p>
+        <form className="form" onSubmit={disable}>
+          <label><span>Password</span><input type="password" autoComplete="current-password" value={f.password} onChange={set('password')} required /></label>
+          {codeInput}
+          <Status state={a.state} />
+          <button className="btn btn-ghost" disabled={a.busy}>{a.busy && <Loader2 size={16} className="spin" />} Turn off</button>
+        </form>
+      </>) : setup ? (<>
+        <p className="muted small">Scan this with an authenticator app (Google Authenticator, 1Password, Authy…), or type the key, then enter the code it shows.</p>
+        <div className="totp-setup">
+          <img src={setup.qr} alt="QR code for your authenticator app" width={180} height={180} />
+          <code className="totp-key" aria-label="Setup key">{setup.secret.match(/.{1,4}/g).join(' ')}</code>
+        </div>
+        <form className="form" onSubmit={enable}>
+          {codeInput}
+          <Status state={a.state} />
+          <button className="btn btn-primary" disabled={a.busy}>{a.busy && <Loader2 size={16} className="spin" />} Turn on</button>
+        </form>
+      </>) : (<>
+        <p className="muted small">Off. Turn it on so a stolen password isn't enough: signing in will also need a code from an app on your phone.</p>
+        <form className="form" onSubmit={start}>
+          <label><span>Password</span><input type="password" autoComplete="current-password" value={f.password} onChange={set('password')} required /></label>
+          <Status state={a.state} />
+          <button className="btn btn-primary" disabled={a.busy}>{a.busy && <Loader2 size={16} className="spin" />} Set up two-step sign-in</button>
+        </form>
+      </>)}
     </section>
   )
 }
@@ -249,6 +365,8 @@ export default function AccountPage() {
       <div className="account-grid">
         <Profile />
         <Password />
+        <TwoFactor />
+        <Devices />
         <Certificates />
         <Purchases />
         <ExportData />

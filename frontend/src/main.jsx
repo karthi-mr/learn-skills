@@ -14,6 +14,17 @@ import './styles.css'
 
 installFormValidation()
 
+// After a new version is deployed, a tab opened earlier asks for page code that no longer exists. Reload once to get
+// the new version instead of showing "This page couldn't load" (once per minute at most, so a real outage can't loop).
+window.addEventListener('vite:preloadError', (event) => {
+  const key = 'skillforge.reloadedForUpdate'
+  const last = Number(sessionStorage.getItem(key) || 0)
+  if (Date.now() - last < 60_000) return
+  event.preventDefault()
+  sessionStorage.setItem(key, String(Date.now()))
+  window.location.reload()
+})
+
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
     <ThemeProvider>

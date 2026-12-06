@@ -2,8 +2,11 @@ import logging
 import secrets
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from . import custom_courses, models  # noqa: F401  (register tables)
 from .config import get_settings
@@ -15,6 +18,7 @@ from .grader.live_apps import apps as live_apps
 from .grader.service import sandbox_self_check
 from .migrate import run_migrations
 from .routers import admin, auth, catalog, learn, media, playground, projects, shop, study
+from .security import prune_sessions
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("skillforge")
@@ -50,6 +54,7 @@ async def lifespan(app: FastAPI):
     registry.load(settings.content_dir, settings.project_pass_mark)
     with SessionLocal() as db:
         log.info("courses built in the app: %d published", custom_courses.refresh(db))
+        log.info("expired logins forgotten: %d", prune_sessions(db))
     yield
     nb_kernels.shutdown_all()
     live_apps.shutdown_all()
@@ -57,11 +62,11 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=f"{settings.app_name} API",
-    version="1.0.122",
+    version="1.0.127",
     lifespan=lifespan,
-    docs_url="/api/docs",
-    redoc_url="/api/redoc",
-    openapi_url="/api/openapi.json",
+    docs_url="/api/docs" if settings.api_docs else None,
+    redoc_url="/api/redoc" if settings.api_docs else None,
+    openapi_url="/api/openapi.json" if settings.api_docs else None,
 )
 
 
@@ -82,6 +87,13 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """FastAPI's usual 422 reply, minus the `input` it echoes back — which could be a password."""
+    errors = [{k: v for k, v in e.items() if k not in ("input", "ctx", "url")} for e in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
+
+
 app.include_router(auth.router)
 app.include_router(media.router)
 app.include_router(catalog.router)

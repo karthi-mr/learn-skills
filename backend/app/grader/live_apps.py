@@ -32,7 +32,7 @@ from typing import Any
 from ..config import get_settings
 from . import service as _service
 from .kernel import _kill_group
-from .service import SubmissionError, _cleanup, _new_tmp, _sandbox_env, _sandboxed
+from .service import SubmissionError, _cleanup, _new_tmp, _sandbox_env, _sandboxed, _uid_for
 
 settings = get_settings()
 
@@ -66,7 +66,7 @@ class LiveApp:
         (self.tmp / ".live_app.py").write_text(RUNTIME, encoding="utf-8")
         self.proc = subprocess.Popen(
             _sandboxed([sys.executable, "-I", ".live_app.py", self.marker, module_name(entrypoint), "app", self.prefix],
-                       settings.live_app_lifetime_seconds),
+                       settings.live_app_lifetime_seconds, _uid_for(self.tmp)),
             cwd=self.tmp, env=_sandbox_env(self.tmp), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True, encoding="utf-8", bufsize=1, start_new_session=True,
         )
@@ -131,7 +131,7 @@ class LiveApp:
             self.proc.wait(timeout=1)
         except subprocess.TimeoutExpired:
             pass
-        _kill_group(self.proc.pid)
+        _kill_group(self.proc.pid, _uid_for(self.tmp))
         try:
             self.proc.wait(timeout=5)
         except subprocess.TimeoutExpired:

@@ -165,3 +165,147 @@ def test_import_rejects_other_files_and_bad_values(client):
     with client.Session() as s:
         row = s.query(QuizAttempt).one()
         assert len(row.topic_slug) == 100, "long values are cut to the column's length"
+
+
+def test_the_login_is_an_httponly_cookie_and_changes_need_the_csrf_header(client):
+    r = client.post("/api/auth/register", json={"name": "Cookie", "email": "cookie@example.com", "password": "forge-ahead-42"})
+    cookie = r.headers["set-cookie"]
+    assert "skillforge_session=" in cookie and "HttpOnly" in cookie and "SameSite=strict" in cookie.replace("Strict", "strict")
+    assert "Path=/api" in cookie
+    assert client.get("/api/auth/me").json()["email"] == "cookie@example.com"            # signed in by the cookie alone
+    # A cookie request that changes something must carry the header only this site's pages send.
+    assert client.patch("/api/auth/me", json={"name": "Forged"}).status_code == 403
+    assert client.patch("/api/auth/me", json={"name": "Mine"}, headers={"X-SkillForge": "1"}).json()["name"] == "Mine"
+    # Logging out cancels the token and clears the cookie.
+    token = client.cookies.get("skillforge_session")
+    assert client.post("/api/auth/logout", headers={"X-SkillForge": "1"}).status_code == 204
+    assert client.get("/api/auth/me").status_code == 401
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+
+
+def test_an_old_localstorage_token_is_swapped_for_the_cookie(client):
+    h = _register(client, "legacy@example.com")
+    client.cookies.clear()
+    r = client.post("/api/auth/session", headers={**h, "X-SkillForge": "1"})
+    assert r.status_code == 200 and r.json()["email"] == "legacy@example.com"
+    assert "skillforge_session=" in r.headers["set-cookie"]
+    assert client.get("/api/auth/me").status_code == 200
+
+
+# ---------------------------------------------------------------- signed-in devices, lockout, two-step sign-in
+def _login(c, email="acct@example.com", password="forge-ahead-42", **extra):
+    return c.post("/api/auth/login", json={"email": email, "password": password, **extra},
+                  headers={"User-Agent": extra.pop("ua", "pytest")})
+
+
+def test_signed_in_devices_can_be_listed_and_signed_out(client):
+    h1 = _register(client)
+    t2 = _login(client).json()["access_token"]
+    t3 = _login(client).json()["access_token"]
+    h2, h3 = ({"Authorization": f"Bearer {t}"} for t in (t2, t3))
+    sessions = client.get("/api/auth/sessions", headers=h1).json()
+    assert len(sessions) == 3 and sum(s["current"] for s in sessions) == 1
+    assert {"user_agent", "ip", "last_seen_at", "two_factor"} <= set(sessions[0])
+    # sign one device out: its token stops working at once
+    third = next(s for s in client.get("/api/auth/sessions", headers=h3).json() if s["current"])
+    assert client.delete(f"/api/auth/sessions/{third['id']}", headers=h1).status_code == 204
+    assert client.get("/api/auth/me", headers=h3).status_code == 401
+    # sign out everywhere else
+    assert client.post("/api/auth/sessions/sign-out-others", headers=h1).json() == {"signed_out": 1}
+    assert client.get("/api/auth/me", headers=h2).status_code == 401
+    assert client.get("/api/auth/me", headers=h1).status_code == 200
+    # another account can't see or end these
+    other = _register(client, "other@example.com")
+    mine = client.get("/api/auth/sessions", headers=h1).json()[0]["id"]
+    assert client.delete(f"/api/auth/sessions/{mine}", headers=other).status_code == 404
+
+
+def test_expired_logins_are_forgotten(client):
+    from datetime import UTC, datetime, timedelta
+
+    from app.models import LoginSession
+    from app.security import prune_sessions
+    _register(client)
+    with client.Session() as db:
+        db.query(LoginSession).update({"expires_at": datetime.now(UTC) - timedelta(minutes=1)})
+        db.commit()
+        assert prune_sessions(db) == 1
+        assert db.query(LoginSession).count() == 0
+
+
+def test_wrong_passwords_lock_the_account_for_a_while(client, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from app.routers import auth
+    monkeypatch.setattr(auth.settings, "login_lockout_after", 3)
+    monkeypatch.setattr(auth.settings, "login_attempts_per_account", 100)   # the in-memory limit isn't what's tested
+    _register(client)
+    for _ in range(3):
+        assert _login(client, password="wrong-one").status_code == 401
+    r = _login(client)                                     # the right password doesn't help while it's locked
+    assert r.status_code == 429 and "wait" in r.json()["detail"]
+    assert any("paused" in body for _, body in client.sent)
+    with client.Session() as db:                            # … and it's in the database, so a restart keeps it
+        user = db.query(User).filter_by(email="acct@example.com").one()
+        assert user.locked_until is not None
+        user.locked_until = datetime.now(UTC) - timedelta(seconds=1)
+        db.commit()
+    assert _login(client).status_code == 200
+    # an unknown email answers the same way as a known one (no lock message reveals the account)
+    assert _login(client, email="nobody@example.com").status_code == 401
+
+
+def test_two_step_sign_in(client, monkeypatch):
+    from app import totp
+    h = _register(client)
+    assert client.post("/api/auth/2fa/setup", json={"password": "nope"}, headers=h).status_code == 400
+    setup = client.post("/api/auth/2fa/setup", json={"password": "forge-ahead-42"}, headers=h).json()
+    assert setup["uri"].startswith("otpauth://totp/") and setup["secret"] in setup["uri"]
+    assert client.post("/api/auth/2fa/enable", json={"code": "000000"}, headers=h).status_code == 400
+    clock = [1_800_000_000.0]
+    monkeypatch.setattr(totp.time, "time", lambda: clock[0])
+    r = client.post("/api/auth/2fa/enable", json={"code": totp.code_now(setup["secret"])}, headers=h)
+    assert r.status_code == 200 and r.json()["user"]["two_factor"] is True
+    assert client.get("/api/auth/me", headers=h).status_code == 401           # other logins signed out
+    # the password alone isn't enough any more
+    r = _login(client)
+    assert r.status_code == 401 and r.json()["two_factor_required"] is True
+    assert _login(client, code="123456").json()["two_factor_required"] is True
+    clock[0] += 30
+    code = totp.code_now(setup["secret"])
+    r = _login(client, code=code)
+    assert r.status_code == 200
+    assert _login(client, code=code).status_code == 401                        # a code works once
+    hh = {"Authorization": f"Bearer {r.json()['access_token']}"}
+    assert any(s["two_factor"] for s in client.get("/api/auth/sessions", headers=hh).json())
+    # the OAuth2 form login (API docs) can't skip the code
+    assert client.post("/api/auth/token", data={"username": "acct@example.com", "password": "forge-ahead-42"}).status_code == 401
+    # a reset link changes the password but doesn't sign in past the code
+    from app.security import create_reset_token
+    with client.Session() as db:
+        token = create_reset_token(db.query(User).filter_by(email="acct@example.com").one())
+    r = client.post("/api/auth/reset", json={"token": token, "new_password": "brand-new-pass-9"})
+    assert r.status_code == 200 and r.json()["two_factor_required"] is True and "access_token" not in r.json()
+    # turning it off needs the password and a code
+    hh = {"Authorization": "Bearer " + _login(client, password="brand-new-pass-9", code=totp.code_now(setup["secret"], clock[0] + 30)).json()["access_token"]}
+    clock[0] += 60
+    off = client.post("/api/auth/2fa/disable", json={"password": "brand-new-pass-9", "code": totp.code_now(setup["secret"])}, headers=hh)
+    assert off.status_code == 200 and off.json()["two_factor"] is False
+    assert _login(client, password="brand-new-pass-9").status_code == 200
+
+
+def test_admin_pages_can_require_two_step_sign_in(client, monkeypatch):
+    from app import totp
+    from app.security import settings as sec_settings
+    h = _register(client, "boss@example.com")
+    with client.Session() as db:
+        u = db.query(User).filter_by(email="boss@example.com").one()
+        u.is_admin, u.email_verified_at = True, u.created_at
+        db.commit()
+    assert client.get("/api/admin/overview", headers=h).status_code == 200
+    monkeypatch.setattr(sec_settings, "admin_require_2fa", True)
+    r = client.get("/api/admin/overview", headers=h)
+    assert r.status_code == 403 and "two-step" in r.json()["detail"]
+    secret = client.post("/api/auth/2fa/setup", json={"password": "forge-ahead-42"}, headers=h).json()["secret"]
+    token = client.post("/api/auth/2fa/enable", json={"code": totp.code_now(secret)}, headers=h).json()["access_token"]
+    assert client.get("/api/admin/overview", headers={"Authorization": f"Bearer {token}"}).status_code == 200

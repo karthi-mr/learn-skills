@@ -1,9 +1,23 @@
-const TOKEN_KEY = 'skillforge_token'
+// The login lives in an HttpOnly cookie that page scripts can't read (so an injected script can't steal it). The
+// page only remembers *that* it is signed in, to know whether to ask the server who the user is.
+const LEGACY_TOKEN_KEY = 'skillforge_token'          // where versions before 1.0.126 kept the token itself
+const SIGNED_IN_KEY = 'skillforge.signedIn'
 
 export const tokenStore = {
-  get: () => { try { return localStorage.getItem(TOKEN_KEY) } catch { return null } },
-  set: (t) => { try { localStorage.setItem(TOKEN_KEY, t) } catch { /* ignore */ } },
-  clear: () => { try { localStorage.removeItem(TOKEN_KEY) } catch { /* ignore */ } },
+  get: () => { try { return localStorage.getItem(SIGNED_IN_KEY) } catch { return null } },
+  set: () => { try { localStorage.setItem(SIGNED_IN_KEY, '1') } catch { /* ignore */ } },
+  clear: () => { try { localStorage.removeItem(SIGNED_IN_KEY); localStorage.removeItem(LEGACY_TOKEN_KEY) } catch { /* ignore */ } },
+}
+
+/** A token an older version stored in the page: swap it for the session cookie once, then forget it. */
+export async function adoptLegacyToken() {
+  let token = null
+  try { token = localStorage.getItem(LEGACY_TOKEN_KEY); localStorage.removeItem(LEGACY_TOKEN_KEY) } catch { return null }
+  if (!token) return null
+  const res = await fetch('/api/auth/session', { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'X-SkillForge': '1' } })
+  if (!res.ok) return null
+  tokenStore.set()
+  return res.json()
 }
 
 export class ApiError extends Error {
@@ -15,16 +29,15 @@ export class ApiError extends Error {
 }
 
 async function request(path, { method = 'GET', body, form, keepalive = false } = {}) {
-  const headers = {}
+  const headers = { 'X-SkillForge': '1' }            // the CSRF check: other sites can't add this header
   const token = tokenStore.get()
-  if (token) headers.Authorization = `Bearer ${token}`
   let payload
   if (form) payload = form
   else if (body !== undefined) {
     headers['Content-Type'] = 'application/json'
     payload = JSON.stringify(body)
   }
-  const res = await fetch(`/api${path}`, { method, headers, body: payload, ...(keepalive ? { keepalive: true } : {}) })
+  const res = await fetch(`/api${path}`, { method, headers, body: payload, credentials: 'same-origin', ...(keepalive ? { keepalive: true } : {}) })
   const text = await res.text()
   let data = null
   try { data = text ? JSON.parse(text) : null } catch { data = text }
@@ -44,10 +57,9 @@ async function request(path, { method = 'GET', body, form, keepalive = false } =
 
 const base = (t, m) => `/topics/${t}/modules/${m}`
 
-/** Download a file from the API (with the learner's token) and save it under the server's file name. */
+/** Download a file from the API (signed in by the session cookie) and save it under the server's file name. */
 export async function downloadFile(path, fallbackName) {
-  const token = tokenStore.get()
-  const res = await fetch(`/api${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
+  const res = await fetch(`/api${path}`, { headers: { 'X-SkillForge': '1' }, credentials: 'same-origin' })
   if (!res.ok) {
     let msg = `Download failed (${res.status})`
     try { msg = (await res.json()).detail || msg } catch { /* not JSON */ }
@@ -62,8 +74,15 @@ export async function downloadFile(path, fallbackName) {
 
 export const api = {
   register: (name, email, password) => request('/auth/register', { method: 'POST', body: { name, email, password } }),
-  login: (email, password) => request('/auth/login', { method: 'POST', body: { email, password } }),
+  login: (email, password, code) => request('/auth/login', { method: 'POST', body: { email, password, ...(code ? { code } : {}) } }),
+  sessions: () => request('/auth/sessions'),
+  signOutSession: (id) => request(`/auth/sessions/${id}`, { method: 'DELETE' }),
+  signOutOthers: () => request('/auth/sessions/sign-out-others', { method: 'POST' }),
+  twoFactorSetup: (password) => request('/auth/2fa/setup', { method: 'POST', body: { password } }),
+  twoFactorEnable: (code) => request('/auth/2fa/enable', { method: 'POST', body: { code } }),
+  twoFactorDisable: (password, code) => request('/auth/2fa/disable', { method: 'POST', body: { password, code } }),
   me: () => request('/auth/me'),
+  logout: () => request('/auth/logout', { method: 'POST', keepalive: true }),
   stats: () => request('/me/stats'),
   topics: () => request('/topics'),
   setTopicPin: (slug, pinned) => request(`/topics/${slug}/pin`, { method: 'PUT', body: { pinned } }),

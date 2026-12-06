@@ -39,6 +39,9 @@ function startFiles(data) {
 function load(key) {
   try { const v = JSON.parse(localStorage.getItem(key) || 'null'); return v && typeof v === 'object' && Object.keys(v).length ? v : null } catch { return null }
 }
+function loadList(key) {
+  try { const v = JSON.parse(localStorage.getItem(key) || 'null'); return Array.isArray(v) ? v.filter((d) => typeof d === 'string') : null } catch { return null }
+}
 function loadFolders(key) {
   try { const v = JSON.parse(localStorage.getItem(`${key}.folders`) || '[]'); return Array.isArray(v) ? v.filter((d) => typeof d === 'string') : [] } catch { return [] }
 }
@@ -52,10 +55,15 @@ export default function ProjectEditor({ data, topic, module, onSubmit, renderChe
   const key = storeKey(topic, module)
   const main = data.entrypoint
   const starter = useMemo(() => startFiles(data), [data])
-  // Saved code wins, but starter files it doesn't have yet are added (a project that was split into several files
-  // after you started it shows them too; your own code isn't touched).
+  // Saved code wins, but starter files that are new since you last opened the project are added (a project that was
+  // split into several files after you started it shows them too; your own code isn't touched). Files the editor has
+  // already offered are remembered, so one you deleted or renamed doesn't come back.
   const [saved] = useState(() => { const v = load(key); return v && v[main] != null ? v : null })
-  const added = useMemo(() => (saved ? Object.keys(starter).filter((p) => !(p in saved)) : []), [saved, starter])
+  const [offered] = useState(() => loadList(`${key}.starter-paths`))
+  const added = useMemo(() => (saved ? Object.keys(starter).filter((p) => !(p in saved) && !offered?.includes(p)) : []), [saved, offered, starter])
+  useEffect(() => {
+    try { localStorage.setItem(`${key}.starter-paths`, JSON.stringify([...new Set([...(offered || []), ...Object.keys(starter)])])) } catch { /* not remembered */ }
+  }, [key, offered, starter])
   const [files, setFiles] = useState(() => (saved ? { ...saved, ...Object.fromEntries(added.map((p) => [p, starter[p]])) } : starter))
   const layoutKey = `${key}.layout-seen`
   const [newLayout, setNewLayout] = useState(() => {
@@ -72,7 +80,7 @@ export default function ProjectEditor({ data, topic, module, onSubmit, renderChe
   const [folders, setFolders] = useState(() => loadFolders(key))    // empty folders you made (others come from the paths)
   const [tabs, setTabs] = useState([main])                           // the open files
   const [active, setActive] = useState(main)
-  const [showExplorer, setShowExplorer] = useState(() => readExplorer() || Object.keys(starter).length > 1)   // a multi-file starter shows its files
+  const [showExplorer, setShowExplorer] = useState(readExplorer)      // shown unless you hid it
   const [pasting, setPasting] = useState(false)
   const [busy, setBusy] = useState(null)              // 'run' | 'check' | 'submit'
   const [run, setRun] = useState(null)

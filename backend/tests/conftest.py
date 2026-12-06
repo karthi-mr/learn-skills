@@ -4,7 +4,25 @@ Courses must be enrolled in before their lessons, quizzes, tests, projects and e
 _require_enrolled). Most tests exercise those features directly with throwaway users, so the enrollment check is
 switched off for them; tests marked @pytest.mark.enrollment (tests/test_enrollment.py) run it for real.
 """
+import os
+import zlib
+
 import pytest
+
+
+def pytest_collection_modifyitems(config, items):
+    """SHARD=2/3 runs the second third of the tests (CI splits the suite across machines). Tests are dealt out by a
+    stable hash of their id, so every test runs on exactly one shard and the shards come out about the same size."""
+    shard = os.environ.get("SHARD", "")
+    if not shard:
+        return
+    index, total = (int(x) for x in shard.split("/"))
+    keep, drop = [], []
+    for item in items:
+        (keep if zlib.crc32(item.nodeid.encode()) % total == index - 1 else drop).append(item)
+    if drop:
+        config.hook.pytest_deselected(items=drop)
+        items[:] = keep
 
 
 def pytest_configure(config):

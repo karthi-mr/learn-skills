@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from . import strict_eq
 from .service import SAMPLE_DATA, SANDBOX, _cleanup, _new_tmp, _run, _sandbox_env, copy_tree
 
 TIMEOUT = 25            # seconds for the whole notebook run
@@ -31,6 +32,14 @@ HARNESS = r'''
 import ast, base64, contextlib, io, json, sys, traceback, warnings
 warnings.filterwarnings("ignore")
 RESULTS = sys.argv[1]
+
+
+def _seal(results, _nonce=sys.stdin.readline().strip()):
+    # the one-time secret the server sent on stdin, read before any cell runs: results without it don't count
+    with open(RESULTS, "w", encoding="utf-8") as fh:
+        json.dump({"nonce": _nonce, "cells": results}, fh)
+
+
 cells = json.load(open("cells.json", encoding="utf-8"))
 try:
     import numpy as _np
@@ -44,6 +53,9 @@ try:
     _pd.set_option("display.width", 110)
 except Exception:
     pass
+#STRICT_HELPER#
+_sf_snapshot, _sf_same = _sf_make_same_kind()
+_sf_snapshot()                  # numpy, pandas and the rest loaded so far are trusted; the cells' own classes are not
 ns = {"__name__": "__main__"}
 out = []
 MAX = %(max)d
@@ -107,6 +119,7 @@ for i, cell in enumerate(cells):
         else:
             try:
                 with contextlib.redirect_stdout(io.StringIO()):
+                    ns["_sf_same_kind"] = _sf_same          # strict == (strict_eq.py), set again before every check
                     exec(compile(cell["check"], "<check>", "exec"), ns)
                 rec["check"] = {"passed": True, "message": None}
             except AssertionError as exc:
@@ -121,9 +134,19 @@ for i, cell in enumerate(cells):
         rec["images"] = _figures()
     out.append(rec)
 
-with open(RESULTS, "w", encoding="utf-8") as fh:
-    json.dump(out, fh)
+_seal(out)
 '''
+
+
+def _unseal(path: Path, nonce: str) -> list[dict[str, Any]]:
+    """The harness's results, if they carry this run's secret (cell code can't fake them by writing the file)."""
+    try:
+        sealed = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(sealed, dict) or sealed.get("nonce") != nonce or not isinstance(sealed.get("cells"), list):
+        return []
+    return sealed["cells"]
 
 
 def execute(cells: list[dict[str, Any]], sample_data: bool = False) -> dict[str, Any]:
@@ -134,8 +157,9 @@ def execute(cells: list[dict[str, Any]], sample_data: bool = False) -> dict[str,
         if sample_data:
             copy_tree(SAMPLE_DATA, tmp / "data")
         results_name = f".r_{secrets.token_hex(8)}.json"
+        nonce = secrets.token_hex(16)
         (tmp / "cells.json").write_text(json.dumps(cells), encoding="utf-8")
-        (tmp / "harness.py").write_text(HARNESS % {"max": MAX_OUTPUT}, encoding="utf-8")
+        (tmp / "harness.py").write_text((HARNESS % {"max": MAX_OUTPUT}).replace("#STRICT_HELPER#", strict_eq.HELPER), encoding="utf-8")
         env = _sandbox_env(tmp)
         env["MPLBACKEND"] = "Agg"
         if MPL_CACHE.is_dir():            # in Docker: a private copy of the prebuilt cache (no slow font scan)
@@ -147,13 +171,14 @@ def execute(cells: list[dict[str, Any]], sample_data: bool = False) -> dict[str,
         timed_out = False
         stderr = ""
         try:
-            proc = _run([sys.executable, "-I", "harness.py", results_name], cwd=tmp, env=env, timeout=TIMEOUT)
+            proc = _run([sys.executable, "-I", "harness.py", results_name], cwd=tmp, env=env, input=nonce + "\n",
+                        timeout=TIMEOUT)
             stderr = proc.stderr
         except subprocess.TimeoutExpired:
             timed_out = True
         ms = round((time.perf_counter() - started) * 1000)
         path = tmp / results_name
-        results = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+        results = _unseal(path, nonce)
         if len(results) < len(cells):          # crashed or timed out part-way: mark the rest
             reason = (f"⏱️ Stopped after {TIMEOUT} seconds (an infinite loop, or a very slow cell?)" if timed_out
                       else ("The notebook process crashed: " + stderr.strip().splitlines()[-1][:300]) if stderr.strip()
@@ -174,7 +199,8 @@ def _program(notebook: dict[str, Any], answers: dict[str, str], upto: str | None
             continue
         if cell["type"] == "task":
             code = answers.get(cell["id"], cell.get("starter", ""))
-            out.append({"id": cell["id"], "code": code, "check": cell["check"] if with_checks else None})
+            check = strict_eq.strict_asserts(cell["check"], "<check>") if with_checks and cell.get("check") else None
+            out.append({"id": cell["id"], "code": code, "check": check if with_checks else None})
         else:
             out.append({"id": cell["id"], "code": cell["code"], "check": None})
         if upto is not None and cell["id"] == upto:

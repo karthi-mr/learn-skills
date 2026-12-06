@@ -1,6 +1,7 @@
 // The tests sign in as a throwaway learner — one per worker, deleted when it finishes (sign-ups are rate-limited per
-// IP, 20 an hour, so not one per test); each test still gets a fresh browser. A test fails on any uncaught page error
-// or console error — a crash that the unit tests can't see.
+// IP, 20 an hour, so not one per test); each test still gets a fresh browser, signed in with the session cookie the
+// way a real login leaves it. A test fails on any uncaught page error or console error — a crash that the unit tests
+// can't see. `api` calls the API as that learner (Bearer token).
 import { test as base, expect } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 
@@ -12,11 +13,14 @@ export const test = base.extend({
     const res = await request.post('/api/auth/register', { data: { name: 'E2E Learner', email, password } })
     expect(res.status(), await res.text()).toBe(201)
     const { access_token: token } = await res.json()
-    await use({ email, password, token })
+    const api = await playwright.request.newContext({ baseURL: workerInfo.project.use.baseURL, extraHTTPHeaders: { Authorization: `Bearer ${token}` } })
+    await use({ email, password, token, api })
+    await api.dispose()
     await request.delete('/api/auth/me', { headers: { Authorization: `Bearer ${token}` }, data: { password, confirm: 'DELETE' } })
     await request.dispose()
   }, { scope: 'worker' }],
-  page: async ({ page, account }, use) => {
+  page: async ({ page, account, baseURL }, use) => {
+    await page.context().addCookies([{ name: 'skillforge_session', value: account.token, url: new URL('/api/', baseURL).href, httpOnly: true, sameSite: 'Strict' }])
     const problems = []
     page.on('pageerror', (e) => problems.push(`page error: ${e.message}`))
     page.on('console', (m) => {
@@ -25,14 +29,14 @@ export const test = base.extend({
       if (/Failed to load resource|favicon|ResizeObserver loop/.test(text)) return     // network noise, not crashes
       problems.push(`console error: ${text}`)
     })
-    await page.addInitScript(({ token }) => {
+    await page.addInitScript(() => {
       if (window !== window.top) return                      // not in the sandboxed preview frames
       if (sessionStorage.getItem('__e2e')) return            // only on the first page load: tests may change these
       sessionStorage.setItem('__e2e', '1')
-      localStorage.setItem('skillforge_token', token)
+      localStorage.setItem('skillforge.signedIn', '1')
       localStorage.setItem('skillforge.playground.explorer', '1')
       localStorage.setItem('skillforge.playground.notebook.fileBrowser', '1')
-    }, { token: account.token })
+    })
     await use(page)
     expect(problems, 'the page logged errors').toEqual([])
   },
@@ -45,4 +49,22 @@ export async function typeInEditor(page, editor, text) {
   await editor.click()
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+End' : 'Control+End')
   await page.keyboard.insertText(text)
+}
+
+/** Learn a section quiz's answers through the API: a first try with every answer 0 shows the right options (by their
+ * text). Returns a function that maps a freshly shuffled set of questions to the right option indexes. */
+export async function quizAnswers(api, path) {
+  const ok = async (res) => { expect(res.ok(), await res.text()).toBeTruthy(); return res.json() }
+  const first = await ok(await api.get(path))
+  const graded = await ok(await api.post(path, { data: { answers: first.questions.map(() => 0), attempt: first.attempt } }))
+  const right = new Map(graded.review.map((r) => [`${r.q}\u0000${r.code || ''}`, r.options[r.answer]]))
+  return (questions) => questions.map((q) => q.options.indexOf(right.get(`${q.q}\u0000${q.code || ''}`)))
+}
+
+export async function passQuiz(api, path) {
+  const pick = await quizAnswers(api, path)
+  const quiz = await (await api.get(path)).json()
+  const res = await api.post(path, { data: { answers: pick(quiz.questions), attempt: quiz.attempt } })
+  expect(res.ok(), await res.text()).toBeTruthy()
+  expect((await res.json()).passed).toBe(true)
 }

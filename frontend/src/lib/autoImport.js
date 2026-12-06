@@ -273,7 +273,8 @@ export function resolveJsSpecifier(from, spec, files = []) {
   const parts = dirOf(from || '').split('/').filter(Boolean)
   for (const s of spec.split('/')) { if (s === '..') parts.pop(); else if (s && s !== '.') parts.push(s) }
   const p = parts.join('/')
-  const want = [p, `${p}.ts`, `${p}.js`, `${p}.mjs`, `${p}/index.ts`, `${p}/index.js`, `${p}/index.mjs`]
+  const ext = ['ts', 'tsx', 'js', 'jsx', 'mjs']
+  const want = [p, ...ext.map((x) => `${p}.${x}`), ...ext.map((x) => `${p}/index.${x}`)]
   for (const w of want) { const f = files.find((x) => x.name === w); if (f) return f }
   return undefined
 }

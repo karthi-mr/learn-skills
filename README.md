@@ -35,6 +35,52 @@ DATABASE_URL=postgresql+psycopg://skillforge:skillforge@localhost:5432/skillforg
 cd ../frontend && npm install && npm run dev    # http://localhost:5173
 ```
 
+## 🔒 Security notes
+
+- **Learner code is isolated per run.** Every run (playground, notebook kernel, live app, grading) gets its own
+  unprivileged user (uids 2001–2999, `SANDBOX_UID_POOL`) and a folder only that user and the server can open (a POSIX
+  ACL), so one learner's code can't read or stop another's. Learner code can't read the app or the course content
+  (`/code` is closed to it), has no network, and can't call the API port. The start-up log line `code sandbox: …`
+  says which protections are on.
+- **Grading can't be faked by exiting early.** Hidden tests, your own tests, Vitest suites and notebook checks report
+  their results with a one-time secret the server sends before your code runs; a run that ends early (`sys.exit`,
+  `os._exit`) or writes its own results file scores nothing. The pytest runner also notices if learner code patches
+  pytest's own reporting, and blocks the tools for reaching into it (`gc`, `ctypes`, tracing hooks).
+- **HTTP checks run in two processes.** Your app runs sandboxed on its own; the server sends it one request at a time
+  and judges the answers itself, so learner code never sees the checks or the expected answers. An app that hangs is
+  stopped and the checks after it fail.
+- **Sign-in uses a cookie, not localStorage.** The session lives in an `HttpOnly`, `SameSite=Strict` cookie
+  (`skillforge_session`, `Secure` over HTTPS), so page scripts can't read it. Requests that change something with
+  that cookie must also send the header `X-SkillForge: 1`, which other sites can't add (CSRF). `Authorization: Bearer`
+  tokens still work for scripts. A token left in localStorage by an older version is swapped for the cookie once.
+- **Log out** cancels that login token on the server too (`POST /api/auth/logout`); changing or resetting the
+  password signs out every device. **Account settings → Signed-in devices** lists every login (browser, IP, last
+  active) with *Sign out* per device and *Sign out everywhere else*. Expired logins are forgotten at start-up.
+- **Wrong passwords lock the account for a while:** after `LOGIN_LOCKOUT_AFTER` (10) in a row, signing in is paused
+  for `LOGIN_LOCKOUT_MINUTES` (15) and the owner gets an email. It's stored in the database, so a restart doesn't
+  reset it, and a locked account answers like the rate limit does for any email.
+- **Two-step sign-in (TOTP)** for any account: Account settings → Two-step sign-in, then scan the QR code with an
+  authenticator app. Signing in then needs a 6-digit code (each code works once); a reset link changes the password
+  but doesn't sign in past the code. `ADMIN_REQUIRE_2FA=true` opens the admin pages only to a login made with a code.
+- **Sign-up doesn't reveal who has an account** when `PRIVATE_SIGNUP=true`: every sign-up gets the same "check your
+  email" answer (202), and the account signs in once the email is verified. Leave it `false` (the default) to sign
+  people in straight away.
+- Error replies never echo what you sent (no passwords in 422 responses), and a login with an unknown email takes as
+  long as one with a wrong password.
+- Paid courses: the project brief and rubric stay readable as a preview, but starter files and sample tests open only
+  once the module is unlocked.
+- **Production:** set `API_DOCS=false` to switch off `/api/docs`, `/api/redoc` and `/api/openapi.json`. Behind HTTPS
+  (directly or through a proxy that sets `X-Forwarded-Proto: https`) the frontend sends `Strict-Transport-Security`.
+- **`==` in hidden tests is strict.** Before hidden unit tests and notebook checks run, every `assert a == b` is
+  rewritten (`app/grader/strict_eq.py`) so a learner's object can't stand in for a plain value: an object whose
+  `__eq__` says yes to everything no longer "equals" `42` or `[1, 2]`, at any depth. Two of the learner's own objects
+  are still compared by their own `==`.
+- **What isn't sealed off completely:** unit tests, notebook checks and Vitest run in the same process as the learner's
+  code (that's how they import it), so they are hardened rather than separated: determined code can still reach the
+  grader's own memory through frames (`sys._getframe`), which stays open because `logging` and `warnings` need it.
+- **Dependencies are audited** on every push and every Monday (`.github/workflows/audit.yml`: `pip-audit` for the
+  backend, `npm audit` for the frontend and the browser tests), and Dependabot opens weekly update PRs.
+
 ## 🎓 Learning rules
 
 | Rule | Where |
@@ -707,7 +753,7 @@ iproute2, bzip2/xz/zstd…). Linux projects are uploaded as a single `.sh` file 
 it with bash. Their reference tests only run on Linux, so run the full suite in the container:
 
 ```bash
-docker compose exec backend python -m pytest tests -q   # after copying tests/ and reference_solutions/ in
+scripts/test-backend.sh            # the whole backend suite in the running container, in parallel
 ```
 
 ## 🎓 My courses, certificates you can share, sample tests
@@ -1465,7 +1511,8 @@ Code checks with `file:` accept a glob (`"**/*.ts"`): the grader reads every mat
 **Download all (.zip)** on the project page (`GET …/project/starter`) gives the whole starter folder.
 The project editor opens with every starter file in its explorer. If you saved code before a project was split, the new
 files are added next to it (your code is untouched) and a notice offers **Use the new layout** — that resets to the new
-starter and keeps your old entry file as `previous/<entry>.txt` — or **Keep my code**.
+starter and keeps your old entry file as `previous/<entry>.txt` — or **Keep my code**. The editor remembers which
+starter files it has offered, so a file you delete or rename stays that way.
 
 The grader runs the submission in a separate Python process with a timeout, inside a temp
 directory, as a non-root user — see `backend/app/grader/`.
@@ -1474,10 +1521,13 @@ directory, as a non-root user — see `backend/app/grader/`.
 
 Every project ships with a reference solution in `backend/reference_solutions/<topic>/<module>/`
 (kept out of the Docker image). The test suite proves each one scores 100 and the starter / an empty
-app fails:
+app fails. Run it in the backend container (graders, sandbox and course tools are installed there); tests run in
+parallel with pytest-xdist:
 
 ```bash
-cd backend && python -m pytest tests -q
+scripts/test-backend.sh                  # everything (about 8 minutes)
+scripts/test-backend.sh -k fastapi       # some of it; -n 0 runs one test at a time
+cd frontend && npm test                  # the frontend unit tests and the SQL course
 ```
 
 ## 🏷️ Versioning

@@ -27,7 +27,8 @@ from ..hints import build_hints, failure_counts
 from ..models import ProjectSkip, ProjectSubmission, User
 from ..progress import topic_progress
 from ..ratelimit import limiter
-from .learn import DB, CurrentUser, _block_if_viewing, _module, _module_progress, _topic, settings
+from ..security import SESSION_COOKIE
+from .learn import DB, CurrentUser, _block_if_viewing, _module, _module_progress, _require_enrolled, _topic, settings
 
 router = APIRouter(prefix="/api", tags=["projects"])
 
@@ -63,6 +64,16 @@ def _submission_out(s: ProjectSubmission) -> dict[str, Any]:
     return {"id": s.id, "filename": s.filename, "score": s.score, "created_at": s.created_at.isoformat(), **s.results}
 
 
+def _can_open(db: Session, user: User, topic_slug: str, module_slug: str) -> bool:
+    """Enrolled, and the module is free or the course unlocked: only then are the starter files and sample tests
+    handed out (the brief and rubric stay readable as a preview)."""
+    try:
+        _require_enrolled(db, user, topic_slug, module_slug)
+    except HTTPException:
+        return False
+    return True
+
+
 @router.get("/topics/{topic_slug}/modules/{module_slug}/project")
 def get_project(topic_slug: str, module_slug: str, db: DB, user: CurrentUser) -> dict[str, Any]:
     topic = _topic(topic_slug)
@@ -76,6 +87,7 @@ def get_project(topic_slug: str, module_slug: str, db: DB, user: CurrentUser) ->
         .limit(10)
     ).all()
     p = module.project
+    can_open = _can_open(db, user, topic.slug, module.slug)
     return {
         "module": {"slug": module.slug, "title": module.title, "color": module.color, "index": mp["index"]},
         "topic": {"slug": topic.slug, "title": topic.title},
@@ -83,11 +95,12 @@ def get_project(topic_slug: str, module_slug: str, db: DB, user: CurrentUser) ->
         "summary": p.summary,
         "brief": p.brief,
         "guide": project_guide(module),
-        "has_sample_tests": build_sample_tests(module) is not None,
+        "has_sample_tests": can_open and build_sample_tests(module) is not None,
         "deliverable": p.deliverable,
         "entrypoint": p.entrypoint,
-        "starter": p.starter,
-        "starter_files": p.starter_files,
+        "starter": p.starter if can_open else None,
+        "starter_files": p.starter_files if can_open else {},
+        "starter_locked": not can_open,
         "pass_mark": p.pass_mark,
         "criteria": _public_criteria(module),
         "status": mp["project"],
@@ -101,8 +114,9 @@ def get_project(topic_slug: str, module_slug: str, db: DB, user: CurrentUser) ->
 
 
 @router.get("/topics/{topic_slug}/modules/{module_slug}/project/sample-tests")
-def sample_tests(topic_slug: str, module_slug: str, user: CurrentUser) -> Response:
+def sample_tests(topic_slug: str, module_slug: str, db: DB, user: CurrentUser) -> Response:
     """A zip of sample tests (the first test of every hidden check, plus how to run them) — see content/sample_tests.py."""
+    _require_enrolled(db, user, topic_slug, module_slug)
     module = _project_module(_topic(topic_slug), module_slug)
     built = build_sample_tests(module)
     if built is None:
@@ -112,8 +126,9 @@ def sample_tests(topic_slug: str, module_slug: str, user: CurrentUser) -> Respon
 
 
 @router.get("/topics/{topic_slug}/modules/{module_slug}/project/starter")
-def starter_zip(topic_slug: str, module_slug: str, user: CurrentUser) -> Response:
+def starter_zip(topic_slug: str, module_slug: str, db: DB, user: CurrentUser) -> Response:
     """The whole starter project — the entry file and every starter file at its path — as one .zip."""
+    _require_enrolled(db, user, topic_slug, module_slug)
     import io
     import zipfile
 
@@ -472,6 +487,12 @@ def _app_page(code: int, title: str, text: str) -> HTMLResponse:
     return HTMLResponse(page, status_code=code, headers=_APP_HEADERS)
 
 
+def _without_session(cookie_header: str) -> str:
+    """The browser's Cookie header minus SkillForge's own login cookie: the learner's app must never see it."""
+    keep = [c.strip() for c in cookie_header.split(";") if c.strip() and c.strip().split("=", 1)[0] != SESSION_COOKIE]
+    return "; ".join(keep)
+
+
 def _cookie_path(value: str, prefix: str) -> str:
     """Keep the app's cookies on its own URL: Path → under the app, Domain dropped."""
     parts = [p for p in value.split(";") if p.strip().split("=", 1)[0].strip().lower() not in ("path", "domain")]
@@ -504,7 +525,8 @@ async def project_app_proxy(token: str, path: str, request: Request) -> Response
     msg = {
         "method": request.method,
         "url": origin + raw + (f"?{query}" if query else ""),
-        "headers": [[k, v] for k, v in request.headers.items() if k not in _DROP_REQUEST],
+        "headers": [[k, _without_session(v) if k == "cookie" else v] for k, v in request.headers.items()
+                    if k not in _DROP_REQUEST and not (k == "cookie" and not _without_session(v))],
         "body": base64.b64encode(await request.body()).decode(),
     }
     reply = await run_in_threadpool(live_apps.forward, token, msg)

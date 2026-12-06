@@ -21,8 +21,10 @@ export default function ResetPasswordPage() {
     if (pw.a !== pw.b) { setError("The two passwords don't match"); return }
     setBusy(true); setError('')
     try {
-      acceptToken(await api.resetPassword(token, pw.a))
+      const res = await api.resetPassword(token, pw.a)
       window.history.replaceState(null, '', '/reset-password')
+      if (res.two_factor_required) { navigate('/login', { replace: true, state: { notice: res.detail } }); return }   // still needs the code
+      acceptToken(res)
       navigate('/', { replace: true })
     } catch (err) { setError(err.message) } finally { setBusy(false) }
   }

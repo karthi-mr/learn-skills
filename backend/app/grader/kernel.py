@@ -29,7 +29,7 @@ from typing import Any
 from ..config import get_settings
 from . import service as _service
 from .notebook import MAX_OUTPUT, MPL_CACHE, TIMEOUT
-from .service import SAMPLE_DATA, SANDBOX, SubmissionError, _cleanup, _new_tmp, _sandbox_env, _sandboxed, copy_tree
+from .service import SAMPLE_DATA, SANDBOX, SubmissionError, _cleanup, _new_tmp, _sandbox_env, _sandboxed, _uid_for, copy_tree
 
 settings = get_settings()
 
@@ -46,12 +46,12 @@ class KernelWaiting(Exception):
     """The kernel is paused in input(), waiting for the learner's answer."""
 
 
-def _kill_group(pid: int) -> None:
+def _kill_group(pid: int, uid: int | None = None) -> None:
     """Kill a kernel and anything it started. The kernel runs as the sandbox user, so in Docker the kill is sent as
     that user too (the server itself can't signal it)."""
     try:
         if SANDBOX:
-            subprocess.run(_sandboxed(["kill", "-9", "--", f"-{pid}"], 10), capture_output=True, timeout=20)
+            subprocess.run(_sandboxed(["kill", "-9", "--", f"-{pid}"], 10, uid), capture_output=True, timeout=20)
         else:
             os.killpg(pid, signal.SIGKILL)
     except (OSError, subprocess.SubprocessError):
@@ -74,7 +74,8 @@ class Kernel:
             shutil.copytree(MPL_CACHE, self.tmp / ".mplconfig")
             env["MPLCONFIGDIR"] = str(self.tmp / ".mplconfig")
         self.proc = subprocess.Popen(
-            _sandboxed([sys.executable, "-I", ".kernel.py", self.marker, str(MAX_OUTPUT)], settings.notebook_kernel_lifetime_seconds),
+            _sandboxed([sys.executable, "-I", ".kernel.py", self.marker, str(MAX_OUTPUT)], settings.notebook_kernel_lifetime_seconds,
+                       _uid_for(self.tmp)),
             cwd=self.tmp, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             text=True, encoding="utf-8", bufsize=1, start_new_session=True,
         )
@@ -186,7 +187,7 @@ class Kernel:
             self.proc.wait(timeout=1)
         except subprocess.TimeoutExpired:
             pass
-        _kill_group(self.proc.pid)
+        _kill_group(self.proc.pid, _uid_for(self.tmp))
         try:
             self.proc.wait(timeout=5)
         except subprocess.TimeoutExpired:

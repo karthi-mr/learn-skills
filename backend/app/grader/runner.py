@@ -1,13 +1,14 @@
-"""Sandbox runner — executed in a *separate* Python process by the grader.
+"""HTTP checks for FastAPI projects, in two halves that never share a process.
 
-    python -I runner.py <workdir> <spec.json> <out.json>
+* The **learner side** (`python -I runner.py serve <marker> <workdir> <module> <app attr>`) runs in the sandbox as the
+  run's own user: it imports the learner's app, starts it with Starlette's TestClient and answers one operation per
+  stdin line (an HTTP request, a WebSocket send / receive) with the raw response after <marker> on stdout. It never sees
+  the checks, only the requests.
+* The **checker** (`run_checks`, called by the grader in the server process) sends the requests, judges the
+  responses and builds the report. Learner code can't reach it, so it can't fake a pass — it can only answer requests,
+  which is exactly what is being graded.
 
-It imports the learner's FastAPI application, drives it with Starlette's
-TestClient and writes a JSON report to <out.json>. Keeping this in its own
-process means a broken / malicious / infinite-looping submission can never
-take the platform down: the parent simply kills it on timeout.
-
-This file intentionally imports nothing from the platform package.
+This file intentionally imports nothing from the platform package (the learner side is copied into the run folder).
 """
 
 from __future__ import annotations
@@ -214,119 +215,186 @@ def _serialise(resp) -> dict:
     return {"status": resp.status_code, "headers": dict(resp.headers), "body": body, "kind": kind}
 
 
-def main() -> None:
-    workdir, spec_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
-    with open(spec_path, encoding="utf-8") as fh:
-        spec = json.load(fh)
+class AppGone(Exception):
+    """The learner's app process stopped (crashed, exited or was killed for hanging)."""
+
+
+def run_checks(spec: dict, client, deadline: float) -> dict[str, Any]:
+    """Run every check against `client` (a RemoteClient: the learner's app in its own process).
+    `deadline` is a time.monotonic() value; past it, the remaining checks fail."""
+    report: dict[str, Any] = {"import_error": None, "checks": {}, "stdout": ""}
+    rand = "".join(random.choices(string.ascii_lowercase + string.digits, k=6))
+    variables: dict[str, Any] = {"rand": rand}
+    for check in spec.get("checks", []):
+        cid = check["id"]
+        result: dict[str, Any] = {"passed": True, "message": None, "responses": []}
+        report["checks"][cid] = result
+        if client.gone:
+            result.update(passed=False, message=client.gone)
+            continue
+        for step in check.get("steps", []):
+            step = _sub(step, variables)
+            if time.monotonic() > deadline:
+                result.update(passed=False, message="The checks ran out of time — is the app very slow?")
+                break
+            if "websocket" in step:
+                client.step_limit(10)
+                try:
+                    error, last = _run_websocket(client, step, variables)
+                except StepTimeout:
+                    error, last = f"WS {step['websocket']} → no reply within 10s (did you forget to send a message?)", None
+                if error:
+                    result.update(passed=False, message=error)
+                    break
+                for var, dotted in step.get("save", {}).items():
+                    try:
+                        variables[var] = _get_path(last, dotted)
+                    except Exception:  # noqa: BLE001
+                        result.update(passed=False, message=f"WS {step['websocket']} → could not read '{dotted}' from the last message")
+                        break
+                if not result["passed"]:
+                    break
+                continue
+            method = step.get("method", "GET").upper()
+            path = step["path"]
+            label = f"{method} {path}"
+            kwargs: dict[str, Any] = {"headers": step.get("headers")}
+            if "follow_redirects" in step:          # e.g. false to assert a 301/302 + Location
+                kwargs["follow_redirects"] = bool(step["follow_redirects"])
+            if "json" in step:
+                body = step["json"]
+                for key, times in step.get("expand", {}).items():
+                    body = {**body, key: list(body[key]) * int(times)}
+                kwargs["json"] = body
+            if "data" in step:
+                kwargs["data"] = step["data"]
+            if "files" in step:
+                kwargs["files"] = {
+                    name: [f.get("filename", "file.txt"), f.get("content", "") * int(f.get("repeat", 1)), f.get("content_type", "text/plain")]
+                    for name, f in step["files"].items()
+                }
+            if "params" in step:
+                kwargs["params"] = step["params"]
+            repeat = int(step.get("repeat", 1))
+            client.step_limit(15)
+            try:
+                for _ in range(repeat):
+                    started = time.monotonic()
+                    resp = client.request(method, path, **kwargs)
+                    elapsed = time.monotonic() - started - resp.overhead
+            except StepTimeout:
+                result.update(passed=False, message=f"{label} → no response within 15s")
+                break
+            except AppGone as exc:
+                result.update(passed=False, message=f"{label} → {exc}")
+                break
+            except Exception as exc:  # noqa: BLE001
+                result.update(passed=False, message=f"{label} → request crashed: {exc}")
+                break
+            result["responses"].append(_serialise(resp))
+            error = _check(step, resp, label)
+            max_s = step.get("expect", {}).get("max_seconds")
+            if not error and max_s is not None and elapsed > float(max_s):
+                error = f"{label} → took {elapsed:.2f}s, must finish within {max_s}s (are the calls running concurrently?)"
+            if error:
+                result.update(passed=False, message=error)
+                break
+            for var, dotted in step.get("save", {}).items():
+                try:
+                    variables[var] = _get_path(resp.json(), dotted)
+                except Exception:  # noqa: BLE001
+                    result.update(passed=False, message=f"{label} → could not read '{dotted}' from the response. Body: {_preview(resp)}")
+                    break
+            if not result["passed"]:
+                break
+    return report
+
+
+# ------------------------------------------------------------------------------------------- the learner side
+
+def serve() -> None:
+    import base64
+
+    mark, workdir, module_name, attr = sys.argv[2:6]
+    replies, requests_in = sys.stdout, sys.stdin
+    sys.stdin = io.StringIO("")
+    captured = io.StringIO()
+    sys.stdout = sys.stderr = captured          # the app's print() / logging, returned at the end
+
+    def send(obj: dict) -> None:
+        replies.write(mark + json.dumps(obj, default=str) + "\n")
+        replies.flush()
+
     os.chdir(workdir)
     sys.path.insert(0, workdir)
-
-    report: dict[str, Any] = {"import_error": None, "checks": {}, "stdout": ""}
-    captured = io.StringIO()
-
-    def write() -> None:
-        report["stdout"] = captured.getvalue()[-4000:]
-        with open(out_path, "w", encoding="utf-8") as fh:
-            json.dump(report, fh, default=str)
-
     try:
-        with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
-            module = importlib.import_module(spec.get("module", "main"))
-        app = getattr(module, spec.get("app_attr", "app"), None)
+        module = importlib.import_module(module_name)
+        app = getattr(module, attr, None)
         if app is None:
-            raise AttributeError(f"No variable named `{spec.get('app_attr', 'app')}` found in {spec.get('module', 'main')}.py")
+            raise AttributeError(f"No variable named `{attr}` found in {module_name.replace('.', '/')}.py")
     except BaseException:  # noqa: BLE001 - SystemExit etc. must be reported too
-        report["import_error"] = "".join(traceback.format_exc(limit=6).splitlines(True)[-12:])
-        write()
+        send({"import_error": "".join(traceback.format_exc(limit=6).splitlines(True)[-12:])})
         return
 
     from fastapi.testclient import TestClient
 
-    rand = "".join(random.choices(string.ascii_lowercase + string.digits, k=6))
-    variables: dict[str, Any] = {"rand": rand}
-
+    stack = contextlib.ExitStack()
     try:
-        with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
-            with TestClient(app, raise_server_exceptions=False) as client:
-                for check in spec.get("checks", []):
-                    cid = check["id"]
-                    result: dict[str, Any] = {"passed": True, "message": None, "responses": []}
-                    for step in check.get("steps", []):
-                        step = _sub(step, variables)
-                        if "websocket" in step:
-                            try:
-                                with _deadline(10):
-                                    error, last = _run_websocket(client, step, variables)
-                            except StepTimeout:
-                                error, last = f"WS {step['websocket']} → no reply within 10s (did you forget to send a message?)", None
-                            if error:
-                                result.update(passed=False, message=error)
-                                break
-                            for var, dotted in step.get("save", {}).items():
-                                try:
-                                    variables[var] = _get_path(last, dotted)
-                                except Exception:  # noqa: BLE001
-                                    result.update(passed=False, message=f"WS {step['websocket']} → could not read '{dotted}' from the last message")
-                                    break
-                            if not result["passed"]:
-                                break
-                            continue
-                        method = step.get("method", "GET").upper()
-                        path = step["path"]
-                        label = f"{method} {path}"
-                        kwargs: dict[str, Any] = {"headers": step.get("headers")}
-                        if "follow_redirects" in step:          # e.g. false to assert a 301/302 + Location
-                            kwargs["follow_redirects"] = bool(step["follow_redirects"])
-                        if "json" in step:
-                            body = step["json"]
-                            for key, times in step.get("expand", {}).items():
-                                body = {**body, key: list(body[key]) * int(times)}
-                            kwargs["json"] = body
-                        if "data" in step:
-                            kwargs["data"] = step["data"]
-                        if "files" in step:
-                            kwargs["files"] = {
-                                name: (f.get("filename", "file.txt"), (f.get("content", "") * int(f.get("repeat", 1))).encode(), f.get("content_type", "text/plain"))
-                                for name, f in step["files"].items()
-                            }
-                        if "params" in step:
-                            kwargs["params"] = step["params"]
-                        repeat = int(step.get("repeat", 1))
-                        try:
-                            with _deadline(15):
-                                for _ in range(repeat):
-                                    started = time.perf_counter()
-                                    resp = client.request(method, path, **kwargs)
-                                    elapsed = time.perf_counter() - started
-                        except StepTimeout:
-                            result.update(passed=False, message=f"{label} → no response within 15s")
-                            break
-                        except Exception as exc:  # noqa: BLE001
-                            result.update(passed=False, message=f"{label} → request crashed: {exc!r}")
-                            break
-                        result["responses"].append(_serialise(resp))
-                        error = _check(step, resp, label)
-                        max_s = step.get("expect", {}).get("max_seconds")
-                        if not error and max_s is not None and elapsed > float(max_s):
-                            error = f"{label} → took {elapsed:.2f}s, must finish within {max_s}s (are the calls running concurrently?)"
-                        if error:
-                            result.update(passed=False, message=error)
-                            break
-                        for var, dotted in step.get("save", {}).items():
-                            try:
-                                variables[var] = _get_path(resp.json(), dotted)
-                            except Exception:  # noqa: BLE001
-                                result.update(passed=False, message=f"{label} → could not read '{dotted}' from the response. Body: {_preview(resp)}")
-                                break
-                        if not result["passed"]:
-                            break
-                    report["checks"][cid] = result
-    except BaseException:  # noqa: BLE001 - e.g. lifespan startup crashed
-        report["import_error"] = "Application crashed while starting or running:\n" + "".join(
-            traceback.format_exc(limit=6).splitlines(True)[-12:]
-        )
-    write()
+        client = stack.enter_context(TestClient(app, raise_server_exceptions=False))
+    except BaseException:  # noqa: BLE001 - lifespan startup crashed
+        send({"import_error": "Application crashed while starting or running:\n"
+                              + "".join(traceback.format_exc(limit=6).splitlines(True)[-12:])})
+        return
+    send({"ready": True})
+    ws = None
+    ws_stack = contextlib.ExitStack()
+    for line in requests_in:
+        try:
+            op = json.loads(line)
+        except ValueError:
+            continue
+        kind = op.get("op")
+        try:
+            with _deadline(float(op.get("timeout", 15))):
+                if kind == "request":
+                    kw = dict(op.get("kwargs") or {})
+                    if "files" in kw:
+                        kw["files"] = {n: (f[0], f[1].encode(), f[2]) for n, f in kw["files"].items()}
+                    if kw.get("headers") is None:
+                        kw.pop("headers", None)
+                    resp = client.request(op["method"], op["path"], **kw)
+                    send({"status": resp.status_code, "headers": list(resp.headers.multi_items()),
+                          "body": base64.b64encode(resp.content[:5_000_000]).decode()})
+                elif kind == "ws_open":
+                    ws_stack.close()
+                    ws_stack = contextlib.ExitStack()
+                    ws = ws_stack.enter_context(client.websocket_connect(op["path"], **({"headers": op["headers"]} if op.get("headers") else {})))
+                    send({"ok": True})
+                elif kind == "ws_close":
+                    ws, _ = None, ws_stack.close()
+                    send({"ok": True})
+                elif kind == "ws_send_text":
+                    ws.send_text(op["value"])
+                    send({"ok": True})
+                elif kind == "ws_send_json":
+                    ws.send_json(op["value"])
+                    send({"ok": True})
+                elif kind == "ws_receive_text":
+                    send({"value": ws.receive_text()})
+                elif kind == "ws_receive_json":
+                    send({"value": ws.receive_json()})
+                elif kind == "finish":
+                    ws_stack.close()
+                    stack.close()
+                    send({"stdout": captured.getvalue()[-4000:]})
+                    return
+        except StepTimeout:
+            send({"timeout": True})
+        except BaseException as exc:  # noqa: BLE001 - the app's own error, reported to the checker
+            if isinstance(exc, KeyboardInterrupt):
+                raise
+            send({"error": repr(exc)[:500]})
 
 
-if __name__ == "__main__":
-    main()
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "serve":
+    serve()

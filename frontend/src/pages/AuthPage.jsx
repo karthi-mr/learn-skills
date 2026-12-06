@@ -19,10 +19,11 @@ export default function AuthPage() {
   const navigate = useNavigate()
   const location = useLocation()
   const [mode, setMode] = useState(location.state?.signup ? 'register' : 'login')
-  const [form, setForm] = useState({ name: '', email: '', password: '' })
+  const [form, setForm] = useState({ name: '', email: '', password: '', code: '' })
+  const [needCode, setNeedCode] = useState(false)          // two-step sign-in: the password was right, now the code
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const [sent, setSent] = useState('')
+  const [sent, setSent] = useState(location.state?.notice || '')
 
   if (user) return <Navigate to={location.state?.from || '/'} replace />
 
@@ -33,11 +34,18 @@ export default function AuthPage() {
     setBusy(true)
     try {
       if (mode === 'forgot') { setSent((await api.forgotPassword(form.email)).detail); return }
-      if (mode === 'login') await login(form.email, form.password)
-      else await register(form.name, form.email, form.password)
+      if (mode === 'login') await login(form.email, form.password, needCode ? form.code : undefined)
+      else {
+        const res = await register(form.name, form.email, form.password)
+        if (res?.pending) { setSent(res.detail); setMode('login'); return }     // the server asks to confirm the email first
+      }
       navigate(location.state?.from || '/', { replace: true })
     } catch (err) {
-      setError(err.message)
+      if (err.body?.two_factor_required && mode === 'login') {
+        setError(needCode ? err.message : '')
+        setNeedCode(true)
+        setForm((f) => ({ ...f, code: '' }))
+      } else setError(err.message)
     } finally {
       setBusy(false)
     }
@@ -68,7 +76,7 @@ export default function AuthPage() {
       <motion.section className="auth-card card" initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, delay: 0.1 }}>
         <div className="seg">
           <button className={mode === 'login' ? 'on' : ''} onClick={() => setMode('login')} type="button">Log in</button>
-          <button className={mode === 'register' ? 'on' : ''} onClick={() => setMode('register')} type="button">Create account</button>
+          <button className={mode === 'register' ? 'on' : ''} onClick={() => { setMode('register'); setNeedCode(false) }} type="button">Create account</button>
         </div>
         {mode === 'forgot' ? (
           <>
@@ -95,6 +103,11 @@ export default function AuthPage() {
           <label><span>Email</span><input type="email" value={form.email} onChange={set('email')} placeholder="you@example.com" required /></label>
           <label><span>Password</span><input type="password" value={form.password} onChange={set('password')} placeholder={mode === 'register' ? 'At least 8 characters' : 'Your password'} minLength={mode === 'register' ? 8 : undefined}
             autoComplete={mode === 'register' ? 'new-password' : 'current-password'} required /></label>
+          {mode === 'login' && needCode && (
+            <label><span>Code from your authenticator app</span><input value={form.code} onChange={set('code')} inputMode="numeric"
+              autoComplete="one-time-code" placeholder="123456" pattern="[0-9 ]{6,7}" maxLength={7} required autoFocus /></label>
+          )}
+          {sent && mode === 'login' && <div className="form-ok">{sent}</div>}
           {error && <div className="form-error">{error}</div>}
           <button className="btn btn-primary btn-lg" disabled={busy}>
             {busy && <Loader2 size={18} className="spin" />} {mode === 'login' ? 'Log in' : 'Create account'}

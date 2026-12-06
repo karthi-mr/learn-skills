@@ -533,6 +533,20 @@ export async function loadDataFor(code) {
 
 // `syntaxTree` comes from @codemirror/language; passed in so this module stays loadable in Node tests.
 /** `extra()` → more modules in the same shape as the data's (the Playground's own files and packages). */
+/** A relative module as the absolute name it means from file `current`: ('.schemas', 'app/routers/items.py') →
+ * 'app.routers.schemas', ('..models', same) → 'app.models', ('.', 'app/main.py') → 'app'. Absolute names pass through;
+ * null when there's no file to be relative to, or the dots go above the top folder. */
+export function absolutePythonModule(mod, current) {
+  const dots = /^\.*/.exec(mod || '')[0].length
+  if (!dots) return mod || null
+  if (!current) return null
+  const pkg = current.split('/').slice(0, -1)
+  if (dots - 1 >= pkg.length) return null               // the top folder isn't a package: `.x` there is an error
+  pkg.length -= dots - 1
+  const rest = mod.slice(dots)
+  return [...pkg, ...(rest ? rest.split('.') : [])].join('.') || null
+}
+
 /** Your classes from your other files: `from schemas import FilterParams` (or `from .models import Task as T`) →
  * `code` with those classes (and the bases they take from the same file, and that file's imports) added at the end,
  * so `filter.`, `FilterParams(` and the rest know their fields as if they were defined here. Nothing is added before
@@ -542,9 +556,12 @@ export function withImportedClasses(code, files = [], current = null, cells = []
   const byModule = {}
   for (const f of files || []) { const m = f && f.name !== current && pythonModuleOf(f.name); if (m) byModule[m] = String(f.content || '') }
   const fileOf = (mod) => {
+    const target = absolutePythonModule(mod, current)
+    if (target && byModule[target] != null) return byModule[target]
     const bare = mod.replace(/^\.+/, '')
     if (!bare) return null
-    const hit = Object.keys(byModule).find((m) => m === bare || m.endsWith(`.${bare}`))
+    if (byModule[bare] != null) return byModule[bare]
+    const hit = Object.keys(byModule).find((m) => m.endsWith(`.${bare}`))
     return hit ? byModule[hit] : null
   }
   const added = []
@@ -600,6 +617,22 @@ export function makePythonCompletions(syntaxTree, extra = null, project = null) 
     const { files, fileName, cells } = project?.() || {}
     const code = withImportedClasses(context.state.doc.toString(), files, fileName, cells?.())
     if (!ctx) return keywords(context, code)
+    // relative imports: `from .` / `from ..mod` → your modules beside this file; `from .schemas import ` → its names
+    if (ctx.kind === 'module' && ctx.prefix.startsWith('.') && /^\s*from\s/.test(before)) {
+      const dots = /^\.*/.exec(ctx.prefix)[0]
+      const pkg = absolutePythonModule(dots, fileName)
+      const mods = Object.keys(extra?.() || {})
+      const options = (pkg === null ? [] : mods)
+        .filter((m) => (pkg ? m.startsWith(`${pkg}.`) : true) && m !== pkg)
+        .map((m) => `${dots}${pkg ? m.slice(pkg.length + 1) : m}`)
+        .map((label) => ({ label, type: 'namespace' }))
+      return options.length ? { from: context.pos - ctx.prefix.length, options, validFor: /^[\w.]*$/ } : null
+    }
+    if (ctx.kind === 'from' && ctx.module.startsWith('.')) {
+      const abs = absolutePythonModule(ctx.module, fileName)
+      if (!abs) return null
+      return complete(context, before.replace(/^(\s*from\s+)\.+[\w.]*/, `$1${abs}`), extra, code)
+    }
     return complete(context, before, extra, code)
   }
 }

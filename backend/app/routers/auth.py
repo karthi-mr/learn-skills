@@ -1,5 +1,5 @@
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
@@ -10,7 +10,7 @@ from pydantic_core import PydanticCustomError
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
-from .. import mailer, pricing
+from .. import mailer, pricing, totp
 from ..config import get_settings
 from ..data_import import ImportError_, import_data
 from ..db import get_db
@@ -21,6 +21,7 @@ from ..models import (
     Enrollment,
     FlashcardReview,
     FocusSession,
+    LoginSession,
     LessonNote,
     PaymentOrder,
     PlaygroundNotebook,
@@ -38,12 +39,18 @@ from ..models import (
 from ..passwords import NewPassword, same_as_email
 from ..ratelimit import client_ip, limiter
 from ..security import (
+    _aware,
     create_access_token,
     create_reset_token,
+    check_login,
     create_verify_token,
     get_current_user,
     hash_password,
     is_admin,
+    clear_session_cookie,
+    request_token,
+    set_session_cookie,
+    revoke_token,
     user_from_reset_token,
     user_from_verify_token,
     verify_password,
@@ -75,6 +82,7 @@ class RegisterIn(BaseModel):
 class LoginIn(BaseModel):
     email: EmailStr
     password: str
+    code: str | None = Field(default=None, max_length=12, description="The 6-digit code, if two-step sign-in is on")
 
 
 class UserOut(BaseModel):
@@ -83,11 +91,13 @@ class UserOut(BaseModel):
     email: str
     email_verified: bool = False
     is_admin: bool = False
+    two_factor: bool = False
 
 
 def _user_out(user: User) -> UserOut:
     return UserOut(id=user.id, name=user.name, email=user.email,
-                   email_verified=user.email_verified_at is not None, is_admin=is_admin(user))
+                   email_verified=user.email_verified_at is not None, is_admin=is_admin(user),
+                   two_factor=user.totp_enabled_at is not None)
 
 
 class TokenOut(BaseModel):
@@ -96,15 +106,24 @@ class TokenOut(BaseModel):
     user: UserOut
 
 
-def _token_for(user: User) -> TokenOut:
-    return TokenOut(access_token=create_access_token(user), user=_user_out(user))
+def _token_for(user: User, db: Session, response: Response | None = None, request: Request | None = None,
+               two_factor: bool = False) -> TokenOut:
+    """A new login token — also set as the browser's HttpOnly session cookie."""
+    token = create_access_token(user, db, request, two_factor)
+    if response is not None:
+        set_session_cookie(response, token, request)
+    return TokenOut(access_token=token, user=_user_out(user))
 
 
 @router.post("/register", response_model=TokenOut, status_code=status.HTTP_201_CREATED)
-def register(body: RegisterIn, request: Request, background: BackgroundTasks, db: Annotated[Session, Depends(get_db)]):
+def register(body: RegisterIn, request: Request, response: Response, background: BackgroundTasks,
+             db: Annotated[Session, Depends(get_db)]):
     limiter.hit(f"register-ip:{client_ip(request)}", settings.registrations_per_ip, 3600)
     email = body.email.lower()
-    if db.scalar(select(User).where(User.email == email)):
+    existing = db.scalar(select(User).where(User.email == email))
+    if settings.private_signup:
+        return _private_signup(body, existing, background, db)
+    if existing:
         raise HTTPException(status.HTTP_409_CONFLICT, "An account with this email already exists")
     user = User(name=body.name.strip(), email=email, password_hash=hash_password(body.password))
     db.add(user)
@@ -113,28 +132,135 @@ def register(body: RegisterIn, request: Request, background: BackgroundTasks, db
     subject, text = _verify_email(user)                 # "confirm your email" (you can use the app meanwhile)
     background.add_task(mailer.send, user.email, subject, text, user.id)
     limiter.hit(f"verify-mail:{user.id}", settings.verification_emails_per_account, 3600)
-    return _token_for(user)
+    return _token_for(user, db, response, request)
+
+
+SIGNUP_PENDING = {"pending": True,
+                  "detail": "Almost there — we've emailed you a link. Open it to confirm your address, then sign in."}
+
+
+def _private_signup(body: RegisterIn, existing: User | None, background: BackgroundTasks, db: Session) -> JSONResponse:
+    """PRIVATE_SIGNUP: the same answer whether or not the email has an account, so sign-up can't be used to find out
+    who uses SkillForge. A new account works once its email is confirmed; the owner of an existing one gets a note."""
+    if existing is None:
+        user = User(name=body.name.strip(), email=body.email.lower(), password_hash=hash_password(body.password))
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+        subject, text = _verify_email(user)
+        background.add_task(mailer.send, user.email, subject, text, user.id)
+    else:
+        try:
+            limiter.hit(f"signup-note:{existing.id}", settings.verification_emails_per_account, 3600)
+        except HTTPException:
+            return JSONResponse(SIGNUP_PENDING, status_code=status.HTTP_202_ACCEPTED)
+        text = (f"Hi {existing.name},\n\nSomeone tried to create a SkillForge account with this email, but you already "
+                f"have one. Sign in at {settings.public_url.rstrip('/')}/login — or use \"Forgot password\" there if you "
+                "need a new password. If it wasn't you, ignore this email.\n")
+        background.add_task(mailer.send, existing.email, "You already have a SkillForge account", text, existing.id)
+    return JSONResponse(SIGNUP_PENDING, status_code=status.HTTP_202_ACCEPTED)
 
 
 @router.post("/login", response_model=TokenOut)
-def login(body: LoginIn, request: Request, db: Annotated[Session, Depends(get_db)]):
+def login(body: LoginIn, request: Request, response: Response, background: BackgroundTasks,
+          db: Annotated[Session, Depends(get_db)]):
     email = body.email.lower()
     _check_login_rate(request, email)
     user = db.scalar(select(User).where(User.email == email))
-    if not user or not verify_password(body.password, user.password_hash):
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Incorrect email or password")
+    _password_or_fail(user, body.password, background, db)
+    if settings.private_signup and user.email_verified_at is None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN,
+                            "Confirm your email first — open the link we emailed you when you signed up.")
+    two_factor = False
+    if user.totp_enabled_at is not None:
+        if not body.code:
+            return JSONResponse(TWO_FACTOR_NEEDED, status_code=status.HTTP_401_UNAUTHORIZED)
+        step = totp.verify(user.totp_secret or "", body.code, user.totp_last_step)
+        if step is None:
+            _failed_login(user, background, db)
+            return JSONResponse({**TWO_FACTOR_NEEDED, "detail": "That code isn't right (or was already used) — "
+                                 "enter the current code from your authenticator app."}, status_code=status.HTTP_401_UNAUTHORIZED)
+        user.totp_last_step = step
+        two_factor = True
+    user.failed_logins, user.locked_until = 0, None
+    db.commit()
     limiter.reset(f"login-acct:{email}")  # a successful login clears that account's failures
-    return _token_for(user)
+    return _token_for(user, db, response, request, two_factor)
+
+
+TWO_FACTOR_NEEDED = {"two_factor_required": True, "detail": "Enter the 6-digit code from your authenticator app."}
+
+
+def _locked_error(until: datetime) -> HTTPException:
+    minutes = max(1, int((until - datetime.now(UTC)).total_seconds() // 60) + 1)
+    return HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, f"Too many attempts — please wait {minutes} minutes and try again.",
+                         headers={"Retry-After": str(minutes * 60)})
+
+
+def _password_or_fail(user: User | None, password: str, background: BackgroundTasks, db: Session) -> None:
+    """Check the password; wrong ones count toward locking the account (LOGIN_LOCKOUT_AFTER in a row). A locked
+    account answers like the rate limit does for any email, so it doesn't reveal that the account exists."""
+    until = _aware(user.locked_until) if user is not None else None
+    if until is not None and until > datetime.now(UTC):
+        check_login(None, password)               # same time as a real check
+        raise _locked_error(until)
+    if not check_login(user, password):
+        if user is not None:
+            _failed_login(user, background, db)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Incorrect email or password")
+
+
+def _failed_login(user: User, background: BackgroundTasks, db: Session) -> None:
+    user.failed_logins = (user.failed_logins or 0) + 1
+    if user.failed_logins >= settings.login_lockout_after:
+        user.failed_logins = 0
+        user.locked_until = datetime.now(UTC) + timedelta(minutes=settings.login_lockout_minutes)
+        text = (f"Hi {user.name},\n\nThere were {settings.login_lockout_after} wrong sign-in attempts on your SkillForge "
+                f"account in a row, so signing in is paused for {settings.login_lockout_minutes} minutes. If that "
+                f"wasn't you, change your password (Account settings, or \"Forgot password\" at "
+                f"{settings.public_url.rstrip('/')}/login) and consider turning on two-step sign-in.\n")
+        db.commit()
+        try:            # now, not as a background task: those are dropped when the request ends in an error
+            mailer.send(user.email, "Sign-in to SkillForge paused after wrong passwords", text, user.id)
+        except Exception:  # noqa: BLE001 — the lock matters more than the note
+            pass
+    db.commit()
 
 
 @router.post("/token", include_in_schema=True)
-def token(form: Annotated[OAuth2PasswordRequestForm, Depends()], request: Request, db: Annotated[Session, Depends(get_db)]):
-    """OAuth2 form login — lets you use the Authorize button in /docs."""
+def token(form: Annotated[OAuth2PasswordRequestForm, Depends()], request: Request, background: BackgroundTasks,
+          db: Annotated[Session, Depends(get_db)]):
+    """OAuth2 form login — lets you use the Authorize button in /docs. Accounts with two-step sign-in use
+    POST /api/auth/login with `code` instead."""
     _check_login_rate(request, form.username.lower())
     user = db.scalar(select(User).where(User.email == form.username.lower()))
-    if not user or not verify_password(form.password, user.password_hash):
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Incorrect email or password")
-    return {"access_token": create_access_token(user), "token_type": "bearer"}
+    _password_or_fail(user, form.password, background, db)
+    if user.totp_enabled_at is not None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "This account uses two-step sign-in: use POST /api/auth/login with `code`.")
+    user.failed_logins, user.locked_until = 0, None
+    db.commit()
+    return {"access_token": create_access_token(user, db, request), "token_type": "bearer"}
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+def logout(token: Annotated[str | None, Depends(request_token)], user: Annotated[User, Depends(get_current_user)],
+           db: Annotated[Session, Depends(get_db)]) -> Response:
+    """Sign this browser out: its login token stops working on the server too, and the session cookie goes."""
+    if token:
+        revoke_token(token, db)
+    resp = Response(status_code=status.HTTP_204_NO_CONTENT)
+    clear_session_cookie(resp)
+    return resp
+
+
+@router.post("/session", response_model=UserOut)
+def session_from_token(request: Request, response: Response, user: Annotated[User, Depends(get_current_user)]):
+    """Move a login token that an older version of the app kept in the browser's storage into the HttpOnly
+    session cookie (sent with `Authorization: Bearer <token>`)."""
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        set_session_cookie(response, auth[7:].strip(), request)
+    return _user_out(user)
 
 
 @router.get("/me", response_model=UserOut)
@@ -164,7 +290,7 @@ class PasswordChangeIn(BaseModel):
 
 
 @router.post("/password", response_model=TokenOut)
-def change_password(body: PasswordChangeIn, request: Request, user: CurrentUser, db: DB):
+def change_password(body: PasswordChangeIn, request: Request, response: Response, user: CurrentUser, db: DB):
     """Change the password. Every other signed-in session is signed out; this one gets a fresh token."""
     limiter.hit(f"password-change:{user.id}", settings.login_attempts_per_account, LOGIN_WINDOW)
     if not verify_password(body.current_password, user.password_hash):
@@ -174,9 +300,10 @@ def change_password(body: PasswordChangeIn, request: Request, user: CurrentUser,
     if body.new_password == body.current_password:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Choose a password different from the current one")
     user.password_hash = hash_password(body.new_password)
+    db.query(LoginSession).filter(LoginSession.user_id == user.id).delete()   # every device signs in again
     db.commit()
     limiter.reset(f"password-change:{user.id}")
-    return _token_for(user)
+    return _token_for(user, db, response, request, bool(getattr(request.state, "two_factor", False)))
 
 
 class ForgotIn(BaseModel):
@@ -256,15 +383,20 @@ class ResetIn(BaseModel):
 
 
 @router.post("/reset", response_model=TokenOut)
-def reset_password(body: ResetIn, request: Request, db: DB):
+def reset_password(body: ResetIn, request: Request, response: Response, db: DB):
     limiter.hit(f"reset-ip:{client_ip(request)}", settings.login_attempts_per_ip, LOGIN_WINDOW)
     user = user_from_reset_token(body.token, db)
     if user is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "This reset link is invalid, expired or already used. Ask for a new one.")
     user.password_hash = hash_password(body.new_password)
+    user.failed_logins, user.locked_until = 0, None
+    db.query(LoginSession).filter(LoginSession.user_id == user.id).delete()
     db.commit()
     limiter.reset(f"login-acct:{user.email}")
-    return _token_for(user)
+    if user.totp_enabled_at is not None:          # the email link alone doesn't get past two-step sign-in
+        return JSONResponse({"two_factor_required": True,
+                             "detail": "Your password is changed. Sign in with it and a code from your authenticator app."})
+    return _token_for(user, db, response, request)
 
 
 USER_TABLES = (QuizAttempt, ProjectSubmission, ProblemProgress, TopicPin, ProjectSkip, LessonNote, Certificate,
@@ -339,7 +471,7 @@ def delete_account(body: DeleteIn, user: CurrentUser, db: DB):
     limiter.hit(f"password-change:{user.id}", settings.login_attempts_per_account, LOGIN_WINDOW)
     if not verify_password(body.password, user.password_hash):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Your password is incorrect")
-    for model in USER_TABLES:
+    for model in (*USER_TABLES, LoginSession):
         db.execute(delete(model).where(model.user_id == user.id))
     # payment records stay (sales must be kept on record) but no longer point at the account
     db.execute(update(PaymentOrder).where(PaymentOrder.user_id == user.id).values(user_id=None))
@@ -347,4 +479,115 @@ def delete_account(body: DeleteIn, user: CurrentUser, db: DB):
     db.commit()
     from ..grader.kernel import kernels
     kernels.shutdown(user.id)            # close any notebook kernels still running for this account
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    resp = Response(status_code=status.HTTP_204_NO_CONTENT)
+    clear_session_cookie(resp)
+    return resp
+
+
+# ---------------------------------------------------------------- signed-in devices
+class SessionOut(BaseModel):
+    id: int
+    created_at: datetime
+    last_seen_at: datetime
+    user_agent: str
+    ip: str
+    two_factor: bool
+    current: bool
+
+
+@router.get("/sessions", response_model=list[SessionOut])
+def list_sessions(request: Request, user: CurrentUser, db: DB):
+    """Where this account is signed in: one entry per login that hasn't expired or been signed out."""
+    current = getattr(request.state, "session_jti", None)
+    rows = db.scalars(select(LoginSession).where(LoginSession.user_id == user.id, LoginSession.expires_at > datetime.now(UTC))
+                      .order_by(LoginSession.last_seen_at.desc())).all()
+    return [SessionOut(id=r.id, created_at=_aware(r.created_at), last_seen_at=_aware(r.last_seen_at), user_agent=r.user_agent,
+                       ip=r.ip, two_factor=r.two_factor, current=r.jti == current) for r in rows]
+
+
+@router.delete("/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
+def sign_out_session(session_id: int, request: Request, user: CurrentUser, db: DB) -> Response:
+    """Sign one device out (its token stops working at once)."""
+    row = db.get(LoginSession, session_id)
+    if row is None or row.user_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such session")
+    current = row.jti == getattr(request.state, "session_jti", None)
+    db.delete(row)
+    db.commit()
+    resp = Response(status_code=status.HTTP_204_NO_CONTENT)
+    if current:
+        clear_session_cookie(resp)
+    return resp
+
+
+@router.post("/sessions/sign-out-others")
+def sign_out_other_sessions(request: Request, user: CurrentUser, db: DB) -> dict[str, int]:
+    """Sign out every other device; this one stays signed in."""
+    current = getattr(request.state, "session_jti", None)
+    q = db.query(LoginSession).filter(LoginSession.user_id == user.id)
+    if current:
+        q = q.filter(LoginSession.jti != current)
+    gone = q.delete()
+    db.commit()
+    return {"signed_out": gone}
+
+
+# ---------------------------------------------------------------- two-step sign-in (TOTP)
+class TwoFactorSetupIn(BaseModel):
+    password: str = Field(max_length=128)
+
+
+class TwoFactorCodeIn(BaseModel):
+    code: str = Field(max_length=12)
+
+
+class TwoFactorOffIn(BaseModel):
+    password: str = Field(max_length=128)
+    code: str = Field(max_length=12)
+
+
+def _check_password(user: User, password: str) -> None:
+    limiter.hit(f"password-change:{user.id}", settings.login_attempts_per_account, LOGIN_WINDOW)
+    if not verify_password(password, user.password_hash):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Your password is incorrect")
+
+
+@router.post("/2fa/setup")
+def two_factor_setup(body: TwoFactorSetupIn, user: CurrentUser, db: DB) -> dict[str, str]:
+    """Step 1: a new secret for the authenticator app (scan the QR code or type the key). Nothing changes until
+    a code from the app is confirmed with /2fa/enable."""
+    if user.totp_enabled_at is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Two-step sign-in is already on")
+    _check_password(user, body.password)
+    user.totp_secret = totp.new_secret()
+    db.commit()
+    return {"secret": user.totp_secret, "uri": totp.uri(user.totp_secret, user.email, settings.app_name)}
+
+
+@router.post("/2fa/enable", response_model=TokenOut)
+def two_factor_enable(body: TwoFactorCodeIn, request: Request, response: Response, user: CurrentUser, db: DB):
+    """Step 2: confirm a code from the app. Two-step sign-in is on; every other device is signed out, and this one
+    gets a new login that counts as made with a code."""
+    limiter.hit(f"2fa:{user.id}", settings.login_attempts_per_account, LOGIN_WINDOW)
+    if user.totp_enabled_at is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Two-step sign-in is already on")
+    step = totp.verify(user.totp_secret or "", body.code, user.totp_last_step)
+    if step is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "That code isn't right — check the time on your phone and try the current code.")
+    user.totp_enabled_at, user.totp_last_step = datetime.now(UTC), step
+    db.query(LoginSession).filter(LoginSession.user_id == user.id).delete()
+    db.commit()
+    return _token_for(user, db, response, request, two_factor=True)
+
+
+@router.post("/2fa/disable", response_model=UserOut)
+def two_factor_disable(body: TwoFactorOffIn, user: CurrentUser, db: DB):
+    """Turn two-step sign-in off (needs the password and a current code)."""
+    if user.totp_enabled_at is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Two-step sign-in is off")
+    _check_password(user, body.password)
+    if totp.verify(user.totp_secret or "", body.code, user.totp_last_step) is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "That code isn't right — enter the current code from your authenticator app.")
+    user.totp_secret, user.totp_enabled_at, user.totp_last_step = None, None, 0
+    db.commit()
+    return _user_out(user)

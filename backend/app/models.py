@@ -27,6 +27,15 @@ class User(Base):
     xp_imported: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     # the admin account: set only from the server's command line (python -m app.create_admin), never through the API
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # wrong passwords in a row; at LOGIN_LOCKOUT_AFTER the account is locked until locked_until (kept in the database,
+    # so a restart doesn't reset it)
+    failed_logins: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # two-step sign-in (app/totp.py): the authenticator app's secret; on once totp_enabled_at is set. totp_last_step
+    # is the last code's time step, so a code can't be used twice
+    totp_secret: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    totp_enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    totp_last_step: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
     quiz_attempts: Mapped[list["QuizAttempt"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     submissions: Mapped[list["ProjectSubmission"]] = relationship(back_populates="user", cascade="all, delete-orphan")
@@ -383,3 +392,20 @@ class CourseImage(Base):
     name: Mapped[str] = mapped_column(String(200), default="")
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class LoginSession(Base):
+    """One signed-in browser or API client (a login token). Log out deletes the row and the token stops working;
+    Account settings lists them ("signed-in devices"). Rows go once the token would have expired."""
+
+    __tablename__ = "login_sessions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    jti: Mapped[str] = mapped_column(String(32), unique=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    user_agent: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    ip: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    two_factor: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())

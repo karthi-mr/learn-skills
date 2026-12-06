@@ -132,3 +132,42 @@ test('hovering a field shows its declaration and comment; an inherited one says 
   const imported = "import { FilterParams } from './schemas'\nfunction f(filter: FilterParams) {\n  filter.completed"
   assert.equal(at(imported, files, 'main.ts').code, 'completed?: boolean')
 })
+
+test('relative imports without an extension find .tsx / .jsx files and index files', async () => {
+  const { importedDeclarations } = await import('./jsComplete.js')
+  const files = [
+    { name: 'components/Button.tsx', content: 'export interface ButtonProps { label: string; onClick?: () => void }' },
+    { name: 'lib/index.jsx', content: '/** @typedef {Object} Item\n * @property {string} id\n */' },
+  ]
+  assert.match(importedDeclarations("import type { ButtonProps } from './components/Button'", files, 'typed.tsx'), /label: string/)
+  assert.match(importedDeclarations("import { ButtonProps as P } from '../components/Button'", files, 'pages/Home.tsx'), /interface P\b/)
+  assert.match(importedDeclarations("import { Item } from './lib'", files, 'app.jsx'), /@property \{string\} id/)
+})
+
+test('field hover: the whole name, and fields on the declaration line', async () => {
+  const { jsField } = await import('./hoverDocs.js')
+  assert.equal(jsField('interface T {\n  idx: number\n  id: string\n}', 'T', 'id').code, 'id: string')        // not idx
+  const one = 'export interface ButtonProps { label: string; onClick?: () => void }'
+  assert.equal(jsField(one, 'ButtonProps', 'label').code, 'label: string')
+  assert.equal(jsField(one, 'ButtonProps', 'onClick').code, 'onClick?: () => void')
+  assert.equal(jsField('type P = { a: Map<string, number>, b: number }', 'P', 'b').code, 'b: number')
+  assert.equal(jsField(one, 'ButtonProps', 'lab'), null)
+})
+
+test('a JSDoc @param types that function only; others keep their own types', () => {
+  const TD = '/** @typedef {Object} Task\n * @property {string} title\n */\n/** @param {Task} item */\nfunction a(item) {\n  return item\n}\n'
+  assert.equal(suggest('  item.', `${TD}function b(item: string) {\n  item.`).type, 'String')
+  assert.equal(suggest('  item.', `${TD}function b(item) {\n  item.`), null)                   // untyped elsewhere
+  assert.equal(suggest('  item.', '/** @typedef {Object} Task\n * @property {string} title\n */\n/** @param {Task} item */\nconst a = (item) => {\n  item.').cls, 'Task')
+})
+
+test('object fields see the whole file: later declarations, and keys written after the cursor', async () => {
+  const { objectFields } = await import('./jsComplete.js')
+  const I = 'interface FilterParams { completed?: boolean; limit: number; q: string }\n'
+  const keys = (before, full) => (objectFields(before, '', full)?.options || []).map((o) => o.label).sort()
+  assert.deepEqual(keys('createTask({ ', `createTask({ })\n${I}function createTask(opts: FilterParams) {}`), ['completed', 'limit', 'q'])
+  assert.deepEqual(keys(`${I}const p: FilterParams = { `, `${I}const p: FilterParams = { , limit: 5, q: 'x' }`), ['completed'])
+  let called = 0
+  assert.equal(objectFields(`${I}const n = 1 + `, () => { called++; return '' }), null)
+  assert.equal(called, 0)                                     // not an object's place: the other files aren't read
+})

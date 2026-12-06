@@ -99,6 +99,7 @@ def test_the_admin_account_is_made_on_the_command_line(client, monkeypatch, caps
     assert client.get("/api/admin/overview", headers=learner).status_code == 403
     assert client.get("/api/admin/activity", headers=learner).status_code == 403
     assert client.get("/api/admin/courses", headers=learner).status_code == 403
+    client.cookies.clear()                                          # the sign-ups left a session cookie behind
     assert client.get("/api/admin/activity").status_code == 401
 
     _passwords(monkeypatch, "short", ADMIN_PW, "typo", ADMIN_PW, ADMIN_PW)   # too short, then a mismatch, then right

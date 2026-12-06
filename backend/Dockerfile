@@ -5,6 +5,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     SANDBOX_UID=2000 \
     SANDBOX_GID=2000 \
+    SANDBOX_UID_POOL=999 \
     REACT_KIT=/opt/react-kit
 
 WORKDIR /code
@@ -34,16 +35,24 @@ RUN cd /opt/react-kit \
 
 # Two unprivileged users:
 #   skillforge (1000) — runs the API server
-#   sandbox    (2000) — runs learner code; can't read the server's environment (secrets),
-#                       can't write the app, can't signal the server
+#   sandbox    (2000) — the start-up probes; each learner run uses its own uid from 2001–2999 (no passwd entry
+#                       needed). None can read the server's environment (secrets), read or write the app, or signal
+#                       the server — or each other's runs
 RUN groupadd --gid 1000 skillforge && useradd --create-home --uid 1000 --gid 1000 skillforge \
- && groupadd --gid 2000 sandbox && useradd --create-home --uid 2000 --gid 2000 --shell /bin/bash sandbox
+ && groupadd --gid 2000 sandbox && useradd --create-home --uid 2000 --gid 2000 --shell /bin/bash sandbox \
+ && for i in $(seq 2001 $((2000 + SANDBOX_UID_POOL))); do \
+      echo "run$i:x:$i:$i:SkillForge run:/nonexistent:/bin/bash" >> /etc/passwd; echo "run$i:x:$i:" >> /etc/group; \
+    done
+# ↑ the per-run users need names: tools such as ssh-keygen refuse a uid without one
 
-# Application files stay owned by root: readable by both users, writable by neither.
+# Application files stay owned by root and writable by no one. /code itself is closed to everyone but root and the
+# skillforge group, so learner code (the sandbox users) can't read the app, the course content — hidden tests and
+# quiz answers — or the content folder mounted over it.
 COPY app ./app
 COPY migrations ./migrations
 COPY alembic.ini ./
 COPY content ./content
+RUN chown root:skillforge /code && chmod 0750 /code
 
 EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \

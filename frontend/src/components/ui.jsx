@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { motion } from 'framer-motion'
 import { Link, useLocation } from 'react-router'
-import confetti from 'canvas-confetti'
+import canvasConfetti from 'canvas-confetti'
 import { api } from '../api'
 import UnlockDialog from './UnlockDialog'
 import { Atom, Binary, BookOpen, Compass, Terminal, Brain, ChevronRight, Cloud, Code2, Database, FlaskConical, Gauge, Layers, Lock, Rocket, Server, ShieldCheck, Trophy, Zap, AlertTriangle, Table2, BarChart3, Filter, Sigma, Search, Users, Wand2, LayoutDashboard, Shield, Network, KeyRound, Siren, Globe, Flame, Target, GraduationCap, Timer, Award, Palette, LayoutGrid, Image as ImageIcon, TextCursorInput, Type as TypeIcon, Smartphone, Sparkles, Accessibility, FileCode2, Columns3, Box, Heading1, MapPinOff, RotateCw, Braces, Repeat, SquareFunction, List, Boxes, Bug, Clock, Package, MousePointerClick, Puzzle } from 'lucide-react'
@@ -209,6 +209,10 @@ export function Crumbs({ items }) {
     </nav>
   )
 }
+
+// Drawn on the page itself: the library's default runs in a worker made from a blob: URL, which the Content-Security-
+// Policy (script-src 'self') rightly blocks.
+const confetti = canvasConfetti.create(null, { resize: true, useWorker: false })
 
 export function celebrate(big = false) {
   const colors = ['#00c9a7', '#7c5cff', '#ffc43d', '#ff4d8d', '#3d9bff']
