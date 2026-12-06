@@ -7,6 +7,7 @@
 // projects (.jsx / .tsx) get "Preview": the files built and opened in a new tab.
 // Work in progress (files and empty folders) is kept in this browser.
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { ClipboardPaste, Eye, FlaskConical, Loader2, Play, RotateCcw, ShieldCheck, Terminal, X } from 'lucide-react'
 import { api } from '../api'
 import CodeEditor from './CodeEditor'
@@ -283,7 +284,7 @@ function PasteDialog({ paths, active, onClose, onApply }) {
     window.addEventListener('keydown', esc, true)
     return () => window.removeEventListener('keydown', esc, true)
   }, [onClose])
-  return (
+  return createPortal(                              // on <body>, above the sticky top bar
     <div className="dlg-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
       <div className="dlg-card pe-paste" role="dialog" aria-modal="true" aria-labelledby="pe-paste-title">
         <h2 id="pe-paste-title">Paste your code</h2>
@@ -300,7 +301,8 @@ function PasteDialog({ paths, active, onClose, onApply }) {
           <button type="button" className="btn btn-primary" disabled={!code.trim()} onClick={() => onApply(path, code, true)}><FlaskConical size={15} /> Replace &amp; submit</button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 
