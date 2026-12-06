@@ -229,7 +229,8 @@ class CodeFilesIn(BaseModel):
     files: dict[str, str] = Field(min_length=1, max_length=60)
 
 
-CODE_PATH = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.\-]*(/[A-Za-z0-9_][A-Za-z0-9_.\-]*)*$")
+# relative paths like app/main.py, Dockerfile or .github/workflows/ci.yml — no "." / ".." parts (checked below)
+CODE_PATH = re.compile(r"^[A-Za-z0-9_.][A-Za-z0-9_.\-]*(/[A-Za-z0-9_.][A-Za-z0-9_.\-]*)*$")
 
 
 def files_to_zip(entrypoint: str, files: dict[str, str]) -> bytes:
@@ -241,7 +242,7 @@ def files_to_zip(entrypoint: str, files: dict[str, str]) -> bytes:
     clean: dict[str, str] = {}
     for path, content in files.items():
         path = path.strip()
-        if not CODE_PATH.match(path) or ".." in path.split("/") or len(path) > 200:
+        if not CODE_PATH.match(path) or {".", ".."} & set(path.split("/")) or len(path) > 200:
             raise SubmissionError(f"“{path}” isn't a valid file path — use letters, digits, dots, dashes and / only.")
         if len(content) > 300_000:
             raise SubmissionError(f"`{path}` is too large (300 KB max per file).")

@@ -42,7 +42,9 @@ def _solution(topic, module):
 
 def test_paths_and_sizes_are_validated():
     assert files_to_zip("main.py", {"main.py": "print(1)", "tests/test_x.py": "def test(): pass"})
-    for bad in ("../evil.py", "/etc/passwd", "a/../b.py", "dir/", "we ird.py", ".hidden"):
+    # dot-names are fine (the git-cicd capstone's starter has .github/workflows/release.yml); "." / ".." parts aren't
+    assert files_to_zip("main.py", {"main.py": "print(1)", ".github/workflows/ci.yml": "on: push", ".gitignore": "*.pyc"})
+    for bad in ("../evil.py", "/etc/passwd", "a/../b.py", "dir/", "we ird.py", "./x.py", "a/./b.py", "..", "."):
         with pytest.raises(SubmissionError):
             files_to_zip("main.py", {"main.py": "x = 1", bad: "x"})
     with pytest.raises(SubmissionError):

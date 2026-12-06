@@ -1253,8 +1253,13 @@ test:
 ### Projects & grading criteria
 
 **Writing projects in the browser.** Every upload project (Python, DSA, FastAPI, Linux, Git, React, TypeScript, System
-Design) can also be done on its project page with **Write code here**: the starter code (and any starter files) opens in an
-editor with a tab per file, and you can add files such as `tests/test_app.py`. **Run** executes a single-file Python,
+Design) can also be done on its project page with **Write code here**. The page is a workspace: the **brief, grading rubric
+and submissions on the left** (they scroll on their own and stay in view), **your code on the right**, with a divider you
+drag to resize (remembered; double-click resets). **Side by side / Stacked** switches to the old one-column page.
+The editor has the Playground's **file explorer**: the starter code and starter files as a tree, **new file / new folder**
+(here or inside a folder), rename (F2 or double-click), drag a file onto a folder to move it, delete, and a tab for each
+open file. Any plain file name works — `tests/test_app.py`, `Dockerfile`, `.github/workflows/ci.yml` — up to 60 files;
+the graded main file is marked **main** and can't be renamed or deleted. **Run** executes a single-file Python,
 bash, JavaScript or TypeScript program and shows its output; **Check my code** runs the real grader and shows every
 criterion without saving anything (`POST …/project/check`, practice); **Paste code** replaces a file with code from your
 own editor, optionally submitting at once; **Submit for grading** saves a normal submission (`POST …/project/submit-code`).

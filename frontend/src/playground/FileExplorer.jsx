@@ -3,7 +3,7 @@
 // delete, drag a file onto a folder to move it, and "Import into …" which writes the right import line
 // (`from shapes.area import square`, `import { add } from './lib/math.js'`, `source ./lib/greet.sh`) into the file
 // you're editing. The React tab, the notebook's working folder and the Git playground's repository use it too: there
-// `badges` mark files (git status), `readOnly` files can't be changed (the notebook's sample data) and `onUpload`
+// `badges` mark files (git status), a module project's editor uses it too (lang 'project': any plain file name), `readOnly` files can't be changed (the notebook's sample data) and `onUpload`
 // adds files from this computer.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -39,7 +39,8 @@ const readWidth = () => {
 export default function FileExplorer({
   lang, files, folders, mainName, current, problemsByFile = {}, onOpen, onCreateFile, onCreateFolder, onRenameFile,
   onRenameFolder, onDeleteFile, onDeleteFolder, onImport, onHide, limit = maxFiles(lang), badges = {}, readOnly = null,
-  importInto = null, onUpload = null, disabled = false, note = null, title = 'Explorer', after = null,
+  importInto = null, onUpload = null, disabled = false, note = null, title = 'Explorer', after = null, newFileExt = null,
+  mainTag = 'runs', mainTitle = 'the file that runs',
 }) {
   const [closed, setClosed] = useState(() => new Set())       // folders you closed
   const [edit, setEdit] = useState(null)                       // { kind: 'file'|'folder', parent, from (rename) | null, value, error }
@@ -106,7 +107,7 @@ export default function FileExplorer({
     if (disabled) return
     if (kind === 'file' && full) { setMsg(mainName ? `A tab can have ${limit} files besides ${mainName}.` : `There can be ${limit} files at most.`); return }
     if (parent) open(parent)
-    const value = kind === 'file' ? baseName(nextFileName(lang, names, parent)) : baseName(nextFolderName(lang, files, folders, parent))
+    const value = kind === 'file' ? baseName(nextFileName(lang, names, parent, newFileExt)) : baseName(nextFolderName(lang, files, folders, parent))
     setEdit({ kind, parent, from: null, value, error: '' })
   }
   const startRename = (kind, path) => !disabled && !locked(path) && setEdit({ kind, parent: dirName(path), from: path, value: baseName(path), error: '' })
@@ -250,11 +251,11 @@ export default function FileExplorer({
     return (
       <div key={node.path} className={`fx-row fx-file ${current === node.path ? 'on' : ''} ${badge?.tone === 'deleted' ? 'gone' : ''}`} style={{ '--depth': node.depth }} {...(isMain ? {} : dragProps(node.path))}>
         <button type="button" className="fx-main" onClick={() => onOpen(node.path)} onDoubleClick={() => !isMain && startRename('file', node.path)} onKeyDown={rowKeys(node)}
-          aria-current={current === node.path ? 'true' : undefined} title={isMain ? `${node.path} — the file that runs` : ro ? `${node.path} — read-only` : `${node.path} — double-click or F2 to rename`}>
+          aria-current={current === node.path ? 'true' : undefined} title={isMain ? `${node.path} — ${mainTitle}` : ro ? `${node.path} — read-only` : `${node.path} — double-click or F2 to rename`}>
           <span className="fx-chev-gap" />
           <Icon size={14} className={`fx-ic ${isCode ? 'code' : ''}`} />
           <span className="fx-name">{node.name}</span>
-          {isMain && <span className="fx-tag" title="Run runs this file"><Play size={9} /> runs</span>}
+          {isMain && <span className="fx-tag" title={mainTitle}><Play size={9} /> {mainTag}</span>}
           {n > 0 && <span className="fx-count" title={`${n} error${n === 1 ? '' : 's'}`}>{n}</span>}
           {ro && <Lock size={11} className="fx-lock" aria-label="read-only" />}
           {badge && <span className={`fx-badge ${badge.tone || ''}`} title={badge.title || badge.label}>{badge.label}</span>}
@@ -264,7 +265,7 @@ export default function FileExplorer({
             aria-label={`Import ${node.path} into ${importInto || current || ""}`} aria-haspopup="menu" aria-expanded={menu?.path === node.path}><Import size={13} /></button>
         )}
         <span className="fx-acts">
-          {!isCode && lang !== 'git' && <button type="button" onClick={(e) => showMenu(node.path, e)} title="How to read this file from your code" aria-label={`Use ${node.path}`}><Copy size={12} /></button>}
+          {!isCode && lang !== 'git' && lang !== 'project' && <button type="button" onClick={(e) => showMenu(node.path, e)} title="How to read this file from your code" aria-label={`Use ${node.path}`}><Copy size={12} /></button>}
           {!fixed && <button type="button" onClick={() => startRename('file', node.path)} title="Rename (F2)" aria-label={`Rename ${node.path}`}><Pencil size={12} /></button>}
           {!fixed && <button type="button" onClick={() => onDeleteFile(node.path)} title="Delete the file" aria-label={`Delete ${node.path}`}><Trash2 size={12} /></button>}
         </span>

@@ -16,7 +16,9 @@ const EXTS = {
   tsx: REACT_EXTS,
   notebook: ['py', 'txt', 'csv', 'tsv', 'json', 'md'],
 }
-const LIMITS = { git: 60, notebook: 30 }
+// 'project': a module project's files (backend/app/routers/projects.py CODE_PATH) — any plain name, like git's
+const LIMITS = { git: 60, notebook: 30, project: 59 }
+const ANY_NAME = new Set(['git', 'project'])
 /** How many files a tab (or the notebook / repository) can have besides its main file. */
 export const maxFiles = (lang) => LIMITS[lang] || MAX_EXTRA_FILES
 /** Python rules (packages, module names) apply to the .py files of these. */
@@ -24,7 +26,7 @@ export const isPythonLike = (lang) => lang === 'python' || lang === 'notebook'
 // the runners' own files (backend/app/grader/service.py RESERVED_FILES / RESERVED_FOLDERS) can't be used
 const RESERVED_CODE = ['main.py', 'main.mjs', 'main.ts', 'main.sh', 'out.mjs', 'tsconfig.json', 'package.json', 'dom.mjs', 'page.in.html', 'page.html']
 const REACT_RESERVED = ['App.jsx', 'App.tsx', 'entry.jsx', 'out.js', 'out.css', 'package.json']
-const RESERVED_BY_LANG = { jsx: REACT_RESERVED, tsx: REACT_RESERVED, notebook: ['kernel.py'], git: [] }
+const RESERVED_BY_LANG = { jsx: REACT_RESERVED, tsx: REACT_RESERVED, notebook: ['kernel.py'], git: [], project: [] }
 const reserved = (lang) => new Set(RESERVED_BY_LANG[lang] || RESERVED_CODE)
 const RESERVED_FOLDERS = new Set(['node_modules', '__pycache__', '.git', '.mplconfig'])
 // the notebook's data/ folder holds the sample datasets (read-only)
@@ -57,7 +59,7 @@ export function fileNameProblem(lang, path, existing = [], folders = []) {
   if (parts.length > MAX_DEPTH) return `Folders can go ${MAX_DEPTH} deep at most`
   const folderProblem = partProblem(lang, parts)
   if (folderProblem) return folderProblem
-  if (lang === 'git') {                         // a repository takes any plain name: README, .gitignore, notes.txt…
+  if (ANY_NAME.has(lang)) {                     // a repository / project takes any plain name: README, .gitignore, Dockerfile…
     if (!GIT_PART.test(file)) return 'Use letters, digits, . _ or - (no spaces)'
     if (file === '.git') return '.git is where git keeps its own data — pick another name'
   } else {
@@ -94,23 +96,24 @@ export function folderNameProblem(lang, path, files = [], folders = []) {
 /** Why the folder names in `parts` can't be used ('' = they can). */
 function partProblem(lang, parts) {
   for (const [i, d] of parts.entries()) {
-    if (lang === 'git' ? !GIT_PART.test(d) : !FOLDER.test(d)) return `“${d || '(empty)'}” can't be a folder name — use letters, digits, _ or -`
+    if (ANY_NAME.has(lang) ? !GIT_PART.test(d) : !FOLDER.test(d)) return `“${d || '(empty)'}” can't be a folder name — use letters, digits, _ or -`
     if (RESERVED_FOLDERS.has(d)) return `${d} is a special folder — pick another name`
     if (i === 0 && (RESERVED_FOLDERS_BY_LANG[lang] || []).includes(d)) return `${d}/ holds the sample datasets (read-only) — pick another name`
   }
   return ''
 }
 
-const BASE = { python: 'utils', javascript: 'utils', typescript: 'utils', bash: 'lib', jsx: 'Button', tsx: 'Button', notebook: 'helpers', git: 'notes' }
+const BASE = { python: 'utils', javascript: 'utils', typescript: 'utils', bash: 'lib', jsx: 'Button', tsx: 'Button', notebook: 'helpers', git: 'notes', project: 'helpers' }
 const EXT = { python: 'py', javascript: 'js', typescript: 'ts', bash: 'sh', jsx: 'jsx', tsx: 'tsx', notebook: 'py', git: 'txt' }
 
 /** A free name for a new file (in `folder`): utils.py, utils2.py… */
-export function nextFileName(lang, existing = [], folder = '') {
+export function nextFileName(lang, existing = [], folder = '', ext = null) {
+  const e = ext || EXT[lang] || 'txt'
   for (let i = 1; i < 100; i++) {
-    const n = joinPath(folder, `${BASE[lang] || 'file'}${i === 1 ? '' : i}.${EXT[lang] || 'txt'}`)
+    const n = joinPath(folder, `${BASE[lang] || 'file'}${i === 1 ? '' : i}.${e}`)
     if (!existing.includes(n)) return n
   }
-  return joinPath(folder, `file.${EXT[lang] || 'txt'}`)
+  return joinPath(folder, `file.${e}`)
 }
 
 /** A free name for a new folder (in `parent`): helpers, helpers2… (Python: a package name). */

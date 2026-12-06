@@ -1,15 +1,20 @@
-// Write a module project in the browser instead of uploading it: the starter code opens in an editor (one tab per
-// file), "Run" executes a single-file program, "Check my code" runs the real grader without saving (practice), "Paste
+// Write a module project in the browser instead of uploading it. Like the Playground's code tabs: a file explorer
+// (new file / new folder, rename, drag onto a folder to move, delete) next to the editor, with a tab for each open
+// file. "Run" executes a single-file program, "Check my code" runs the real grader without saving (practice), "Paste
 // code" replaces a file with code from elsewhere, and "Submit for grading" saves a submission like an upload does.
-// Work in progress is kept in this browser.
+// Work in progress (files and empty folders) is kept in this browser.
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ClipboardPaste, FilePlus2, FlaskConical, Loader2, Play, RotateCcw, ShieldCheck, Terminal, X } from 'lucide-react'
+import { ClipboardPaste, FlaskConical, Loader2, Play, RotateCcw, ShieldCheck, Terminal, X } from 'lucide-react'
 import { api } from '../api'
 import CodeEditor from './CodeEditor'
 import EditorSettingsButton from './EditorSettings'
 import { confirmDialog } from './Dialog'
+import FileExplorer from '../playground/FileExplorer'
+import { FileTabs } from '../playground/CodeProject'
+import { deleteFolder, dirName, maxFiles, renameFolder } from '../playground/projectFiles'
 
 const storeKey = (t, m) => `skillforge.projectcode.${t}.${m}`
+const EXPLORER_KEY = 'skillforge.project.explorer'
 const extOf = (path) => (path.match(/\.([a-z0-9]+)$/i) || [null, ''])[1].toLowerCase()
 const LANG = { py: 'python', sh: 'bash', js: 'javascript', mjs: 'javascript', jsx: 'jsx', ts: 'typescript', tsx: 'tsx', sql: 'sql', html: 'html', css: 'css' }
 const RUNNERS = {
@@ -23,25 +28,30 @@ const COMMENT = { py: '#', sh: '#', yml: '#', yaml: '#', js: '//', jsx: '//', ts
 function startFiles(data) {
   const files = {}
   const c = COMMENT[extOf(data.entrypoint)] || '#'
-  files[data.entrypoint] = data.starter ?? `${c} ${data.title}\n${c} Write your solution here — see the Brief tab for what it must do.\n`
+  files[data.entrypoint] = data.starter ?? `${c} ${data.title}\n${c} Write your solution here — see the Brief for what it must do.\n`
   for (const [path, content] of Object.entries(data.starter_files || {})) files[path] = content
   return files
 }
 function load(key) {
   try { const v = JSON.parse(localStorage.getItem(key) || 'null'); return v && typeof v === 'object' && Object.keys(v).length ? v : null } catch { return null }
 }
+function loadFolders(key) {
+  try { const v = JSON.parse(localStorage.getItem(`${key}.folders`) || '[]'); return Array.isArray(v) ? v.filter((d) => typeof d === 'string') : [] } catch { return [] }
+}
+const readExplorer = () => { try { return localStorage.getItem(EXPLORER_KEY) !== '0' } catch { return true } }
 
-export default function ProjectEditor({ data, topic, module, onSubmit, renderCheck }) {
+export default function ProjectEditor({ data, topic, module, onSubmit, renderCheck, tall = false }) {
   const key = storeKey(topic, module)
+  const main = data.entrypoint
   const starter = useMemo(() => startFiles(data), [data])
   const [files, setFiles] = useState(() => {
     const saved = load(key)
-    return saved && saved[data.entrypoint] != null ? saved : starter
+    return saved && saved[main] != null ? saved : starter
   })
-  const [active, setActive] = useState(data.entrypoint)
-  const [adding, setAdding] = useState(false)
-  const [newName, setNewName] = useState('')
-  const [nameErr, setNameErr] = useState('')
+  const [folders, setFolders] = useState(() => loadFolders(key))    // empty folders you made (others come from the paths)
+  const [tabs, setTabs] = useState([main])                           // the open files
+  const [active, setActive] = useState(main)
+  const [showExplorer, setShowExplorer] = useState(readExplorer)
   const [pasting, setPasting] = useState(false)
   const [busy, setBusy] = useState(null)              // 'run' | 'check' | 'submit'
   const [run, setRun] = useState(null)
@@ -50,27 +60,63 @@ export default function ProjectEditor({ data, topic, module, onSubmit, renderChe
   const outRef = useRef(null)
 
   useEffect(() => { try { localStorage.setItem(key, JSON.stringify(files)) } catch { /* not remembered */ } }, [key, files])
-  useEffect(() => { if (!(active in files)) setActive(data.entrypoint) }, [files, active, data.entrypoint])
+  useEffect(() => { try { localStorage.setItem(`${key}.folders`, JSON.stringify(folders)) } catch { /* not remembered */ } }, [key, folders])
+  useEffect(() => { try { localStorage.setItem(EXPLORER_KEY, showExplorer ? '1' : '0') } catch { /* not remembered */ } }, [showExplorer])
+  useEffect(() => {                                   // a tab whose file is gone closes; the editor falls back to the main file
+    setTabs((t) => (t.every((p) => p in files) ? t : t.filter((p) => p in files)))
+    if (!(active in files)) setActive(main)
+  }, [files, active, main])
 
-  const paths = Object.keys(files).sort((a, b) => (a === data.entrypoint ? -1 : b === data.entrypoint ? 1 : a.localeCompare(b)))
+  const list = useMemo(() => Object.keys(files)
+    .sort((a, b) => (a === main ? -1 : b === main ? 1 : a.localeCompare(b)))
+    .map((name) => ({ name, content: files[name] })), [files, main])
+  const paths = list.map((f) => f.name)
   const ext = extOf(active)
   const runner = RUNNERS[ext]
   const canRun = !!runner && paths.length === 1
   const setActiveCode = (code) => setFiles((f) => ({ ...f, [active]: code }))
 
-  const addFile = () => {
-    const name = newName.trim().replace(/^\.?\/+/, '')
-    if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*(\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$/.test(name) || name.split('/').includes('..')) { setNameErr('Use a path like utils.py or tests/test_app.py'); return }
-    if (files[name] != null) { setNameErr('That file already exists'); return }
-    setFiles((f) => ({ ...f, [name]: '' })); setActive(name); setAdding(false); setNewName(''); setNameErr('')
+  // the explorer: open, add, rename / move, delete — files and folders
+  const keepFolder = (path) => { const d = dirName(path); if (d) setFolders((fs) => (fs.includes(d) ? fs : [...fs, d])) }
+  const openFile = (path) => { setTabs((t) => (t.includes(path) ? t : [...t, path])); setActive(path) }
+  const closeTab = (path) => {
+    setTabs((t) => t.filter((p) => p !== path))
+    if (active === path) setActive(tabs.filter((p) => p !== path).at(-1) || main)
+  }
+  const addFile = (path) => { setFiles((f) => ({ ...f, [path]: '' })); openFile(path) }
+  const addFolder = (path) => setFolders((fs) => [...fs, path])
+  const renameFile = (from, to) => {
+    setFiles((f) => { const n = {}; for (const [p, c] of Object.entries(f)) n[p === from ? to : p] = c; return n })
+    setTabs((t) => t.map((p) => (p === from ? to : p)))
+    if (active === from) setActive(to)
+    keepFolder(from)
+  }
+  const moveFolder = (from, to) => {
+    const next = renameFolder(list, folders, from, to)
+    const move = (p) => (p === from ? to : p.startsWith(`${from}/`) ? to + p.slice(from.length) : p)
+    setFiles(Object.fromEntries(next.files.map((f) => [f.name, f.content])))
+    setFolders(next.folders)
+    setTabs((t) => t.map(move))
+    setActive((a) => move(a))
+    keepFolder(from)
   }
   const removeFile = async (path) => {
     if (files[path]?.trim() && !await confirmDialog({ title: `Delete ${path}?`, message: 'Its code is removed from this editor.', confirmLabel: 'Delete file', danger: true })) return
     setFiles((f) => { const n = { ...f }; delete n[path]; return n })
+    keepFolder(path)
+  }
+  const removeFolder = async (path) => {
+    const gone = list.filter((f) => f.name.startsWith(`${path}/`))
+    if (gone.some((f) => f.content.trim())
+      && !await confirmDialog({ title: `Delete ${path}/?`, message: `The folder and its ${gone.length} file${gone.length === 1 ? '' : 's'} are removed from this editor.`, confirmLabel: 'Delete', danger: true })) return
+    const next = deleteFolder(list, folders, path)
+    setFiles(Object.fromEntries(next.files.map((f) => [f.name, f.content])))
+    setFolders(next.folders)
+    keepFolder(path)
   }
   const reset = async () => {
-    if (!await confirmDialog({ title: 'Start again from the starter code?', message: 'Every file goes back to how the project starts — your changes in this editor are lost.', confirmLabel: 'Reset to starter', danger: true })) return
-    setFiles(starter); setActive(data.entrypoint); setRun(null); setCheck(null)
+    if (!await confirmDialog({ title: 'Start again from the starter code?', message: 'Every file goes back to how the project starts — your changes, new files and folders in this editor are lost.', confirmLabel: 'Reset to starter', danger: true })) return
+    setFiles(starter); setFolders([]); setTabs([main]); setActive(main); setRun(null); setCheck(null)
   }
 
   const doRun = async () => {
@@ -89,36 +135,32 @@ export default function ProjectEditor({ data, topic, module, onSubmit, renderChe
     try { await onSubmit(which) } catch (e) { setError(e.message) } finally { setBusy(null) }
   }
 
+  const openFiles = tabs.filter((p) => p in files).map((p) => ({ name: p, content: files[p] }))
   return (
     <div className="proj-editor">
       <div className="pe-head">
-        <div className="pe-tabs" role="tablist" aria-label="Project files">
-          {paths.map((p) => (
-            <div key={p} className={`pe-tab ${p === active ? 'on' : ''}`}>
-              <button type="button" role="tab" aria-selected={p === active} onClick={() => setActive(p)}>{p}{p === data.entrypoint && <span className="pe-main">main</span>}</button>
-              {p !== data.entrypoint && <button type="button" className="pe-x" onClick={() => removeFile(p)} aria-label={`Delete ${p}`} title={`Delete ${p}`}><X size={12} /></button>}
-            </div>
-          ))}
-          {adding ? (
-            <span className="pe-new">
-              <input autoFocus value={newName} onChange={(e) => { setNewName(e.target.value); setNameErr('') }} placeholder="tests/test_app.py" aria-label="New file path"
-                onKeyDown={(e) => { if (e.key === 'Enter') addFile(); if (e.key === 'Escape') { setAdding(false); setNameErr('') } }} />
-              <button type="button" className="btn btn-ghost btn-xs" onClick={addFile}>Add</button>
-            </span>
-          ) : (
-            <button type="button" className="btn btn-ghost btn-xs" onClick={() => setAdding(true)} title="Add another file to the project"><FilePlus2 size={13} /> File</button>
-          )}
-        </div>
+        <span className="muted small">{paths.length} file{paths.length === 1 ? '' : 's'} · <code>{main}</code> is graded</span>
         <span className="grow" />
         <button type="button" className="btn btn-ghost btn-xs" onClick={() => setPasting(true)} title="Paste code from your own editor"><ClipboardPaste size={13} /> Paste code</button>
         <button type="button" className="btn btn-ghost btn-xs" onClick={reset} title="Go back to the starter code"><RotateCcw size={13} /> Reset</button>
         <EditorSettingsButton compact />
       </div>
-      {nameErr && <p className="form-error small">{nameErr}</p>}
 
       <div className="pg-editor pe-code">
-        <CodeEditor key={active} value={files[active] ?? ''} onChange={setActiveCode} lang={LANG[ext] || 'text'} tabSize={ext === 'py' ? 4 : 2}
-          minHeight={380} label={`${active} code`} onRun={canRun ? doRun : doCheck} />
+        <div className={`pg-ide ${showExplorer ? 'with-fx' : ''}`}>
+          {showExplorer && (
+            <FileExplorer lang="project" title="Project files" files={list} folders={folders} mainName={main} current={active}
+              onOpen={openFile} onCreateFile={addFile} onCreateFolder={addFolder} onRenameFile={renameFile} onRenameFolder={moveFolder}
+              onDeleteFile={removeFile} onDeleteFolder={removeFolder} onImport={() => {}} onHide={() => setShowExplorer(false)}
+              limit={maxFiles('project')} newFileExt={extOf(main) || 'txt'} mainTag="main" mainTitle="graded — the file the grader runs; it can't be renamed or deleted" />
+          )}
+          <div className="pg-ide-main">
+            <FileTabs files={openFiles} mainName={main} active={active} onSelect={setActive} onClose={closeTab}
+              explorerShown={showExplorer} onShowExplorer={() => setShowExplorer(true)} />
+            <CodeEditor key={active} value={files[active] ?? ''} onChange={setActiveCode} lang={LANG[ext] || 'text'} tabSize={ext === 'py' ? 4 : 2}
+              minHeight={tall ? 560 : 380} label={`${active} code`} onRun={canRun ? doRun : doCheck} />
+          </div>
+        </div>
       </div>
 
       <div className="pe-actions">
@@ -134,7 +176,7 @@ export default function ProjectEditor({ data, topic, module, onSubmit, renderChe
           {busy === 'submit' ? <Loader2 size={16} className="spin" /> : <FlaskConical size={16} />} Submit for grading
         </button>
         <span className="muted small pe-note">
-          {busy === 'check' || busy === 'submit' ? 'Running the hidden tests — this can take 10–30 seconds…' : 'Your code is saved in this browser as you type. Check is practice; Submit records a score.'}
+          {busy === 'check' || busy === 'submit' ? 'Running the hidden tests — this can take 10–30 seconds…' : 'Saved in this browser as you type. Check is practice; Submit records a score.'}
         </span>
       </div>
       {error && <div className="form-error">{error}</div>}
@@ -156,7 +198,7 @@ export default function ProjectEditor({ data, topic, module, onSubmit, renderChe
         onApply={(path, code, submitNow) => {
           const next = { ...files, [path]: code }
           try { localStorage.setItem(key, JSON.stringify(next)) } catch { /* not remembered */ }   // keep it even if submitting swaps the editor out
-          setFiles(next); setActive(path); setPasting(false)
+          setFiles(next); openFile(path); setPasting(false)
           if (submitNow) doSubmit(next)
         }} />}
     </div>
