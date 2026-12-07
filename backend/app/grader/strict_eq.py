@@ -1,8 +1,10 @@
 """Strict `==` in hidden checks: a learner's object can't pass for a plain value.
 
-Hidden unit tests and notebook checks run in the learner's process and compare with `==`, which lets submitted code
-answer for itself: an object whose `__eq__` always returns True would "equal" every expected value. Before a hidden
-test or check runs, `strict_asserts` rewrites each `assert left == right` into
+Hidden unit tests and notebook checks compare with `==`, which lets submitted code answer for itself: an object whose
+`__eq__` always returns True would "equal" every expected value. (Notebook checks run in the learner's process; hidden
+unit tests mostly run in a checker process where the learner's objects are proxies — unit_rpc.py — and a proxy always
+counts as the learner's object here.) Before a hidden test or check runs, `strict_asserts` rewrites each
+`assert left == right` into
 
     assert SAME((_l := left), (_r := right)) and _l == _r
 
@@ -74,7 +76,8 @@ def strict_asserts(source: str, filename: str = "<hidden>", import_from: str | N
 # Runs in the sandbox (pytest runner and notebook harness). `boot()` is called before any learner code is imported:
 # the classes loaded by then are trusted, and so are classes that installed packages define later.
 HELPER = r'''
-def _sf_make_same_kind():
+def _sf_make_same_kind(untrusted=()):
+    # untrusted: classes whose objects always count as the learner's (the checker's proxies, see unit_rpc.py)
     import sys, sysconfig, os
     HEAP = 1 << 9                                            # Py_TPFLAGS_HEAPTYPE: a class made by Python code
     boot = set()
@@ -102,6 +105,8 @@ def _sf_make_same_kind():
 
     def honest(x):
         # where this value's == comes from: Python itself, an installed library, or code loaded before the learner's
+        if untrusted and isinstance(x, untrusted):
+            return False
         for cls in type.__getattribute__(type(x), "__mro__"):
             if "__eq__" in type.__getattribute__(cls, "__dict__"):
                 return trusted(cls)
