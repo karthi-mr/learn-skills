@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import get_settings
-from . import strict_eq
+from . import strict_eq, unit_rpc
 
 settings = get_settings()
 MAX_UNZIPPED = 10 * 1024 * 1024
@@ -77,10 +77,11 @@ _ANY = 0xFFFFFFFF
 _USER_OBJ, _USER, _GROUP_OBJ, _MASK, _OTHER = 0x01, 0x02, 0x04, 0x10, 0x20
 
 
-def _make_private(path: Path, uid: int) -> None:
-    """Only the server and `uid` may enter this folder. Nothing inside carries an ACL, so file permissions there
-    behave exactly as on any Linux machine (the Linux course checks them); other users simply can't get in."""
-    access = [(_USER_OBJ, 7, _ANY), (_USER, 7, uid), (_GROUP_OBJ, 0, _ANY), (_MASK, 7, _ANY), (_OTHER, 0, _ANY)]
+def _make_private(path: Path, uid: int, *more: int) -> None:
+    """Only the server and `uid` (and `more`) may enter this folder. Nothing inside carries an ACL, so file permissions
+    there behave exactly as on any Linux machine (the Linux course checks them); other users simply can't get in."""
+    users = [(_USER, 7, u) for u in sorted({uid, *more})]
+    access = [(_USER_OBJ, 7, _ANY), *users, (_GROUP_OBJ, 0, _ANY), (_MASK, 7, _ANY), (_OTHER, 0, _ANY)]
     os.chmod(path, 0o700)
     os.setxattr(path, "system.posix_acl_access", _acl(access))
 
@@ -400,12 +401,20 @@ def run_http_checks(root: Path, module: str, checks: list[dict], tmp: Path) -> d
     return http_checks.run(root, module, checks, tmp, settings.grader_timeout_seconds)
 
 
-# Learner code runs inside the test process, so pytest's exit code (or a results file it could write) can't be
-# trusted on its own: `os._exit(0)` at import time would "pass" everything. This runner reads a one-time secret from
-# stdin before any learner code is imported, counts the outcomes itself, and writes them with the secret only after
-# pytest returns. No results file with the right secret = nothing passed.
+# The in-process runner: the learner's own test-suite, and hidden tests that run the learner's code as programs
+# (subprocess) or are marked `isolation: in-process` (see run_unit). Learner code can run inside this test process,
+# so pytest's exit code (or a results file it could write) can't be trusted on its own: `os._exit(0)` at import time
+# would "pass" everything. This runner reads a one-time secret from stdin before any learner code is imported, counts
+# the outcomes itself, and writes them with the secret only after pytest returns. No results file with the right
+# secret = nothing passed. It also makes itself non-dumpable, so the learner's programs it starts (same user) can't
+# trace it or read its memory, and takes hidden test files off the disk once they are collected.
 SEALED_PYTEST = r"""
 import json, sys
+try:
+    import ctypes
+    ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)          # PR_SET_DUMPABLE 0: no ptrace / /proc/<pid>/mem for the same user
+except Exception:
+    pass
 #STRICT_HELPER#
 
 # the modules that run a test and report its outcome
@@ -445,11 +454,12 @@ def _changed(snap):
 
 def _main():
     nonce = sys.stdin.readline().strip()
-    out_path, root, *args = sys.argv[1:]
+    out_path, root, hidden, *args = sys.argv[1:]
+    import os, linecache
     import pytest
     import _pytest.runner, _pytest.python, _pytest.reports, _pytest.main, _pytest.outcomes, pluggy  # noqa: E401,F401
     dumps, open_ = json.dumps, open
-    counts = {"passed": 0, "failed": 0, "errors": 0, "collected": 0}
+    counts = {"passed": 0, "failed": 0, "errors": 0, "skipped": 0, "collected": 0}
     import types
     _sf_snapshot, _sf_same = _sf_make_same_kind()
     _sf_snapshot()                       # everything loaded so far is the grader's, not the learner's
@@ -483,6 +493,14 @@ def _main():
         def pytest_collection_finish(self, session):
             counts["collected"] = len(session.items)
             items.extend(session.items)
+            if hidden:                  # the hidden tests are in memory now: off the disk, before any test runs
+                for name in os.listdir(hidden):
+                    path = os.path.join(hidden, name)
+                    if name.endswith(".py") and os.path.isfile(path):
+                        with open_(path, encoding="utf-8") as fh:
+                            lines = fh.read().splitlines(True)
+                        linecache.cache[path] = (sum(map(len, lines)), None, lines, path)
+                        os.unlink(path)
 
         def pytest_collectreport(self, report):
             if report.failed:
@@ -496,6 +514,8 @@ def _main():
                 counts["failed" if report.when == "call" else "errors"] += 1
             elif report.passed and report.when == "call":
                 counts["passed"] += 1
+            elif report.skipped:
+                counts["skipped"] += 1
 
     sys.path.insert(0, root)            # after pytest is imported: a learner's pytest.py can't stand in for it
     code = int(pytest.main(args, plugins=[_Count()]))
@@ -512,7 +532,7 @@ _main()
 """
 
 
-def _sealed_pytest(tmp: Path, cwd: Path, root: Path, args: list[str], timeout: float,
+def _sealed_pytest(tmp: Path, cwd: Path, root: Path, args: list[str], timeout: float, hidden: Path | None = None,
                    ) -> tuple[subprocess.CompletedProcess[str], dict[str, int] | None]:
     """Run pytest in the sandbox; returns the process and its sealed counts (None: it didn't finish honestly)."""
     import secrets
@@ -520,7 +540,8 @@ def _sealed_pytest(tmp: Path, cwd: Path, root: Path, args: list[str], timeout: f
     script, out = tmp / ".sf_pytest.py", tmp / f".sf_{secrets.token_hex(8)}.json"
     script.write_text(SEALED_PYTEST.replace("#STRICT_HELPER#", strict_eq.HELPER), encoding="utf-8")
     nonce = secrets.token_hex(16)
-    proc = _run([sys.executable, "-I", str(script), str(out), str(root), "-q", "--no-header", "-p", "no:cacheprovider", *args],
+    proc = _run([sys.executable, "-I", str(script), str(out), str(root), str(hidden or ""), "-q", "--no-header",
+                 "-p", "no:cacheprovider", *args],
                 cwd=cwd, env={**_sandbox_env(tmp), "PYTHONPATH": str(root)}, input=nonce + "\n", timeout=timeout)
     try:
         sealed = json.loads(out.read_text(encoding="utf-8"))
@@ -530,7 +551,7 @@ def _sealed_pytest(tmp: Path, cwd: Path, root: Path, args: list[str], timeout: f
         out.unlink(missing_ok=True)
     if not isinstance(sealed, dict) or sealed.pop("nonce", None) != nonce:
         return proc, None
-    return proc, {k: int(sealed.get(k, 0)) for k in ("exit", "passed", "failed", "errors", "collected")}
+    return proc, {k: int(sealed.get(k, 0)) for k in ("exit", "passed", "failed", "errors", "skipped", "collected")}
 
 
 def _all_passed(counts: dict[str, int] | None) -> bool:
@@ -573,25 +594,144 @@ def run_mutant(root: Path, tmp: Path, mutation: dict) -> tuple[bool, str]:
     return False, "Your tests still pass with this bug planted — add a test that would catch it."
 
 
+# Hidden unit tests that start the learner's code as programs (a shell script, a CLI) already keep it out of the test
+# process; the rest import the learner's modules, and run in two processes (unit_rpc.py).
+RUNS_PROGRAMS = re.compile(r"\b(subprocess|os\.system|os\.popen|os\.exec\w*|os\.spawn\w*|pty)\b")
+TOO_LONG = "Your code took too long (infinite loop or very slow algorithm?)"
+
+
+def unit_isolation(c: dict) -> str:
+    """How a hidden unit test runs:
+    * "separate" (the default): the learner's code in its own sandboxed process, serving a proxy; the tests in a
+      checker process, as another user, that the learner's code can't reach (unit_rpc.py);
+    * "programs": the test runs the learner's scripts as programs (subprocess), so the learner's code is in processes
+      of its own already; the test process is the sealed in-process runner, made non-dumpable;
+    * "in-process": the documented fallback for a test that can't work through a proxy (it hands the learner's code a
+      coroutine or a code object, patches the standard library for it, uses caplog, `type()` of the learner's objects,
+      or makes tens of thousands of calls). Set per criterion with `isolation: in-process`, with a reason in a comment.
+    """
+    if c.get("isolation") == "in-process":
+        return "in-process"
+    return "programs" if RUNS_PROGRAMS.search(c.get("tests", "")) else "separate"
+
+
+def _separate_pytest(tmp: Path, test_dir: Path, root: Path, args: list[str], timeout: float,
+                     ) -> tuple[str, dict[str, Any] | None]:
+    """Hidden tests in a checker process, the learner's code in a process of its own (unit_rpc.py). Returns pytest's
+    output and the sealed counts (None: the checker didn't finish honestly)."""
+    import secrets
+    import socket
+    import time as _time
+
+    from .kernel import _kill_group
+
+    if SANDBOX_BROKEN:
+        raise SubmissionError("Code execution is disabled on this server: " + SANDBOX_BROKEN)
+    learner_uid = _uid_for(tmp)
+    checker_uid: int | None = None
+    learner: subprocess.Popen[bytes] | None = None
+    checker: subprocess.Popen[str] | None = None
+    ours, theirs = socket.socketpair()
+    log_file = tempfile.TemporaryFile()                   # the learner process's own stdout/stderr (no path to swap)
+    try:
+        if ISOLATED and learner_uid is not None:
+            # the checker runs as a user of its own: the learner's code can't signal or trace it, or read the tests
+            checker_uid = _lease_uid()
+            with _uid_lock:
+                _RUN_UIDS[str(test_dir)] = checker_uid
+            _make_private(test_dir, checker_uid)
+            _make_private(tmp, learner_uid, checker_uid)  # both read the learner's files and share tmp_path
+        token = secrets.token_hex(8)
+        work = tmp / f".sf_work_{token}"                  # the working directory of both processes, and tmp_path
+        work.mkdir()
+        os.chmod(work, 0o777)
+        kit = test_dir / ".sf"
+        kit.mkdir()
+        rpc_source = Path(unit_rpc.__file__).read_text(encoding="utf-8")
+        (kit / "_sf_unit_rpc.py").write_text(rpc_source, encoding="utf-8")
+        (kit / "_sf_strict_eq.py").write_text(Path(strict_eq.__file__).read_text(encoding="utf-8"), encoding="utf-8")
+        (kit / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+        server = tmp / f".sf_unit_{token}.py"
+        server.write_text(rpc_source, encoding="utf-8")
+        out, nonce = kit / f".sf_{token}.json", secrets.token_hex(16)
+        env = {**_sandbox_env(tmp), "PYTHONPATH": str(root)}
+        learner = subprocess.Popen(
+            _sandboxed([sys.executable, "-I", str(server), "serve", str(theirs.fileno()), str(root), str(work)],
+                       timeout + 10, learner_uid),
+            cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=log_file, stderr=log_file,
+            pass_fds=(theirs.fileno(),), start_new_session=True)
+        started = _time.monotonic()
+        checker = subprocess.Popen(
+            _sandboxed([sys.executable, "-I", str(kit / "_sf_unit_rpc.py"), "check", str(out), str(root),
+                        str(ours.fileno()), str(timeout), "-q", "--no-header", "-p", "no:cacheprovider",
+                        "-c", str(kit / "pytest.ini"), "--rootdir", str(test_dir), "--confcutdir", str(test_dir),
+                        "--basetemp", str(work / "t"), *args], timeout + 15, checker_uid),
+            cwd=work, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            encoding="utf-8", errors="replace", pass_fds=(ours.fileno(),), start_new_session=True)
+        ours.close()
+        theirs.close()
+        output, _ = checker.communicate(nonce + "\n", timeout=timeout + 25)
+        if SANDBOX and checker.returncode in (124, 137) and _time.monotonic() - started >= timeout + 14.5:
+            raise subprocess.TimeoutExpired(checker.args, timeout)
+        try:
+            sealed = json.loads(out.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return output, None
+        if not isinstance(sealed, dict) or sealed.pop("nonce", None) != nonce:
+            return output, None
+        counts: dict[str, Any] = {k: int(sealed.get(k, 0))
+                                  for k in ("exit", "passed", "failed", "errors", "skipped", "collected")}
+        counts["stopped"] = sealed.get("stopped") if isinstance(sealed.get("stopped"), str) else None
+        if counts["stopped"] == unit_rpc.EXITED:          # what the learner's process printed as it went down
+            log_file.seek(0, os.SEEK_END)
+            log_file.seek(max(0, log_file.tell() - 800))
+            output += "\n" + log_file.read().decode("utf-8", errors="replace")
+        return output, counts
+    finally:
+        log_file.close()
+        ours.close()
+        theirs.close()
+        for proc, uid in ((checker, checker_uid), (learner, learner_uid)):
+            if proc is not None and proc.poll() is None:
+                _kill_group(proc.pid, uid)
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+        if checker_uid is not None and learner_uid is not None:
+            _cleanup(test_dir)                            # stops what the checker left and frees its uid
+            _make_private(tmp, learner_uid)
+
+
 def run_unit(root: Path, tmp: Path, c: dict) -> tuple[bool, str]:
     """Run a hidden test file (from the criterion) against the learner's code.
 
-    The test lives OUTSIDE the learner's folder, so their own conftest.py can't interfere.
+    The test lives OUTSIDE the learner's folder, so their own conftest.py can't interfere. See unit_isolation for
+    the process it runs in.
     """
     test_dir = tmp / f"hidden_{c['id']}"
     test_dir.mkdir(parents=True, exist_ok=True)
     name = f"test_{c['id'].replace('-', '_')}.py"
     (test_dir / name).write_text(strict_eq.strict_asserts(c["tests"], name, import_from="_sf_strict"), encoding="utf-8")
+    timeout = c.get("timeout", settings.grader_timeout_seconds)
+    counts: dict[str, Any] | None
     try:
-        proc, counts = _sealed_pytest(tmp, test_dir, root, ["--tb=short", "-x", str(test_dir)],
-                                      c.get("timeout", settings.grader_timeout_seconds))
+        if unit_isolation(c) == "separate":
+            out, counts = _separate_pytest(tmp, test_dir, root, ["--tb=short", "-x", str(test_dir)], timeout)
+        else:
+            proc, counts = _sealed_pytest(tmp, test_dir, root, ["--tb=short", "-x", str(test_dir)], timeout, hidden=test_dir)
+            out = proc.stdout + proc.stderr
     except subprocess.TimeoutExpired:
-        return False, "Your code took too long (infinite loop or very slow algorithm?)"
-    if _all_passed(counts):
+        return False, TOO_LONG
+    stopped = counts.get("stopped") if counts else None
+    if stopped == unit_rpc.TIMEOUT:
+        return False, TOO_LONG
+    if _all_passed(counts) and not stopped and not counts.get("skipped"):   # a hidden test never skips on its own
         return True, "passed"
-    out = proc.stdout + proc.stderr
     lines = [l for l in out.splitlines() if l.startswith(("E ", ">", "FAILED", "ERROR")) or "Error" in l]
     detail = "\n".join(lines[-25:]) or out[-1500:]
+    if stopped and not detail.strip():
+        detail = f"The tests could not finish: {stopped}."
     if counts is None and not detail.strip():
         detail = "The tests stopped before they finished — does your code exit the program (sys.exit / os._exit)?"
     return False, detail[-2000:]

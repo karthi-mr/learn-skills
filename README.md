@@ -75,9 +75,21 @@ cd ../frontend && npm install && npm run dev    # http://localhost:5173
   rewritten (`app/grader/strict_eq.py`) so a learner's object can't stand in for a plain value: an object whose
   `__eq__` says yes to everything no longer "equals" `42` or `[1, 2]`, at any depth. Two of the learner's own objects
   are still compared by their own `==`.
-- **What isn't sealed off completely:** unit tests, notebook checks and Vitest run in the same process as the learner's
-  code (that's how they import it), so they are hardened rather than separated: determined code can still reach the
-  grader's own memory through frames (`sys._getframe`), which stays open because `logging` and `warnings` need it.
+- **Hidden Python unit tests run apart from the learner's code** (`app/grader/unit_rpc.py`). The learner's code runs
+  sandboxed in a process of its own and serves a proxy; the hidden tests run in a checker process, as a second sandbox
+  user, that imports the proxy in place of `solution`. Plain values are copied (so `==` on them is decided by the
+  checker, and strict `==` still applies to the learner's objects); calls, methods, attributes, iteration, exceptions
+  (`pytest.raises`), printed output (`capsys`) and `monkeypatch` (`setattr`, `setenv`, `chdir`) carry over. The learner's
+  code can't read the hidden tests, signal or trace the checker, or reach its memory, so it can't fake a pass through
+  frames; a hang or a crash fails the remaining tests within the time limit. Tests that run the learner's scripts as
+  programs (`subprocess`) already keep its code out of the test process; that test process is non-dumpable, and
+  hidden test files leave the disk once collected.
+- **What isn't sealed off completely:** notebook checks and Vitest still run in the same process as the learner's
+  code, and so do the few hidden unit tests that can't work through a proxy (22 of 393, each marked
+  `isolation: in-process` with its reason in the course YAML: they hand the learner's code coroutines or code objects,
+  check `type()` of its objects or subclass its classes, use `caplog`, or time tens of thousands of calls). These are
+  hardened rather than separated: determined code can still reach the grader's own memory through frames
+  (`sys._getframe`), which stays open because `logging` and `warnings` need it.
 - **Dependencies are audited** on every push and every Monday (`.github/workflows/audit.yml`: `pip-audit` for the
   backend, `npm audit` for the frontend and the browser tests), and Dependabot opens weekly update PRs.
 
