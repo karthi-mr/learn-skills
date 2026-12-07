@@ -280,7 +280,7 @@ export default function QuizPage({ kind = 'quiz' }) {
         <AnimatePresence mode="wait" custom={dir}>
           <motion.div key={idx} className="question card" custom={dir}
             initial={{ opacity: 0, x: 40 * dir }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -40 * dir }} transition={{ duration: 0.22 }}>
-            <div className="q-num" style={{ color: quiz.module.color }}>Question {idx + 1} of {total}{q.source && <span className="q-source">{q.source}</span>}</div>
+            <div className="q-num" style={{ '--mc': quiz.module.color }}>Question {idx + 1} of {total}{q.source && <span className="q-source">{q.source}</span>}</div>
             {q.context && quiz.contexts?.[q.context] && <ScenarioData md={quiz.contexts[q.context]} key={q.context} />}
             <Markdown className="q-text">{q.q}</Markdown>
             {q.code && <CodeBlock code={q.code} lang={q.code_lang || 'python'} compact />}

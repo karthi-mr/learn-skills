@@ -127,6 +127,7 @@ def register(body: RegisterIn, request: Request, response: Response, background:
         raise HTTPException(status.HTTP_409_CONFLICT, "An account with this email already exists")
     user = User(name=body.name.strip(), email=email, password_hash=hash_password(body.password))
     db.add(user)
+    _note_device(user, request, background)             # the browser it was made in counts as known
     db.commit()
     db.refresh(user)
     subject, text = _verify_email(user)                 # "confirm your email" (you can use the app meanwhile)
@@ -183,9 +184,45 @@ def login(body: LoginIn, request: Request, response: Response, background: Backg
         user.totp_last_step = step
         two_factor = True
     user.failed_logins, user.locked_until = 0, None
+    _note_device(user, request, background)
     db.commit()
     limiter.reset(f"login-acct:{email}")  # a successful login clears that account's failures
     return _token_for(user, db, response, request, two_factor)
+
+
+def device_name(ua: str) -> str:
+    """"Chrome on macOS" from a User-Agent (the Account page's list says the same)."""
+    browser = next((name for key, name in (("Edg/", "Edge"), ("OPR/", "Opera"), ("Firefox/", "Firefox"), ("Chrome/", "Chrome"),
+                                           ("Safari/", "Safari")) if key in ua), None)
+    system = next((name for keys, name in ((("iPhone", "iPad"), "iOS"), (("Android",), "Android"),
+                                           (("Mac OS X", "Macintosh"), "macOS"), (("Windows",), "Windows"), (("Linux",), "Linux"))
+                   if any(k in ua for k in keys)), None)
+    if browser:
+        return f"{browser} on {system}" if system else browser
+    return (ua.split("/")[0].split(" ")[0][:40] or "an API client") if ua else "an unknown device"
+
+
+KNOWN_DEVICES = 20
+
+
+def _note_device(user: User, request: Request, background: BackgroundTasks) -> None:
+    """Remember the browser this sign-in came from; if the account has signed in before but never from this one,
+    email the owner (someone else may have the password)."""
+    import hashlib
+    ua = request.headers.get("user-agent", "")
+    mark = hashlib.sha256(ua.encode()).hexdigest()[:16]
+    known = list(user.known_devices or [])
+    if mark in known:
+        return
+    user.known_devices = (known + [mark])[-KNOWN_DEVICES:]
+    if not known:
+        return                                    # the first sign-in we've recorded: nothing to compare with
+    when = datetime.now(UTC).strftime("%d %b %Y, %H:%M UTC")
+    text = (f"Hi {user.name},\n\nYour SkillForge account was just signed in from a new device:\n\n"
+            f"    {device_name(ua)}\n    IP address {client_ip(request)}\n    {when}\n\n"
+            "If this was you, there's nothing to do. If it wasn't, change your password now (Account settings), sign out "
+            f"the devices you don't recognise there, and turn on two-step sign-in: {settings.public_url.rstrip('/')}/account\n")
+    background.add_task(mailer.send, user.email, "New sign-in to your SkillForge account", text, user.id)
 
 
 TWO_FACTOR_NEEDED = {"two_factor_required": True, "detail": "Enter the 6-digit code from your authenticator app."}
@@ -238,6 +275,7 @@ def token(form: Annotated[OAuth2PasswordRequestForm, Depends()], request: Reques
     if user.totp_enabled_at is not None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "This account uses two-step sign-in: use POST /api/auth/login with `code`.")
     user.failed_logins, user.locked_until = 0, None
+    _note_device(user, request, background)
     db.commit()
     return {"access_token": create_access_token(user, db, request), "token_type": "bearer"}
 

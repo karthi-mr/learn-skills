@@ -43,6 +43,10 @@ services:
       LOGIN_LOCKOUT_MINUTES: ${LOGIN_LOCKOUT_MINUTES:-15}
       # Admin pages need a login made with a two-step sign-in code
       ADMIN_REQUIRE_2FA: ${ADMIN_REQUIRE_2FA:-false}
+      # Who is emailed about server errors and sandbox failures (empty = ADMIN_EMAILS)
+      ALERT_EMAILS: ${ALERT_EMAILS:-}
+      # Sign-in / sign-up / reset limits survive a restart
+      RATE_LIMITS_IN_DATABASE: ${RATE_LIMITS_IN_DATABASE:-true}
       # Course payments (Razorpay). Without keys, paying is off; XP and coupons still unlock courses.
       RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
       RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
@@ -76,6 +80,46 @@ services:
       timeout: 5s
       retries: 6
       start_period: 5s
+
+  # Nightly database backups into ./backups (pg_dump custom format), keeping the last BACKUP_KEEP_DAYS days.
+  # One is made at start-up too if there's none for today. Restore: see "Backups" in the README.
+  backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      PGHOST: db
+      PGUSER: skillforge
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: skillforge
+      BACKUP_HOUR: ${BACKUP_HOUR:-3}            # UTC hour of the nightly backup
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-7}
+    volumes:
+      - ${BACKUP_DIR:-./backups}:/backups
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -u
+        umask 077                       # backups hold account emails and password hashes
+        backup() {
+          f="/backups/skillforge-$$(date -u +%Y%m%d-%H%M).dump"
+          if pg_dump -Fc -f "$$f.part"; then
+            mv "$$f.part" "$$f"; echo "backup: wrote $$f ($$(du -h "$$f" | cut -f1))"
+          else
+            mv -f "$$f.part" /backups/last-failed.part 2>/dev/null; echo "backup: FAILED — see the error above" >&2
+          fi
+          find /backups -name 'skillforge-*.dump' -mtime +$$((BACKUP_KEEP_DAYS - 1)) -print -delete
+        }
+        ls /backups/skillforge-$$(date -u +%Y%m%d)-*.dump >/dev/null 2>&1 || backup
+        while true; do
+          now=$$(date -u +%s)
+          next=$$(date -u -d "$$(date -u +%Y-%m-%d) $$BACKUP_HOUR:00" +%s)
+          [ "$$next" -gt "$$now" ] || next=$$((next + 86400))
+          sleep $$((next - now))
+          backup
+        done
 
 volumes:
   pgdata:

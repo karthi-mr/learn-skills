@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     login_attempts_per_account: int = 10          # per 15 minutes
     login_lockout_after: int = 10                 # wrong passwords in a row before the account is locked …
     login_lockout_minutes: int = 15               # … for this long (kept in the database, survives restarts)
+    rate_limits_in_database: bool = True          # long-window rate limits survive restarts (app/ratelimit.py)
     admin_require_2fa: bool = False               # admin pages only for a login made with a two-step sign-in code
     registrations_per_ip: int = 20                # per hour
     password_resets_per_ip: int = 10              # per hour
@@ -76,6 +77,8 @@ class Settings(BaseSettings):
     razorpay_webhook_secret: str | None = None
     # Who can open the Admin page (comma-separated emails; the account's email must be confirmed). Empty = nobody.
     admin_emails: str = ""
+    # Who gets alert emails (sandbox failing at start-up, server errors). Empty = the ADMIN_EMAILS addresses.
+    alert_emails: str = ""
     private_signup: bool = False                  # sign-up never reveals whether an email has an account (needs SMTP)
     api_docs: bool = True                         # /api/docs, /api/redoc, /api/openapi.json (set API_DOCS=false in production)
 

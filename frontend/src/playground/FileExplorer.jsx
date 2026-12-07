@@ -231,7 +231,7 @@ export default function FileExplorer({
             </span>}
           </div>
           {isOpen && (
-            <div role="group">
+            <div>
               {edit && !edit.from && edit.parent === node.path && editor(node.depth + 1)}
               {render(node.children)}
             </div>
@@ -277,7 +277,7 @@ export default function FileExplorer({
   return (
     <aside className="fx" ref={box} aria-label="Files" style={width ? { width } : undefined}>
       <div className="fx-resize" role="separator" aria-orientation="vertical" aria-label="Resize the explorer" tabIndex={0}
-        aria-valuenow={width || undefined} aria-valuemin={MIN_W} aria-valuemax={MAX_W}
+        aria-valuenow={width || box.current?.offsetWidth || MIN_W} aria-valuemin={MIN_W} aria-valuemax={MAX_W}
         title="Drag to resize · double-click to reset" onPointerDown={startResize} onKeyDown={resizeKeys} onDoubleClick={resetWidth} />
       <div className="fx-head">
         <span className="fx-title">{title}</span>
@@ -288,7 +288,7 @@ export default function FileExplorer({
         <button type="button" className="fx-hbtn" onClick={() => setClosed(new Set(allFolders(files, folders)))} title="Close all folders" aria-label="Close all folders" disabled={!folderCount}><ChevronsDownUp size={14} /></button>
         {onHide && <button type="button" className="fx-hbtn" onClick={onHide} title="Hide the explorer" aria-label="Hide the explorer"><X size={14} /></button>}
       </div>
-      <div className={`fx-body ${over === '' ? 'drop' : ''}`} {...dropProps('')} role="tree" aria-label="Files and folders">
+      <div className={`fx-body ${over === '' ? 'drop' : ''}`} {...dropProps('')} role="group" aria-label="Files and folders">
         {edit && !edit.from && edit.parent === '' && editor(0)}
         {render(tree)}
         {after}

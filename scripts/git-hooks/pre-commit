@@ -1,0 +1,30 @@
+#!/bin/sh
+# Lint what's being committed, the way CI does: Ruff (the version in backend/requirements.lock, from the backend
+# image) for backend Python, ESLint for the frontend. Turn on once per clone:
+#   git config core.hooksPath scripts/git-hooks
+# Skip once with `git commit --no-verify`.
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+staged="$(git diff --cached --name-only --diff-filter=ACMR)"
+status=0
+
+if printf '%s\n' "$staged" | grep -q '^backend/.*\.py$'; then
+  if docker image inspect skillforge-backend >/dev/null 2>&1; then
+    echo "pre-commit: ruff check backend"
+    docker run --rm -v "$PWD/backend:/src:ro" -w /src --entrypoint ruff skillforge-backend check --no-cache . || status=1
+  else
+    echo "pre-commit: skipped Ruff — build the backend image first (docker compose build backend)" >&2
+  fi
+fi
+
+if printf '%s\n' "$staged" | grep -qE '^frontend/(src/.*\.(js|jsx|mjs)|eslint\.config\.js)$'; then
+  if [ -d frontend/node_modules ]; then
+    echo "pre-commit: eslint frontend"
+    (cd frontend && npx --no-install eslint . --max-warnings=0) || status=1
+  else
+    echo "pre-commit: skipped ESLint — run npm ci in frontend first" >&2
+  fi
+fi
+
+[ "$status" -eq 0 ] || echo "pre-commit: fix the problems above (ruff check --fix in backend/ fixes most Python ones), or commit with --no-verify" >&2
+exit "$status"

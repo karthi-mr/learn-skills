@@ -23,6 +23,7 @@ Interactive API docs: **http://localhost:8080/api/docs**.
 | `frontend` | nginx serving the React build, proxies `/api` → backend (port 8080) |
 | `backend` | FastAPI app + sandboxed project grader |
 | `db` | PostgreSQL 16 (data in the `pgdata` volume) |
+| `backup` | nightly `pg_dump` of the database into `./backups` (see [Backups](#-operations-backups-alerts-error-ids)) |
 
 ### Local development (without Docker for the app)
 
@@ -56,6 +57,14 @@ cd ../frontend && npm install && npm run dev    # http://localhost:5173
 - **Log out** cancels that login token on the server too (`POST /api/auth/logout`); changing or resetting the
   password signs out every device. **Account settings → Signed-in devices** lists every login (browser, IP, last
   active) with *Sign out* per device and *Sign out everywhere else*. Expired logins are forgotten at start-up.
+- **A sign-in from a new browser is emailed to the owner** ("New sign-in to your SkillForge account": browser,
+  IP, time, and what to do if it wasn't them). The account remembers its last 20 browsers; the first one, at sign-up,
+  sends nothing.
+- **Accounts without two-step sign-in see a nudge** at the top of every page, linking to Account settings. Learners
+  can hide it for 30 days; admins only until the tab closes, with firmer wording.
+- **Rate limits survive restarts.** Limits with a window of 5 minutes or more (sign-up, sign-in, password reset,
+  verification emails, project submissions) are kept in the database (`rate_limit_hits`), shared by every server
+  process; per-minute run limits stay in memory. `RATE_LIMITS_IN_DATABASE=false` keeps them all in memory.
 - **Wrong passwords lock the account for a while:** after `LOGIN_LOCKOUT_AFTER` (10) in a row, signing in is paused
   for `LOGIN_LOCKOUT_MINUTES` (15) and the owner gets an email. It's stored in the database, so a restart doesn't
   reset it, and a locked account answers like the rate limit does for any email.
@@ -80,6 +89,40 @@ cd ../frontend && npm install && npm run dev    # http://localhost:5173
   grader's own memory through frames (`sys._getframe`), which stays open because `logging` and `warnings` need it.
 - **Dependencies are audited** on every push and every Monday (`.github/workflows/audit.yml`: `pip-audit` for the
   backend, `npm audit` for the frontend and the browser tests), and Dependabot opens weekly update PRs.
+
+## 🧰 Operations: backups, alerts, error IDs
+
+- **Backups.** The `backup` service writes `backups/skillforge-YYYYMMDD-HHMM.dump` (`pg_dump` custom format) every
+  night at `BACKUP_HOUR` (UTC, default 3), and once at start-up if there's none for today. Dumps older than
+  `BACKUP_KEEP_DAYS` (7) are deleted. `BACKUP_DIR` puts them elsewhere — ideally a disk or synced folder that isn't
+  this computer's only copy. The files hold account emails and password hashes: keep them private.
+  `docker compose logs backup` shows each run.
+- **Restore** (replaces everything in the database, after you type `RESTORE`):
+
+  ```bash
+  scripts/restore-backup.sh backups/skillforge-20261207-0300.dump
+  ```
+
+- **Alerts by email.** An unhandled server error or a code-sandbox failure emails `ALERT_EMAILS` (empty = the
+  `ADMIN_EMAILS` addresses; needs SMTP). Each kind of problem sends at most one email an hour, and the next one says
+  how many repeats were held back. Every alert is also logged at ERROR level.
+- **Error IDs.** Every response carries an `X-Request-ID` header (one the proxy sends is kept), and every log line
+  written while handling that request ends with `[req …]`. An unexpected error answers
+  `{"detail": "Something went wrong on our side…", "error_id": "…"}` — search the log for that ID to find the traceback:
+
+  ```bash
+  docker compose logs backend | grep 3f2a9c1b7e04
+  ```
+
+- **Lint before you commit.** Turn on the repository's hook once per clone; it runs Ruff (backend, from the backend
+  image) and ESLint (frontend) on what you're committing, like CI. `git commit --no-verify` skips it once.
+
+  ```bash
+  git config core.hooksPath scripts/git-hooks
+  ```
+
+- **Accessibility.** `e2e/tests/a11y.spec.js` runs axe-core on the main pages (signed in and out, light and dark
+  theme, 1440×900) and fails on serious or critical WCAG 2 A/AA problems.
 
 ## 🎓 Learning rules
 

@@ -97,7 +97,7 @@ const theme = EditorView.theme({
   '.cm-problems-bar b': { fontWeight: 600 },
   '.cm-problems-bar .pb-error': { color: 'var(--code-err, #f14c4c)' },
   '.cm-problems-bar .pb-warning': { color: 'var(--code-warn, #cca700)' },
-  '.cm-problems-bar .pb-info': { color: 'var(--code-info, #3794ff)' },
+  '.cm-problems-bar .pb-info': { color: 'var(--code-info-text, var(--code-info, #3794ff))' },
   '.cm-problems-bar .pb-hint': { marginLeft: 'auto', opacity: 0.75 },
   '.cm-problems-bar .pb-ok': { opacity: 0.8 },
   // the status bar (VS Code's): problems on the left; message; Ln/Col, selection, spaces, language, Format on the right

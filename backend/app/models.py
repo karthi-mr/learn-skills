@@ -36,6 +36,8 @@ class User(Base):
     totp_secret: Mapped[str | None] = mapped_column(String(64), nullable=True)
     totp_enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     totp_last_step: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # browsers / apps this account has signed in from (hashes of the User-Agent): a sign-in from a new one gets an email
+    known_devices: Mapped[list | None] = mapped_column(JSON, nullable=True)
 
     quiz_attempts: Mapped[list["QuizAttempt"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     submissions: Mapped[list["ProjectSubmission"]] = relationship(back_populates="user", cascade="all, delete-orphan")
@@ -409,3 +411,13 @@ class LoginSession(Base):
     user_agent: Mapped[str] = mapped_column(String(300), default="", server_default="")
     ip: Mapped[str] = mapped_column(String(64), default="", server_default="")
     two_factor: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+
+
+class RateLimitHit(Base):
+    """One attempt counted by a long-window rate limit (app/ratelimit.py): kept here so restarts don't reset them."""
+
+    __tablename__ = "rate_limit_hits"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(String(200), index=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)

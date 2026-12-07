@@ -8,7 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from . import custom_courses, models  # noqa: F401  (register tables)
+from . import alerts, custom_courses, models  # noqa: F401  (register tables)
 from .config import get_settings
 from .content.loader import registry
 from .db import SessionLocal, engine, wait_for_db
@@ -17,10 +17,12 @@ from .grader.live_apps import PREFIX as LIVE_APP_PREFIX
 from .grader.live_apps import apps as live_apps
 from .grader.service import sandbox_self_check
 from .migrate import run_migrations
+from .ratelimit import limiter
+from .request_ids import RequestIdMiddleware, setup_logging
 from .routers import admin, auth, catalog, learn, media, playground, projects, shop, study
 from .security import prune_sessions
 
-logging.basicConfig(level=logging.INFO)
+setup_logging()
 log = logging.getLogger("skillforge")
 settings = get_settings()
 
@@ -49,12 +51,18 @@ async def lifespan(app: FastAPI):
         log.info("code sandbox: %s", sandbox_self_check())
     except Exception as exc:  # noqa: BLE001
         log.error("code sandbox FAILED — running learner code is disabled: %s", exc)
+        alerts.notify("sandbox", "The code sandbox failed — running learner code is disabled",
+                      f"At start-up the code sandbox didn't pass its self-check, so the server refuses to run learner code "
+                      f"(playground, notebooks, project grading).\n\nReason: {exc}\n\nSee the backend log: docker compose logs backend")
     wait_for_db()
     log.info("database schema at revision %s", run_migrations(engine))
     registry.load(settings.content_dir, settings.project_pass_mark)
     with SessionLocal() as db:
         log.info("courses built in the app: %d published", custom_courses.refresh(db))
         log.info("expired logins forgotten: %d", prune_sessions(db))
+    if settings.rate_limits_in_database:
+        limiter.use_database(engine)
+        log.info("rate limits: kept in the database (%d old entries removed)", limiter.prune())
     yield
     nb_kernels.shutdown_all()
     live_apps.shutdown_all()
@@ -62,7 +70,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=f"{settings.app_name} API",
-    version="1.0.129",
+    version="1.0.130",
     lifespan=lifespan,
     docs_url="/api/docs" if settings.api_docs else None,
     redoc_url="/api/redoc" if settings.api_docs else None,
@@ -80,6 +88,7 @@ class PlatformCORS(CORSMiddleware):
         return await super().__call__(scope, receive, send)
 
 
+app.add_middleware(RequestIdMiddleware)
 app.add_middleware(
     PlatformCORS,
     allow_origins=settings.cors_origins,

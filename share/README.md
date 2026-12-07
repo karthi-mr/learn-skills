@@ -61,13 +61,39 @@ sent to the person who shared it with you.
 |---|---|
 | Stop it | `docker compose stop` |
 | Start it again | `docker compose up -d` (or press ▶ on the containers in Docker Desktop) |
-| Check it's running | `docker compose ps` — all three services should be `running` / `healthy` |
+| Check it's running | `docker compose ps` — all four services should be `running` (`db` also `healthy`) |
 | **Update** when told a new version is out | `docker compose pull` then `docker compose up -d` |
 | Free disk space after updates | `docker image prune` |
-| Remove the app **and all progress** | `docker compose down -v` (⚠️ `-v` deletes the database) |
+| Remove the app **and all progress** | `docker compose down -v` (⚠️ `-v` deletes the database; the `backups` folder stays) |
 
 Your accounts and progress live in a Docker volume, so stopping, restarting, rebooting and updating never lose
 them — only `docker compose down -v` does.
+
+## Backups
+
+A copy of the database is saved every night (03:00 UTC, and once when you start it) into the `backups` folder next
+to `docker-compose.yml`; the last 7 days are kept. Copy that folder somewhere safe now and then — it holds account
+emails and password hashes, so keep it private. To change the time or how many days are kept, set `BACKUP_HOUR` and
+`BACKUP_KEEP_DAYS` in `.env`.
+
+To go back to a backup (⚠️ this replaces all accounts and progress with the backup's), pick a file and run, in the
+SkillForge folder:
+
+```bash
+docker compose stop backend
+```
+
+```bash
+docker compose cp backups/skillforge-20261207-0300.dump db:/tmp/restore.dump
+```
+
+```bash
+docker compose exec db pg_restore --clean --if-exists --no-owner -U skillforge -d skillforge /tmp/restore.dump
+```
+
+```bash
+docker compose start backend
+```
 
 ## Forgot your password?
 

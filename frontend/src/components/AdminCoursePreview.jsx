@@ -168,7 +168,7 @@ function QuizPreview({ title, kind, intro, questions, passMark, color, back, bac
         const p = picked[i]
         return (
           <div key={q._k || i} className="question card cbp-question">
-            <div className="q-num" style={{ color }}>Question {i + 1} of {questions.length}</div>
+            <div className="q-num" style={{ '--mc': color }}>Question {i + 1} of {questions.length}</div>
             {q.q.trim() ? <Markdown className="q-text">{q.q}</Markdown> : <p className="muted">No question text yet.</p>}
             <div className="q-options">
               {q.options.map((o, j) => {
