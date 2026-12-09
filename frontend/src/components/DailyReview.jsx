@@ -31,7 +31,9 @@ export default function DailyReview() {
     <section className="card dash-card daily-review" style={q ? { '--g1': q.topic.gradient[0] } : undefined}>
       <div className="dash-card-head">
         <h2 className="section-title"><Brain size={18} /> Daily review</h2>
-        {state === 'ready' && <span className="muted small">{q.source === 'passed' ? 'from a section you passed' : 'a taste of a first lesson'}</span>}
+        {state === 'ready' && (q.source === 'mistake'
+          ? <span className="review-mistake-tag small">a question you missed{q.mistakes_due > 1 ? ` · ${q.mistakes_due} to revisit` : ''}</span>
+          : <span className="muted small">{q.source === 'passed' ? 'from a section you passed' : 'a taste of a first lesson'}</span>)}
       </div>
       {state === 'loading' && <p className="muted">Picking today's question…</p>}
       {state === 'none' && <p className="muted">No review questions yet — pass your first quiz and they'll start appearing here.</p>}
@@ -62,9 +64,16 @@ export default function DailyReview() {
               </span>
             </div>
           )}
+          {result?.mistake && (
+            <p className="muted small review-next">
+              {result.mistake.cleared ? 'Cleared — you got it right three times in a row.'
+                : `It'll come back in ${result.mistake.next_in_days} day${result.mistake.next_in_days === 1 ? '' : 's'}${result.correct ? '' : ' (questions you miss come back until they stick)'}.`}
+            </p>
+          )}
           {result && <Working md={result.working} emphasise={!result.correct} />}
           <div className="row gap-sm wrap daily-actions">
-            {result && <button type="button" className="btn btn-ghost btn-sm" onClick={() => setN((x) => x + 1)}><RefreshCw size={14} /> Another question</button>}
+            {result && <button type="button" className="btn btn-ghost btn-sm" onClick={() => setN((x) => x + 1)}><RefreshCw size={14} />
+              {q.mistakes_due > 1 ? ' Next one to revisit' : ' Another question'}</button>}
             <Link className="btn btn-ghost btn-sm" to={`/learn/${q.ref.topic}/${q.ref.module}/${q.ref.section}`}>Open the lesson <ArrowRight size={14} /></Link>
           </div>
         </>

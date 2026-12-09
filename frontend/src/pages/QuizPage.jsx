@@ -147,6 +147,12 @@ export default function QuizPage({ kind = 'quiz' }) {
                 : isTest ? `You need ${result.pass_mark}% (${Math.ceil(result.pass_mark * result.total / 100)}/${result.total}) to pass. Review the explanations below, then retake the ${isExam ? "exam" : "test"}.`
                   : `You need ${result.pass_mark}/10 to pass. Review the explanations below, then retake the quiz.`}
             </p>
+            {result.to_revisit > 0 && (
+              <p className="muted small revisit-note">
+                {result.to_revisit === 1 ? 'The question you missed comes' : `The ${result.to_revisit} questions you missed come`} back in your
+                Daily review on the dashboard over the next days, until they stick.
+              </p>
+            )}
             <div className="row gap-sm wrap">
               {result.passed && result.next_section && (
                 <Link className="btn btn-primary btn-lg" to={`${base}/${result.next_section}`}>Next section <ArrowRight size={18} /></Link>

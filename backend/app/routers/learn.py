@@ -6,17 +6,18 @@ import secrets
 from datetime import datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import attempts, pricing
+from .. import attempts, mistakes, pricing
 from ..attempts import EXAM_PASS_MARK, EXAM_SECONDS_PER_QUESTION, EXAM_SLUG, TEST_SLUG
 from ..config import get_settings
 from ..content.loader import Module, Section, Topic, registry
 from ..db import get_db
+from ..flashcards import local_today
 from ..models import Certificate, Enrollment, QuizAttempt, TopicPin, TopicViewMode, User
 from ..progress import all_progress, enroll_user, quiz_passed, test_passed, topic_progress
 from ..related import related_lessons
@@ -256,7 +257,8 @@ class QuizSubmission(BaseModel):
 
 
 @router.post("/topics/{topic_slug}/modules/{module_slug}/sections/{section_slug}/quiz")
-def submit_quiz(topic_slug: str, module_slug: str, section_slug: str, body: QuizSubmission, db: DB, user: CurrentUser) -> dict[str, Any]:
+def submit_quiz(topic_slug: str, module_slug: str, section_slug: str, body: QuizSubmission, db: DB, user: CurrentUser,
+                tz_offset: Annotated[int, Query(ge=-14 * 60, le=14 * 60)] = 0) -> dict[str, Any]:
     _block_if_viewing(db, user, topic_slug, module_slug)
     topic = _topic(topic_slug)
     module = _module(topic, module_slug)
@@ -266,10 +268,14 @@ def submit_quiz(topic_slug: str, module_slug: str, section_slug: str, body: Quiz
     refs = attempts.read_token(body.attempt, user.id, "quiz", topic, f"{module.slug}/{section.slug}")
     score, review, original = attempts.grade(topic, refs, body.answers)
 
+    authored = attempts.original_order(original, len(section.quiz))
     db.add(QuizAttempt(
         user_id=user.id, topic_slug=topic.slug, module_slug=module.slug, section_slug=section.slug,
-        score=score, total=len(refs), answers={"answers": attempts.original_order(original, len(section.quiz))},
+        score=score, total=len(refs), answers={"answers": authored},
     ))
+    # wrong answers come back in the daily review (app/mistakes.py)
+    to_revisit = mistakes.record_quiz(db, user, topic.slug, module.slug, section.slug, authored,
+                                      [q.answer for q in section.quiz], local_today(tz_offset))
     db.commit()
 
     progress = topic_progress(db, user, topic)
@@ -288,6 +294,7 @@ def submit_quiz(topic_slug: str, module_slug: str, section_slug: str, body: Quiz
         "project_unlocked": (mp["project"] or mp["test"])["unlocked"],
         "project_newly_unlocked": (mp["project"] or mp["test"])["unlocked"] and not (mp_before["project"] or mp_before["test"])["unlocked"],
         "xp": progress["xp"],
+        "to_revisit": to_revisit,
     }
 
 

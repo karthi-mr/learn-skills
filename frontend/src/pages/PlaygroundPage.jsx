@@ -338,6 +338,7 @@ function CodePlayground({ lang, onShareData }) {
   )
   const output = (
     <OutputPanel lang={lang} out={out} running={running} files={fileNames} onJump={jumpTo} onClear={() => setOut(null)}
+      getFiles={() => files.map((f) => ({ name: f.name, content: f.content }))}
       emptyHint="Run your code (⌘/Ctrl + Enter) to see the output here." />
   )
   const tools = (small) => (

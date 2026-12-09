@@ -23,6 +23,7 @@ from ..models import (
     FocusSession,
     LessonNote,
     LoginSession,
+    Passkey,
     PaymentOrder,
     PlaygroundNotebook,
     PlaygroundSnippet,
@@ -30,11 +31,13 @@ from ..models import (
     ProjectSkip,
     ProjectSubmission,
     QuizAttempt,
+    QuizMistake,
     SharedPlayground,
     StudyPlan,
     TopicPin,
     TopicViewMode,
     User,
+    WebAuthnChallenge,
 )
 from ..passwords import NewPassword, same_as_email
 from ..ratelimit import client_ip, limiter
@@ -92,12 +95,14 @@ class UserOut(BaseModel):
     email_verified: bool = False
     is_admin: bool = False
     two_factor: bool = False
+    recovery_codes_left: int | None = None      # two-step sign-in's unused recovery codes (None when it's off)
 
 
 def _user_out(user: User) -> UserOut:
     return UserOut(id=user.id, name=user.name, email=user.email,
                    email_verified=user.email_verified_at is not None, is_admin=is_admin(user),
-                   two_factor=user.totp_enabled_at is not None)
+                   two_factor=user.totp_enabled_at is not None,
+                   recovery_codes_left=len(user.totp_recovery or []) if user.totp_enabled_at is not None else None)
 
 
 class TokenOut(BaseModel):
@@ -176,12 +181,14 @@ def login(body: LoginIn, request: Request, response: Response, background: Backg
     if user.totp_enabled_at is not None:
         if not body.code:
             return JSONResponse(TWO_FACTOR_NEEDED, status_code=status.HTTP_401_UNAUTHORIZED)
-        step = totp.verify(user.totp_secret or "", body.code, user.totp_last_step)
-        if step is None:
+        used = _second_factor(user, body.code)
+        if used is None:
             _failed_login(user, background, db)
             return JSONResponse({**TWO_FACTOR_NEEDED, "detail": "That code isn't right (or was already used) — "
-                                 "enter the current code from your authenticator app."}, status_code=status.HTTP_401_UNAUTHORIZED)
-        user.totp_last_step = step
+                                 "enter the current code from your authenticator app, or a recovery code."},
+                                status_code=status.HTTP_401_UNAUTHORIZED)
+        if used == "recovery":
+            _recovery_code_used(user, request, background)
         two_factor = True
     user.failed_logins, user.locked_until = 0, None
     _note_device(user, request, background)
@@ -226,6 +233,36 @@ def _note_device(user: User, request: Request, background: BackgroundTasks) -> N
 
 
 TWO_FACTOR_NEEDED = {"two_factor_required": True, "detail": "Enter the 6-digit code from your authenticator app."}
+
+
+def _second_factor(user: User, code: str | None) -> str | None:
+    """Check two-step sign-in's second step: "app" (a current authenticator code, which can't be used again) or
+    "recovery" (a one-time recovery code, now used up), else None. The caller commits."""
+    if not code:
+        return None
+    if totp.is_recovery_code(code):
+        left = totp.use_recovery_code(user.totp_recovery, code)
+        if left is None:
+            return None
+        user.totp_recovery = left
+        return "recovery"
+    step = totp.verify(user.totp_secret or "", code, user.totp_last_step)
+    if step is None:
+        return None
+    user.totp_last_step = step
+    return "app"
+
+
+def _recovery_code_used(user: User, request: Request, background: BackgroundTasks) -> None:
+    left = len(user.totp_recovery or [])
+    text = (f"Hi {user.name},\n\nA recovery code was just used to sign in to your SkillForge account "
+            f"({device_name(request.headers.get('user-agent', ''))}, IP address {client_ip(request)}). "
+            f"You have {left} recovery code{'' if left == 1 else 's'} left.\n\n"
+            "If this was you and you've lost your authenticator app, set it up again: Account settings → Two-step "
+            "sign-in → turn it off with a recovery code, then on again. New recovery codes come with it.\n"
+            "If it wasn't you, change your password now and sign out the devices you don't recognise: "
+            f"{settings.public_url.rstrip('/')}/account\n")
+    background.add_task(mailer.send, user.email, "A recovery code was used on your SkillForge account", text, user.id)
 
 
 def _locked_error(until: datetime) -> HTTPException:
@@ -433,13 +470,14 @@ def reset_password(body: ResetIn, request: Request, response: Response, db: DB):
     limiter.reset(f"login-acct:{user.email}")
     if user.totp_enabled_at is not None:          # the email link alone doesn't get past two-step sign-in
         return JSONResponse({"two_factor_required": True,
-                             "detail": "Your password is changed. Sign in with it and a code from your authenticator app."})
+                             "detail": "Your password is changed. Sign in with it and a code from your authenticator app "
+                                       "(or a recovery code)."})
     return _token_for(user, db, response, request)
 
 
 USER_TABLES = (QuizAttempt, ProjectSubmission, ProblemProgress, TopicPin, ProjectSkip, LessonNote, Certificate,
                TopicViewMode, Enrollment, FlashcardReview, FocusSession, StudyPlan, SharedPlayground, PlaygroundNotebook,
-               PlaygroundSnippet, CourseUnlock, CouponRedemption)
+               PlaygroundSnippet, CourseUnlock, CouponRedemption, QuizMistake)
 
 
 def _row(obj: Any, skip: tuple[str, ...] = ("id", "user_id")) -> dict[str, Any]:
@@ -467,6 +505,8 @@ def export_data(user: CurrentUser, db: DB):
     orders = db.scalars(select(PaymentOrder).where(PaymentOrder.user_id == user.id, PaymentOrder.status == "paid")
                         .order_by(PaymentOrder.id)).all()
     data["payments"] = [_row(o) for o in orders]
+    keys = db.scalars(select(Passkey).where(Passkey.user_id == user.id).order_by(Passkey.id)).all()
+    data["passkeys"] = [_row(k, skip=("id", "user_id", "public_key", "credential_id")) for k in keys]
     stamp = datetime.now(UTC).strftime("%Y%m%d")
     return JSONResponse(data, headers={"Content-Disposition": f'attachment; filename="skillforge-export-{stamp}.json"'})
 
@@ -509,7 +549,7 @@ def delete_account(body: DeleteIn, user: CurrentUser, db: DB):
     limiter.hit(f"password-change:{user.id}", settings.login_attempts_per_account, LOGIN_WINDOW)
     if not verify_password(body.password, user.password_hash):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Your password is incorrect")
-    for model in (*USER_TABLES, LoginSession):
+    for model in (*USER_TABLES, LoginSession, Passkey, WebAuthnChallenge):
         db.execute(delete(model).where(model.user_id == user.id))
     # payment records stay (sales must be kept on record) but no longer point at the account
     db.execute(update(PaymentOrder).where(PaymentOrder.user_id == user.id).values(user_id=None))
@@ -581,7 +621,12 @@ class TwoFactorCodeIn(BaseModel):
 
 class TwoFactorOffIn(BaseModel):
     password: str = Field(max_length=128)
-    code: str = Field(max_length=12)
+    code: str = Field(max_length=12, description="A current app code or an unused recovery code")
+
+
+class TokenWithCodes(TokenOut):
+    recovery_codes: list[str] = Field(description="One-time codes for when the authenticator app isn't at hand. "
+                                                  "Shown only now: save them somewhere safe.")
 
 
 def _check_password(user: User, password: str) -> None:
@@ -602,7 +647,7 @@ def two_factor_setup(body: TwoFactorSetupIn, user: CurrentUser, db: DB) -> dict[
     return {"secret": user.totp_secret, "uri": totp.uri(user.totp_secret, user.email, settings.app_name)}
 
 
-@router.post("/2fa/enable", response_model=TokenOut)
+@router.post("/2fa/enable", response_model=TokenWithCodes)
 def two_factor_enable(body: TwoFactorCodeIn, request: Request, response: Response, user: CurrentUser, db: DB):
     """Step 2: confirm a code from the app. Two-step sign-in is on; every other device is signed out, and this one
     gets a new login that counts as made with a code."""
@@ -613,19 +658,34 @@ def two_factor_enable(body: TwoFactorCodeIn, request: Request, response: Respons
     if step is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "That code isn't right — check the time on your phone and try the current code.")
     user.totp_enabled_at, user.totp_last_step = datetime.now(UTC), step
+    codes, user.totp_recovery = totp.new_recovery_codes()
     db.query(LoginSession).filter(LoginSession.user_id == user.id).delete()
     db.commit()
-    return _token_for(user, db, response, request, two_factor=True)
+    return TokenWithCodes(**_token_for(user, db, response, request, two_factor=True).model_dump(), recovery_codes=codes)
+
+
+@router.post("/2fa/recovery-codes")
+def two_factor_new_codes(body: TwoFactorOffIn, user: CurrentUser, db: DB) -> dict[str, Any]:
+    """New recovery codes (the old ones stop working). Needs the password and a current app code."""
+    if user.totp_enabled_at is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Two-step sign-in is off")
+    _check_password(user, body.password)
+    if totp.is_recovery_code(body.code) or _second_factor(user, body.code) is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "That code isn't right — enter the current code from your authenticator app.")
+    codes, user.totp_recovery = totp.new_recovery_codes()
+    db.commit()
+    return {"recovery_codes": codes, "user": _user_out(user)}
 
 
 @router.post("/2fa/disable", response_model=UserOut)
 def two_factor_disable(body: TwoFactorOffIn, user: CurrentUser, db: DB):
-    """Turn two-step sign-in off (needs the password and a current code)."""
+    """Turn two-step sign-in off (needs the password and a current app code or an unused recovery code)."""
     if user.totp_enabled_at is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "Two-step sign-in is off")
     _check_password(user, body.password)
-    if totp.verify(user.totp_secret or "", body.code, user.totp_last_step) is None:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "That code isn't right — enter the current code from your authenticator app.")
-    user.totp_secret, user.totp_enabled_at, user.totp_last_step = None, None, 0
+    if _second_factor(user, body.code) is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "That code isn't right — enter the current code from your "
+                                                         "authenticator app, or an unused recovery code.")
+    user.totp_secret, user.totp_enabled_at, user.totp_last_step, user.totp_recovery = None, None, 0, None
     db.commit()
     return _user_out(user)

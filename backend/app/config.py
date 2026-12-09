@@ -79,7 +79,14 @@ class Settings(BaseSettings):
     admin_emails: str = ""
     # Who gets alert emails (sandbox failing at start-up, server errors). Empty = the ADMIN_EMAILS addresses.
     alert_emails: str = ""
+    backup_dir: str = "/backups"                  # where the backup service's dumps are mounted (read-only), for Admin → Status
     private_signup: bool = False                  # sign-up never reveals whether an email has an account (needs SMTP)
+    # "Explain this error" in the Playground (Claude API). Off without a key; each use is a paid API call.
+    anthropic_api_key: str | None = None
+    explain_model: str = "claude-opus-5-5"
+    explain_per_user_per_hour: int = 20
+    explain_per_site_per_day: int = 500           # a ceiling on the site's daily spend
+    metrics_token: str | None = None              # GET /api/metrics for a scraper (Bearer); admins can always read it
     api_docs: bool = True                         # /api/docs, /api/redoc, /api/openapi.json (set API_DOCS=false in production)
 
     @property

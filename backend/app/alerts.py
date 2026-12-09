@@ -7,6 +7,8 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections import deque
+from datetime import UTC, datetime
 
 from . import mailer
 from .config import get_settings
@@ -16,6 +18,7 @@ EVERY = 3600                 # seconds between two alerts of the same kind
 _last: dict[str, float] = {}
 _skipped: dict[str, int] = {}
 _lock = threading.Lock()
+history: deque[dict] = deque(maxlen=50)    # recent alerts, newest last (Admin → Status)
 
 
 def recipients() -> list[str]:
@@ -27,6 +30,9 @@ def recipients() -> list[str]:
 def notify(kind: str, subject: str, body: str) -> bool:
     """Email an alert unless one of this `kind` went out in the last hour. Returns whether it was sent (queued)."""
     log.error("ALERT %s: %s", kind, subject)
+    entry = {"at": datetime.now(UTC).isoformat(), "kind": kind.split(":")[0], "subject": subject, "emailed": False}
+    with _lock:
+        history.append(entry)
     to = recipients()
     if not to:
         return False
@@ -35,6 +41,7 @@ def notify(kind: str, subject: str, body: str) -> bool:
         if now - _last.get(kind, -EVERY) < EVERY:
             _skipped[kind] = _skipped.get(kind, 0) + 1
             return False
+        entry["emailed"] = True
         _last[kind] = now
         repeats = _skipped.pop(kind, 0)
     settings = get_settings()

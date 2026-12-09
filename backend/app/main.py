@@ -8,7 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from . import alerts, custom_courses, models  # noqa: F401  (register tables)
+from . import alerts, custom_courses, models, system_status  # noqa: F401  (register tables)
 from .config import get_settings
 from .content.loader import registry
 from .db import SessionLocal, engine, wait_for_db
@@ -16,10 +16,11 @@ from .grader.kernel import kernels as nb_kernels
 from .grader.live_apps import PREFIX as LIVE_APP_PREFIX
 from .grader.live_apps import apps as live_apps
 from .grader.service import sandbox_self_check
+from .metrics import MetricsMiddleware
 from .migrate import run_migrations
 from .ratelimit import limiter
 from .request_ids import RequestIdMiddleware, setup_logging
-from .routers import admin, auth, catalog, learn, media, playground, projects, shop, study
+from .routers import admin, announcements, auth, catalog, learn, media, metrics, passkeys, playground, projects, shop, study
 from .security import prune_sessions
 
 setup_logging()
@@ -48,9 +49,12 @@ def _ensure_safe_jwt_secret() -> None:
 async def lifespan(app: FastAPI):
     _ensure_safe_jwt_secret()
     try:
-        log.info("code sandbox: %s", sandbox_self_check())
+        check = sandbox_self_check()
+        log.info("code sandbox: %s", check)
+        system_status.sandbox.update(ok=True, detail=str(check))
     except Exception as exc:  # noqa: BLE001
         log.error("code sandbox FAILED — running learner code is disabled: %s", exc)
+        system_status.sandbox.update(ok=False, detail=str(exc)[:500])
         alerts.notify("sandbox", "The code sandbox failed — running learner code is disabled",
                       f"At start-up the code sandbox didn't pass its self-check, so the server refuses to run learner code "
                       f"(playground, notebooks, project grading).\n\nReason: {exc}\n\nSee the backend log: docker compose logs backend")
@@ -70,7 +74,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=f"{settings.app_name} API",
-    version="1.0.130",
+    version="1.0.133",
     lifespan=lifespan,
     docs_url="/api/docs" if settings.api_docs else None,
     redoc_url="/api/redoc" if settings.api_docs else None,
@@ -89,6 +93,7 @@ class PlatformCORS(CORSMiddleware):
 
 
 app.add_middleware(RequestIdMiddleware)
+app.add_middleware(MetricsMiddleware)       # outside RequestIdMiddleware, so crashed requests count as 500s
 app.add_middleware(
     PlatformCORS,
     allow_origins=settings.cors_origins,
@@ -104,6 +109,7 @@ async def validation_error(request: Request, exc: RequestValidationError) -> JSO
 
 
 app.include_router(auth.router)
+app.include_router(passkeys.router)
 app.include_router(media.router)
 app.include_router(catalog.router)
 app.include_router(learn.router)
@@ -111,7 +117,9 @@ app.include_router(projects.router)
 app.include_router(playground.router)
 app.include_router(study.router)
 app.include_router(admin.router)
+app.include_router(announcements.router)
 app.include_router(shop.router)
+app.include_router(metrics.router)
 
 
 @app.get("/api/health", tags=["meta"])

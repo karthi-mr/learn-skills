@@ -156,11 +156,15 @@ def _run(cmd: list[str], *, timeout: float, **kwargs: Any) -> subprocess.Complet
     if SANDBOX_BROKEN:
         raise SubmissionError("Code execution is disabled on this server: " + SANDBOX_BROKEN)
 
+    from .. import metrics
+
     started = _time.monotonic()
     uid = _uid_for(kwargs.get("cwd"))
-    proc = subprocess.run(_sandboxed(cmd, timeout, uid), capture_output=True, text=True, timeout=timeout + 10, **kwargs)
-    if SANDBOX and proc.returncode in (124, 137) and _time.monotonic() - started >= timeout - 0.5:
-        raise subprocess.TimeoutExpired(cmd, timeout, output=proc.stdout, stderr=proc.stderr)
+    with metrics.sandbox_run(metrics.sandbox_kind(cmd)) as run:
+        proc = subprocess.run(_sandboxed(cmd, timeout, uid), capture_output=True, text=True, timeout=timeout + 10, **kwargs)
+        if SANDBOX and proc.returncode in (124, 137) and _time.monotonic() - started >= timeout - 0.5:
+            raise subprocess.TimeoutExpired(cmd, timeout, output=proc.stdout, stderr=proc.stderr)
+        run["outcome"] = "ok" if proc.returncode == 0 else "nonzero"
     return proc
 
 

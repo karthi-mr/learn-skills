@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import { Link, Navigate, useLocation, useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
-import { ArrowRight, Brain, FlaskConical, Loader2, Lock, Trophy } from 'lucide-react'
+import { ArrowRight, Brain, Fingerprint, FlaskConical, Loader2, Lock, Trophy } from 'lucide-react'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import ThemeSwitch from '../components/ThemeSwitch'
 import { APP_VERSION } from '../version'
+import { cancelled, getPasskey, passkeysSupported } from '../passkeys'
 
 const FEATURES = [
   { icon: Brain, title: 'Interactive lessons', text: 'Live code playgrounds, flashcards, step-throughs and instant knowledge checks.' },
@@ -15,7 +16,7 @@ const FEATURES = [
 ]
 
 export default function AuthPage() {
-  const { user, login, register } = useAuth()
+  const { user, login, register, acceptToken } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
   const [mode, setMode] = useState(location.state?.signup ? 'register' : 'login')
@@ -28,6 +29,18 @@ export default function AuthPage() {
   if (user) return <Navigate to={location.state?.from || '/'} replace />
 
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }))
+  const withPasskey = async () => {
+    setError(''); setBusy(true)
+    try {
+      const credential = await getPasskey(await api.passkeyLoginOptions())
+      acceptToken(await api.passkeyLogin(credential))
+      navigate(location.state?.from || '/', { replace: true })
+    } catch (err) {
+      if (!cancelled(err)) setError(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
   const submit = async (e) => {
     e.preventDefault()
     setError('')
@@ -104,8 +117,9 @@ export default function AuthPage() {
           <label><span>Password</span><input type="password" value={form.password} onChange={set('password')} placeholder={mode === 'register' ? 'At least 8 characters' : 'Your password'} minLength={mode === 'register' ? 8 : undefined}
             autoComplete={mode === 'register' ? 'new-password' : 'current-password'} required /></label>
           {mode === 'login' && needCode && (
-            <label><span>Code from your authenticator app</span><input value={form.code} onChange={set('code')} inputMode="numeric"
-              autoComplete="one-time-code" placeholder="123456" pattern="[0-9 ]{6,7}" maxLength={7} required autoFocus /></label>
+            <label><span>Code from your authenticator app</span><input value={form.code} onChange={set('code')}
+              autoComplete="one-time-code" placeholder="123456" maxLength={12} required autoFocus />
+              <span className="muted small">Lost your phone? Enter one of your recovery codes instead.</span></label>
           )}
           {sent && mode === 'login' && <div className="form-ok">{sent}</div>}
           {error && <div className="form-error">{error}</div>}
@@ -114,6 +128,10 @@ export default function AuthPage() {
           </button>
           {mode === 'login' && <button type="button" className="link-btn" onClick={() => { setMode('forgot'); setError('') }}>Forgot password?</button>}
         </form>
+        {mode === 'login' && !needCode && passkeysSupported() && (<>
+          <div className="auth-or" aria-hidden><span>or</span></div>
+          <button type="button" className="btn btn-ghost btn-lg auth-passkey" onClick={withPasskey} disabled={busy}><Fingerprint size={18} /> Sign in with a passkey</button>
+        </>)}
         </>)}
       </motion.section>
     </div>

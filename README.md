@@ -71,6 +71,15 @@ cd ../frontend && npm install && npm run dev    # http://localhost:5173
 - **Two-step sign-in (TOTP)** for any account: Account settings → Two-step sign-in, then scan the QR code with an
   authenticator app. Signing in then needs a 6-digit code (each code works once); a reset link changes the password
   but doesn't sign in past the code. `ADMIN_REQUIRE_2FA=true` opens the admin pages only to a login made with a code.
+- **Recovery codes** come with two-step sign-in: 10 one-time codes, shown once when it's turned on (copy or download
+  them). Each signs in once in place of an app code, and the owner is emailed when one is used. Account settings shows
+  how many are left and makes a new set (password + app code); a recovery code can also turn two-step sign-in off
+  after a lost phone. Only their hashes are stored.
+- **Passkeys** (Account settings → Passkeys, needs the password): sign in with Touch ID, Windows Hello, a phone or a
+  security key — "Sign in with a passkey" on the login page asks for no email or password. A passkey login counts as
+  two-step (`ADMIN_REQUIRE_2FA` accepts it). Only the public key is stored; adding one emails the owner. Passkeys
+  belong to the site's address (`PUBLIC_URL` / `CORS_ORIGINS`), so one made at `http://localhost:8080` works there only;
+  browsers don't allow them at an IP address such as `http://127.0.0.1:8080`.
 - **Sign-up doesn't reveal who has an account** when `PRIVATE_SIGNUP=true`: every sign-up gets the same "check your
   email" answer (202), and the account signs in once the email is verified. Leave it `false` (the default) to sign
   people in straight away.
@@ -133,6 +142,28 @@ cd ../frontend && npm install && npm run dev    # http://localhost:5173
   git config core.hooksPath scripts/git-hooks
   ```
 
+- **Admin → Status** shows whether everything is working: the database (answer time, schema revision, size), the
+  code sandbox's start-up check, the newest backup (the backend reads `BACKUP_DIR` read-only; older than 26 hours or a
+  failed run is flagged), email, and the server errors (with their error IDs) and alerts since the last restart.
+- **Metrics for Grafana / Prometheus / uptime checks.** `GET /api/metrics` answers in Prometheus text format:
+  requests by method, route template and status with their times (histogram), requests in progress, crashed requests,
+  the worker-thread queue (`skillforge_threadpool_waiting`), learner-code runs by kind and outcome with their times,
+  runs in progress, open notebook kernels and live apps, "Explain this error" calls, accounts, and the version. A
+  signed-in admin can open it; a scraper sends `Authorization: Bearer <METRICS_TOKEN>` (set a long random
+  `METRICS_TOKEN`; empty = admins only). Counts are since the backend started. Prometheus example:
+
+  ```yaml
+  scrape_configs:
+    - job_name: skillforge
+      metrics_path: /api/metrics
+      authorization: { credentials: "<METRICS_TOKEN>" }
+      static_configs: [{ targets: ["skillforge.example.com"] }]
+  ```
+
+- **Announcements (Admin → Announcements).** A banner at the top of every page for everyone signed in — maintenance
+  windows, a new course. Pick a tone (info, warning, success), an optional link (a page of this site such as
+  `/learn/python` or an `https://` address), and when it starts and ends; **End now** takes it down, and learners can
+  hide one for themselves. At most three show at once. Posting, ending and deleting are in Admin → Activity.
 - **Accessibility.** `e2e/tests/a11y.spec.js` runs axe-core on the main pages (signed in and out, light and dark
   theme, 1440×900) and fails on serious or critical WCAG 2 A/AA problems.
 
@@ -311,6 +342,13 @@ A scratchpad for trying code outside the lessons (`/playground`, tab in the top 
 | **PostgreSQL** | the learner's browser (PGlite) | the former SQL Playground: ShopFlow dataset, schema browser, sample queries, history, reset (`/sql-playground` redirects here) |
 
 Each tab has starter examples, ⌘/Ctrl + Enter to run, and remembers your code in the browser.
+
+**Explain this error** (Python, JavaScript, TypeScript and Bash tabs): when a run fails, a button under the output asks
+Claude to explain the error in plain words — what went wrong, where, and a hint for the fix (not a rewritten program).
+It is **off unless `ANTHROPIC_API_KEY` is set** on the server (create one at console.anthropic.com → API keys), and
+each use is a paid Claude API call (model `claude-opus-5-5` at low effort: typically a cent or two, at most about 12 cents with the size caps), so it is capped at
+`EXPLAIN_PER_USER_PER_HOUR` (20) per learner and `EXPLAIN_PER_SITE_PER_DAY` (500) for the whole site. The learner's
+code and error text are sent to Anthropic's API; nothing else about them is. `EXPLAIN_MODEL` picks another model.
 
 **Focus view** (`frontend/src/playground/FocusView.jsx`, the expand icon in the Python, JavaScript, TypeScript,
 Bash, PostgreSQL, React and HTML & CSS editors): the editor fills the whole window — or the whole side panel when
@@ -596,7 +634,7 @@ same scroll position — `frontend/src/lib/resume.js`, kept in this browser).
 |---|---|---|
 | Level + tiles | XP, sections mastered, modules completed, day streak | `/api/me/stats`, `/api/me/insights` |
 | Continue where you left off | next lesson / quiz / module test / project per started track (+ deferred projects) | insights `next_steps` |
-| Daily review | one question a day from sections you've passed (a first-lesson taste for new learners); "Another question" for more — practice only, no XP | `GET/POST /api/me/review` (`backend/app/review.py`) |
+| Daily review | one question a day from sections you've passed (a first-lesson taste for new learners); "Another question" for more — practice only, no XP. Questions you got wrong in a quiz (or here) come first while due: again after 1, 3 and 7 days, cleared after three right answers in a row (`app/mistakes.py`) | `GET/POST /api/me/review` (`backend/app/review.py`) |
 | Worth another look | sections not passed yet or needing 3+ attempts | insights `weak_spots` |
 | Today | daily goal ring (1/2/3/5 activities, remembered in the browser), streak, last 7 days | insights `heatmap` |
 | Achievements | latest earned + the next ones to unlock | `/api/me/summary` |

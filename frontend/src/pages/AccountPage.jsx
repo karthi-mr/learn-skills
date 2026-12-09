@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
-import { Award, Download, Receipt, FileText, KeyRound, Laptop, Loader2, LogOut, ShieldAlert, ShieldCheck, Trash2, Upload, UserRound } from 'lucide-react'
+import { Award, Download, Fingerprint, Receipt, FileText, KeyRound, Laptop, Loader2, LogOut, ShieldAlert, ShieldCheck, Trash2, Upload, UserRound } from 'lucide-react'
 import { confirmDialog } from '../components/Dialog'
 import { api } from '../api'
 import { useAuth } from '../auth'
@@ -8,6 +8,7 @@ import { Page } from '../components/ui'
 import { PATHS, chosenPath } from '../lib/paths'
 import { openCertificate } from '../components/CertificateModal'
 import { rupees, xpText } from '../components/UnlockDialog'
+import { cancelled, createPasskey, passkeysNeedName, passkeysSupported } from '../passkeys'
 
 function Status({ state }) {
   if (!state) return null
@@ -120,9 +121,36 @@ function Devices() {
   )
 }
 
+function RecoveryCodes({ codes, onDone }) {
+  const [copied, setCopied] = useState(false)
+  const text = `SkillForge recovery codes (each works once)\n\n${codes.join('\n')}\n`
+  const copy = async () => { try { await navigator.clipboard.writeText(text); setCopied(true) } catch { setCopied(false) } }
+  const download = () => {
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }))
+    a.download = 'skillforge-recovery-codes.txt'
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+  }
+  return (
+    <div className="recovery-box" role="region" aria-label="Recovery codes">
+      <p className="small"><strong>Save these recovery codes now</strong> — they're shown only once. If you lose your phone, each one signs
+        you in once instead of a code from the app.</p>
+      <ol className="recovery-codes">{codes.map((c) => <li key={c}><code>{c}</code></li>)}</ol>
+      <div className="row gap-sm wrap">
+        <button type="button" className="btn btn-ghost btn-sm" onClick={copy}>{copied ? 'Copied' : 'Copy'}</button>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={download}><Download size={14} /> Download as text</button>
+        <button type="button" className="btn btn-primary btn-sm" onClick={onDone}>I've saved them</button>
+      </div>
+    </div>
+  )
+}
+
 function TwoFactor() {
   const { user, setUser, acceptToken } = useAuth()
   const [setup, setSetup] = useState(null)        // { secret, uri, qr }
+  const [codes, setCodes] = useState(null)        // recovery codes to show once
+  const [renew, setRenew] = useState(false)
   const [f, setF] = useState({ password: '', code: '' })
   const a = useAction()
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
@@ -137,28 +165,58 @@ function TwoFactor() {
   }
   const enable = (e) => {
     e.preventDefault()
-    a.run(async () => { acceptToken(await api.twoFactorEnable(f.code)); setSetup(null); setF({ password: '', code: '' }) },
-      'Two-step sign-in is on. Other devices have been signed out.')
+    a.run(async () => {
+      const res = await api.twoFactorEnable(f.code)
+      acceptToken(res); setSetup(null); setCodes(res.recovery_codes); setF({ password: '', code: '' })
+    }, 'Two-step sign-in is on. Other devices have been signed out.')
   }
   const disable = (e) => {
     e.preventDefault()
     a.run(async () => { setUser(await api.twoFactorDisable(f.password, f.code)); setF({ password: '', code: '' }) }, 'Two-step sign-in is off.')
   }
-  const codeInput = (
+  const newCodes = (e) => {
+    e.preventDefault()
+    a.run(async () => {
+      const res = await api.twoFactorNewCodes(f.password, f.code)
+      setUser(res.user); setCodes(res.recovery_codes); setRenew(false); setF({ password: '', code: '' })
+    }, 'New recovery codes made — the old ones no longer work.')
+  }
+  const appCode = (
     <label><span>6-digit code from the app</span><input value={f.code} onChange={set('code')} inputMode="numeric" autoComplete="one-time-code"
       placeholder="123456" pattern="[0-9 ]{6,7}" maxLength={7} required /></label>
   )
+  const anyCode = (
+    <label><span>Code from the app, or a recovery code</span><input value={f.code} onChange={set('code')} autoComplete="one-time-code"
+      placeholder="123456 or abcde-fghjk" maxLength={12} required /></label>
+  )
+  const left = user.recovery_codes_left
   return (
     <section className="card account-card" id="two-step">
       <h2><ShieldCheck size={18} /> Two-step sign-in</h2>
-      {user.two_factor ? (<>
+      {codes ? <RecoveryCodes codes={codes} onDone={() => { setCodes(null); a.setState(null) }} /> : user.two_factor ? (<>
         <p className="muted small"><strong>On.</strong> Signing in needs your password and a code from your authenticator app.</p>
-        <form className="form" onSubmit={disable}>
-          <label><span>Password</span><input type="password" autoComplete="current-password" value={f.password} onChange={set('password')} required /></label>
-          {codeInput}
-          <Status state={a.state} />
-          <button className="btn btn-ghost" disabled={a.busy}>{a.busy && <Loader2 size={16} className="spin" />} Turn off</button>
-        </form>
+        <p className={`small ${left != null && left <= 2 ? 'form-error' : 'muted'}`}>
+          {left == null ? '' : left === 0 ? 'You have no recovery codes left — make new ones.' : `${left} recovery code${left === 1 ? '' : 's'} left.`}{' '}
+          {!renew && <button type="button" className="link-btn" onClick={() => { setRenew(true); a.setState(null) }}>Make new recovery codes</button>}
+        </p>
+        {renew ? (
+          <form className="form" onSubmit={newCodes}>
+            <label><span>Password</span><input type="password" autoComplete="current-password" value={f.password} onChange={set('password')} required /></label>
+            {appCode}
+            <Status state={a.state} />
+            <div className="row gap-sm">
+              <button className="btn btn-primary" disabled={a.busy}>{a.busy && <Loader2 size={16} className="spin" />} Make new codes</button>
+              <button type="button" className="btn btn-ghost" onClick={() => setRenew(false)}>Cancel</button>
+            </div>
+          </form>
+        ) : (
+          <form className="form" onSubmit={disable}>
+            <label><span>Password</span><input type="password" autoComplete="current-password" value={f.password} onChange={set('password')} required /></label>
+            {anyCode}
+            <Status state={a.state} />
+            <button className="btn btn-ghost" disabled={a.busy}>{a.busy && <Loader2 size={16} className="spin" />} Turn off</button>
+          </form>
+        )}
       </>) : setup ? (<>
         <p className="muted small">Scan this with an authenticator app (Google Authenticator, 1Password, Authy…), or type the key, then enter the code it shows.</p>
         <div className="totp-setup">
@@ -166,7 +224,7 @@ function TwoFactor() {
           <code className="totp-key" aria-label="Setup key">{setup.secret.match(/.{1,4}/g).join(' ')}</code>
         </div>
         <form className="form" onSubmit={enable}>
-          {codeInput}
+          {appCode}
           <Status state={a.state} />
           <button className="btn btn-primary" disabled={a.busy}>{a.busy && <Loader2 size={16} className="spin" />} Turn on</button>
         </form>
@@ -177,6 +235,72 @@ function TwoFactor() {
           <Status state={a.state} />
           <button className="btn btn-primary" disabled={a.busy}>{a.busy && <Loader2 size={16} className="spin" />} Set up two-step sign-in</button>
         </form>
+      </>)}
+      {codes && <Status state={a.state} />}
+    </section>
+  )
+}
+
+function Passkeys() {
+  const [keys, setKeys] = useState(null)
+  const [adding, setAdding] = useState(false)
+  const [f, setF] = useState({ password: '', name: '' })
+  const a = useAction()
+  const supported = passkeysSupported()
+  useEffect(() => { api.passkeys().then(setKeys).catch(() => setKeys([])) }, [])
+  const add = (e) => {
+    e.preventDefault()
+    a.run(async () => {
+      const options = await api.passkeyRegisterOptions(f.password)
+      let credential
+      try { credential = await createPasskey(options) } catch (err) {
+        if (cancelled(err)) throw new Error('No passkey was made (the dialog was closed).')
+        throw err
+      }
+      const p = await api.passkeyRegister(credential, f.name)
+      setKeys((k) => [...(k || []), p]); setAdding(false); setF({ password: '', name: '' })
+    }, 'Passkey added — you can sign in with it now.')
+  }
+  const remove = async (p) => {
+    const ok = await confirmDialog({ title: `Remove “${p.name}”?`, message: 'You won\'t be able to sign in with this passkey any more. '
+      + 'Also delete it from your device or password manager.', confirmLabel: 'Remove', danger: true })
+    if (!ok) return
+    a.run(async () => { await api.removePasskey(p.id); setKeys((k) => k.filter((x) => x.id !== p.id)) }, 'Passkey removed.')
+  }
+  const when = (d) => new Date(d).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
+  return (
+    <section className="card account-card" id="passkeys">
+      <h2><Fingerprint size={18} /> Passkeys</h2>
+      <p className="muted small">Sign in with your fingerprint, face or device PIN instead of a password and code. The passkey stays on your
+        device (or password manager); SkillForge keeps only its public half.</p>
+      {!supported && <p className="form-error small">{passkeysNeedName()
+        ? `Passkeys need the site's name, not an IP address — open ${window.location.href.replace(/\/\/[^/:]+/, '//localhost')} instead.`
+        : "This browser doesn't support passkeys."}</p>}
+      {keys === null ? <Loader2 size={18} className="spin" /> : keys.length > 0 && (
+        <ul className="passkey-list">
+          {keys.map((p) => (
+            <li key={p.id}>
+              <KeyRound size={16} aria-hidden />
+              <span className="grow"><strong>{p.name}</strong><span className="muted small"> · added {when(p.created_at)}
+                {p.last_used_at ? ` · last used ${when(p.last_used_at)}` : ' · not used yet'}</span></span>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => remove(p)} aria-label={`Remove ${p.name}`}><Trash2 size={14} /></button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {adding ? (
+        <form className="form" onSubmit={add}>
+          <label><span>Password</span><input type="password" autoComplete="current-password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} required /></label>
+          <label><span>Name (optional)</span><input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} maxLength={100} placeholder="e.g. MacBook Touch ID" /></label>
+          <Status state={a.state} />
+          <div className="row gap-sm">
+            <button className="btn btn-primary" disabled={a.busy}>{a.busy && <Loader2 size={16} className="spin" />} Create passkey</button>
+            <button type="button" className="btn btn-ghost" onClick={() => setAdding(false)}>Cancel</button>
+          </div>
+        </form>
+      ) : (<>
+        <Status state={a.state} />
+        <button type="button" className="btn btn-primary" disabled={!supported} onClick={() => { setAdding(true); a.setState(null) }}>Add a passkey</button>
       </>)}
     </section>
   )
@@ -366,6 +490,7 @@ export default function AccountPage() {
         <Profile />
         <Password />
         <TwoFactor />
+        <Passkeys />
         <Devices />
         <Certificates />
         <Purchases />

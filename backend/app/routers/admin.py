@@ -8,12 +8,12 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated, Literal
 
 import yaml
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
 from pydantic import BaseModel, Field, ValidationError, model_validator
 from sqlalchemy import func, or_, select, union_all
 from sqlalchemy.orm import Session
 
-from .. import audit, course_insights, custom_courses, payments, pricing
+from .. import audit, course_insights, custom_courses, payments, pricing, system_status
 from ..config import get_settings
 from ..content.loader import registry
 from ..db import get_db
@@ -55,6 +55,12 @@ def _activity():
         select(ProblemProgress.user_id, ProblemProgress.created_at),
         select(FocusSession.user_id, FocusSession.created_at),
     ).subquery()
+
+
+@router.get("/status")
+def server_status(_: Admin, db: DB, request: Request):
+    """Is everything working? Database, code sandbox, backups, email, recent errors and alerts (app/system_status.py)."""
+    return system_status.report(db, request.app.version)
 
 
 @router.get("/overview")

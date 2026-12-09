@@ -5,18 +5,25 @@ import remarkMath from 'remark-math'
 import CodeBlock from './CodeBlock'
 import ErrorBoundary from './ErrorBoundary'
 import { Callout, Check, Flashcards, HttpExchange, Steps } from './widgets/Widgets'
-import Playground from './widgets/Playground'
-import PythonRunner from './widgets/PythonRunner'
-import ReactRunner from './widgets/ReactRunner'
-import SheetRunner from './SheetRunner'
-import SqlRunner, { SqlChallenge } from './widgets/SqlRunner'
-import { Chart, Diagram, Trace } from './widgets/Visuals'
-import Explore from './widgets/Explore'
-import GitLab from './widgets/GitLab'
-import SheetChallenge from './widgets/SheetChallenge'
-import WebRunner, { WebChallenge } from './widgets/WebRunner'
 
+// The interactive blocks (code runners, SQL, spreadsheets, charts…) load only when a page has one, so text that
+// just needs Markdown — the dashboard's review question, quiz explanations — doesn't download them all.
+const named = (load, name) => lazy(() => load().then((m) => ({ default: m[name] })))
 const Tex = lazy(() => import('./Tex'))
+const Playground = lazy(() => import('./widgets/Playground'))
+const PythonRunner = lazy(() => import('./widgets/PythonRunner'))
+const ReactRunner = lazy(() => import('./widgets/ReactRunner'))
+const SheetRunner = lazy(() => import('./SheetRunner'))
+const SqlRunner = lazy(() => import('./widgets/SqlRunner'))
+const SqlChallenge = named(() => import('./widgets/SqlRunner'), 'SqlChallenge')
+const Trace = named(() => import('./widgets/Visuals'), 'Trace')
+const Chart = named(() => import('./widgets/Visuals'), 'Chart')
+const Diagram = named(() => import('./widgets/Visuals'), 'Diagram')
+const Explore = lazy(() => import('./widgets/Explore'))
+const GitLab = lazy(() => import('./widgets/GitLab'))
+const SheetChallenge = lazy(() => import('./widgets/SheetChallenge'))
+const WebRunner = lazy(() => import('./widgets/WebRunner'))
+const WebChallenge = named(() => import('./widgets/WebRunner'), 'WebChallenge')
 
 /** `$$…$$` is maths (inline inside a sentence, display on its own lines). Single `$` stays plain text, so prices
  *  like "$5 and $10" and shell variables are never mistaken for formulas. */
@@ -37,7 +44,13 @@ function textOf(node) {
 
 function Pre({ node }) {
   const lang = langOf(node)
-  return <ErrorBoundary variant="block" label={BLOCK_LABELS[lang] || lang}><Block node={node} lang={lang} /></ErrorBoundary>
+  return (
+    <ErrorBoundary variant="block" label={BLOCK_LABELS[lang] || lang}>
+      <Suspense fallback={<div className="widget-loading" aria-busy="true"><span className="muted small">Loading…</span></div>}>
+        <Block node={node} lang={lang} />
+      </Suspense>
+    </ErrorBoundary>
+  )
 }
 
 const BLOCK_LABELS = { 'git-lab': 'Git lab', 'sheet-challenge': 'spreadsheet challenge', math: 'formula', 'sql-run': 'SQL', 'sql-challenge': 'SQL challenge', 'python-run': 'Python', 'js-run': 'JavaScript', 'ts-run': 'TypeScript', 'jsx-run': 'React', explore: 'interactive', 'web-run': 'HTML & CSS', 'web-challenge': 'HTML & CSS challenge' }

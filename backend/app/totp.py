@@ -47,3 +47,35 @@ def uri(secret: str, account: str, issuer: str) -> str:
     """The otpauth:// link an authenticator app reads from the QR code."""
     label = quote(f"{issuer}:{account}")
     return f"otpauth://totp/{label}?secret={secret}&issuer={quote(issuer)}&digits={DIGITS}&period={STEP}"
+
+
+# ---------------------------------------------------------------- recovery codes
+RECOVERY_COUNT = 10
+_RECOVERY_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"     # no 0/o, 1/l/i: easy to copy from paper
+
+
+def _recovery_key(code: str) -> str:
+    plain = "".join(ch for ch in str(code or "").lower() if ch.isalnum())
+    return hashlib.sha256(f"skillforge-recovery:{plain}".encode()).hexdigest()
+
+
+def new_recovery_codes() -> tuple[list[str], list[str]]:
+    """RECOVERY_COUNT one-time codes ("abcde-fghjk", ~50 bits each) → (codes to show once, hashes to store)."""
+    codes = ["".join(secrets.choice(_RECOVERY_ALPHABET) for _ in range(10)) for _ in range(RECOVERY_COUNT)]
+    return [f"{c[:5]}-{c[5:]}" for c in codes], [_recovery_key(c) for c in codes]
+
+
+def is_recovery_code(code: str) -> bool:
+    """A recovery code rather than a 6-digit app code (it has letters)."""
+    return any(ch.isalpha() for ch in str(code or ""))
+
+
+def use_recovery_code(stored: list[str] | None, code: str) -> list[str] | None:
+    """The stored hashes without `code`'s, or None if `code` isn't one of them (wrong or already used)."""
+    key = _recovery_key(code)
+    hashes = list(stored or [])
+    match = next((h for h in hashes if hmac.compare_digest(h, key)), None)
+    if match is None:
+        return None
+    hashes.remove(match)
+    return hashes

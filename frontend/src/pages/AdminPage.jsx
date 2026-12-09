@@ -1,11 +1,11 @@
 // Admin: sign-ups, confirmed emails, who's active, what people take, certificates — and prices, coupons, payments
 // and opening a course for one learner.
-// Tabs: Overview, Courses (the course builder) and Activity (the admin activity log).
+// Tabs: Overview, Courses (the course builder), Insights, Activity (the admin activity log) and Status (is it working?).
 // Only the admin account (made with `python -m app.create_admin` on the server) and confirmed accounts named in
 // ADMIN_EMAILS see it; the API checks that too.
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
-import { Activity, Award, BookOpen, ChevronLeft, ChevronRight, GraduationCap, History, LayoutDashboard, MailCheck, RefreshCw, Search, ShieldCheck, TrendingDown, UserPlus, Users } from 'lucide-react'
+import { Activity, Award, BookOpen, ChevronLeft, ChevronRight, GraduationCap, HeartPulse, History, LayoutDashboard, MailCheck, Megaphone, RefreshCw, Search, ShieldCheck, TrendingDown, UserPlus, Users } from 'lucide-react'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import { Crumbs, ErrorState, Loader, Page } from '../components/ui'
@@ -13,8 +13,10 @@ import { CouponsCard, LearnerAccess, PaymentsCard, PricesCard, RevenueSummary } 
 import AdminCourses from '../components/AdminCourses'
 import AdminActivity from '../components/AdminActivity'
 import AdminInsights from '../components/AdminInsights'
+import AdminStatus from '../components/AdminStatus'
+import AdminAnnouncements from '../components/AdminAnnouncements'
 
-const TABS = [['overview', 'Overview', LayoutDashboard], ['courses', 'Courses', GraduationCap], ['insights', 'Insights', TrendingDown], ['activity', 'Activity', History]]
+const TABS = [['overview', 'Overview', LayoutDashboard], ['courses', 'Courses', GraduationCap], ['insights', 'Insights', TrendingDown], ['activity', 'Activity', History], ['announcements', 'Announcements', Megaphone], ['status', 'Status', HeartPulse]]
 
 const PAGE = 50
 const fmtDate = (s) => (s ? new Date(s).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '—')
@@ -110,6 +112,8 @@ export default function AdminPage() {
       {tab === 'courses' && <AdminCourses />}
       {tab === 'insights' && <AdminInsights />}
       {tab === 'activity' && <AdminActivity />}
+      {tab === 'status' && <AdminStatus />}
+      {tab === 'announcements' && <AdminAnnouncements />}
       {tab === 'overview' && <>
       <section className="tiles insights-tiles">
         <Kpi icon={Users} tone="violet" label="Learners" value={o.users} sub={`${o.new_30d} joined in the last 30 days`} />

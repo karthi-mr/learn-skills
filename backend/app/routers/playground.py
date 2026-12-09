@@ -6,8 +6,10 @@ from fastapi import APIRouter, HTTPException, status
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
-from .. import react_preview, saved_notebooks, snippets, web_runner
+from .. import explain as explainer
+from .. import metrics, react_preview, saved_notebooks, snippets, web_runner
 from .. import shares as playground_shares
+from ..config import get_settings
 from ..grader import gitbox
 from ..grader import kernel as nb_kernel_mod
 from ..grader import notebook as nb_runner
@@ -615,3 +617,43 @@ def react_preview_page(preview_id: str) -> Response:
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer",
     })
+
+
+# ---------------------------------------------------------------- explain this error (Claude API)
+class ExplainFile(BaseModel):
+    name: str = Field(max_length=200)
+    content: str = Field(max_length=100_000)
+
+
+class ExplainIn(BaseModel):
+    lang: Literal["python", "javascript", "typescript", "bash"]
+    files: list[ExplainFile] = Field(min_length=1, max_length=40)
+    error: str = Field(min_length=1, max_length=100_000)
+
+
+@router.get("/playground/explain")
+def explain_status(user: CurrentUser) -> dict[str, Any]:
+    """Whether the "Explain this error" button is shown."""
+    return {"enabled": explainer.enabled()}
+
+
+@router.post("/playground/explain")
+def explain_error(body: ExplainIn, user: CurrentUser) -> dict[str, Any]:
+    if not explainer.enabled():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Explaining errors isn't turned on on this site.")
+    s = get_settings()
+    try:
+        limiter.hit(f"explain:{user.id}", s.explain_per_user_per_hour, 3600,
+                    f"You've asked for {s.explain_per_user_per_hour} explanations in the last hour")
+        limiter.hit("explain:site", s.explain_per_site_per_day, 86400,
+                    "The site has used up today's explanations")
+    except HTTPException:
+        metrics.EXPLAIN.labels("limited").inc()
+        raise
+    try:
+        answer = explainer.explain(body.lang, [(f.name, f.content) for f in body.files], body.error)
+    except HTTPException as e:
+        metrics.EXPLAIN.labels("refused" if e.status_code == 422 else "error").inc()
+        raise
+    metrics.EXPLAIN.labels("ok").inc()
+    return answer

@@ -22,7 +22,9 @@ export default defineConfig({
           if (!id.includes('node_modules')) return undefined
           if (/[\\/](react|react-dom|react-router|react-router-dom|scheduler)[\\/]/.test(id)) return 'react'
           if (id.includes('framer-motion')) return 'motion'
-          if (/[\\/](katex|react-markdown|remark-|rehype-|micromark|mdast-|hast-|unified|vfile|unist-)/.test(id)) return 'markdown'
+          // KaTeX in a file of its own (Tex.jsx and Mermaid share it): it loads only on pages that show maths or diagrams
+          if (/[\\/]katex[\\/]/.test(id)) return 'katex'
+          if (/[\\/](react-markdown|remark-|rehype-|micromark|mdast-|hast-|unified|vfile|unist-)/.test(id)) return 'markdown'
           if (id.includes('prismjs')) return 'prism'
           if (id.includes('lucide-react')) return 'icons'
           return undefined

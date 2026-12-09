@@ -230,9 +230,9 @@ class ReviewAnswer(BaseModel):
 
 
 @router.post("/me/review")
-def answer_daily_review(body: ReviewAnswer, db: DB, user: CurrentUser) -> dict[str, Any]:
-    """Check a review answer (practice only — progress and XP are unchanged)."""
-    result = daily_review.check_answer(db, user, body.topic, body.module, body.section, body.index, body.choice)
+def answer_daily_review(body: ReviewAnswer, db: DB, user: CurrentUser, tz_offset: TzOffset = 0) -> dict[str, Any]:
+    """Check a review answer (practice only — progress and XP are unchanged; wrong answers come back later)."""
+    result = daily_review.check_answer(db, user, body.topic, body.module, body.section, body.index, body.choice, tz_offset)
     if result is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Question not found or not unlocked yet.")
     return result

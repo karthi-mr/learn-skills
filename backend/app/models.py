@@ -36,6 +36,8 @@ class User(Base):
     totp_secret: Mapped[str | None] = mapped_column(String(64), nullable=True)
     totp_enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     totp_last_step: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # one-time recovery codes for two-step sign-in (sha256 of each unused code); a used code is removed
+    totp_recovery: Mapped[list | None] = mapped_column(JSON, nullable=True)
     # browsers / apps this account has signed in from (hashes of the User-Agent): a sign-in from a new one gets an email
     known_devices: Mapped[list | None] = mapped_column(JSON, nullable=True)
 
@@ -421,3 +423,68 @@ class RateLimitHit(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     key: Mapped[str] = mapped_column(String(200), index=True)
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class Passkey(Base):
+    """A passkey (WebAuthn credential): signs in with the device's fingerprint, face or PIN instead of a password.
+    Only the public key is stored; the private key never leaves the learner's device or password manager."""
+
+    __tablename__ = "passkeys"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    credential_id: Mapped[str] = mapped_column(String(512), unique=True)      # base64url
+    public_key: Mapped[bytes] = mapped_column(LargeBinary)
+    sign_count: Mapped[int] = mapped_column(Integer, default=0)
+    name: Mapped[str] = mapped_column(String(100))
+    transports: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class WebAuthnChallenge(Base):
+    """A one-time passkey challenge (registration or sign-in): used once, or forgotten after a few minutes."""
+
+    __tablename__ = "webauthn_challenges"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    challenge: Mapped[str] = mapped_column(String(128), unique=True)          # base64url
+    purpose: Mapped[str] = mapped_column(String(16))                          # "register" | "login"
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class QuizMistake(Base):
+    """A quiz question the learner got wrong, brought back in the daily review until it's answered right three
+    times at growing intervals (1, 3, then 7 days)."""
+
+    __tablename__ = "quiz_mistakes"
+    __table_args__ = (UniqueConstraint("user_id", "topic_slug", "module_slug", "section_slug", "qindex", name="uq_quiz_mistake"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    topic_slug: Mapped[str] = mapped_column(String(100))
+    module_slug: Mapped[str] = mapped_column(String(100))
+    section_slug: Mapped[str] = mapped_column(String(100))
+    qindex: Mapped[int] = mapped_column(Integer)
+    box: Mapped[int] = mapped_column(Integer, default=1)
+    due: Mapped[date] = mapped_column(Date)
+    misses: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Announcement(Base):
+    """A banner an admin posts for everyone signed in ("maintenance at 10 pm", "a new course is out"). Shown from
+    starts_at until ends_at (or until removed); each learner can dismiss it."""
+
+    __tablename__ = "announcements"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    message: Mapped[str] = mapped_column(String(300))
+    tone: Mapped[str] = mapped_column(String(10), default="info")             # "info" | "warning" | "success"
+    link_url: Mapped[str | None] = mapped_column(String(300), nullable=True)   # optional: "/learn/react" or https://…
+    link_label: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    created_by: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

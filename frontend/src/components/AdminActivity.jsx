@@ -6,7 +6,7 @@ import { api } from '../api'
 import { Loader } from './ui'
 
 const PAGE = 50
-const KINDS = [['', 'Everything'], ['course', 'Courses'], ['coupon', 'Coupons'], ['price', 'Prices'], ['access', 'Course access'], ['admin', 'Admin account'], ['content', 'Content reloads'], ['image', 'Lesson pictures']]
+const KINDS = [['', 'Everything'], ['course', 'Courses'], ['coupon', 'Coupons'], ['price', 'Prices'], ['access', 'Course access'], ['admin', 'Admin account'], ['content', 'Content reloads'], ['image', 'Lesson pictures'], ['announcement', 'Announcements']]
 const LABEL = {
   'admin.create': 'Created the admin account', 'admin.promote': 'Made an account admin', 'admin.revoke': 'Removed admin rights',
   'course.create': 'Created a course', 'course.update': 'Edited a course', 'course.publish': 'Published a course',
@@ -16,6 +16,7 @@ const LABEL = {
   'access.grant': 'Opened a course for a learner', 'access.revoke': 'Took a course away from a learner',
   'content.reload': 'Reloaded course content', 'course.duplicate': 'Duplicated a course', 'course.import': 'Imported a course',
   'image.upload': 'Uploaded a lesson picture',
+  'announcement.create': 'Posted an announcement', 'announcement.end': 'Ended an announcement', 'announcement.delete': 'Deleted an announcement',
 }
 const when = (s) => new Date(s).toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
 

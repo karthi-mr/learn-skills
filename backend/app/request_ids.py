@@ -10,8 +10,11 @@ import logging
 import re
 import secrets
 import traceback
+from collections import deque
+from datetime import UTC, datetime
 
 request_id: contextvars.ContextVar[str] = contextvars.ContextVar("request_id", default="")
+recent_errors: deque[dict] = deque(maxlen=50)     # requests that crashed, newest last (Admin → Status)
 log = logging.getLogger("skillforge.errors")
 _VALID = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 
@@ -56,7 +59,11 @@ class RequestIdMiddleware:
         try:
             await self.app(scope, receive, send_with_id)
         except Exception as exc:
+            from .metrics import HTTP_CRASHES
+            HTTP_CRASHES.inc()
             log.error("unhandled error in %s %s\n%s", scope.get("method", "WS"), scope.get("path"), traceback.format_exc())
+            recent_errors.append({"at": datetime.now(UTC).isoformat(), "error_id": rid, "method": scope.get("method", "WS"),
+                                  "path": str(scope.get("path", ""))[:200], "error": type(exc).__name__})
             from .alerts import notify
             notify(f"error:{type(exc).__name__}:{scope.get('path', '')[:80]}",
                    f"{type(exc).__name__} in {scope.get('method', 'WS')} {scope.get('path')}",

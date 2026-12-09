@@ -6,6 +6,7 @@ import { api } from '../api'
 import Modal from '../components/Modal'
 import { confirmDialog } from '../components/Dialog'
 import { outputLinks } from '../lib/problems'
+import ExplainError from './ExplainError'
 
 const ago = (t) => {
   const s = Math.round((Date.now() - new Date(t).getTime()) / 1000)
@@ -66,7 +67,7 @@ function Linked({ lang, text, files, onJump }) {
 
 /** The output: a header (exit code, time, Copy, Clear), type errors (TypeScript), stdout and stderr with clickable
  * file/line links. */
-export function OutputPanel({ lang, out, running, files, onJump, onClear, emptyHint, className = '' }) {
+export function OutputPanel({ lang, out, running, files, onJump, onClear, emptyHint, className = '', getFiles }) {
   const [copied, setCopied] = useState(false)
   const typeErrors = out?.type_errors || []
   const copy = async () => {
@@ -110,6 +111,7 @@ export function OutputPanel({ lang, out, running, files, onJump, onClear, emptyH
         {out?.stdout && <pre className="out"><Linked lang={lang} text={out.stdout} files={files} onJump={onJump} /></pre>}
         {out?.stderr && <pre className="err"><Linked lang={lang} text={out.stderr} files={files} onJump={onJump} /></pre>}
         {out && !out.stdout && !out.stderr && <pre className="out muted">(no output — try {lang === 'python' ? 'print()' : lang === 'bash' ? 'echo' : 'console.log()'})</pre>}
+        {!running && <ExplainError lang={lang} out={out} getFiles={getFiles} />}
       </div>
     </section>
   )

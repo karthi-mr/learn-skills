@@ -6,16 +6,33 @@ import { api } from '../api'
 import UserMenu from './UserMenu'
 import VerifyBanner from './VerifyBanner'
 import TwoStepNudge from './TwoStepNudge'
+import AnnouncementBanner from './AnnouncementBanner'
 import ErrorBoundary from './ErrorBoundary'
 import { FocusButton, FocusPanel } from './FocusTimer'
 import SearchBox from './SearchBox'
 import { APP_VERSION } from '../version'
+
+// After the first page has settled, fetch the code for the pages people open next (lessons, the playground and its
+// editor) while the browser is idle, so they open without a wait. Skipped on data-saver and slow connections.
+function prefetchWhenIdle() {
+  const conn = navigator.connection
+  if (conn?.saveData || /(^|-)2g$/.test(conn?.effectiveType || '')) return () => {}
+  const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 1))
+  const timer = setTimeout(() => idle(() => {
+    import('../pages/LessonPage').catch(() => {})
+    import('../pages/PlaygroundPage').catch(() => {})
+    import('./CodeMirrorEditor').catch(() => {})
+  }), 4000)
+  return () => clearTimeout(timer)
+}
 
 export default function Layout({ children }) {
   const { user, logout } = useAuth()
   const [stats, setStats] = useState(null)
   const location = useLocation()
   const topbar = useRef(null)
+
+  useEffect(() => (user ? prefetchWhenIdle() : undefined), [user])
 
   // --topbar-h: the top bar's real height, so sticky bars (notebook toolbar, previews…) sit right under it
   useEffect(() => {
@@ -82,6 +99,7 @@ export default function Layout({ children }) {
         <NavLink to="/summary"><ClipboardList size={15} /> Summary</NavLink>
       </nav>
       <VerifyBanner user={user} />
+      <AnnouncementBanner user={user} />
       <TwoStepNudge user={user} />
       <main className="main" id="main-content" tabIndex={-1}><ErrorBoundary variant="page" resetKey={location.pathname}>{children}</ErrorBoundary></main>
       <FocusPanel />
