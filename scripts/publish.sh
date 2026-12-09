@@ -12,6 +12,7 @@
 # Options:
 #   --force      re-push a version that already exists on Docker Hub
 #   --no-latest  don't move the *-latest tags (e.g. when re-publishing an old version)
+#   --no-tag     don't add the git tag v<version> (other copies see a new version by that tag on GitHub)
 #   --local      build for this machine only and load into local Docker (no push) — for testing
 #   --dry-run    print the commands without running them
 #   PLATFORMS=linux/amd64 ./scripts/publish.sh   override target platforms
@@ -21,14 +22,15 @@ cd "$(dirname "$0")/.."
 readonly REPO_FILE=".dockerhub-repo"
 PLATFORMS="${PLATFORMS:-linux/amd64,linux/arm64}"
 
-force=0 latest=1 local_only=0 dry_run=0 repo=""
+force=0 latest=1 local_only=0 dry_run=0 git_tag=1 repo=""
 for arg in "$@"; do
   case "$arg" in
     --force) force=1 ;;
     --no-latest) latest=0 ;;
+    --no-tag) git_tag=0 ;;
     --local) local_only=1 ;;
     --dry-run) dry_run=1 ;;
-    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) echo "unknown option: $arg" >&2; exit 2 ;;
     *) repo="$arg" ;;
   esac
@@ -88,4 +90,17 @@ else
   if ((latest)); then extra=" (and moved the *-latest tags)"; else extra=""; fi
   echo "✓ Published $repo:backend-$version and $repo:frontend-$version$extra"
   echo "  Tell your users:  docker compose pull && docker compose up -d"
+  # Other copies learn about the new version from this tag on GitHub ("A new version is out" banner).
+  if ((git_tag && latest)); then
+    if ! git rev-parse -q --verify "refs/tags/v$version" > /dev/null; then
+      [[ -z "$(git status --porcelain --untracked-files=no)" ]] \
+        || echo "  ⚠ uncommitted changes went into this image; the tag v$version marks the last commit"
+      git tag -a "v$version" -m "SkillForge $version (published to Docker Hub)"
+    fi
+    if git push -q origin "v$version"; then
+      echo "  ✓ Tagged v$version on GitHub — other copies will show that a new version is out"
+    else
+      echo "  ⚠ Couldn't push the tag; run: git push origin v$version"
+    fi
+  fi
 fi

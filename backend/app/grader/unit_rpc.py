@@ -7,7 +7,8 @@ reach them.
 * The **checker** (`python -I unit_rpc.py check …`, see `check`) runs pytest on the hidden tests as a second sandbox
   user, which the learner's code can't signal, trace, or read the files of. There `import solution` gives a proxy
   module, and every use of it is sent to the learner side. Plain values (numbers, strings, lists, dicts, sets, tuples,
-  bytes, dates, paths…) are copied, so `==` on them is decided by the checker. Everything else (the learner's own
+  bytes, dates, paths, numpy arrays and pandas objects — as their raw data, never pickled) are copied, so `==` on them
+  is decided by the checker. Everything else (the learner's own
   objects, functions, classes, generators) stays in the learner's process and is used through a `Proxy`, which strict
   `==` (strict_eq.py) treats as the learner's own object. The learner's exceptions are raised in the checker as
   exceptions of the same type (its own exception classes get a stand-in class), so `pytest.raises` works.
@@ -17,7 +18,7 @@ back. What learner code may do with the checker's objects is limited to using th
 public attributes. Modules, frames, code objects and the functions that reach the rest of the process are never
 handed over, so learner code can't run anything of its own in the checker.
 
-Lists, dicts, sets and bytearrays passed as arguments are copied over and back: what the call changed in them is applied
+Lists, dicts, sets, bytearrays and numpy arrays passed as arguments are copied over and back: what the call changed in them is applied
 to the caller's own objects when it returns (`pop(stack)`, then `assert stack == [1]`), and a returned argument is the
 caller's own object again (`assert sort_in_place(xs) is xs`). Output the learner's code prints is replayed in the
 checker (so `capsys` sees it), and `os.environ` and the working directory follow the checker (so `monkeypatch.setenv`
@@ -53,6 +54,7 @@ import operator
 import os
 import pathlib
 import queue
+import re
 import select
 import socket
 import struct
@@ -379,6 +381,8 @@ def _snapshot(probe: Ctx, c) -> object:
     """What a container holds now, to tell after a call whether it changed: a shallow copy when it holds only plain
     values (compared at C speed), else its encoding."""
     t = type(c)
+    if t.__name__ == "ndarray" and t.__module__ == "numpy":
+        return (c.dtype.str, c.shape, c.tobytes()) if c.dtype.kind != "O" else json.dumps(probe.array(c), default=str)
     if t in (list, set, collections.deque) and _plain(c):
         return (t, list(c))
     if t is bytearray:
@@ -469,7 +473,102 @@ class Ctx:
             return self.exception(x)
         if isinstance(x, type):
             return self.cls(x)
+        if t.__module__.startswith(("numpy", "pandas")):
+            out = self.data(x, t)
+            if out is not None:
+                return out
+        if t is types.ModuleType and self.peer.side == "l":
+            return {"md": str(x.__name__), "r": self.ref(x)["o"] if not self.dry else -id(x)}
         return self.ref(x)
+
+    # -- numpy and pandas values: copied as their raw data (never pickled), so checks use them like their own
+    def data(self, x, t):
+        """The encoding of a numpy / pandas value, or None (a kind not copied here: it goes as a proxy)."""
+        np, pd = sys.modules.get("numpy"), sys.modules.get("pandas")
+        mark = len(self.shared)
+        try:
+            if np is not None:
+                if t is np.ndarray:
+                    n = self.home.get(id(x))
+                    if n is not None:
+                        return {"A": n}
+                    m = self.seen.get(id(x))
+                    if m is not None:
+                        return {"M": m}
+                    out = self.array(x)
+                    m = self.seen[id(x)] = len(self.shared)
+                    self.shared.append(x)
+                    out["m"] = m
+                    return out
+                if isinstance(x, np.generic) and t.__module__ == "numpy":
+                    spec = self.array(np.asarray(x))["nd"]
+                    return {"ng": spec} if "b" in spec else None
+                if t is np.ma.MaskedArray:
+                    return {"ma": [self.array(np.asarray(x.data)), self.array(np.ma.getmaskarray(x))]}
+            if pd is not None and np is not None:
+                if t is pd.DataFrame:
+                    return {"pf": {"c": self.enc(x.columns), "i": self.enc(x.index),
+                                   "v": [self.values(x.iloc[:, j]) for j in range(x.shape[1])]}}
+                if t is pd.Series:
+                    return {"ps": {"v": self.values(x), "i": self.enc(x.index), "n": self.enc(x.name)}}
+                if t is pd.RangeIndex:
+                    return {"ri": [int(x.start), int(x.stop), int(x.step)], "n": self.enc(x.name)}
+                if t is pd.MultiIndex:
+                    return {"mi": {"lv": [self.enc(lv) for lv in x.levels],
+                                   "co": [self.array(np.asarray(c)) for c in x.codes], "n": [self.enc(n) for n in x.names]}}
+                if isinstance(x, pd.Index) and t.__module__.startswith("pandas"):
+                    out = {"pi": {"v": self.values(x), "n": self.enc(x.name)}}
+                    freq = getattr(x, "freqstr", None)
+                    if isinstance(freq, str):
+                        out["pi"]["f"] = freq
+                    return out
+                if x is pd.NaT:
+                    return {"nat": 1}
+                if x is pd.NA:
+                    return {"na": 1}
+                if t is pd.Timestamp:
+                    if x.tz is None:
+                        return {"ts": [x.isoformat(), None]}
+                    return {"ts": [x.tz_convert("UTC").tz_localize(None).isoformat(), str(x.tz)]}
+                if t is pd.Timedelta:
+                    return {"tdl": int(x.value)}
+        except Exception:  # noqa: BLE001 - a kind (or a dtype) not copied here: the whole value goes as a proxy
+            for obj in self.shared[mark:]:
+                self.seen.pop(id(obj), None)
+            del self.shared[mark:]
+            return None
+        return None
+
+    def array(self, x) -> dict:
+        kind = x.dtype.kind
+        if kind == "O":
+            return {"nd": {"o": [self.enc(v) for v in x.ravel()], "sh": list(x.shape)}}
+        dt = x.dtype.str
+        if not DTYPE.match(dt):
+            raise _NotCopied
+        import numpy as np
+
+        return {"nd": {"dt": dt, "sh": list(x.shape), "b": base64.b64encode(np.ascontiguousarray(x).tobytes()).decode()}}
+
+    def values(self, x) -> dict:
+        """The values of a pandas Series or Index, keeping their dtype."""
+        import numpy as np
+        import pandas as pd
+
+        dtype = x.dtype
+        if isinstance(dtype, np.dtype):
+            return self.array(np.asarray(x.to_numpy()))
+        if isinstance(dtype, pd.CategoricalDtype):
+            cat = pd.Categorical(x)
+            return {"cat": [self.array(np.asarray(cat.codes)), self.enc(pd.Index(cat.categories)), bool(cat.ordered)]}
+        if isinstance(dtype, pd.DatetimeTZDtype):
+            utc = pd.DatetimeIndex(x).tz_convert("UTC").tz_localize(None)
+            return {"tz": [self.array(np.asarray(utc.to_numpy())), str(dtype.tz)]}
+        name = str(dtype)
+        if name not in EXTENSION_DTYPES:
+            raise _NotCopied
+        return {"ext": [name, [self.enc(None if v is pd.NA or (isinstance(v, float) and v != v) else v)
+                               for v in list(x)]]}
 
     def contents(self, x) -> dict:
         t = type(x)
@@ -624,10 +723,100 @@ class Ctx:
             if kind == 1:
                 return dict(enumerate(items)).values()
             return dict(zip(items[0::2], items[1::2])).items()
+        if tag == "nd":
+            obj = self.unarray(v["nd"])
+            m = v.get("m")
+            if m is not None:
+                self.table[int(m)] = obj
+            return obj
+        if tag in DATA_TAGS:
+            return self.undata(tag, v)
+        if tag == "md":
+            module = self.peer.own_module(str(v["md"]))
+            return module if module is not None else self.peer.proxy(int(v["r"]), "x")
         if tag == "K":
             return self.peer.decode_class(self, v["K"])
         if tag == "E":
             return self.peer.decode_exception(self, v["E"])
+        raise ProtocolError(f"unknown tag {tag!r:.40}")
+
+    def unarray(self, spec):
+        np = importlib.import_module("numpy")
+        if not isinstance(spec, dict):
+            raise ProtocolError("bad array")
+        shape = _shape(spec)
+        if "o" in spec:
+            items = [self.dec(x) for x in spec["o"]]
+            arr = np.empty(len(items), dtype=object)
+            for i, item in enumerate(items):
+                arr[i] = item
+        else:
+            dt = spec.get("dt")
+            if not isinstance(dt, str) or not DTYPE.match(dt):
+                raise ProtocolError("bad dtype")
+            arr = np.frombuffer(base64.b64decode(str(spec["b"])), dtype=np.dtype(dt)).copy()
+        if arr.size != math.prod(shape):
+            raise ProtocolError("bad array size")
+        return arr.reshape(shape)
+
+    def unvalues(self, v):
+        """The values of a Series / Index (see Ctx.values): a numpy array or a pandas array."""
+        pd = importlib.import_module("pandas")
+        if not isinstance(v, dict) or len(v) != 1:
+            raise ProtocolError("bad values")
+        tag, spec = next(iter(v.items()))
+        if tag == "nd":
+            return self.unarray(spec)
+        if tag == "cat":
+            codes, cats, ordered = spec
+            return pd.Categorical.from_codes(self.unarray(codes["nd"]), categories=self.dec(cats), ordered=bool(ordered))
+        if tag == "tz":
+            utc = pd.DatetimeIndex(self.unarray(spec[0]["nd"])).tz_localize("UTC").tz_convert(str(spec[1]))
+            return utc.array
+        if tag == "ext" and spec[0] in EXTENSION_DTYPES:
+            items = [self.dec(x) for x in spec[1]]
+            return pd.array([pd.NA if x is None else x for x in items], dtype=str(spec[0]))
+        raise ProtocolError("bad values")
+
+    def undata(self, tag: str, v: dict):
+        np = importlib.import_module("numpy")
+        spec = v[tag]
+        if tag == "ng":
+            return self.unarray({**spec, "sh": []})[()]
+        if tag == "ma":
+            return np.ma.MaskedArray(self.unarray(spec[0]["nd"]), mask=self.unarray(spec[1]["nd"]))
+        pd = importlib.import_module("pandas")
+        if tag == "nat":
+            return pd.NaT
+        if tag == "na":
+            return pd.NA
+        if tag == "ts":
+            stamp = pd.Timestamp(str(spec[0]))
+            return stamp if spec[1] is None else stamp.tz_localize("UTC").tz_convert(str(spec[1]))
+        if tag == "tdl":
+            return pd.Timedelta(int(spec), unit="ns")
+        if tag == "ri":
+            return pd.RangeIndex(*(int(n) for n in spec), name=self.dec(v.get("n")))
+        if tag == "mi":
+            return pd.MultiIndex(levels=[self.dec(lv) for lv in spec["lv"]],
+                                 codes=[self.unarray(c["nd"]) for c in spec["co"]], names=[self.dec(n) for n in spec["n"]])
+        if tag == "pi":
+            index = pd.Index(self.unvalues(spec["v"]), name=self.dec(spec.get("n")))
+            freq = spec.get("f")
+            if isinstance(freq, str) and isinstance(index, (pd.DatetimeIndex, pd.TimedeltaIndex)):
+                try:
+                    index = type(index)(index, freq=freq)
+                except (ValueError, TypeError):
+                    pass
+            return index
+        if tag == "ps":
+            return pd.Series(self.unvalues(spec["v"]), index=self.dec(spec["i"]), name=self.dec(spec.get("n")))
+        if tag == "pf":
+            index = self.dec(spec["i"])
+            columns = [self.unvalues(c) for c in spec["v"]]
+            frame = pd.DataFrame({j: c for j, c in enumerate(columns)}, index=index) if columns else pd.DataFrame(index=index)
+            frame.columns = self.dec(spec["c"])
+            return frame
         raise ProtocolError(f"unknown tag {tag!r:.40}")
 
     def _empty(self, tag: str, v: dict):
@@ -685,7 +874,7 @@ class Ctx:
         for n, c in table.items():
             try:
                 if _snapshot(probe, c) != before.get(n):
-                    out[str(n)] = self.contents(c)
+                    out[str(n)] = self.contents(c) if isinstance(c, CONTAINERS) else self.array(c)
             except Exception:  # noqa: BLE001 - changed into something we can't hand over: leave it
                 pass
         return out
@@ -699,11 +888,18 @@ class Ctx:
             if not isinstance(v, dict) or not v:
                 raise ProtocolError("bad update")
             tag = next(iter(v))
+            if tag == "nd":
+                fresh[n] = self.unarray(v["nd"])
+                continue
             obj = self._empty(tag, v)
             self._fill(obj, tag, v)
             fresh[n] = obj
         for n, new in fresh.items():
             old = self.args[n]
+            if type(new).__name__ == "ndarray":
+                if type(old) is type(new) and old.shape == new.shape and old.flags.writeable:
+                    old[...] = new
+                continue
             if type(old) is not type(new) and not (isinstance(old, dict) and isinstance(new, dict)):
                 continue
             if isinstance(old, dict):
@@ -714,6 +910,32 @@ class Ctx:
                 (old.update if isinstance(old, set) else old.extend)(new)
             else:
                 old[:] = new
+
+
+class _NotCopied(Exception):
+    """A numpy / pandas value of a kind that isn't copied (it goes as a proxy instead)."""
+
+
+# numpy dtypes copied as raw bytes: booleans, numbers, dates, durations, fixed-width text
+DTYPE = re.compile(r"[<>|=]?(?:b1|[iu][1248]|f[248]|c(?:8|16)|[mM]8(?:\[[0-9]*[a-zA-Z]+\])?|[US][0-9]{1,6})\Z")
+# pandas' own nullable dtypes, rebuilt with pd.array(values, dtype=name)
+EXTENSION_DTYPES = {"Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64", "Float32", "Float64",
+                    "boolean", "string", "str"}
+MAX_DIMS = 32
+# modules a check may use as its own when the learner's code has them (no state shared with the learner's code)
+OWN_MODULES = {"numpy", "pandas", "math", "cmath", "statistics", "decimal", "fractions", "re", "json", "datetime",
+               "collections", "itertools", "functools", "operator", "string", "textwrap", "numbers", "heapq", "bisect",
+               "copy", "dataclasses", "enum", "typing", "io"}
+# installed libraries whose classes a notebook check may use as its own (`isinstance(t, matplotlib.text.Annotation)`)
+LIBRARIES = OWN_MODULES | {"matplotlib", "seaborn", "scipy"}
+DATA_TAGS = {"ng", "ma", "nat", "na", "ts", "tdl", "ri", "mi", "pi", "ps", "pf"}
+
+
+def _shape(spec) -> tuple[int, ...]:
+    shape = spec.get("sh")
+    if type(shape) is not list or len(shape) > MAX_DIMS or not all(type(n) is int and 0 <= n < BIG for n in shape):
+        raise ProtocolError("bad shape")
+    return tuple(shape)
 
 
 def _checked(values: list) -> list:
@@ -739,6 +961,7 @@ class Peer:
         self.on_receive = None                 # runs in the reader thread for every message, in order
         self.on_handle = None                  # runs in the thread that takes a message
         self.trusted_class = None              # learner side: is a class the platform's (not the learner's)?
+        self.library_classes = False           # checker side: use its own copy of an installed library's classes
         self._send_lock = threading.Lock()
         self._lock = threading.Lock()
         self._queues: dict[str, queue.SimpleQueue] = {}
@@ -861,10 +1084,11 @@ class Peer:
         qual = getattr(c, "__qualname__", None)
         if not isinstance(module, str) or not isinstance(qual, str) or "<" in qual:
             return None
-        if self.side == "l":
-            if not (module == "builtins" or issubclass(c, BaseException)):
-                return None
-            if self.trusted_class is not None and not self.trusted_class(c):
+        if self.side == "l":                   # builtins, installed libraries: the checker may use its own class
+            if self.trusted_class is None:
+                if not (module == "builtins" or issubclass(c, BaseException)):
+                    return None
+            elif not self.trusted_class(c):
                 return None
         elif module != "builtins" and not _installed(getattr(sys.modules.get(module), "__file__", None) or ""):
             return None
@@ -872,14 +1096,32 @@ class Peer:
             return None
         return f"{module}:{qual}"
 
+    def own_module(self, name: str):
+        """Checker side: this process's own copy of a module the learner's code uses (`np`, `pd`…), for modules
+        without state of their own; None: use the learner's, through a proxy (matplotlib's figures are there)."""
+        if self.side != "t" or not name.replace(".", "").replace("_", "").isalnum():
+            return None
+        top = name.partition(".")[0]
+        if top not in OWN_MODULES or name.startswith(("numpy.random", "pandas.io")) or name in LEARNER_MODULES:
+            return None
+        try:
+            module = importlib.import_module(name)
+        except Exception:  # noqa: BLE001
+            return None
+        path = getattr(module, "__file__", None)
+        return module if (not path and name in sys.builtin_module_names) or _installed(path or "") else None
+
     def decode_class(self, ctx: Ctx, spec: dict):
         if not isinstance(spec, dict):
             raise ProtocolError("bad class")
         path = spec.get("p")
         if isinstance(path, str):
             module, _, qual = path.partition(":")
-            c = _resolve(module, qual, importing=self.side == "l")
-            if isinstance(c, type) and (self.side == "l" or module == "builtins" or issubclass(c, BaseException)):
+            library = self.side == "t" and self.library_classes and module.partition(".")[0] in LIBRARIES \
+                and module.partition(".")[0] not in LEARNER_MODULES
+            c = _resolve(module, qual, importing=self.side == "l" or library)
+            if isinstance(c, type) and (self.side == "l" or module == "builtins" or issubclass(c, BaseException) or (
+                    library and _installed(getattr(sys.modules.get(module), "__file__", None) or ""))):
                 return c
         rid = spec.get("r")
         if not isinstance(rid, int):

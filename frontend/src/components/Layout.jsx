@@ -7,6 +7,7 @@ import UserMenu from './UserMenu'
 import VerifyBanner from './VerifyBanner'
 import TwoStepNudge from './TwoStepNudge'
 import AnnouncementBanner from './AnnouncementBanner'
+import UpdateBanner from './UpdateBanner'
 import ErrorBoundary from './ErrorBoundary'
 import { FocusButton, FocusPanel } from './FocusTimer'
 import SearchBox from './SearchBox'
@@ -99,6 +100,7 @@ export default function Layout({ children }) {
         <NavLink to="/summary"><ClipboardList size={15} /> Summary</NavLink>
       </nav>
       <VerifyBanner user={user} />
+      <UpdateBanner user={user} />
       <AnnouncementBanner user={user} />
       <TwoStepNudge user={user} />
       <main className="main" id="main-content" tabIndex={-1}><ErrorBoundary variant="page" resetKey={location.pathname}>{children}</ErrorBoundary></main>

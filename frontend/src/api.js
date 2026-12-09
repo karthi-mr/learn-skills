@@ -138,6 +138,7 @@ export const api = {
   adminOverview: () => request('/admin/overview'),
   adminStatus: () => request('/admin/status'),
   announcements: () => request('/announcements'),
+  updates: () => request('/updates'),
   adminAnnouncements: () => request('/admin/announcements'),
   adminPostAnnouncement: (body) => request('/admin/announcements', { method: 'POST', body }),
   adminEndAnnouncement: (id) => request(`/admin/announcements/${id}/end`, { method: 'POST' }),

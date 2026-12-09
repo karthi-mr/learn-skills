@@ -8,7 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from . import alerts, custom_courses, models, system_status  # noqa: F401  (register tables)
+from . import alerts, custom_courses, models, system_status, updates  # noqa: F401  (register tables)
 from .config import get_settings
 from .content.loader import registry
 from .db import SessionLocal, engine, wait_for_db
@@ -67,6 +67,7 @@ async def lifespan(app: FastAPI):
     if settings.rate_limits_in_database:
         limiter.use_database(engine)
         log.info("rate limits: kept in the database (%d old entries removed)", limiter.prune())
+    updates.start()                    # is a newer version out? (GitHub tags, twice a day; UPDATE_CHECK=false: off)
     yield
     nb_kernels.shutdown_all()
     live_apps.shutdown_all()
@@ -74,7 +75,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=f"{settings.app_name} API",
-    version="1.0.135",
+    version="1.0.136",
     lifespan=lifespan,
     docs_url="/api/docs" if settings.api_docs else None,
     redoc_url="/api/redoc" if settings.api_docs else None,

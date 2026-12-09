@@ -6,15 +6,15 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from .. import audit
+from .. import audit, updates
 from ..db import get_db
 from ..models import Announcement, User
-from ..security import _aware, get_current_user, require_admin
+from ..security import _aware, get_current_user, is_admin, require_admin
 
 router = APIRouter(tags=["announcements"])
 DB = Annotated[Session, Depends(get_db)]
@@ -133,3 +133,14 @@ def delete_announcement(announcement_id: int, admin: Admin, db: DB):
     audit.record(db, admin, "announcement.delete", a.message[:200])
     db.delete(a)
     db.commit()
+
+
+# ---------------------------------------------------------------- a newer version is out (app/updates.py)
+@router.get("/api/updates")
+def update_notice(request: Request, user: CurrentUser) -> dict:
+    """Whether to show "a new version is out". UPDATE_NOTICE_FOR=admins keeps it to admins (on a shared server,
+    learners can't update it); the default, everyone, suits a copy someone runs for themselves."""
+    out = updates.status(request.app.version)
+    if out["show_to"] == "admins" and not is_admin(user):
+        out["update_available"] = False
+    return out

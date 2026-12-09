@@ -62,7 +62,7 @@ sent to the person who shared it with you.
 | Stop it | `docker compose stop` |
 | Start it again | `docker compose up -d` (or press ▶ on the containers in Docker Desktop) |
 | Check it's running | `docker compose ps` — all four services should be `running` (`db` also `healthy`) |
-| **Update** when told a new version is out | `docker compose pull` then `docker compose up -d` |
+| **Update** when told a new version is out (from v1.0.136 a banner in the app tells you) | `docker compose pull` then `docker compose up -d` |
 | Free disk space after updates | `docker image prune` |
 | Remove the app **and all progress** | `docker compose down -v` (⚠️ `-v` deletes the database; the `backups` folder stays) |
 

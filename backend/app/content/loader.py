@@ -249,7 +249,10 @@ def _notebook(nb: dict[str, Any], path: Path) -> tuple[dict[str, Any], list[dict
                              "category": "notebook", "hint": str(c.get("hint", ""))})
         else:
             raise ContentError(f"{path.name}: notebook cell {i + 1} must be markdown, code or task")
-    return {"intro": str(nb.get("intro", "")), "cells": cells}, criteria
+    isolation = str(nb.get("isolation", "separate"))
+    if isolation not in ("separate", "in-process"):
+        raise ContentError(f"{path.name}: notebook isolation must be 'separate' or 'in-process'")
+    return {"intro": str(nb.get("intro", "")), "cells": cells, "isolation": isolation}, criteria
 
 
 CHECK_RE = re.compile(r"^(?:@(\d{3,4})\s+)?(.+?)\s+::\s+(.+)$")

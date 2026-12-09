@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -88,6 +89,10 @@ class Settings(BaseSettings):
     explain_per_site_per_day: int = 500           # a ceiling on the site's daily spend
     # Signed unlock codes for other copies (app/signed_codes.py): the private key, only on the copy that makes codes
     coupon_signing_key: str | None = None
+    # "A new version is out" banner: each copy checks this public GitHub repository's v<version> tags twice a day
+    update_check: bool = True
+    update_check_repo: str = "karthi-mr/learn-skills"
+    update_notice_for: Literal["everyone", "admins"] = "everyone"
     metrics_token: str | None = None              # GET /api/metrics for a scraper (Bearer); admins can always read it
     api_docs: bool = True                         # /api/docs, /api/redoc, /api/openapi.json (set API_DOCS=false in production)
 

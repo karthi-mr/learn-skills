@@ -11,7 +11,8 @@ http    – a list of HTTP steps executed against the learner's app (see runner.
 pytest  – runs the learner's own test-suite; passes if it is green and has
           at least `min_tests` tests
 vitest  – hidden JavaScript/React tests (Vitest + React Testing Library, jsdom). Tests import the
-          learner's files via the `@submission/...` alias. All vitest criteria run in one batch.
+          learner's files via `@submission/...`. Suites that can use the learner's code through a proxy
+          run in one Vitest batch apart from it (js_rpc.mjs), the rest in another (see vitest_isolation).
 tsc     – strict TypeScript type-check of the submission (`files:` optional list to check)
 """
 
@@ -619,10 +620,20 @@ def unit_isolation(c: dict) -> str:
     return "programs" if RUNS_PROGRAMS.search(c.get("tests", "")) else "separate"
 
 
-def _separate_pytest(tmp: Path, test_dir: Path, root: Path, args: list[str], timeout: float,
-                     ) -> tuple[str, dict[str, Any] | None]:
-    """Hidden tests in a checker process, the learner's code in a process of its own (unit_rpc.py). Returns pytest's
-    output and the sealed counts (None: the checker didn't finish honestly)."""
+def _separated(tmp: Path, private: Path, cwd: Path, learner: list[str], checker: list[str], timeout: float,
+               env: dict[str, str], kit_files: dict[str, str], learner_files: dict[str, str],
+               checker_env: dict[str, str] | None = None, checker_cwd: Path | None = None,
+               ) -> tuple[str, dict[str, Any] | None, str]:
+    """The learner's code in a process of its own (`unit_rpc.py serve`, as the run's user) and a trusted checker that
+    uses it through proxies, as a second sandbox user (unit tests, notebook checks).
+
+    `private` becomes the checker's own folder, which the learner's code can't read; `kit_files` are written there and
+    `learner_files` into the run folder. `learner` and `checker` are the two command lines, where {kit} stands for the
+    checker's folder, {token} for this run's random name, {fd} for the process's end of a socket pair that connects
+    the two, and {out} for the checker's sealed result file (in the command lines and in `checker_env`, the
+    checker's own extra environment variables). The checker reads a one-time secret from stdin and
+    writes it into its result. Returns the checker's output, its sealed result (None: it didn't finish honestly) and
+    the tail of what the learner's process printed."""
     import secrets
     import socket
     import time as _time
@@ -633,78 +644,108 @@ def _separate_pytest(tmp: Path, test_dir: Path, root: Path, args: list[str], tim
         raise SubmissionError("Code execution is disabled on this server: " + SANDBOX_BROKEN)
     learner_uid = _uid_for(tmp)
     checker_uid: int | None = None
-    learner: subprocess.Popen[bytes] | None = None
-    checker: subprocess.Popen[str] | None = None
+    learner_proc: subprocess.Popen[bytes] | None = None
+    proc: subprocess.Popen[str] | None = None
     ours, theirs = socket.socketpair()
     log_file = tempfile.TemporaryFile()                   # the learner process's own stdout/stderr (no path to swap)
     try:
         if ISOLATED and learner_uid is not None:
-            # the checker runs as a user of its own: the learner's code can't signal or trace it, or read the tests
+            # the checker runs as a user of its own: the learner's code can't signal or trace it, or read its files
             checker_uid = _lease_uid()
             with _uid_lock:
-                _RUN_UIDS[str(test_dir)] = checker_uid
-            _make_private(test_dir, checker_uid)
-            _make_private(tmp, learner_uid, checker_uid)  # both read the learner's files and share tmp_path
+                _RUN_UIDS[str(private)] = checker_uid
+            _make_private(private, checker_uid)
+            _make_private(tmp, learner_uid, checker_uid)  # both read the learner's files (and share tmp_path)
         token = secrets.token_hex(8)
-        work = tmp / f".sf_work_{token}"                  # the working directory of both processes, and tmp_path
-        work.mkdir()
-        os.chmod(work, 0o777)
-        kit = test_dir / ".sf"
+        kit = private / ".sf"
         kit.mkdir()
-        rpc_source = Path(unit_rpc.__file__).read_text(encoding="utf-8")
-        (kit / "_sf_unit_rpc.py").write_text(rpc_source, encoding="utf-8")
-        (kit / "_sf_strict_eq.py").write_text(Path(strict_eq.__file__).read_text(encoding="utf-8"), encoding="utf-8")
-        (kit / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
-        server = tmp / f".sf_unit_{token}.py"
-        server.write_text(rpc_source, encoding="utf-8")
+        home = kit / "home"                               # the checker's own HOME and TMPDIR: test runners write the
+        (home / ".tmp").mkdir(parents=True)               # tests' transformed source there (Vitest does)
         out, nonce = kit / f".sf_{token}.json", secrets.token_hex(16)
-        env = {**_sandbox_env(tmp), "PYTHONPATH": str(root)}
-        learner = subprocess.Popen(
-            _sandboxed([sys.executable, "-I", str(server), "serve", str(theirs.fileno()), str(root), str(work)],
-                       timeout + 10, learner_uid),
-            cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=log_file, stderr=log_file,
+
+        def fill(text: str, fd: int) -> str:
+            return (text.replace("{kit}", str(kit)).replace("{token}", token).replace("{fd}", str(fd))
+                    .replace("{out}", str(out)))
+
+        for name, text in kit_files.items():
+            (kit / fill(name, -1)).write_text(text, encoding="utf-8")
+        for name, text in learner_files.items():
+            (tmp / fill(name, -1)).write_text(text, encoding="utf-8")
+        learner_proc = subprocess.Popen(
+            _sandboxed([fill(a, theirs.fileno()) for a in learner], timeout + 10, learner_uid),
+            cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=log_file, stderr=log_file,
             pass_fds=(theirs.fileno(),), start_new_session=True)
         started = _time.monotonic()
-        checker = subprocess.Popen(
-            _sandboxed([sys.executable, "-I", str(kit / "_sf_unit_rpc.py"), "check", str(out), str(root),
-                        str(ours.fileno()), str(timeout), "-q", "--no-header", "-p", "no:cacheprovider",
-                        "-c", str(kit / "pytest.ini"), "--rootdir", str(test_dir), "--confcutdir", str(test_dir),
-                        "--basetemp", str(work / "t"), *args], timeout + 15, checker_uid),
-            cwd=work, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        proc = subprocess.Popen(
+            _sandboxed([fill(a, ours.fileno()) for a in checker], timeout + 15, checker_uid),
+            cwd=checker_cwd or cwd,
+            env={**env, "HOME": str(home), "TMPDIR": str(home / ".tmp"),
+                 **{k: fill(v, ours.fileno()) for k, v in (checker_env or {}).items()}},
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             encoding="utf-8", errors="replace", pass_fds=(ours.fileno(),), start_new_session=True)
         ours.close()
         theirs.close()
-        output, _ = checker.communicate(nonce + "\n", timeout=timeout + 25)
-        if SANDBOX and checker.returncode in (124, 137) and _time.monotonic() - started >= timeout + 14.5:
-            raise subprocess.TimeoutExpired(checker.args, timeout)
+        output, _ = proc.communicate(nonce + "\n", timeout=timeout + 25)
+        if SANDBOX and proc.returncode in (124, 137) and _time.monotonic() - started >= timeout + 14.5:
+            raise subprocess.TimeoutExpired(proc.args, timeout)
+        log_file.seek(0, os.SEEK_END)
+        log_file.seek(max(0, log_file.tell() - 800))
+        tail = log_file.read().decode("utf-8", errors="replace")
         try:
             sealed = json.loads(out.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return output, None
+            return output, None, tail
         if not isinstance(sealed, dict) or sealed.pop("nonce", None) != nonce:
-            return output, None
-        counts: dict[str, Any] = {k: int(sealed.get(k, 0))
-                                  for k in ("exit", "passed", "failed", "errors", "skipped", "collected")}
-        counts["stopped"] = sealed.get("stopped") if isinstance(sealed.get("stopped"), str) else None
-        if counts["stopped"] == unit_rpc.EXITED:          # what the learner's process printed as it went down
-            log_file.seek(0, os.SEEK_END)
-            log_file.seek(max(0, log_file.tell() - 800))
-            output += "\n" + log_file.read().decode("utf-8", errors="replace")
-        return output, counts
+            return output, None, tail
+        return output, sealed, tail
     finally:
         log_file.close()
         ours.close()
         theirs.close()
-        for proc, uid in ((checker, checker_uid), (learner, learner_uid)):
-            if proc is not None and proc.poll() is None:
-                _kill_group(proc.pid, uid)
+        for p, uid in ((proc, checker_uid), (learner_proc, learner_uid)):
+            if p is not None and p.poll() is None:
+                _kill_group(p.pid, uid)
                 try:
-                    proc.wait(timeout=5)
+                    p.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     pass
         if checker_uid is not None and learner_uid is not None:
-            _cleanup(test_dir)                            # stops what the checker left and frees its uid
+            _cleanup(private)                             # stops what the checker left and frees its uid
             _make_private(tmp, learner_uid)
+
+
+def _source(module) -> str:
+    return Path(module.__file__).read_text(encoding="utf-8")
+
+
+def python_kit() -> dict[str, str]:
+    """The checker's own copy of the proxy (unit_rpc.py) and strict == (strict_eq.py)."""
+    return {"_sf_unit_rpc.py": _source(unit_rpc), "_sf_strict_eq.py": _source(strict_eq)}
+
+
+def _separate_pytest(tmp: Path, test_dir: Path, root: Path, args: list[str], timeout: float,
+                     ) -> tuple[str, dict[str, Any] | None]:
+    """Hidden tests in a checker process, the learner's code in a process of its own (unit_rpc.py). Returns pytest's
+    output and the sealed counts (None: the checker didn't finish honestly)."""
+    import secrets
+
+    work = tmp / f".sf_work_{secrets.token_hex(8)}"       # the working directory of both processes, and tmp_path
+    work.mkdir()
+    os.chmod(work, 0o777)
+    env = {**_sandbox_env(tmp), "PYTHONPATH": str(root)}
+    output, sealed, tail = _separated(
+        tmp, test_dir, work, [sys.executable, "-I", str(tmp / ".sf_unit_{token}.py"), "serve", "{fd}", str(root), str(work)],
+        [sys.executable, "-I", "{kit}/_sf_unit_rpc.py", "check", "{out}", str(root), "{fd}", str(timeout), "-q", "--no-header",
+         "-p", "no:cacheprovider", "-c", "{kit}/pytest.ini", "--rootdir", str(test_dir), "--confcutdir", str(test_dir),
+         "--basetemp", str(work / "t"), *args],
+        timeout, env, {**python_kit(), "pytest.ini": "[pytest]\n"}, {".sf_unit_{token}.py": _source(unit_rpc)})
+    if sealed is None:
+        return output, None
+    counts: dict[str, Any] = {k: int(sealed.get(k, 0)) for k in ("exit", "passed", "failed", "errors", "skipped", "collected")}
+    counts["stopped"] = sealed.get("stopped") if isinstance(sealed.get("stopped"), str) else None
+    if counts["stopped"] == unit_rpc.EXITED:              # what the learner's process printed as it went down
+        output += "\n" + tail
+    return output, counts
 
 
 def run_unit(root: Path, tmp: Path, c: dict) -> tuple[bool, str]:
@@ -804,53 +845,114 @@ export default class SealedReporter {
 """
 
 
-def run_vitest(root: Path, tmp: Path, criteria: list[dict]) -> dict[str, tuple[bool, str]]:
-    """Run every vitest criterion in ONE Vitest invocation; returns {criterion id: (passed, message)}."""
-    _link_react_kit(tmp)
-    vt = tmp / "vt"
-    vt.mkdir(exist_ok=True)
-    (vt / "setup.js").write_text(VITEST_SETUP, encoding="utf-8")
+# Vitest suites that need the learner's code in their own process: rendering into jsdom, fake timers, globals or
+# modules the test replaces for the learner's code, the learner's own test files (see js_rpc.mjs). They run in one
+# process, as before the proxy.
+VITEST_ONE_PROCESS = re.compile(
+    r"@testing-library|\brender(?:Hook)?\(|\bscreen\.|\bdocument\b|\bwindow\b|\bnavigator\b|localStorage|sessionStorage"
+    r"|useFakeTimers|advanceTimers|runAllTimers|runOnlyPendingTimers|setSystemTime|stubGlobal|stubEnv|globalThis"
+    r"|\bglobal\.|spyOn|vi\.mock|vi\.doMock|vi\.hoisted|\bfetch\b|\bconsole\.|process\.env|import\.meta"
+    r"|@submission/[^'\"]*\.(?:test|spec)\.")                 # the learner's own tests, run inside the suite
+
+
+def vitest_isolation(c: dict) -> str:
+    """Where a Vitest suite judges the learner's code: "separate" (the learner's code in a process of its own, used
+    through a proxy: js_rpc.mjs) or "in-process" (`isolation: in-process` in the YAML, or a suite that renders or
+    replaces globals, timers or modules for the learner's code — VITEST_ONE_PROCESS)."""
+    if c.get("isolation") == "in-process" or VITEST_ONE_PROCESS.search(c.get("tests", "")):
+        return "in-process"
+    return "separate"
+
+
+VITEST_SEPARATE_SETUP = """import { afterEach, vi } from 'vitest';
+afterEach(() => { vi.restoreAllMocks(); });
+"""
+
+# Vite plugin of the separate run: `@submission/<file>` is a stub that imports the file through the proxy. Export
+# names come from esbuild's static analysis of the learner's files (nothing of theirs runs in this process).
+VITEST_PLUGIN = r"""
+import fs from 'node:fs';
+import path from 'node:path';
+import * as esbuild from 'esbuild';
+const EXT = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs'];
+export function submission(root, rpc) {
+  const find = (rel) => {
+    const base = path.resolve(root, rel);
+    if (!base.startsWith(path.resolve(root) + path.sep)) return null;
+    const stem = base.replace(/\.(m?js|jsx)$/, '');
+    for (const candidate of [...EXT.map((e) => base + e), ...EXT.slice(1).map((e) => stem + e),
+                             ...EXT.slice(1).map((e) => path.join(base, 'index' + e))]) {
+      try { if (fs.statSync(candidate).isFile()) return candidate; } catch {}
+    }
+    return null;
+  };
+  return {
+    name: 'sf-submission',
+    enforce: 'pre',
+    resolveId(id) {
+      if (!id.startsWith('@submission/')) return null;
+      const file = find(id.slice('@submission/'.length));
+      return file ? '\0sf-submission:' + file : null;
+    },
+    async load(id) {
+      // the learner's files never load in this process: only through the stub (and the proxy) below
+      if (path.resolve(id.split('?')[0]).startsWith(path.resolve(root) + path.sep)) {
+        throw new Error('import the files of the submission as @submission/<file>');
+      }
+      if (!id.startsWith('\0sf-submission:')) return null;
+      const file = id.slice('\0sf-submission:'.length);
+      const built = await esbuild.build({
+        entryPoints: [file], bundle: true, write: false, metafile: true, format: 'esm', platform: 'node',
+        packages: 'external', jsx: 'automatic', logLevel: 'silent', loader: { '.js': 'jsx' }, outdir: '/sf-out',
+      }).catch(() => null);
+      const names = built ? Object.values(built.metafile.outputs).flatMap((o) => o.exports || []) : [];
+      const rel = path.relative(root, file);
+      const lines = [`import { session } from ${JSON.stringify(rpc)};`,
+                     `const __m = session().import(${JSON.stringify(rel)});`];
+      const named = [];
+      names.forEach((n, i) => {
+        if (n === 'default') lines.push('export default __m["default"];');
+        else if (/^[A-Za-z_$][\w$]*$/.test(n)) { lines.push(`const __e${i} = __m[${JSON.stringify(n)}];`); named.push(`__e${i} as ${n}`); }
+      });
+      if (named.length) lines.push(`export { ${named.join(', ')} };`);
+      return lines.join('\n');
+    },
+  };
+}
+"""
+
+
+def _vitest_files(criteria: list[dict], vt: Path) -> dict[str, str]:
     files: dict[str, str] = {}
     for i, c in enumerate(criteria):
         name = f"c{i:02d}.test.{c.get('lang', 'jsx')}"
         (vt / name).write_text(c["tests"], encoding="utf-8")
         files[name] = c["id"]
-    import secrets
+    return files
 
-    result_file = tmp / f".vt_{secrets.token_hex(8)}.json"
-    nonce = secrets.token_hex(16)
-    reporter = tmp / ".sf_reporter.mjs"
-    reporter.write_text(VITEST_REPORTER % {"out": json.dumps(str(result_file))}, encoding="utf-8")
-    (tmp / "vitest.config.mjs").write_text(
-        "import { defineConfig } from 'vitest/config';\n"
+
+def _vitest_config(root: Path | None, base: Path, reporter: Path, environment: str, max_forks: int, extra: str = "",
+                   plugins: str = "") -> str:
+    """root: what `@submission/…` stands for (None: the plugins resolve it)."""
+    return (
+        "import { defineConfig } from 'vitest/config';\n" + extra +
         "export default defineConfig({\n"
-        f"  root: {json.dumps(str(tmp))},\n"
-        f"  cacheDir: {json.dumps(str(tmp / '.vite'))},\n"
+        f"  root: {json.dumps(str(base))},\n"
+        f"  cacheDir: {json.dumps(str(base / '.vite'))},\n"
         "  esbuild: { jsx: 'automatic' },\n"
-        f"  resolve: {{ alias: {{ '@submission': {json.dumps(str(root))} }} }},\n"
+        + (f"  resolve: {{ alias: {{ '@submission': {json.dumps(str(root))} }} }},\n" if root is not None else "") +
+        f"  plugins: [{plugins}],\n"
         "  test: {\n"
-        "    environment: 'jsdom', globals: true, include: ['vt/**/*.test.{js,jsx,ts,tsx}'],\n"
+        f"    environment: {json.dumps(environment)}, globals: true, include: ['vt/**/*.test.{{js,jsx,ts,tsx}}'],\n"
         "    setupFiles: ['vt/setup.js'], testTimeout: 10000, hookTimeout: 10000,\n"
-        "    pool: 'forks', poolOptions: { forks: { maxForks: 2, minForks: 1 } },\n"
+        f"    pool: 'forks', poolOptions: {{ forks: {{ maxForks: {max_forks}, minForks: 1 }} }},\n"
         f"    reporters: [{json.dumps(str(reporter))}],\n"
         "  },\n"
-        "});\n",
-        encoding="utf-8",
-    )
-    vitest = settings.react_kit / "node_modules" / "vitest" / "vitest.mjs"
-    try:
-        proc = _run(
-            ["node", str(vitest), "run", "--config", str(tmp / "vitest.config.mjs")],
-            cwd=tmp, env={**_sandbox_env(tmp), "CI": "1", "NODE_ENV": "test"}, input=nonce + "\n", timeout=180,
-        )
-    except subprocess.TimeoutExpired:
-        return {cid: (False, "The tests timed out — infinite loop or a promise that never resolves?") for cid in files.values()}
-    try:
-        report = json.loads(result_file.read_text())
-    except (OSError, ValueError):
-        report = None
-    if not isinstance(report, dict) or report.get("nonce") != nonce:
-        detail = (proc.stderr or proc.stdout)[-1500:]
+        "});\n")
+
+
+def _vitest_results(report: Any, files: dict[str, str], detail: str) -> dict[str, tuple[bool, str]]:
+    if not isinstance(report, dict):
         return {cid: (False, "The test runner couldn't start or stopped early.\n" + detail) for cid in files.values()}
     out: dict[str, tuple[bool, str]] = {cid: (False, "No test result") for cid in files.values()}
     for tr in report.get("testResults", []):
@@ -867,11 +969,95 @@ def run_vitest(root: Path, tmp: Path, criteria: list[dict]) -> dict[str, tuple[b
             msg = "\n".join(first.get("failureMessages") or [])
             msg = re.sub(r"\x1b\[[0-9;]*m", "", msg)
             lines = [l for l in msg.splitlines()
-                     if "node_modules" not in l and "file://" not in l and not re.match(r"\s+at ", l)]
+                     if "node_modules" not in l and "file://" not in l and "/.sf/" not in l and not re.match(r"\s+at ", l)]
             out[cid] = (False, f"✗ {first.get('title', 'test')}: " + "\n".join(lines)[:1500])
         else:
             msg = re.sub(r"\x1b\[[0-9;]*m", "", tr.get("message") or "Your file could not be loaded")
             out[cid] = (False, msg[:1500])
+    return out
+
+
+def _vitest_in_process(root: Path, tmp: Path, criteria: list[dict]) -> dict[str, tuple[bool, str]]:
+    """The suites and the learner's code in Vitest's worker processes (the main process writes the sealed results)."""
+    import secrets
+
+    vt = tmp / "vt"
+    vt.mkdir(exist_ok=True)
+    (vt / "setup.js").write_text(VITEST_SETUP, encoding="utf-8")
+    files = _vitest_files(criteria, vt)
+    result_file = tmp / f".vt_{secrets.token_hex(8)}.json"
+    nonce = secrets.token_hex(16)
+    reporter = tmp / ".sf_reporter.mjs"
+    reporter.write_text(VITEST_REPORTER % {"out": json.dumps(str(result_file))}, encoding="utf-8")
+    (tmp / "vitest.config.mjs").write_text(_vitest_config(root, tmp, reporter, "jsdom", 2), encoding="utf-8")
+    vitest = settings.react_kit / "node_modules" / "vitest" / "vitest.mjs"
+    try:
+        proc = _run(
+            ["node", str(vitest), "run", "--config", str(tmp / "vitest.config.mjs")],
+            cwd=tmp, env={**_sandbox_env(tmp), "CI": "1", "NODE_ENV": "test"}, input=nonce + "\n", timeout=180,
+        )
+    except subprocess.TimeoutExpired:
+        return {cid: (False, "The tests timed out — infinite loop or a promise that never resolves?") for cid in files.values()}
+    try:
+        report = json.loads(result_file.read_text())
+    except (OSError, ValueError):
+        report = None
+    if not isinstance(report, dict) or report.get("nonce") != nonce:
+        report = None
+    return _vitest_results(report, files, (proc.stderr or proc.stdout)[-1500:])
+
+
+def _vitest_separate(root: Path, tmp: Path, criteria: list[dict], timeout: float = 180) -> dict[str, tuple[bool, str]]:
+    """The suites in a Vitest run of their own as a second sandbox user, the learner's code in a Node process of its
+    own that they use through a proxy (js_rpc.mjs). Vitest's main process writes the sealed results."""
+    import secrets
+    import time as _time
+
+    private = tmp / f".sf_vt_{secrets.token_hex(8)}"
+    private.mkdir()
+    vt = private / "vt"
+    vt.mkdir()
+    (vt / "setup.js").write_text(VITEST_SEPARATE_SETUP, encoding="utf-8")
+    files = _vitest_files(criteria, vt)
+    kit = private / ".sf"
+    kit_node = settings.react_kit / "node_modules"
+    config = _vitest_config(
+        None, private, kit / "reporter.mjs", "node", 1,
+        extra=f"import {{ submission }} from {json.dumps(str(kit / 'plugin.mjs'))};\n",
+        plugins=f"submission({json.dumps(str(root))}, {json.dumps(str(kit / 'js_rpc.mjs'))})")
+    socket_path = tmp / ".sf_js_{token}.sock"
+    rpc_source = (Path(__file__).parent / "js_rpc.mjs").read_text(encoding="utf-8")
+    deadline = int((_time.time() + timeout - 5) * 1000)
+    try:
+        output, sealed, tail = _separated(
+            tmp, private, tmp,
+            ["node", "--enable-source-maps", str(tmp / ".sf_js_{token}.mjs"), "serve", str(socket_path), str(root)],
+            ["node", str(kit_node / "vitest" / "vitest.mjs"), "run", "--config", "{kit}/vitest.config.mjs"],
+            timeout, {**_sandbox_env(tmp), "CI": "1", "NODE_ENV": "test"},
+            {"js_rpc.mjs": rpc_source, "plugin.mjs": VITEST_PLUGIN, "vitest.config.mjs": config,
+             "reporter.mjs": VITEST_REPORTER % {"out": "process.env.SF_OUT"}},
+            {".sf_js_{token}.mjs": rpc_source},
+            checker_env={"SF_OUT": "{out}", "SF_JS_SOCKET": str(socket_path), "SF_JS_DEADLINE": str(deadline)},
+            checker_cwd=private)
+    except subprocess.TimeoutExpired:
+        return {cid: (False, "The tests timed out — infinite loop or a promise that never resolves?") for cid in files.values()}
+    detail = output[-1500:]
+    if sealed is None and tail.strip():
+        detail += "\n" + tail[-500:]
+    return _vitest_results(sealed, files, detail)
+
+
+def run_vitest(root: Path, tmp: Path, criteria: list[dict]) -> dict[str, tuple[bool, str]]:
+    """Run the vitest criteria: those that can judge the learner's code from a process of their own in one Vitest run,
+    the rest (see vitest_isolation) in another; returns {criterion id: (passed, message)}."""
+    _link_react_kit(tmp)
+    separate = [c for c in criteria if vitest_isolation(c) == "separate"]
+    together = [c for c in criteria if vitest_isolation(c) != "separate"]
+    out: dict[str, tuple[bool, str]] = {}
+    if together:
+        out.update(_vitest_in_process(root, tmp, together))
+    if separate:
+        out.update(_vitest_separate(root, tmp, separate))
     return out
 
 

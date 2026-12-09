@@ -77,6 +77,11 @@ def _install_id(db: Session) -> str | None:
         return None
 
 
+def _updates(version: str) -> dict:
+    from .updates import status
+    return status(version)
+
+
 def report(db: Session, version: str) -> dict[str, Any]:
     settings = get_settings()
     now = datetime.now(UTC)
@@ -93,7 +98,7 @@ def report(db: Session, version: str) -> dict[str, Any]:
     return {
         "ok": all(v is not False for v in checks.values()),
         "checks": checks,
-        "server": {"version": version, "install_id": _install_id(db), "started_at": started_at,
+        "server": {"version": version, "install_id": _install_id(db), "updates": _updates(version), "started_at": started_at,
                    "uptime_seconds": int((now - started_at).total_seconds()), "python": platform.python_version()},
         "database": database,
         "sandbox": sandbox,
