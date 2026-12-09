@@ -68,6 +68,15 @@ def _backups(folder: str) -> dict[str, Any]:
     return {**out, "ok": True, "detail": "Up to date."}
 
 
+def _install_id(db: Session) -> str | None:
+    from .signed_codes import install_id
+    try:
+        return install_id(db)
+    except Exception:  # noqa: BLE001  (a status page must still answer when the database doesn't)
+        db.rollback()
+        return None
+
+
 def report(db: Session, version: str) -> dict[str, Any]:
     settings = get_settings()
     now = datetime.now(UTC)
@@ -84,7 +93,7 @@ def report(db: Session, version: str) -> dict[str, Any]:
     return {
         "ok": all(v is not False for v in checks.values()),
         "checks": checks,
-        "server": {"version": version, "started_at": started_at,
+        "server": {"version": version, "install_id": _install_id(db), "started_at": started_at,
                    "uptime_seconds": int((now - started_at).total_seconds()), "python": platform.python_version()},
         "database": database,
         "sandbox": sandbox,

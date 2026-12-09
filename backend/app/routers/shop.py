@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import payments, pricing
+from .. import payments, pricing, signed_codes
 from ..config import get_settings
 from ..content.loader import registry
 from ..db import get_db
@@ -42,7 +42,7 @@ def receipt_no(order: PaymentOrder) -> str:
 
 @router.get("/topics/{topic_slug}/access")
 def course_access(topic_slug: str, db: DB, user: CurrentUser,
-                  coupon: Annotated[str, Query(max_length=40)] = "") -> dict[str, Any]:
+                  coupon: Annotated[str, Query(max_length=300)] = "") -> dict[str, Any]:
     """What unlocking this course costs you now: price, XP, your XP balance, and a coupon's effect."""
     topic = _topic(topic_slug)
     price = pricing.price_of(db, topic_slug)
@@ -60,18 +60,20 @@ def course_access(topic_slug: str, db: DB, user: CurrentUser,
             c = pricing.find_coupon(db, user, coupon, topic_slug)
             off = pricing.discount_paise(c, price.price_paise)
             off_xp = pricing.discount_xp(c, price.xp_cost)
-            out["coupon"] = {"code": c.code, "valid": True, "discount_paise": off, "discount_xp": off_xp,
+            shown = signed_codes.canonical(coupon) if signed_codes.looks_signed(coupon) else c.code
+            out["coupon"] = {"code": shown, "valid": True, "signed": shown != c.code, "discount_paise": off, "discount_xp": off_xp,
                              "message": pricing.describe_coupon(c)}
             out["final_paise"] = price.price_paise - off
             out["final_xp"] = price.xp_cost - off_xp
         except HTTPException as exc:
-            out["coupon"] = {"code": pricing.normalize_code(coupon), "valid": False, "discount_paise": 0, "discount_xp": 0,
+            shown = signed_codes.canonical(coupon) if signed_codes.looks_signed(coupon) else pricing.normalize_code(coupon)
+            out["coupon"] = {"code": shown, "valid": False, "signed": signed_codes.looks_signed(coupon), "discount_paise": 0, "discount_xp": 0,
                              "message": exc.detail}
     return out
 
 
 class CheckoutIn(BaseModel):
-    coupon: str = Field(default="", max_length=40)
+    coupon: str = Field(default="", max_length=300)
 
 
 @router.post("/topics/{topic_slug}/unlock/xp")

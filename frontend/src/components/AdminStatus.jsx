@@ -46,7 +46,7 @@ export default function AdminStatus() {
         {s.ok ? <CheckCircle2 size={22} /> : <AlertTriangle size={22} />}
         <div className="grow">
           <strong>{s.ok ? 'Everything is working.' : 'Something needs attention.'}</strong>
-          <div className="muted small">v{s.server.version} · up {uptime(s.server.uptime_seconds)} (since {when(s.server.started_at)}) · Python {s.server.python}</div>
+          <div className="muted small">v{s.server.version}{s.server.install_id && <> · install ID <span className="mono">{s.server.install_id}</span></>} · up {uptime(s.server.uptime_seconds)} (since {when(s.server.started_at)}) · Python {s.server.python}</div>
         </div>
         <button type="button" className="btn btn-ghost btn-sm" onClick={load} disabled={busy}><RefreshCw size={14} className={busy ? 'spin' : ''} /> Refresh</button>
       </div>

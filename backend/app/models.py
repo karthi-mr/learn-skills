@@ -488,3 +488,28 @@ class Announcement(Base):
     ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     created_by: Mapped[str] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SiteInfo(Base):
+    """Small facts about this copy of SkillForge, e.g. its install ID (signed unlock codes, app/signed_codes.py)."""
+
+    __tablename__ = "site_info"
+
+    key: Mapped[str] = mapped_column(String(50), primary_key=True)
+    value: Mapped[str] = mapped_column(String(200))
+
+
+class SignedCode(Base):
+    """A signed unlock code this copy made for another copy (a record for the admin; the code itself isn't kept)."""
+
+    __tablename__ = "signed_codes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code_id: Mapped[str] = mapped_column(String(10), unique=True)       # the "P-…" name it gets where it's used
+    topic_slug: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    bound_kind: Mapped[str] = mapped_column(String(10))                 # "install" | "email"
+    bound_to: Mapped[str] = mapped_column(String(255))
+    last_day: Mapped[date] = mapped_column(Date)
+    note: Mapped[str] = mapped_column(String(200), default="")
+    created_by: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

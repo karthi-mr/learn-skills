@@ -161,9 +161,23 @@ def coupon_uses(db: Session, coupon_id: int) -> int:
 
 def find_coupon(db: Session, user: User, code: str, topic_slug: str, *, lock: bool = False) -> Coupon:
     """The coupon if this learner can use it on this course now; otherwise a 400 that says why."""
-    q = select(Coupon).where(Coupon.code == normalize_code(code))
-    coupon = db.scalar(q.with_for_update() if lock else q)
+    from . import signed_codes
+
     bad = lambda msg: HTTPException(status.HTTP_400_BAD_REQUEST, msg)  # noqa: E731
+    if signed_codes.looks_signed(code):            # made on another copy: becomes a one-use local coupon "P-…"
+        try:
+            signed = signed_codes.read(code)
+            course = signed_codes.check(db, signed, user.email, topic_slug)
+        except signed_codes.CodeError as exc:
+            raise bad(str(exc)) from None
+        signed_codes.local_coupon(db, signed, course)
+        name = signed.local_code
+    else:
+        name = normalize_code(code)
+        if name.startswith(signed_codes.LOCAL_PREFIX):   # only with the full signed code, so its checks run
+            raise bad("This coupon code isn't valid.")
+    q = select(Coupon).where(Coupon.code == name)
+    coupon = db.scalar(q.with_for_update() if lock else q)
     if coupon is None or not coupon.active:
         raise bad("This coupon code isn't valid.")
     if coupon.valid_until is not None:

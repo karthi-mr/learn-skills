@@ -52,7 +52,34 @@ def test_fresh_database_has_the_built_in_coupons(engine):
     run_migrations(engine)
     with engine.connect() as conn:
         rows = conn.execute(text("SELECT code, percent_off, active, topic_slug, max_uses FROM coupons ORDER BY code")).all()
-    assert [tuple(r) for r in rows] == [("FREE100", 100, True, None, None), ("SAVE80", 80, True, None, None)]
+    assert [tuple(r) for r in rows] == [("SAVE80", 80, True, None, None)]          # FREE100 retired in 0024
+
+
+@pytest.mark.parametrize("used", [False, True])
+def test_the_built_in_free100_is_retired_on_existing_copies(engine, used):
+    with engine.begin() as conn:
+        command.upgrade(alembic_config(conn), "0023")
+        assert conn.execute(text("SELECT active FROM coupons WHERE code = 'FREE100'")).scalar() is not None
+        if used:
+            conn.execute(text("INSERT INTO users (id, email, name, password_hash, created_at) "
+                              "VALUES (1, 'friend@example.com', 'Friend', 'x', CURRENT_TIMESTAMP)"))
+            conn.execute(text("INSERT INTO coupon_redemptions (coupon_id, user_id, topic_slug, created_at) "
+                              "SELECT id, 1, 'python', CURRENT_TIMESTAMP FROM coupons WHERE code = 'FREE100'"))
+    assert run_migrations(engine) == head_revision()
+    with engine.connect() as conn:
+        free = conn.execute(text("SELECT active FROM coupons WHERE code = 'FREE100'")).all()
+        assert free == ([(False,)] if used else [])
+        assert conn.execute(text("SELECT count(*) FROM coupon_redemptions")).scalar() == (1 if used else 0)
+        assert conn.execute(text("SELECT active FROM coupons WHERE code = 'SAVE80'")).scalar() in (True, 1)
+
+
+def test_a_free100_an_admin_made_is_left_alone(engine):
+    with engine.begin() as conn:
+        command.upgrade(alembic_config(conn), "0023")
+        conn.execute(text("UPDATE coupons SET note = 'My own' WHERE code = 'FREE100'"))
+    run_migrations(engine)
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM coupons WHERE code = 'FREE100'")).scalar() == 1
 
 
 def test_database_from_before_migrations_is_adopted(engine):

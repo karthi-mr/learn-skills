@@ -905,16 +905,12 @@ projects, final exam and certificate — opens once the learner **unlocks** it, 
 - **Coupons** (admin page): % or ₹ off, for one course or every course, optional use limit and last day (India time),
   once per learner. A 100% coupon unlocks without a payment. **% coupons count for XP too**: 80% off takes a
   7,500 XP course down to 1,500 XP, and 100% unlocks it without spending any. A ₹ amount only comes off the price.
-- **Built-in coupons** — every install has these, switched on, for every course (once per learner, no limit):
-
-  | Code | Off | Price ₹449 / 7,500 XP becomes |
-  | --- | --- | --- |
-  | `FREE100` | 100% | free — no payment, no XP |
-  | `SAVE80` | 80% | ₹90 or 1,500 XP |
-
-  Migration `0017` adds them once, so they work on a fresh Docker install on any machine. Switch them off, edit or
-  delete them under **Admin → Coupons** (a restart won't bring them back). On a public server, switch `FREE100`
-  off or give it a use limit: anyone who knows the code can open any one course for free.
+- **Built-in coupon** — every install has `SAVE80` (80% off any one course: ₹449 / 7,500 XP becomes ₹90 or
+  1,500 XP), switched on, once per learner, no limit. Migration `0017` adds it once, so it works on a fresh Docker
+  install on any machine; switch it off, edit or delete it under **Admin → Coupons** (a restart won't bring it back).
+  Migration `0017` also used to add `FREE100` (100% off); migration `0024` (v1.0.135) takes it away on every copy
+  when it updates — deleted if nobody used it, switched off if someone did (courses it opened stay open). A
+  `FREE100` an admin made themselves is left alone.
   Tick **Show as an offer on course cards** (or flip *On cards* in the list) to **feature** a coupon: learners
   then see it on course cards (struck-through price and the offer price), on the course page and as a one-click
   **Apply** in the unlock dialog — until it expires, runs out, is switched off, or they've used it.
@@ -929,6 +925,49 @@ projects, final exam and certificate — opens once the learner **unlocks** it, 
   Account → **Purchases** lists every unlock with receipts (`SF-YYYYMM-00001`). Leaving a course keeps its unlock;
   refunds are done in the Razorpay dashboard, then the admin takes the course back.
 - Migration `0014` adds featured coupons. Migration `0013` gives everyone who had enrolled or earned a certificate before prices their courses for free.
+
+### Codes for other copies (signed unlock codes)
+
+Each copy of SkillForge has its own database, so an ordinary coupon only works on the copy that made it. A **signed
+code** works on another copy too — someone running the image you published, on their own server — with no connection
+between the two:
+
+- Your copy signs codes with a **private key** that only it has (`COUPON_SIGNING_KEY` in your `.env`). Every copy built
+  from the image has the matching **public key** (`backend/app/coupon_public_key.txt`) and checks the signature, so a
+  code can't be made up or changed by anyone else.
+- A code unlocks **one course for free, once** (a chosen course, or any one course), until a last day (within a
+  year), and is tied to either the other copy's **install ID** (shown in their Admin → Status and Admin → Overview) or one
+  learner's **email** (that account, on any copy).
+- On the other copy, the learner pastes it into the coupon box when unlocking. It becomes a one-use 100% coupon there
+  (`P-…`, listed in their Admin → Overview → Coupons). Its admin can switch it off.
+
+One-time setup, on the copy that makes codes:
+
+```bash
+scripts/coupon-keys.sh
+```
+
+```bash
+docker compose up -d --build backend
+```
+
+```bash
+git add backend/app/coupon_public_key.txt && git commit -m "Signed unlock codes: public key"
+```
+
+```bash
+./scripts/publish.sh
+```
+
+The script puts the private key in `.env` (back it up somewhere private: a new pair makes every earlier code stop
+working) and the public key in the image's source. Other copies can check codes once they run the newly published
+image. Then make codes in **Admin → Overview → Codes for other copies**; copy each code when it's shown, because it isn't
+kept.
+
+What it can't do: the owner of a copy controls it, so they can always give courses away or change their copy; a sent
+code can't be taken back (keep the last day short); and uses aren't counted across copies (each code works once per
+copy, which is why it's tied to one install or one email). Only 100% codes are offered: a part-paid course would pay
+into the other copy's own Razorpay account.
 
 ## 🏅 Sample certificates
 

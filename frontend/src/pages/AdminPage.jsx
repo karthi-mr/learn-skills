@@ -10,6 +10,7 @@ import { api } from '../api'
 import { useAuth } from '../auth'
 import { Crumbs, ErrorState, Loader, Page } from '../components/ui'
 import { CouponsCard, LearnerAccess, PaymentsCard, PricesCard, RevenueSummary } from '../components/AdminShop'
+import SignedCodesCard from '../components/AdminSignedCodes'
 import AdminCourses from '../components/AdminCourses'
 import AdminActivity from '../components/AdminActivity'
 import AdminInsights from '../components/AdminInsights'
@@ -194,6 +195,7 @@ export default function AdminPage() {
 
       <PricesCard />
       <CouponsCard />
+      <SignedCodesCard />
       <PaymentsCard />
       </>}
       {accessFor && <LearnerAccess user={accessFor} onClose={() => setAccessFor(null)} />}

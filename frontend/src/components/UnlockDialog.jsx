@@ -164,7 +164,7 @@ export default function UnlockDialog({ topic, onClose, onUnlocked }) {
             </div>
             <form className="unlock-coupon" onSubmit={applyCoupon}>
               <Ticket size={15} aria-hidden />
-              <input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="Coupon code" maxLength={20}
+              <input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="Coupon code" maxLength={300}
                 aria-label="Coupon code" spellCheck={false} autoComplete="off" />
               {coupon
                 ? <button type="button" className="btn btn-ghost btn-sm" onClick={clearCoupon}>Remove</button>
@@ -178,7 +178,7 @@ export default function UnlockDialog({ topic, onClose, onUnlocked }) {
             )}
             {info.coupon && (
               <p className={`small unlock-coupon-msg ${info.coupon.valid ? 'ok' : 'bad'}`}>
-                {info.coupon.valid ? <><BadgePercent size={13} /> {info.coupon.code}: {info.coupon.message} — you save {rupees(info.coupon.discount_paise)}{info.coupon.discount_xp > 0 && <> or {xpText(info.coupon.discount_xp)}</>}</> : info.coupon.message}
+                {info.coupon.valid ? <><BadgePercent size={13} /> {info.coupon.signed ? 'Signed code' : info.coupon.code}: {info.coupon.message} — you save {rupees(info.coupon.discount_paise)}{info.coupon.discount_xp > 0 && <> or {xpText(info.coupon.discount_xp)}</>}</> : info.coupon.message}
               </p>
             )}
             {info.final_paise === 0 ? (

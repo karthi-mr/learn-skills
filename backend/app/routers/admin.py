@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 from sqlalchemy import func, or_, select, union_all
 from sqlalchemy.orm import Session
 
-from .. import audit, course_insights, custom_courses, payments, pricing, system_status
+from .. import audit, course_insights, custom_courses, payments, pricing, signed_codes, system_status
 from ..config import get_settings
 from ..content.loader import registry
 from ..db import get_db
@@ -32,6 +32,7 @@ from ..models import (
     ProblemProgress,
     ProjectSubmission,
     QuizAttempt,
+    SignedCode,
     User,
 )
 from ..security import is_admin, require_admin
@@ -267,6 +268,8 @@ def create_coupon(body: CouponIn, admin: Admin, db: DB):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Codes are 4–20 letters, digits, - or _ (e.g. WELCOME20).")
     if body.topic_slug:
         _known(body.topic_slug)
+    if code.startswith(signed_codes.LOCAL_PREFIX):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Codes starting with P- are kept for signed codes from other copies.")
     if db.scalar(select(Coupon.id).where(Coupon.code == code)):
         raise HTTPException(status.HTTP_409_CONFLICT, f"There's already a coupon called {code}.")
     until = None
@@ -282,6 +285,60 @@ def create_coupon(body: CouponIn, admin: Admin, db: DB):
     audit.record(db, admin, "coupon.create", code, pricing.describe_coupon(c) + (f" · {_topic_title(c.topic_slug)}" if c.topic_slug else ""))
     db.commit()
     return _coupon_out(c, 0)
+
+
+# ---------------------------------------------------------------- signed unlock codes (for other copies)
+class SignedCodeIn(BaseModel):
+    topic_slug: str | None = Field(default=None, max_length=100)        # None = every course
+    bound_kind: Literal["install", "email"]
+    bound_to: str = Field(min_length=3, max_length=255)
+    last_day: date
+    note: str = Field(default="", max_length=200)
+
+
+def _signed_out(r: SignedCode) -> dict:
+    return {"id": r.id, "name": signed_codes.LOCAL_PREFIX + r.code_id, "topic_slug": r.topic_slug,
+            "course": _topic_title(r.topic_slug) if r.topic_slug else "Every course", "bound_kind": r.bound_kind,
+            "bound_to": r.bound_to, "last_day": r.last_day.isoformat(), "note": r.note, "created_by": r.created_by,
+            "created_at": r.created_at}
+
+
+@router.get("/signed-codes")
+def list_signed_codes(_: Admin, db: DB):
+    """This copy's install ID, whether it can check and make signed codes, and the codes made here."""
+    rows = db.scalars(select(SignedCode).order_by(SignedCode.created_at.desc(), SignedCode.id.desc()).limit(200))
+    return {"install_id": signed_codes.install_id(db), **signed_codes.signing_state(), "codes": [_signed_out(r) for r in rows]}
+
+
+@router.post("/signed-codes", status_code=status.HTTP_201_CREATED)
+def make_signed_code(body: SignedCodeIn, admin: Admin, db: DB):
+    """A free-course code for another copy of SkillForge (tied to its install ID, or to one learner's email)."""
+    if body.topic_slug:
+        _known(body.topic_slug)
+    if body.last_day < (datetime.now(UTC) + IST).date():
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "The last day is already past.")
+    if body.last_day > (datetime.now(UTC) + IST).date() + timedelta(days=366):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Pick a last day within a year — a sent code can't be taken back.")
+    bound_to = body.bound_to.strip()
+    kind = signed_codes.KIND_INSTALL if body.bound_kind == "install" else signed_codes.KIND_EMAIL
+    if kind == signed_codes.KIND_EMAIL:
+        bound_to = bound_to.lower()
+        if "@" not in bound_to or " " in bound_to:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "That doesn't look like an email address.")
+    try:
+        text, code = signed_codes.make(kind=kind, bound_to=bound_to, last_day=body.last_day, topic_slug=body.topic_slug)
+    except signed_codes.CodeError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+    if kind == signed_codes.KIND_INSTALL:
+        bound_to = signed_codes.install_label(bound_to)
+    row = SignedCode(code_id=code.id, topic_slug=body.topic_slug or None, bound_kind=body.bound_kind, bound_to=bound_to,
+                     last_day=body.last_day, note=body.note.strip(), created_by=admin.email)
+    db.add(row)
+    audit.record(db, admin, "signed_code.create", signed_codes.LOCAL_PREFIX + code.id,
+                 f"Free {_topic_title(body.topic_slug) if body.topic_slug else 'every course'} · for "
+                 f"{signed_codes.describe(kind, bound_to)} · until {body.last_day.isoformat()}")
+    db.commit()
+    return {"code": text, "record": _signed_out(row)}
 
 
 class CouponPatch(BaseModel):
