@@ -93,12 +93,27 @@ cd ../frontend && npm install && npm run dev    # http://localhost:5173
   frames; a hang or a crash fails the remaining tests within the time limit. Tests that run the learner's scripts as
   programs (`subprocess`) already keep its code out of the test process; that test process is non-dumpable, and
   hidden test files leave the disk once collected.
-- **What isn't sealed off completely:** notebook checks and Vitest still run in the same process as the learner's
-  code, and so do the few hidden unit tests that can't work through a proxy (22 of 393, each marked
-  `isolation: in-process` with its reason in the course YAML: they hand the learner's code coroutines or code objects,
-  check `type()` of its objects or subclass its classes, use `caplog`, or time tens of thousands of calls). These are
-  hardened rather than separated: determined code can still reach the grader's own memory through frames
-  (`sys._getframe`), which stays open because `logging` and `warnings` need it.
+- **Notebook checks run apart from the cells** (`app/grader/notebook_rpc.py`). The cells run in the learner's process
+  as before; each hidden check runs in a checker process, as a second sandbox user, with the names it uses taken from
+  the notebook: numbers, strings, lists, numpy arrays and pandas objects as copies (their raw data, never pickled),
+  everything else (a matplotlib Axes, the learner's functions) through the same proxy. `type()` and `isinstance()`
+  in a check see the learner's classes, so `isinstance(t, matplotlib.text.Annotation)` works. The checks never reach
+  the learner's folder or process, so cells can't read them or make them pass.
+- **Vitest suites run apart from the learner's code where they can** (`app/grader/js_rpc.mjs`). Vitest runs as a
+  second sandbox user with its own home and temp folders. `@submission/<file>` there is a stub that uses the learner's
+  module from a Node process of its own, bundled fresh for each test file. Plain values are copied. Functions,
+  classes and objects with behaviour are used through a proxy. Errors keep their type (`toThrow(TheirError)`),
+  promises settle and arguments a call changes come back changed. A test's own callbacks and mocks can only be called
+  by the learner's code, and a learner's object never answers `asymmetricMatch`, so it can't "equal" everything.
+- **What isn't sealed off completely:** Vitest suites that render React components into jsdom, use fake timers, stub
+  globals or `fetch` for the learner's code, spy on or mock its modules, or import its own test files still run in
+  one process with the learner's code. They are detected by `service.VITEST_ONE_PROCESS`, or marked
+  `isolation: in-process` in the YAML: 83 of 185 suites. So do the few hidden unit tests that can't work through a
+  proxy (22 of 393, each marked `isolation: in-process` with its reason in the course YAML: they hand the learner's code
+  coroutines or code objects, check `type()` of its objects or subclass its classes, use `caplog`, or time tens of
+  thousands of calls). Any notebook marked `isolation: in-process` runs its checks with the cells too; none is marked
+  today. These are hardened rather than separated: determined code can still reach the grader's own memory (through
+  frames in Python, or by patching Vitest's globals in JavaScript).
 - **Dependencies are audited** on every push and every Monday (`.github/workflows/audit.yml`: `pip-audit` for the
   backend, `npm audit` for the frontend and the browser tests), and Dependabot opens weekly update PRs.
 

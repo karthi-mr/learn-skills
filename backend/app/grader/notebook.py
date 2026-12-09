@@ -4,8 +4,12 @@ A notebook is a list of cells (markdown, runnable setup code, and *task* cells t
 cell re-executes every code cell above it, plus itself, in one fresh sandboxed Python process with a shared
 namespace — so variables flow from cell to cell exactly as in Jupyter, but each run starts from a clean slate.
 
-After a task cell runs, its hidden `check` code runs in the same namespace; an AssertionError's message becomes
+After a task cell runs, its hidden `check` code runs against that namespace; an AssertionError's message becomes
 the feedback. Submitting runs everything and scores the passed tasks' points (stored like a project submission).
+
+The checks run in a process of their own, which the cells' code can't reach (notebook_rpc.py). A notebook marked
+`isolation: in-process` runs them in the cells' process instead (HARNESS below), as a fallback for checks that can't
+work on copies and proxies of the cells' values.
 """
 
 from __future__ import annotations
@@ -20,8 +24,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import strict_eq
-from .service import SAMPLE_DATA, SANDBOX, _cleanup, _new_tmp, _run, _sandbox_env, copy_tree
+from . import notebook_rpc, strict_eq, unit_rpc
+from .service import SAMPLE_DATA, SANDBOX, _cleanup, _new_tmp, _run, _sandbox_env, _separated, copy_tree, python_kit
 
 TIMEOUT = 25            # seconds for the whole notebook run
 MAX_OUTPUT = 6000       # characters of stdout / display per cell
@@ -149,17 +153,38 @@ def _unseal(path: Path, nonce: str) -> list[dict[str, Any]]:
     return sealed["cells"]
 
 
-def execute(cells: list[dict[str, Any]], sample_data: bool = False) -> dict[str, Any]:
-    """Run cells [{id, code, check?}] in order in one sandboxed process. Returns {cells: [...], timed_out, ms}.
+def _separate(tmp: Path, cells: list[dict[str, Any]], env: dict[str, str]) -> tuple[list[dict[str, Any]], bool, str]:
+    """The cells in the sandbox, their checks in a checker process (notebook_rpc.py): (results, timed out, crash)."""
+    (tmp / "cells.json").write_text(json.dumps([{"code": c["code"]} for c in cells]), encoding="utf-8")
+    private = tmp / f".sf_check_{secrets.token_hex(8)}"
+    private.mkdir()
+    plan = [{"id": c.get("id"), "code": c["code"], "check": c.get("check")} for c in cells]
+    try:
+        _, sealed, tail = _separated(
+            tmp, private, tmp, [sys.executable, "-I", str(tmp / ".sf_unit_{token}.py"), "serve", "{fd}", str(tmp), str(tmp)],
+            [sys.executable, "-I", "{kit}/_sf_nb_check.py", "{out}", "{fd}", str(TIMEOUT), "{kit}/plan.json", str(MAX_OUTPUT)],
+            TIMEOUT, env,
+            {**python_kit(), "_sf_nb_check.py": Path(notebook_rpc.__file__).read_text(encoding="utf-8"),
+             "plan.json": json.dumps(plan)},
+            {".sf_unit_{token}.py": Path(unit_rpc.__file__).read_text(encoding="utf-8"),
+             "_sf_nb.py": notebook_rpc.LEARNER % {"max": MAX_OUTPUT}})
+    except subprocess.TimeoutExpired:
+        return [], True, ""
+    if sealed is None or not isinstance(sealed.get("cells"), list):
+        return [], False, tail
+    stopped = sealed.get("stopped")
+    results = [r for r in sealed["cells"] if isinstance(r, dict)]
+    return results, stopped == unit_rpc.TIMEOUT, tail if stopped == unit_rpc.EXITED else ""
+
+
+def execute(cells: list[dict[str, Any]], sample_data: bool = False, isolation: str = "separate") -> dict[str, Any]:
+    """Run cells [{id, code, check?}] in order in one sandboxed process (their checks in a process of their own
+    unless `isolation` is "in-process"). Returns {cells: [...], timed_out, ms}.
     With sample_data, the Playground's CSVs are available as data/*.csv."""
     tmp = _new_tmp("nb_")
     try:
         if sample_data:
             copy_tree(SAMPLE_DATA, tmp / "data")
-        results_name = f".r_{secrets.token_hex(8)}.json"
-        nonce = secrets.token_hex(16)
-        (tmp / "cells.json").write_text(json.dumps(cells), encoding="utf-8")
-        (tmp / "harness.py").write_text((HARNESS % {"max": MAX_OUTPUT}).replace("#STRICT_HELPER#", strict_eq.HELPER), encoding="utf-8")
         env = _sandbox_env(tmp)
         env["MPLBACKEND"] = "Agg"
         if MPL_CACHE.is_dir():            # in Docker: a private copy of the prebuilt cache (no slow font scan)
@@ -170,15 +195,22 @@ def execute(cells: list[dict[str, Any]], sample_data: bool = False) -> dict[str,
         started = time.perf_counter()
         timed_out = False
         stderr = ""
-        try:
-            proc = _run([sys.executable, "-I", "harness.py", results_name], cwd=tmp, env=env, input=nonce + "\n",
-                        timeout=TIMEOUT)
-            stderr = proc.stderr
-        except subprocess.TimeoutExpired:
-            timed_out = True
+        if isolation != "in-process" and any(c.get("check") is not None for c in cells):
+            results, timed_out, stderr = _separate(tmp, cells, env)
+        else:
+            results_name = f".r_{secrets.token_hex(8)}.json"
+            nonce = secrets.token_hex(16)
+            (tmp / "cells.json").write_text(json.dumps(cells), encoding="utf-8")
+            (tmp / "harness.py").write_text((HARNESS % {"max": MAX_OUTPUT}).replace("#STRICT_HELPER#", strict_eq.HELPER),
+                                            encoding="utf-8")
+            try:
+                proc = _run([sys.executable, "-I", "harness.py", results_name], cwd=tmp, env=env, input=nonce + "\n",
+                            timeout=TIMEOUT)
+                stderr = proc.stderr
+            except subprocess.TimeoutExpired:
+                timed_out = True
+            results = _unseal(tmp / results_name, nonce)
         ms = round((time.perf_counter() - started) * 1000)
-        path = tmp / results_name
-        results = _unseal(path, nonce)
         if len(results) < len(cells):          # crashed or timed out part-way: mark the rest
             reason = (f"⏱️ Stopped after {TIMEOUT} seconds (an infinite loop, or a very slow cell?)" if timed_out
                       else ("The notebook process crashed: " + stderr.strip().splitlines()[-1][:300]) if stderr.strip()
@@ -210,12 +242,13 @@ def _program(notebook: dict[str, Any], answers: dict[str, str], upto: str | None
 
 def run_upto(notebook: dict[str, Any], answers: dict[str, str], upto: str | None) -> dict[str, Any]:
     """Interactive run (practice): every code cell up to `upto`, with task checks so the learner sees feedback."""
-    return execute(_program(notebook, answers, upto, with_checks=True))
+    return execute(_program(notebook, answers, upto, with_checks=True), isolation=notebook.get("isolation", "separate"))
 
 
 def grade_notebook(project, answers: dict[str, str]) -> dict[str, Any]:
     """Run the whole notebook and score it like a project: each task's points if its check passes."""
-    run = execute(_program(project.notebook, answers, None, with_checks=True))
+    run = execute(_program(project.notebook, answers, None, with_checks=True),
+                  isolation=project.notebook.get("isolation", "separate"))
     by_id = {r["id"]: r for r in run["cells"]}
     results, score = [], 0
     for c in project.criteria:
