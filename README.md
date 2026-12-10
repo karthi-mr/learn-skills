@@ -373,7 +373,7 @@ A scratchpad for trying code outside the lessons (`/playground`, tab in the top 
 
 | Tab | Runs where | Notes |
 |---|---|---|
-| **Python** | server sandbox (`POST /api/playground/python`) | Python 3.12 with the backend's libraries (numpy, pandas…), stdin box, 10 s limit |
+| **Python** | server sandbox (`POST /api/playground/python`) | Python 3.13 with the backend's libraries (numpy, pandas…), stdin box, 10 s limit |
 | **JavaScript** | server sandbox, Node.js (`POST /api/playground/javascript`) | ES modules, top-level `await`, `node:` built-ins, stdin, 10 s limit; optional `html` runs the code against that page with jsdom and returns `page` |
 | **TypeScript** | server sandbox (`POST /api/playground/typescript`) | `tsc --strict` type check + run with Node.js; type errors shown, code still runs; stdin |
 | **React** | compiled with esbuild in the server sandbox (`POST /api/playground/react`), rendered in an isolated iframe | editor and live preview side by side, auto-run as you type, JSX or TSX, console panel, open the preview in a new tab |
@@ -1800,7 +1800,7 @@ database automatically.
 - **Browser hardening:** CSP (no inline or third-party scripts), `X-Frame-Options: DENY`, `nosniff`,
   `Referrer-Policy`, `Permissions-Policy`; nginx version hidden.
 - **Images:** built with all OS security updates (`apt-get upgrade` / `apk upgrade`) on
-  `python:3.12-slim` and `nginx:stable-alpine-slim`. Re-run `./scripts/publish.sh` after a version bump
+  `python:3.13-slim` and `nginx:stable-alpine-slim`. Re-run `./scripts/publish.sh` after a version bump
   to pick up new fixes, and check with `docker scout quickview <repo>:backend-latest`.
 
 ## 🔐 Notes
