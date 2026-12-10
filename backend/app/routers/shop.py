@@ -17,7 +17,7 @@ from ..content.loader import registry
 from ..db import get_db
 from ..models import CourseUnlock, Enrollment, PaymentOrder, User
 from ..ratelimit import limiter
-from ..security import get_current_user
+from ..security import get_current_user, is_admin
 
 router = APIRouter(prefix="/api", tags=["pricing"])
 log = logging.getLogger("skillforge.shop")
@@ -47,9 +47,11 @@ def course_access(topic_slug: str, db: DB, user: CurrentUser,
     topic = _topic(topic_slug)
     price = pricing.price_of(db, topic_slug)
     row = _unlock_row(db, user, topic_slug)
+    admin = is_admin(user)                              # admins have every course open (no unlock needed)
     out: dict[str, Any] = {
         "slug": topic_slug, "title": topic.title, "preview_module": topic.modules[0].slug if topic.modules else None,
-        "unlocked": row is not None or price.free, "method": row.method if row else ("free" if price.free else None),
+        "unlocked": row is not None or price.free or admin,
+        "method": row.method if row else ("free" if price.free else "admin" if admin else None),
         "free": price.free, "price_paise": price.price_paise, "xp_cost": price.xp_cost,
         "xp_balance": pricing.xp_balance(db, user), "payments_enabled": payments.enabled(),
         "coupon": None, "final_paise": price.price_paise, "final_xp": price.xp_cost,
@@ -82,7 +84,7 @@ def unlock_with_xp(topic_slug: str, db: DB, user: CurrentUser, body: CheckoutIn 
     topic = _topic(topic_slug)
     pricing.lock_user(db, user)
     price = pricing.price_of(db, topic_slug)
-    if price.free or _unlock_row(db, user, topic_slug):
+    if price.free or is_admin(user) or _unlock_row(db, user, topic_slug):
         raise HTTPException(status.HTTP_409_CONFLICT, f"{topic.title} is already open to you.")
     if not price.xp_cost:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{topic.title} can't be unlocked with XP.")
@@ -110,7 +112,7 @@ def checkout(topic_slug: str, body: CheckoutIn, db: DB, user: CurrentUser) -> di
     limiter.hit(f"checkout:{user.id}", 20, 3600, "You've started 20 payments in the last hour")
     pricing.lock_user(db, user)
     price = pricing.price_of(db, topic_slug)
-    if price.free or _unlock_row(db, user, topic_slug):
+    if price.free or is_admin(user) or _unlock_row(db, user, topic_slug):
         raise HTTPException(status.HTTP_409_CONFLICT, f"{topic.title} is already open to you.")
     coupon = pricing.find_coupon(db, user, body.coupon, topic_slug, lock=True) if body.coupon.strip() else None
     off = pricing.discount_paise(coupon, price.price_paise) if coupon else 0

@@ -19,7 +19,7 @@ def _new_sign_in_mails(c):
 
 
 def test_a_sign_in_from_a_new_browser_emails_the_owner(client):  # noqa: F811
-    r = client.post("/api/auth/register", json={"name": "Dev", "email": "dev@example.com", "password": "forge-ahead-42"},
+    r = client.post("/api/auth/register", json={"name": "Dev", "email": "dev@example.com", "password": "forge-ahead-42", "adult": True},
                     headers={"User-Agent": CHROME_MAC})
     assert r.status_code == 201
     login = lambda ua: client.post("/api/auth/login", json={"email": "dev@example.com", "password": "forge-ahead-42"},  # noqa: E731

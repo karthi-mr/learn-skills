@@ -16,7 +16,7 @@ def fresh_state():
 
 
 def _register(c, email):
-    r = c.post("/api/auth/register", json={"name": "U", "email": email, "password": "forge-ahead-42"})
+    r = c.post("/api/auth/register", json={"name": "U", "email": email, "password": "forge-ahead-42", "adult": True})
     return {"Authorization": f"Bearer {r.json()['access_token']}"}
 
 

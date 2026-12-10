@@ -33,8 +33,8 @@ export function AuthProvider({ children }) {
     user,
     loading,
     login: async (email, password, code) => handleToken(await api.login(email, password, code)),
-    register: async (name, email, password) => {
-      const res = await api.register(name, email, password)
+    register: async (name, email, password, adult) => {
+      const res = await api.register(name, email, password, adult)
       return res.pending ? res : handleToken(res)            // PRIVATE_SIGNUP: confirm the email first
     },
     // the server cancels this login token too, so a copy of it (another tab, a stolen one) stops working

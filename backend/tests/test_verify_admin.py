@@ -42,7 +42,7 @@ def client(monkeypatch):
 
 
 def _register(c, email, name="Learner"):
-    r = c.post("/api/auth/register", json={"name": name, "email": email, "password": "forge-ahead-42"})
+    r = c.post("/api/auth/register", json={"name": name, "email": email, "password": "forge-ahead-42", "adult": True})
     assert r.status_code == 201
     return {"Authorization": f"Bearer {r.json()['access_token']}"}, r.json()["user"]
 

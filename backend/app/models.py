@@ -31,6 +31,10 @@ class User(Base):
     # so a restart doesn't reset it)
     failed_logins: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # sign-up consent (DPDP Act): when the person confirmed they're 18 or older and accepted the Terms and Privacy
+    # Policy, and which version of those policies it was (routers/legal.py POLICIES_UPDATED). Empty for older accounts.
+    consent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    consent_version: Mapped[str | None] = mapped_column(String(20), nullable=True)
     # two-step sign-in (app/totp.py): the authenticator app's secret; on once totp_enabled_at is set. totp_last_step
     # is the last code's time step, so a code can't be used twice
     totp_secret: Mapped[str | None] = mapped_column(String(64), nullable=True)

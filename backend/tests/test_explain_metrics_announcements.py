@@ -14,7 +14,7 @@ PASSWORD = "forge-ahead-42"
 
 
 def _register(c, email):
-    r = c.post("/api/auth/register", json={"name": email.split("@")[0], "email": email, "password": PASSWORD})
+    r = c.post("/api/auth/register", json={"name": email.split("@")[0], "email": email, "password": PASSWORD, "adult": True})
     assert r.status_code == 201, r.text
     return {"Authorization": f"Bearer {r.json()['access_token']}"}
 

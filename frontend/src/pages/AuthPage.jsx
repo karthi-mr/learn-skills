@@ -21,7 +21,7 @@ export default function AuthPage() {
   const navigate = useNavigate()
   const location = useLocation()
   const [mode, setMode] = useState(location.state?.signup ? 'register' : 'login')
-  const [form, setForm] = useState({ name: '', email: '', password: '', code: '' })
+  const [form, setForm] = useState({ name: '', email: '', password: '', code: '', adult: false })
   const [needCode, setNeedCode] = useState(false)          // two-step sign-in: the password was right, now the code
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -50,7 +50,7 @@ export default function AuthPage() {
       if (mode === 'forgot') { setSent((await api.forgotPassword(form.email)).detail); return }
       if (mode === 'login') await login(form.email, form.password, needCode ? form.code : undefined)
       else {
-        const res = await register(form.name, form.email, form.password)
+        const res = await register(form.name, form.email, form.password, form.adult)
         if (res?.pending) { setSent(res.detail); setMode('login'); return }     // the server asks to confirm the email first
       }
       navigate(location.state?.from || '/', { replace: true })
@@ -122,13 +122,19 @@ export default function AuthPage() {
               autoComplete="one-time-code" placeholder="123456" maxLength={12} required autoFocus />
               <span className="muted small">Lost your phone? Enter one of your recovery codes instead.</span></label>
           )}
+          {mode === 'register' && (
+            <label className="auth-consent">
+              <input type="checkbox" checked={form.adult} onChange={(e) => setForm((f) => ({ ...f, adult: e.target.checked }))} required />
+              <span>I&apos;m <strong>18 or older</strong> and I agree to the{' '}
+                <a href="/terms" target="_blank" rel="noopener">Terms of Service</a> and{' '}
+                <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a>.</span>
+            </label>
+          )}
           {sent && mode === 'login' && <div className="form-ok">{sent}</div>}
           {error && <div className="form-error">{error}</div>}
           <button className="btn btn-primary btn-lg" disabled={busy}>
             {busy && <Loader2 size={18} className="spin" />} {mode === 'login' ? 'Log in' : 'Create account'}
           </button>
-          {mode === 'register' && <p className="muted small auth-legal">By creating an account you agree to the{' '}
-            <a href="/terms" target="_blank" rel="noopener">Terms of Service</a> and <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a>.</p>}
           {mode === 'login' && <button type="button" className="link-btn" onClick={() => { setMode('forgot'); setError('') }}>Forgot password?</button>}
         </form>
         {mode === 'login' && !needCode && passkeysSupported() && (<>

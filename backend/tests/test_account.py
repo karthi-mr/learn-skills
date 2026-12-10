@@ -39,7 +39,7 @@ def client(monkeypatch):
 
 
 def _register(c, email="acct@example.com", password="forge-ahead-42"):
-    r = c.post("/api/auth/register", json={"name": "Acct", "email": email, "password": password})
+    r = c.post("/api/auth/register", json={"name": "Acct", "email": email, "password": password, "adult": True})
     assert r.status_code == 201
     return {"Authorization": f"Bearer {r.json()['access_token']}"}
 
@@ -95,7 +95,7 @@ def test_export_and_delete_account(client):
 
 def test_new_passwords_must_be_strong_enough(client):
     def reg(pw, email="weak@example.com"):
-        return client.post("/api/auth/register", json={"name": "W", "email": email, "password": pw})
+        return client.post("/api/auth/register", json={"name": "W", "email": email, "password": pw, "adult": True})
     for weak, why in [("short1", "at least 8"), ("123456789", "too common"), ("Password1", "too common"), ("aaaaaaaaaa", "repeat"),
                       ("weakling", None), ("weakling1", None)]:
         r = reg(weak, "weakling@example.com")
@@ -168,7 +168,7 @@ def test_import_rejects_other_files_and_bad_values(client):
 
 
 def test_the_login_is_an_httponly_cookie_and_changes_need_the_csrf_header(client):
-    r = client.post("/api/auth/register", json={"name": "Cookie", "email": "cookie@example.com", "password": "forge-ahead-42"})
+    r = client.post("/api/auth/register", json={"name": "Cookie", "email": "cookie@example.com", "password": "forge-ahead-42", "adult": True})
     cookie = r.headers["set-cookie"]
     assert "skillforge_session=" in cookie and "HttpOnly" in cookie and "SameSite=strict" in cookie.replace("Strict", "strict")
     assert "Path=/api" in cookie
@@ -309,3 +309,23 @@ def test_admin_pages_can_require_two_step_sign_in(client, monkeypatch):
     secret = client.post("/api/auth/2fa/setup", json={"password": "forge-ahead-42"}, headers=h).json()["secret"]
     token = client.post("/api/auth/2fa/enable", json={"code": totp.code_now(secret)}, headers=h).json()["access_token"]
     assert client.get("/api/admin/overview", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+
+
+def test_sign_up_needs_the_18_plus_confirmation_and_records_it(client):
+    """The sign-up checkbox ("I'm 18 or older and agree to the Terms and Privacy Policy") is enforced by the server
+    too, and the account keeps when it was ticked and which version of the policies it was (DPDP Act consent)."""
+    from app.routers.legal import POLICIES_UPDATED
+    body = {"name": "Teen", "email": "young@example.com", "password": "forge-ahead-42"}
+    for extra in ({}, {"adult": False}):
+        r = client.post("/api/auth/register", json={**body, **extra})
+        assert r.status_code == 422
+        assert "18 or older" in r.json()["detail"][0]["msg"]
+    with client.Session() as s:
+        assert s.query(User).filter_by(email="young@example.com").count() == 0       # nothing was created
+
+    h = _register(client, "adult@example.com")
+    with client.Session() as s:
+        u = s.query(User).filter_by(email="adult@example.com").one()
+        assert u.consent_at is not None and u.consent_version == POLICIES_UPDATED
+    profile = client.get("/api/auth/export", headers=h).json()["profile"]
+    assert profile["consent_version"] == POLICIES_UPDATED and profile["consent_at"]

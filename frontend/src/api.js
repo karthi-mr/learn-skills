@@ -73,7 +73,7 @@ export async function downloadFile(path, fallbackName) {
 }
 
 export const api = {
-  register: (name, email, password) => request('/auth/register', { method: 'POST', body: { name, email, password } }),
+  register: (name, email, password, adult) => request('/auth/register', { method: 'POST', body: { name, email, password, adult } }),
   login: (email, password, code) => request('/auth/login', { method: 'POST', body: { email, password, ...(code ? { code } : {}) } }),
   sessions: () => request('/auth/sessions'),
   signOutSession: (id) => request(`/auth/sessions/${id}`, { method: 'DELETE' }),

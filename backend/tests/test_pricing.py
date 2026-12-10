@@ -54,7 +54,7 @@ def client(monkeypatch):
 
 
 def _user(c, email, name="Learner"):
-    r = c.post("/api/auth/register", json={"name": name, "email": email, "password": "forge-ahead-42"})
+    r = c.post("/api/auth/register", json={"name": name, "email": email, "password": "forge-ahead-42", "adult": True})
     assert r.status_code == 201
     uid = r.json()["user"]["id"]
     with c.Session() as s:                                  # confirmed (admins must be)
@@ -301,3 +301,30 @@ def test_featured_offers_and_the_next_xp_unlock(client):
     _xp(client, uid, 12000)            # a better score in the same section: 12,000 XP now
     nxt = client.get("/api/me/offers", headers=h).json()
     assert nxt["next_xp_unlock"]["xp_needed"] == 0 and nxt["xp_affordable"] > 0
+
+
+def test_admins_have_every_paid_course_open_without_unlocking(client):
+    """An admin (confirmed email on ADMIN_EMAILS) can open every course, its exam and the search text, with no
+    unlock row and no payment; a learner still hits the paywall, and so does an admin email that isn't confirmed."""
+    _, m2 = _mods()
+    lesson = f"/api/topics/{COURSE}/modules/{m2.slug}/sections/{m2.sections[0].slug}"
+    boss, boss_id = _user(client, "boss@example.com", "Boss")
+    learner, _ = _user(client, "learner@example.com")
+    for h in (boss, learner):
+        client.post(f"/api/topics/{COURSE}/enroll", headers=h)
+
+    assert client.get(lesson, headers=learner).status_code == 402
+    assert client.get(lesson, headers=boss).status_code != 402          # 403 = finish module 1 first, not a paywall
+    assert client.get(f"/api/topics/{COURSE}/exam", headers=boss).status_code != 402
+    access = client.get(f"/api/topics/{COURSE}/access", headers=boss).json()
+    assert access["unlocked"] is True and access["method"] == "admin"
+    assert client.post(f"/api/topics/{COURSE}/checkout", headers=boss, json={}).status_code == 409   # nothing to buy
+    hits = client.get("/api/search", params={"q": "decorator", "topic": COURSE}, headers=boss).json()["results"]
+    assert hits and not any(h["paywalled"] for h in hits)
+    with client.Session() as s:
+        assert s.scalars(select(CourseUnlock).where(CourseUnlock.user_id == boss_id)).first() is None
+
+    with client.Session() as s:                                         # an unconfirmed admin email isn't an admin
+        s.get(User, boss_id).email_verified_at = None
+        s.commit()
+    assert client.get(lesson, headers=boss).status_code == 402

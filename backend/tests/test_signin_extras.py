@@ -22,7 +22,7 @@ def _b64(b: bytes) -> str:
 
 
 def _register(c, email="keys@example.com"):
-    r = c.post("/api/auth/register", json={"name": "Keys", "email": email, "password": PASSWORD})
+    r = c.post("/api/auth/register", json={"name": "Keys", "email": email, "password": PASSWORD, "adult": True})
     assert r.status_code == 201, r.text
     return {"Authorization": f"Bearer {r.json()['access_token']}"}
 

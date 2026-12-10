@@ -59,7 +59,7 @@ def _login(c, email, password):
 
 
 def _learner(c, email="learner@example.com"):
-    r = c.post("/api/auth/register", json={"name": "Learner", "email": email, "password": PW})
+    r = c.post("/api/auth/register", json={"name": "Learner", "email": email, "password": PW, "adult": True})
     assert r.status_code == 201
     return {"Authorization": f"Bearer {r.json()['access_token']}"}
 

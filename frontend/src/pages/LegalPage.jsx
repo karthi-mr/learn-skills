@@ -79,8 +79,8 @@ function Terms({ i }) {
 
     <h2>1. Who can use {i.app_name}</h2>
     <ul>
-      <li>You must be <strong>18 or older</strong>, or use the site with the consent and supervision of a parent or
-        legal guardian who accepts these terms for you.</li>
+      <li>You must be <strong>18 or older</strong> to create an account; you confirm this when you sign up. If we
+        learn that an account belongs to someone under 18, we&apos;ll close it and delete its data.</li>
       <li>One account per person. Keep your password private; you&apos;re responsible for what happens in your
         account. Tell us at once if you think someone else has used it.</li>
       <li>Give us a real name and an email address you can read: certificates carry your name, and we use the email
@@ -156,8 +156,9 @@ function Privacy({ i }) {
   return (<>
     <p>This policy explains what personal data {i.app_name} (<Site i={i} />) collects, why, and the choices you
       have. <Owner i={i} /> is responsible for your data (the &ldquo;Data Fiduciary&rdquo; under India&apos;s Digital
-      Personal Data Protection Act, 2023). By creating an account you consent to the processing described here; you
-      can withdraw that consent at any time by deleting your account.</p>
+      Personal Data Protection Act, 2023). When you sign up you confirm you&apos;re 18 or older and consent to the
+      processing described here (we record when, and which version of this policy); you can withdraw that consent at
+      any time by deleting your account.</p>
 
     <h2>1. What we collect</h2>
     <table className="legal-table">
@@ -214,9 +215,9 @@ function Privacy({ i }) {
     </ul>
 
     <h2>6. Children</h2>
-    <p>{i.app_name} is meant for adults. If you&apos;re under 18, a parent or legal guardian must agree to these
-      policies and supervise your use. If we learn that we hold a child&apos;s data without that consent, we&apos;ll
-      delete it.</p>
+    <p>{i.app_name} accounts are for adults only: you confirm you&apos;re 18 or older when you sign up, and we keep a
+      record of when you did. We don&apos;t knowingly collect data from anyone under 18; if we learn that an account
+      belongs to a child, we&apos;ll close it and delete its data.</p>
 
     <h2>7. Security</h2>
     <p>Data is encrypted in transit (HTTPS); passwords are hashed; two-step sign-in and passkeys are available; code

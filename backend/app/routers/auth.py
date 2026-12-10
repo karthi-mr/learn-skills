@@ -58,6 +58,7 @@ from ..security import (
     user_from_verify_token,
     verify_password,
 )
+from .legal import POLICIES_UPDATED
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 settings = get_settings()
@@ -70,13 +71,22 @@ def _check_login_rate(request: Request, email: str) -> None:
     limiter.hit(f"login-acct:{email}", settings.login_attempts_per_account, LOGIN_WINDOW)
 
 
+ADULT_REQUIRED = ("Please confirm you're 18 or older and agree to the Terms of Service and Privacy Policy — "
+                  "SkillForge accounts are for adults only.")
+
+
 class RegisterIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     email: EmailStr
     password: NewPassword
+    # the sign-up checkbox: "I'm 18 or older and agree to the Terms of Service and Privacy Policy" (SkillForge is for
+    # adults only: India's DPDP Act needs verifiable parental consent for anyone younger, which a checkbox can't give)
+    adult: bool = False
 
     @model_validator(mode="after")
     def _not_the_email(self) -> "RegisterIn":
+        if not self.adult:
+            raise PydanticCustomError("adult_required", ADULT_REQUIRED)
         if same_as_email(self.password, self.email):
             raise PydanticCustomError("weak_password", "Don't use your email as your password")
         return self
@@ -130,7 +140,7 @@ def register(body: RegisterIn, request: Request, response: Response, background:
         return _private_signup(body, existing, background, db)
     if existing:
         raise HTTPException(status.HTTP_409_CONFLICT, "An account with this email already exists")
-    user = User(name=body.name.strip(), email=email, password_hash=hash_password(body.password))
+    user = User(name=body.name.strip(), email=email, password_hash=hash_password(body.password), **_consent())
     db.add(user)
     _note_device(user, request, background)             # the browser it was made in counts as known
     db.commit()
@@ -141,6 +151,11 @@ def register(body: RegisterIn, request: Request, response: Response, background:
     return _token_for(user, db, response, request)
 
 
+def _consent() -> dict[str, Any]:
+    """What a new account records about its sign-up checkbox: when, and which version of the policies."""
+    return {"consent_at": datetime.now(UTC), "consent_version": POLICIES_UPDATED}
+
+
 SIGNUP_PENDING = {"pending": True,
                   "detail": "Almost there — we've emailed you a link. Open it to confirm your address, then sign in."}
 
@@ -149,7 +164,8 @@ def _private_signup(body: RegisterIn, existing: User | None, background: Backgro
     """PRIVATE_SIGNUP: the same answer whether or not the email has an account, so sign-up can't be used to find out
     who uses SkillForge. A new account works once its email is confirmed; the owner of an existing one gets a note."""
     if existing is None:
-        user = User(name=body.name.strip(), email=body.email.lower(), password_hash=hash_password(body.password))
+        user = User(name=body.name.strip(), email=body.email.lower(), password_hash=hash_password(body.password),
+                    **_consent())
         db.add(user)
         db.commit()
         db.refresh(user)
@@ -497,6 +513,8 @@ def export_data(user: CurrentUser, db: DB):
         "exported_at": datetime.now(UTC).isoformat(),
         "app": settings.app_name,
         "profile": {"name": user.name, "email": user.email, "created_at": user.created_at.isoformat(),
+                    "consent_at": user.consent_at.isoformat() if user.consent_at else None,
+                    "consent_version": user.consent_version,
                     "daily_goal": user.daily_goal, "weekly_goal": user.weekly_goal},
     }
     for model in USER_TABLES:

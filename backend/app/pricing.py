@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from .content.loader import Topic, registry
 from .models import Coupon, CouponRedemption, CoursePrice, CourseUnlock, Enrollment, User
+from .security import is_admin
 
 # ---------------------------------------------------------------- default prices
 # By size: short courses are 6 modules / ~7 hours, standard 8–12 modules / 12–20 hours, large 20+ hours.
@@ -84,8 +85,10 @@ def rupees(paise: int) -> str:
 
 # ---------------------------------------------------------------- access
 def unlocked_topics(db: Session, user: User, prices: dict[str, Price] | None = None) -> set[str]:
-    """Courses fully open to the learner: unlocked ones plus any an admin made free."""
+    """Courses fully open to the learner: unlocked ones plus any an admin made free. Admins have every course open."""
     prices = prices or all_prices(db)
+    if is_admin(user):
+        return set(prices) | set(registry.topics)
     mine = set(db.scalars(select(CourseUnlock.topic_slug).where(CourseUnlock.user_id == user.id)))
     return mine | {slug for slug, p in prices.items() if p.free}
 
@@ -106,7 +109,7 @@ def require_access(db: Session, user: User, topic_slug: str, module_slug: str | 
     topic = registry.topic(topic_slug)
     if topic is None or is_preview_module(topic, module_slug):
         return
-    if price_of(db, topic_slug).free:
+    if price_of(db, topic_slug).free or is_admin(user):
         return
     if db.scalar(select(CourseUnlock.id).where(CourseUnlock.user_id == user.id, CourseUnlock.topic_slug == topic_slug)):
         return
