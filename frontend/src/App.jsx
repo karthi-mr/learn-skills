@@ -25,6 +25,7 @@ const PlannerPage = lazy(() => import('./pages/PlannerPage'))
 const AdminPage = lazy(() => import('./pages/AdminPage'))
 const VerifyEmailPage = lazy(() => import('./pages/VerifyEmailPage'))
 const CatalogPage = lazy(() => import('./pages/CatalogPage'))
+const LegalPage = lazy(() => import('./pages/LegalPage'))
 
 function Protected({ children }) {
   const { user, loading } = useAuth()
@@ -45,6 +46,10 @@ export default function App() {
       <Routes location={location} key={location.pathname}>
         <Route path="/login" element={<AuthPage />} />
         <Route path="/courses" element={<CatalogPage />} />
+        <Route path="/terms" element={<LegalPage doc="terms" />} />
+        <Route path="/privacy" element={<LegalPage doc="privacy" />} />
+        <Route path="/refund" element={<LegalPage doc="refund" />} />
+        <Route path="/contact" element={<LegalPage doc="contact" />} />
         <Route path="/reset-password" element={<ResetPasswordPage />} />
         <Route path="/verify-email" element={<VerifyEmailPage />} />
         <Route path="/admin" element={<Protected><AdminPage /></Protected>} />

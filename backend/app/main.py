@@ -20,7 +20,21 @@ from .metrics import MetricsMiddleware
 from .migrate import run_migrations
 from .ratelimit import limiter
 from .request_ids import RequestIdMiddleware, setup_logging
-from .routers import admin, announcements, auth, catalog, learn, media, metrics, passkeys, playground, projects, shop, study
+from .routers import (
+    admin,
+    announcements,
+    auth,
+    catalog,
+    learn,
+    legal,
+    media,
+    metrics,
+    passkeys,
+    playground,
+    projects,
+    shop,
+    study,
+)
 from .security import prune_sessions
 
 setup_logging()
@@ -75,7 +89,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=f"{settings.app_name} API",
-    version="1.0.141",
+    version="1.0.142",
     lifespan=lifespan,
     docs_url="/api/docs" if settings.api_docs else None,
     redoc_url="/api/redoc" if settings.api_docs else None,
@@ -113,6 +127,7 @@ app.include_router(auth.router)
 app.include_router(passkeys.router)
 app.include_router(media.router)
 app.include_router(catalog.router)
+app.include_router(legal.router)
 app.include_router(learn.router)
 app.include_router(projects.router)
 app.include_router(playground.router)

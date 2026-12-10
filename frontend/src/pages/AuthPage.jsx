@@ -5,6 +5,7 @@ import { ArrowRight, Brain, Fingerprint, FlaskConical, Loader2, Lock, Trophy } f
 import { api } from '../api'
 import { useAuth } from '../auth'
 import ThemeSwitch from '../components/ThemeSwitch'
+import LegalLinks from '../components/LegalLinks'
 import { APP_VERSION } from '../version'
 import { cancelled, getPasskey, passkeysSupported } from '../passkeys'
 
@@ -126,6 +127,8 @@ export default function AuthPage() {
           <button className="btn btn-primary btn-lg" disabled={busy}>
             {busy && <Loader2 size={18} className="spin" />} {mode === 'login' ? 'Log in' : 'Create account'}
           </button>
+          {mode === 'register' && <p className="muted small auth-legal">By creating an account you agree to the{' '}
+            <a href="/terms" target="_blank" rel="noopener">Terms of Service</a> and <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a>.</p>}
           {mode === 'login' && <button type="button" className="link-btn" onClick={() => { setMode('forgot'); setError('') }}>Forgot password?</button>}
         </form>
         {mode === 'login' && !needCode && passkeysSupported() && (<>
@@ -134,6 +137,7 @@ export default function AuthPage() {
         </>)}
         </>)}
       </motion.section>
+      <LegalLinks className="auth-legal-links" />
     </div>
   )
 }

@@ -1,7 +1,7 @@
 // Admin → Status: is everything working? Database, code sandbox, backups, email, and the server's recent errors and
 // alerts (kept in its memory since the last restart — the backend log has everything). backend/app/system_status.py.
 import { useCallback, useEffect, useState } from 'react'
-import { AlertTriangle, CheckCircle2, CircleHelp, Database, HardDrive, Mail, RefreshCw, Server, ShieldCheck, XCircle } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, CircleHelp, Database, FileText, HardDrive, Mail, RefreshCw, Server, ShieldCheck, XCircle } from 'lucide-react'
 import { api } from '../api'
 import { ErrorState, Loader } from './ui'
 
@@ -84,6 +84,14 @@ export default function AdminStatus() {
             ? <p className="muted">Sending through {s.email.host}. Alerts go to {s.email.alert_recipients} address{s.email.alert_recipients === 1 ? '' : 'es'}.</p>
             : <p className="muted">Not set up (SMTP_HOST): reset links and alerts only go to the backend log.</p>}
         </Check>
+
+        {s.legal && (
+          <Check icon={FileText} title="Legal pages" ok={s.legal.configured ? true : null}>
+            {s.legal.configured
+              ? <p className="muted">Terms, Privacy, Refund and Contact pages show your details. <a href="/contact" target="_blank" rel="noopener">View</a></p>
+              : <p className="muted">Missing {s.legal.missing.join(', ')} in .env — the public <a href="/terms" target="_blank" rel="noopener">Terms</a>, <a href="/privacy" target="_blank" rel="noopener">Privacy</a>, <a href="/refund" target="_blank" rel="noopener">Refund</a> and <a href="/contact" target="_blank" rel="noopener">Contact</a> pages show placeholders. Razorpay and India&apos;s privacy law expect them before you take payments.</p>}
+          </Check>
+        )}
       </div>
 
       <section className="card insights-card">

@@ -228,3 +228,29 @@ def test_admin_status_reports_database_backups_and_errors(client, monkeypatch, t
         assert client.get("/api/admin/status", headers=other).status_code == 403
     finally:
         recent_errors.clear()
+
+
+def test_legal_details_are_public_and_list_only_the_services_in_use(client, monkeypatch):  # noqa: F811
+    """/api/legal feeds the public Terms, Privacy, Refund and Contact pages: no sign-in needed, placeholders reported
+    while the owner's details are missing, and the privacy policy only names outside services this copy uses."""
+    from app.config import get_settings
+    s = get_settings()
+    for k in ("legal_name", "contact_email", "contact_address", "grievance_officer", "anthropic_api_key", "razorpay_key_id"):
+        monkeypatch.setattr(s, k, "" if k not in ("anthropic_api_key", "razorpay_key_id") else None)
+    client.cookies.clear()
+    r = client.get("/api/legal")
+    assert r.status_code == 200
+    d = r.json()
+    assert d["configured"] is False and set(d["missing"]) == {"LEGAL_NAME", "CONTACT_EMAIL", "CONTACT_ADDRESS"}
+    assert d["services"]["payments"] is False and d["services"]["ai_explain"] is False
+
+    monkeypatch.setattr(s, "legal_name", "Test Owner")
+    monkeypatch.setattr(s, "contact_email", "support@example.com")
+    monkeypatch.setattr(s, "contact_address", "1 Main Road, Chennai 600001")
+    monkeypatch.setattr(s, "razorpay_key_id", "rzp_test_x")
+    monkeypatch.setattr(s, "refund_days", -3)
+    d = client.get("/api/legal").json()
+    assert d["configured"] is True and d["missing"] == []
+    assert d["grievance_officer"] == "Test Owner"          # falls back to the owner's name
+    assert d["services"]["payments"] is True
+    assert d["refund_days"] == 0                           # never negative

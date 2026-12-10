@@ -12,6 +12,7 @@ import ErrorBoundary from './ErrorBoundary'
 import { FocusButton, FocusPanel } from './FocusTimer'
 import SearchBox from './SearchBox'
 import { APP_VERSION } from '../version'
+import LegalLinks from './LegalLinks'
 
 // After the first page has settled, fetch the code for the pages people open next (lessons, the playground and its
 // editor) while the browser is idle, so they open without a wait. Skipped on data-saver and slow connections.
@@ -105,7 +106,10 @@ export default function Layout({ children }) {
       <TwoStepNudge user={user} />
       <main className="main" id="main-content" tabIndex={-1}><ErrorBoundary variant="page" resetKey={location.pathname}>{children}</ErrorBoundary></main>
       <FocusPanel />
-      <footer className="footer">Built with FastAPI · React · PostgreSQL — learn by doing ⚡ <span className="version-badge" title={`SkillForge version ${APP_VERSION}`}>v{APP_VERSION}</span></footer>
+      <footer className="footer">
+        <span>Built with FastAPI · React · PostgreSQL — learn by doing ⚡ <span className="version-badge" title={`SkillForge version ${APP_VERSION}`}>v{APP_VERSION}</span></span>
+        <LegalLinks />
+      </footer>
     </div>
   )
 }

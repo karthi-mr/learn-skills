@@ -76,6 +76,15 @@ class Settings(BaseSettings):
     razorpay_key_id: str | None = None
     razorpay_key_secret: str | None = None
     razorpay_webhook_secret: str | None = None
+    # The legal pages (/terms, /privacy, /refund, /contact) — who runs this site and how to reach them. Shown publicly;
+    # Razorpay and India's data-protection law (DPDP Act) expect them before you take payments.
+    legal_name: str = ""                          # the person or business selling the courses, e.g. "Karthi M (Bodhispark)"
+    contact_email: str = ""                       # support + refunds + privacy requests
+    contact_phone: str = ""
+    contact_address: str = ""                     # a postal address (city, state, PIN)
+    grievance_officer: str = ""                   # who handles complaints (DPDP / IT Rules); empty = LEGAL_NAME
+    legal_jurisdiction: str = ""                  # courts for disputes, e.g. "Chennai, Tamil Nadu"
+    refund_days: int = 7                          # paid unlocks can be refunded within this many days (see /refund)
     # Who can open the Admin page (comma-separated emails; the account's email must be confirmed). Empty = nobody.
     admin_emails: str = ""
     # Who gets alert emails (sandbox failing at start-up, server errors). Empty = the ADMIN_EMAILS addresses.

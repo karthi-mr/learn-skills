@@ -192,6 +192,10 @@ export default function UnlockDialog({ topic, onClose, onUnlocked }) {
             ) : (
               <p className="muted small">Online payment isn't switched on yet — unlock with XP or a coupon for now.</p>
             )}
+            {info.payments_enabled && info.final_paise > 0 && (
+              <p className="muted small unlock-legal">By paying you agree to the <a href="/terms" target="_blank" rel="noopener">Terms</a>. See the{' '}
+                <a href="/refund" target="_blank" rel="noopener">refund policy</a>.</p>
+            )}
           </section>
 
           {info.xp_cost > 0 && !(coupon && info.final_paise === 0) && (     /* a 100% coupon: the button above already unlocks it */

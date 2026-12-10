@@ -7,6 +7,7 @@ import { ArrowRight, BookOpen, ChevronDown, ClipboardCheck, FlaskConical, Layers
 import { api } from '../api'
 import { useAuth } from '../auth'
 import ThemeSwitch from '../components/ThemeSwitch'
+import LegalLinks from '../components/LegalLinks'
 import { Icon } from '../components/ui'
 import { rupees, xpText } from '../components/UnlockDialog'
 
@@ -106,6 +107,7 @@ export default function CatalogPage() {
           {!shown.length && <p className="muted catalog-none">No courses match “{q}”.</p>}
         </>
       )}
+      <footer className="catalog-footer"><LegalLinks /></footer>
     </div>
   )
 }

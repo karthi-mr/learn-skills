@@ -19,6 +19,7 @@ from . import alerts
 from .config import get_settings
 from .models import LoginSession, User
 from .request_ids import recent_errors
+from .routers.legal import legal_details
 
 started_at = datetime.now(UTC)
 sandbox: dict[str, Any] = {"ok": None, "detail": "not checked yet"}      # set at start-up (main.lifespan)
@@ -115,6 +116,7 @@ def report(db: Session, version: str) -> dict[str, Any]:
         "settings": {"rate_limits_in_database": settings.rate_limits_in_database, "private_signup": settings.private_signup,
                      "admin_require_2fa": settings.admin_require_2fa, "api_docs": settings.api_docs,
                      "login_lockout_after": settings.login_lockout_after},
+        "legal": {k: v for k, v in legal_details().items() if k in ("configured", "missing")},
         "errors": list(reversed(recent_errors))[:20],
         "alerts": list(reversed(alerts.history))[:20],
     }

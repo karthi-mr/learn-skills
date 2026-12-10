@@ -89,6 +89,10 @@ cd ../frontend && npm install && npm run dev    # http://localhost:5173
   once the module is unlocked.
 - **Production:** set `API_DOCS=false` to switch off `/api/docs`, `/api/redoc` and `/api/openapi.json`. Behind HTTPS
   (directly or through a proxy that sets `X-Forwarded-Proto: https`) the frontend sends `Strict-Transport-Security`.
+- **Legal pages:** set `LEGAL_NAME`, `CONTACT_EMAIL`, `CONTACT_ADDRESS` (and optionally `CONTACT_PHONE`, `GRIEVANCE_OFFICER`,
+  `LEGAL_JURISDICTION`, `REFUND_DAYS`) so the public `/terms`, `/privacy`, `/refund` and `/contact` pages show your
+  details. Razorpay asks for these pages, and India's DPDP Act needs a privacy notice and a grievance contact. Admin →
+  Status warns while they're missing. The wording is a starting point, not legal advice: have it reviewed.
 - **Behind an HTTPS proxy** (Caddy, Traefik, a load balancer), set `TRUSTED_PROXIES` to the proxy's address or range
   (e.g. `172.16.0.0/12` for a proxy in Docker, `127.0.0.1` on the same host; spaces or commas between several). nginx
   then takes each visitor's address from `X-Forwarded-For` — otherwise every visitor shares the proxy's IP and the
