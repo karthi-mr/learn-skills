@@ -200,9 +200,27 @@ def _cleanup(path: Path) -> None:
     if SANDBOX and path.exists():  # learner code may have created files only the sandbox user can delete
         subprocess.run(_sandboxed(["rm", "-rf", str(path)], 30, uid), capture_output=True, timeout=40)
         shutil.rmtree(path, ignore_errors=True)
+    if SANDBOX:
+        _remove_shared_tmp_files(uid)
     if uid is not None:
         with _uid_lock:
             _RUN_UIDS.pop(str(path), None)
+
+
+SHARED_TMP = ("/tmp", "/var/tmp", "/dev/shm")       # writable by every run user, and not part of any run's folder
+
+
+def _remove_shared_tmp_files(uid: int | None) -> None:
+    """Delete what a run left in the shared temp folders, so it can't fill the disk over many runs or be read by
+    another learner's run. With its own uid: everything that uid owns (the run is over). On the shared uid (no
+    separate uids): only files older than 15 minutes, since other runs may be using that uid right now."""
+    age = [] if uid is not None else ["-mmin", "+15"]
+    cmd = ["find", *SHARED_TMP, "-xdev", "-mindepth", "1", "-not", "-path", f"{settings.sandbox_tmp}/*",
+           "-user", str(uid or settings.sandbox_uid), *age, "-delete"]
+    try:
+        subprocess.run(_sandboxed(cmd, 30, uid), capture_output=True, timeout=40)
+    except (OSError, subprocess.SubprocessError):
+        log.warning("code sandbox: couldn't clear a run's files from the shared temp folders")
 
 
 def sandbox_self_check() -> str:
@@ -233,10 +251,12 @@ def _probe_sandbox() -> str:
     if network != "no network":
         log.warning("code sandbox: learner code can reach the network (%s)", network)
     exposed = _run(["bash", "-c", f'test -r "{settings.content_dir}" && echo content; '
+                    f'for f in /backups/* "{settings.backup_dir}"/*; do test -r "$f" && test -f "$f" && echo backups && break; done; '
                     'exec 3<>/dev/tcp/127.0.0.1/8000 2>/dev/null && echo api'], timeout=10).stdout.split()
     if exposed:
         log.warning("code sandbox: learner code can reach %s — rebuild the image (the content folder should be "
-                    "closed, and the API port firewalled)", " and ".join(exposed))
+                    "closed, and the API port firewalled) and update docker-compose.yml (backups belong at "
+                    "/code/backups)", " and ".join(exposed))
     isolation = (f"a separate user per run from uids {settings.sandbox_uid + 1}–{settings.sandbox_uid + settings.sandbox_uid_pool}"
                  if ISOLATED and _probe_isolation() else f"shared uid {settings.sandbox_uid}")
     return f"enabled ({isolation}, no capabilities, {network})"

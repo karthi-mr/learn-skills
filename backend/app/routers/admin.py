@@ -300,7 +300,8 @@ def _signed_out(r: SignedCode) -> dict:
     return {"id": r.id, "name": signed_codes.LOCAL_PREFIX + r.code_id, "topic_slug": r.topic_slug,
             "course": _topic_title(r.topic_slug) if r.topic_slug else "Every course", "bound_kind": r.bound_kind,
             "bound_to": r.bound_to, "last_day": r.last_day.isoformat(), "note": r.note, "created_by": r.created_by,
-            "created_at": r.created_at}
+            "created_at": r.created_at, "cancelled_at": r.cancelled_at, "cancelled_by": r.cancelled_by,
+            "in_image": r.code_id in signed_codes.cancelled_in_image()}
 
 
 @router.get("/signed-codes")
@@ -318,7 +319,7 @@ def make_signed_code(body: SignedCodeIn, admin: Admin, db: DB):
     if body.last_day < (datetime.now(UTC) + IST).date():
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "The last day is already past.")
     if body.last_day > (datetime.now(UTC) + IST).date() + timedelta(days=366):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Pick a last day within a year — a sent code can't be taken back.")
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Pick a last day within a year — a cancelled code keeps working on other copies until they update.")
     bound_to = body.bound_to.strip()
     kind = signed_codes.KIND_INSTALL if body.bound_kind == "install" else signed_codes.KIND_EMAIL
     if kind == signed_codes.KIND_EMAIL:
@@ -339,6 +340,22 @@ def make_signed_code(body: SignedCodeIn, admin: Admin, db: DB):
                  f"{signed_codes.describe(kind, bound_to)} · until {body.last_day.isoformat()}")
     db.commit()
     return {"code": text, "record": _signed_out(row)}
+
+
+@router.post("/signed-codes/{code_id}/cancel")
+def cancel_signed_code(code_id: int, admin: Admin, db: DB):
+    """Cancel a code made here. This copy refuses it at once; other copies refuse it once they update to an image
+    published after this (scripts/publish.sh adds it to app/cancelled_codes.txt). Courses it already opened stay open."""
+    row = db.get(SignedCode, code_id)
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such code.")
+    if row.cancelled_at is None:
+        row.cancelled_at, row.cancelled_by = datetime.now(UTC), admin.email
+        audit.record(db, admin, "signed_code.cancel", signed_codes.LOCAL_PREFIX + row.code_id,
+                     f"For {signed_codes.describe(signed_codes.KIND_INSTALL if row.bound_kind == 'install' else signed_codes.KIND_EMAIL, row.bound_to)}"
+                     f" · {_topic_title(row.topic_slug) if row.topic_slug else 'every course'}")
+        db.commit()
+    return _signed_out(row)
 
 
 class CouponPatch(BaseModel):

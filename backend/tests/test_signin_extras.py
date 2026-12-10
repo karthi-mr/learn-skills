@@ -219,7 +219,11 @@ def test_admin_status_reports_database_backups_and_errors(client, monkeypatch, t
         assert s["backups"]["ok"] is True and s["backups"]["files"] == 1 and s["backups"]["latest_bytes"] == 2048
         assert s["errors"][0]["error_id"] == "abc123abc123"
         assert s["server"]["version"] == client.app.version
+        monkeypatch.setattr(system_status, "LEGACY_BACKUP_DIR", str(tmp_path / "no-legacy"))
         assert system_status._backups(str(tmp_path / "missing"))["ok"] is None
+        monkeypatch.setattr(system_status, "LEGACY_BACKUP_DIR", str(tmp_path))     # an old compose file's /backups
+        old = system_status._backups(str(tmp_path / "missing"))
+        assert old["ok"] is False and "learner code can read" in old["detail"]
         other = _register(client, "learner@example.com")
         assert client.get("/api/admin/status", headers=other).status_code == 403
     finally:

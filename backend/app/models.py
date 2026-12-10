@@ -58,6 +58,8 @@ class QuizAttempt(Base):
     total: Mapped[int] = mapped_column(Integer)
     answers: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # from "Import a data file": opens the next lessons, but doesn't count for a certificate (the file isn't signed)
+    imported: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
     user: Mapped[User] = relationship(back_populates="quiz_attempts")
 
@@ -74,6 +76,8 @@ class ProjectSubmission(Base):
     score: Mapped[int] = mapped_column(Integer)
     results: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # from "Import a data file": opens the next lessons, but doesn't count for a certificate (the file isn't signed)
+    imported: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
     user: Mapped[User] = relationship(back_populates="submissions")
 
@@ -513,3 +517,5 @@ class SignedCode(Base):
     note: Mapped[str] = mapped_column(String(200), default="")
     created_by: Mapped[str] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_by: Mapped[str | None] = mapped_column(String(255), nullable=True)

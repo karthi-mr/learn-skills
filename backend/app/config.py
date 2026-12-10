@@ -80,7 +80,9 @@ class Settings(BaseSettings):
     admin_emails: str = ""
     # Who gets alert emails (sandbox failing at start-up, server errors). Empty = the ADMIN_EMAILS addresses.
     alert_emails: str = ""
-    backup_dir: str = "/backups"                  # where the backup service's dumps are mounted (read-only), for Admin → Status
+    # where the backup service's dumps are mounted (read-only), for Admin → Status. Inside /code, which learner code
+    # can't enter: a folder shared from a Mac or Windows host ignores file owners, so /backups would be readable.
+    backup_dir: str = "/code/backups"
     private_signup: bool = False                  # sign-up never reveals whether an email has an account (needs SMTP)
     # "Explain this error" in the Playground (Claude API). Off without a key; each use is a paid API call.
     anthropic_api_key: str | None = None

@@ -156,6 +156,7 @@ export const api = {
   adminCoupons: () => request('/admin/coupons'),
   adminSignedCodes: () => request('/admin/signed-codes'),
   adminMakeSignedCode: (body) => request('/admin/signed-codes', { method: 'POST', body }),
+  adminCancelSignedCode: (id) => request(`/admin/signed-codes/${id}/cancel`, { method: 'POST' }),
   adminCreateCoupon: (body) => request('/admin/coupons', { method: 'POST', body }),
   adminSetCouponActive: (id, active) => request(`/admin/coupons/${id}`, { method: 'PATCH', body: { active } }),
   adminDeleteCoupon: (id) => request(`/admin/coupons/${id}`, { method: 'DELETE' }),

@@ -191,3 +191,48 @@ def test_codes_are_case_and_space_proof_and_install_ids_stay():
         assert first == signed_codes.install_id(s) and len(first) == 11 and first[5] == "-"
     assert signed_codes.looks_signed("sf1-" + "a" * 100) and not signed_codes.looks_signed("WELCOME20")
     assert signed_codes.ends(date(2026, 12, 9)) == datetime(2026, 12, 9, 18, 29, 59, tzinfo=UTC)
+
+
+def test_cancelled_codes(client, monkeypatch, tmp_path):  # noqa: F811
+    """Cancelled on the issuing copy: refused there at once; on other copies once their image's list has it."""
+    issuer_db = client.Session
+    boss, _ = _user(client, "boss@example.com", "Boss")
+    learner, _ = _user(client, "learner@example.com")
+    by_email = _make(client, boss, bound_kind="email", bound_to="learner@example.com").json()
+    friend_db = _other_copy(client)
+    friend, _ = _user(client, "friend@example.com")
+    _use(issuer_db)
+    for_friend = _make(client, boss, bound_to=_install_id(friend_db)).json()
+
+    # cancelled here: refused here straight away, and only admins can cancel
+    rid = by_email["record"]["id"]
+    assert client.post(f"/api/admin/signed-codes/{rid}/cancel", headers=learner).status_code == 403
+    r = client.post(f"/api/admin/signed-codes/{rid}/cancel", headers=boss).json()
+    assert r["cancelled_at"] and r["cancelled_by"] == "boss@example.com" and r["in_image"] is False
+    assert client.post("/api/admin/signed-codes/99999/cancel", headers=boss).status_code == 404
+    q = client.get(f"/api/topics/{COURSE}/access", params={"coupon": by_email["code"]}, headers=learner).json()
+    assert q["coupon"]["valid"] is False and "cancelled" in q["coupon"]["message"]
+    with issuer_db() as s:
+        assert signed_codes.cancelled_here(s) == [by_email["record"]["name"]]
+
+    # another copy only knows from the list in its image
+    fid = for_friend["record"]["id"]
+    client.post(f"/api/admin/signed-codes/{fid}/cancel", headers=boss)
+    _use(friend_db)
+    client.cookies.clear()
+    q = client.get(f"/api/topics/{COURSE}/access", params={"coupon": for_friend["code"]}, headers=friend).json()
+    assert q["coupon"]["valid"] is True                            # an image from before the cancel
+    listed = tmp_path / "cancelled_codes.txt"
+    listed.write_text(f"# header\n{for_friend['record']['name'].lower()}  # a comment\nnonsense\n")
+    monkeypatch.setattr(signed_codes, "CANCELLED_FILE", listed)
+    signed_codes.cancelled_in_image.cache_clear()
+    try:
+        q = client.get(f"/api/topics/{COURSE}/access", params={"coupon": for_friend["code"]}, headers=friend).json()
+        assert q["coupon"]["valid"] is False and "cancelled" in q["coupon"]["message"]
+        r = client.post(f"/api/topics/{COURSE}/checkout", json={"coupon": for_friend["code"]}, headers=friend)
+        assert r.status_code == 400
+        _use(issuer_db)
+        codes = client.get("/api/admin/signed-codes", headers=boss).json()["codes"]
+        assert {c["id"]: c["in_image"] for c in codes} == {fid: True, rid: False}
+    finally:
+        signed_codes.cancelled_in_image.cache_clear()

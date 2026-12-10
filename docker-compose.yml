@@ -63,7 +63,9 @@ services:
       RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
       RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
     volumes:
-      - ${BACKUP_DIR:-./backups}:/backups:ro      # Admin → Status reads when the last backup was made
+      # Admin → Status reads when the last backup was made. Inside /code, which learner code can't enter (a folder
+      # shared from a Mac or Windows host ignores file owners, so anywhere else the dumps would be readable to it).
+      - ${BACKUP_DIR:-./backups}:/code/backups:ro
       # Edit course content without rebuilding: then POST /api/admin/reload-content
       - ./backend/content:/code/content:ro
     depends_on:
@@ -79,6 +81,10 @@ services:
   frontend:
     build: ./frontend
     restart: unless-stopped
+    environment:
+      # Behind an HTTPS proxy (Caddy, Traefik, a load balancer): its address(es), so nginx takes each visitor's
+      # address from X-Forwarded-For. Without it every visitor shares the proxy's IP for the sign-in limits.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
     ports:
       # Only reachable from this computer. Set APP_BIND=0.0.0.0 in .env to allow other devices on your network.
       - "${APP_BIND:-127.0.0.1}:${APP_PORT:-8080}:80"
@@ -133,5 +139,48 @@ services:
           backup
         done
 
+  # Optional monitoring: docker compose --profile monitoring up -d  →  Grafana on http://localhost:3000
+  # (dashboard "SkillForge"). Needs METRICS_TOKEN in .env; Grafana's admin password is GRAFANA_ADMIN_PASSWORD.
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    environment:
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        [ -n "$$METRICS_TOKEN" ] || { echo "Set METRICS_TOKEN in .env (a long random string), then: docker compose --profile monitoring up -d" >&2; exit 1; }
+        printf %s "$$METRICS_TOKEN" > /tmp/metrics_token
+        exec /bin/prometheus --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus \
+          --storage.tsdb.retention.time=30d
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    depends_on:
+      - backend
+
+  grafana:
+    image: grafana/grafana-oss:12.0.0
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/skillforge.json
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"     # this machine only
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+
 volumes:
   pgdata:
+  prometheus-data:
+  grafana-data:

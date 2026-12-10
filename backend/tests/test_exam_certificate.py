@@ -30,17 +30,17 @@ def user(db):
     db.add(u); db.commit(); return u
 
 
-def _clear_topic(db, u, slug, defer_last_project=False):
+def _clear_topic(db, u, slug, defer_last_project=False, imported=False):
     topic = registry.topic(slug)
     for i, m in enumerate(topic.modules):
         for s in m.sections:
-            db.add(QuizAttempt(user_id=u.id, topic_slug=slug, module_slug=m.slug, section_slug=s.slug, score=10, total=10, answers={}))
+            db.add(QuizAttempt(user_id=u.id, topic_slug=slug, module_slug=m.slug, section_slug=s.slug, score=10, total=10, answers={}, imported=imported))
         if m.test is not None:
-            db.add(QuizAttempt(user_id=u.id, topic_slug=slug, module_slug=m.slug, section_slug=TEST_SLUG, score=15, total=15, answers={}))
+            db.add(QuizAttempt(user_id=u.id, topic_slug=slug, module_slug=m.slug, section_slug=TEST_SLUG, score=15, total=15, answers={}, imported=imported))
         elif defer_last_project and i == len(topic.modules) - 1:
             db.add(ProjectSkip(user_id=u.id, topic_slug=slug, module_slug=m.slug))
         else:
-            db.add(ProjectSubmission(user_id=u.id, topic_slug=slug, module_slug=m.slug, filename="x", score=95, results={}))
+            db.add(ProjectSubmission(user_id=u.id, topic_slug=slug, module_slug=m.slug, filename="x", score=95, results={}, imported=imported))
     db.commit()
     return topic
 
@@ -141,3 +141,34 @@ def test_share_card_and_preview_image():
         assert certificate_image("Sh4reCode", db).media_type == "image/png"
         with pytest.raises(HTTPException):
             share_certificate("nope", req, db)
+
+
+def test_imported_results_open_lessons_but_never_earn_a_certificate(db, user):
+    """A "Download my data" file is plain JSON: someone could write "passed" into it. Imported results unlock the
+    exam, but the certificate needs the module tests and projects passed here — and exams are never imported."""
+    from app.attempts import EXAM_SLUG
+    from app.data_import import import_data
+    topic = registry.topic("spreadsheets")
+    forged = {"profile": {}, "quiz_attempts": [
+        {"topic_slug": topic.slug, "module_slug": m.slug, "section_slug": s.slug, "score": 10, "total": 10,
+         "answers": {}, "created_at": f"2026-01-0{1 + i % 9}T00:00:00+00:00", "imported": False}
+        for i, m in enumerate(topic.modules) for s in m.sections] + [
+        {"topic_slug": topic.slug, "module_slug": m.slug, "section_slug": TEST_SLUG, "score": 15, "total": 15,
+         "answers": {}, "created_at": "2026-02-01T00:00:00+00:00"} for m in topic.modules] + [
+        {"topic_slug": topic.slug, "module_slug": EXAM_SLUG, "section_slug": EXAM_SLUG, "score": 30, "total": 30,
+         "answers": {}, "created_at": "2026-03-01T00:00:00+00:00"}]}
+    report = import_data(db, user, forged)["tables"]["quiz_attempts"]
+    assert report["skipped"] >= 1                                          # the forged exam isn't taken
+    assert db.query(QuizAttempt).filter_by(user_id=user.id, module_slug=EXAM_SLUG).count() == 0
+    assert db.query(QuizAttempt).filter_by(user_id=user.id, imported=False).count() == 0   # all marked imported
+    assert topic_progress(db, user, topic)["exam"]["unlocked"]             # they still open the exam
+
+    out = get_exam(topic.slug, db, user)                                   # passing the real exam here …
+    r = submit_exam(topic.slug, QuizSubmission(answers=key(out["attempt"], topic.slug), attempt=out["attempt"]), db, user)
+    assert r["passed"] and r["certificate"] is None                        # … isn't enough on imported results
+    with pytest.raises(HTTPException) as e:
+        claim_certificate(topic.slug, db, user)
+    assert e.value.status_code == 403 and "Import a data file" in e.value.detail
+
+    _clear_topic(db, user, topic.slug)                                     # the same results earned here
+    assert claim_certificate(topic.slug, db, user)["exam_score"] == 30

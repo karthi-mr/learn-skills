@@ -5,6 +5,8 @@ It merges, never overwrites wholesale:
   • history (quiz attempts, project results, focus sessions, solved problems, pins, saved notebooks…): rows that
     are already here are skipped, so importing the same file twice changes nothing.
 Certificates and share links aren't imported — their codes must be unique on each server (earn / share them again).
+Quiz, module-test and project results are imported as `imported`: they open the next lessons, but a certificate
+needs results earned on this server (the file is plain JSON, so it could say anything). Final exams aren't imported.
 Every value is checked against the column it goes into (type, length); anything unexpected is skipped.
 """
 from __future__ import annotations
@@ -15,6 +17,7 @@ from typing import Any
 from sqlalchemy import JSON, Boolean, Date, DateTime, Integer, String, select
 from sqlalchemy.orm import Session
 
+from .attempts import EXAM_SLUG
 from .models import (
     Enrollment,
     FlashcardReview,
@@ -128,9 +131,11 @@ def import_data(db: Session, user: User, data: Any) -> dict[str, Any]:
         existing = {_key(r, key_cols): r for r in db.scalars(select(model).where(model.user_id == user.id)).all()}
         for raw in rows[:MAX_ROWS]:
             clean = _clean(model, raw)
-            if clean is None:
-                counts["skipped"] += 1
+            if clean is None or (model is QuizAttempt and clean.get("module_slug") == EXAM_SLUG):
+                counts["skipped"] += 1                    # final exams are taken here, never imported
                 continue
+            if model in (QuizAttempt, ProjectSubmission):
+                clean["imported"] = True                  # the file isn't signed: these don't count for certificates
             k = _key(clean, key_cols)
             here = existing.get(k)
             if here is None:

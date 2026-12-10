@@ -89,6 +89,18 @@ cd ../frontend && npm install && npm run dev    # http://localhost:5173
   once the module is unlocked.
 - **Production:** set `API_DOCS=false` to switch off `/api/docs`, `/api/redoc` and `/api/openapi.json`. Behind HTTPS
   (directly or through a proxy that sets `X-Forwarded-Proto: https`) the frontend sends `Strict-Transport-Security`.
+- **Behind an HTTPS proxy** (Caddy, Traefik, a load balancer), set `TRUSTED_PROXIES` to the proxy's address or range
+  (e.g. `172.16.0.0/12` for a proxy in Docker, `127.0.0.1` on the same host; spaces or commas between several). nginx
+  then takes each visitor's address from `X-Forwarded-For` — otherwise every visitor shares the proxy's IP and the
+  per-IP sign-in and sign-up limits lock everyone out together. Only those addresses are trusted, so visitors can't
+  choose their own. Set `PUBLIC_URL=https://…` too, so the sign-in cookie is HTTPS-only.
+- **Learner code can't reach the backups, or leave files behind.** Backups are mounted at `/code/backups`, a folder
+  learner code can't enter (a folder shared from a Mac or Windows host ignores file owners, so the old `/backups`
+  mount was readable to it — Admin → Status warns if a copy still uses it). After every run, whatever the run left
+  in `/tmp`, `/var/tmp` and `/dev/shm` is deleted, so runs can't fill the disk over time or read each other's files.
+- **Imported results don't earn certificates.** *Import a data file* brings quiz, module-test and project results
+  over as *imported*: they open the next lessons, but a certificate needs those passed on this site, and final exams
+  are never imported (the file is plain JSON, so it could claim anything).
 - **`==` in hidden tests is strict.** Before hidden unit tests and notebook checks run, every `assert a == b` is
   rewritten (`app/grader/strict_eq.py`) so a learner's object can't stand in for a plain value: an object whose
   `__eq__` says yes to everything no longer "equals" `42` or `[1, 2]`, at any depth. Two of the learner's own objects
@@ -175,6 +187,15 @@ cd ../frontend && npm install && npm run dev    # http://localhost:5173
       static_configs: [{ targets: ["skillforge.example.com"] }]
   ```
 
+- **Grafana dashboard (optional).** Set `METRICS_TOKEN` (a long random string) and, if you like,
+  `GRAFANA_ADMIN_PASSWORD` in `.env`, then `docker compose --profile monitoring up -d`. Prometheus reads
+  `/api/metrics` every 15 s (kept 30 days) and Grafana opens on <http://localhost:3000> (this machine only; user
+  `admin`, password `GRAFANA_ADMIN_PASSWORD`, `admin` if unset) with the **SkillForge** dashboard: version, accounts,
+  requests per second, share of 5xx errors, p95 answer time, crashed requests, requests by status, p50/p95/p99, the
+  slowest routes and routes with errors, worker threads, learner-code runs by kind and outcome with their times,
+  notebook kernels and live apps, and "Explain this error" calls. The dashboard is
+  `monitoring/grafana/dashboards/skillforge.json`; import it into any other Grafana (it asks which Prometheus to
+  use). Stop it with `docker compose --profile monitoring stop prometheus grafana`.
 - **"A new version is out."** `scripts/publish.sh` tags each version it pushes to Docker Hub as `v<version>` on GitHub.
   Every copy asks GitHub for those tags twice a day (`GET api.github.com/repos/<UPDATE_CHECK_REPO>/tags`, no account,
   no usage data; GitHub only sees the server's IP) and, when a newer one exists, shows a banner with the update
@@ -987,9 +1008,15 @@ image. Then make codes in **Admin → Overview → Codes for other copies**; cop
 kept.
 
 What it can't do: the owner of a copy controls it, so they can always give courses away or change their copy; a sent
-code can't be taken back (keep the last day short); and uses aren't counted across copies (each code works once per
+code only stops working on another copy once that copy updates (see below), so keep the last day short; and uses aren't counted across copies (each code works once per
 copy, which is why it's tied to one install or one email). Only 100% codes are offered: a part-paid course would pay
 into the other copy's own Razorpay account.
+
+**Cancelling a code.** Press **Cancel** next to it in the list. This copy refuses it straight away. Other copies refuse
+it once they run an image that lists it: `./scripts/publish.sh` first runs `./scripts/cancelled-codes.sh`, which adds
+every code cancelled in your database to `backend/app/cancelled_codes.txt` (commit that file afterwards). The list
+shows whether a cancelled code is already in the image you're running. A course the code already opened stays open,
+and cancelling can't be undone (except by removing the line from that file before the next publish).
 
 ## 🏅 Sample certificates
 

@@ -43,6 +43,7 @@ VERSION = 1
 KIND_INSTALL, KIND_EMAIL = 1, 2
 EPOCH = date(2020, 1, 1)
 PUBLIC_KEY_FILE = Path(__file__).parent / "coupon_public_key.txt"
+CANCELLED_FILE = Path(__file__).parent / "cancelled_codes.txt"     # baked into the image: refused on every copy
 _BODY = struct.Struct(">B5sB6sH4s")        # 19 bytes
 SIG_LEN = 64
 LOCAL_PREFIX = "P-"                        # the local coupon a signed code becomes
@@ -234,8 +235,46 @@ def read(text: str) -> Code:
     return Code(_b32(cid), kind, bound, EPOCH + timedelta(days=days), tag)
 
 
+# ---------------------------------------------------------------- cancelled codes
+def parse_cancelled(text: str) -> set[str]:
+    """The code ids in a cancelled-codes file ("P-XXXXXXXX" per line; # starts a comment)."""
+    out = set()
+    for line in text.splitlines():
+        word = line.split("#", 1)[0].strip().upper()
+        if word.startswith(LOCAL_PREFIX):
+            word = word[len(LOCAL_PREFIX):]
+        if len(word) == 8 and word.isalnum():
+            out.add(word)
+    return out
+
+
+@lru_cache(maxsize=1)
+def cancelled_in_image() -> frozenset[str]:
+    try:
+        return frozenset(parse_cancelled(CANCELLED_FILE.read_text(encoding="utf-8")))
+    except OSError:
+        return frozenset()
+
+
+def is_cancelled(db: Session, code_id: str) -> bool:
+    """Cancelled in this image's list, or cancelled here (a code this copy made and an admin cancelled)."""
+    if code_id in cancelled_in_image():
+        return True
+    from .models import SignedCode
+    return db.scalar(select(SignedCode.id).where(SignedCode.code_id == code_id,
+                                                 SignedCode.cancelled_at.is_not(None))) is not None
+
+
+def cancelled_here(db: Session) -> list[str]:
+    """The codes this copy made that an admin cancelled, as P-XXXXXXXX (for the next image's cancelled_codes.txt)."""
+    from .models import SignedCode
+    return sorted(LOCAL_PREFIX + c for c in db.scalars(select(SignedCode.code_id).where(SignedCode.cancelled_at.is_not(None))))
+
+
 def check(db: Session, code: Code, email: str, topic_slug: str) -> str | None:
     """Raises CodeError if this learner can't use the code on this course; returns the code's course (None = all)."""
+    if is_cancelled(db, code.id):
+        raise CodeError("This code was cancelled by the person who made it.")
     if code.kind == KIND_INSTALL and code.bound != _install_bytes(install_id(db)):
         raise CodeError("This code was made for another copy of SkillForge (a different install ID).")
     if code.kind == KIND_EMAIL and code.bound != _email_bytes(email):

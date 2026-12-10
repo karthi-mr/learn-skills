@@ -2,8 +2,9 @@
 // copy of SkillForge (its own server and database) accepts. Each code is tied to that copy's install ID or to one
 // learner's email. The code itself isn't kept: copy it when it's made.
 import { useEffect, useState } from 'react'
-import { Check, Copy, Fingerprint, Loader2, Plus } from 'lucide-react'
+import { Ban, Check, Copy, Fingerprint, Loader2, Plus } from 'lucide-react'
 import { api } from '../api'
+import { confirmDialog } from './Dialog'
 
 const inDays = (n) => { const d = new Date(Date.now() + n * 864e5); return d.toISOString().slice(0, 10) }
 const EMPTY = { topic_slug: '', bound_kind: 'install', bound_to: '', last_day: inDays(14), note: '' }
@@ -37,6 +38,20 @@ export default function SignedCodesCard() {
       setInfo((i) => ({ ...i, codes: [r.record, ...(i?.codes || [])] }))
       setF({ ...EMPTY, last_day: f.last_day })
     } catch (err) { setMsg({ bad: true, text: err.message }) } finally { setBusy(false) }
+  }
+
+  const cancel = async (c) => {
+    const ok = await confirmDialog({
+      title: `Cancel ${c.name}?`,
+      message: 'This copy refuses it straight away. Other copies refuse it once they update to the next version you '
+        + 'publish (./scripts/publish.sh adds it to the image). A course it already opened stays open. This can\'t be undone.',
+      confirmLabel: 'Cancel the code', cancelLabel: 'Keep it', danger: true,
+    })
+    if (!ok) return
+    try {
+      const r = await api.adminCancelSignedCode(c.id)
+      setInfo((i) => ({ ...i, codes: i.codes.map((x) => (x.id === c.id ? r : x)) }))
+    } catch (err) { setMsg({ bad: true, text: err.message }) }
   }
 
   return (
@@ -83,7 +98,7 @@ export default function SignedCodesCard() {
               </label>
               <div className="acf-foot">
                 <button className="btn btn-primary" disabled={busy || !f.bound_to.trim()}><Plus size={15} /> Make code</button>
-                <span className="muted small">Unlocks one course for free, once. A sent code can't be taken back — keep the last day short.</span>
+                <span className="muted small">Unlocks one course for free, once. You can cancel it later, but other copies only refuse it once they update — keep the last day short.</span>
               </div>
             </form>
           )}
@@ -101,7 +116,7 @@ export default function SignedCodesCard() {
           {info.codes.length > 0 && (
             <div className="admin-table-wrap">
               <table className="insights-table">
-                <thead><tr><th>Name there</th><th>Course</th><th>For</th><th>Last day</th><th>Made by</th></tr></thead>
+                <thead><tr><th>Name there</th><th>Course</th><th>For</th><th>Last day</th><th>Made by</th><th aria-label="Status" /></tr></thead>
                 <tbody>{info.codes.map((c) => (
                   <tr key={c.id}>
                     <td><strong className="mono">{c.name}</strong>{c.note && <div className="muted small">{c.note}</div>}</td>
@@ -109,6 +124,16 @@ export default function SignedCodesCard() {
                     <td>{c.bound_kind === 'install' ? <>install <span className="mono">{c.bound_to}</span></> : c.bound_to}</td>
                     <td className="admin-nowrap">{fmtDay(c.last_day)}</td>
                     <td className="muted small">{c.created_by}</td>
+                    <td className="admin-nowrap">
+                      {!c.cancelled_at
+                        ? <button type="button" className="btn btn-ghost btn-sm" onClick={() => cancel(c)}><Ban size={14} /> Cancel</button>
+                        : (
+                          <span className="small" title={`Cancelled by ${c.cancelled_by}`}>
+                            <span className="signed-cancelled">Cancelled</span>
+                            <div className="muted small">{c.in_image ? 'In this image: copies refuse it once updated' : 'Publish a new version to block it on other copies'}</div>
+                          </span>
+                        )}
+                    </td>
                   </tr>
                 ))}</tbody>
               </table>

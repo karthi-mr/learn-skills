@@ -19,7 +19,7 @@ from ..content.loader import Module, Section, Topic, registry
 from ..db import get_db
 from ..flashcards import local_today
 from ..models import Certificate, Enrollment, QuizAttempt, TopicPin, TopicViewMode, User
-from ..progress import all_progress, enroll_user, quiz_passed, test_passed, topic_progress
+from ..progress import all_progress, enroll_user, load_activity, quiz_passed, test_passed, topic_progress
 from ..related import related_lessons
 from ..security import get_current_user
 
@@ -415,6 +415,11 @@ def _issue_certificate(db: Session, user: User, topic: Topic, progress: dict[str
         return existing
     if not exam["certificate_ready"]:
         return None
+    # only results earned on this server count: imported ones ("Import a data file") could say anything
+    progress = topic_progress(db, user, topic, load_activity(db, user, earned_here=True))
+    exam = progress["exam"]
+    if not exam["certificate_ready"]:
+        return None
     modules = [{
         "title": m["title"],
         "result": f'{m["project"]["best_score"]}/100 project' if m["project"] else f'{m["test"]["best_score"]}/{m["test"]["questions"]} test',
@@ -496,8 +501,13 @@ def claim_certificate(topic_slug: str, db: DB, user: CurrentUser) -> dict[str, A
     """Issue the certificate once it's earned — e.g. the exam was passed before a deferred project was finished."""
     topic = _topic(topic_slug)
     _require_enrolled(db, user, topic_slug)
-    cert = _issue_certificate(db, user, topic, topic_progress(db, user, topic))
+    progress = topic_progress(db, user, topic)
+    cert = _issue_certificate(db, user, topic, progress)
     if cert is None:
+        if progress["exam"]["certificate_ready"]:      # ready only thanks to results from "Import a data file"
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Results brought in with “Import a data file” open the "
+                                "lessons, but a certificate needs the module tests and projects passed on this site. "
+                                "Retake the ones you imported, then claim it again.")
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Complete every module and pass the final exam to earn this certificate.")
     return _certificate_out(cert)
 

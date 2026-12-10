@@ -44,8 +44,15 @@ def _database(db: Session) -> dict[str, Any]:
     return out
 
 
+LEGACY_BACKUP_DIR = "/backups"          # where docker-compose.yml mounted them before v1.0.138
+
+
 def _backups(folder: str) -> dict[str, Any]:
     path = Path(folder)
+    if (not folder or not path.is_dir()) and folder != LEGACY_BACKUP_DIR and Path(LEGACY_BACKUP_DIR).is_dir():
+        return {"ok": False, "files": 0, "detail": "The backups are mounted at /backups, where learner code can read "
+                "them. Update docker-compose.yml (from v1.0.138 it mounts them at /code/backups), then run "
+                "docker compose up -d."}
     if not folder or not path.is_dir():
         return {"ok": None, "detail": "The backups folder isn't visible to the server (BACKUP_DIR isn't mounted).", "files": 0}
     try:

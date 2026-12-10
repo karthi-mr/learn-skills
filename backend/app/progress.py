@@ -53,7 +53,10 @@ class Activity:
     prices: dict[str, Any] = field(default_factory=dict)             # topic → pricing.Price
 
 
-def load_activity(db: Session, user: User) -> Activity:
+def load_activity(db: Session, user: User, *, earned_here: bool = False) -> Activity:
+    """earned_here: leave out results brought in with "Import a data file" (for certificates)."""
+    quiz_only = (QuizAttempt.imported.is_(False),) if earned_here else ()
+    proj_only = (ProjectSubmission.imported.is_(False),) if earned_here else ()
     quiz_rows = db.execute(
         select(
             QuizAttempt.topic_slug,
@@ -63,12 +66,12 @@ def load_activity(db: Session, user: User) -> Activity:
             func.max(QuizAttempt.total),
             func.count(QuizAttempt.id),
         )
-        .where(QuizAttempt.user_id == user.id)
+        .where(QuizAttempt.user_id == user.id, *quiz_only)
         .group_by(QuizAttempt.topic_slug, QuizAttempt.module_slug, QuizAttempt.section_slug)
     ).all()
     proj_rows = db.execute(
         select(ProjectSubmission.topic_slug, ProjectSubmission.module_slug, func.max(ProjectSubmission.score), func.count(ProjectSubmission.id))
-        .where(ProjectSubmission.user_id == user.id)
+        .where(ProjectSubmission.user_id == user.id, *proj_only)
         .group_by(ProjectSubmission.topic_slug, ProjectSubmission.module_slug)
     ).all()
     skipped = db.execute(select(ProjectSkip.topic_slug, ProjectSkip.module_slug).where(ProjectSkip.user_id == user.id)).all()

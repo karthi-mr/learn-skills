@@ -67,6 +67,18 @@ if ((!local_only && !force && !dry_run)); then
   fi
 fi
 
+# ---- cancelled signed codes go into the image ----------------------------------------------
+# Codes cancelled under Admin → Overview → Codes for other copies are added to backend/app/cancelled_codes.txt, so
+# every copy that updates to this image refuses them.
+if ((!dry_run)); then
+  if ! ./scripts/cancelled-codes.sh; then
+    echo "  ⚠ Couldn't read the cancelled codes from your database; the image keeps the list it has." >&2
+  fi
+  if [[ -n "$(git status --porcelain -- backend/app/cancelled_codes.txt)" ]]; then
+    echo "  ⓘ backend/app/cancelled_codes.txt changed — commit it after publishing (git commit -am 'Cancelled codes')"
+  fi
+fi
+
 # ---- build & push -------------------------------------------------------------------------
 if ((local_only)); then target="this machine only"; else target="$PLATFORMS"; fi
 echo "Publishing SkillForge $version → $repo  (platforms: $target)"
