@@ -11,8 +11,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /code
 
 # Security updates for the base image + Linux tooling used by the Linux & Shell course
-# (lesson runner + script grading).
-RUN apt-get update \
+# (lesson runner + script grading). scripts/publish.sh passes today's date as SECURITY_UPDATES, so a published
+# image always gets the latest fixes instead of a cached layer from an older build.
+ARG SECURITY_UPDATES=
+RUN echo "security updates: ${SECURITY_UPDATES:-cached}" && apt-get update \
  && apt-get upgrade -y \
  && apt-get install -y --no-install-recommends tini iptables git nodejs npm procps shellcheck bc jq file tree zip unzip less psmisc iproute2 gawk curl rsync openssh-client bsdextrautils bzip2 xz-utils zstd shfmt \
  && rm -rf /var/lib/apt/lists/*

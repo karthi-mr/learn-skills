@@ -185,7 +185,9 @@ export default function SearchBox() {
                   {!h.unlocked && <Lock size={12} aria-label={h.enrolled === false ? 'not enrolled' : 'locked'} />} <Highlight text={h.section.title} terms={terms} />
                 </div>
                 <div className="ls-hit-where muted small">{h.topic.title} · Module {h.module.index}: {h.module.title}</div>
-                <div className="ls-hit-snippet small"><Highlight text={h.snippet} terms={terms} /></div>
+                {h.paywalled
+                  ? <div className="ls-hit-snippet small muted">Part of the full course — unlock it to read this lesson.</div>
+                  : <div className="ls-hit-snippet small"><Highlight text={h.snippet} terms={terms} /></div>}
               </Link>
             )
           })}

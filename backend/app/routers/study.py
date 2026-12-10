@@ -341,4 +341,11 @@ def search(db: DB, user: CurrentUser, q: str = Query("", max_length=100), topic:
             access[t]["enrolled"] = progress["enrolled"]
         hit["enrolled"] = access[t]["enrolled"]
         hit["unlocked"] = access[t].get((hit["module"]["slug"], hit["section"]["slug"]), False)
+        # a paid lesson's text stays behind the paywall: no snippet until the course is unlocked (many searches
+        # could otherwise piece a course together)
+        topic = registry.topic(t)
+        hit["paywalled"] = bool(topic and not pricing.is_preview_module(topic, hit["module"]["slug"])
+                                and not (activity.prices.get(t) or pricing.price_of(db, t)).free and t not in activity.unlocked)
+        if hit["paywalled"]:
+            hit["snippet"] = ""
     return {"query": q, "results": hits}

@@ -81,7 +81,9 @@ export default function SearchPage() {
                 <div className="grow">
                   <div className="muted small">{h.topic.title} · Module {h.module.index}: {h.module.title}</div>
                   <h3><Highlight text={h.section.title} terms={terms} /></h3>
-                  <p className="small"><Highlight text={h.snippet} terms={terms} /></p>
+                  {h.paywalled
+                    ? <p className="small muted">Part of the full course — unlock it to read this lesson.</p>
+                    : <p className="small"><Highlight text={h.snippet} terms={terms} /></p>}
                   {!h.unlocked && <span className="search-locked-note small">{h.enrolled === false ? 'Enroll in this course to open it' : 'Locked — opens the module preview'}</span>}
                 </div>
               </Link>

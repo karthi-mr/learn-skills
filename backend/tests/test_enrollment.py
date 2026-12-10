@@ -93,3 +93,20 @@ def test_flashcards_and_review_use_enrolled_courses_only(db, user):
     assert flashcards._passed_sections(db, user) == set()               # passed, but not enrolled
     enroll(t, db, user)
     assert (t, m, s) in flashcards._passed_sections(db, user)
+
+
+def test_search_hides_the_text_of_paid_lessons_until_the_course_is_unlocked(db, user):
+    """Snippets would let someone piece a paid course together search by search; module 1 is a free preview."""
+    from app import pricing
+    from app.routers.study import search
+    topic = registry.topic("python")
+    hits = search(db, user, q="decorator", topic="python", limit=40)["results"]
+    paid = [h for h in hits if h["module"]["slug"] != topic.modules[0].slug]
+    assert paid and all(h["paywalled"] and h["snippet"] == "" for h in paid)
+    assert all(h["section"]["title"] for h in paid)                    # still found, by title
+    free = search(db, user, q="variables", topic="python", limit=40)["results"]
+    assert any(not h["paywalled"] and h["snippet"] for h in free if h["module"]["slug"] == topic.modules[0].slug)
+    pricing.grant(db, user.id, "python", "coupon")
+    db.commit()
+    hits = search(db, user, q="decorator", topic="python", limit=40)["results"]
+    assert all(not h["paywalled"] and h["snippet"] for h in hits)

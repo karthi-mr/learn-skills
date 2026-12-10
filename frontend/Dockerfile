@@ -10,7 +10,9 @@ RUN npm run build
 # The current stable nginx on the slim Alpine variant (no curl, image libraries or other extras
 # that we don't use), with all Alpine security updates applied at build time.
 FROM nginx:stable-alpine-slim
-RUN apk upgrade --no-cache
+# scripts/publish.sh passes today's date, so a published image gets the latest security fixes (not a cached layer)
+ARG SECURITY_UPDATES=
+RUN echo "security updates: ${SECURITY_UPDATES:-cached}" && apk upgrade --no-cache
 # our own main config (after apk upgrade, which may swap in Alpine's) — it loads conf.d inside the http block
 COPY nginx-main.conf /etc/nginx/nginx.conf
 COPY nginx.conf /etc/nginx/conf.d/default.conf

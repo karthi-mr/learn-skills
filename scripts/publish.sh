@@ -83,7 +83,7 @@ fi
 if ((local_only)); then target="this machine only"; else target="$PLATFORMS"; fi
 echo "Publishing SkillForge $version → $repo  (platforms: $target)"
 for part in backend frontend; do
-  tags=(-t "$repo:$part-$version")
+  tags=(-t "$repo:$part-$version" --build-arg "SECURITY_UPDATES=$(date -u +%Y%m%d)")   # fresh OS security fixes
   ((latest)) && tags+=(-t "$repo:$part-latest")
   if ((local_only)); then
     run docker buildx build "${tags[@]}" --load "$part"
