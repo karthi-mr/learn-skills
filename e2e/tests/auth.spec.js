@@ -21,6 +21,7 @@ test('sign up, log out, log in, and an old token is swapped for the cookie', asy
     await page.getByPlaceholder('Ada Lovelace').fill('E2E Sign-up')
     await page.getByPlaceholder('you@example.com').fill(email)
     await page.getByPlaceholder('At least 8 characters').fill(password)
+    await page.getByRole('checkbox', { name: /18 or older/ }).check()
     await page.locator('form').getByRole('button', { name: 'Create account' }).click()
     await expect(page.getByRole('button', { name: 'Your account menu' })).toBeVisible()
     await expect(page).not.toHaveURL(/\/login/)
@@ -90,7 +91,7 @@ test('two-step sign-in is set up on the Account page and then asked for at login
   const email = `e2e-2fa-${Date.now()}-${randomUUID().slice(0, 6)}@example.com`
   const password = `E2e-${randomUUID()}`
   const api = await playwright.request.newContext({ baseURL })
-  const token = (await (await api.post('/api/auth/register', { data: { name: 'E2E Two-step', email, password } })).json()).access_token
+  const token = (await (await api.post('/api/auth/register', { data: { name: 'E2E Two-step', email, password, adult: true } })).json()).access_token
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
   const page = await context.newPage()
   const problems = []

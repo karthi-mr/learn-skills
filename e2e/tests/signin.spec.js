@@ -9,7 +9,7 @@ const test = base.extend({
     const request = await playwright.request.newContext({ baseURL })
     const password = `E2e-${randomUUID()}`
     const email = `e2e-signin-${Date.now()}-${randomUUID().slice(0, 6)}@example.com`
-    const res = await request.post('/api/auth/register', { data: { name: 'E2E Signin', email, password } })
+    const res = await request.post('/api/auth/register', { data: { name: 'E2E Signin', email, password, adult: true } })
     expect(res.status(), await res.text()).toBe(201)
     const owner = { email, password, token: (await res.json()).access_token }
     await use(owner)

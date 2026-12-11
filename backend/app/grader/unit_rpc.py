@@ -162,6 +162,21 @@ def _plain(values) -> bool:
         return False
 
 
+def _plain_tuples(values) -> bool:
+    """Only tuples of plain values — pairs, (l, r, v) triples, coordinates: a common argument shape, so it is copied
+    and compared whole (at C speed) instead of item by item. Tuples are immutable, so a shallow copy is a snapshot."""
+    if not values or set(map(type, values)) != {tuple}:
+        return False
+    return _plain(list(itertools.chain.from_iterable(values)))
+
+
+def _checked_tuples(values: list) -> map:
+    if (type(values) is not list or not set(map(type, values)) <= {list}
+            or not set(map(type, itertools.chain.from_iterable(values))) <= SCALARS):
+        raise ProtocolError("bad plain tuples")
+    return map(tuple, values)
+
+
 # --------------------------------------------------------------------------------------------- proxies
 
 def _req(proxy: Proxy, op: str, *args):
@@ -383,7 +398,7 @@ def _snapshot(probe: Ctx, c) -> object:
     t = type(c)
     if t.__name__ == "ndarray" and t.__module__ == "numpy":
         return (c.dtype.str, c.shape, c.tobytes()) if c.dtype.kind != "O" else json.dumps(probe.array(c), default=str)
-    if t in (list, set, collections.deque) and _plain(c):
+    if t in (list, set, collections.deque) and (_plain(c) or _plain_tuples(c)):
         return (t, list(c))
     if t is bytearray:
         return bytes(c)
@@ -572,10 +587,13 @@ class Ctx:
 
     def contents(self, x) -> dict:
         t = type(x)
-        if t is list:
-            return {"l": list(x), "p": 1} if _plain(x) else {"l": [self.enc(v) for v in x]}
-        if t is set:
-            return {"s": list(x), "p": 1} if _plain(x) else {"s": [self.enc(v) for v in x]}
+        if t is list or t is set:
+            tag = "l" if t is list else "s"
+            if _plain(x):
+                return {tag: list(x), "p": 1}
+            if _plain_tuples(x):                         # JSON writes each tuple as an array; "pt" makes them tuples again
+                return {tag: list(x), "pt": 1}
+            return {tag: [self.enc(v) for v in x]}
         if t is bytearray:
             return {"ba": base64.b64encode(bytes(x)).decode()}
         if t is collections.deque:
@@ -846,6 +864,9 @@ class Ctx:
                 dict.update(obj, zip(_checked(keys), _checked(values)))     # (Counter.update would count)
             else:
                 (obj.update if tag == "s" else obj.extend)(_checked(v[tag]))
+            return
+        if v.get("pt") and tag in ("l", "s"):
+            (obj.update if tag == "s" else obj.extend)(_checked_tuples(v[tag]))
             return
         if tag == "l":
             obj.extend(self.dec(x) for x in v["l"])

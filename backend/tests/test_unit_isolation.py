@@ -104,6 +104,47 @@ def test_arguments_changed_in_place_and_returned_are_the_tests_own():
     """)
 
 
+def test_lists_of_plain_tuples_cross_whole_and_fast():
+    # A list of (l, r, v) updates or (row, col) pairs is copied whole, not item by item: 200,000 of them used to take
+    # ~0.7 s to cross (more on a slow server), which failed correct solutions of the DSA speed checks.
+    _passes("""
+        def range_add(n, updates):
+            diff = [0] * (n + 1)
+            for l, r, v in updates:
+                diff[l] += v
+                diff[r + 1] -= v
+            out, running = [], 0
+            for i in range(n):
+                running += diff[i]
+                out.append(running)
+            return out
+        def kinds(pairs):
+            return [type(p).__name__ for p in pairs]
+        def add_pair(pairs):
+            pairs.append((9, 9))
+        def add_to_set(seen):
+            seen.add((5, 6))
+    """, """
+        from solution import range_add, kinds, add_pair, add_to_set
+        def test_big_input():
+            out = range_add(200_000, [(0, 199_999, 1)] * 200_000)
+            assert out[0] == 200_000 and out[-1] == 200_000
+        def test_tuples_stay_tuples_and_in_place_changes_come_back():
+            assert kinds([(1, 2), (3, 4)]) == ["tuple", "tuple"]
+            pairs = [(1, 2)]
+            add_pair(pairs)
+            assert pairs == [(1, 2), (9, 9)] and type(pairs[1]) is tuple
+            seen = {(1, 2)}
+            add_to_set(seen)
+            assert seen == {(1, 2), (5, 6)}
+    """)
+    # the fast path itself: plain tuples are sent whole; anything else (nested, mixed) item by item, as before
+    from app.grader import unit_rpc
+    ctx = unit_rpc.Ctx(None)
+    assert ctx.contents([(0, 9, 1)] * 3) == {"l": [(0, 9, 1)] * 3, "pt": 1}
+    assert "pt" not in ctx.contents([(1, [2])]) and "pt" not in ctx.contents([(1,), 2])
+
+
 def test_exceptions_keep_their_type():
     _passes("""
         import json

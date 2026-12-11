@@ -10,7 +10,7 @@ export const test = base.extend({
     const request = await playwright.request.newContext({ baseURL: workerInfo.project.use.baseURL })
     const password = `E2e-${randomUUID()}`
     const email = `e2e-${Date.now()}-${randomUUID().slice(0, 6)}@example.com`
-    const res = await request.post('/api/auth/register', { data: { name: 'E2E Learner', email, password } })
+    const res = await request.post('/api/auth/register', { data: { name: 'E2E Learner', email, password, adult: true } })
     expect(res.status(), await res.text()).toBe(201)
     const { access_token: token } = await res.json()
     const api = await playwright.request.newContext({ baseURL: workerInfo.project.use.baseURL, extraHTTPHeaders: { Authorization: `Bearer ${token}` } })
