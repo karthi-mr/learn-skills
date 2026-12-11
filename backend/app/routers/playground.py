@@ -7,7 +7,7 @@ from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
 from .. import explain as explainer
-from .. import metrics, react_preview, saved_notebooks, snippets, web_runner
+from .. import metrics, react_preview, redis_cli, saved_notebooks, snippets, web_runner
 from .. import shares as playground_shares
 from ..config import get_settings
 from ..grader import gitbox
@@ -79,6 +79,17 @@ class PythonRunIn(BaseModel):
 
 def _bad_file(e: ProjectFileError) -> HTTPException:
     return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e))
+
+
+class RedisRunIn(BaseModel):
+    code: str = Field(max_length=20_000)
+
+
+@router.post("/playground/redis")
+def redis_playground(body: RedisRunIn, user: CurrentUser) -> dict[str, Any]:
+    """The Redis Playground: Redis commands, one per line, run on a fresh in-memory server; replies like redis-cli."""
+    limiter.hit(f"run:{user.id}", RUNS_PER_MINUTE, 60, RUN_LIMIT_MESSAGE)
+    return redis_cli.run_commands(body.code)
 
 
 @router.post("/playground/python")

@@ -1,0 +1,789 @@
+slug: rate-limits-locks
+title: Rate Limiting & Distributed Locks
+subtitle: Protect your API and coordinate many servers
+icon: shield
+color: "#14b8a6"
+description: >
+  Two coordination problems every multi-server backend meets: limiting how often a client may call you, and making sure
+  only one worker does a job at a time. Learn fixed windows, sliding logs and token buckets, then locks with SET NX PX,
+  ownership tokens, safe release and their limits — and build an "API guard" module with all three limiters and a lock.
+outcomes:
+  - Implement fixed-window, sliding-log and token-bucket rate limiters in Redis
+  - Explain the trade-offs between rate-limiting algorithms
+  - Return useful rate-limit information to clients (remaining, retry-after)
+  - Acquire, extend and safely release a distributed lock with an ownership token
+  - Explain the limits of Redis locks and when you need fencing tokens
+
+sections:
+  - slug: fixed-window
+    title: Why Rate Limit & Fixed Windows
+    summary: Limits per user per minute with INCR + EXPIRE, and the boundary-burst problem.
+    minutes: 15
+    content: |
+      # Why rate limit & fixed windows 🚦
+
+      Rate limits protect your service from abuse, bugs (a client stuck in a retry loop) and noisy neighbours, and they
+      enforce plan quotas ("1,000 calls a day on the free plan"). Because every app server must share the count,
+      the counter lives in Redis.
+
+      ```definition
+      **Fixed window:** count requests in buckets of `window` seconds. The key contains the bucket number —
+      `rl:{user}:{now // window}` — `INCR` it on every request, set a TTL the first time, and reject once the count
+      passes the limit.
+      ```
+
+      ```python-run
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+
+      def allow(user, limit, window, now):
+          key = f"rl:fw:{user}:{int(now // window)}"
+          with r.pipeline() as pipe:                # INCR + EXPIRE in one transaction
+              pipe.incr(key)
+              pipe.expire(key, window, nx=True)     # only set the TTL if there isn't one yet
+              count, _ = pipe.execute()
+          return count <= limit, max(0, limit - count)
+
+      for t in [0, 1, 2, 3, 4, 59, 60, 61]:
+          print(t, allow("asha", 3, 60, t))
+      ```
+
+      | Pros | Cons |
+      |---|---|
+      | one key per user per window, O(1), tiny memory | **boundary burst**: 3 requests at second 59 and 3 at second 60 = 6 in two seconds |
+      | easy to explain ("100 per minute, resets on the minute") | the reset moment causes traffic spikes |
+
+      ## Telling the client
+
+      ```text
+      HTTP/1.1 429 Too Many Requests
+      Retry-After: 17
+      X-RateLimit-Limit: 100
+      X-RateLimit-Remaining: 0
+      ```
+
+      ```tip
+      Pass `now` into your limiter function instead of calling `time.time()` inside it. It makes the logic testable —
+      the tests in this module do exactly that.
+      ```
+
+      ```check
+      Q: With a fixed window of 100/minute, what's the worst burst a client can send in a 2-second span?
+      * About 200 — 100 at the end of one window and 100 at the start of the next
+      - 100
+      - 50
+      - Unlimited
+      > The boundary-burst problem.
+      ```
+
+      ```flashcards
+      Rate limiting :: Protects against abuse, bugs and noisy neighbours
+      Fixed window key :: rl:{user}:{now // window}
+      INCR + EXPIRE :: Count and auto-clean
+      Boundary burst :: Up to 2× the limit around a window edge
+      429 :: Too Many Requests, with Retry-After
+      ```
+    quiz:
+      - q: "Why keep rate-limit counters in Redis rather than in each app server?"
+        options: ["All servers must share the same count", "Redis is free", "Python can't count", "No reason"]
+        answer: 0
+        explain: "Shared state."
+      - q: "What does the fixed-window key include?"
+        options: ["The window number, now // window", "A random number", "The request body", "Nothing"]
+        answer: 0
+        explain: "New bucket each window."
+      - q: "Why set a TTL on the window key?"
+        options: ["Old windows clean themselves up", "To count faster", "It's required by INCR", "No reason"]
+        answer: 0
+        explain: "No leaks."
+      - q: "What's the boundary-burst problem?"
+        options: ["Up to 2× the limit across a window edge", "Counters overflow", "Keys never expire", "Redis blocks"]
+        answer: 0
+        explain: "Edge of two windows."
+      - q: "Which HTTP status means 'rate limited'?"
+        options: ["429", "404", "500", "301"]
+        answer: 0
+        explain: "Too Many Requests."
+      - q: "Which header tells the client when to retry?"
+        options: ["Retry-After", "Content-Type", "Location", "ETag"]
+        answer: 0
+        explain: "Seconds or a date."
+      - q: "Why pass `now` into the limiter?"
+        options: ["Makes the logic deterministic and testable", "It's faster", "Redis needs it", "No reason"]
+        answer: 0
+        explain: "Tests control time."
+      - q: "What's the memory cost of a fixed window per user?"
+        options: ["One small key per window", "One key per request", "Gigabytes", "None"]
+        answer: 0
+        explain: "Tiny."
+      - q: "What does `expire(key, 60, nx=True)` do?"
+        options: ["Sets a TTL only if the key has none", "Always resets the TTL", "Deletes the key", "Fails"]
+        answer: 0
+        explain: "Redis 7+ EXPIRE NX."
+      - q: "Which is a typical rate-limit purpose?"
+        options: ["Enforcing plan quotas", "Encrypting traffic", "Caching pages", "Compressing JSON"]
+        answer: 0
+        explain: "Free vs paid plans."
+
+  - slug: sliding-window
+    title: Sliding Windows
+    summary: A sorted-set log of request times for exact limits, and the cheaper sliding counter.
+    minutes: 16
+    content: |
+      # Sliding windows 📈
+
+      ```definition
+      **Sliding log:** keep a sorted set of request timestamps per user. On each request, remove entries older than
+      `now - window`, count what's left, and add the new request only if the count is under the limit. The limit holds
+      for **any** `window`-second span — no boundary burst.
+      ```
+
+      ```python-run
+      import uuid
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+
+      def allow(user, limit, window, now):
+          key = f"rl:sl:{user}"
+          with r.pipeline() as pipe:
+              pipe.zremrangebyscore(key, "-inf", now - window)   # drop old requests
+              pipe.zcard(key)
+              _, count = pipe.execute()
+          if count >= limit:
+              return False, 0
+          with r.pipeline() as pipe:
+              pipe.zadd(key, {f"{now}-{uuid.uuid4().hex[:8]}": now})   # unique member per request
+              pipe.expire(key, window)
+              pipe.execute()
+          return True, limit - count - 1
+
+      for t in [0, 10, 20, 30, 59, 61, 70]:
+          print(t, allow("asha", 3, 60, t))
+      ```
+
+      ```warning
+      Members of a sorted set are unique: if two requests arrive in the same millisecond and you use the timestamp
+      alone as the member, the second **overwrites** the first. Add a random suffix.
+      ```
+
+      ## Sliding counter — the cheap approximation
+
+      Keep fixed-window counts for the current and previous window and weight the previous one by how much of it still
+      overlaps: `estimate = current + previous × (1 − elapsed_fraction)`. Two integers per user instead of one entry per
+      request — good enough for most APIs.
+
+      | Algorithm | Accuracy | Memory per user | Notes |
+      |---|---|---|---|
+      | fixed window | boundary bursts | 1 counter | simplest |
+      | sliding log | exact | 1 entry per request in the window | big limits cost memory |
+      | sliding counter | close approximation | 2 counters | popular compromise |
+      | token bucket | allows controlled bursts | 2 fields | next section |
+
+      ```check
+      Q: A paid API allows 10,000 requests per hour per key. Why might you avoid a sliding log?
+      * It stores up to 10,000 timestamps per key — a sliding counter or token bucket is far cheaper
+      - It's inaccurate
+      - It can't expire
+      - It needs Lua
+      > Memory grows with the limit.
+      ```
+
+      ```flashcards
+      Sliding log :: Sorted set of request timestamps
+      ZREMRANGEBYSCORE :: Drop requests older than the window
+      ZCARD :: Requests in the window
+      Unique members :: Timestamp + random suffix
+      Sliding counter :: current + previous × overlap
+      ```
+    quiz:
+      - q: "Which structure stores a sliding log?"
+        options: ["Sorted set with timestamps as scores", "A string", "A list of users", "A hash of IPs"]
+        answer: 0
+        explain: "Range-delete by time."
+      - q: "What removes requests older than the window?"
+        options: ["ZREMRANGEBYSCORE key -inf now-window", "ZADD", "DEL", "ZCARD"]
+        answer: 0
+        explain: "Score range."
+      - q: "Why add a random suffix to each member?"
+        options: ["Same-timestamp requests would overwrite each other", "To encrypt it", "To sort faster", "No reason"]
+        answer: 0
+        explain: "Members are unique."
+      - q: "What's the sliding log's big advantage?"
+        options: ["The limit holds for any window-sized span", "It uses the least memory", "No Redis needed", "It's approximate"]
+        answer: 0
+        explain: "Exact."
+      - q: "What's its main cost?"
+        options: ["Memory grows with the number of requests", "It's inaccurate", "It never expires", "It's slow to read"]
+        answer: 0
+        explain: "One entry per request."
+      - q: "How does the sliding counter estimate the rate?"
+        options: ["current + previous × remaining overlap", "Only the current window", "Random sampling", "Average of all time"]
+        answer: 0
+        explain: "Weighted."
+      - q: "Should rejected requests be added to the log?"
+        options: ["Usually no — only accepted requests count", "Always", "Twice", "Only on Mondays"]
+        answer: 0
+        explain: "Otherwise a flood locks itself out forever."
+      - q: "Why set a TTL on the log key?"
+        options: ["Idle users' logs disappear", "To speed up ZADD", "Redis requires it", "No reason"]
+        answer: 0
+        explain: "Clean-up."
+      - q: "Which algorithm stores 2 counters per user?"
+        options: ["Sliding counter", "Sliding log", "None", "All"]
+        answer: 0
+        explain: "Cheap."
+      - q: "What does ZCARD return?"
+        options: ["Number of members", "The highest score", "The TTL", "The first member"]
+        answer: 0
+        explain: "Count."
+
+  - slug: token-bucket
+    title: Token Buckets
+    summary: Refilling tokens over time — steady rates with allowed bursts.
+    minutes: 15
+    content: |
+      # Token buckets 🪣
+
+      ```definition
+      A **token bucket** holds up to `capacity` tokens and refills at `rate` tokens per second. Each request spends a
+      token (or `cost` tokens); with none left it's rejected. Clients can **burst** up to the capacity, then are held
+      to the steady rate.
+      ```
+
+      Only two numbers are stored per client: the tokens left and when you last updated them. Refill is computed on
+      demand: `tokens = min(capacity, tokens + (now − last) × rate)`.
+
+      ```python-run
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+
+      def take(user, capacity, rate, now, cost=1):
+          key = f"rl:tb:{user}"
+          state = r.hgetall(key)
+          tokens = float(state["tokens"]) if state else float(capacity)
+          last = float(state["ts"]) if state else now
+          tokens = min(capacity, tokens + (now - last) * rate)
+          allowed = tokens >= cost
+          if allowed:
+              tokens -= cost
+          r.hset(key, mapping={"tokens": tokens, "ts": now})
+          return allowed, int(tokens)
+
+      for t in [0, 0, 0, 0, 0.5, 1, 1, 5]:
+          print(t, take("asha", capacity=3, rate=1, now=t))
+      ```
+
+      ```warning
+      Read-compute-write like this is a **race** when two requests for the same client hit different servers at once.
+      In production, wrap it in WATCH/MULTI (Module 4) or a Lua script.
+      ```
+
+      | Choose | When |
+      |---|---|
+      | token bucket | APIs where short bursts are fine (page loads fire 10 requests at once) |
+      | sliding log/counter | strict "no more than N in any window" |
+      | `cost` > 1 | expensive endpoints use more tokens (search = 5, read = 1) |
+
+      ```check
+      Q: capacity = 10, rate = 1/s. A client is idle for a minute, then sends 15 requests instantly. How many pass?
+      * 10 — the bucket refills only up to capacity
+      - 15
+      - 60
+      - 1
+      > Bursts are capped by capacity.
+      ```
+
+      ```flashcards
+      Token bucket :: Capacity + refill rate
+      Refill :: min(capacity, tokens + elapsed × rate)
+      Burst :: Up to capacity at once
+      Cost :: Expensive calls spend more tokens
+      Atomic in production :: WATCH/MULTI or Lua
+      ```
+    quiz:
+      - q: "What does a token bucket store per client?"
+        options: ["Tokens left and the last update time", "Every request time", "Only a counter", "Nothing"]
+        answer: 0
+        explain: "Two fields."
+      - q: "How are tokens refilled?"
+        options: ["Computed from elapsed time when a request arrives", "By a cron job", "Never", "Randomly"]
+        answer: 0
+        explain: "Lazy refill."
+      - q: "What caps a burst?"
+        options: ["The capacity", "The rate", "The TTL", "Nothing"]
+        answer: 0
+        explain: "Bucket size."
+      - q: "capacity 10, rate 1/s, idle 1 minute, 15 instant requests — how many pass?"
+        options: ["10", "15", "60", "1"]
+        answer: 0
+        explain: "Capped."
+      - q: "What does `cost` let you do?"
+        options: ["Charge expensive endpoints more tokens", "Bill users", "Change the TTL", "Nothing"]
+        answer: 0
+        explain: "Weighted requests."
+      - q: "Why is plain read-compute-write risky?"
+        options: ["Concurrent requests can both spend the same token", "It's slow", "It loses the key", "It isn't"]
+        answer: 0
+        explain: "Make it atomic."
+      - q: "When is a token bucket a good fit?"
+        options: ["When short bursts are acceptable", "When no bursts are allowed at all", "Never", "Only for logins"]
+        answer: 0
+        explain: "Page loads, batch calls."
+      - q: "A new client's bucket starts…"
+        options: ["Full (capacity tokens)", "Empty", "Half full", "Negative"]
+        answer: 0
+        explain: "Usually full."
+      - q: "Which Redis type fits the state?"
+        options: ["Hash with tokens and ts", "Sorted set", "List", "Set"]
+        answer: 0
+        explain: "Two fields."
+      - q: "Steady-state throughput of a bucket equals…"
+        options: ["The refill rate", "The capacity", "Infinity", "Zero"]
+        answer: 0
+        explain: "After the burst."
+
+  - slug: locks
+    title: Distributed Locks
+    summary: SET NX PX with an ownership token, safe release and extension, and the limits of Redis locks.
+    minutes: 18
+    content: |
+      # Distributed locks 🔒
+
+      Five workers run the same nightly job; only one should send the invoices. A **lock** in Redis coordinates them.
+
+      ```steps
+      ## Acquire with a unique token and a timeout
+      `SET lock:invoices <random-token> NX PX 30000` — succeeds for exactly one worker; the timeout frees the lock if
+      that worker crashes.
+      ## Do the work
+      Keep it shorter than the timeout, or extend the lock while working.
+      ## Release only if you still own it
+      Delete the key **only if its value is still your token** — atomically (Lua, or WATCH + MULTI).
+      ```
+
+      ```python-run
+      import uuid
+      import fakeredis
+      from redis.exceptions import WatchError
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+
+      def acquire(name, ttl_ms):
+          token = uuid.uuid4().hex
+          return token if r.set(f"lock:{name}", token, nx=True, px=ttl_ms) else None
+
+      def release(name, token):
+          key = f"lock:{name}"
+          with r.pipeline() as pipe:
+              try:
+                  pipe.watch(key)
+                  if pipe.get(key) != token:
+                      pipe.unwatch()
+                      return False                 # expired or someone else's — don't touch it
+                  pipe.multi()
+                  pipe.delete(key)
+                  pipe.execute()
+                  return True
+              except WatchError:
+                  return False
+
+      a = acquire("invoices", 30_000)
+      b = acquire("invoices", 30_000)
+      print("worker A got", bool(a), "| worker B got", bool(b))
+      print("B releases A's lock?", release("invoices", "not-the-token"))
+      print("A releases:", release("invoices", a), "| now free:", r.get("lock:invoices") is None)
+      ```
+
+      ```warning
+      Never release a lock with a plain `DEL`. If your work overran the timeout, the lock expired and **another worker
+      now holds it** — your `DEL` would delete *their* lock and let a third worker in.
+      ```
+
+      ## How safe are Redis locks?
+
+      ```recognize
+      A single-instance Redis lock is great for **efficiency** (avoid doing the same work twice). For **correctness**
+      (two holders would corrupt data), remember that a paused process (GC, VM freeze) can outlive its lock. Protect the
+      resource itself with a **fencing token** — an increasing number (`INCR`) handed out with the lock, which the
+      resource checks and rejects if it's older than one it has already seen. Algorithms like Redlock spread a lock
+      over several Redis nodes, but they still don't replace fencing.
+      ```
+
+      ```check
+      Q: Worker A's lock (PX 10000) expires while A is still working; worker B acquires it. A finishes and runs DEL. What happens?
+      * A deletes B's lock — so release must check the token first
+      - Nothing; Redis refuses the DEL
+      - B's work is rolled back
+      - A's DEL waits for B
+      > Always check ownership on release.
+      ```
+
+      ```flashcards
+      Acquire :: SET lock:name token NX PX ttl
+      Token :: Random value proving ownership
+      Timeout :: Frees the lock if the holder crashes
+      Safe release :: Delete only if the value is still your token
+      Extend :: PEXPIRE only if you still own it
+      Fencing token :: Increasing number the resource checks
+      ```
+    quiz:
+      - q: "Which command acquires a lock?"
+        options: ["SET lock:name token NX PX 30000", "GET lock:name", "INCR lock:name", "LPUSH lock:name"]
+        answer: 0
+        explain: "Only one SET NX wins."
+      - q: "Why give the lock a timeout?"
+        options: ["So it frees itself if the holder crashes", "To make it faster", "Redis requires it", "No reason"]
+        answer: 0
+        explain: "No dead locks forever."
+      - q: "Why store a random token as the value?"
+        options: ["To prove ownership on release", "To encrypt the key", "To count holders", "No reason"]
+        answer: 0
+        explain: "Only the owner may release."
+      - q: "Why is a plain DEL unsafe for release?"
+        options: ["It may delete a lock someone else now holds", "It's slow", "It fails on locks", "It isn't"]
+        answer: 0
+        explain: "After expiry."
+      - q: "How do you release atomically without Lua?"
+        options: ["WATCH the key, check the token, MULTI DEL EXEC", "GET then DEL separately", "EXPIRE 0", "FLUSHALL"]
+        answer: 0
+        explain: "Check-and-delete."
+      - q: "How do you extend a lock you still own?"
+        options: ["PEXPIRE only after checking the token", "SET again without NX", "INCR it", "You can't"]
+        answer: 0
+        explain: "Ownership check again."
+      - q: "What is a fencing token?"
+        options: ["An increasing number the protected resource checks", "The lock's TTL", "A password", "A Redis module"]
+        answer: 0
+        explain: "Rejects stale holders."
+      - q: "A single-instance Redis lock is ideal for…"
+        options: ["Efficiency — avoiding duplicate work", "Bank-grade correctness alone", "Encryption", "Nothing"]
+        answer: 0
+        explain: "Add fencing for correctness."
+      - q: "What can make a process outlive its lock?"
+        options: ["A long GC pause or VM freeze", "Fast networks", "Short keys", "Using Python"]
+        answer: 0
+        explain: "Process pauses."
+      - q: "What does `r.set(k, v, nx=True, px=100)` return when the key exists?"
+        options: ["None", "True", "The old value", "An error"]
+        answer: 0
+        explain: "Not acquired."
+
+project:
+  title: API Guard
+  summary: Build the guard module an API gateway uses on every request — three interchangeable rate limiters (fixed window, sliding log, token bucket) with exact key and TTL rules, and a distributed lock with ownership tokens, safe release, extension and a run-exclusively helper.
+  deliverable: Submit `guard.py` (keep `conn.py` as given) from the editor or upload both.
+  entrypoint: guard.py
+  pass_mark: 70
+  starter_files:
+    conn.py: |
+      """Gives every module the same Redis client. DO NOT RENAME — the tests use get_client() too.
+
+      The course runs on fakeredis (Redis in memory). To use a real server instead:
+          import redis
+          def get_client():
+              return redis.Redis(host="localhost", port=6379, decode_responses=True)
+      """
+      import fakeredis
+
+      _server = fakeredis.FakeServer()
+
+
+      def get_client():
+          return fakeredis.FakeRedis(server=_server, decode_responses=True)
+    guard.py: |
+      """API guard: rate limiters and a distributed lock — see the brief for the exact keys and rules.
+
+      Every limiter takes `now` (seconds, a float) instead of reading the clock, so it can be tested.
+      """
+      import math
+      import time
+      import uuid
+
+      from redis.exceptions import WatchError
+
+      from conn import get_client
+
+      r = get_client()
+
+
+      def fixed_window(user: str, limit: int, window: int, now: float) -> tuple[bool, int]:
+          raise NotImplementedError
+
+
+      def sliding_log(user: str, limit: int, window: int, now: float) -> tuple[bool, int]:
+          raise NotImplementedError
+
+
+      def token_bucket(user: str, capacity: int, rate: float, now: float, cost: int = 1) -> tuple[bool, int]:
+          raise NotImplementedError
+
+
+      def acquire_lock(name: str, ttl_ms: int) -> str | None:
+          raise NotImplementedError
+
+
+      def release_lock(name: str, token: str) -> bool:
+          raise NotImplementedError
+
+
+      def extend_lock(name: str, token: str, ttl_ms: int) -> bool:
+          raise NotImplementedError
+
+
+      def run_exclusive(name: str, fn, ttl_ms: int = 5000, wait_s: float = 1.0):
+          raise NotImplementedError
+  brief: |
+    ## 🛡️ The mission
+
+    Your API gateway calls this module on every request. Build three rate limiters and a lock. Each limiter returns
+    **`(allowed, remaining)`** — whether this request may go ahead, and how many more requests (or whole tokens) are left
+    right now. Limiters take **`now`** as an argument (seconds); never read the clock inside them. The hidden tests call
+    them with chosen times and inspect the keys.
+
+    ## 1. `fixed_window(user, limit, window, now)`
+    - Key **`rl:fw:{user}:{int(now // window)}`**. `INCR` it; when the key is new, set its TTL to `window` seconds.
+    - Allowed while the count is **≤ `limit`**; `remaining = max(0, limit − count)`.
+    - Rejected requests still increment the counter (that's how fixed windows work).
+
+    ## 2. `sliding_log(user, limit, window, now)`
+    - Sorted set **`rl:sl:{user}`**, scores = request times.
+    - Remove entries with score **≤ `now − window`**, then count the rest.
+    - If the count is **< `limit`**: add this request (score `now`, a **unique** member — two requests at the same `now`
+      must both be stored), set the key's TTL to `window`, return `(True, limit − count − 1)`.
+    - Otherwise return `(False, 0)` and **don't** record the request.
+
+    ## 3. `token_bucket(user, capacity, rate, now, cost=1)`
+    - Hash **`rl:tb:{user}`** with fields `tokens` (a float) and `ts` (the `now` of the last update). A new user starts
+      with `capacity` tokens.
+    - Refill: `tokens = min(capacity, tokens + (now − ts) × rate)`. If `tokens ≥ cost`, spend `cost` and allow.
+    - Always save the new `tokens` and `ts = now`, and set the key's TTL to **`math.ceil(capacity / rate)`** seconds (an
+      idle bucket is full again by then, so it may as well disappear).
+    - Return `(allowed, math.floor(tokens))` using the tokens left **after** this request.
+    - Make the read-compute-write **atomic with WATCH/MULTI** (retry on `WatchError`).
+
+    ## 4. The lock — key **`lock:{name}`**
+    - **`acquire_lock(name, ttl_ms)`** — `SET` with `NX` and `PX ttl_ms`, value = a new random token
+      (`uuid.uuid4().hex`). Return the token, or `None` if the lock is held.
+    - **`release_lock(name, token)`** — delete the key **only if its value equals `token`**, atomically (WATCH + MULTI).
+      Return `True` if you deleted it, `False` otherwise (wrong token, expired, missing).
+    - **`extend_lock(name, token, ttl_ms)`** — if you still own it, set its expiry to `ttl_ms` (`PEXPIRE`) and return
+      `True`; otherwise `False` (and change nothing).
+    - **`run_exclusive(name, fn, ttl_ms=5000, wait_s=1.0)`** — try to acquire; if it's held, retry every 50 ms until
+      `wait_s` seconds have passed, then raise **`TimeoutError`**. Once acquired, call `fn()` and return its result,
+      **always releasing the lock** afterwards — even if `fn` raises (let the exception propagate).
+
+    ## 🧪 Example
+    ```python
+    [fixed_window("asha", 3, 60, t)[0] for t in (0, 1, 2, 3, 60)]   # [True, True, True, False, True]
+    sliding_log("ben", 2, 10, 0); sliding_log("ben", 2, 10, 5)       # (True, 1), (True, 0)
+    sliding_log("ben", 2, 10, 9)                                     # (False, 0)
+    sliding_log("ben", 2, 10, 10.5)                                  # (True, 0) — the request at 0 left the window
+    token_bucket("chen", 3, 1, 0)                                    # (True, 2)
+    token = acquire_lock("invoices", 30_000)                         # 'a3f…'
+    acquire_lock("invoices", 30_000)                                 # None
+    release_lock("invoices", "wrong")                                # False
+    ```
+
+    ## 🏁 How you are graded
+    Hidden tests for each limiter at chosen times (including keys and TTLs) and for every lock rule (90 points), plus a
+    style check that you use `nx=True` with `px=`, `zremrangebyscore`, `watch` and never read the clock in a limiter
+    with `time.time()` (10 points). You pass with **70/100**.
+  criteria:
+    - id: fixed
+      title: "fixed_window() counts per window with a TTL"
+      type: unit
+      category: Fixed window
+      points: 15
+      tests: |
+        from conn import get_client
+        import guard
+
+        def setup_function():
+            get_client().flushall()
+
+        def test_window():
+            r = get_client()
+            got = [guard.fixed_window("asha", 3, 60, t) for t in (0, 1, 2, 3, 59.9)]
+            assert got == [(True, 2), (True, 1), (True, 0), (False, 0), (False, 0)]
+            assert r.get("rl:fw:asha:0") == "5"
+            assert 55 <= r.ttl("rl:fw:asha:0") <= 60
+            assert guard.fixed_window("asha", 3, 60, 60) == (True, 2)
+            assert r.exists("rl:fw:asha:1") == 1
+
+        def test_users_are_separate():
+            guard.fixed_window("a", 1, 10, 0)
+            assert guard.fixed_window("a", 1, 10, 1) == (False, 0)
+            assert guard.fixed_window("b", 1, 10, 1) == (True, 0)
+
+        def test_ttl_set_once():
+            r = get_client()
+            guard.fixed_window("c", 100, 60, 0)
+            r.expire("rl:fw:c:0", 5)
+            guard.fixed_window("c", 100, 60, 1)
+            assert r.ttl("rl:fw:c:0") <= 5
+    - id: sliding
+      title: "sliding_log() enforces any-window limits with a sorted set"
+      type: unit
+      category: Sliding log
+      points: 20
+      tests: |
+        from conn import get_client
+        import guard
+
+        def setup_function():
+            get_client().flushall()
+
+        def test_example():
+            r = get_client()
+            assert guard.sliding_log("ben", 2, 10, 0) == (True, 1)
+            assert guard.sliding_log("ben", 2, 10, 5) == (True, 0)
+            assert guard.sliding_log("ben", 2, 10, 9) == (False, 0)
+            assert r.zcard("rl:sl:ben") == 2               # rejected request not stored
+            assert guard.sliding_log("ben", 2, 10, 10.5) == (True, 0)
+            assert sorted(r.zrange("rl:sl:ben", 0, -1, withscores=True), key=lambda x: x[1])[0][1] == 5
+            assert 5 <= r.ttl("rl:sl:ben") <= 10
+
+        def test_same_instant():
+            r = get_client()
+            for _ in range(3):
+                assert guard.sliding_log("eve", 5, 60, 100.0)[0] is True
+            assert r.zcard("rl:sl:eve") == 3
+
+        def test_no_boundary_burst():
+            got = [guard.sliding_log("dan", 3, 60, t)[0] for t in (58, 59, 59.5, 60, 61, 118, 119)]
+            assert got == [True, True, True, False, False, True, True]
+    - id: bucket
+      title: "token_bucket() refills, caps bursts, charges cost and expires idle buckets"
+      type: unit
+      category: Token bucket
+      points: 20
+      tests: |
+        from conn import get_client
+        import guard
+
+        def setup_function():
+            get_client().flushall()
+
+        def test_burst_and_refill():
+            r = get_client()
+            got = [guard.token_bucket("chen", 3, 1, t) for t in (0, 0, 0, 0, 0.5, 1, 1)]
+            assert got == [(True, 2), (True, 1), (True, 0), (False, 0), (False, 0), (True, 0), (False, 0)]
+            assert r.type("rl:tb:chen") == "hash"
+            assert float(r.hget("rl:tb:chen", "ts")) == 1
+            assert 2 <= r.ttl("rl:tb:chen") <= 3
+
+        def test_capped_refill():
+            guard.token_bucket("dev", 5, 2, 0)
+            assert guard.token_bucket("dev", 5, 2, 1000) == (True, 4)
+
+        def test_cost():
+            assert guard.token_bucket("eve", 10, 1, 0, cost=4) == (True, 6)
+            assert guard.token_bucket("eve", 10, 1, 0, cost=7) == (False, 6)
+            assert guard.token_bucket("eve", 10, 1, 1, cost=7) == (True, 0)
+
+        def test_ttl_rounds_up():
+            r = get_client()
+            guard.token_bucket("fay", 10, 3, 0)
+            assert 3 <= r.ttl("rl:tb:fay") <= 4
+    - id: lock
+      title: "acquire/release/extend respect ownership tokens"
+      type: unit
+      category: Locks
+      points: 20
+      tests: |
+        from conn import get_client
+        import guard
+
+        def setup_function():
+            get_client().flushall()
+
+        def test_acquire():
+            r = get_client()
+            token = guard.acquire_lock("invoices", 30_000)
+            assert isinstance(token, str) and len(token) >= 16
+            assert r.get("lock:invoices") == token
+            assert 29_000 <= r.pttl("lock:invoices") <= 30_000
+            assert guard.acquire_lock("invoices", 30_000) is None
+            other = guard.acquire_lock("reports", 1000)
+            assert other and other != token
+
+        def test_release():
+            r = get_client()
+            token = guard.acquire_lock("job", 30_000)
+            assert guard.release_lock("job", "wrong") is False
+            assert r.get("lock:job") == token
+            assert guard.release_lock("job", token) is True
+            assert r.exists("lock:job") == 0
+            assert guard.release_lock("job", token) is False
+
+        def test_release_after_someone_else_took_it():
+            r = get_client()
+            mine = guard.acquire_lock("job", 30_000)
+            r.set("lock:job", "someone-else", px=30_000)          # pretend mine expired and another worker took it
+            assert guard.release_lock("job", mine) is False
+            assert r.get("lock:job") == "someone-else"
+
+        def test_extend():
+            r = get_client()
+            token = guard.acquire_lock("job", 1_000)
+            assert guard.extend_lock("job", token, 60_000) is True
+            assert r.pttl("lock:job") > 50_000
+            assert guard.extend_lock("job", "wrong", 120_000) is False
+            assert r.pttl("lock:job") <= 60_000
+            assert guard.extend_lock("missing", token, 1000) is False
+    - id: exclusive
+      title: "run_exclusive() waits, times out, and always releases"
+      type: unit
+      category: Locks
+      points: 15
+      tests: |
+        import time
+        import pytest
+        from conn import get_client
+        import guard
+
+        def setup_function():
+            get_client().flushall()
+
+        def test_runs_and_releases():
+            r = get_client()
+            seen = []
+            def work():
+                seen.append(r.get("lock:report"))
+                return 42
+            assert guard.run_exclusive("report", work) == 42
+            assert seen[0] is not None
+            assert r.exists("lock:report") == 0
+
+        def test_releases_on_error():
+            r = get_client()
+            def boom():
+                raise ZeroDivisionError("bad")
+            with pytest.raises(ZeroDivisionError):
+                guard.run_exclusive("report", boom)
+            assert r.exists("lock:report") == 0
+
+        def test_times_out():
+            r = get_client()
+            r.set("lock:report", "other", px=60_000)
+            start = time.perf_counter()
+            with pytest.raises(TimeoutError):
+                guard.run_exclusive("report", lambda: 1, wait_s=0.4)
+            assert 0.35 <= time.perf_counter() - start < 2
+            assert r.get("lock:report") == "other"
+
+        def test_waits_for_short_lock():
+            r = get_client()
+            r.set("lock:report", "other", px=200)
+            assert guard.run_exclusive("report", lambda: "done", wait_s=1.0) == "done"
+    - id: style
+      title: "Uses SET NX PX, ZREMRANGEBYSCORE and WATCH; limiters don't read the clock"
+      type: static
+      category: Style
+      points: 10
+      file: guard.py
+      patterns: ['nx\s*=\s*True', 'px\s*=', '\.zremrangebyscore\(', '\.watch\(']
+      not_patterns: ['time\.time\(\)']

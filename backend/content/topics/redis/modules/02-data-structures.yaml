@@ -1,0 +1,717 @@
+slug: data-structures
+title: Core Data Structures
+subtitle: Lists, hashes, sets and sorted sets — and when to reach for each
+icon: layers
+color: "#f97316"
+description: >
+  Redis is a data structure server: choosing the right structure turns hard problems into single commands. Learn lists
+  for ordered sequences and capped feeds, hashes for objects, sets for membership and set maths, and sorted sets for
+  rankings and time-ordered data — then build a multi-board game leaderboard that uses all four.
+outcomes:
+  - Use lists as stacks, queues and capped "latest N" feeds
+  - Store objects as hashes and update single fields atomically
+  - Use sets for unique membership, tags and intersections
+  - Build rankings with sorted sets — scores, ranks and ranges
+  - Pick the right structure for a requirement and name its keys well
+
+sections:
+  - slug: lists
+    title: Lists
+    summary: Ordered sequences — push and pop at both ends, ranges, and capped "latest N" lists with LTRIM.
+    minutes: 15
+    content: |
+      # Lists 📜
+
+      A Redis **list** is an ordered sequence of strings (a linked list of compact blocks). Adding or removing at
+      either end is **O(1)**; reaching into the middle is O(n).
+
+      | Command | redis-py | Meaning |
+      |---|---|---|
+      | `LPUSH k a b` | `r.lpush(k, "a", "b")` | add to the **left** (head) — `b` ends up first |
+      | `RPUSH k a` | `r.rpush(k, "a")` | add to the **right** (tail) |
+      | `LPOP` / `RPOP` | `r.lpop(k)` | remove and return from an end (`None` if empty) |
+      | `LRANGE k 0 -1` | `r.lrange(k, 0, -1)` | read a range — negative indexes count from the end |
+      | `LTRIM k 0 9` | `r.ltrim(k, 0, 9)` | keep only indexes 0–9 |
+      | `LLEN k` | `r.llen(k)` | length |
+      | `LINDEX` / `LSET` / `LREM` | | read, overwrite, remove by value |
+
+      ```recognize
+      **LPUSH + LRANGE** = newest-first feed · **LPUSH + LTRIM 0 N-1** = capped list of the latest N · **RPUSH +
+      LPOP** = FIFO queue · **LPUSH + LPOP** = stack.
+      ```
+
+      ```python-run
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+
+      # Last 5 searches per user, newest first
+      for term in ["redis", "python", "fastapi", "docker", "sql", "kafka", "rust"]:
+          r.lpush("user:42:searches", term)
+          r.ltrim("user:42:searches", 0, 4)            # cap at 5
+      print(r.lrange("user:42:searches", 0, -1))
+
+      # FIFO queue
+      r.rpush("jobs", "email:1", "email:2", "email:3")
+      print(r.lpop("jobs"), r.lpop("jobs"), r.llen("jobs"))
+      ```
+
+      ```warning
+      An empty list **doesn't exist** — Redis deletes a key when its list, hash, set or sorted set becomes empty.
+      `LLEN` on it returns 0 and `TYPE` returns `none`.
+      ```
+
+      ```check
+      Q: You want each user's 20 most recent notifications, newest first. Which pattern?
+      * LPUSH the new one, then LTRIM to 0..19
+      - RPUSH, then LRANGE 0 -1 and reverse in Python
+      - SET with a JSON array
+      - A sorted set by random score
+      > Push to the head and trim — O(1) per notification.
+      ```
+
+      ```flashcards
+      LPUSH / RPUSH :: Add to head / tail
+      LPOP / RPOP :: Remove from head / tail
+      LRANGE k 0 -1 :: The whole list
+      LTRIM k 0 N-1 :: Keep only the first N
+      Capped feed :: LPUSH + LTRIM
+      Empty list :: The key disappears
+      ```
+    quiz:
+      - q: "After `r.lpush('k', 'a', 'b')`, what is the first element?"
+        options: ["'a'", "'b'", "None", "An error"]
+        answer: 1
+        explain: "Each value is pushed to the head in turn."
+      - q: "What's the cost of pushing or popping at either end?"
+        options: ["O(1)", "O(n)", "O(log n)", "O(n²)"]
+        answer: 0
+        explain: "Ends are cheap."
+      - q: "What does LRANGE k 0 -1 return?"
+        options: ["The first element", "The whole list", "The last element", "Nothing"]
+        answer: 1
+        explain: "-1 is the last index."
+      - q: "How do you keep only the newest 10 items?"
+        options: ["LTRIM k 0 9 after LPUSH", "DEL k", "LLEN k 10", "EXPIRE k 10"]
+        answer: 0
+        explain: "Capped list."
+      - q: "Which pair makes a FIFO queue?"
+        options: ["RPUSH + LPOP", "LPUSH + LPOP", "RPUSH + RPOP", "LTRIM + LLEN"]
+        answer: 0
+        explain: "In at the tail, out at the head."
+      - q: "What does LPOP return on an empty list?"
+        options: ["''", "None", "0", "An error"]
+        answer: 1
+        explain: "Nothing to pop."
+      - q: "What happens to a list key when its last element is removed?"
+        options: ["It stays as an empty list", "The key is deleted", "It becomes a string", "An error"]
+        answer: 1
+        explain: "Empty aggregates don't exist."
+      - q: "Why is LINDEX in the middle of a long list slower?"
+        options: ["It walks the list — O(n)", "It's encrypted", "It copies the list", "It isn't"]
+        answer: 0
+        explain: "Lists are linked."
+      - q: "Which pair makes a stack?"
+        options: ["LPUSH + LPOP", "RPUSH + LPOP", "LPUSH + RPOP", "LRANGE + LTRIM"]
+        answer: 0
+        explain: "Last in, first out."
+      - q: "What does `r.llen('missing')` return?"
+        options: ["0", "None", "-1", "An error"]
+        answer: 0
+        explain: "Missing = empty."
+
+  - slug: hashes
+    title: Hashes
+    summary: Objects as field→value maps — HSET, HGETALL, HINCRBY, and hashes versus JSON strings.
+    minutes: 15
+    content: |
+      # Hashes 🗂️
+
+      A **hash** maps fields to string values inside one key — perfect for objects like users, products or sessions.
+
+      | Command | redis-py | Meaning |
+      |---|---|---|
+      | `HSET k f v …` | `r.hset(k, mapping={...})` | set one or many fields |
+      | `HGET k f` | `r.hget(k, f)` | one field |
+      | `HMGET k f1 f2` | `r.hmget(k, [f1, f2])` | several fields |
+      | `HGETALL k` | `r.hgetall(k)` | everything, as a dict (`{}` if missing) |
+      | `HINCRBY k f n` | `r.hincrby(k, f, n)` | atomic counter inside the hash |
+      | `HDEL` / `HEXISTS` / `HLEN` | | delete, check, count fields |
+      | `HSETNX k f v` | `r.hsetnx(k, f, v)` | set a field only if it's missing |
+
+      ```python-run
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+      r.hset("user:42", mapping={"name": "Asha", "plan": "free", "logins": 0})
+      r.hincrby("user:42", "logins", 1)
+      r.hset("user:42", "plan", "pro")               # update one field — no read-modify-write of the whole object
+      print(r.hgetall("user:42"))
+      print(r.hmget("user:42", ["name", "missing"]))
+      print(r.hgetall("user:99"))                     # {} for a missing key
+      ```
+
+      ## Hash or JSON string?
+
+      | | Hash | JSON in a string |
+      |---|---|---|
+      | update one field | ✅ `HSET`, `HINCRBY` — atomic | ❌ read, change, write back (race!) |
+      | read the whole object | `HGETALL` | `GET` + `json.loads` |
+      | nested data / lists | ❌ flat strings only | ✅ |
+      | TTL | on the whole key only (per-field TTL needs Redis 7.4+) | whole key |
+
+      ```tip
+      Every value in a hash is a **string**: `hgetall` gives `{"logins": "1"}`, not `1`. Convert types when you read.
+      ```
+
+      ```check
+      Q: Many servers update a user's `logins` count and `last_seen` field. What's the best storage?
+      * A hash — HINCRBY logins and HSET last_seen, each atomic
+      - A JSON string updated with GET then SET
+      - A list of events
+      - A sorted set
+      > Field-level atomic updates.
+      ```
+
+      ```flashcards
+      Hash :: Field → value map in one key
+      HSET mapping= :: Set many fields at once
+      HGETALL :: Whole object as a dict ({} if missing)
+      HINCRBY :: Atomic counter inside a hash
+      HSETNX :: Set a field only if missing
+      Hash values :: Always strings
+      ```
+    quiz:
+      - q: "What is a Redis hash best for?"
+        options: ["Objects with fields", "Rankings", "Queues", "Unique members"]
+        answer: 0
+        explain: "user:42 → {name, plan, …}"
+      - q: "How do you set several fields at once in redis-py?"
+        options: ["r.hset(k, mapping={...})", "r.set(k, {...})", "r.hmget(k, ...)", "r.hgetall(k, ...)"]
+        answer: 0
+        explain: "mapping=."
+      - q: "What does `r.hgetall('missing')` return?"
+        options: ["None", "{}", "[]", "An error"]
+        answer: 1
+        explain: "An empty dict."
+      - q: "Why use HINCRBY instead of reading and writing a JSON string?"
+        options: ["It updates one field atomically with no race", "It's prettier", "JSON is forbidden", "No reason"]
+        answer: 0
+        explain: "No lost updates."
+      - q: "What type are hash values when read back?"
+        options: ["Strings", "Their original Python types", "bytes always", "ints"]
+        answer: 0
+        explain: "Convert yourself."
+      - q: "Which command sets a field only if it doesn't exist?"
+        options: ["HSETNX", "HSET", "HINCRBY", "HDEL"]
+        answer: 0
+        explain: "NX for fields."
+      - q: "When is a JSON string better than a hash?"
+        options: ["Nested data like lists of objects", "Counting logins", "Updating one field", "Never"]
+        answer: 0
+        explain: "Hashes are flat."
+      - q: "Which command counts fields?"
+        options: ["HLEN", "LLEN", "SCARD", "ZCARD"]
+        answer: 0
+        explain: "Hash length."
+      - q: "Can you set a TTL on one hash field in classic Redis?"
+        options: ["No — only on the whole key (field TTLs arrived in 7.4)", "Yes, always", "Only with Lua", "Only on lists"]
+        answer: 0
+        explain: "Key-level expiry."
+      - q: "What does HMGET return for a missing field?"
+        options: ["None in that position", "An error", "''", "0"]
+        answer: 0
+        explain: "Positional Nones."
+
+  - slug: sets
+    title: Sets
+    summary: Unordered unique members — membership tests, tags, and intersections, unions and differences.
+    minutes: 14
+    content: |
+      # Sets 🎯
+
+      A **set** holds unique strings, unordered. Adding the same member twice changes nothing.
+
+      | Command | redis-py | Meaning |
+      |---|---|---|
+      | `SADD k a b` | `r.sadd(k, "a", "b")` | add; returns how many were new |
+      | `SREM` | `r.srem(k, "a")` | remove |
+      | `SISMEMBER k a` | `r.sismember(k, "a")` | O(1) membership test |
+      | `SMEMBERS k` | `r.smembers(k)` | all members (a Python `set`) |
+      | `SCARD k` | `r.scard(k)` | count |
+      | `SINTER` / `SUNION` / `SDIFF` | `r.sinter(k1, k2)` | set maths across keys |
+      | `SRANDMEMBER` / `SPOP` | | random member (keep / remove) |
+
+      ```python-run
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+      r.sadd("post:1:tags", "redis", "python", "caching")
+      r.sadd("post:2:tags", "python", "fastapi")
+      r.sadd("user:asha:follows", "ben", "chen", "dev")
+      r.sadd("user:ravi:follows", "chen", "dev", "eve")
+
+      print(r.sadd("post:1:tags", "redis"))                          # 0 — already there
+      print(r.sismember("post:1:tags", "python"))                    # True
+      print(sorted(r.sinter("user:asha:follows", "user:ravi:follows")))   # mutual follows
+      print(sorted(r.sdiff("user:ravi:follows", "user:asha:follows")))    # suggestions for Asha
+      print(r.scard("post:1:tags"))
+
+      # Unique visitors today
+      for visitor in ["u1", "u2", "u1", "u3", "u2"]:
+          r.sadd("visitors:2026-12-11", visitor)
+      print("unique visitors:", r.scard("visitors:2026-12-11"))
+      ```
+
+      ```tip
+      Counting **unique** things for millions of items? A set stores every member. **HyperLogLog** (`PFADD`,
+      `PFCOUNT`) estimates the count within ~0.8% using only 12 KB per key.
+      ```
+
+      ```check
+      Q: "Which friends do Asha and Ravi both follow?" Which command?
+      * SINTER user:asha:follows user:ravi:follows
+      - SUNION
+      - SDIFF
+      - SMEMBERS on one of them
+      > Intersection.
+      ```
+
+      ```flashcards
+      Set :: Unique, unordered strings
+      SADD return value :: Number of NEW members
+      SISMEMBER :: O(1) membership test
+      SINTER / SUNION / SDIFF :: Intersection / union / difference
+      Unique visitors :: SADD + SCARD
+      HyperLogLog :: Approximate unique counts in 12 KB
+      ```
+    quiz:
+      - q: "What does SADD return when the member already exists?"
+        options: ["0", "1", "True", "An error"]
+        answer: 0
+        explain: "Count of new members."
+      - q: "What's the cost of SISMEMBER?"
+        options: ["O(1)", "O(n)", "O(log n)", "O(n²)"]
+        answer: 0
+        explain: "Hash-based."
+      - q: "Which command finds members in both sets?"
+        options: ["SINTER", "SUNION", "SDIFF", "SCARD"]
+        answer: 0
+        explain: "Intersection."
+      - q: "`SDIFF a b` returns…"
+        options: ["Members of a that aren't in b", "Members of both", "All members", "Members of b only"]
+        answer: 0
+        explain: "Order matters."
+      - q: "What does `r.smembers(k)` return in redis-py?"
+        options: ["A Python set", "A list sorted A→Z", "A dict", "A string"]
+        answer: 0
+        explain: "Unordered."
+      - q: "How do you count unique visitors exactly?"
+        options: ["SADD each visitor, then SCARD", "INCR per visit", "LPUSH + LLEN", "SET visitor 1"]
+        answer: 0
+        explain: "Duplicates ignored."
+      - q: "What's HyperLogLog good for?"
+        options: ["Approximate unique counts with tiny memory", "Sorting", "Queues", "Exact sums"]
+        answer: 0
+        explain: "~0.8% error, 12 KB."
+      - q: "Are set members ordered?"
+        options: ["No", "Yes, by insertion", "Yes, alphabetically", "Yes, by score"]
+        answer: 0
+        explain: "Use a sorted set for order."
+      - q: "Which command removes and returns a random member?"
+        options: ["SPOP", "SREM", "SRANDMEMBER", "SMOVE"]
+        answer: 0
+        explain: "SRANDMEMBER keeps it."
+      - q: "Which is a natural use of sets?"
+        options: ["Tags on a post", "A ranked leaderboard", "A FIFO queue", "A counter"]
+        answer: 0
+        explain: "Unique labels."
+
+  - slug: sorted-sets
+    title: Sorted Sets
+    summary: Members with scores, kept in order — leaderboards, ranks, ranges and time-ordered data.
+    minutes: 20
+    content: |
+      # Sorted sets 🏆
+
+      A **sorted set** (ZSET) is a set where every member has a numeric **score**, and Redis keeps members ordered by
+      score (ties: by member, A→Z). Updates are **O(log n)** — leaderboards with millions of players stay instant.
+
+      | Command | redis-py | Meaning |
+      |---|---|---|
+      | `ZADD k score member` | `r.zadd(k, {"asha": 120})` | add or update scores |
+      | `ZINCRBY k n member` | `r.zincrby(k, 10, "asha")` | add to a score (returns the new score as a float) |
+      | `ZSCORE` | `r.zscore(k, "asha")` | score, or `None` |
+      | `ZREVRANGE k 0 9` | `r.zrevrange(k, 0, 9, withscores=True)` | top 10, highest first |
+      | `ZREVRANK k m` | `r.zrevrank(k, "asha")` | 0-based position from the top, or `None` |
+      | `ZRANGEBYSCORE k lo hi` | `r.zrangebyscore(k, lo, hi)` | by score range (great for timestamps) |
+      | `ZCARD` / `ZCOUNT` | | size / how many in a score range |
+      | `ZREM` / `ZREMRANGEBYSCORE` | | remove members / a score range |
+
+      ```python-run
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+      r.zadd("lb:weekly", {"asha": 120, "ben": 95, "chen": 120, "dev": 60})
+      r.zincrby("lb:weekly", 40, "ben")                         # ben: 135
+
+      print(r.zrevrange("lb:weekly", 0, 2, withscores=True))    # top 3
+      print("asha is #", r.zrevrank("lb:weekly", "asha") + 1)
+      print(r.zscore("lb:weekly", "dev"), r.zscore("lb:weekly", "nobody"))
+      print(r.zcount("lb:weekly", 100, "+inf"), "players have 100+")
+      ```
+
+      ```warning
+      With **equal scores**, `ZRANGE` orders members A→Z, so `ZREVRANGE` gives them **Z→A**. Above, `chen` comes before
+      `asha` in the top 3 even though both have 120. If you need different tie-breaking, encode it in the score.
+      ```
+
+      ## Time as the score
+
+      ```python-run
+      import time
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+      now = time.time()
+      for i, ago in enumerate([3600, 1800, 600, 60, 5]):
+          r.zadd("events:login", {f"event:{i}": now - ago})
+
+      last_15_min = r.zrangebyscore("events:login", now - 900, now)
+      print(last_15_min)
+      r.zremrangebyscore("events:login", "-inf", now - 1800)    # drop anything older than 30 minutes
+      print(r.zcard("events:login"))
+      ```
+
+      ```recognize
+      Sorted sets answer **"top N"**, **"what's my rank?"**, **"who's near me?"** and **"what happened between t1 and
+      t2?"** — each in O(log n + results).
+      ```
+
+      ```check
+      Q: A game shows each player their rank among 5 million players after every match. Which structure?
+      * A sorted set — ZINCRBY after each match, ZREVRANK to read the rank
+      - A list sorted in Python after each match
+      - A hash of player → score
+      - A set
+      > O(log n) rank queries.
+      ```
+
+      ```flashcards
+      Sorted set :: Members ordered by score
+      ZINCRBY :: Add to a member's score
+      ZREVRANGE … withscores=True :: Top N with scores
+      ZREVRANK :: 0-based rank from the top
+      Equal scores :: ZRANGE A→Z, so ZREVRANGE Z→A
+      Timestamps as scores :: Time-range queries with ZRANGEBYSCORE
+      ```
+    quiz:
+      - q: "What does every sorted-set member have?"
+        options: ["A numeric score", "A TTL", "A type", "A hash"]
+        answer: 0
+        explain: "Members are ordered by it."
+      - q: "What's the cost of ZADD?"
+        options: ["O(log n)", "O(n)", "O(1)", "O(n²)"]
+        answer: 0
+        explain: "Skip list + hash."
+      - q: "How do you get the top 10 with scores?"
+        options: ["r.zrevrange(k, 0, 9, withscores=True)", "r.zrange(k, 0, 9)", "r.lrange(k, 0, 9)", "r.smembers(k)"]
+        answer: 0
+        explain: "Highest first."
+      - q: "ZREVRANK returns 0 for…"
+        options: ["The top player", "The last player", "A missing player", "Nobody"]
+        answer: 0
+        explain: "0-based."
+      - q: "What does ZREVRANK return for a missing member?"
+        options: ["None", "-1", "0", "An error"]
+        answer: 0
+        explain: "Not ranked."
+      - q: "What does ZINCRBY return in redis-py?"
+        options: ["The new score as a float", "True", "The rank", "Nothing"]
+        answer: 0
+        explain: "Convert to int if needed."
+      - q: "Two members have the same score. How does ZREVRANGE order them?"
+        options: ["Member Z→A", "Member A→Z", "Insertion order", "Random"]
+        answer: 0
+        explain: "Reverse of ZRANGE's A→Z."
+      - q: "Which command finds events in a time window when the score is a timestamp?"
+        options: ["ZRANGEBYSCORE", "ZREVRANK", "ZCARD", "ZINCRBY"]
+        answer: 0
+        explain: "Score ranges."
+      - q: "How do you delete entries older than a cutoff timestamp?"
+        options: ["ZREMRANGEBYSCORE k -inf cutoff", "DEL k", "ZREM k cutoff", "EXPIRE k cutoff"]
+        answer: 0
+        explain: "Range delete."
+      - q: "Which question can a sorted set NOT answer directly?"
+        options: ["Which tags does this post have, unordered?", "Top 10", "My rank", "Events between t1 and t2"]
+        answer: 0
+        explain: "That's a plain set."
+
+project:
+  title: Multi-Board Game Leaderboard
+  summary: Build the leaderboard service for an online game — player profiles in hashes, scores in sorted sets (one per board), each player's last 10 results in a capped list, and the countries on each board in a set — with ranks, top lists and "players around me".
+  deliverable: Submit `leaderboard.py` (keep `conn.py` as given) from the editor or upload both.
+  entrypoint: leaderboard.py
+  pass_mark: 70
+  starter_files:
+    conn.py: |
+      """Gives every module the same Redis client. DO NOT RENAME — the tests use get_client() too.
+
+      The course runs on fakeredis (Redis in memory). To use a real server instead:
+          import redis
+          def get_client():
+              return redis.Redis(host="localhost", port=6379, decode_responses=True)
+      """
+      import fakeredis
+
+      _server = fakeredis.FakeServer()
+
+
+      def get_client():
+          return fakeredis.FakeRedis(server=_server, decode_responses=True)
+    leaderboard.py: |
+      """Multi-board game leaderboard — see the brief for the exact keys and rules."""
+      from conn import get_client
+
+      r = get_client()
+
+
+      def add_player(pid: str, name: str, country: str) -> bool:
+          raise NotImplementedError
+
+
+      def record_score(board: str, pid: str, points: int) -> int:
+          raise NotImplementedError
+
+
+      def top(board: str, n: int = 10) -> list[dict]:
+          raise NotImplementedError
+
+
+      def rank(board: str, pid: str) -> int | None:
+          raise NotImplementedError
+
+
+      def around(board: str, pid: str, k: int = 2) -> list[str]:
+          raise NotImplementedError
+
+
+      def recent(pid: str) -> list[int]:
+          raise NotImplementedError
+
+
+      def countries(board: str) -> list[str]:
+          raise NotImplementedError
+
+
+      def remove_player(pid: str) -> bool:
+          raise NotImplementedError
+  brief: |
+    ## 🏆 The mission
+
+    Your game has several leaderboards (`weekly`, `alltime`, `ranked`…). Build `leaderboard.py` on top of Redis using
+    **one structure per job**. The hidden tests call your functions and inspect Redis directly, so the key names and
+    types below are part of the contract.
+
+    ## 🗝️ Keys
+
+    | Key | Type | Holds |
+    |---|---|---|
+    | `player:{pid}` | **hash** | `name`, `country`, `games` (number of scores recorded) |
+    | `player:{pid}:recent` | **list** | the player's last 10 `points` values, newest first |
+    | `player:{pid}:boards` | **set** | every board the player has a score on |
+    | `lb:{board}` | **sorted set** | member = `pid`, score = total points on that board |
+    | `lb:{board}:countries` | **set** | countries of everyone with a score on the board |
+
+    ## ✅ Functions
+
+    1. **`add_player(pid, name, country)`** — create `player:{pid}` with `name`, `country` and `games = 0`. If the player
+       already exists, change nothing and return `False`; otherwise `True`.
+    2. **`record_score(board, pid, points)`** — the player must exist, otherwise raise **`KeyError`**. Then:
+       add `points` to their score on `lb:{board}` (**`ZINCRBY`**), add 1 to `games` (**`HINCRBY`**), push `points` to the
+       front of `player:{pid}:recent` and **trim it to 10**, add the board to `player:{pid}:boards` and the player's
+       country to `lb:{board}:countries`. Return the new total as an **`int`**.
+    3. **`top(board, n=10)`** — the best `n` players, highest score first, in exactly the order **`ZREVRANGE`** returns
+       (equal scores: player id Z→A). Each entry: `{"rank": 1, "pid": "p1", "name": "Asha", "score": 120}` (`rank` starts
+       at 1, `score` is an `int`). An unknown board gives `[]`.
+    4. **`rank(board, pid)`** — 1-based rank (1 = top), or `None` if the player has no score on that board.
+    5. **`around(board, pid, k=2)`** — the pids from `k` places above to `k` places below the player (inclusive, in
+       leaderboard order), cut off at the ends of the board; `[]` if the player isn't on the board.
+    6. **`recent(pid)`** — the recent list as `int`s, newest first (`[]` if none).
+    7. **`countries(board)`** — the board's countries sorted A→Z.
+    8. **`remove_player(pid)`** — delete the hash, the recent list and the boards set, and remove the player from
+       **every** board they were on (`ZREM`). Return `True` if the player existed. (Leave the country sets as they are.)
+
+    ## 🧪 Example
+    ```python
+    add_player("p1", "Asha", "IN"); add_player("p2", "Ben", "GB")
+    record_score("weekly", "p1", 50)            # 50
+    record_score("weekly", "p1", 70)            # 120
+    record_score("weekly", "p2", 95)            # 95
+    top("weekly", 2)   # [{'rank': 1, 'pid': 'p1', 'name': 'Asha', 'score': 120}, {'rank': 2, 'pid': 'p2', 'name': 'Ben', 'score': 95}]
+    rank("weekly", "p2")                        # 2
+    recent("p1")                                # [70, 50]
+    countries("weekly")                         # ['GB', 'IN']
+    ```
+
+    ## 🏁 How you are graded
+    Hidden tests for each function, including key types, list capping, ties and edge cases (90 points), plus a style
+    check that you use the sorted-set and list commands named above (10 points). You pass with **70/100**.
+  criteria:
+    - id: players
+      title: "add_player() stores a hash and doesn't overwrite existing players"
+      type: unit
+      category: Hashes
+      points: 10
+      tests: |
+        from conn import get_client
+        import leaderboard as lb
+
+        def setup_function():
+            get_client().flushall()
+
+        def test_add():
+            r = get_client()
+            assert lb.add_player("p1", "Asha", "IN") is True
+            assert r.type("player:p1") == "hash"
+            assert r.hgetall("player:p1") == {"name": "Asha", "country": "IN", "games": "0"}
+            assert lb.add_player("p1", "Someone else", "US") is False
+            assert r.hget("player:p1", "name") == "Asha"
+    - id: record
+      title: "record_score() updates the board, games, recent list and sets"
+      type: unit
+      category: All structures
+      points: 25
+      tests: |
+        import pytest
+        from conn import get_client
+        import leaderboard as lb
+
+        def setup_function():
+            get_client().flushall()
+            lb.add_player("p1", "Asha", "IN")
+            lb.add_player("p2", "Ben", "GB")
+
+        def test_totals_and_types():
+            r = get_client()
+            assert lb.record_score("weekly", "p1", 50) == 50
+            total = lb.record_score("weekly", "p1", 70)
+            assert total == 120 and type(total) is int
+            assert r.type("lb:weekly") == "zset" and r.zscore("lb:weekly", "p1") == 120
+            assert r.hget("player:p1", "games") == "2"
+            assert r.type("player:p1:recent") == "list"
+            assert r.smembers("player:p1:boards") == {"weekly"}
+            assert r.smembers("lb:weekly:countries") == {"IN"}
+
+        def test_two_boards():
+            r = get_client()
+            lb.record_score("weekly", "p2", 10)
+            lb.record_score("alltime", "p2", 15)
+            assert r.smembers("player:p2:boards") == {"weekly", "alltime"}
+            assert r.zscore("lb:alltime", "p2") == 15
+
+        def test_unknown_player():
+            r = get_client()
+            with pytest.raises(KeyError):
+                lb.record_score("weekly", "ghost", 10)
+            assert r.exists("lb:weekly") == 0
+
+        def test_recent_is_capped():
+            r = get_client()
+            for points in range(1, 16):
+                lb.record_score("weekly", "p1", points)
+            assert r.llen("player:p1:recent") == 10
+            assert lb.recent("p1") == [15, 14, 13, 12, 11, 10, 9, 8, 7, 6]
+            assert lb.recent("p2") == []
+    - id: top-rank
+      title: "top() and rank() follow ZREVRANGE order with 1-based ranks"
+      type: unit
+      category: Sorted sets
+      points: 25
+      tests: |
+        from conn import get_client
+        import leaderboard as lb
+
+        def setup_function():
+            get_client().flushall()
+            for pid, name, country, pts in [("p1", "Asha", "IN", 120), ("p2", "Ben", "GB", 95),
+                                            ("p3", "Chen", "SG", 120), ("p4", "Dev", "IN", 60)]:
+                lb.add_player(pid, name, country)
+                lb.record_score("weekly", pid, pts)
+
+        def test_top():
+            assert lb.top("weekly", 3) == [
+                {"rank": 1, "pid": "p3", "name": "Chen", "score": 120},
+                {"rank": 2, "pid": "p1", "name": "Asha", "score": 120},
+                {"rank": 3, "pid": "p2", "name": "Ben", "score": 95},
+            ]
+            assert [e["pid"] for e in lb.top("weekly")] == ["p3", "p1", "p2", "p4"]
+            assert type(lb.top("weekly", 1)[0]["score"]) is int
+            assert lb.top("nothing") == []
+
+        def test_rank():
+            assert lb.rank("weekly", "p3") == 1
+            assert lb.rank("weekly", "p4") == 4
+            assert lb.rank("weekly", "ghost") is None
+            assert lb.rank("other", "p1") is None
+    - id: around
+      title: "around() returns the neighbourhood, cut off at the ends"
+      type: unit
+      category: Ranges
+      points: 15
+      tests: |
+        from conn import get_client
+        import leaderboard as lb
+
+        def setup_function():
+            get_client().flushall()
+            for i in range(1, 11):
+                lb.add_player(f"p{i:02d}", f"Player {i}", "IN")
+                lb.record_score("weekly", f"p{i:02d}", i * 10)       # p10 is top, p01 last
+
+        def test_middle():
+            assert lb.around("weekly", "p05", 2) == ["p07", "p06", "p05", "p04", "p03"]
+
+        def test_edges():
+            assert lb.around("weekly", "p10", 2) == ["p10", "p09", "p08"]
+            assert lb.around("weekly", "p01", 1) == ["p02", "p01"]
+            assert lb.around("weekly", "p05", 0) == ["p05"]
+            assert lb.around("weekly", "ghost", 2) == []
+    - id: countries-remove
+      title: "countries() and remove_player() clean up across boards"
+      type: unit
+      category: Sets
+      points: 15
+      tests: |
+        from conn import get_client
+        import leaderboard as lb
+
+        def setup_function():
+            get_client().flushall()
+            lb.add_player("p1", "Asha", "IN")
+            lb.add_player("p2", "Ben", "GB")
+            lb.add_player("p3", "Ana", "BR")
+            lb.record_score("weekly", "p1", 5)
+            lb.record_score("alltime", "p1", 5)
+            lb.record_score("weekly", "p2", 7)
+            lb.record_score("weekly", "p3", 1)
+
+        def test_countries():
+            assert lb.countries("weekly") == ["BR", "GB", "IN"]
+            assert lb.countries("alltime") == ["IN"]
+            assert lb.countries("none") == []
+
+        def test_remove():
+            r = get_client()
+            assert lb.remove_player("p1") is True
+            assert r.exists("player:p1", "player:p1:recent", "player:p1:boards") == 0
+            assert r.zscore("lb:weekly", "p1") is None and r.zscore("lb:alltime", "p1") is None
+            assert lb.rank("weekly", "p2") == 1
+            assert lb.remove_player("p1") is False
+    - id: style
+      title: "Uses ZINCRBY, ZREVRANGE/ZREVRANK, HINCRBY and LTRIM"
+      type: static
+      category: Style
+      points: 10
+      file: leaderboard.py
+      patterns: ['\.zincrby\(', '\.zrevrank\(|\.zrevrange\(', '\.hincrby\(', '\.ltrim\(']

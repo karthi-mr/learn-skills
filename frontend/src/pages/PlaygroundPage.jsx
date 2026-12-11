@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import CodeEditor from '../components/CodeEditor'
-import { Globe, Atom, Clock, Columns2, FileSpreadsheet, FolderOpen, FolderTree, GitBranch, ChevronDown, ChevronRight, Code2, Database, FileCode2, Keyboard, Loader2, NotebookPen, Play, RotateCcw, Rows2, SquareTerminal, Terminal } from 'lucide-react'
+import { Globe, Atom, Clock, Columns2, FileSpreadsheet, FolderOpen, FolderTree, GitBranch, ChevronDown, ChevronRight, Code2, Database, DatabaseZap, FileCode2, Keyboard, Loader2, NotebookPen, Play, RotateCcw, Rows2, SquareTerminal, Terminal } from 'lucide-react'
 import { api } from '../api'
 import { Page } from '../components/ui'
 import PracticeFiles from '../playground/PracticeFiles'
@@ -67,6 +67,83 @@ def get_todo(todo_id: int):
         raise HTTPException(status_code=404, detail="Todo not found")
     return todos[todo_id]
 `],
+      ['Flask app', `from flask import Flask, abort, jsonify, request
+
+# Press Run to start this Flask app as a live server, then Open app to use it in a new tab
+
+app = Flask(__name__)
+notes: dict[int, dict] = {1: {"id": 1, "text": "Try GET /notes and POST /notes", "done": False}}
+
+
+@app.get("/")
+def home():
+    return {"message": "Notes API", "routes": ["GET /notes", "GET /notes/<id>", "POST /notes", "PATCH /notes/<id>", "DELETE /notes/<id>"]}
+
+
+@app.get("/notes")
+def list_notes():
+    done = request.args.get("done")            # /notes?done=true filters
+    items = list(notes.values())
+    if done is not None:
+        items = [n for n in items if n["done"] == (done == "true")]
+    return jsonify(items)
+
+
+@app.get("/notes/<int:note_id>")
+def get_note(note_id: int):
+    if note_id not in notes:
+        abort(404, description="Note not found")
+    return notes[note_id]
+
+
+@app.post("/notes")
+def add_note():
+    data = request.get_json(silent=True) or {}
+    text = str(data.get("text", "")).strip()
+    if not text:
+        return {"error": "text is required"}, 400
+    note_id = max(notes, default=0) + 1
+    notes[note_id] = {"id": note_id, "text": text, "done": False}
+    return notes[note_id], 201
+
+
+@app.patch("/notes/<int:note_id>")
+def update_note(note_id: int):
+    note = notes.get(note_id) or abort(404, description="Note not found")
+    data = request.get_json(silent=True) or {}
+    if "done" in data:
+        note["done"] = bool(data["done"])
+    return note
+
+
+@app.delete("/notes/<int:note_id>")
+def delete_note(note_id: int):
+    notes.pop(note_id, None) or abort(404, description="Note not found")
+    return "", 204
+
+
+@app.errorhandler(404)
+def not_found(err):
+    return {"error": err.description}, 404
+`],
+      ['Redis (Python)', `import fakeredis                                # Redis in memory — on a real server: redis.Redis(decode_responses=True)
+
+r = fakeredis.FakeRedis(decode_responses=True)
+
+r.set("visits", 0)
+for _ in range(3):
+    r.incr("visits")
+print("visits:", r.get("visits"))
+
+r.hset("user:1", mapping={"name": "Asha", "city": "Pune"})
+print("user:", r.hgetall("user:1"))
+
+r.set("otp:asha", "482913", ex=60)               # expires in a minute
+print("otp ttl:", r.ttl("otp:asha"), "s")
+
+r.zadd("leaderboard", {"asha": 120, "ben": 95, "chen": 150})
+print("top 2:", r.zrevrange("leaderboard", 0, 1, withscores=True))
+`],
     ],
   },
   javascript: {
@@ -109,6 +186,120 @@ def get_todo(todo_id: int):
       ['Loops & functions', `#!/usr/bin/env bash\nset -euo pipefail\n\n# A function with a local variable and a return value via echo\ncount_lines() {\n  local file=$1\n  wc -l < "$file" | tr -d ' '\n}\n\nfor f in logs/*.log notes/*; do\n  n=$(count_lines "$f")\n  if (( n > 100 )); then size="big"; else size="small"; fi\n  printf "%-20s %5s lines  (%s)\\n" "$f" "$n" "$size"\ndone\n`],
       ['sed, find & jq', `# Edit a copy of the config in place (the next run starts fresh again)\nsed -i 's/debug = false/debug = true/; s/port = 8080/port = 9000/' project/config.ini\ngrep -E 'debug|port' project/config.ini\n\necho\necho "TODOs left in the project:"\ngrep -rn TODO project notes\n\necho\necho "Busy servers (CPU > 70%):"\njq -r '.[] | select(.cpu > 70) | "\\(.name)\\t\\(.cpu)%"' data/servers.json\n\necho\necho "Python files and their sizes:"\nfind . -name '*.py' -exec wc -c {} +\n`],
       ['Run a script', `cat scripts/backup.sh\necho "-----"\n./scripts/backup.sh\nls -R backup\n`],
+    ],
+  },
+  // Redis commands, one per line, as you'd type them in redis-cli — replies printed the same way. Each Run starts
+  // from an empty in-memory server (fakeredis); `plain`: one file, no program input.
+  redis: {
+    label: 'Redis', icon: DatabaseZap, prism: 'text', tab: 2, file: 'commands.redis', plain: true,
+    note: 'Redis commands, one per line, like redis-cli · each Run starts from an empty in-memory server · # starts a comment',
+    run: (code) => api.runRedis(code),
+    examples: [
+      ['Strings & keys', `# Strings: the simplest value
+SET greeting "hello world"
+GET greeting
+APPEND greeting "!"
+GET greeting
+STRLEN greeting
+
+# Counters are atomic
+INCR page:views
+INCR page:views
+INCRBY page:views 10
+
+# Several keys at once, and what exists
+MSET city Pune country India
+MGET city country missing
+EXISTS city missing
+DEL city
+KEYS *
+`],
+      ['Expiry (TTL)', `# Keys that disappear on their own
+SET session:abc user-42 EX 30
+TTL session:abc
+PTTL session:abc
+
+SET otp:asha 482913
+EXPIRE otp:asha 60
+TTL otp:asha
+PERSIST otp:asha
+TTL otp:asha
+
+# -2 = no such key, -1 = no expiry
+TTL nothing
+SET forever 1
+TTL forever
+
+# SET only if missing (NX) — the basis of locks
+SET lock:report me NX EX 10
+SET lock:report you NX EX 10
+GET lock:report
+`],
+      ['Hashes & lists', `# Hash: an object with fields
+HSET user:1 name Asha city Pune points 10
+HGET user:1 name
+HINCRBY user:1 points 5
+HGETALL user:1
+HEXISTS user:1 email
+
+# List: a queue (push right, pop left)
+RPUSH jobs email resize report
+LLEN jobs
+LPOP jobs
+LRANGE jobs 0 -1
+
+# Keep only the 3 newest items
+LPUSH recent a b c d e
+LTRIM recent 0 2
+LRANGE recent 0 -1
+`],
+      ['Sets & leaderboards', `# Set: unique members
+SADD tags:post:1 redis python cache
+SADD tags:post:2 python flask
+SISMEMBER tags:post:1 redis
+SINTER tags:post:1 tags:post:2
+SCARD tags:post:1
+
+# Sorted set: members ranked by score
+ZADD leaderboard 120 asha 95 ben 150 chen 80 dev
+ZINCRBY leaderboard 40 ben
+ZREVRANGE leaderboard 0 2 WITHSCORES
+ZREVRANK leaderboard ben
+ZSCORE leaderboard asha
+ZRANGEBYSCORE leaderboard 90 130
+`],
+      ['Transactions', `# MULTI queues commands; EXEC runs them all at once, in order
+SET stock:tv 2
+MULTI
+DECR stock:tv
+RPUSH orders asha
+EXEC
+GET stock:tv
+LRANGE orders 0 -1
+
+# DISCARD throws the queue away
+MULTI
+DECR stock:tv
+DISCARD
+GET stock:tv
+
+# A wrong command inside MULTI fails only itself
+MULTI
+INCR stock:tv
+LPUSH stock:tv oops
+EXEC
+`],
+      ['Streams', `# A stream is an append-only log
+XADD orders * user asha total 499
+XADD orders * user ben total 120
+XLEN orders
+XRANGE orders - +
+
+# A consumer group shares the work between workers
+XGROUP CREATE orders workers 0
+XREADGROUP GROUP workers worker-a COUNT 1 STREAMS orders >
+XPENDING orders workers
+`],
     ],
   },
   postgresql: { label: 'PostgreSQL', icon: Database },
@@ -318,15 +509,15 @@ function CodePlayground({ lang, onShareData }) {
   const fileNames = files.map((f) => f.name)
   const openFiles = openTabs.map((n) => files.find((f) => f.name === n)).filter(Boolean)
   const editors = (minHeight) => (
-    <div className={`pg-ide ${showExplorer ? 'with-fx' : ''}`}>
-      {showExplorer && (
+    <div className={`pg-ide ${showExplorer && !cfg.plain ? 'with-fx' : ''}`}>
+      {showExplorer && !cfg.plain && (
         <FileExplorer lang={lang} files={files} folders={folders} mainName={cfg.file} current={active} problemsByFile={problemCount}
           onOpen={openFile} onCreateFile={addFile} onCreateFolder={addFolder} onRenameFile={renameFile} onRenameFolder={moveFolder}
           onDeleteFile={deleteFile} onDeleteFolder={removeFolder} onImport={importInto} onHide={() => setShowExplorer(false)} />
       )}
       <div className="pg-ide-main">
         <FileTabs files={openFiles} mainName={cfg.file} active={active} onSelect={setActive} onClose={closeTab} problemsByFile={problemCount}
-          explorerShown={showExplorer} onShowExplorer={() => setShowExplorer(true)} />
+          explorerShown={showExplorer || cfg.plain} onShowExplorer={() => setShowExplorer(true)} />
         {files.map((f) => (
           <div key={f.name} className="pg-file-editor" hidden={f.name !== active}>
             <CodeEditor value={f.content} onChange={(v) => setFileContent(f.name, v)} lang={fileLang(lang === 'bash' ? 'bash' : lang, f.name)} tabSize={cfg.tab} onRun={webApp ? live.restart : run}
@@ -398,8 +589,10 @@ function CodePlayground({ lang, onShareData }) {
                 <button type="button" className={`btn btn-ghost btn-xs ${showFiles ? 'on' : ''}`} onClick={() => setShowFiles((v) => !v)} aria-pressed={showFiles}
                   title="Show the practice files next to the editor"><FolderTree size={13} /> Practice files</button>
               )}
-              <button type="button" className={`btn btn-ghost btn-xs ${showInput ? 'on' : ''}`} onClick={() => setShowInput((v) => !v)} aria-pressed={showInput}
-                title="Show the program input (stdin) next to the output"><Keyboard size={13} /> Input{stdin ? ` · ${stdin.split('\n').length}` : ''}</button>
+              {!cfg.plain && (
+                <button type="button" className={`btn btn-ghost btn-xs ${showInput ? 'on' : ''}`} onClick={() => setShowInput((v) => !v)} aria-pressed={showInput}
+                  title="Show the program input (stdin) next to the output"><Keyboard size={13} /> Input{stdin ? ` · ${stdin.split('\n').length}` : ''}</button>
+              )}
               {layoutButton(15)}
               <button className="icon-btn" onClick={reset} title="Reset to the first example" aria-label="Reset to the first example"><RotateCcw size={15} /></button>
               <EditorSettingsButton compact />
@@ -411,7 +604,7 @@ function CodePlayground({ lang, onShareData }) {
           dock={(
             <>
               <div className="pgf-pane pgf-out">{output}</div>
-              {showInput && (
+              {showInput && !cfg.plain && (
                 <section className="pgf-pane pgf-in" aria-label="Program input">
                   <div className="pgf-label"><Keyboard size={13} /> Input (stdin)</div>
                   <textarea className="pg-stdin" value={stdin} onChange={(e) => setStdin(e.target.value)} spellCheck={false} placeholder={stdinPlaceholder} />
@@ -428,10 +621,10 @@ function CodePlayground({ lang, onShareData }) {
   const editorBlock = (
     <div className="pg-code-col">
       <div className="pg-editor">{editors(side ? 420 : 260)}</div>
-      <button type="button" className="pg-stdin-toggle link-btn small" onClick={() => setShowInput((s) => !s)} aria-expanded={showInput}>
+      {!cfg.plain && <button type="button" className="pg-stdin-toggle link-btn small" onClick={() => setShowInput((s) => !s)} aria-expanded={showInput}>
         {showInput ? <ChevronDown size={14} /> : <ChevronRight size={14} />} <Keyboard size={14} /> Program input (stdin){stdin ? ` · ${stdin.split('\n').length} line${stdin.split('\n').length === 1 ? '' : 's'}` : ''}
-      </button>
-      {showInput && (
+      </button>}
+      {showInput && !cfg.plain && (
         <textarea className="pg-stdin" value={stdin} onChange={(e) => setStdin(e.target.value)} rows={3} spellCheck={false} placeholder={stdinPlaceholder} />
       )}
       <div className="pyrun-bar">
@@ -524,7 +717,7 @@ export default function PlaygroundPage() {
 const TAB_GROUPS = [
   ['Code', ['python', 'javascript', 'typescript', 'bash']],
   ['Web', ['web', 'react']],
-  ['Data', ['notebook', 'spreadsheet', 'postgresql']],
+  ['Data', ['notebook', 'spreadsheet', 'postgresql', 'redis']],
   ['Tools', ['git']],
 ]
 const TAB_ORDER = TAB_GROUPS.flatMap(([, ids]) => ids).filter((id) => LANGS[id])

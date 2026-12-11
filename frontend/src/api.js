@@ -199,6 +199,7 @@ export const api = {
   runPython: (code, stdin = '', files = []) => request('/playground/python', { method: 'POST', body: { code, stdin, files } }),
   runTypeScript: (code, stdin = '', files = []) => request('/playground/typescript', { method: 'POST', body: { code, stdin, files } }),
   runJavaScript: (code, stdin = '', html = null, files = []) => request('/playground/javascript', { method: 'POST', body: { code, stdin, files, ...(html == null ? {} : { html }) } }),
+  runRedis: (code) => request('/playground/redis', { method: 'POST', body: { code } }),
   runShell: (code, stdin = '', practice = false, files = []) => request('/playground/shell', { method: 'POST', body: { code, stdin, practice, files } }),
   explainStatus: () => request('/playground/explain'),
   explainError: (lang, files, error) => request('/playground/explain', { method: 'POST', body: { lang, files, error } }),

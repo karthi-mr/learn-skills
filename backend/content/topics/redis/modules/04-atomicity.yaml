@@ -1,0 +1,767 @@
+slug: atomicity
+title: Pipelines, Transactions & Lua
+subtitle: Many commands, one consistent result
+icon: lock
+color: "#a855f7"
+description: >
+  Single commands are atomic — but real operations need several: check a balance, take a seat, record a booking.
+  Learn pipelines for speed, MULTI/EXEC for running a group without interruption, WATCH for optimistic
+  check-and-set with retries, and Lua scripts for logic that runs inside Redis. Then build a ticket-booking service that
+  never oversells a seat or overspends a wallet, even under concurrent bookings.
+outcomes:
+  - Batch commands with pipelines and read their results
+  - Group writes with MULTI/EXEC and explain what Redis transactions do (and don't) guarantee
+  - Implement check-and-set with WATCH and a retry loop
+  - Explain when a Lua script is the better tool and how KEYS/ARGV work
+  - Design multi-key updates that stay consistent under concurrency
+
+sections:
+  - slug: pipelines
+    title: Pipelines
+    summary: Sending many commands in one round trip, and reading the list of results.
+    minutes: 14
+    content: |
+      # Pipelines 🚚
+
+      Every command costs a network round trip. If Redis is 0.5 ms away, 1,000 commands one after another take at least
+      0.5 s — even though Redis does the work in microseconds.
+
+      ```definition
+      A **pipeline** queues commands on the client and sends them **together**; Redis runs them in order and sends all
+      the replies back at once. `execute()` returns a **list of results**, one per command, in order.
+      ```
+
+      ```python-run
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+      with r.pipeline(transaction=False) as pipe:
+          pipe.set("page:home:views", 0)
+          pipe.incr("page:home:views")
+          pipe.incr("page:home:views")
+          pipe.expire("page:home:views", 3600)
+          pipe.get("page:home:views")
+          print(pipe.execute())             # [True, 1, 2, True, '2']
+      ```
+
+      | | One by one | Pipeline |
+      |---|---|---|
+      | 1,000 `SET`s at 0.5 ms RTT | ≥ 500 ms | a few ms |
+      | results | each call returns | all at `execute()` |
+      | atomic? | each command | **not as a group** (other clients' commands can run in between) unless `transaction=True` |
+
+      ```warning
+      Inside a pipeline, calls return the **pipeline**, not values — `pipe.get(k)` doesn't give you the value. You can't
+      use a result to decide the next command in the same pipeline. That's what WATCH (and Lua) are for.
+      ```
+
+      ```tip
+      Huge pipelines use memory on both sides. For bulk loads, send batches of a few thousand commands per `execute()`.
+      ```
+
+      ```check
+      Q: You need the values of keys a, b and c and then to delete a. What can one pipeline do?
+      * Queue GET a, GET b, GET c, DEL a and read all four results from execute()
+      - Use GET a's value to decide whether to DEL a, inside the same pipeline
+      - Nothing — pipelines only write
+      - Make the four commands atomic without any option
+      > Results come back together at the end.
+      ```
+
+      ```flashcards
+      Pipeline :: Many commands, one round trip
+      execute() :: Returns the list of results in order
+      transaction=False :: Plain batching
+      Inside a pipeline :: Calls return the pipeline, not values
+      Bulk loads :: Batches of a few thousand commands
+      ```
+    quiz:
+      - q: "What problem do pipelines solve?"
+        options: ["Network round-trip latency", "Memory usage", "Authentication", "Persistence"]
+        answer: 0
+        explain: "Batch the round trips."
+      - q: "What does execute() return?"
+        options: ["A list of results, one per queued command", "Only the last result", "None", "The pipeline"]
+        answer: 0
+        explain: "In order."
+      - q: "With transaction=False, can other clients' commands run between yours?"
+        options: ["Yes", "No", "Only reads", "Only on replicas"]
+        answer: 0
+        explain: "Batching isn't isolation."
+      - q: "What does `pipe.get('k')` return inside a pipeline?"
+        options: ["The pipeline (the value arrives at execute())", "The value", "None", "An error"]
+        answer: 0
+        explain: "Queued."
+      - q: "1,000 commands at 0.5 ms round trip, one by one, take at least…"
+        options: ["500 ms", "0.5 ms", "5 s", "50 ms"]
+        answer: 0
+        explain: "1,000 × 0.5 ms."
+      - q: "Can you use a GET result to choose the next command in the same pipeline?"
+        options: ["No", "Yes", "Only with HGET", "Only in Redis 7"]
+        answer: 0
+        explain: "Use WATCH or Lua."
+      - q: "How should you load 10 million keys?"
+        options: ["Pipelines in batches of a few thousand", "One giant pipeline", "One command at a time", "KEYS *"]
+        answer: 0
+        explain: "Bounded memory."
+      - q: "Pipeline results come back…"
+        options: ["Together after execute()", "One per call immediately", "Never", "Randomly ordered"]
+        answer: 0
+        explain: "All at once."
+      - q: "Which redis-py call creates a non-transactional pipeline?"
+        options: ["r.pipeline(transaction=False)", "r.multi()", "r.watch()", "r.batch()"]
+        answer: 0
+        explain: "The default is transactional."
+      - q: "Why use `with r.pipeline() as pipe:`?"
+        options: ["It resets the pipeline and releases resources afterwards", "It's required syntax", "It encrypts commands", "It makes them faster"]
+        answer: 0
+        explain: "Clean-up."
+
+  - slug: multi-exec
+    title: MULTI/EXEC Transactions
+    summary: Queue commands and run them as one uninterrupted block — and what happens when one fails.
+    minutes: 16
+    content: |
+      # MULTI/EXEC transactions 🧾
+
+      ```definition
+      Between **`MULTI`** and **`EXEC`**, Redis **queues** your commands; at `EXEC` it runs them **all, back to back**,
+      with no other client's command in between. In redis-py, a pipeline with `transaction=True` (the default) wraps its
+      commands in MULTI/EXEC.
+      ```
+
+      ```python-run
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+      r.set("wallet:asha", 5000)
+      r.set("wallet:ben", 1000)
+
+      with r.pipeline() as pipe:                 # transaction=True by default → MULTI … EXEC
+          pipe.decrby("wallet:asha", 1500)
+          pipe.incrby("wallet:ben", 1500)
+          pipe.rpush("transfers", "asha→ben:1500")
+          print(pipe.execute())                  # [3500, 2500, 1]
+      print(r.mget(["wallet:asha", "wallet:ben"]))
+      ```
+
+      ## What a Redis transaction does and doesn't guarantee
+
+      | Guarantee | Redis MULTI/EXEC |
+      |---|---|
+      | **isolation** — nobody runs commands in the middle | ✅ |
+      | **all or nothing on errors** | ⚠️ partly: a *syntax* error while queuing aborts the whole thing, but a *runtime* error (e.g. `INCR` on a text value) fails **only that command** — the others still run. **No rollback.** |
+      | **conditional logic** inside | ❌ you can't branch on a value read in the transaction |
+      | durability | depends on persistence settings (Module 7) |
+
+      ```python-run
+      import fakeredis
+      import redis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+      r.set("name", "asha")
+      with r.pipeline() as pipe:
+          pipe.set("a", 1)
+          pipe.incr("name")              # runtime error: not an integer
+          pipe.set("b", 2)
+          results = pipe.execute(raise_on_error=False)
+      print([type(x).__name__ if isinstance(x, Exception) else x for x in results])
+      print(r.get("a"), r.get("b"))      # both set — no rollback
+      ```
+
+      ```warning
+      Because there's no rollback, **check everything first** (with WATCH, next section) and keep the transaction to
+      commands that can't fail at runtime.
+      ```
+
+      ```check
+      Q: Inside MULTI/EXEC, the second of three commands fails at runtime. What happens?
+      * Commands 1 and 3 still run; only command 2 fails — there's no rollback
+      - All three are rolled back
+      - Redis restarts
+      - Command 3 is skipped
+      > Isolation, not rollback.
+      ```
+
+      ```flashcards
+      MULTI/EXEC :: Queue, then run back to back with no interleaving
+      redis-py transaction :: r.pipeline() (transaction=True by default)
+      Runtime error in EXEC :: Only that command fails; no rollback
+      Syntax error while queuing :: The whole transaction is discarded
+      Branching on values :: Not possible inside MULTI — use WATCH or Lua
+      ```
+    quiz:
+      - q: "What does MULTI/EXEC guarantee?"
+        options: ["No other client's commands run in the middle", "Full rollback on any error", "Durability to disk", "Faster commands"]
+        answer: 0
+        explain: "Isolation."
+      - q: "What's the default for r.pipeline()?"
+        options: ["transaction=True (MULTI/EXEC)", "No transaction", "Read-only", "Lua mode"]
+        answer: 0
+        explain: "Pass transaction=False for plain batching."
+      - q: "A runtime error in one queued command means…"
+        options: ["Only that command fails; others still run", "Everything is rolled back", "The server stops", "EXEC is retried"]
+        answer: 0
+        explain: "No rollback."
+      - q: "A syntax error while queuing means…"
+        options: ["The whole transaction is discarded", "Only that command is skipped", "Redis crashes", "Nothing"]
+        answer: 0
+        explain: "EXECABORT."
+      - q: "Can you read a value inside MULTI and branch on it?"
+        options: ["No", "Yes", "Only with GET", "Only in Python 3.12"]
+        answer: 0
+        explain: "Commands are only queued."
+      - q: "What's a good transfer between wallets?"
+        options: ["DECRBY one, INCRBY the other, in one MULTI/EXEC", "Two separate commands", "A GET and SET", "KEYS wallet:*"]
+        answer: 0
+        explain: "Nobody sees the half-done state."
+      - q: "How do you collect errors instead of raising them in redis-py?"
+        options: ["execute(raise_on_error=False)", "execute(silent=True)", "try/finally", "You can't"]
+        answer: 0
+        explain: "Errors appear in the results."
+      - q: "Why check conditions before the transaction?"
+        options: ["Redis can't roll back, so failures must be avoided up front", "It's faster", "Redis requires it", "No reason"]
+        answer: 0
+        explain: "Validate first."
+      - q: "Which tool adds a condition to a transaction?"
+        options: ["WATCH", "EXPIRE", "SCAN", "PING"]
+        answer: 0
+        explain: "Optimistic locking."
+      - q: "Durability of a transaction depends on…"
+        options: ["Persistence settings", "The client library", "The key names", "Nothing"]
+        answer: 0
+        explain: "RDB/AOF."
+
+  - slug: watch
+    title: WATCH & Optimistic Locking
+    summary: Check-and-set — read, decide, write only if nothing changed, retry if it did.
+    minutes: 18
+    content: |
+      # WATCH & optimistic locking 👀
+
+      ```definition
+      **`WATCH key…`** marks keys; if **any watched key changes** before your `EXEC`, the transaction is **cancelled**
+      (redis-py raises `WatchError`). You read, decide in Python, queue writes with `MULTI`, and `EXEC` succeeds only
+      if nobody touched your data meanwhile — otherwise you retry. This is **optimistic locking**: no lock is held
+      while you think.
+      ```
+
+      ```python-run
+      import fakeredis
+      from redis.exceptions import WatchError
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+      r.set("stock:sku-1", 3)
+
+      def buy(sku, qty, interfere=False):
+          key = f"stock:{sku}"
+          with r.pipeline() as pipe:
+              for attempt in range(1, 6):
+                  try:
+                      pipe.watch(key)                       # 1. watch
+                      stock = int(pipe.get(key) or 0)       # 2. read (immediate mode after watch)
+                      if stock < qty:
+                          pipe.unwatch()
+                          return f"sold out (attempt {attempt})"
+                      if interfere and attempt == 1:
+                          r.decr(key)                       # someone else buys meanwhile!
+                      pipe.multi()                          # 3. queue writes
+                      pipe.decrby(key, qty)
+                      pipe.execute()                        # 4. EXEC — fails if key changed
+                      return f"bought {qty} on attempt {attempt}"
+                  except WatchError:
+                      continue                              # 5. retry with fresh data
+          return "gave up"
+
+      print(buy("sku-1", 1, interfere=True), "| stock now", r.get("stock:sku-1"))
+      print(buy("sku-1", 5), "| stock now", r.get("stock:sku-1"))
+      ```
+
+      ```steps
+      ## WATCH the keys your decision depends on
+      Every key you read to decide — stock, balance, seat status.
+      ## Read them
+      After `watch()`, the redis-py pipeline runs commands immediately, so you get values back.
+      ## Decide in Python
+      Validate; if the request is invalid, `unwatch()` and raise or return.
+      ## MULTI, queue the writes, EXEC
+      If a watched key changed, `WatchError` — nothing was written.
+      ## Retry a bounded number of times
+      Usually 3–10 attempts, then report a conflict.
+      ```
+
+      ```recognize
+      WATCH works best when conflicts are **rare** (different users, different items). For a single extremely hot key
+      — a flash-sale counter everyone hits at once — retries pile up; a Lua script is better there.
+      ```
+
+      ```check
+      Q: Between WATCH balance and EXEC, another client changes `balance`. What happens?
+      * EXEC returns nil (WatchError in redis-py) and none of the queued writes run — you retry
+      - The writes run with the old balance
+      - Redis merges both changes
+      - The other client's change is undone
+      > Check-and-set.
+      ```
+
+      ```flashcards
+      WATCH :: Cancel EXEC if a watched key changes
+      WatchError :: redis-py's signal to retry
+      Optimistic locking :: No lock held; detect conflicts and retry
+      After watch() :: Pipeline commands run immediately
+      pipe.multi() :: Start queueing the writes
+      Hot single key :: Prefer Lua to WATCH
+      ```
+    quiz:
+      - q: "What does WATCH do?"
+        options: ["Cancels EXEC if a watched key changes first", "Locks the key for everyone", "Logs commands", "Expires keys"]
+        answer: 0
+        explain: "Optimistic."
+      - q: "What does redis-py raise when a watched key changed?"
+        options: ["WatchError", "KeyError", "TimeoutError", "Nothing"]
+        answer: 0
+        explain: "Retry."
+      - q: "After pipe.watch(), how do commands like pipe.get() behave?"
+        options: ["They run immediately and return values", "They're queued", "They fail", "They're ignored"]
+        answer: 0
+        explain: "Until pipe.multi()."
+      - q: "Which call starts queueing the writes?"
+        options: ["pipe.multi()", "pipe.watch()", "pipe.execute()", "pipe.reset()"]
+        answer: 0
+        explain: "Then execute()."
+      - q: "Why is it called optimistic locking?"
+        options: ["It assumes conflicts are rare and retries when they happen", "It never fails", "It locks optimistically for 10 s", "No reason"]
+        answer: 0
+        explain: "No lock held."
+      - q: "What should you do if validation fails after reading?"
+        options: ["unwatch() and return or raise", "EXEC anyway", "Retry forever", "Delete the key"]
+        answer: 0
+        explain: "Release the watch."
+      - q: "How many retries are sensible?"
+        options: ["A bounded number, e.g. 3–10", "Infinite", "Zero", "Exactly 100"]
+        answer: 0
+        explain: "Then report a conflict."
+      - q: "Which keys should you WATCH?"
+        options: ["Every key your decision depends on", "Only the key you write", "None", "All keys"]
+        answer: 0
+        explain: "Stock, balance, seats…"
+      - q: "When does WATCH perform poorly?"
+        options: ["One extremely hot key with many concurrent writers", "Rare conflicts", "Different users", "Small values"]
+        answer: 0
+        explain: "Retry storms."
+      - q: "If EXEC is cancelled, how many queued writes ran?"
+        options: ["None", "All", "Half", "The first one"]
+        answer: 0
+        explain: "Nothing is written."
+
+  - slug: lua
+    title: Lua Scripts
+    summary: Running logic inside Redis atomically — EVAL, KEYS and ARGV, register_script, and when to use it.
+    minutes: 15
+    content: |
+      # Lua scripts 🌙
+
+      ```definition
+      **`EVAL script numkeys key… arg…`** runs a small **Lua** program **inside Redis**. The whole script is atomic —
+      like a custom command — and it can read values and branch on them, which a MULTI/EXEC block can't.
+      ```
+
+      ```text
+      -- decrement stock only if enough is left; return the new stock or -1
+      local stock = tonumber(redis.call('GET', KEYS[1]) or '0')
+      local qty = tonumber(ARGV[1])
+      if stock < qty then
+        return -1
+      end
+      return redis.call('DECRBY', KEYS[1], qty)
+      ```
+
+      ```text
+      # Python (redis-py) — needs a real Redis server or fakeredis with the optional `lupa` package
+      reserve = r.register_script(LUA_SOURCE)      # loads once, then runs by SHA (EVALSHA)
+      reserve(keys=["stock:sku-1"], args=[2])       # → new stock, or -1
+      ```
+
+      | Rule | Why |
+      |---|---|
+      | pass key names in **`KEYS`**, values in **`ARGV`** | Redis Cluster routes the script by its keys |
+      | keep scripts **short** | while a script runs, Redis runs nothing else |
+      | don't call slow commands (`KEYS *`) | same reason |
+      | prefer `register_script` | sends only the SHA after the first call |
+
+      ## WATCH or Lua?
+
+      | Situation | Choose |
+      |---|---|
+      | logic needs Python (validation, other services, complex objects) | **WATCH** + MULTI |
+      | short logic on Redis data, very hot keys | **Lua** — no retries, one round trip |
+      | just several writes that must not interleave | MULTI/EXEC alone |
+      | Redis 7+ and reusable server-side logic | **Redis Functions** (`FUNCTION LOAD`, `FCALL`) — named, persistent Lua |
+
+      ```tip
+      Redis 7 also added commands that remove the need for some scripts: `SET … GET`, `LMPOP`, `ZINTERCARD`,
+      `GETEX`. Check the command list before writing Lua.
+      ```
+
+      ```warning
+      A buggy script that loops forever **freezes Redis** for every client until `SCRIPT KILL` (only possible if it
+      hasn't written anything yet). Test scripts carefully and keep them tiny.
+      ```
+
+      ```check
+      Q: "Decrement stock only if at least N remain" on a key hit 50,000 times a second. Best tool?
+      * A short Lua script — one atomic round trip, no retries
+      - WATCH with unlimited retries
+      - A pipeline with transaction=False
+      - KEYS and SET
+      > Hot key + branch on a value = Lua.
+      ```
+
+      ```flashcards
+      EVAL :: Run a Lua script atomically inside Redis
+      KEYS / ARGV :: Key names / other arguments
+      register_script :: Load once, call by SHA
+      Long scripts :: Block every other client
+      WATCH vs Lua :: Python logic & rare conflicts vs hot keys & short logic
+      Redis Functions :: Named, persistent server-side Lua (7+)
+      ```
+    quiz:
+      - q: "What makes Lua scripts useful compared to MULTI/EXEC?"
+        options: ["They can read values and branch, atomically", "They're faster to write", "They persist data", "They encrypt data"]
+        answer: 0
+        explain: "Logic inside Redis."
+      - q: "Where should key names be passed?"
+        options: ["KEYS", "ARGV", "Hard-coded in the script", "Environment variables"]
+        answer: 0
+        explain: "Needed for cluster routing."
+      - q: "What happens to other clients while a script runs?"
+        options: ["They wait", "They run in parallel", "They're disconnected", "They read stale data"]
+        answer: 0
+        explain: "Single thread."
+      - q: "What does register_script do?"
+        options: ["Loads the script and calls it by SHA afterwards", "Saves it to disk", "Compiles it to C", "Runs it on replicas"]
+        answer: 0
+        explain: "EVALSHA."
+      - q: "When is WATCH a better choice than Lua?"
+        options: ["Logic needs Python and conflicts are rare", "One very hot key", "Never", "Always"]
+        answer: 0
+        explain: "Flexible logic."
+      - q: "What are Redis Functions?"
+        options: ["Named, persistent server-side Lua (Redis 7+)", "Python callbacks", "Client libraries", "Pub/sub channels"]
+        answer: 0
+        explain: "FUNCTION LOAD / FCALL."
+      - q: "What's the danger of a slow script?"
+        options: ["It blocks every client", "It loses data", "It runs twice", "Nothing"]
+        answer: 0
+        explain: "Keep scripts tiny."
+      - q: "What do scripts return to redis-py?"
+        options: ["The script's return value", "Always None", "A pipeline", "A WatchError"]
+        answer: 0
+        explain: "Numbers, strings, tables → lists."
+      - q: "Which command stops a running read-only script?"
+        options: ["SCRIPT KILL", "FLUSHALL", "DEL", "UNWATCH"]
+        answer: 0
+        explain: "Only if it hasn't written."
+      - q: "Inside a script, how do you run a Redis command?"
+        options: ["redis.call('GET', KEYS[1])", "r.get()", "EXEC GET", "You can't"]
+        answer: 0
+        explain: "redis.call / redis.pcall."
+
+project:
+  title: Concert Ticket Booking
+  summary: Build the booking engine for a concert-ticket site — events with seat inventories, user wallets, bookings that take seats and money atomically with WATCH/MULTI/EXEC (and retry on conflict), cancellations that refund everything, and a pipelined sales report. Hidden tests hammer it with concurrent bookings to prove nothing is ever oversold.
+  deliverable: Submit `booking.py` (keep `conn.py` as given) from the editor or upload both.
+  entrypoint: booking.py
+  pass_mark: 70
+  starter_files:
+    conn.py: |
+      """Gives every module the same Redis client. DO NOT RENAME — the tests use get_client() too.
+
+      The course runs on fakeredis (Redis in memory). To use a real server instead:
+          import redis
+          def get_client():
+              return redis.Redis(host="localhost", port=6379, decode_responses=True)
+      """
+      import fakeredis
+
+      _server = fakeredis.FakeServer()
+
+
+      def get_client():
+          return fakeredis.FakeRedis(server=_server, decode_responses=True)
+    booking.py: |
+      """Concert ticket booking — see the brief for the exact keys and rules."""
+      from redis.exceptions import WatchError
+
+      from conn import get_client
+
+      r = get_client()
+      MAX_RETRIES = 50
+
+
+      def create_event(eid: str, name: str, seats: list[str], price_cents: int) -> bool:
+          raise NotImplementedError
+
+
+      def top_up(uid: str, cents: int) -> int:
+          raise NotImplementedError
+
+
+      def balance(uid: str) -> int:
+          raise NotImplementedError
+
+
+      def free_seats(eid: str) -> list[str]:
+          raise NotImplementedError
+
+
+      def book(eid: str, uid: str, seats: list[str]) -> str:
+          raise NotImplementedError
+
+
+      def cancel(bid: str) -> bool:
+          raise NotImplementedError
+
+
+      def sales_report(eids: list[str]) -> dict:
+          raise NotImplementedError
+  brief: |
+    ## 🎫 The mission
+
+    Thousands of fans hit "Book" the second tickets go on sale. Your booking engine must **never sell a seat twice** and
+    **never let a wallet go negative** — even when bookings run at the same moment. Build it with **WATCH + MULTI/EXEC**
+    and a retry loop. The hidden tests inspect Redis directly and run concurrent bookings from many threads.
+
+    ## 🗝️ Keys
+
+    | Key | Type | Holds |
+    |---|---|---|
+    | `event:{eid}` | hash | `name`, `price` (cents per seat), `sold` (seats sold), `revenue` (cents) |
+    | `event:{eid}:seats` | set | seat IDs still free, e.g. `A1`, `A2` |
+    | `wallet:{uid}` | string | balance in cents |
+    | `bookings:next_id` | string | counter for booking IDs |
+    | `booking:{bid}` | hash | `event`, `user`, `seats` (comma-joined, in the order requested), `total` (cents) |
+    | `user:{uid}:bookings` | list | the user's booking IDs, oldest first |
+
+    ## ✅ Functions
+
+    1. **`create_event(eid, name, seats, price_cents)`** — if `event:{eid}` exists return `False`. Otherwise create the
+       hash (`sold` and `revenue` start at `0`) and the seat set **in one MULTI/EXEC transaction**; return `True`.
+    2. **`top_up(uid, cents)`** — add to the wallet with `INCRBY`; `cents` must be positive, otherwise **`ValueError`**.
+       Return the new balance as an `int`. **`balance(uid)`** — the balance as an `int` (`0` if no wallet).
+    3. **`free_seats(eid)`** — the free seats sorted A→Z.
+    4. **`book(eid, uid, seats)`** — the heart of the project:
+       - `seats` must be a non-empty list without duplicates, otherwise **`ValueError`**.
+       - **WATCH** `event:{eid}:seats` and `wallet:{uid}`, then check, in this order:
+         1. the event exists — else **`KeyError`**;
+         2. every requested seat is free — else **`ValueError`** whose message contains `seat taken` and the first taken
+            seat, e.g. `"seat taken: A2"`;
+         3. the wallet holds at least `price × len(seats)` — else **`ValueError`** containing `insufficient funds`.
+       - The booking ID is `"b" + str(INCR bookings:next_id)` — take it before `MULTI`.
+       - Then in **one MULTI/EXEC**: remove the seats from the set, `DECRBY` the wallet, add `len(seats)` to `sold` and the
+         total to `revenue` (`HINCRBY`), create `booking:{bid}`, and `RPUSH` the ID onto `user:{uid}:bookings`.
+       - On **`WatchError`** retry from the WATCH, up to `MAX_RETRIES` times; if every attempt conflicts raise
+         **`RuntimeError`**. Return the booking ID.
+       - A failed booking must change nothing except, at most, the `bookings:next_id` counter.
+    5. **`cancel(bid)`** — if `booking:{bid}` doesn't exist return `False`. Otherwise, in one transaction (WATCH the
+       booking key): put the seats back, refund the wallet, subtract from `sold`/`revenue`, delete the booking and remove
+       the ID from the user's list (`LREM`). Return `True`.
+    6. **`sales_report(eids)`** — `{eid: {"sold": int, "revenue": int, "free": int}}` for each event that exists, read with
+       **one pipeline** (`HMGET` + `SCARD` per event); unknown events are left out.
+
+    ## 🧪 Example
+    ```python
+    create_event("e1", "Coldplay", ["A1", "A2", "A3"], 5000)
+    top_up("asha", 12000)                      # 12000
+    book("e1", "asha", ["A1", "A2"])           # 'b1'
+    balance("asha"), free_seats("e1")          # (2000, ['A3'])
+    book("e1", "asha", ["A3"])                 # ValueError: insufficient funds
+    cancel("b1")                               # True → seats back, 12000 refunded
+    sales_report(["e1", "nope"])               # {'e1': {'sold': 0, 'revenue': 0, 'free': 3}}
+    ```
+
+    ## 🏁 How you are graded
+    Hidden tests for each rule, including all error cases and a concurrency test with 30 simultaneous bookings for 10
+    seats (90 points), and a style check for `watch`, `multi`, `WatchError` and a pipeline (10 points).
+    You pass with **70/100**.
+  criteria:
+    - id: setup
+      title: "create_event(), top_up(), balance() and free_seats()"
+      type: unit
+      category: Setup
+      points: 15
+      tests: |
+        import pytest
+        from conn import get_client
+        import booking as b
+
+        def setup_function():
+            get_client().flushall()
+
+        def test_event():
+            r = get_client()
+            assert b.create_event("e1", "Coldplay", ["A2", "A1", "B1"], 5000) is True
+            assert r.hgetall("event:e1") == {"name": "Coldplay", "price": "5000", "sold": "0", "revenue": "0"}
+            assert r.smembers("event:e1:seats") == {"A1", "A2", "B1"}
+            assert b.free_seats("e1") == ["A1", "A2", "B1"]
+            assert b.create_event("e1", "Other", ["Z9"], 1) is False
+            assert b.free_seats("e1") == ["A1", "A2", "B1"]
+            assert b.free_seats("missing") == []
+
+        def test_wallet():
+            assert b.balance("asha") == 0
+            assert b.top_up("asha", 7000) == 7000
+            assert b.top_up("asha", 500) == 7500
+            assert get_client().get("wallet:asha") == "7500"
+            for bad in (0, -5):
+                with pytest.raises(ValueError):
+                    b.top_up("asha", bad)
+            assert b.balance("asha") == 7500
+    - id: book
+      title: "book() takes seats and money together and records the booking"
+      type: unit
+      category: Transactions
+      points: 25
+      tests: |
+        from conn import get_client
+        import booking as b
+
+        def setup_function():
+            get_client().flushall()
+            b.create_event("e1", "Coldplay", ["A1", "A2", "A3", "A4"], 5000)
+            b.top_up("asha", 12000)
+
+        def test_success():
+            r = get_client()
+            assert b.book("e1", "asha", ["A2", "A1"]) == "b1"
+            assert b.balance("asha") == 2000
+            assert b.free_seats("e1") == ["A3", "A4"]
+            assert r.hgetall("booking:b1") == {"event": "e1", "user": "asha", "seats": "A2,A1", "total": "10000"}
+            assert r.hmget("event:e1", ["sold", "revenue"]) == ["2", "10000"]
+            assert r.lrange("user:asha:bookings", 0, -1) == ["b1"]
+
+        def test_second_booking():
+            r = get_client()
+            b.book("e1", "asha", ["A1"])
+            assert b.book("e1", "asha", ["A4"]) == "b2"
+            assert r.lrange("user:asha:bookings", 0, -1) == ["b1", "b2"]
+    - id: errors
+      title: "book() rejects bad requests and changes nothing"
+      type: unit
+      category: Validation
+      points: 20
+      tests: |
+        import pytest
+        from conn import get_client
+        import booking as b
+
+        def setup_function():
+            get_client().flushall()
+            b.create_event("e1", "Coldplay", ["A1", "A2", "A3"], 5000)
+            b.top_up("asha", 6000)
+            b.top_up("ben", 50000)
+            b.book("e1", "ben", ["A2"])
+
+        def snapshot():
+            r = get_client()
+            return (sorted(r.smembers("event:e1:seats")), r.get("wallet:asha"), r.hgetall("event:e1"),
+                    r.lrange("user:asha:bookings", 0, -1), sorted(r.scan_iter(match="booking:*")))
+
+        def test_errors_change_nothing():
+            before = snapshot()
+            with pytest.raises(KeyError):
+                b.book("nope", "asha", ["A1"])
+            with pytest.raises(ValueError, match="seat taken: A2"):
+                b.book("e1", "asha", ["A1", "A2"])
+            with pytest.raises(ValueError, match="seat taken"):
+                b.book("e1", "asha", ["Z9"])
+            with pytest.raises(ValueError, match="insufficient funds"):
+                b.book("e1", "asha", ["A1", "A3"])
+            for bad in ([], ["A1", "A1"]):
+                with pytest.raises(ValueError):
+                    b.book("e1", "asha", bad)
+            assert snapshot() == before
+
+        def test_exact_funds():
+            assert b.book("e1", "asha", ["A1"]) == "b2"
+            assert b.balance("asha") == 1000
+    - id: concurrency
+      # isolation: in-process because the test starts threads that call the learner's code at the same time
+      isolation: in-process
+      title: "30 concurrent bookings for 10 seats never oversell"
+      type: unit
+      category: Concurrency
+      points: 15
+      tests: |
+        import threading
+        from conn import get_client
+        import booking as b
+
+        def test_no_oversell():
+            r = get_client()
+            r.flushall()
+            seats = [f"S{i}" for i in range(10)]
+            b.create_event("hot", "Flash sale", seats, 100)
+            for i in range(30):
+                b.top_up(f"u{i}", 100)
+            results, errors = [], []
+
+            def attempt(i):
+                try:
+                    results.append(b.book("hot", f"u{i}", [seats[i % 10]]))
+                except (ValueError, RuntimeError) as exc:
+                    errors.append(str(exc))
+
+            threads = [threading.Thread(target=attempt, args=(i,)) for i in range(30)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            assert len(results) == 10
+            assert r.scard("event:hot:seats") == 0
+            assert r.hmget("event:hot", ["sold", "revenue"]) == ["10", "1000"]
+            assert sum(b.balance(f"u{i}") for i in range(30)) == 2000
+            booked = [r.hget(f"booking:{bid}", "seats") for bid in results]
+            assert sorted(booked) == sorted(seats)
+    - id: cancel-report
+      title: "cancel() refunds everything; sales_report() reads with one pipeline"
+      type: unit
+      category: Consistency
+      points: 15
+      tests: |
+        from conn import get_client
+        import booking as b
+
+        def setup_function():
+            get_client().flushall()
+            b.create_event("e1", "Coldplay", ["A1", "A2", "A3"], 5000)
+            b.create_event("e2", "Jazz", ["J1"], 2000)
+            b.top_up("asha", 20000)
+
+        def test_cancel():
+            r = get_client()
+            b.book("e1", "asha", ["A1"])
+            bid = b.book("e1", "asha", ["A2", "A3"])
+            assert b.cancel(bid) is True
+            assert b.free_seats("e1") == ["A2", "A3"]
+            assert b.balance("asha") == 15000
+            assert r.hmget("event:e1", ["sold", "revenue"]) == ["1", "5000"]
+            assert r.exists(f"booking:{bid}") == 0
+            assert r.lrange("user:asha:bookings", 0, -1) == ["b1"]
+            assert b.cancel(bid) is False
+
+        def test_report():
+            b.book("e1", "asha", ["A1", "A3"])
+            b.book("e2", "asha", ["J1"])
+            assert b.sales_report(["e1", "e2", "nope"]) == {
+                "e1": {"sold": 2, "revenue": 10000, "free": 1},
+                "e2": {"sold": 1, "revenue": 2000, "free": 0},
+            }
+            assert b.sales_report([]) == {}
+    - id: style
+      title: "Uses WATCH, MULTI, WatchError retries and a pipeline"
+      type: static
+      category: Style
+      points: 10
+      file: booking.py
+      patterns: ['\.watch\(', '\.multi\(\)', 'except\s+WatchError', 'MAX_RETRIES', '\.pipeline\(']

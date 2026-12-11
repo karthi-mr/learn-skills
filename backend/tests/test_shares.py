@@ -34,6 +34,14 @@ def test_create_open_list_delete(db):
     assert shares.delete(db, a, made["id"]) and shares.open_share(db, a, made["id"]) is None
 
 
+def test_redis_tab_can_be_shared(db):
+    a = _user(db, 1)
+    made = shares.create(db, a, "redis", "", {"code": "PING"})
+    assert shares.open_share(db, a, made["id"])["kind"] == "redis"
+    with pytest.raises(shares.ShareError):
+        shares.create(db, a, "flask", "", {})                            # Flask lives in the Python tab
+
+
 def test_limits(db):
     a = _user(db, 1)
     with pytest.raises(shares.ShareError):

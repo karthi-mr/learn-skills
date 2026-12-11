@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from .models import SharedPlayground, User
 
-KINDS = {"python", "javascript", "typescript", "react", "bash", "postgresql", "spreadsheet", "notebook", "git", "web"}
+KINDS = {"python", "redis", "javascript", "typescript", "react", "bash", "postgresql", "spreadsheet", "notebook", "git", "web"}
 MAX_BYTES = 3_200_000            # a git repository (2 MB packed) is the largest, base64-encoded
 MAX_PER_USER = 50
 

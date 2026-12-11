@@ -1487,6 +1487,28 @@ HTTP checks, playgrounds and **Run / Open app** work the same way as for FastAPI
 
 Reference solutions live in `backend/reference_solutions/interview-prep/`. It's priced in the standard tier.
 
+## 🟥 The Redis course
+
+`backend/content/topics/redis/` teaches Redis from first commands to production: 8 modules, 32 sections, each with a
+lesson, flashcards and a 10-question quiz, and a graded project at the end of every module. Everything runs on
+**fakeredis**, so learners need no Redis server; every project ships a `conn.py` whose `get_client()` the hidden tests
+share, and its docstring shows how to switch to a real server.
+
+| # | Module | Project |
+|---|---|---|
+| 1 | Fundamentals — keys, strings, counters, expiry | Short-Links Store (`links.py`) |
+| 2 | Data Structures — lists, hashes, sets, sorted sets | Multi-Board Game Leaderboard (`leaderboard.py`) |
+| 3 | Caching — cache-aside, invalidation, stampedes, eviction | Product Catalogue Cache (`cache.py` + given `db.py`) |
+| 4 | Atomicity — pipelines, MULTI/EXEC, WATCH, Lua | Concert Ticket Booking (`booking.py`, 30-thread no-oversell test) |
+| 5 | Rate Limits & Locks | API Guard (`guard.py`: fixed window, sliding log, token bucket, locks) |
+| 6 | Queues, Pub/Sub & Streams | Reliable Job Queue (`jobs.py`: consumer groups, retries, dead letters) |
+| 7 | Persistence, Scaling & Operations | Redis Config & Health Auditor (`audit.py`, parses redis.conf and INFO) |
+| 8 | Capstone | Flash-Sale API (FastAPI `main.py` + `store.py`, HTTP checks + 25-thread test) |
+
+Reference solutions live in `backend/reference_solutions/redis/`; `tests/test_reference_solutions.py` checks that each
+scores 100 and each starter fails. fakeredis has no Lua (`lupa` isn't installed) and no `INFO`, so the Lua lesson and
+the INFO examples work on text instead of a live call.
+
 ## ➕ Adding a new topic
 
 Topics are plain YAML — no code changes needed:

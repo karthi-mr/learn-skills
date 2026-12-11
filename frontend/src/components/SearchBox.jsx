@@ -7,7 +7,7 @@ import { useFocus } from '../focus'
 import { useTheme } from '../theme'
 
 const PAGES = [['/', 'Dashboard'], ['/topics', 'Topics'], ['/planner', 'Study planner'], ['/notebook', 'Notebook (bookmarks & notes)'], ['/playground', 'Playground'], ['/insights', 'Insights'], ['/summary', 'Summary'], ['/account', 'Account settings']]
-const PLAYGROUNDS = [['python', 'Python'], ['javascript', 'JavaScript'], ['typescript', 'TypeScript'], ['bash', 'Bash'], ['web', 'HTML & CSS'], ['react', 'React'], ['notebook', 'Python notebook'], ['spreadsheet', 'Spreadsheet'], ['postgresql', 'PostgreSQL'], ['git', 'Git']]
+const PLAYGROUNDS = [['python', 'Python'], ['javascript', 'JavaScript'], ['typescript', 'TypeScript'], ['bash', 'Bash'], ['web', 'HTML & CSS'], ['react', 'React'], ['notebook', 'Python notebook'], ['spreadsheet', 'Spreadsheet'], ['postgresql', 'PostgreSQL'], ['redis', 'Redis'], ['git', 'Git']]
 const QUICK = ['continue', 'page:/', 'page:/topics', 'pg:web', 'pg:python', 'focus', 'theme']
 
 export const lessonUrl = (hit, q) =>

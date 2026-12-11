@@ -1,0 +1,775 @@
+slug: messaging
+title: Queues, Pub/Sub & Streams
+subtitle: Move work and events between services
+icon: network
+color: "#3b82f6"
+description: >
+  Redis is a popular backbone for background jobs and events. Learn list-based queues and why the reliable-queue
+  pattern exists, fire-and-forget pub/sub, and Redis Streams with consumer groups — acknowledgements, pending entries,
+  reclaiming stuck jobs and dead-letter queues. Then build a job queue on streams with retries, results and live
+  status events.
+outcomes:
+  - Build simple and reliable queues with lists and blocking pops
+  - Publish and subscribe to channels and explain pub/sub's delivery guarantees
+  - Append to and read from streams, and cap their length
+  - Process streams with consumer groups, acknowledgements and pending lists
+  - Reclaim stuck messages and move poison messages to a dead-letter stream
+
+sections:
+  - slug: list-queues
+    title: Queues with Lists
+    summary: RPUSH/BLPOP job queues, blocking pops, and the reliable-queue pattern with LMOVE.
+    minutes: 15
+    content: |
+      # Queues with lists 📬
+
+      A list is the simplest queue: producers `RPUSH` jobs, workers `LPOP` them in order.
+
+      ```definition
+      **Blocking pops** — `BLPOP key timeout` / `BLMOVE` — wait until an item arrives instead of polling in a loop.
+      Hundreds of idle workers cost Redis nothing, and a new job is picked up within milliseconds.
+      ```
+
+      ```python-run
+      import json
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+      for n in range(3):
+          r.rpush("queue:emails", json.dumps({"to": f"user{n}@example.com"}))
+
+      while (item := r.blpop(["queue:emails"], timeout=1)) is not None:
+          queue, raw = item                       # BLPOP returns (key, value)
+          print("worker got", json.loads(raw)["to"], "from", queue)
+      print("queue empty — BLPOP returned None after the timeout")
+      ```
+
+      ## The reliability problem
+
+      ```warning
+      With `BLPOP`, the job **leaves Redis** the moment a worker takes it. If the worker crashes halfway, the job is
+      **lost**.
+      ```
+
+      ```steps
+      ## Move instead of pop
+      `BLMOVE queue:emails queue:emails:processing LEFT RIGHT` atomically moves the job into a per-worker
+      *processing* list.
+      ## Do the work
+      The job is safe in the processing list meanwhile.
+      ## Remove it when done
+      `LREM queue:emails:processing 1 <job>`.
+      ## Recover after crashes
+      A janitor moves jobs that sat in a processing list too long back to the main queue.
+      ```
+
+      ```python-run
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+      r.rpush("queue:emails", "job-1", "job-2")
+      job = r.blmove("queue:emails", "queue:emails:processing:w1", 1, "LEFT", "RIGHT")
+      print("working on", job, "| processing:", r.lrange("queue:emails:processing:w1", 0, -1))
+      r.lrem("queue:emails:processing:w1", 1, job)      # done
+      print("left in queue:", r.lrange("queue:emails", 0, -1))
+      ```
+
+      ```tip
+      This pattern works, but you're building acknowledgements and recovery yourself. **Streams with consumer groups**
+      (later in this module) have them built in.
+      ```
+
+      ```check
+      Q: A worker BLPOPs a job and crashes before finishing. What happened to the job?
+      * It's lost — it left Redis when it was popped
+      - It returns to the queue automatically
+      - Redis retries it
+      - It moves to a dead-letter queue
+      > Use BLMOVE to a processing list (or streams).
+      ```
+
+      ```flashcards
+      List queue :: RPUSH to enqueue, LPOP/BLPOP to dequeue
+      BLPOP :: Block until an item arrives or the timeout passes
+      BLPOP's return :: (key, value) or None
+      Reliable queue :: BLMOVE into a processing list, LREM when done
+      Crash with BLPOP :: The job is lost
+      ```
+    quiz:
+      - q: "Which pair gives a FIFO job queue?"
+        options: ["RPUSH + LPOP", "LPUSH + LPOP", "SADD + SPOP", "ZADD + ZPOPMAX"]
+        answer: 0
+        explain: "Tail in, head out."
+      - q: "Why use BLPOP instead of polling LPOP?"
+        options: ["Workers wait efficiently and react instantly", "It's more secure", "It returns more items", "Polling is impossible"]
+        answer: 0
+        explain: "No busy loops."
+      - q: "What does BLPOP return in redis-py?"
+        options: ["(key, value) or None after the timeout", "Only the value", "A list of all values", "True"]
+        answer: 0
+        explain: "It can wait on several keys."
+      - q: "What's the risk of BLPOP-based queues?"
+        options: ["A crash after popping loses the job", "Jobs run twice always", "Jobs never leave", "None"]
+        answer: 0
+        explain: "No acknowledgement."
+      - q: "What does BLMOVE do in the reliable-queue pattern?"
+        options: ["Atomically moves the job into a processing list", "Deletes the job", "Copies the job to every worker", "Sorts the queue"]
+        answer: 0
+        explain: "Safe while working."
+      - q: "When is a job removed from the processing list?"
+        options: ["After the work succeeds (LREM)", "Immediately", "Never", "After 1 minute always"]
+        answer: 0
+        explain: "Acknowledgement by deletion."
+      - q: "Who recovers jobs from a crashed worker's processing list?"
+        options: ["A janitor process that moves old ones back", "Redis automatically", "The client library", "Nobody"]
+        answer: 0
+        explain: "You build it."
+      - q: "What's a cleaner built-in alternative?"
+        options: ["Streams with consumer groups", "Pub/sub", "Sorted sets only", "KEYS"]
+        answer: 0
+        explain: "Acks and pending lists included."
+      - q: "What does BLPOP's timeout of 0 mean?"
+        options: ["Block forever", "Don't block", "One second", "Error"]
+        answer: 0
+        explain: "Wait indefinitely."
+      - q: "How many idle blocked workers can Redis handle?"
+        options: ["Many — blocked clients cost almost nothing", "Only one", "Ten", "None"]
+        answer: 0
+        explain: "Efficient."
+
+  - slug: pubsub
+    title: Pub/Sub
+    summary: Channels, patterns, fire-and-forget delivery and where pub/sub fits.
+    minutes: 14
+    content: |
+      # Pub/Sub 📣
+
+      ```definition
+      **Publish/subscribe**: clients `SUBSCRIBE` to channels; `PUBLISH channel message` delivers the message to
+      **everyone subscribed at that moment**. `PSUBSCRIBE` takes patterns like `orders:*`.
+      ```
+
+      ```python-run
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+      sub = r.pubsub()
+      sub.subscribe("chat:room1")
+      sub.psubscribe("orders:*")
+      print(sub.get_message(timeout=0.1)["type"], sub.get_message(timeout=0.1)["type"])   # confirmations
+
+      print("receivers:", r.publish("chat:room1", "hello everyone"))
+      r.publish("orders:eu", "order 42 paid")
+      r.publish("nobody-listens", "lost forever")
+
+      while (msg := sub.get_message(timeout=0.1)) is not None:
+          print(msg["type"], msg["channel"], msg["data"])
+      ```
+
+      | Property | Pub/Sub |
+      |---|---|
+      | delivery | **at most once** — fire and forget |
+      | subscriber offline | misses the message, no replay |
+      | storage | none — nothing is kept in Redis |
+      | fan-out | every subscriber gets every message |
+      | latency | very low |
+
+      ```recognize
+      Use pub/sub for **live, disposable** signals: "refresh the dashboard", chat typing indicators, cache-invalidation
+      broadcasts to every app server, WebSocket fan-out. If losing a message matters (orders, payments, jobs), use a
+      **stream**.
+      ```
+
+      ```warning
+      A subscribed connection can't run normal commands — redis-py's `pubsub()` uses its own connection. And a slow
+      subscriber builds up an output buffer in Redis; past the limit, Redis disconnects it.
+      ```
+
+      ```check
+      Q: An order service publishes "order paid" on a channel while the email worker is restarting. What happens?
+      * The email worker never gets that message — pub/sub doesn't store messages
+      - The worker receives it after restarting
+      - Redis retries until acknowledged
+      - The publish fails
+      > At-most-once delivery.
+      ```
+
+      ```flashcards
+      PUBLISH :: Send to everyone subscribed right now
+      SUBSCRIBE / PSUBSCRIBE :: Channel / pattern subscription
+      Delivery guarantee :: At most once — no storage
+      PUBLISH's return :: How many subscribers received it
+      Good fit :: Live, disposable signals
+      Bad fit :: Jobs or events you can't lose
+      ```
+    quiz:
+      - q: "Who receives a PUBLISHed message?"
+        options: ["Everyone subscribed at that moment", "Only the first subscriber", "Subscribers who join later too", "Nobody"]
+        answer: 0
+        explain: "Live fan-out."
+      - q: "What's pub/sub's delivery guarantee?"
+        options: ["At most once", "Exactly once", "At least once", "Ordered and durable"]
+        answer: 0
+        explain: "Fire and forget."
+      - q: "What does PUBLISH return?"
+        options: ["The number of receivers", "The message ID", "True", "The channel"]
+        answer: 0
+        explain: "0 if nobody listens."
+      - q: "Which command subscribes to a pattern?"
+        options: ["PSUBSCRIBE orders:*", "SUBSCRIBE orders:*", "SCAN orders:*", "KEYS orders:*"]
+        answer: 0
+        explain: "Pattern subscribe."
+      - q: "Does Redis store pub/sub messages?"
+        options: ["No", "Yes, for 24 h", "Yes, until acked", "Only the last one"]
+        answer: 0
+        explain: "Nothing persisted."
+      - q: "Which is a good pub/sub use?"
+        options: ["Telling all app servers to drop a local cache entry", "Recording payments", "A job queue that mustn't lose jobs", "An audit log"]
+        answer: 0
+        explain: "Disposable broadcast."
+      - q: "What happens to a very slow subscriber?"
+        options: ["Its output buffer grows and Redis may disconnect it", "Nothing", "Messages are dropped silently for others", "Redis blocks publishers"]
+        answer: 0
+        explain: "Buffer limits."
+      - q: "Can a subscribed connection run GET?"
+        options: ["No — it's in subscriber mode", "Yes", "Only on Sundays", "Only with Lua"]
+        answer: 0
+        explain: "Use another connection."
+      - q: "What should you use instead when messages must not be lost?"
+        options: ["Streams", "More channels", "Bigger buffers", "Pattern subscriptions"]
+        answer: 0
+        explain: "Durable log."
+      - q: "In redis-py, which object reads messages?"
+        options: ["r.pubsub()", "r.pipeline()", "r.lock()", "r.scan()"]
+        answer: 0
+        explain: "get_message() / listen()."
+
+  - slug: streams
+    title: Streams
+    summary: An append-only log in Redis — XADD, IDs, XRANGE, XREAD and capping with MAXLEN.
+    minutes: 16
+    content: |
+      # Streams 🌊
+
+      ```definition
+      A **stream** is an append-only log of entries. Each entry has an **ID** (`<milliseconds>-<sequence>`, increasing)
+      and a small dict of fields. Unlike pub/sub, entries **stay** until you trim them, so readers can catch up, replay
+      history or start from any point.
+      ```
+
+      | Command | redis-py | Meaning |
+      |---|---|---|
+      | `XADD s * f v` | `r.xadd(s, {"f": "v"})` | append; returns the new ID |
+      | `XADD s MAXLEN ~ 1000 * …` | `r.xadd(s, d, maxlen=1000, approximate=True)` | append and cap the length |
+      | `XLEN s` | `r.xlen(s)` | number of entries |
+      | `XRANGE s - +` | `r.xrange(s, "-", "+", count=10)` | read by ID range, oldest first |
+      | `XREVRANGE s + -` | `r.xrevrange(s, count=5)` | newest first |
+      | `XREAD STREAMS s $` | `r.xread({s: last_id}, block=ms)` | entries after an ID; can block |
+
+      ```python-run
+      import json
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+      for i in range(5):
+          r.xadd("events:orders", {"type": "created", "order": str(i), "data": json.dumps({"total": i * 10})},
+                 maxlen=1000, approximate=True)
+
+      print("length:", r.xlen("events:orders"))
+      for entry_id, fields in r.xrange("events:orders", "-", "+", count=2):
+          print(entry_id, fields)
+
+      last_seen = r.xrevrange("events:orders", count=1)[0][0]
+      r.xadd("events:orders", {"type": "paid", "order": "4"})
+      print("new since", last_seen, "→", r.xread({"events:orders": last_seen}))
+      ```
+
+      ```tip
+      Fields are flat strings like a hash. Put nested data in one JSON field (`"data": json.dumps(...)`), as above.
+      ```
+
+      ```warning
+      Streams grow forever unless you trim them. Use `MAXLEN ~ N` on `XADD` (the `~` lets Redis trim efficiently,
+      keeping *at least* N), or `XTRIM` on a schedule.
+      ```
+
+      ```check
+      Q: A reporting service was down for an hour and must process every order event it missed. Pub/sub or stream?
+      * A stream — it reads from the last ID it processed
+      - Pub/sub — it replays automatically
+      - Either
+      - Neither
+      > Streams keep history.
+      ```
+
+      ```flashcards
+      Stream :: Append-only log of entries
+      Entry ID :: milliseconds-sequence, always increasing
+      XADD :: Append (returns the ID)
+      MAXLEN ~ N :: Cap the stream efficiently
+      XRANGE :: Read by ID range
+      XREAD :: Read entries after an ID, optionally blocking
+      ```
+    quiz:
+      - q: "What is a Redis stream?"
+        options: ["An append-only log of entries", "A pub/sub channel", "A sorted set of users", "A video format"]
+        answer: 0
+        explain: "Durable log."
+      - q: "What does an entry ID look like?"
+        options: ["<milliseconds>-<sequence>", "A UUID", "An integer counter", "A hash"]
+        answer: 0
+        explain: "Time-ordered."
+      - q: "What does XADD return?"
+        options: ["The new entry's ID", "The stream length", "True", "Nothing"]
+        answer: 0
+        explain: "Auto-generated with *."
+      - q: "How do you keep a stream from growing forever?"
+        options: ["MAXLEN on XADD or XTRIM", "EXPIRE each entry", "DEL every hour", "Nothing needed"]
+        answer: 0
+        explain: "Trim it."
+      - q: "What does MAXLEN ~ 1000 mean?"
+        options: ["Keep at least about 1,000, trimmed efficiently", "Exactly 1,000", "At most 1,000 bytes", "1,000 seconds"]
+        answer: 0
+        explain: "Approximate trimming."
+      - q: "Which command reads entries after a given ID?"
+        options: ["XREAD", "XLEN", "XDEL", "XTRIM"]
+        answer: 0
+        explain: "Optionally blocking."
+      - q: "How do you store nested data in an entry?"
+        options: ["A JSON string in one field", "Nested dicts directly", "You can't", "As a sorted set"]
+        answer: 0
+        explain: "Fields are flat."
+      - q: "What's the key advantage of streams over pub/sub?"
+        options: ["Entries are kept, so readers can catch up", "Lower latency", "No memory used", "Simpler"]
+        answer: 0
+        explain: "Durability and replay."
+      - q: "XRANGE s - + returns entries…"
+        options: ["Oldest first", "Newest first", "Random", "Only the last"]
+        answer: 0
+        explain: "XREVRANGE for newest first."
+      - q: "Which redis-py argument blocks an XREAD?"
+        options: ["block=milliseconds", "timeout=True", "wait=1", "sleep=1"]
+        answer: 0
+        explain: "Wait for new entries."
+
+  - slug: consumer-groups
+    title: Consumer Groups
+    summary: Sharing a stream between workers — XREADGROUP, XACK, pending entries, XCLAIM and dead letters.
+    minutes: 20
+    content: |
+      # Consumer groups 👷
+
+      ```definition
+      A **consumer group** lets several workers share one stream: each entry goes to **one** consumer in the group.
+      Delivered entries sit in the group's **Pending Entries List (PEL)** until the consumer `XACK`s them — so a crash
+      never loses a job; it just stays pending.
+      ```
+
+      ```python-run
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+      for n in range(4):
+          r.xadd("jobs:email", {"to": f"user{n}@example.com"})
+      r.xgroup_create("jobs:email", "workers", id="0", mkstream=True)   # "0" = start from the beginning
+
+      batch_a = r.xreadgroup("workers", "worker-a", {"jobs:email": ">"}, count=2)   # ">" = never-delivered entries
+      batch_b = r.xreadgroup("workers", "worker-b", {"jobs:email": ">"}, count=2)
+      print("a got", [e[0] for e in batch_a[0][1]], "| b got", [e[0] for e in batch_b[0][1]])
+
+      for entry_id, _ in batch_a[0][1]:
+          r.xack("jobs:email", "workers", entry_id)           # worker A finished its jobs
+      print(r.xpending("jobs:email", "workers"))               # worker B's 2 jobs are still pending
+      ```
+
+      ## Recovering stuck jobs
+
+      ```steps
+      ## Find old pending entries
+      `XPENDING stream group - + 100` lists each pending entry with its consumer, **idle time** and **delivery count**.
+      ## Claim them
+      `XCLAIM stream group me min-idle-ms id…` (or `XAUTOCLAIM`) moves entries idle for long enough to another
+      consumer and **increments their delivery count**.
+      ## Dead-letter poison messages
+      An entry delivered too many times (say 3) keeps crashing workers. Copy it to a dead-letter stream, `XACK` it, and
+      alert a human.
+      ```
+
+      ```python-run
+      import time
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+      r.xgroup_create("jobs:pdf", "workers", id="0", mkstream=True)
+      job = r.xadd("jobs:pdf", {"file": "report.pdf"})
+      r.xreadgroup("workers", "crashy", {"jobs:pdf": ">"})       # delivered once, never acked
+
+      time.sleep(0.05)
+      for p in r.xpending_range("jobs:pdf", "workers", "-", "+", 10):
+          print(p["message_id"], "idle", p["time_since_delivered"], "ms, delivered", p["times_delivered"], "time(s)")
+      claimed = r.xclaim("jobs:pdf", "workers", "healthy", 10, [job])
+      print("claimed:", claimed)
+      print(r.xpending_range("jobs:pdf", "workers", "-", "+", 10)[0]["times_delivered"])
+      ```
+
+      | Concept | Meaning |
+      |---|---|
+      | `>` in XREADGROUP | give me entries never delivered to this group |
+      | an ID (e.g. `0`) in XREADGROUP | re-read **my own** pending entries |
+      | at-least-once | a job can run twice (crash after work, before ack) — make handlers **idempotent** |
+
+      ```check
+      Q: A worker processes a job, then crashes just before XACK. What happens next?
+      * The entry stays pending and will be claimed and processed again — handlers must be idempotent
+      - The job is lost
+      - Redis acks it automatically
+      - The whole stream is replayed
+      > At-least-once delivery.
+      ```
+
+      ```flashcards
+      Consumer group :: Workers share a stream; each entry to one consumer
+      XREADGROUP > :: New, never-delivered entries
+      XACK :: Mark an entry done
+      PEL :: Pending Entries List — delivered, not acked
+      XCLAIM / XAUTOCLAIM :: Take over idle pending entries
+      Dead letter :: Park entries delivered too many times
+      ```
+    quiz:
+      - q: "In a consumer group, how many consumers get each entry?"
+        options: ["One", "All", "Two", "None"]
+        answer: 0
+        explain: "Work is shared."
+      - q: "What does `>` mean in XREADGROUP?"
+        options: ["Entries never delivered to this group", "All entries", "Newest entry only", "Pending entries"]
+        answer: 0
+        explain: "New work."
+      - q: "Where do delivered but unacknowledged entries live?"
+        options: ["The Pending Entries List", "A separate list key", "Nowhere", "The dead-letter stream"]
+        answer: 0
+        explain: "PEL."
+      - q: "Which command marks an entry as done?"
+        options: ["XACK", "XDEL", "XTRIM", "XLEN"]
+        answer: 0
+        explain: "Removes it from the PEL."
+      - q: "What does XCLAIM do?"
+        options: ["Moves idle pending entries to another consumer", "Deletes entries", "Creates a group", "Trims the stream"]
+        answer: 0
+        explain: "Recovery."
+      - q: "What happens to an entry's delivery count when it's claimed?"
+        options: ["It increases", "It resets to 0", "Nothing", "It's deleted"]
+        answer: 0
+        explain: "Used to detect poison messages."
+      - q: "What is a dead-letter stream for?"
+        options: ["Parking entries that keep failing", "Deleted users", "Old IDs", "Pub/sub backups"]
+        answer: 0
+        explain: "Stop retry loops."
+      - q: "Why must handlers be idempotent?"
+        options: ["A job can be processed twice (crash before ack)", "Redis requires it", "For speed", "They needn't be"]
+        answer: 0
+        explain: "At-least-once."
+      - q: "Which XGROUP CREATE id starts from the beginning of the stream?"
+        options: ["0", "$", ">", "*"]
+        answer: 0
+        explain: "$ = only new entries."
+      - q: "Which command lists pending entries with idle times?"
+        options: ["XPENDING with a range", "XLEN", "XINFO HELP", "XRANGE"]
+        answer: 0
+        explain: "xpending_range in redis-py."
+
+project:
+  title: Reliable Job Queue
+  summary: Build a background-job system on Redis Streams — enqueue typed jobs, process them in a consumer group with handlers, store results, publish live status events, reclaim stuck jobs and move poison jobs to a dead-letter stream after three deliveries.
+  deliverable: Submit `jobs.py` (keep `conn.py` as given) from the editor or upload both.
+  entrypoint: jobs.py
+  pass_mark: 70
+  starter_files:
+    conn.py: |
+      """Gives every module the same Redis client. DO NOT RENAME — the tests use get_client() too.
+
+      The course runs on fakeredis (Redis in memory). To use a real server instead:
+          import redis
+          def get_client():
+              return redis.Redis(host="localhost", port=6379, decode_responses=True)
+      """
+      import fakeredis
+
+      _server = fakeredis.FakeServer()
+
+
+      def get_client():
+          return fakeredis.FakeRedis(server=_server, decode_responses=True)
+    jobs.py: |
+      """Reliable job queue on Redis Streams — see the brief for the exact keys and rules."""
+      import json
+
+      from redis.exceptions import ResponseError
+
+      from conn import get_client
+
+      r = get_client()
+      GROUP = "workers"
+      MAX_DELIVERIES = 3
+      RESULT_TTL = 3600
+
+
+      def enqueue(queue: str, kind: str, payload: dict) -> str:
+          raise NotImplementedError
+
+
+      def ensure_group(queue: str) -> bool:
+          raise NotImplementedError
+
+
+      def claim_next(queue: str, consumer: str, count: int = 1) -> list[dict]:
+          raise NotImplementedError
+
+
+      def ack(queue: str, job_id: str) -> bool:
+          raise NotImplementedError
+
+
+      def process(queue: str, consumer: str, handlers: dict, count: int = 10) -> dict:
+          raise NotImplementedError
+
+
+      def result(job_id: str):
+          raise NotImplementedError
+
+
+      def retry_stale(queue: str, consumer: str, min_idle_ms: int) -> list[dict]:
+          raise NotImplementedError
+
+
+      def stats(queue: str) -> dict:
+          raise NotImplementedError
+  brief: |
+    ## 🧰 The mission
+
+    Build the job system your web app uses for slow work — sending emails, rendering PDFs, resizing images. Jobs go into
+    a **stream**, workers take them through a **consumer group**, and nothing is lost when a worker crashes. The hidden
+    tests act as producers and workers and inspect the streams directly.
+
+    ## 🗝️ Keys
+
+    | Key | Type | Holds |
+    |---|---|---|
+    | `jobs:{queue}` | stream | entries with fields `kind` and `payload` (JSON) |
+    | group `workers` on `jobs:{queue}` | consumer group | delivery and pending tracking |
+    | `jobs:{queue}:dead` | stream | dead-lettered jobs: the original fields plus `original_id` and `deliveries` |
+    | `job:{id}:result` | string | the handler's return value as JSON, TTL `RESULT_TTL` (3600 s) |
+    | `job:{id}:error` | string | the error message of the last failed attempt, TTL `RESULT_TTL` |
+    | channel `jobs:{queue}:events` | pub/sub | `{"id": …, "status": "done" | "failed"}` as JSON |
+
+    A **job dict** (returned by several functions) is `{"id": <entry ID>, "kind": str, "payload": dict}`.
+
+    ## ✅ Functions
+
+    1. **`enqueue(queue, kind, payload)`** — `kind` must be a non-empty string, else **`ValueError`**. `XADD` the job and
+       return its ID.
+    2. **`ensure_group(queue)`** — create the group `workers` reading from the **start** of the stream (`id="0"`,
+       creating the stream if needed). Return `True` if created, `False` if it already existed (Redis answers
+       `BUSYGROUP` — catch `ResponseError`).
+    3. **`claim_next(queue, consumer, count=1)`** — make sure the group exists, then `XREADGROUP` up to `count`
+       **never-delivered** jobs (`>`) for `consumer`, without blocking. Return a list of job dicts, oldest first (`[]` if
+       none).
+    4. **`ack(queue, job_id)`** — `XACK`; `True` if the job was pending and is now acknowledged.
+    5. **`process(queue, consumer, handlers, count=10)`** — claim up to `count` new jobs. For each one call
+       `handlers[kind](payload)`:
+       - **success** → store the return value at `job:{id}:result` (JSON, TTL 3600), `XACK`, publish
+         `{"id": id, "status": "done"}`;
+       - **exception, or no handler for the kind** → store the message at `job:{id}:error` (`str(exc)`, or
+         `"no handler for <kind>"`), **don't ack** (it stays pending), publish `{"id": id, "status": "failed"}`. One
+         failing job must not stop the others.
+       - Return `{"done": n, "failed": m}`.
+    6. **`result(job_id)`** — the stored result (decoded from JSON), or `None`.
+    7. **`retry_stale(queue, consumer, min_idle_ms)`** — look at the group's pending jobs (`XPENDING` range, up to 100),
+       oldest first. For each one idle for **at least** `min_idle_ms`:
+       - if it has already been delivered **`MAX_DELIVERIES` (3) or more** times → **dead-letter** it: `XADD` its fields
+         plus `original_id` and `deliveries` (as strings) to `jobs:{queue}:dead`, then `XACK` it;
+       - otherwise **`XCLAIM`** it for `consumer` (this counts as another delivery) and include it in the result.
+       - Return the claimed job dicts, oldest first.
+    8. **`stats(queue)`** — `{"length": XLEN of the stream, "pending": pending count, "dead": XLEN of the dead stream}`; all
+       `0` for a queue that doesn't exist.
+
+    ## 🧪 Example
+    ```python
+    jid = enqueue("email", "welcome", {"to": "asha@example.com"})
+    process("email", "w1", {"welcome": lambda p: f"sent to {p['to']}"})   # {'done': 1, 'failed': 0}
+    result(jid)                                                         # 'sent to asha@example.com'
+    bad = enqueue("email", "welcome", {})                               # handler will raise KeyError
+    process("email", "w1", {"welcome": lambda p: p["to"]})              # {'done': 0, 'failed': 1}
+    stats("email")                                                      # {'length': 2, 'pending': 1, 'dead': 0}
+    retry_stale("email", "w2", 0)                                       # [{'id': bad, 'kind': 'welcome', 'payload': {}}]
+    ```
+
+    ## 🏁 How you are graded
+    Hidden tests for every function, including the pending list, delivery counts, dead letters and the published events
+    (90 points), and a style check for `xreadgroup`, `xack`, `xclaim` and `publish` (10 points). You pass with **70/100**.
+  criteria:
+    - id: enqueue-claim
+      title: "enqueue(), ensure_group(), claim_next() and ack()"
+      type: unit
+      category: Streams
+      points: 20
+      tests: |
+        import json
+        import pytest
+        from conn import get_client
+        import jobs
+
+        def setup_function():
+            get_client().flushall()
+
+        def test_enqueue():
+            r = get_client()
+            jid = jobs.enqueue("email", "welcome", {"to": "a@example.com", "n": 1})
+            assert r.type("jobs:email") == "stream"
+            [(entry_id, fields)] = r.xrange("jobs:email")
+            assert entry_id == jid
+            assert fields["kind"] == "welcome" and json.loads(fields["payload"]) == {"to": "a@example.com", "n": 1}
+            with pytest.raises(ValueError):
+                jobs.enqueue("email", "", {})
+
+        def test_group():
+            assert jobs.ensure_group("email") is True
+            assert jobs.ensure_group("email") is False
+            assert get_client().xinfo_groups("jobs:email")[0]["name"] == "workers"
+
+        def test_claim_and_ack():
+            r = get_client()
+            ids = [jobs.enqueue("pdf", "render", {"page": i}) for i in range(3)]
+            got = jobs.claim_next("pdf", "w1", count=2)
+            assert got == [{"id": ids[0], "kind": "render", "payload": {"page": 0}},
+                           {"id": ids[1], "kind": "render", "payload": {"page": 1}}]
+            assert [j["id"] for j in jobs.claim_next("pdf", "w2", count=5)] == [ids[2]]
+            assert jobs.claim_next("pdf", "w3") == []
+            assert r.xpending("jobs:pdf", "workers")["pending"] == 3
+            assert jobs.ack("pdf", ids[0]) is True
+            assert jobs.ack("pdf", ids[0]) is False
+            assert r.xpending("jobs:pdf", "workers")["pending"] == 2
+    - id: process
+      title: "process() runs handlers, stores results/errors, acks only successes"
+      type: unit
+      category: Workers
+      points: 25
+      tests: |
+        import json
+        from conn import get_client
+        import jobs
+
+        def setup_function():
+            get_client().flushall()
+
+        def test_mixed_batch():
+            r = get_client()
+            ok = jobs.enqueue("email", "welcome", {"to": "asha@example.com"})
+            boom = jobs.enqueue("email", "welcome", {})
+            unknown = jobs.enqueue("email", "sms", {"to": "123"})
+            ok2 = jobs.enqueue("email", "count", {"items": [1, 2, 3]})
+            handlers = {"welcome": lambda p: f"sent to {p['to']}", "count": lambda p: {"n": len(p["items"])}}
+            assert jobs.process("email", "w1", handlers) == {"done": 2, "failed": 2}
+            assert jobs.result(ok) == "sent to asha@example.com"
+            assert jobs.result(ok2) == {"n": 3}
+            assert jobs.result(boom) is None
+            assert 3590 <= r.ttl(f"job:{ok}:result") <= 3600
+            assert "to" in r.get(f"job:{boom}:error")
+            assert r.get(f"job:{unknown}:error") == "no handler for sms"
+            assert 3590 <= r.ttl(f"job:{unknown}:error") <= 3600
+            pending = {p["message_id"] for p in r.xpending_range("jobs:email", "workers", "-", "+", 10)}
+            assert pending == {boom, unknown}
+
+        def test_count_limits_batch():
+            for i in range(5):
+                jobs.enqueue("q", "noop", {"i": i})
+            assert jobs.process("q", "w1", {"noop": lambda p: None}, count=3) == {"done": 3, "failed": 0}
+            assert jobs.process("q", "w1", {"noop": lambda p: None}) == {"done": 2, "failed": 0}
+
+        def test_events_published():
+            r = get_client()
+            sub = r.pubsub()
+            sub.subscribe("jobs:email:events")
+            sub.get_message(timeout=0.2)
+            a = jobs.enqueue("email", "ok", {})
+            b = jobs.enqueue("email", "bad", {})
+            jobs.process("email", "w1", {"ok": lambda p: 1, "bad": lambda p: 1 / 0})
+            events = []
+            for _ in range(10):
+                msg = sub.get_message(timeout=0.2)
+                if msg and msg["type"] == "message":
+                    events.append(json.loads(msg["data"]))
+                if len(events) == 2:
+                    break
+            assert events == [{"id": a, "status": "done"}, {"id": b, "status": "failed"}]
+    - id: retry
+      title: "retry_stale() claims idle jobs and dead-letters after 3 deliveries"
+      type: unit
+      category: Recovery
+      points: 25
+      tests: |
+        import json
+        import time
+        from conn import get_client
+        import jobs
+
+        def setup_function():
+            get_client().flushall()
+
+        def test_claims_idle_only():
+            r = get_client()
+            a = jobs.enqueue("pdf", "render", {"page": 1})
+            jobs.claim_next("pdf", "crashy")
+            assert jobs.retry_stale("pdf", "healthy", 60_000) == []          # not idle long enough
+            time.sleep(0.05)
+            assert jobs.retry_stale("pdf", "healthy", 30) == [{"id": a, "kind": "render", "payload": {"page": 1}}]
+            [p] = r.xpending_range("jobs:pdf", "workers", "-", "+", 10)
+            assert p["consumer"] == "healthy" and p["times_delivered"] == 2
+
+        def test_dead_letter():
+            r = get_client()
+            bad = jobs.enqueue("pdf", "render", {"page": 13})
+            jobs.process("pdf", "w1", {"render": lambda p: 1 / 0})           # delivery 1
+            assert len(jobs.retry_stale("pdf", "w2", 0)) == 1                # delivery 2
+            assert len(jobs.retry_stale("pdf", "w3", 0)) == 1                # delivery 3
+            assert jobs.retry_stale("pdf", "w4", 0) == []                    # → dead letter
+            [(dead_id, fields)] = r.xrange("jobs:pdf:dead")
+            assert fields["original_id"] == bad and fields["deliveries"] == "3"
+            assert fields["kind"] == "render" and json.loads(fields["payload"]) == {"page": 13}
+            assert r.xpending("jobs:pdf", "workers")["pending"] == 0
+
+        def test_nothing_pending():
+            assert jobs.retry_stale("empty", "w1", 0) == []
+    - id: stats
+      title: "stats() reports length, pending and dead letters"
+      type: unit
+      category: Monitoring
+      points: 20
+      tests: |
+        from conn import get_client
+        import jobs
+
+        def setup_function():
+            get_client().flushall()
+
+        def test_stats():
+            assert jobs.stats("nothing") == {"length": 0, "pending": 0, "dead": 0}
+            for i in range(4):
+                jobs.enqueue("img", "resize", {"i": i})
+            assert jobs.stats("img") == {"length": 4, "pending": 0, "dead": 0}
+            jobs.claim_next("img", "w1", count=3)
+            assert jobs.stats("img") == {"length": 4, "pending": 3, "dead": 0}
+
+        def test_stats_with_dead():
+            jobs.enqueue("img", "resize", {})
+            jobs.process("img", "w1", {})
+            jobs.retry_stale("img", "w1", 0)
+            jobs.retry_stale("img", "w1", 0)
+            jobs.retry_stale("img", "w1", 0)
+            assert jobs.stats("img") == {"length": 1, "pending": 0, "dead": 1}
+    - id: style
+      title: "Uses XREADGROUP, XACK, XCLAIM and PUBLISH"
+      type: static
+      category: Style
+      points: 10
+      file: jobs.py
+      patterns: ['\.xreadgroup\(', '\.xack\(', '\.xclaim\(|\.xautoclaim\(', '\.publish\(']
