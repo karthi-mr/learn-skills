@@ -1,0 +1,1085 @@
+slug: auth-sessions
+title: Authentication & Sessions
+subtitle: Cookies, passwords, logins and permissions
+icon: lock
+color: "#ef4444"
+description: >
+  Remember who a user is across requests: cookies and Flask's signed session, storing passwords safely with
+  hashing, building register / login / logout with a login_required decorator and roles, doing the same with
+  Flask-Login, and the security details that separate a toy login from a real one.
+outcomes:
+  - Explain cookies and Flask's signed (not encrypted) session
+  - Hash and verify passwords with werkzeug.security and explain salts and slow hashes
+  - Build register, login and logout views and protect routes with decorators
+  - Distinguish 401 from 403 and implement role checks
+  - Use Flask-Login's LoginManager, user_loader, login_user and current_user
+  - Avoid user enumeration, session fixation, open redirects and leaking password hashes
+
+sections:
+  - slug: cookies-sessions
+    title: Cookies & the Session
+    summary: Stateless HTTP, cookies and their flags, and Flask's signed session.
+    minutes: 18
+    content: |
+      # Cookies & the session 🍪
+
+      HTTP is **stateless**: each request stands alone. To remember "this browser belongs to Ada", the server gives the
+      browser a **cookie**, and the browser sends it back with every request to that site.
+
+      ```diagram
+      sequenceDiagram
+        participant B as Browser
+        participant S as Flask
+        B->>S: POST /login (username, password)
+        S-->>B: 200 + Set-Cookie: session=eyJ1c2VyX2lkIjo...; HttpOnly; SameSite=Lax
+        B->>S: GET /me  (Cookie: session=eyJ1c2VyX2lkIjo...)
+        S-->>B: 200 {"username": "ada"}
+      ```
+
+      ## Plain cookies
+
+      ```python-run
+      from flask import Flask, make_response, request
+
+      app = Flask(__name__)
+
+      @app.get("/set")
+      def set_cookie():
+          resp = make_response({"ok": True})
+          resp.set_cookie("theme", "dark", max_age=60 * 60 * 24 * 30, httponly=True, samesite="Lax")
+          return resp
+
+      @app.get("/read")
+      def read_cookie():
+          return {"theme": request.cookies.get("theme", "light")}
+
+      c = app.test_client()
+      print(c.get("/read").get_json())
+      r = c.get("/set")
+      print(r.headers["Set-Cookie"])
+      print(c.get("/read").get_json())     # the test client keeps cookies, like a browser
+      ```
+
+      | Cookie attribute | Effect |
+      |---|---|
+      | `HttpOnly` | JavaScript can't read it → stolen less easily by XSS |
+      | `Secure` | only sent over HTTPS |
+      | `SameSite=Lax` | not sent on most cross-site requests → blunts CSRF |
+      | `Max-Age` / `Expires` | survives closing the browser; otherwise it's a session cookie |
+
+      ## Flask's `session`
+
+      `flask.session` is a dict that Flask stores **in a cookie**, **signed** with your `SECRET_KEY`:
+
+      ```python-run
+      from flask import Flask, session
+
+      app = Flask(__name__)
+      app.config["SECRET_KEY"] = "dev-only"
+
+      @app.post("/visit")
+      def visit():
+          session["visits"] = session.get("visits", 0) + 1
+          return {"visits": session["visits"]}
+
+      @app.post("/forget")
+      def forget():
+          session.clear()
+          return {"ok": True}
+
+      c = app.test_client()
+      print(c.post("/visit").get_json(), c.post("/visit").get_json())
+      cookie = c.get_cookie("session")
+      print("cookie value:", cookie.value[:40], "...")
+      print(c.post("/forget").get_json(), c.post("/visit").get_json())
+
+      # Signed, NOT encrypted: anyone can decode the payload (but can't change it without the key)
+      import base64
+      payload = cookie.value.split(".")[0]
+      raw = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+      print("decoded:", raw)
+      ```
+
+      ```definition
+      **Signed, not encrypted.** The session cookie's contents can be **read** by anyone who has the cookie, but they
+      can't be **changed** without `SECRET_KEY`: a tampered cookie fails the signature check and Flask ignores it.
+      So store **ids**, never secrets (no passwords, no card numbers) in the session.
+      ```
+
+      ```warning
+      Anyone who knows your `SECRET_KEY` can forge sessions — e.g. `{"user_id": 1}` and become your admin. Use a long
+      random key (`python -c "import secrets; print(secrets.token_hex(32))"`), keep it out of git, and rotate it if it
+      leaks (that logs everyone out).
+      ```
+
+      | Setting | Default | Typical production value |
+      |---|---|---|
+      | `SESSION_COOKIE_HTTPONLY` | `True` | `True` |
+      | `SESSION_COOKIE_SECURE` | `False` | `True` (HTTPS only) |
+      | `SESSION_COOKIE_SAMESITE` | `None` | `"Lax"` |
+      | `PERMANENT_SESSION_LIFETIME` | 31 days | e.g. 7 days (with `session.permanent = True`) |
+
+      ```check
+      Q: Can a user read the contents of Flask's default session cookie?
+      * Yes — it's only signed, so its data is readable but can't be modified without SECRET_KEY
+      - No — it's encrypted with SECRET_KEY
+      - No — it's stored on the server
+      - Only over HTTPS
+      > Flask's built-in session is a signed cookie. Server-side sessions (Flask-Session) store data on the server instead.
+      ```
+
+      ```flashcards
+      Stateless HTTP :: Each request is independent; cookies carry state
+      HttpOnly :: JavaScript can't read the cookie
+      Secure :: Cookie only sent over HTTPS
+      SameSite=Lax :: Not sent on most cross-site requests (CSRF defence)
+      flask.session :: A dict stored in a signed cookie
+      Signed vs encrypted :: Signed = tamper-proof but readable
+      ```
+
+    quiz:
+      - q: "Why do web apps need cookies to keep users logged in?"
+        options: ["HTTP is stateless — each request stands alone", "Browsers require cookies", "Flask can't use headers", "Cookies are faster than JSON"]
+        answer: 0
+        explain: "Cookies carry state between otherwise independent requests."
+      - q: "What does the HttpOnly flag do?"
+        options: ["Sends the cookie only over HTTP", "Prevents JavaScript from reading the cookie", "Makes the cookie permanent", "Encrypts the cookie"]
+        answer: 1
+        explain: "It limits damage from XSS."
+      - q: "Is Flask's default session encrypted?"
+        options: ["Yes, with AES", "No, it's signed: readable but tamper-proof", "No, it's plain text and unsigned", "It's stored on the server"]
+        answer: 1
+        explain: "Don't put secrets in it."
+      - q: "What happens if a user edits their session cookie?"
+        options: ["Flask accepts the new values", "The signature no longer matches, so Flask ignores it (empty session)", "Flask crashes", "The user becomes admin"]
+        answer: 1
+        explain: "Invalid signatures are rejected."
+      - q: "What must be set to use `session`?"
+        options: ["DATABASE_URL", "SECRET_KEY", "SESSION_TYPE", "DEBUG"]
+        answer: 1
+        explain: "The key signs the cookie."
+      - q: "What should you store in the session for a logged-in user?"
+        options: ["The password", "The user's id", "The full user record including the hash", "The credit card"]
+        answer: 1
+        explain: "Store a reference, load the user from the database."
+      - q: "Which flag stops a cookie being sent over plain HTTP?"
+        options: ["HttpOnly", "Secure", "SameSite", "Path"]
+        answer: 1
+        explain: "Secure = HTTPS only."
+      - q: "How do you log a user out with Flask's session?"
+        options: ["session = None", "session.clear()", "del app.session", "request.cookies.clear()"]
+        answer: 1
+        explain: "Clearing the dict removes the data from the cookie."
+      - q: "What does someone who learns your SECRET_KEY gain?"
+        options: ["Nothing", "They can forge sessions, e.g. log in as any user id", "Only read access to templates", "Access to the database password"]
+        answer: 1
+        explain: "Treat it like a password."
+      - q: "How does Flask's test client handle cookies?"
+        options: ["It ignores them", "It stores and resends them like a browser", "Only with follow_redirects", "Only for JSON"]
+        answer: 1
+        explain: "That's why login tests work across requests."
+
+  - slug: passwords
+    title: Storing Passwords Safely
+    summary: Hashing vs encryption, salts, slow hashes and werkzeug.security.
+    minutes: 16
+    content: |
+      # Storing passwords safely 🔑
+
+      Databases leak — through backups, bugs, SQL injection, insiders. When yours does, the attacker must **not** get
+      usable passwords (people reuse them everywhere).
+
+      | Approach | Verdict |
+      |---|---|
+      | store the password | ❌ catastrophic when leaked |
+      | encrypt it | ❌ whoever has the key has every password |
+      | fast hash (`sha256(pw)`) | ❌ GPUs try billions per second; identical passwords look identical |
+      | **slow, salted hash** (scrypt, bcrypt, argon2, pbkdf2) | ✅ the standard |
+
+      ```definition
+      A **password hash** is a one-way function: easy to compute from the password, infeasible to reverse. A **salt**
+      (random bytes stored with the hash) makes identical passwords hash differently and kills precomputed tables;
+      a **slow** (work-factor) algorithm makes each guess expensive.
+      ```
+
+      ## `werkzeug.security` — already installed with Flask
+
+      ```python-run
+      from werkzeug.security import check_password_hash, generate_password_hash
+
+      h1 = generate_password_hash("correct horse battery staple")
+      h2 = generate_password_hash("correct horse battery staple")
+      print(h1)
+      print("same password, different hashes:", h1 != h2)        # different salts
+      print("verify right:", check_password_hash(h1, "correct horse battery staple"))
+      print("verify wrong:", check_password_hash(h1, "Correct horse battery staple"))
+      print("method:", h1.split(":")[0], "| pbkdf2 also works:",
+            generate_password_hash("pw", method="pbkdf2:sha256")[:20], "...")
+      ```
+
+      The string contains everything needed to verify later: `method$salt$hash`. Store it in a `password_hash`
+      column and **never** return it in an API response.
+
+      ## Password rules that help
+
+      ```python
+      def password_problems(password):
+          problems = []
+          if len(password) < 8:
+              problems.append("Password must be at least 8 characters")
+          if not any(c.isdigit() for c in password):
+              problems.append("Password must contain a digit")
+          if not any(c.isalpha() for c in password):
+              problems.append("Password must contain a letter")
+          return problems
+      ```
+
+      ```tip
+      Modern guidance (NIST SP 800-63B) favours **length** over composition rules, allows long pass-phrases, and
+      checks new passwords against lists of breached ones. Don't force periodic changes.
+      ```
+
+      ```warning
+      Don't write your own crypto. Use `werkzeug.security`, `bcrypt`, `argon2-cffi` or `pwdlib` — and compare hashes
+      with their verify function (constant-time), never with `==` on hashes you computed yourself.
+      ```
+
+      ```check
+      Q: Two users both choose "Summer2026!". With werkzeug's generate_password_hash, their stored hashes are…
+      - identical
+      * different, because each hash has its own random salt
+      - empty
+      - reversible to the password
+      > Salts make identical passwords produce different hashes.
+      ```
+
+      ```flashcards
+      Password hash :: One-way, slow, salted transformation of a password
+      Salt :: Random bytes stored with the hash so equal passwords differ
+      Work factor :: How slow the hash is — slows down guessing
+      generate_password_hash(pw) :: Werkzeug: create a salted hash (scrypt by default)
+      check_password_hash(hash, pw) :: Werkzeug: verify a password against a hash
+      ```
+
+    quiz:
+      - q: "Why not encrypt passwords instead of hashing them?"
+        options: ["Encryption is slower", "Anyone with the key can decrypt every password", "Encryption can't handle Unicode", "Browsers don't support it"]
+        answer: 1
+        explain: "Hashing is one-way; there's no key to steal."
+      - q: "What does a salt prevent?"
+        options: ["Slow logins", "Identical passwords having identical hashes and precomputed lookup tables", "SQL injection", "XSS"]
+        answer: 1
+        explain: "Each hash gets unique random salt."
+      - q: "Why should password hashing be slow?"
+        options: ["To annoy users", "To make brute-force guessing expensive", "Databases need time", "It isn't important"]
+        answer: 1
+        explain: "A slow hash limits guesses per second."
+      - q: "Which function verifies a password with werkzeug?"
+        options: ["verify(pw)", "check_password_hash(stored_hash, password)", "generate_password_hash(pw) == stored_hash", "hashlib.compare(pw)"]
+        answer: 1
+        explain: "Re-hashing and comparing with == fails because of the salt."
+      - q: "Why does `generate_password_hash(pw) == stored_hash` fail for the correct password?"
+        options: ["It doesn't fail", "A new random salt produces a different hash each time", "Strings can't be compared", "The hash expires"]
+        answer: 1
+        explain: "Use check_password_hash."
+      - q: "Which is a poor choice for password storage?"
+        options: ["scrypt", "bcrypt", "argon2", "sha256(password)"]
+        answer: 3
+        explain: "Fast, unsalted hashes are easy to brute force."
+      - q: "Where should the password hash never appear?"
+        options: ["The database", "API responses and logs", "The users table", "Backups"]
+        answer: 1
+        explain: "Hashes are still sensitive; don't expose them."
+      - q: "What does modern guidance favour for password rules?"
+        options: ["Forced monthly changes", "Length and checking against breached-password lists", "Exactly 8 characters", "Only digits"]
+        answer: 1
+        explain: "NIST SP 800-63B."
+      - q: "What's stored in werkzeug's hash string?"
+        options: ["Only the hash", "The method, salt and hash", "The plaintext and hash", "A JWT"]
+        answer: 1
+        explain: "Everything needed to verify later."
+      - q: "Which werkzeug method is the default in recent versions?"
+        options: ["md5", "scrypt", "plain", "sha1"]
+        answer: 1
+        explain: "Werkzeug 3 defaults to scrypt; pbkdf2 is available too."
+
+  - slug: login-flow
+    title: Login, Logout & Protecting Routes
+    summary: Register/login/logout, loading the user into g, decorators, roles, 401 vs 403 and safe redirects.
+    minutes: 22
+    content: |
+      # Login, logout & protecting routes 🚪
+
+      ## The pieces
+
+      ```steps
+      ## Register
+      Validate, check the username is free, store `generate_password_hash(password)`.
+      ## Log in
+      Find the user, `check_password_hash`; on success `session.clear()` then `session["user_id"] = user.id`.
+      ## Every request
+      A `before_request` hook loads `g.user` from `session["user_id"]` (or `None`).
+      ## Protect routes
+      Decorators check `g.user` (and roles) before the view runs.
+      ## Log out
+      `session.clear()`.
+      ```
+
+      ## A complete, runnable login API
+
+      ```python-run
+      import functools
+      from flask import Flask, g, request, session
+      from werkzeug.security import check_password_hash, generate_password_hash
+
+      app = Flask(__name__)
+      app.config.update(SECRET_KEY="dev-only", SESSION_COOKIE_SAMESITE="Lax")
+      USERS = {}   # username → {"id", "username", "password_hash", "is_admin"}
+
+
+      @app.before_request
+      def load_user():
+          uid = session.get("user_id")
+          g.user = next((u for u in USERS.values() if u["id"] == uid), None)
+
+
+      def login_required(view):
+          @functools.wraps(view)              # keep the view's name → the endpoint name stays unique
+          def wrapped(*args, **kwargs):
+              if g.user is None:
+                  return {"error": "Login required"}, 401
+              return view(*args, **kwargs)
+          return wrapped
+
+
+      def admin_required(view):
+          @functools.wraps(view)
+          @login_required                      # stacked: not logged in → 401 first
+          def wrapped(*args, **kwargs):
+              if not g.user["is_admin"]:
+                  return {"error": "Admins only"}, 403
+              return view(*args, **kwargs)
+          return wrapped
+
+
+      @app.post("/register")
+      def register():
+          data = request.get_json(silent=True) or {}
+          name, pw = data.get("username", "").strip().lower(), data.get("password", "")
+          if name in USERS:
+              return {"error": "Username taken"}, 409
+          USERS[name] = {"id": len(USERS) + 1, "username": name,
+                         "password_hash": generate_password_hash(pw), "is_admin": not USERS}
+          return {"id": USERS[name]["id"], "username": name}, 201
+
+
+      @app.post("/login")
+      def login():
+          data = request.get_json(silent=True) or {}
+          user = USERS.get(data.get("username", "").strip().lower())
+          if user is None or not check_password_hash(user["password_hash"], data.get("password", "")):
+              return {"error": "Invalid username or password"}, 401     # same message either way
+          session.clear()                                               # no session fixation
+          session["user_id"] = user["id"]
+          return {"message": "Logged in"}
+
+
+      @app.post("/logout")
+      def logout():
+          session.clear()
+          return {"message": "Logged out"}
+
+
+      @app.get("/me")
+      @login_required
+      def me():
+          return {"username": g.user["username"], "is_admin": g.user["is_admin"]}
+
+
+      @app.get("/admin")
+      @admin_required
+      def admin():
+          return {"users": sorted(USERS)}
+
+
+      c = app.test_client()
+      c.post("/register", json={"username": "Ada", "password": "s3cret-pass"})
+      c.post("/register", json={"username": "bob", "password": "hunter22"})
+      print("me (anon):", c.get("/me").status_code)
+      print("bad login:", c.post("/login", json={"username": "bob", "password": "nope"}).get_json())
+      print("login:", c.post("/login", json={"username": "BOB", "password": "hunter22"}).get_json())
+      print("me:", c.get("/me").get_json(), "| admin:", c.get("/admin").status_code)
+      c.post("/logout")
+      c.post("/login", json={"username": "ada", "password": "s3cret-pass"})
+      print("admin as ada:", c.get("/admin").get_json())
+      ```
+
+      ```recognize
+      **401 Unauthorized** = "I don't know who you are" (not logged in / bad credentials).
+      **403 Forbidden** = "I know who you are, and you may not do this."
+      ```
+
+      ## Why `functools.wraps`?
+
+      Without it, every decorated view is called `wrapped`, so Flask sees two views with the **same endpoint name**
+      and raises *"View function mapping is overwriting an existing endpoint function"*. `@wraps(view)` copies the
+      name and docstring onto the wrapper.
+
+      ```warning
+      Decorator order matters: `@app.get(...)` must be the **outermost** (top) decorator, so Flask registers the
+      *protected* function. Put `@login_required` below it.
+      ```
+
+      ## Ownership: users only see their own data
+
+      ```python
+      @app.get("/entries/<int:entry_id>")
+      @login_required
+      def get_entry(entry_id):
+          entry = ENTRIES.get(entry_id)
+          if entry is None or entry["owner_id"] != g.user["id"]:
+              return {"error": "Entry not found"}, 404       # don't reveal that it exists
+          return entry
+      ```
+
+      ```tip
+      Answering **404** (not 403) for someone else's private resource avoids revealing that it exists — the same idea
+      as the single "Invalid username or password" message.
+      ```
+
+      ## HTML apps: redirect to login, then back
+
+      ```python
+      if g.user is None:
+          return redirect(url_for("login", next=request.path))
+      ...
+      # after a successful login:
+      target = request.args.get("next", "")
+      if not target.startswith("/") or target.startswith("//"):
+          target = url_for("index")          # refuse external URLs → no open redirect
+      return redirect(target)
+      ```
+
+      ```definition
+      An **open redirect** sends users to any URL an attacker puts in `next=` — e.g. a fake login page on another
+      domain that looks like yours. Only redirect to **relative paths on your own site**.
+      ```
+
+      ```check
+      Q: A logged-in, non-admin user calls an admin-only endpoint. Which status fits?
+      - 401
+      * 403
+      - 404
+      - 500
+      > They're authenticated (we know who they are) but not authorised.
+      ```
+
+      ```flashcards
+      session["user_id"] = user.id :: Remember the logged-in user
+      before_request → g.user :: Load the current user once per request
+      @login_required :: Decorator: 401 (or redirect) when not logged in
+      401 vs 403 :: Not authenticated vs not allowed
+      functools.wraps :: Keeps the view's name so endpoints stay unique
+      Open redirect :: Redirecting to an attacker-controlled next= URL
+      ```
+
+    quiz:
+      - q: "What should a login view do just before storing user_id in the session?"
+        options: ["Nothing", "session.clear() to avoid session fixation", "Delete the user", "Set DEBUG"]
+        answer: 1
+        explain: "Start from a fresh session on privilege change."
+      - q: "Why return the same message for 'unknown user' and 'wrong password'?"
+        options: ["Less code", "So attackers can't discover which usernames exist (user enumeration)", "HTTP requires it", "It's faster"]
+        answer: 1
+        explain: "Different messages leak which accounts exist."
+      - q: "What does `functools.wraps(view)` prevent in Flask decorators?"
+        options: ["Slow requests", "All wrapped views sharing the endpoint name 'wrapped'", "XSS", "Losing the session"]
+        answer: 1
+        explain: "It copies __name__ so endpoints stay distinct."
+      - q: "Where should `@login_required` go relative to `@app.get(...)`?"
+        options: ["Above it", "Below it, so the route registers the protected function", "It doesn't matter", "In a separate file only"]
+        answer: 1
+        explain: "The route decorator must be outermost."
+      - q: "Which status means 'not logged in'?"
+        options: ["400", "401", "403", "404"]
+        answer: 1
+        explain: "401 Unauthorized (really 'unauthenticated')."
+      - q: "Why answer 404 for another user's private entry?"
+        options: ["It's a bug", "To avoid revealing that the resource exists", "404 is faster", "Because it doesn't exist in the session"]
+        answer: 1
+        explain: "Don't leak existence of private resources."
+      - q: "What's an open redirect?"
+        options: ["A redirect without a status code", "Redirecting to any URL from user input, e.g. next=https://evil.example", "A 308 redirect", "A redirect to /"]
+        answer: 1
+        explain: "Validate next= is a local path."
+      - q: "Which `next` value should be refused?"
+        options: ["/dashboard", "/settings?tab=2", "//evil.example/login", "/"]
+        answer: 2
+        explain: "// is a protocol-relative URL to another host."
+      - q: "Where is the current user typically loaded for each request?"
+        options: ["In every view separately", "In a before_request hook into g.user", "In the template", "At startup"]
+        answer: 1
+        explain: "Load once, use everywhere."
+      - q: "How do stacked decorators `admin_required` → `login_required` behave for an anonymous user?"
+        options: ["403", "401 from login_required first", "200", "500"]
+        answer: 1
+        explain: "The inner login check runs first in this design."
+
+  - slug: flask-login
+    title: Flask-Login
+    summary: LoginManager, UserMixin, user_loader, login_user, current_user and remember-me.
+    minutes: 18
+    content: |
+      # Flask-Login 🔐
+
+      Everything in the last lesson is what **Flask-Login** does for you — tested by thousands of apps.
+
+      ```bash
+      pip install flask-login
+      ```
+
+      | You wrote | Flask-Login gives you |
+      |---|---|
+      | `session["user_id"] = id` | `login_user(user, remember=False)` |
+      | `before_request` → `g.user` | `@login_manager.user_loader` + `current_user` |
+      | `@login_required` | `@login_required` (401 or redirect to `login_manager.login_view`) |
+      | `session.clear()` | `logout_user()` |
+      | — | "remember me" cookie, `fresh` logins, `current_user` in templates |
+
+      ```python-run
+      from flask import Flask, request
+      from flask_login import LoginManager, UserMixin, current_user, login_required, login_user, logout_user
+      from werkzeug.security import check_password_hash, generate_password_hash
+
+      app = Flask(__name__)
+      app.config["SECRET_KEY"] = "dev-only"
+      login_manager = LoginManager()
+      login_manager.init_app(app)
+
+
+      class User(UserMixin):                    # is_authenticated, is_active, get_id()…
+          def __init__(self, id, username, password):
+              self.id, self.username = id, username
+              self.password_hash = generate_password_hash(password)
+
+      USERS = {1: User(1, "ada", "s3cret-pass")}
+
+
+      @login_manager.user_loader
+      def load_user(user_id):                   # called with the id stored in the session (a str)
+          return USERS.get(int(user_id))
+
+
+      @login_manager.unauthorized_handler
+      def unauthorized():                       # JSON API: 401 instead of a redirect
+          return {"error": "Login required"}, 401
+
+
+      @app.post("/login")
+      def login():
+          data = request.get_json()
+          user = next((u for u in USERS.values() if u.username == data["username"]), None)
+          if user is None or not check_password_hash(user.password_hash, data["password"]):
+              return {"error": "Invalid username or password"}, 401
+          login_user(user)
+          return {"message": f"Hello {user.username}"}
+
+
+      @app.get("/me")
+      @login_required
+      def me():
+          return {"id": current_user.id, "username": current_user.username}
+
+
+      @app.post("/logout")
+      @login_required
+      def logout():
+          logout_user()
+          return {"message": "Bye"}
+
+
+      c = app.test_client()
+      print(c.get("/me").status_code, c.get("/me").get_json())
+      print(c.post("/login", json={"username": "ada", "password": "s3cret-pass"}).get_json())
+      print(c.get("/me").get_json())
+      print(c.post("/logout").get_json(), c.get("/me").status_code)
+      with app.test_request_context():          # nobody logged in → an anonymous user object, not None
+          print("anonymous:", current_user.is_authenticated, current_user.is_anonymous)
+      ```
+
+      ## With a database model
+
+      ```python
+      class User(UserMixin, db.Model):
+          id: Mapped[int] = mapped_column(primary_key=True)
+          username: Mapped[str] = mapped_column(unique=True)
+          password_hash: Mapped[str]
+
+      @login_manager.user_loader
+      def load_user(user_id):
+          return db.session.get(User, int(user_id))
+      ```
+
+      ## In templates
+
+      ```html
+      {% if current_user.is_authenticated %}
+        Hi {{ current_user.username }} · <a href="{{ url_for('auth.logout') }}">Log out</a>
+      {% else %}
+        <a href="{{ url_for('auth.login') }}">Log in</a>
+      {% endif %}
+      ```
+
+      ```tip
+      For HTML apps set `login_manager.login_view = "auth.login"`: unauthenticated visitors are redirected there with
+      `?next=` filled in. For JSON APIs register an `unauthorized_handler` that returns 401 JSON.
+      ```
+
+      ```check
+      Q: What does the user_loader callback receive?
+      - The whole User object from the cookie
+      * The user id stored in the session (as a string) — it must return the User or None
+      - The username and password
+      - The request object
+      > Flask-Login stores only the id and asks you to load the user each request.
+      ```
+
+      ```flashcards
+      LoginManager().init_app(app) :: Set up Flask-Login for an app
+      UserMixin :: Gives is_authenticated, is_active, is_anonymous, get_id()
+      @login_manager.user_loader :: Load a user from the id in the session
+      login_user(user) / logout_user() :: Start / end the logged-in session
+      current_user :: The logged-in user (or an anonymous user object)
+      login_manager.login_view :: Where @login_required redirects HTML visitors
+      ```
+
+    quiz:
+      - q: "What does `login_user(user)` store in the session?"
+        options: ["The password hash", "The user's id (from get_id())", "The whole user object", "Nothing"]
+        answer: 1
+        explain: "Only the id; user_loader loads the rest."
+      - q: "What must the user_loader return for an unknown id?"
+        options: ["Raise 404", "None", "An empty User", "False"]
+        answer: 1
+        explain: "None means 'not logged in'."
+      - q: "What is `current_user` when nobody is logged in?"
+        options: ["None", "An anonymous user object whose is_authenticated is False", "An exception", "The first user"]
+        answer: 1
+        explain: "AnonymousUserMixin."
+      - q: "What does UserMixin provide?"
+        options: ["Password hashing", "is_authenticated, is_active, is_anonymous and get_id()", "A database table", "CSRF tokens"]
+        answer: 1
+        explain: "The attributes Flask-Login expects."
+      - q: "How do you make @login_required return JSON 401 instead of redirecting?"
+        options: ["login_manager.json = True", "Register an @login_manager.unauthorized_handler", "Use abort(401) in every view", "It always returns JSON"]
+        answer: 1
+        explain: "The handler decides what unauthorised access returns."
+      - q: "What does `login_manager.login_view = 'auth.login'` do?"
+        options: ["Renders the login page at /", "Redirects unauthenticated visitors to that endpoint with ?next=", "Logs every login", "Disables login"]
+        answer: 1
+        explain: "For HTML apps."
+      - q: "What does `login_user(user, remember=True)` add?"
+        options: ["A long-lived remember-me cookie that restores the session", "Two-factor auth", "Email confirmation", "Nothing"]
+        answer: 0
+        explain: "It survives browser restarts."
+      - q: "Can you use current_user in Jinja templates?"
+        options: ["No", "Yes, Flask-Login injects it", "Only with a context processor you write", "Only in base.html"]
+        answer: 1
+        explain: "Flask-Login adds it to the template context."
+      - q: "How is Flask-Login set up in an app factory?"
+        options: ["LoginManager(app) at import time", "login_manager = LoginManager() then login_manager.init_app(app) in create_app", "app.login = True", "It can't be"]
+        answer: 1
+        explain: "The init_app pattern."
+      - q: "Does Flask-Login hash passwords for you?"
+        options: ["Yes", "No — it manages sessions; you hash with werkzeug/bcrypt/argon2", "Only with remember=True", "Only for admins"]
+        answer: 1
+        explain: "Password storage is your job."
+
+  - slug: auth-security
+    title: Auth Security Checklist
+    summary: Fixation, enumeration, brute force, tokens with itsdangerous, and what never to leak.
+    minutes: 16
+    content: |
+      # Auth security checklist 🛡️
+
+      | Threat | What it is | Defence |
+      |---|---|---|
+      | **User enumeration** | different errors reveal which accounts exist | one message: *Invalid username or password*; same for "forgot password" |
+      | **Brute force / credential stuffing** | trying many passwords | rate-limit logins (per IP and per account), lockouts with care, 2FA |
+      | **Session fixation** | attacker plants a session id before login | `session.clear()` (or regenerate) on login |
+      | **Session theft** | stealing the cookie | `HttpOnly`, `Secure`, `SameSite`, HTTPS, short lifetimes |
+      | **CSRF** | forged cross-site requests | CSRF tokens (Module 3), `SameSite=Lax` |
+      | **Leaking hashes** | `password_hash` in JSON or logs | explicit `to_dict()` without it |
+      | **Open redirect** | `?next=https://evil` | only local paths |
+      | **Insecure direct object reference (IDOR)** | `/entries/42` of another user | check ownership on every request |
+
+      ## Signed, expiring tokens with itsdangerous
+
+      Password-reset and email-confirmation links need a token that proves *"we issued this, for this user, recently"*:
+
+      ```python-run
+      import time
+      from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+
+      s = URLSafeTimedSerializer("dev-secret-key", salt="password-reset")
+
+      token = s.dumps({"user_id": 42})
+      print("token:", token)
+      print("loads:", s.loads(token, max_age=3600))
+
+      try:
+          s.loads(token + "x", max_age=3600)
+      except BadSignature:
+          print("tampered token rejected")
+
+      time.sleep(1.1)
+      try:
+          s.loads(token, max_age=1)
+      except SignatureExpired:
+          print("expired token rejected")
+      ```
+
+      ```tip
+      Use a different `salt` for each purpose (reset vs confirm) so a token for one can't be used for the other.
+      Include something that changes after use (like part of the password hash) so a reset link works only once.
+      ```
+
+      ## Rate limiting a login (the idea)
+
+      ```python
+      from collections import defaultdict, deque
+      import time
+
+      ATTEMPTS = defaultdict(deque)       # key → timestamps (use Redis in production)
+
+      def too_many(key, limit=5, window=60):
+          now, q = time.monotonic(), ATTEMPTS[key]
+          while q and now - q[0] > window:
+              q.popleft()
+          q.append(now)
+          return len(q) > limit           # → 429 Too Many Requests
+      ```
+
+      In production use **Flask-Limiter** with a shared store.
+
+      ```interview
+      "How would you secure a Flask login?" — Hash with scrypt/bcrypt/argon2; one generic error message; rate limiting;
+      clear the session on login; HttpOnly + Secure + SameSite cookies over HTTPS; CSRF protection on forms; never
+      expose hashes; check ownership on every object; signed, expiring tokens for reset links; consider 2FA.
+      ```
+
+      ```check
+      Q: /entries/7 belongs to Bob. Alice, logged in, requests it and your code only checks that she's logged in. What's the bug called?
+      - CSRF
+      - XSS
+      * Insecure direct object reference (broken access control)
+      - Session fixation
+      > Authorisation must check that the object belongs to (or is shared with) the user.
+      ```
+
+      ```flashcards
+      User enumeration :: Error messages revealing which accounts exist
+      Session fixation :: Reusing a pre-login session id — clear it on login
+      IDOR :: Accessing another user's object by changing an id
+      URLSafeTimedSerializer :: itsdangerous: signed tokens with max_age
+      429 Too Many Requests :: The status for rate-limited requests
+      ```
+
+    quiz:
+      - q: "Which defends against brute-force password guessing?"
+        options: ["HttpOnly cookies", "Rate limiting login attempts", "Autoescaping", "Pagination"]
+        answer: 1
+        explain: "Limit attempts per IP and per account."
+      - q: "What does `URLSafeTimedSerializer.loads(token, max_age=3600)` raise for an old token?"
+        options: ["KeyError", "SignatureExpired", "ValueError", "Nothing"]
+        answer: 1
+        explain: "SignatureExpired is a subclass of BadSignature."
+      - q: "Why use different salts for reset and confirmation tokens?"
+        options: ["Speed", "So a token for one purpose can't be reused for another", "itsdangerous requires it", "To shorten tokens"]
+        answer: 1
+        explain: "Purpose separation."
+      - q: "What's IDOR?"
+        options: ["A template engine", "Accessing someone else's object by changing an id because ownership isn't checked", "A kind of hash", "An HTTP method"]
+        answer: 1
+        explain: "Insecure direct object reference."
+      - q: "Which status is used for rate-limited requests?"
+        options: ["403", "409", "429", "503"]
+        answer: 2
+        explain: "429 Too Many Requests."
+      - q: "Which cookie flags reduce session theft?"
+        options: ["Path and Domain", "HttpOnly, Secure and SameSite", "Max-Age only", "None"]
+        answer: 1
+        explain: "Plus HTTPS everywhere."
+      - q: "A forgot-password form says 'No account with that email'. What's the problem?"
+        options: ["None", "User enumeration", "CSRF", "SQL injection"]
+        answer: 1
+        explain: "Always say 'If an account exists, we sent an email'."
+      - q: "How should a reset link become single-use?"
+        options: ["It can't", "Include data that changes after use (e.g. part of the password hash) in the token", "Make max_age 0", "Use GET instead of POST"]
+        answer: 1
+        explain: "After the password changes, the old token no longer verifies."
+      - q: "What's the production tool for rate limiting in Flask?"
+        options: ["Flask-Limiter with a shared store like Redis", "A global Python dict", "Jinja", "Flask-Migrate"]
+        answer: 0
+        explain: "A dict only works for one process."
+      - q: "What should `to_dict()` of a User never include?"
+        options: ["id", "username", "password_hash", "created_at"]
+        answer: 2
+        explain: "Hashes must never leave the server."
+
+project:
+  title: Members' Journal
+  summary: Build a private journal API — register with validated, hashed passwords, log in and out with Flask's signed session, protect routes with decorators, enforce ownership and an admin role.
+  deliverable: Submit the folder — `main.py` and `auth.py` — from the editor, or upload it as a `.zip`.
+  entrypoint: main.py
+  pass_mark: 70
+  starter: |
+    # The entry point: the grader imports this module and uses the Flask object called `app`.
+    #   auth.py  password helpers + the login_required / admin_required decorators
+    # Try it: flask --app main run --debug
+
+    from flask import Flask, g, request, session
+
+    from auth import admin_required, hash_password, login_required, password_problems, verify_password
+
+    USERS = {}      # username → {"id", "username", "password_hash", "is_admin"}
+    ENTRIES = {}    # id → {"id", "text", "owner_id"}
+
+    # TODO: app = Flask(__name__), SECRET_KEY, SESSION_COOKIE_SAMESITE, a before_request that loads g.user, the routes
+  starter_files:
+    auth.py: |
+      """Password helpers and route decorators."""
+
+      import functools
+
+      from flask import g
+      from werkzeug.security import check_password_hash, generate_password_hash
+
+
+      def password_problems(password):
+          """A list of problems with the password (empty = acceptable). See the brief for the 3 rules."""
+          raise NotImplementedError
+
+
+      def hash_password(password):
+          raise NotImplementedError
+
+
+      def verify_password(password_hash, password):
+          raise NotImplementedError
+
+
+      def login_required(view):
+          """401 {"error": "Login required"} when g.user is None."""
+          raise NotImplementedError
+
+
+      def admin_required(view):
+          """401 when not logged in, 403 {"error": "Admins only"} when not an admin."""
+          raise NotImplementedError
+  brief: |
+    ## 📓 The mission
+
+    Build the API behind a **private journal**: members register, log in, write entries that only they can read,
+    and an admin can see who's using the service. Passwords are stored **hashed**, the login lives in Flask's signed
+    **session cookie**, and routes are protected with **decorators**.
+
+    ## ✅ Requirements
+
+    ### 1. `auth.py`
+    | Function | Behaviour |
+    |---|---|
+    | `password_problems(password)` | list of messages, in this order, for each rule broken: `"Password must be at least 8 characters"`, `"Password must contain a digit"`, `"Password must contain a letter"`; `[]` when fine |
+    | `hash_password(password)` | `generate_password_hash(password)` |
+    | `verify_password(password_hash, password)` | `check_password_hash(...)` → `bool` |
+    | `login_required(view)` | decorator (use `functools.wraps`): `g.user is None` → **401** `{"error": "Login required"}` |
+    | `admin_required(view)` | not logged in → **401** as above; logged in but not admin → **403** `{"error": "Admins only"}` |
+
+    ### 2. App setup (`main.py`)
+    - `SECRET_KEY` set; `SESSION_COOKIE_SAMESITE = "Lax"` (the session cookie is `HttpOnly` by default — keep it).
+    - A `before_request` hook sets `g.user` to the user whose id is in `session["user_id"]`, else `None`.
+
+    ### 3. Endpoints (JSON in, JSON out)
+    | Method & URL | Protection | Behaviour |
+    |---|---|---|
+    | `POST /register` | — | `{"username", "password"}`. Username is stripped and lower-cased and must match `^[a-z0-9_]{3,20}$`, else **400** `{"error": "Invalid username"}`. Password problems → **400** `{"error": "Weak password", "problems": [...]}`. Taken → **409** `{"error": "Username taken"}`. Success → **201** `{"id", "username", "is_admin"}`. The **first** user registered is the admin. |
+    | `POST /login` | — | wrong username **or** password → **401** `{"error": "Invalid username or password"}` (identical!). Success: `session.clear()`, store `user_id`, → **200** `{"message": "Logged in", "username": ...}` |
+    | `POST /logout` | — | `session.clear()` → **200** `{"message": "Logged out"}` |
+    | `GET /me` | login | `{"id", "username", "is_admin"}` |
+    | `POST /entries` | login | `{"text"}` stripped, non-empty (else **400** `{"error": "text is required"}`) → **201** `{"id", "text", "owner": username}` (ids 1, 2, … across all users) |
+    | `GET /entries` | login | the current user's entries only |
+    | `GET /entries/<int:entry_id>` | login | the entry if it's yours; missing **or someone else's** → **404** `{"error": "Entry not found"}` |
+    | `GET /admin/users` | admin | `[{"id", "username", "is_admin", "entries": <count>}]` ordered by id — **never** include password hashes |
+
+    ## 🧪 Example session
+    ```http
+    POST /login
+    {"username": "bob", "password": "hunter2025"}
+    ---
+    200 OK
+    Set-Cookie: session=eyJ1c2VyX2lkIjoyfQ…; HttpOnly; Path=/; SameSite=Lax
+
+    {"message": "Logged in", "username": "bob"}
+    ```
+
+    ## 🏁 How you are graded
+    HTTP checks run in rubric order with **one cookie jar**, like a browser: `ada` registers first (admin), then
+    `bob`; they log in and out, write entries and try each other's. A hidden unit test checks the password helpers.
+    You pass with **70/100**.
+
+    ## 🗂️ Project layout
+    | File | What goes in it |
+    |---|---|
+    | `main.py` | the app, the user-loading hook and the routes |
+    | `auth.py` | password helpers and the two decorators |
+  criteria:
+    - id: passwords
+      title: "Password rules, hashing and verification (hidden tests)"
+      type: unit
+      category: Passwords
+      points: 15
+      tests: |
+        from auth import hash_password, password_problems, verify_password
+
+        def test_rules():
+            assert password_problems("hunter2025") == []
+            assert password_problems("abc") == ["Password must be at least 8 characters", "Password must contain a digit"]
+            assert password_problems("abcdefgh") == ["Password must contain a digit"]
+            assert password_problems("12345678") == ["Password must contain a letter"]
+            assert password_problems("") == ["Password must be at least 8 characters", "Password must contain a digit",
+                                             "Password must contain a letter"]
+
+        def test_hashing():
+            h1, h2 = hash_password("hunter2025"), hash_password("hunter2025")
+            assert "hunter2025" not in h1 and h1 != h2          # salted
+            assert verify_password(h1, "hunter2025") is True
+            assert verify_password(h1, "Hunter2025") is False
+            assert verify_password(h2, "hunter2025") is True
+    - id: security
+      title: "Hashes with werkzeug, clears the session on login, wraps decorators"
+      type: static
+      category: Security
+      points: 10
+      patterns: ['generate_password_hash', 'check_password_hash', 'session\.clear\(\)', '(functools\.wraps|@wraps)\s*\(', 'SECRET_KEY', 'SESSION_COOKIE_SAMESITE']
+    - id: register
+      title: "POST /register validates, hashes and makes the first user admin"
+      type: http
+      category: Register
+      points: 15
+      steps:
+        - method: POST
+          path: /register
+          json: {username: "  Ada ", password: "lovelace1815"}
+          expect: {status: 201, json: {id: 1, username: ada, is_admin: true}, not_keys: [password, password_hash]}
+        - method: POST
+          path: /register
+          json: {username: bob, password: hunter2025}
+          expect: {status: 201, json: {id: 2, username: bob, is_admin: false}}
+        - method: POST
+          path: /register
+          json: {username: "x!", password: hunter2025}
+          expect: {status: 400, json: {error: Invalid username}}
+        - method: POST
+          path: /register
+          json: {username: carol, password: short}
+          expect: {status: 400, json: {error: Weak password, problems: ["Password must be at least 8 characters", "Password must contain a digit"]}}
+        - method: POST
+          path: /register
+          json: {username: ADA, password: another1pass}
+          expect: {status: 409, json: {error: Username taken}}
+    - id: login
+      title: "Login sets a HttpOnly, SameSite=Lax session; logout clears it"
+      type: http
+      category: Sessions
+      points: 15
+      steps:
+        - method: POST
+          path: /login
+          json: {username: bob, password: wrong-pass1}
+          expect: {status: 401, json: {error: Invalid username or password}}
+        - method: POST
+          path: /login
+          json: {username: nobody, password: hunter2025}
+          expect: {status: 401, json: {error: Invalid username or password}}
+        - method: POST
+          path: /login
+          json: {username: bob, password: hunter2025}
+          expect: {status: 200, json: {message: Logged in, username: bob}, header_equals: {set-cookie: HttpOnly}}
+        - method: POST
+          path: /logout
+          expect: {status: 200, json: {message: Logged out}}
+        - method: POST
+          path: /login
+          json: {username: BOB, password: hunter2025}
+          expect: {status: 200, header_equals: {set-cookie: SameSite=Lax}}
+    - id: me
+      title: "GET /me needs a login (401) and returns the current user"
+      type: http
+      category: Protected routes
+      points: 10
+      steps:
+        - path: /me
+          expect: {status: 200, json: {id: 2, username: bob, is_admin: false}, not_keys: [password_hash]}
+        - method: POST
+          path: /logout
+          expect: {status: 200}
+        - path: /me
+          expect: {status: 401, json: {error: Login required}}
+        - path: /entries
+          expect: {status: 401, json: {error: Login required}}
+    - id: entries
+      title: "Entries belong to their owner (others get 404)"
+      type: http
+      category: Ownership
+      points: 15
+      steps:
+        - method: POST
+          path: /login
+          json: {username: bob, password: hunter2025}
+          expect: {status: 200}
+        - method: POST
+          path: /entries
+          json: {text: "  Dear diary, I learned Flask today. "}
+          expect: {status: 201, json: {id: 1, text: "Dear diary, I learned Flask today.", owner: bob}}
+        - method: POST
+          path: /entries
+          json: {text: "  "}
+          expect: {status: 400, json: {error: text is required}}
+        - path: /entries
+          expect: {status: 200, len: 1}
+        - path: /entries/1
+          expect: {status: 200, json: {id: 1, owner: bob}}
+        - method: POST
+          path: /logout
+          expect: {status: 200}
+        - method: POST
+          path: /login
+          json: {username: ada, password: lovelace1815}
+          expect: {status: 200}
+        - path: /entries
+          expect: {status: 200, type: list, len: 0}
+        - path: /entries/1
+          expect: {status: 404, json: {error: Entry not found}}
+        - method: POST
+          path: /entries
+          json: {text: Analytical engine notes}
+          expect: {status: 201, json: {id: 2, owner: ada}}
+    - id: admin
+      title: "Admin-only /admin/users: 403 for members, no password hashes"
+      type: http
+      category: Roles
+      points: 20
+      steps:
+        - path: /admin/users
+          expect: {status: 200, len: 2, not_keys: [password, password_hash], paths: {"0.username": ada, "0.is_admin": true, "0.entries": 1, "1.username": bob, "1.entries": 1}}
+        - method: POST
+          path: /logout
+          expect: {status: 200}
+        - path: /admin/users
+          expect: {status: 401, json: {error: Login required}}
+        - method: POST
+          path: /login
+          json: {username: bob, password: hunter2025}
+          expect: {status: 200}
+        - path: /admin/users
+          expect: {status: 403, json: {error: Admins only}}

@@ -1,0 +1,558 @@
+slug: capstone
+title: Capstone
+subtitle: Design, build and test a complete Flask service
+icon: trophy
+color: "#eab308"
+description: >
+  Bring the whole course together: plan a multi-user JSON API, structure it with an application factory and
+  blueprints, store data with Flask-SQLAlchemy, protect it with session login and per-user ownership, return
+  consistent errors, and prove it works with your own pytest suite.
+outcomes:
+  - Plan resources, routes, status codes and ownership rules before writing code
+  - Structure a multi-blueprint app around a factory and shared extensions
+  - Enforce per-user ownership on every query
+  - Review an app against a production checklist
+
+sections:
+  - slug: planning
+    title: Planning the Service
+    summary: From requirements to resources, routes, status codes and a project layout.
+    minutes: 20
+    content: |
+      # Planning the service 🗺️
+
+      Before writing code, turn requirements into a **contract**. For the capstone — *Bookmarks Hub*, where users save
+      and tag links — that means:
+
+      ```steps
+      ## Resources
+      **User** (username, password hash) and **Bookmark** (url, title, tags, owner).
+      ## Routes and status codes
+      Write the table first: method, URL, body, success status, error statuses.
+      ## Rules
+      Who may do what? *A user only ever sees and changes their own bookmarks.*
+      ## Errors
+      One JSON shape for every error: `{"error": "...", "status": 404}`.
+      ## Layout
+      Factory + one blueprint per area + extensions module + models.
+      ```
+
+      ```diagram
+      flowchart LR
+          C[Client] -->|/api/auth/*| A[auth blueprint]
+          C -->|/api/bookmarks*| B[bookmarks blueprint]
+          A --> M[(models: User, Bookmark)]
+          B --> M
+          F[create_app] --> A
+          F --> B
+          F --> E[errors: JSON handlers]
+          F --> X[extensions: db]
+      ```
+
+      ## A layout that scales
+
+      ```text
+      bookmarks-hub/
+      ├── wsgi.py              # app = create_app()
+      ├── hub/
+      │   ├── __init__.py      # create_app(test_config=None)
+      │   ├── extensions.py    # db = SQLAlchemy()
+      │   ├── models.py        # User, Bookmark
+      │   ├── auth.py          # bp "auth": register, login, logout, me + login_required
+      │   ├── bookmarks.py     # bp "bookmarks": CRUD, filters, pagination
+      │   └── errors.py        # register_error_handlers(app)
+      └── tests/
+          ├── conftest.py
+          └── test_hub.py
+      ```
+
+      ```recognize
+      If a view function is longer than a screen, or the same validation appears twice, extract a helper
+      (`validate_bookmark(data)`, `get_own_bookmark_or_404(id)`). Helpers are also easy to unit-test.
+      ```
+
+      ## Ownership: filter every query
+
+      ```python
+      def get_own_bookmark_or_404(bookmark_id):
+          bookmark = db.session.get(Bookmark, bookmark_id)
+          if bookmark is None or bookmark.user_id != g.user.id:
+              abort(404)            # 404, not 403: don't even reveal that it exists
+          return bookmark
+
+      stmt = db.select(Bookmark).where(Bookmark.user_id == g.user.id)   # lists: always scoped to the owner
+      ```
+
+      ```warning
+      The most common security bug in multi-user APIs is **IDOR** (insecure direct object reference): a route that
+      loads `/bookmarks/7` by id without checking who owns it. Every query must include the owner.
+      ```
+
+      ```check
+      Q: User B requests GET /api/bookmarks/7, which belongs to user A. What should the API return?
+      - 200 with the bookmark
+      - 403 Forbidden
+      * 404 Not Found — B shouldn't learn the bookmark exists
+      - 401 Unauthorized
+      > Returning 404 for others' resources avoids leaking which ids exist.
+      ```
+
+      ```flashcards
+      Contract first :: Routes, bodies, statuses and rules before code
+      One blueprint per area :: auth, bookmarks…
+      get_own_..._or_404 :: Load by id AND owner
+      IDOR :: Accessing others' objects by guessing ids
+      404 for others' resources :: Don't reveal existence
+      ```
+
+    quiz:
+      - q: "What should you write before the code of a new API?"
+        options: ["The Dockerfile", "The contract: routes, bodies, status codes and rules", "The tests only", "The CSS"]
+        answer: 1
+        explain: "It guides code and tests."
+      - q: "What is IDOR?"
+        options: ["A Flask extension", "Accessing others' objects by id without an ownership check", "A database index", "A logging format"]
+        answer: 1
+        explain: "Insecure direct object reference."
+      - q: "How should a list endpoint enforce ownership?"
+        options: ["Filter in the template", "Include `user_id == current user` in the query", "Trust the client", "Hide ids"]
+        answer: 1
+        explain: "Scope every query."
+      - q: "Why return 404 rather than 403 for someone else's bookmark?"
+        options: ["Shorter", "It doesn't reveal that the id exists", "403 is deprecated", "Flask requires it"]
+        answer: 1
+        explain: "Avoid information leaks."
+      - q: "Where should db = SQLAlchemy() live?"
+        options: ["In each blueprint", "In an extensions module imported by models and the factory", "In wsgi.py", "In tests"]
+        answer: 1
+        explain: "Avoids circular imports."
+      - q: "What does wsgi.py contain?"
+        options: ["All routes", "app = create_app()", "Tests", "Models"]
+        answer: 1
+        explain: "The server's entry point."
+      - q: "Why extract `get_own_bookmark_or_404`?"
+        options: ["Required by Flask", "Reuse the ownership check in every route and test it once", "Speed", "Templates need it"]
+        answer: 1
+        explain: "One place to get it right."
+      - q: "Which status for a successful create?"
+        options: ["200", "201", "204", "302"]
+        answer: 1
+        explain: "201 Created."
+      - q: "Which status for a successful delete with no body?"
+        options: ["200", "201", "204", "404"]
+        answer: 2
+        explain: "204 No Content."
+      - q: "How many error formats should an API have?"
+        options: ["One per endpoint", "One consistent JSON shape", "HTML and JSON mixed", "None"]
+        answer: 1
+        explain: "Clients parse errors once."
+
+  - slug: review
+    title: Production Review
+    summary: A checklist that ties the course together.
+    minutes: 15
+    content: |
+      # Production review ✅
+
+      Use this checklist on the capstone — and on every Flask app you ship.
+
+      | Area | Check | Module |
+      |---|---|---|
+      | Structure | factory, blueprints, extensions with `init_app` | 4 |
+      | Data | models with constraints, cascades, paginated lists | 5 |
+      | Auth | hashed passwords, session cookie HttpOnly/SameSite, `login_required`, ownership on every query | 6 |
+      | API | nouns + methods, 201/204/404/409/422, validation with field errors | 7 |
+      | Errors | JSON for 404/405/500, no tracebacks leaked, logs with request ids | 8 |
+      | Tests | fixtures from `create_app(test config)`, unhappy paths, side effects | 9 |
+      | Deploy | config per env, secrets from env, Gunicorn, Docker, ProxyFix, headers, health checks | 10 |
+
+      ## Putting it together: the request lifecycle
+
+      ```diagram
+      sequenceDiagram
+          participant C as Client
+          participant W as Gunicorn worker
+          participant F as Flask app
+          participant V as View
+          participant D as Database
+          C->>W: POST /api/bookmarks (cookie)
+          W->>F: WSGI call
+          F->>F: before_request: load g.user from session
+          F->>V: login_required → create_bookmark()
+          V->>V: validate JSON → 422 on errors
+          V->>D: INSERT bookmark (user_id = g.user.id)
+          D-->>V: id
+          V-->>F: 201 + JSON
+          F->>F: after_request: headers
+          F-->>C: 201 Created
+      ```
+
+      ```interview
+      Q: Walk me through how you'd structure a medium-sized Flask API.
+      A: An application factory that loads config per environment and initialises extensions (`db.init_app`);
+      one blueprint per area registered with URL prefixes; models in their own module; helpers for validation and
+      ownership; JSON error handlers registered once; `before_request` to load the current user; a pytest suite built
+      on `create_app(test config)` fixtures; and in production Gunicorn behind a proxy with ProxyFix, secrets from the
+      environment and health checks.
+      ```
+
+      ```tip
+      Where to go next: Flask-Login and Flask-WTF for server-rendered apps, Flask-Migrate for schema changes,
+      Celery or RQ for background jobs, Flask-Caching, and async views (`async def`) for I/O-heavy endpoints.
+      ```
+
+      ```check
+      Q: Which belongs in a before_request hook of the capstone?
+      * Loading the current user from the session into g.user
+      - Running database migrations
+      - Hashing every password
+      - Rendering templates
+      > It runs for every request, so keep it to small per-request setup.
+      ```
+
+      ```flashcards
+      before_request + g.user :: Load the current user once per request
+      login_required :: 401 JSON for APIs when nobody is logged in
+      Validation → 422 :: Field-level error details
+      create_app(test config) :: Fresh app and database per test
+      Next steps :: Celery/RQ, caching, async views, Flask-Migrate
+      ```
+
+    quiz:
+      - q: "Where should an API's login_required respond when nobody is logged in?"
+        options: ["Redirect to /login", "401 JSON", "500", "200 with an empty list"]
+        answer: 1
+        explain: "APIs answer with status codes, not redirects."
+      - q: "What's a good test database for the capstone?"
+        options: ["The production DB", "An in-memory SQLite database from the test config", "A shared file", "No database"]
+        answer: 1
+        explain: "Fresh and isolated per test."
+      - q: "Which status fits 'username already taken'?"
+        options: ["400", "409 Conflict", "422", "500"]
+        answer: 1
+        explain: "A conflict with existing state."
+      - q: "Which status fits 'title is empty' with field errors?"
+        options: ["409", "422", "404", "201"]
+        answer: 1
+        explain: "Unprocessable content with details."
+      - q: "What should a 500 response include?"
+        options: ["The traceback", "A generic JSON error", "The SQL", "The password"]
+        answer: 1
+        explain: "Log details server-side."
+      - q: "Which tool runs background jobs with Flask?"
+        options: ["Jinja", "Celery or RQ", "WTForms", "ProxyFix"]
+        answer: 1
+        explain: "Keep slow work out of requests."
+      - q: "What does `g.user` hold?"
+        options: ["All users", "The current request's user", "The session cookie", "Config"]
+        answer: 1
+        explain: "Set in before_request."
+      - q: "How do you store tags simply in SQL for this project?"
+        options: ["A Python list column", "A comma-separated string (or a tags table for advanced use)", "In the session", "In a cookie"]
+        answer: 1
+        explain: "Simple first; a many-to-many table scales better."
+      - q: "Which production setting protects session cookies over HTTPS?"
+        options: ["DEBUG=True", "SESSION_COOKIE_SECURE=True", "TESTING=True", "JSON_SORT_KEYS"]
+        answer: 1
+        explain: "Only sent over HTTPS."
+      - q: "Why build test fixtures from create_app?"
+        options: ["Style", "Each test gets fresh config and data", "Speed only", "Required by Flask"]
+        answer: 1
+        explain: "Isolation."
+
+project:
+  title: Bookmarks Hub
+  summary: Build a complete multi-user JSON API — factory and blueprints, Flask-SQLAlchemy models, session login with hashed passwords, per-user ownership, tags, search and pagination, consistent JSON errors — and test it with your own pytest suite.
+  deliverable: Upload a `.zip` of your project folder (it must contain `wsgi.py` and the `hub/` package).
+  entrypoint: wsgi.py
+  pass_mark: 70
+  starter: |
+    # The entry point: the grader imports this module and uses the Flask object called `app`.
+    from hub import create_app
+
+    app = create_app()
+  starter_files:
+    hub/__init__.py: |
+      """create_app(test_config=None): config, db, blueprints, error handlers."""
+
+      from flask import Flask
+
+      from .extensions import db
+
+
+      def create_app(test_config=None):
+          raise NotImplementedError
+    hub/extensions.py: |
+      from flask_sqlalchemy import SQLAlchemy
+      from sqlalchemy.orm import DeclarativeBase
+
+
+      class Base(DeclarativeBase):
+          pass
+
+
+      db = SQLAlchemy(model_class=Base)
+    hub/models.py: |
+      from .extensions import db
+
+      # TODO: User(id, username unique, password_hash) and Bookmark(id, user_id, url, title, tags)
+    hub/auth.py: |
+      from flask import Blueprint, g, request, session
+      from werkzeug.security import check_password_hash, generate_password_hash
+
+      bp = Blueprint("auth", __name__, url_prefix="/api/auth")
+    hub/bookmarks.py: |
+      from flask import Blueprint, abort, g, request
+
+      bp = Blueprint("bookmarks", __name__, url_prefix="/api/bookmarks")
+    hub/errors.py: |
+      from werkzeug.exceptions import HTTPException
+
+
+      def register_error_handlers(app):
+          raise NotImplementedError
+  brief: |
+    ## 🔖 The mission
+
+    Build **Bookmarks Hub**: users register, log in and save tagged links that only they can see. It's every module
+    of the course in one service — and you prove it works with your own tests.
+
+    ## 🏗️ Structure
+    | File | What goes in it |
+    |---|---|
+    | `wsgi.py` | `app = create_app()` (given) |
+    | `hub/__init__.py` | `create_app(test_config=None)`: `SECRET_KEY` (`"dev"` default), `SQLALCHEMY_DATABASE_URI` (default `"sqlite:///hub.db"`), then `test_config` overrides; `db.init_app`, `db.create_all()`, register both blueprints and the error handlers |
+    | `hub/extensions.py` | `db` (given) |
+    | `hub/models.py` | `User` (`id`, `username` unique, `password_hash`), `Bookmark` (`id`, `user_id` FK, `url`, `title`, `tags` — stored however you like) |
+    | `hub/auth.py` | blueprint `auth` at `/api/auth`, a `login_required` decorator, `before_app_request` that loads `g.user` |
+    | `hub/bookmarks.py` | blueprint `bookmarks` at `/api/bookmarks` |
+    | `hub/errors.py` | `register_error_handlers(app)`: **every** error (`HTTPException`) as `{"error": message, "status": code}` — the message is `e.name` (e.g. `"Not Found"`) unless you raised it with your own; unexpected exceptions → 500 `{"error": "Internal Server Error", "status": 500}` |
+    | `tests/` | `conftest.py` + `test_hub.py`, at least **5** passing tests |
+
+    ## 🔐 Auth — `/api/auth`
+    | Method & URL | Body | Success | Errors |
+    |---|---|---|---|
+    | `POST /register` | `{"username", "password"}` | **201** `{"id", "username"}` | username not 3–30 chars of letters/digits/`_`, or password shorter than 8 → **400** `{"error": "...", "status": 400}`; taken → **409** |
+    | `POST /login` | `{"username", "password"}` | **200** `{"id", "username"}`, stores the user id in the session | wrong → **401** |
+    | `POST /logout` | — | **204**, clears the session | |
+    | `GET /me` | — | **200** `{"id", "username"}` | not logged in → **401** |
+
+    Passwords are stored with `generate_password_hash` and checked with `check_password_hash`.
+
+    ## 🔖 Bookmarks — `/api/bookmarks` (all require login → **401** JSON otherwise)
+    A bookmark looks like `{"id": 1, "url": "https://flask.palletsprojects.com", "title": "Flask docs", "tags": ["python", "web"]}`.
+
+    | Method & URL | Behaviour |
+    |---|---|
+    | `POST /api/bookmarks` | body `{"url", "title", "tags"?}` → **201** bookmark. Validation → **422** `{"error": "Validation failed", "status": 422, "details": {field: message}}` with one entry per bad field (see below) |
+    | `GET /api/bookmarks` | the **current user's** bookmarks, oldest first: `{"items": [...], "page", "per_page", "total"}`. Query: `tag` (exact tag), `q` (case-insensitive substring of the title), `page` (default 1), `per_page` (default 10, max 50; invalid → 400) |
+    | `GET /api/bookmarks/<id>` | the bookmark — **404** if it doesn't exist **or belongs to someone else** |
+    | `PATCH /api/bookmarks/<id>` | partial update of `url`/`title`/`tags` with the same validation → **200** |
+    | `DELETE /api/bookmarks/<id>` | **204** |
+
+    **Validation rules and exact messages** (in `details`):
+    | Field | Rule | Message |
+    |---|---|---|
+    | `url` | required on create; a string starting with `http://` or `https://` | `"Must start with http:// or https://"` |
+    | `title` | required on create; a string of 1–200 chars after trimming (store it trimmed) | `"Must be 1-200 characters"` |
+    | `tags` | optional (default `[]`); a list of strings — store them lower-cased, trimmed, without empty ones or duplicates, in first-seen order | `"Must be a list of strings"` |
+
+    ## 🧪 Example
+    ```http
+    GET /api/bookmarks?tag=python&per_page=2
+    ---
+    200 OK
+    {"items": [{"id": 1, "url": "https://flask.palletsprojects.com", "title": "Flask docs", "tags": ["python", "web"]}],
+     "page": 1, "per_page": 2, "total": 1}
+    ```
+
+    ## 🏁 How you are graded
+    HTTP checks run **in rubric order** on one client (its cookie keeps you logged in between checks); hidden unit
+    tests build apps with `create_app({"TESTING": True, "SQLALCHEMY_DATABASE_URI": "sqlite://"})`; your own tests
+    run with `pytest`. You pass with **70/100**.
+  criteria:
+    - id: structure
+      title: "Factory, two blueprints, hashed passwords and JSON error handlers"
+      type: static
+      category: Structure
+      points: 5
+      patterns: ['def\s+create_app\(', 'register_blueprint\(', 'Blueprint\(\s*["'']auth', 'Blueprint\(\s*["'']bookmarks', 'generate_password_hash', 'check_password_hash', 'errorhandler\(\s*HTTPException|register_error_handler\(\s*HTTPException']
+    - id: factory
+      title: "create_app builds independent apps from a test config (hidden tests)"
+      type: unit
+      category: Structure
+      points: 10
+      tests: |
+        from hub import create_app
+
+        CONFIG = {"TESTING": True, "SQLALCHEMY_DATABASE_URI": "sqlite://", "SECRET_KEY": "t"}
+
+        def test_independent_apps():
+            one = create_app(dict(CONFIG)).test_client()
+            two = create_app(dict(CONFIG)).test_client()
+            r = one.post("/api/auth/register", json={"username": "unit_ada", "password": "correct horse"})
+            assert r.status_code == 201
+            assert one.post("/api/auth/login", json={"username": "unit_ada", "password": "correct horse"}).status_code == 200
+            assert two.post("/api/auth/login", json={"username": "unit_ada", "password": "correct horse"}).status_code == 401
+
+        def test_bookmarks_belong_to_their_app_and_user():
+            c = create_app(dict(CONFIG)).test_client()
+            assert c.get("/api/bookmarks").status_code == 401
+            c.post("/api/auth/register", json={"username": "unit_bob", "password": "hunter2hunter2"})
+            c.post("/api/auth/login", json={"username": "unit_bob", "password": "hunter2hunter2"})
+            r = c.post("/api/bookmarks", json={"url": "https://example.org", "title": "Example"})
+            assert r.status_code == 201
+            assert c.get("/api/bookmarks").get_json()["total"] == 1
+    - id: auth
+      title: "Register, validation, duplicates, login, /me"
+      type: http
+      category: Auth
+      points: 15
+      steps:
+        - method: POST
+          path: /api/auth/register
+          json: {username: ada, password: correct-horse}
+          expect: {status: 201, json: {username: ada}, keys: [id], not_keys: [password, password_hash]}
+        - method: POST
+          path: /api/auth/register
+          json: {username: ada, password: another-pass}
+          expect: {status: 409, json: {status: 409}}
+        - method: POST
+          path: /api/auth/register
+          json: {username: "a b", password: correct-horse}
+          expect: {status: 400, json: {status: 400}, keys: [error]}
+        - method: POST
+          path: /api/auth/register
+          json: {username: bob, password: short}
+          expect: {status: 400}
+        - path: /api/auth/me
+          expect: {status: 401, json: {status: 401}}
+        - method: POST
+          path: /api/auth/login
+          json: {username: ada, password: wrong-password}
+          expect: {status: 401}
+        - method: POST
+          path: /api/auth/login
+          json: {username: ada, password: correct-horse}
+          expect: {status: 200, json: {username: ada}}
+        - path: /api/auth/me
+          expect: {status: 200, json: {username: ada}}
+    - id: create
+      title: "Create bookmarks with tag normalisation and 422 validation"
+      type: http
+      category: Bookmarks
+      points: 15
+      steps:
+        - method: POST
+          path: /api/bookmarks
+          json: {url: "https://flask.palletsprojects.com", title: "  Flask docs ", tags: [Python, " web ", python]}
+          expect: {status: 201, json: {url: "https://flask.palletsprojects.com", title: Flask docs, tags: [python, web]}, keys: [id]}
+        - method: POST
+          path: /api/bookmarks
+          json: {url: "https://jinja.palletsprojects.com", title: Jinja templates, tags: [python, templates]}
+          expect: {status: 201, json: {tags: [python, templates]}}
+        - method: POST
+          path: /api/bookmarks
+          json: {url: "https://developer.mozilla.org/en-US/docs/Web/HTTP", title: MDN HTTP guide}
+          expect: {status: 201, json: {tags: []}}
+        - method: POST
+          path: /api/bookmarks
+          json: {url: "ftp://example.org", title: ""}
+          expect: {status: 422, json: {error: Validation failed, status: 422}, paths: {details.url: "Must start with http:// or https://", details.title: "Must be 1-200 characters"}}
+        - method: POST
+          path: /api/bookmarks
+          json: {url: "https://ok.example", title: Fine, tags: "python"}
+          expect: {status: 422, paths: {details.tags: "Must be a list of strings"}}
+    - id: list
+      title: "List with tag filter, title search and pagination"
+      type: http
+      category: Bookmarks
+      points: 15
+      steps:
+        - path: /api/bookmarks
+          expect: {status: 200, json: {page: 1, per_page: 10, total: 3}, keys: [items]}
+        - path: /api/bookmarks?tag=python
+          expect: {status: 200, json: {total: 2}, paths: {items.0.title: Flask docs, items.1.title: Jinja templates}}
+        - path: /api/bookmarks?q=JINJA
+          expect: {status: 200, json: {total: 1}, paths: {items.0.title: Jinja templates}}
+        - path: /api/bookmarks?per_page=2&page=2
+          expect: {status: 200, json: {page: 2, per_page: 2, total: 3}, paths: {items.0.title: MDN HTTP guide}}
+        - path: /api/bookmarks?per_page=500
+          expect: {status: 400}
+    - id: update-delete
+      title: "PATCH updates with validation; DELETE removes"
+      type: http
+      category: Bookmarks
+      points: 10
+      steps:
+        - path: /api/bookmarks?q=mdn
+          expect: {status: 200, json: {total: 1}}
+        - method: PATCH
+          path: /api/bookmarks/3
+          json: {title: MDN — HTTP, tags: [Reference]}
+          expect: {status: 200, json: {id: 3, title: MDN — HTTP, tags: [reference], url: "https://developer.mozilla.org/en-US/docs/Web/HTTP"}}
+        - method: PATCH
+          path: /api/bookmarks/3
+          json: {url: "not a url"}
+          expect: {status: 422, paths: {details.url: "Must start with http:// or https://"}}
+        - method: DELETE
+          path: /api/bookmarks/3
+          expect: {status: 204}
+        - path: /api/bookmarks/3
+          expect: {status: 404, json: {status: 404}}
+    - id: errors
+      title: "Unknown URLs and wrong methods answer in JSON"
+      type: http
+      category: Errors
+      points: 5
+      steps:
+        - path: /api/nothing-here
+          expect: {status: 404, json: {error: Not Found, status: 404}}
+        - method: PUT
+          path: /api/bookmarks
+          expect: {status: 405, json: {error: Method Not Allowed, status: 405}}
+    - id: ownership
+      title: "Logout, and another user can't see or change ada's bookmarks"
+      type: http
+      category: Security
+      points: 15
+      steps:
+        - method: POST
+          path: /api/auth/logout
+          expect: {status: 204}
+        - path: /api/bookmarks
+          expect: {status: 401}
+        - method: POST
+          path: /api/auth/register
+          json: {username: mallory, password: sneaky-pass}
+          expect: {status: 201}
+        - method: POST
+          path: /api/auth/login
+          json: {username: mallory, password: sneaky-pass}
+          expect: {status: 200}
+        - path: /api/bookmarks
+          expect: {status: 200, json: {total: 0, items: []}}
+        - path: /api/bookmarks/1
+          expect: {status: 404}
+        - method: PATCH
+          path: /api/bookmarks/1
+          json: {title: pwned}
+          expect: {status: 404}
+        - method: DELETE
+          path: /api/bookmarks/1
+          expect: {status: 404}
+        - method: POST
+          path: /api/auth/logout
+          expect: {status: 204}
+        - method: POST
+          path: /api/auth/login
+          json: {username: ada, password: correct-horse}
+          expect: {status: 200}
+        - path: /api/bookmarks/1
+          expect: {status: 200, json: {title: Flask docs}}
+    - id: tests
+      title: "Your test suite passes with ≥ 5 tests"
+      type: pytest
+      category: Testing
+      points: 10
+      min_tests: 5

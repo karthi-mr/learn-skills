@@ -1,0 +1,1130 @@
+slug: rest-apis
+title: REST APIs & JSON
+subtitle: Design, validate and secure a JSON API
+icon: braces
+color: "#06b6d4"
+description: >
+  Design resource-oriented JSON APIs: REST conventions, idempotency and status codes, class-based MethodView
+  resources, validating JSON payloads with consistent error bodies, filtering, sorting and pagination with
+  allow-lists, API-key authentication and CORS for browser clients.
+outcomes:
+  - Design REST endpoints with the right methods, status codes and Location headers
+  - Implement resources as MethodView classes registered with add_url_rule
+  - Validate JSON bodies for create, replace and partial update, with consistent 422 errors
+  - Filter, sort (with an allow-list) and paginate collections
+  - Protect writes with an API key compared in constant time
+  - Explain CORS and preflight requests and answer them correctly
+
+sections:
+  - slug: rest-design
+    title: Designing a REST API
+    summary: Resources, methods, idempotency, status codes, URLs and versioning.
+    minutes: 18
+    content: |
+      # Designing a REST API 🧭
+
+      ```definition
+      **REST** (Representational State Transfer) organises an API around **resources** (nouns: tasks, users, orders)
+      identified by URLs, manipulated with the standard **HTTP methods**, using **representations** (JSON) and
+      **status codes** to describe results.
+      ```
+
+      | Action | Method & URL | Success | Notes |
+      |---|---|---|---|
+      | list | `GET /api/v1/tasks` | 200 | filters, sorting, pagination via query string |
+      | create | `POST /api/v1/tasks` | **201** + `Location` | server assigns the id |
+      | read | `GET /api/v1/tasks/7` | 200 | 404 if missing |
+      | replace | `PUT /api/v1/tasks/7` | 200 | the **whole** resource is sent |
+      | partial update | `PATCH /api/v1/tasks/7` | 200 | only the fields that change |
+      | delete | `DELETE /api/v1/tasks/7` | **204** | 404 if missing |
+
+      ## Safe and idempotent methods
+
+      | Method | Safe (no changes) | Idempotent (repeat = same result) |
+      |---|---|---|
+      | GET, HEAD, OPTIONS | ✅ | ✅ |
+      | PUT | ❌ | ✅ — replacing twice leaves the same state |
+      | DELETE | ❌ | ✅ — the second call finds nothing (404), the state is the same |
+      | PATCH | ❌ | not necessarily |
+      | POST | ❌ | ❌ — two POSTs create two tasks |
+
+      ```tip
+      Idempotency matters because networks fail: clients and proxies may **retry**. Retrying a PUT is harmless;
+      retrying a POST may duplicate. (Advanced APIs accept an `Idempotency-Key` header on POST for this reason.)
+      ```
+
+      ## URL design rules of thumb
+
+      - Plural nouns: `/tasks`, `/tasks/7` — not `/getTask?id=7` or `/tasks/7/delete`.
+      - Nest only for real ownership: `/projects/3/tasks`.
+      - Filters in the query string: `/tasks?status=done&sort=-priority`.
+      - Version the API: `/api/v1/...` so you can ship `/api/v2` without breaking clients.
+
+      ## Status codes for errors
+
+      | Code | When |
+      |---|---|
+      | 400 Bad Request | malformed request: not JSON, bad query parameter |
+      | 401 Unauthorized | missing/invalid credentials (API key, token) |
+      | 403 Forbidden | authenticated but not allowed |
+      | 404 Not Found | no such resource |
+      | 405 Method Not Allowed | e.g. `PUT /tasks` (automatic in Flask) |
+      | 409 Conflict | duplicate, version conflict |
+      | 415 Unsupported Media Type | body isn't JSON |
+      | **422 Unprocessable Content** | well-formed JSON that fails **validation** |
+      | 429 Too Many Requests | rate limited |
+
+      ```http
+      POST /api/v1/tasks
+      X-API-Key: dev-key-123
+      Content-Type: application/json
+
+      {"title": "Write docs", "priority": 2}
+      ---
+      201 Created
+      Location: /api/v1/tasks/1
+
+      {"id": 1, "title": "Write docs", "status": "todo", "priority": 2, "tags": []}
+      ```
+
+      ```check
+      Q: A client retries a DELETE /tasks/7 that already succeeded. What's the correct behaviour?
+      - Delete task 8 instead
+      * Answer 404 (or 204) — the server state is the same, so DELETE is idempotent
+      - Answer 500
+      - Restore task 7
+      > Idempotency is about the resulting state, not the response code.
+      ```
+
+      ```flashcards
+      Resource :: A noun the API exposes, identified by a URL
+      Idempotent :: Repeating the request leaves the same state (GET, PUT, DELETE)
+      Safe method :: Doesn't change state (GET, HEAD, OPTIONS)
+      201 + Location :: Created, and where to find it
+      422 :: Well-formed JSON that fails validation
+      /api/v1 :: Versioning the API in the URL
+      ```
+
+    quiz:
+      - q: "Which URL is most RESTful for reading task 7?"
+        options: ["GET /getTask?id=7", "GET /tasks/7", "POST /tasks/read/7", "GET /task-7.json"]
+        answer: 1
+        explain: "Nouns in the path, the method as the verb."
+      - q: "Which method is NOT idempotent?"
+        options: ["PUT", "DELETE", "GET", "POST"]
+        answer: 3
+        explain: "Two POSTs create two resources."
+      - q: "What's the difference between PUT and PATCH?"
+        options: ["None", "PUT replaces the whole resource; PATCH changes only the given fields", "PATCH creates; PUT deletes", "PUT is for files"]
+        answer: 1
+        explain: "PATCH is a partial update."
+      - q: "Which status fits well-formed JSON that fails validation?"
+        options: ["200", "400", "422", "500"]
+        answer: 2
+        explain: "422 Unprocessable Content (400 is also common)."
+      - q: "What should a successful create return?"
+        options: ["200 and nothing", "201 with the resource and a Location header", "204", "302 to the list"]
+        answer: 1
+        explain: "201 Created + Location."
+      - q: "Why version an API (/api/v1)?"
+        options: ["SEO", "To make breaking changes in a new version without breaking existing clients", "Flask requires it", "It's faster"]
+        answer: 1
+        explain: "Clients migrate at their own pace."
+      - q: "Where do filters like status=done belong?"
+        options: ["In the path: /tasks/done", "In the query string: /tasks?status=done", "In a header", "In the body of a GET"]
+        answer: 1
+        explain: "The query string refines a collection."
+      - q: "What does Flask answer for PUT /tasks when only GET and POST are defined there?"
+        options: ["404", "405 with an Allow header", "200", "500"]
+        answer: 1
+        explain: "Method not allowed — automatic."
+      - q: "Which methods are 'safe'?"
+        options: ["GET, HEAD, OPTIONS", "POST, PUT", "DELETE only", "All of them"]
+        answer: 0
+        explain: "Safe methods don't change server state."
+      - q: "Why does idempotency matter?"
+        options: ["It doesn't", "Clients and proxies retry on network failures; idempotent requests are safe to retry", "For caching templates", "For CSS"]
+        answer: 1
+        explain: "Retries are common in distributed systems."
+
+  - slug: methodview
+    title: Class-based Resources with MethodView
+    summary: One class per resource, methods as handlers, add_url_rule and decorators.
+    minutes: 18
+    content: |
+      # Class-based resources with `MethodView` 🏛️
+
+      With function views, a resource's handlers are scattered across decorators. A **`MethodView`** groups them: one
+      class, one method per HTTP verb.
+
+      ```python
+      from flask.views import MethodView
+
+
+      class TaskList(MethodView):           # /tasks
+          def get(self):
+              return list(TASKS.values())
+
+          def post(self):
+              ...
+              return task, 201
+
+
+      class TaskItem(MethodView):           # /tasks/<int:task_id>
+          def get(self, task_id): ...
+          def put(self, task_id): ...
+          def patch(self, task_id): ...
+          def delete(self, task_id): ...
+
+
+      bp.add_url_rule("/tasks", view_func=TaskList.as_view("task_list"))
+      bp.add_url_rule("/tasks/<int:task_id>", view_func=TaskItem.as_view("task_item"))
+      ```
+
+      ```steps
+      ## Methods → allowed HTTP methods
+      Flask reads which of `get`, `post`, `put`, `patch`, `delete` exist; other methods get **405** automatically.
+      ## `as_view("name")`
+      Turns the class into a view function. The name becomes the **endpoint** (`api.task_item` in a blueprint).
+      ## `add_url_rule(rule, view_func=...)`
+      Registers the URL — what `@app.route` does under the hood.
+      ## A new instance per request
+      Flask creates a fresh instance for each request (`init_every_request = True` by default), so don't keep request
+      state on `self` across requests.
+      ```
+
+      ```python-run
+      from flask import Flask, request, url_for
+      from flask.views import MethodView
+
+      app = Flask(__name__)
+      TASKS = {}
+
+
+      class TaskList(MethodView):
+          def get(self):
+              return list(TASKS.values())
+
+          def post(self):
+              data = request.get_json(silent=True) or {}
+              task = {"id": len(TASKS) + 1, "title": data.get("title", "untitled")}
+              TASKS[task["id"]] = task
+              return task, 201, {"Location": url_for("task_item", task_id=task["id"])}
+
+
+      class TaskItem(MethodView):
+          def _get_or_404(self, task_id):
+              return TASKS.get(task_id)
+
+          def get(self, task_id):
+              task = self._get_or_404(task_id)
+              return task if task else ({"error": "Task not found"}, 404)
+
+          def delete(self, task_id):
+              if TASKS.pop(task_id, None) is None:
+                  return {"error": "Task not found"}, 404
+              return "", 204
+
+
+      app.add_url_rule("/tasks", view_func=TaskList.as_view("task_list"))
+      app.add_url_rule("/tasks/<int:task_id>", view_func=TaskItem.as_view("task_item"))
+
+      c = app.test_client()
+      r = c.post("/tasks", json={"title": "Write docs"})
+      print(r.status_code, r.headers["Location"], r.get_json())
+      print(c.get("/tasks/1").get_json(), c.get("/tasks/9").status_code)
+      print("PUT on item:", c.put("/tasks/1").status_code, "Allow:", c.put("/tasks/1").headers["Allow"])
+      print(c.delete("/tasks/1").status_code, c.get("/tasks").get_json())
+      ```
+
+      ## Decorators on a MethodView
+
+      ```python
+      class TaskList(MethodView):
+          decorators = [require_api_key]        # applied to the generated view → every method
+      ```
+
+      Or decide per method inside the class (e.g. only writes need a key) — or, simplest, use a `before_request` hook
+      on the blueprint that checks `request.method`.
+
+      ```tip
+      A blueprint's `before_request` sees every method — including the browser's automatic **OPTIONS** preflight
+      (CORS, later this module). Let `OPTIONS` through without credentials.
+      ```
+
+      ```recognize
+      Several handlers sharing helpers for one resource (`_get_or_404`, serialisation) → a `MethodView`. A single
+      endpoint → a plain function is simpler.
+      ```
+
+      ```check
+      Q: A MethodView defines only get and post. What does a DELETE to its URL return?
+      - 404
+      * 405 Method Not Allowed
+      - 200
+      - 500
+      > Allowed methods come from the methods the class defines.
+      ```
+
+      ```flashcards
+      MethodView :: A class whose get/post/put/patch/delete methods handle one URL
+      Cls.as_view("name") :: Turn a MethodView into a view function (endpoint "name")
+      add_url_rule(rule, view_func=...) :: Register a URL rule without a decorator
+      decorators = [...] :: Decorators applied to every method of a MethodView
+      init_every_request :: A new instance per request (default True)
+      ```
+
+    quiz:
+      - q: "How does Flask decide which methods a MethodView allows?"
+        options: ["A methods list is required", "From which of get/post/put/patch/delete the class defines", "All methods are always allowed", "From the docstring"]
+        answer: 1
+        explain: "Undefined methods get 405."
+      - q: "What does `TaskItem.as_view('task_item')` return?"
+        options: ["A class", "A view function whose endpoint is 'task_item'", "A Blueprint", "A URL"]
+        answer: 1
+        explain: "as_view generates the function to register."
+      - q: "Which call registers a MethodView at a URL?"
+        options: ["@app.route on the class", "app.add_url_rule('/tasks', view_func=TaskList.as_view('task_list'))", "app.register(TaskList)", "TaskList.route('/tasks')"]
+        answer: 1
+        explain: "add_url_rule is the underlying registration API."
+      - q: "How do path variables reach a MethodView method?"
+        options: ["Through request.args", "As keyword arguments, e.g. get(self, task_id)", "Through self.kwargs", "They can't"]
+        answer: 1
+        explain: "Like function views."
+      - q: "How do you apply a decorator to every method of a MethodView?"
+        options: ["decorators = [deco] class attribute", "Decorate the class", "@app.decorate", "It's impossible"]
+        answer: 0
+        explain: "The listed decorators wrap the generated view."
+      - q: "Why shouldn't you store per-request data on self across requests?"
+        options: ["self doesn't exist", "Flask creates a new instance per request by default", "It's slower", "MethodView forbids attributes"]
+        answer: 1
+        explain: "init_every_request=True."
+      - q: "What's the endpoint of `as_view('task_list')` registered on blueprint 'api'?"
+        options: ["task_list", "api.task_list", "TaskList", "api.TaskList"]
+        answer: 1
+        explain: "Blueprint endpoints are prefixed."
+      - q: "Why must an API-key hook let OPTIONS requests through?"
+        options: ["OPTIONS is never sent", "Browsers send CORS preflights without custom headers like X-API-Key", "OPTIONS needs a different key", "For caching"]
+        answer: 1
+        explain: "Preflights don't carry credentials."
+      - q: "When is a plain function view simpler than a MethodView?"
+        options: ["Never", "For a single endpoint with one method", "For REST APIs only", "When using templates"]
+        answer: 1
+        explain: "MethodView shines when grouping several handlers."
+      - q: "What header does a 405 response include?"
+        options: ["Location", "Allow", "Retry-After", "Vary"]
+        answer: 1
+        explain: "Allow lists the permitted methods."
+
+  - slug: json-validation
+    title: Validating JSON Input
+    summary: A validator for create, replace and partial update; consistent error bodies; JSON settings.
+    minutes: 20
+    content: |
+      # Validating JSON input ✅
+
+      Clients send anything: missing fields, wrong types (`"priority": "high"`), extra fields, `true` where you want a
+      number. Validate **every** write and answer with a **consistent** error shape.
+
+      ## One validator, three uses
+
+      | Request | Required fields | Defaults applied |
+      |---|---|---|
+      | `POST` (create) | `title` | yes (`status="todo"`, `priority=3`, `tags=[]`) |
+      | `PUT` (replace) | `title` | yes — the old values are replaced |
+      | `PATCH` (partial) | none | no — only the fields sent are checked and changed |
+
+      ```python-run
+      STATUSES = ("todo", "doing", "done")
+      FIELDS = {"title", "status", "priority", "tags"}
+
+
+      def validate_task(data, partial=False):
+          clean, errors = {}, {}
+          for field in sorted(set(data) - FIELDS):
+              errors[field] = "Unknown field"
+
+          if "title" in data or not partial:
+              title = data.get("title")
+              if not isinstance(title, str) or not 1 <= len(title.strip()) <= 100:
+                  errors["title"] = "Title must be 1 to 100 characters"
+              else:
+                  clean["title"] = title.strip()
+
+          if "status" in data or not partial:
+              status = data.get("status", "todo")
+              if status not in STATUSES:
+                  errors["status"] = "Status must be one of: todo, doing, done"
+              else:
+                  clean["status"] = status
+
+          if "priority" in data or not partial:
+              priority = data.get("priority", 3)
+              # bool is a subclass of int: True would pass isinstance(x, int)!
+              if isinstance(priority, bool) or not isinstance(priority, int) or not 1 <= priority <= 5:
+                  errors["priority"] = "Priority must be an integer from 1 to 5"
+              else:
+                  clean["priority"] = priority
+
+          if "tags" in data or not partial:
+              tags = data.get("tags", [])
+              if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
+                  errors["tags"] = "Tags must be a list of strings"
+              else:
+                  clean["tags"] = sorted({t.strip().lower() for t in tags if t.strip()})
+          return clean, errors
+
+
+      print(validate_task({"title": " Write docs ", "tags": ["Docs", "writing", "docs"]}))
+      print(validate_task({"title": "", "priority": True, "status": "blocked", "colour": "red"}))
+      print(validate_task({"status": "done"}, partial=True))
+      print(validate_task({}, partial=True))
+      ```
+
+      ```warning
+      `isinstance(True, int)` is **True** in Python. If `priority` must be a number, reject booleans explicitly — JSON
+      `true` would otherwise become priority 1.
+      ```
+
+      ## In the view: 400 vs 422
+
+      ```python
+      def json_object():
+          data = request.get_json(silent=True)
+          return data if isinstance(data, dict) else None
+
+      def post(self):
+          data = json_object()
+          if data is None:
+              return {"error": "Request body must be a JSON object"}, 400       # not even the right shape
+          clean, errors = validate_task(data)
+          if errors:
+              return {"error": "Validation failed", "details": errors}, 422     # right shape, bad values
+          ...
+      ```
+
+      ```tip
+      Pick **one** error format and use it everywhere: `{"error": "<summary>", "details": {...}}`. Clients can then
+      handle errors generically. (Module 8 makes even Flask's own 404/405 answer in this format.)
+      ```
+
+      ## Libraries
+
+      Hand-written validators are great for learning and small APIs. Bigger projects use a schema library:
+      **marshmallow** (with `flask-smorest` for OpenAPI docs), **pydantic** (`flask-pydantic`, `spectree`), or
+      **APIFlask**, a Flask-based framework with validation and docs built in.
+
+      ## JSON output settings
+
+      ```python-run
+      from flask import Flask
+
+      app = Flask(__name__)
+      app.json.sort_keys = False          # keep your dict order (default True sorts keys)
+      app.json.ensure_ascii = False       # send "café" instead of "café"
+      app.json.compact = True             # no pretty-printing
+
+      @app.get("/")
+      def index():
+          return {"zeta": 1, "alpha": "café", "nested": {"b": 2, "a": 1}}
+
+      print(app.test_client().get("/").get_data(as_text=True))
+      ```
+
+      ```check
+      Q: PATCH /tasks/1 with {"priority": 5}. What should happen to the task's title?
+      - It's reset to empty
+      - The request fails because title is missing
+      * Nothing — PATCH only changes the fields that were sent
+      - It's set to "untitled"
+      > Partial validation checks and updates only the provided fields.
+      ```
+
+      ```flashcards
+      partial=True :: Validate only the fields present (PATCH)
+      400 vs 422 :: Wrong shape/not JSON vs valid JSON with invalid values
+      isinstance(True, int) :: True — reject bools explicitly
+      Unknown field :: Reject or ignore extra fields — decide and be consistent
+      app.json.sort_keys :: Whether JSON responses sort keys (default True)
+      ```
+
+    quiz:
+      - q: "Which request type applies defaults for missing optional fields?"
+        options: ["PATCH", "POST and PUT", "GET", "DELETE"]
+        answer: 1
+        explain: "Create and full replace build a complete resource."
+      - q: "What does `isinstance(True, int)` return?"
+        options: ["False", "True", "An error", "None"]
+        answer: 1
+        explain: "bool subclasses int."
+      - q: "Which status fits a body that's not JSON at all?"
+        options: ["400 (or 415)", "422", "201", "404"]
+        answer: 0
+        explain: "422 is for well-formed but invalid content."
+      - q: "Why return all validation errors in a `details` object?"
+        options: ["HTTP requires it", "Clients can show every field error at once and handle errors generically", "It's smaller", "For caching"]
+        answer: 1
+        explain: "Consistency helps clients."
+      - q: "What should PATCH with an empty JSON object {} do?"
+        options: ["Delete the task", "Nothing changes; return the current task", "Return 422", "Reset all fields"]
+        answer: 1
+        explain: "No fields, no changes (some APIs return 400 — be consistent)."
+      - q: "What does `app.json.sort_keys = False` change?"
+        options: ["Nothing", "JSON responses keep dict insertion order instead of sorting keys", "Sorts lists", "Disables JSON"]
+        answer: 1
+        explain: "Flask sorts keys by default."
+      - q: "Which is a schema library used with Flask?"
+        options: ["Jinja", "marshmallow", "Werkzeug", "Gunicorn"]
+        answer: 1
+        explain: "marshmallow (and pydantic) are popular."
+      - q: "Why normalise tags (strip, lower-case, dedupe)?"
+        options: ["Required by JSON", "So 'Docs', 'docs ' and 'docs' are the same tag — filtering works reliably", "To save CPU", "For CORS"]
+        answer: 1
+        explain: "Consistent data → predictable queries."
+      - q: "What's the risk of silently ignoring unknown fields?"
+        options: ["None", "Typos like 'priorty' are accepted and ignored, confusing clients", "Faster responses", "SQL injection"]
+        answer: 1
+        explain: "Rejecting them surfaces client bugs early."
+      - q: "With PUT, the client omits 'tags'. What happens to existing tags?"
+        options: ["Kept", "Replaced by the default (empty list)", "Error 405", "Merged"]
+        answer: 1
+        explain: "PUT replaces the whole resource."
+
+  - slug: query-features
+    title: Filtering, Sorting & Pagination
+    summary: Allow-listed sorting, combinable filters, limit/offset, totals and headers.
+    minutes: 18
+    content: |
+      # Filtering, sorting & pagination 🔎
+
+      ## Filters
+
+      Each filter narrows the collection; filters combine with AND:
+
+      ```python
+      items = list(TASKS.values())
+      if status := request.args.get("status"):
+          items = [t for t in items if t["status"] == status]
+      if tag := request.args.get("tag"):
+          items = [t for t in items if tag.lower() in t["tags"]]
+      ```
+
+      ## Sorting with an allow-list
+
+      `?sort=priority` ascending, `?sort=-priority` descending. **Only** allow fields you intend to expose:
+
+      ```python-run
+      SORTABLE = {"id", "title", "priority", "status"}
+      TASKS = [
+          {"id": 1, "title": "Write docs", "priority": 2},
+          {"id": 2, "title": "Fix login bug", "priority": 5},
+          {"id": 3, "title": "Deploy v2", "priority": 4},
+          {"id": 4, "title": "Add tests", "priority": 4},
+      ]
+
+      def sort_tasks(items, sort):
+          field = sort.lstrip("-")
+          if field not in SORTABLE:
+              raise ValueError(f"Invalid sort field: {field}")
+          # sorted() is stable: ties keep their previous (id) order
+          return sorted(items, key=lambda t: t[field], reverse=sort.startswith("-"))
+
+      print([t["id"] for t in sort_tasks(TASKS, "-priority")])
+      print([t["title"] for t in sort_tasks(TASKS, "title")])
+      try:
+          sort_tasks(TASKS, "password_hash")
+      except ValueError as exc:
+          print("400:", exc)
+      ```
+
+      ```warning
+      `reverse=True` also reverses the order of **ties** in some implementations of "descending". Python's `sorted`
+      with `reverse=True` keeps ties stable, but if you need "priority desc, then id asc" explicitly, sort by a tuple:
+      `key=lambda t: (-t["priority"], t["id"])`.
+      ```
+
+      ## Limit / offset pagination
+
+      ```python
+      def bounded_int(name, default, low, high):
+          raw = request.args.get(name, str(default))
+          if not raw.isdigit() or not low <= int(raw) <= high:
+              return None
+          return int(raw)
+
+      limit = bounded_int("limit", 20, 1, 100)
+      offset = bounded_int("offset", 0, 0, 10**9)
+      if limit is None or offset is None:
+          return {"error": "limit must be 1-100 and offset >= 0"}, 400
+      page = items[offset:offset + limit]
+      return {"items": page, "total": len(items), "limit": limit, "offset": offset}, 200, {"X-Total-Count": str(len(items))}
+      ```
+
+      | Style | Request | Good for |
+      |---|---|---|
+      | page / per_page | `?page=3&per_page=20` | human-facing pages (Module 5) |
+      | limit / offset | `?limit=20&offset=40` | APIs, "load more" |
+      | cursor | `?after=eyJpZCI6NDB9` | huge or fast-changing collections |
+
+      ## Order of operations
+
+      ```steps
+      ## 1. Filter
+      Narrow to what matches.
+      ## 2. Count
+      `total` = matches, **before** paging.
+      ## 3. Sort
+      Deterministic order (always include a tiebreaker like `id`).
+      ## 4. Page
+      Slice `offset:offset+limit`.
+      ```
+
+      ```tip
+      Echo the effective `limit` and `offset` in the response (after defaults and caps) so clients know what they
+      got. A total-count header such as `X-Total-Count` is handy for UI tables.
+      ```
+
+      ```check
+      Q: 5 tasks match a filter. The client asks ?limit=2&offset=4. What's in the response?
+      - 2 items, total 2
+      * 1 item, total 5
+      - 0 items, total 5
+      - A 400 error
+      > Items 5 only (index 4); total counts all matches before paging.
+      ```
+
+      ```flashcards
+      Allow-listed sort :: Only sort by fields you explicitly permit
+      ?sort=-priority :: A leading minus means descending
+      total :: Number of matches before pagination
+      limit / offset :: Page size / how many to skip
+      X-Total-Count :: A common header for the total
+      Stable sort :: Equal keys keep their previous order
+      ```
+
+    quiz:
+      - q: "Why allow-list sortable fields?"
+        options: ["Sorting is slow", "To avoid exposing or sorting by internal/sensitive fields and to reject typos", "JSON requires it", "For CORS"]
+        answer: 1
+        explain: "Never let clients pick arbitrary columns."
+      - q: "What does `?sort=-title` conventionally mean?"
+        options: ["Exclude title", "Sort by title descending", "Sort by title ascending", "Error"]
+        answer: 1
+        explain: "A leading minus = descending."
+      - q: "When should `total` be computed?"
+        options: ["After paging", "After filtering, before paging", "Before filtering", "Never"]
+        answer: 1
+        explain: "It's the number of matches."
+      - q: "What does `items[4:4+2]` return for a 5-item list?"
+        options: ["2 items", "1 item", "0 items", "Error"]
+        answer: 1
+        explain: "Slicing past the end just stops."
+      - q: "Which status for `?limit=abc`?"
+        options: ["200 with defaults (silently)", "400 with a helpful message", "404", "500"]
+        answer: 1
+        explain: "Tell clients about their mistake."
+      - q: "Why include a tiebreaker such as id in sorting?"
+        options: ["It's faster", "So equal keys come back in a deterministic order across pages", "For security", "JSON needs it"]
+        answer: 1
+        explain: "Otherwise items can swap between pages."
+      - q: "Is Python's `sorted` stable?"
+        options: ["No", "Yes — equal keys keep their relative order", "Only for strings", "Only with reverse=True"]
+        answer: 1
+        explain: "Timsort is stable."
+      - q: "Which pagination style suits a huge, fast-changing feed?"
+        options: ["page/per_page", "limit/offset", "cursor-based", "No pagination"]
+        answer: 2
+        explain: "Cursors are stable and fast."
+      - q: "Why cap limit at e.g. 100?"
+        options: ["Required by HTTP", "To protect the server from huge responses", "For SEO", "Because JSON arrays have a max size"]
+        answer: 1
+        explain: "Bound the work per request."
+      - q: "How do filters typically combine?"
+        options: ["OR", "AND", "XOR", "Only one filter at a time"]
+        answer: 1
+        explain: "Each filter narrows further."
+
+  - slug: api-keys-cors
+    title: API Keys & CORS
+    summary: Protecting writes with keys, constant-time comparison, and cross-origin browser clients.
+    minutes: 20
+    content: |
+      # API keys & CORS 🔐🌍
+
+      ## API keys
+
+      Machine clients (scripts, other services) often authenticate with a **key** in a header:
+
+      ```python
+      import secrets
+      from flask import current_app, request
+
+      @bp.before_request
+      def require_key_for_writes():
+          if request.method in ("GET", "HEAD", "OPTIONS"):
+              return None                                   # reads and preflights are public
+          sent = request.headers.get("X-API-Key", "")
+          if not secrets.compare_digest(sent, current_app.config["API_KEY"]):
+              return {"error": "Invalid or missing API key"}, 401
+      ```
+
+      A `before_request` that **returns** a response stops the request there — the view never runs.
+
+      ```definition
+      `secrets.compare_digest(a, b)` compares in **constant time**. A plain `==` stops at the first differing
+      character, so response timing can leak how much of a guessed key was right (a *timing attack*).
+      ```
+
+      ```tip
+      Keys belong in headers, not URLs (`?api_key=` ends up in server logs, browser history and Referer headers). Load
+      them from configuration/environment, give each client its own key so you can revoke one, and store **hashes** of
+      keys if you keep many.
+      ```
+
+      ## CORS — why the browser blocks your frontend
+
+      Your React app on `https://app.example.com` calls your API on `https://api.example.com`. The browser's
+      **same-origin policy** blocks JavaScript from reading responses from another origin — unless the API opts in
+      with **CORS** headers.
+
+      ```definition
+      **CORS** (Cross-Origin Resource Sharing): the server says which other origins may read its responses with
+      `Access-Control-Allow-Origin`. For "non-simple" requests (JSON bodies, custom headers like `X-API-Key`, PUT/
+      DELETE) the browser first sends a **preflight** `OPTIONS` request asking permission.
+      ```
+
+      ```diagram
+      sequenceDiagram
+        participant JS as app.example.com (browser)
+        participant API as api.example.com
+        JS->>API: OPTIONS /api/v1/tasks<br/>Origin: https://app.example.com<br/>Access-Control-Request-Method: POST<br/>Access-Control-Request-Headers: content-type, x-api-key
+        API-->>JS: 204/200<br/>Access-Control-Allow-Origin: https://app.example.com<br/>Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE<br/>Access-Control-Allow-Headers: Content-Type, X-API-Key
+        JS->>API: POST /api/v1/tasks (with X-API-Key)
+        API-->>JS: 201 + Access-Control-Allow-Origin: https://app.example.com
+      ```
+
+      ## Adding CORS headers yourself
+
+      ```python-run
+      from flask import Flask, request
+
+      app = Flask(__name__)
+      app.config["CORS_ORIGINS"] = {"https://app.example.com"}
+
+      @app.after_request
+      def add_cors(response):
+          origin = request.headers.get("Origin")
+          if origin in app.config["CORS_ORIGINS"]:
+              response.headers["Access-Control-Allow-Origin"] = origin
+              response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+              response.headers["Access-Control-Allow-Headers"] = "Content-Type, X-API-Key"
+              response.headers["Vary"] = "Origin"
+          return response
+
+      @app.route("/api/v1/tasks", methods=["GET", "POST"])
+      def tasks():
+          return []
+
+      c = app.test_client()
+      pre = c.options("/api/v1/tasks", headers={"Origin": "https://app.example.com",
+                                                "Access-Control-Request-Method": "POST"})
+      print(pre.status_code, pre.headers.get("Allow"))
+      print({k: v for k, v in pre.headers.items() if k.startswith("Access-Control")})
+      evil = c.get("/api/v1/tasks", headers={"Origin": "https://evil.example"})
+      print("evil origin gets ACAO?", "Access-Control-Allow-Origin" in evil.headers)
+      ```
+
+      Flask answers `OPTIONS` automatically for every route (with an `Allow` header); the `after_request` hook adds the
+      CORS headers to it and to the real responses.
+
+      ```warning
+      `Access-Control-Allow-Origin: *` lets **any** website read your API's responses from a visitor's browser. Fine
+      for truly public data, wrong for anything behind cookies or keys. Never echo back *every* Origin you receive.
+      And remember: CORS is a **browser** rule — it doesn't stop curl or servers, so it's not authentication.
+      ```
+
+      ```tip
+      In real projects use **Flask-Cors**: `CORS(app, origins=["https://app.example.com"])` handles preflights,
+      credentials and edge cases.
+      ```
+
+      ```check
+      Q: Your API key check runs in before_request for every method. Browser clients get CORS errors on POST. Why?
+      * The OPTIONS preflight has no X-API-Key, gets 401, so the browser never sends the POST
+      - CORS doesn't support POST
+      - The key is wrong
+      - before_request can't see headers
+      > Let OPTIONS through so preflights succeed.
+      ```
+
+      ```flashcards
+      X-API-Key :: A common header for API keys
+      secrets.compare_digest :: Constant-time comparison (no timing leaks)
+      Same-origin policy :: Browsers block reading cross-origin responses by default
+      Access-Control-Allow-Origin :: Which origin may read the response
+      Preflight :: The OPTIONS request a browser sends before non-simple requests
+      Vary: Origin :: Tells caches the response depends on the Origin header
+      ```
+
+    quiz:
+      - q: "Why use `secrets.compare_digest` for API keys?"
+        options: ["It hashes the key", "It compares in constant time, preventing timing attacks", "It's faster than ==", "It encrypts the key"]
+        answer: 1
+        explain: "== can leak how many leading characters matched."
+      - q: "Why not send API keys in the URL?"
+        options: ["URLs can't contain letters", "They leak into logs, history and Referer headers", "It's slower", "Flask can't read them"]
+        answer: 1
+        explain: "Headers are the right place."
+      - q: "What happens when a before_request function returns a response?"
+        options: ["It's ignored", "Flask sends it and skips the view", "Flask crashes", "The view runs and the response is merged"]
+        answer: 1
+        explain: "Returning a value short-circuits the request."
+      - q: "What does CORS control?"
+        options: ["Which servers can call your API", "Which browser origins may read your API's responses", "Authentication", "Rate limits"]
+        answer: 1
+        explain: "It's a browser-enforced opt-in."
+      - q: "Which request does the browser send before a cross-origin POST with JSON and X-API-Key?"
+        options: ["HEAD", "An OPTIONS preflight", "GET", "CONNECT"]
+        answer: 1
+        explain: "Non-simple requests are preflighted."
+      - q: "Is CORS a security boundary against curl?"
+        options: ["Yes", "No — only browsers enforce it", "Only for POST", "Only with HTTPS"]
+        answer: 1
+        explain: "Non-browser clients ignore CORS."
+      - q: "Why add `Vary: Origin` when echoing the allowed origin?"
+        options: ["Required for JSON", "So caches don't serve one origin's response (and ACAO) to another", "For compression", "For cookies"]
+        answer: 1
+        explain: "The response varies by Origin."
+      - q: "When is `Access-Control-Allow-Origin: *` acceptable?"
+        options: ["Always", "For truly public, unauthenticated data", "For admin APIs", "For cookie-based APIs"]
+        answer: 1
+        explain: "Never for private data."
+      - q: "Which extension handles CORS for you?"
+        options: ["Flask-Login", "Flask-Cors", "Flask-Migrate", "Flask-WTF"]
+        answer: 1
+        explain: "Flask-Cors."
+      - q: "Which status for a write without a valid API key?"
+        options: ["400", "401", "404", "422"]
+        answer: 1
+        explain: "Missing/invalid credentials → 401."
+
+project:
+  title: Task Tracker REST API
+  summary: Build a versioned REST API with MethodView resources — validated create/replace/partial-update, filtering, allow-listed sorting, limit/offset pagination, API-key-protected writes and CORS.
+  deliverable: Submit the folder — `main.py`, `validation.py` and `resources.py` — from the editor, or upload it as a `.zip`.
+  entrypoint: main.py
+  pass_mark: 70
+  starter: |
+    # The entry point: the grader imports this module and uses the Flask object called `app`.
+    #   validation.py  validate_task(data, partial=False) -> (clean, errors)
+    #   resources.py   TaskList and TaskItem (MethodView) + the in-memory TASKS store
+    # Try it: flask --app main run --debug
+
+    import secrets
+
+    from flask import Blueprint, Flask, current_app, request
+
+    from resources import TaskItem, TaskList
+
+    # TODO: app, config (API_KEY, CORS_ORIGINS), a blueprint at /api/v1 with the two resources,
+    #       the API-key hook and the CORS hook
+  starter_files:
+    validation.py: |
+      """Validation for task payloads — plain Python, easy to unit-test."""
+
+      STATUSES = ("todo", "doing", "done")
+      FIELDS = {"title", "status", "priority", "tags"}
+
+
+      def validate_task(data, partial=False):
+          """Returns (clean, errors). See the brief for every rule and message."""
+          raise NotImplementedError
+    resources.py: |
+      """The task resources, as MethodView classes."""
+
+      from flask import request, url_for
+      from flask.views import MethodView
+
+      from validation import validate_task
+
+      TASKS = {}          # id → task
+
+
+      class TaskList(MethodView):
+          pass
+
+
+      class TaskItem(MethodView):
+          pass
+  brief: |
+    ## ✅ The mission
+
+    Build the **Task Tracker REST API** a web frontend and a few scripts will use. Reads are public; writes need an
+    API key. Browser clients from `https://app.example.com` must be able to call it (CORS).
+
+    A task: `{"id": 1, "title": "Write docs", "status": "todo", "priority": 2, "tags": ["docs", "writing"]}`.
+
+    ## ✅ Requirements
+
+    ### 1. `validation.py` → `validate_task(data, partial=False)`
+    Returns `(clean, errors)`. With `partial=False` (POST, PUT) every field is checked and defaults apply to missing
+    optional fields; with `partial=True` (PATCH) only the fields **present** are checked and returned.
+
+    | Field | Rule | Default | Normalised | Error message |
+    |---|---|---|---|---|
+    | `title` | string, 1–100 chars after stripping — **required** unless partial | — | stripped | `Title must be 1 to 100 characters` |
+    | `status` | `todo`, `doing` or `done` | `"todo"` | | `Status must be one of: todo, doing, done` |
+    | `priority` | integer 1–5 (**not** a bool) | `3` | | `Priority must be an integer from 1 to 5` |
+    | `tags` | list of strings | `[]` | stripped, lower-cased, empty ones dropped, de-duplicated, **sorted** | `Tags must be a list of strings` |
+    | any other key | — | | | `Unknown field` (keyed by that field name) |
+
+    ### 2. Resources (`resources.py`, `MethodView`), under a blueprint with `url_prefix="/api/v1"`
+    | Method & URL | Class.method | Behaviour |
+    |---|---|---|
+    | `GET /api/v1/tasks` | `TaskList.get` | filter, sort, paginate (below) |
+    | `POST /api/v1/tasks` | `TaskList.post` | body not a JSON object → **400** `{"error": "Request body must be a JSON object"}`; validation errors → **422** `{"error": "Validation failed", "details": errors}`; else **201**, the task, header `Location: /api/v1/tasks/<id>` (ids 1, 2, …) |
+    | `GET /api/v1/tasks/<int:task_id>` | `TaskItem.get` | the task or **404** `{"error": "Task not found"}` |
+    | `PUT /api/v1/tasks/<int:task_id>` | `TaskItem.put` | full replace (validated like POST, defaults applied) → 200 |
+    | `PATCH /api/v1/tasks/<int:task_id>` | `TaskItem.patch` | partial update → 200 the updated task |
+    | `DELETE /api/v1/tasks/<int:task_id>` | `TaskItem.delete` | **204**; unknown → **404** |
+
+    Register them with `add_url_rule(..., view_func=TaskList.as_view("task_list"))` /
+    `TaskItem.as_view("task_item")`. Unsupported methods (e.g. `PUT /api/v1/tasks`) → 405 (automatic).
+
+    ### 3. `GET /api/v1/tasks` query parameters
+    | Param | Behaviour |
+    |---|---|
+    | `status` | only tasks with that status |
+    | `tag` | only tasks having that tag (case-insensitive) |
+    | `sort` | one of `id`, `title`, `priority`, `status`, optionally prefixed with `-` for descending; default `id`. Ties keep **id order**. Anything else → **400** `{"error": "Invalid sort field"}` |
+    | `limit` | integer 1–100, default 20, else **400** |
+    | `offset` | integer ≥ 0, default 0, else **400** |
+
+    Response: `{"items": [...], "total": <matches before paging>, "limit": 20, "offset": 0}` plus the header
+    **`X-Total-Count`**.
+
+    ### 4. API key
+    `app.config["API_KEY"] = "dev-key-123"`. Every `POST`, `PUT`, `PATCH` and `DELETE` needs header
+    `X-API-Key: dev-key-123`, compared with **`secrets.compare_digest`**; missing or wrong → **401**
+    `{"error": "Invalid or missing API key"}`. `GET`, `HEAD` and `OPTIONS` need no key.
+
+    ### 5. CORS
+    `app.config["CORS_ORIGINS"] = {"https://app.example.com"}`. When a request's `Origin` is allowed, every response
+    (including the automatic `OPTIONS` preflight) gets: `Access-Control-Allow-Origin: <that origin>`,
+    `Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS`,
+    `Access-Control-Allow-Headers: Content-Type, X-API-Key` and `Vary: Origin`. Other origins get no CORS headers.
+
+    ## 🏁 How you are graded
+    HTTP checks in rubric order create 5 tasks, then list, filter, sort, page, update and delete them; a hidden unit
+    test calls `validate_task`. You pass with **70/100**.
+
+    ## 🗂️ Project layout
+    | File | What goes in it |
+    |---|---|
+    | `main.py` | app, config, blueprint, URL rules, API-key and CORS hooks |
+    | `validation.py` | `validate_task` |
+    | `resources.py` | `TASKS`, `TaskList`, `TaskItem` |
+  criteria:
+    - id: validation
+      title: "validate_task: create, partial update, defaults and every error (hidden tests)"
+      type: unit
+      category: Validation
+      points: 20
+      tests: |
+        from validation import validate_task
+
+        def test_defaults_and_normalising():
+            clean, errors = validate_task({"title": "  Write docs ", "tags": ["Docs", " writing ", "docs", ""]})
+            assert errors == {}
+            assert clean == {"title": "Write docs", "status": "todo", "priority": 3, "tags": ["docs", "writing"]}
+
+        def test_every_error():
+            _, errors = validate_task({"title": "", "status": "blocked", "priority": True, "tags": "x", "colour": "red"})
+            assert errors == {
+                "title": "Title must be 1 to 100 characters",
+                "status": "Status must be one of: todo, doing, done",
+                "priority": "Priority must be an integer from 1 to 5",
+                "tags": "Tags must be a list of strings",
+                "colour": "Unknown field",
+            }
+
+        def test_missing_title_and_bounds():
+            assert validate_task({})[1] == {"title": "Title must be 1 to 100 characters"}
+            assert "title" in validate_task({"title": "x" * 101})[1]
+            assert validate_task({"title": "x" * 100})[1] == {}
+            for bad in [0, 6, "3", 2.5, None]:
+                assert "priority" in validate_task({"title": "t", "priority": bad})[1], bad
+            assert "tags" in validate_task({"title": "t", "tags": ["ok", 3]})[1]
+
+        def test_partial():
+            assert validate_task({"status": "done"}, partial=True) == ({"status": "done"}, {})
+            assert validate_task({}, partial=True) == ({}, {})
+            assert validate_task({"priority": 9}, partial=True)[1] == {"priority": "Priority must be an integer from 1 to 5"}
+            assert validate_task({"tags": ["B", "a"]}, partial=True) == ({"tags": ["a", "b"]}, {})
+    - id: structure
+      title: "MethodView resources registered with add_url_rule; keys compared with compare_digest"
+      type: static
+      category: Structure
+      points: 5
+      patterns: ['class\s+TaskList\s*\(\s*MethodView\s*\)', 'class\s+TaskItem\s*\(\s*MethodView\s*\)', 'add_url_rule\(', 'as_view\(', 'compare_digest\(', 'url_prefix\s*=\s*["'']/api/v1["'']']
+    - id: create
+      title: "POST: API key (401), JSON object (400), validation (422), 201 + Location"
+      type: http
+      category: Create
+      points: 15
+      steps:
+        - method: POST
+          path: /api/v1/tasks
+          json: {title: Write docs}
+          expect: {status: 401, json: {error: Invalid or missing API key}}
+        - method: POST
+          path: /api/v1/tasks
+          headers: {X-API-Key: wrong-key}
+          json: {title: Write docs}
+          expect: {status: 401}
+        - method: POST
+          path: /api/v1/tasks
+          headers: {X-API-Key: dev-key-123}
+          json: [not, an, object]
+          expect: {status: 400, json: {error: Request body must be a JSON object}}
+        - method: POST
+          path: /api/v1/tasks
+          headers: {X-API-Key: dev-key-123}
+          json: {title: "", priority: 9}
+          expect: {status: 422, json: {error: Validation failed, details: {title: Title must be 1 to 100 characters, priority: Priority must be an integer from 1 to 5}}}
+        - method: POST
+          path: /api/v1/tasks
+          headers: {X-API-Key: dev-key-123}
+          json: {title: " Write docs ", priority: 2, tags: [Docs, writing]}
+          expect: {status: 201, json: {id: 1, title: Write docs, status: todo, priority: 2, tags: [docs, writing]}, header_equals: {location: /api/v1/tasks/1}}
+        - method: POST
+          path: /api/v1/tasks
+          headers: {X-API-Key: dev-key-123}
+          json: {title: Fix login bug, priority: 5, status: doing, tags: [bug]}
+          expect: {status: 201, json: {id: 2}}
+        - method: POST
+          path: /api/v1/tasks
+          headers: {X-API-Key: dev-key-123}
+          json: {title: Deploy v2, priority: 4, tags: [ops]}
+          expect: {status: 201, json: {id: 3}}
+        - method: POST
+          path: /api/v1/tasks
+          headers: {X-API-Key: dev-key-123}
+          json: {title: Refactor models, status: done, tags: [code]}
+          expect: {status: 201, json: {id: 4, priority: 3}}
+        - method: POST
+          path: /api/v1/tasks
+          headers: {X-API-Key: dev-key-123}
+          json: {title: Add tests, priority: 4, tags: [code, bug]}
+          expect: {status: 201, json: {id: 5, tags: [bug, code]}}
+    - id: list
+      title: "GET: filters, allow-listed sorting and limit/offset pagination"
+      type: http
+      category: Collections
+      points: 20
+      steps:
+        - path: /api/v1/tasks
+          expect: {status: 200, json: {total: 5, limit: 20, offset: 0}, header_equals: {x-total-count: "5"}, paths: {"items.0.id": 1, "items.4.id": 5}}
+        - path: /api/v1/tasks?status=todo
+          expect: {status: 200, json: {total: 3}, paths: {"items.0.id": 1, "items.1.id": 3, "items.2.id": 5}}
+        - path: /api/v1/tasks?tag=CODE
+          expect: {status: 200, json: {total: 2}, paths: {"items.0.id": 4, "items.1.id": 5}}
+        - path: /api/v1/tasks?sort=-priority
+          expect: {status: 200, paths: {"items.0.id": 2, "items.1.id": 3, "items.2.id": 5, "items.3.id": 4, "items.4.id": 1}}
+        - path: /api/v1/tasks?sort=title
+          expect: {status: 200, paths: {"items.0.title": Add tests, "items.4.title": Write docs}}
+        - path: /api/v1/tasks?sort=password_hash
+          expect: {status: 400, json: {error: Invalid sort field}}
+        - path: /api/v1/tasks?limit=2&offset=2
+          expect: {status: 200, json: {total: 5, limit: 2, offset: 2}, paths: {"items.0.id": 3, "items.1.id": 4}}
+        - path: /api/v1/tasks?limit=0
+          expect: {status: 400, keys: [error]}
+        - path: /api/v1/tasks?offset=-1
+          expect: {status: 400, keys: [error]}
+        - path: /api/v1/tasks/2
+          expect: {status: 200, json: {id: 2, title: Fix login bug, status: doing}}
+    - id: update
+      title: "PUT replaces, PATCH updates only the given fields"
+      type: http
+      category: Update
+      points: 15
+      steps:
+        - method: PATCH
+          path: /api/v1/tasks/1
+          headers: {X-API-Key: dev-key-123}
+          json: {status: doing}
+          expect: {status: 200, json: {id: 1, title: Write docs, status: doing, priority: 2, tags: [docs, writing]}}
+        - method: PATCH
+          path: /api/v1/tasks/1
+          headers: {X-API-Key: dev-key-123}
+          json: {priority: "high"}
+          expect: {status: 422, json: {details: {priority: Priority must be an integer from 1 to 5}}}
+        - method: PUT
+          path: /api/v1/tasks/1
+          headers: {X-API-Key: dev-key-123}
+          json: {title: Write the user guide}
+          expect: {status: 200, json: {id: 1, title: Write the user guide, status: todo, priority: 3, tags: []}}
+        - method: PUT
+          path: /api/v1/tasks/1
+          headers: {X-API-Key: dev-key-123}
+          json: {status: done}
+          expect: {status: 422, json: {details: {title: Title must be 1 to 100 characters}}}
+        - method: PATCH
+          path: /api/v1/tasks/3
+          json: {status: done}
+          expect: {status: 401}
+        - path: /api/v1/tasks/1
+          expect: {status: 200, json: {title: Write the user guide}}
+    - id: delete
+      title: "DELETE → 204, then 404"
+      type: http
+      category: Delete
+      points: 5
+      steps:
+        - method: DELETE
+          path: /api/v1/tasks/4
+          headers: {X-API-Key: dev-key-123}
+          expect: {status: 204}
+        - path: /api/v1/tasks/4
+          expect: {status: 404, json: {error: Task not found}}
+        - method: DELETE
+          path: /api/v1/tasks/4
+          headers: {X-API-Key: dev-key-123}
+          expect: {status: 404, json: {error: Task not found}}
+        - path: /api/v1/tasks
+          expect: {status: 200, json: {total: 4}}
+    - id: cors
+      title: "CORS: preflight and responses allow https://app.example.com"
+      type: http
+      category: CORS
+      points: 10
+      steps:
+        - method: OPTIONS
+          path: /api/v1/tasks
+          headers: {Origin: "https://app.example.com", Access-Control-Request-Method: POST, Access-Control-Request-Headers: "content-type, x-api-key"}
+          expect: {status: [200, 204], header_equals: {access-control-allow-origin: "https://app.example.com", access-control-allow-headers: X-API-Key}}
+        - method: OPTIONS
+          path: /api/v1/tasks/1
+          headers: {Origin: "https://app.example.com", Access-Control-Request-Method: DELETE}
+          expect: {status: [200, 204], header_equals: {access-control-allow-methods: DELETE, vary: Origin}}
+        - path: /api/v1/tasks
+          headers: {Origin: "https://app.example.com"}
+          expect: {status: 200, header_equals: {access-control-allow-origin: "https://app.example.com"}}
+    - id: errors
+      title: "Unknown tasks → 404; wrong methods → 405"
+      type: http
+      category: Errors
+      points: 10
+      steps:
+        - path: /api/v1/tasks/99
+          expect: {status: 404, json: {error: Task not found}}
+        - method: PATCH
+          path: /api/v1/tasks/99
+          headers: {X-API-Key: dev-key-123}
+          json: {status: done}
+          expect: {status: 404, json: {error: Task not found}}
+        - method: PUT
+          path: /api/v1/tasks
+          headers: {X-API-Key: dev-key-123}
+          json: {title: x}
+          expect: {status: 405}

@@ -1,0 +1,953 @@
+slug: errors-logging
+title: Error Handling & Logging
+subtitle: Fail gracefully, consistently and observably
+icon: siren
+color: "#f97316"
+description: >
+  Make failures predictable: Werkzeug's HTTP exceptions and abort, error handlers for JSON APIs and HTML pages,
+  your own exception hierarchy for business rules, a safe 500 handler that never leaks internals, request hooks for
+  request IDs and timing, and logging that's useful in production.
+outcomes:
+  - Raise HTTP errors with abort and HTTPException subclasses
+  - Register error handlers that return one consistent JSON error format, including Flask's own 404/405
+  - Model business errors as an exception hierarchy mapped to status codes
+  - Handle unexpected exceptions with a safe 500 response and a logged traceback
+  - Use before/after/teardown hooks for request IDs and response timing
+  - Configure logging with levels, formatters and request context
+
+sections:
+  - slug: http-exceptions
+    title: HTTP Exceptions & Error Handlers
+    summary: abort, Werkzeug's exception classes and @app.errorhandler.
+    minutes: 18
+    content: |
+      # HTTP exceptions & error handlers 🚨
+
+      Every HTTP error in Flask is an **exception** from `werkzeug.exceptions`:
+
+      | Class | Code | Raised when |
+      |---|---|---|
+      | `BadRequest` | 400 | `request.form["missing"]`, malformed JSON with `get_json()` |
+      | `Unauthorized` / `Forbidden` | 401 / 403 | `abort(401)` / `abort(403)` |
+      | `NotFound` | 404 | no route matches, `abort(404)`, `get_or_404` |
+      | `MethodNotAllowed` | 405 | the URL exists, the method doesn't |
+      | `RequestEntityTooLarge` | 413 | body bigger than `MAX_CONTENT_LENGTH` |
+      | `UnsupportedMediaType` | 415 | `get_json()` on a non-JSON body |
+      | `InternalServerError` | 500 | an unhandled exception |
+
+      All inherit from `HTTPException`, which has `.code`, `.name` and `.description` — and renders a small **HTML**
+      page by default.
+
+      ```python
+      from flask import abort
+      from werkzeug.exceptions import NotFound
+
+      abort(404)                                      # raise NotFound()
+      abort(404, description="Item ABC not found")    # custom description
+      raise NotFound("Item ABC not found")            # the same thing
+      ```
+
+      ## `@app.errorhandler` — your own error responses
+
+      ```python-run
+      from flask import Flask, abort
+      from werkzeug.exceptions import HTTPException
+
+      app = Flask(__name__)
+
+      @app.errorhandler(HTTPException)
+      def http_error(e):
+          """Every HTTP error — Flask's own 404/405 too — as JSON."""
+          return {"error": e.name, "status": e.code, "description": e.description}, e.code
+
+      @app.get("/items/<sku>")
+      def item(sku):
+          abort(404, description=f"Item {sku} not found")
+
+      c = app.test_client()
+      for method, url in [("GET", "/items/ABC"), ("GET", "/nope"), ("DELETE", "/items/ABC")]:
+          r = c.open(url, method=method)
+          print(method, url, r.status_code, r.get_json())
+      print("Allow header kept?", c.delete("/items/ABC").headers.get("Allow"))
+      ```
+
+      ```warning
+      When you build your own response for a 405, the `Allow` header Werkzeug added is lost. To keep headers like
+      `Allow` or `WWW-Authenticate`, start from `e.get_response()` and replace its body:
+      `resp = e.get_response(); resp.data = json.dumps(...); resp.content_type = "application/json"; return resp`.
+      ```
+
+      ## Handler lookup
+
+      ```steps
+      ## By code or class
+      `@app.errorhandler(404)` and `@app.errorhandler(NotFound)` are the same registration.
+      ## Most specific wins
+      Flask walks the exception's class hierarchy (MRO): a `NotFound` handler beats an `HTTPException` handler,
+      which beats an `Exception` handler.
+      ## Blueprint handlers first
+      For errors raised in a blueprint's views, `@bp.errorhandler` handlers are tried before the app's. (404s from
+      *unmatched URLs* never reach a blueprint — no blueprint was matched — so register those on the app.)
+      ```
+
+      ## HTML apps
+
+      ```python
+      @app.errorhandler(404)
+      def page_not_found(e):
+          return render_template("404.html"), 404      # don't forget the status!
+      ```
+
+      A common pattern for apps with both pages and an API: answer JSON when the path starts with `/api/` (or the
+      client prefers JSON — `request.accept_mimetypes.best == "application/json"`), HTML otherwise.
+
+      ```check
+      Q: You register `@app.errorhandler(HTTPException)` and `@app.errorhandler(404)`. Which handles `abort(404)`?
+      * The 404 handler — the most specific match wins
+      - The HTTPException handler, because it was registered first
+      - Both, in order
+      - Neither; abort bypasses handlers
+      > Flask picks the handler for the most specific class in the exception's MRO.
+      ```
+
+      ```flashcards
+      abort(code, description=...) :: Raise the HTTPException for that code
+      HTTPException :: Base class of Werkzeug's HTTP errors (.code .name .description)
+      @app.errorhandler(404) :: Custom response for an error code or exception class
+      e.get_response() :: The default response (keeps headers like Allow)
+      Most specific handler wins :: Lookup follows the exception's class hierarchy
+      ```
+
+    quiz:
+      - q: "What does `abort(404)` do?"
+        options: ["Returns None", "Raises werkzeug.exceptions.NotFound", "Logs a warning", "Redirects to /404"]
+        answer: 1
+        explain: "abort raises the matching HTTPException."
+      - q: "Which attribute holds the numeric status of an HTTPException?"
+        options: [".status", ".code", ".number", ".http"]
+        answer: 1
+        explain: ".code, with .name and .description."
+      - q: "How do you make Flask's own 404 for unknown URLs return JSON?"
+        options: ["It's impossible", "Register @app.errorhandler(404) or @app.errorhandler(HTTPException) returning JSON", "Set JSON_ERRORS=True", "Use a blueprint errorhandler"]
+        answer: 1
+        explain: "App-level handlers see routing errors."
+      - q: "Why doesn't a blueprint's 404 handler catch unknown URLs?"
+        options: ["Bug in Flask", "No blueprint was matched, so only app handlers apply", "Blueprints can't handle 404", "It does"]
+        answer: 1
+        explain: "Routing failed before a blueprint was chosen."
+      - q: "Handlers for NotFound and HTTPException both exist. abort(404) uses…"
+        options: ["HTTPException", "NotFound — the most specific", "Whichever was registered last", "Neither"]
+        answer: 1
+        explain: "Lookup follows the MRO."
+      - q: "What's lost if a 405 handler builds a brand-new response?"
+        options: ["Nothing", "The Allow header", "The status code", "The cookies"]
+        answer: 1
+        explain: "Start from e.get_response() to keep it."
+      - q: "What does `request.get_json()` raise for malformed JSON?"
+        options: ["ValueError", "BadRequest (400)", "NotFound", "Nothing"]
+        answer: 1
+        explain: "And UnsupportedMediaType (415) for the wrong content type."
+      - q: "What must a custom HTML 404 handler remember?"
+        options: ["Nothing", "To return the 404 status with the page", "To redirect", "To abort again"]
+        answer: 1
+        explain: "Otherwise the page is served with 200."
+      - q: "Which exception corresponds to 413?"
+        options: ["PayloadTooLarge only in Django", "RequestEntityTooLarge", "BadRequest", "Conflict"]
+        answer: 1
+        explain: "Raised when MAX_CONTENT_LENGTH is exceeded."
+      - q: "Are `@app.errorhandler(404)` and `@app.errorhandler(NotFound)` different registrations?"
+        options: ["Yes", "No — codes map to their exception classes", "Only in debug", "Only for blueprints"]
+        answer: 1
+        explain: "They're equivalent."
+
+  - slug: custom-exceptions
+    title: Custom Exceptions & the 500 Handler
+    summary: Business errors as an exception hierarchy, one error format, and safe 500s.
+    minutes: 20
+    content: |
+      # Custom exceptions & the 500 handler 🧱
+
+      Business rules fail too: *out of stock*, *invalid quantity*, *item not found*. Instead of building error
+      responses inside every view, **raise** meaningful exceptions from your business code and convert them to
+      HTTP in **one** place.
+
+      ```python-run
+      from flask import Flask, g, request
+      from werkzeug.exceptions import HTTPException
+
+      class APIError(Exception):
+          status_code = 400
+
+          def __init__(self, message):
+              super().__init__(message)
+              self.message = message
+
+          def to_dict(self):
+              return {"error": self.message, "status": self.status_code}
+
+      class NotFoundError(APIError):
+          status_code = 404
+
+      class OutOfStockError(APIError):
+          status_code = 409
+
+          def __init__(self, message, available):
+              super().__init__(message)
+              self.available = available
+
+          def to_dict(self):
+              return {**super().to_dict(), "available": self.available}
+
+
+      app = Flask(__name__)
+      STOCK = {"ABC-1": 3}
+
+      @app.errorhandler(APIError)                      # covers every subclass
+      def api_error(e):
+          return e.to_dict(), e.status_code
+
+      @app.errorhandler(HTTPException)
+      def http_error(e):
+          return {"error": e.name, "status": e.code}, e.code
+
+      @app.errorhandler(Exception)                     # anything unexpected
+      def unexpected(e):
+          app.logger.exception("Unhandled error on %s %s", request.method, request.path)
+          return {"error": "Internal server error", "status": 500}, 500
+
+      def reserve(sku, qty):                           # business logic: no Flask, just exceptions
+          if sku not in STOCK:
+              raise NotFoundError(f"Item {sku} not found")
+          if qty > STOCK[sku]:
+              raise OutOfStockError(f"Only {STOCK[sku]} left of {sku}", available=STOCK[sku])
+          STOCK[sku] -= qty
+          return {"sku": sku, "remaining": STOCK[sku]}
+
+      @app.post("/reserve/<sku>/<int:qty>")
+      def reserve_view(sku, qty):
+          return reserve(sku, qty)
+
+      @app.get("/boom")
+      def boom():
+          return {"x": 1 / 0}
+
+      c = app.test_client()
+      print(c.post("/reserve/ABC-1/2").get_json())
+      print(c.post("/reserve/ABC-1/5").status_code, c.post("/reserve/ABC-1/5").get_json())
+      print(c.post("/reserve/NOPE/1").status_code, c.post("/reserve/NOPE/1").get_json())
+      print(c.get("/boom").status_code, c.get("/boom").get_json())
+      ```
+
+      ```warning
+      An `@app.errorhandler(Exception)` handler also receives **HTTPExceptions** (they're Exceptions too) unless a
+      more specific handler exists. Always register an `HTTPException` handler alongside it — otherwise every 404
+      becomes a 500!
+      ```
+
+      ## What a 500 response must (not) contain
+
+      | ✅ Do | ❌ Don't |
+      |---|---|
+      | a generic message: *Internal server error* | the exception text (`division by zero`, SQL, file paths) |
+      | a **request id** the user can quote to support | a traceback |
+      | log the full traceback **server-side** (`logger.exception`) | swallow the error silently |
+
+      ## Debug vs production behaviour
+
+      | Setting | Unhandled exception |
+      |---|---|
+      | `DEBUG=True` (dev server) | interactive debugger page with the traceback |
+      | `TESTING=True` | exceptions **propagate** to the test (handy: the test shows the real error) — `PROPAGATE_EXCEPTIONS` |
+      | production | your 500 handler (or Flask's default HTML 500 page) |
+
+      ```tip
+      Testing a 500 handler? Set `app.config["PROPAGATE_EXCEPTIONS"] = False` in that test, or the exception is raised
+      in the test instead of reaching the handler.
+      ```
+
+      ```recognize
+      If you write `return {"error": ...}, 4xx` in many views for the same situation, it's time for an exception
+      class and one handler.
+      ```
+
+      ```check
+      Q: You only register `@app.errorhandler(Exception)`. A client requests an unknown URL. What do they get?
+      - A 404 from Flask's default page
+      * Your Exception handler runs and (if it returns 500) the 404 becomes a 500
+      - A redirect
+      - Nothing — Flask crashes
+      > NotFound is an Exception subclass. Add an HTTPException handler to keep HTTP errors' codes.
+      ```
+
+      ```flashcards
+      Exception hierarchy :: APIError → NotFoundError, OutOfStockError, ValidationError…
+      status_code class attribute :: Maps each business error to an HTTP status
+      @app.errorhandler(APIError) :: One handler for every subclass
+      @app.errorhandler(Exception) :: Catch-all → safe 500 (plus an HTTPException handler!)
+      logger.exception(...) :: Log a message with the current traceback
+      PROPAGATE_EXCEPTIONS :: Re-raise instead of handling (default when TESTING)
+      ```
+
+    quiz:
+      - q: "Why raise custom exceptions from business logic instead of returning error responses?"
+        options: ["It's required by Flask", "Business code stays HTTP-free and errors are converted in one place", "Exceptions are faster", "To hide errors"]
+        answer: 1
+        explain: "Separation of concerns + consistency."
+      - q: "A handler for APIError also handles…"
+        options: ["Only APIError itself", "All subclasses like NotFoundError", "All exceptions", "HTTPExceptions"]
+        answer: 1
+        explain: "Handlers match subclasses."
+      - q: "What should a 500 response body contain?"
+        options: ["The traceback", "A generic message and a request id", "The SQL query", "Nothing at all"]
+        answer: 1
+        explain: "Never leak internals."
+      - q: "Where should the traceback of an unexpected error go?"
+        options: ["The response", "The server logs, via logger.exception", "Nowhere", "A cookie"]
+        answer: 1
+        explain: "Log it for debugging."
+      - q: "What happens in tests (TESTING=True) when a view raises an unexpected exception?"
+        options: ["The 500 handler runs", "It propagates to the test", "The test client retries", "It's ignored"]
+        answer: 1
+        explain: "PROPAGATE_EXCEPTIONS defaults to True in testing/debug."
+      - q: "Why register an HTTPException handler next to an Exception handler?"
+        options: ["Not needed", "So 404/405 keep their codes instead of becoming 500s", "For speed", "For logging"]
+        answer: 1
+        explain: "HTTPExceptions are Exceptions."
+      - q: "How can OutOfStockError add `available` to the JSON?"
+        options: ["Not possible", "Override to_dict() to include it", "Use a global", "Through the session"]
+        answer: 1
+        explain: "Subclasses can extend the payload."
+      - q: "Which status fits 'not enough stock to reserve'?"
+        options: ["400", "404", "409 Conflict", "500"]
+        answer: 2
+        explain: "The request conflicts with the current state."
+      - q: "What does `logger.exception('msg')` add compared to logger.error?"
+        options: ["Nothing", "The current exception's traceback", "An email alert", "It raises again"]
+        answer: 1
+        explain: "Use it inside except blocks or error handlers."
+      - q: "How do you test your 500 handler in a TESTING app?"
+        options: ["You can't", "Set PROPAGATE_EXCEPTIONS = False for that test", "Use debug mode", "Raise HTTPException(500)"]
+        answer: 1
+        explain: "Otherwise the exception reaches the test."
+
+  - slug: request-hooks
+    title: Request Hooks, Request IDs & Timing
+    summary: before/after/teardown hooks, short-circuiting, correlation IDs and timing headers.
+    minutes: 16
+    content: |
+      # Request hooks, request IDs & timing ⏱️
+
+      | Hook | Runs | Can… |
+      |---|---|---|
+      | `@app.before_request` | before the view | set `g`; **return a response to stop** the request |
+      | `@app.after_request(response)` | after the view, if no unhandled exception | modify/replace the response (must return it) |
+      | `@app.teardown_request(exc)` | always, at the very end | clean up; can't change the response |
+
+      Error responses from your **error handlers** also pass through `after_request` — so headers you add there
+      appear on errors too.
+
+      ## Request IDs
+
+      ```definition
+      A **request ID** (correlation ID) is a unique id per request, returned in a header and written into every log
+      line. When a user reports *"I got an error, request id 7f3a…"*, you can find exactly that request's logs — and
+      when services call each other, passing the same id along traces one action across all of them.
+      ```
+
+      ```python-run
+      import re
+      import time
+      import uuid
+      from flask import Flask, g, request
+
+      app = Flask(__name__)
+      SAFE_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+
+      @app.before_request
+      def start():
+          incoming = request.headers.get("X-Request-ID", "")
+          g.request_id = incoming if SAFE_ID.match(incoming) else uuid.uuid4().hex   # never trust raw header values
+          g.started = time.perf_counter()
+
+      @app.after_request
+      def finish(response):
+          response.headers["X-Request-ID"] = g.request_id
+          response.headers["X-Response-Time"] = f"{(time.perf_counter() - g.started) * 1000:.1f}ms"
+          return response
+
+      @app.errorhandler(404)
+      def not_found(e):
+          return {"error": "Not Found", "status": 404, "request_id": g.request_id}, 404
+
+      @app.get("/hello")
+      def hello():
+          return {"hi": True, "request_id": g.request_id}
+
+      c = app.test_client()
+      r = c.get("/hello", headers={"X-Request-ID": "abc-123"})
+      print(r.get_json(), r.headers["X-Request-ID"], r.headers["X-Response-Time"])
+      r = c.get("/hello", headers={"X-Request-ID": "fake id; " + "x" * 500})
+      print("unsafe header replaced:", r.headers["X-Request-ID"])
+      r = c.get("/missing")
+      print(r.status_code, r.get_json(), r.headers["X-Request-ID"] == r.get_json()["request_id"])
+      ```
+
+      ```warning
+      Validate any header you echo back or log: a value with newlines or thousands of characters can inject fake log
+      lines or break your log pipeline.
+      ```
+
+      ## Short-circuiting
+
+      A `before_request` that returns something stops the request — useful for maintenance mode, API keys (Module 7)
+      or blocking clients:
+
+      ```python
+      @app.before_request
+      def maintenance():
+          if current_app.config.get("MAINTENANCE") and not request.path.startswith("/health"):
+              return {"error": "Down for maintenance", "status": 503}, 503
+      ```
+
+      ```tip
+      Order: all `before_request` hooks run in registration order; `after_request` hooks run in **reverse**
+      registration order. Blueprint hooks run only for that blueprint's requests.
+      ```
+
+      ```check
+      Q: A view raises an APIError handled by your error handler. Does your after_request hook add X-Request-ID to that error response?
+      * Yes — responses from error handlers also go through after_request
+      - No — after_request only runs for successful responses
+      - Only for 500s
+      - Only in debug mode
+      > after_request runs for the final response, including handled errors.
+      ```
+
+      ```flashcards
+      before_request returning a value :: Stops the request; the value is the response
+      after_request(response) :: Modify and return the response
+      teardown_request(exc) :: Cleanup that always runs
+      Request ID :: A per-request id in a header and in every log line
+      time.perf_counter() :: A high-resolution clock for timing
+      ```
+
+    quiz:
+      - q: "What happens when a before_request hook returns a dict?"
+        options: ["It's ignored", "It becomes the response and the view is skipped", "Flask errors", "It's merged into g"]
+        answer: 1
+        explain: "Short-circuit."
+      - q: "What must an after_request function return?"
+        options: ["None", "A response object", "A dict", "True"]
+        answer: 1
+        explain: "It receives and returns the response."
+      - q: "Which hook always runs, even after an unhandled exception?"
+        options: ["after_request", "teardown_request", "before_request", "context_processor"]
+        answer: 1
+        explain: "Teardown is for cleanup."
+      - q: "Why accept an incoming X-Request-ID only if it matches a safe pattern?"
+        options: ["Performance", "To prevent header/log injection with newlines or huge values", "HTTP limits", "Flask requires it"]
+        answer: 1
+        explain: "Never trust raw header values."
+      - q: "What's a request ID for?"
+        options: ["Authentication", "Correlating one request's logs (and across services)", "Caching", "Rate limiting"]
+        answer: 1
+        explain: "Also called a correlation id."
+      - q: "In what order do after_request hooks run?"
+        options: ["Registration order", "Reverse registration order", "Random", "Alphabetical"]
+        answer: 1
+        explain: "Like unwinding a stack."
+      - q: "Which clock is best for measuring elapsed time?"
+        options: ["time.time()", "time.perf_counter()", "datetime.now()", "time.sleep()"]
+        answer: 1
+        explain: "Monotonic and high resolution."
+      - q: "Do responses produced by error handlers pass through after_request?"
+        options: ["No", "Yes", "Only 404s", "Only with blueprints"]
+        answer: 1
+        explain: "So common headers appear on errors too."
+      - q: "Where should a database connection opened per request be closed?"
+        options: ["after_request", "teardown_request / teardown_appcontext", "before_request", "In the template"]
+        answer: 1
+        explain: "Teardown runs even after errors."
+      - q: "Which is a good use of a before_request short-circuit?"
+        options: ["Rendering templates", "Maintenance mode returning 503", "Adding response headers", "Closing DB connections"]
+        answer: 1
+        explain: "Return early before the view runs."
+
+  - slug: logging
+    title: Logging
+    summary: app.logger, levels, dictConfig, request-aware formatters and logs in containers.
+    minutes: 18
+    content: |
+      # Logging 📜
+
+      `print()` is for scripts. Applications **log**: with levels, timestamps and context, to a destination you
+      configure (the console, a file, a log service).
+
+      | Level | Use for |
+      |---|---|
+      | `DEBUG` | detailed diagnostics (off in production) |
+      | `INFO` | normal events: *reserved 2 × ABC-1* |
+      | `WARNING` | something odd but handled: *stock below 5* |
+      | `ERROR` | an operation failed |
+      | `CRITICAL` | the app can't continue |
+
+      ## `app.logger`
+
+      Flask gives every app a standard `logging.Logger` named after the app (`app.logger`). By default it logs
+      `WARNING` and above to stderr (and `DEBUG` when `app.debug` is on).
+
+      ```python-run
+      import logging
+      import sys
+      from flask import Flask, g, has_request_context, request
+
+
+      class RequestContextFilter(logging.Filter):
+          """Add the request id and path to every record (or '-' outside a request)."""
+          def filter(self, record):
+              in_request = has_request_context()
+              record.request_id = getattr(g, "request_id", "-") if in_request else "-"
+              record.path = request.path if in_request else "-"
+              return True
+
+
+      handler = logging.StreamHandler(sys.stdout)
+      handler.setFormatter(logging.Formatter("%(levelname)-7s [%(request_id)s] %(path)s %(message)s"))
+      handler.addFilter(RequestContextFilter())
+
+      app = Flask(__name__)
+      app.logger.handlers[:] = [handler]
+      app.logger.setLevel(logging.INFO)
+
+
+      @app.before_request
+      def set_id():
+          g.request_id = request.headers.get("X-Request-ID", "generated-id")
+
+
+      @app.post("/reserve/<sku>")
+      def reserve(sku):
+          app.logger.info("reserved 2 x %s", sku)          # %-style args: formatted only if the level is enabled
+          app.logger.warning("stock low for %s", sku)
+          return {"ok": True}
+
+
+      @app.get("/boom")
+      def boom():
+          try:
+              1 / 0
+          except ZeroDivisionError:
+              app.logger.exception("calculation failed")  # ERROR + traceback
+          return {"ok": False}, 500
+
+
+      app.logger.info("app started")                       # outside a request → '-'
+      c = app.test_client()
+      c.post("/reserve/ABC-1", headers={"X-Request-ID": "req-42"})
+      c.get("/boom")
+      ```
+
+      ## Configure logging before creating the app
+
+      For real apps configure logging **once, at startup, before** `Flask()` is created, with `dictConfig`:
+
+      ```python
+      from logging.config import dictConfig
+
+      dictConfig({
+          "version": 1,
+          "formatters": {"default": {"format": "%(asctime)s %(levelname)s %(name)s: %(message)s"}},
+          "handlers": {"console": {"class": "logging.StreamHandler", "formatter": "default"}},
+          "root": {"level": "INFO", "handlers": ["console"]},
+      })
+      app = Flask(__name__)
+      ```
+
+      ## Logging in production
+
+      ```steps
+      ## Log to stdout/stderr
+      In containers and on platforms (Docker, Kubernetes, Heroku, Cloud Run) the platform collects stdout/stderr —
+      don't manage log files yourself.
+      ## Prefer structured (JSON) logs
+      One JSON object per line (`{"level": "INFO", "request_id": "…", "msg": "…"}`) is easy to search and aggregate.
+      ## Never log secrets
+      No passwords, tokens, full card numbers or session cookies — logs are read by many people and kept for a long
+      time.
+      ## Log the traceback once
+      In the 500 handler with `logger.exception`, not in every layer.
+      ```
+
+      ```tip
+      Use `%s` arguments (`logger.info("user %s", user_id)`) rather than f-strings: the message is only formatted if
+      the level is enabled, and log aggregators can group messages by their template.
+      ```
+
+      ```check
+      Q: Where should a containerised Flask app write its logs?
+      - A log file inside the container
+      * stdout/stderr, collected by the platform
+      - The database
+      - Nowhere in production
+      > Containers are ephemeral; the platform ships stdout/stderr to your log system.
+      ```
+
+      ```flashcards
+      app.logger :: The app's standard logging.Logger
+      Log levels :: DEBUG < INFO < WARNING < ERROR < CRITICAL
+      logger.exception :: ERROR level + current traceback
+      logging.Filter :: Can add fields (request_id) to records
+      has_request_context() :: True inside a request — safe to use request/g
+      dictConfig :: Configure logging from a dict at startup
+      ```
+
+    quiz:
+      - q: "What does `app.logger` log by default when not in debug mode?"
+        options: ["Everything", "WARNING and above", "Nothing", "Only DEBUG"]
+        answer: 1
+        explain: "Configure levels explicitly for INFO logs."
+      - q: "Which level suits 'reserved 2 x ABC-1'?"
+        options: ["DEBUG", "INFO", "ERROR", "CRITICAL"]
+        answer: 1
+        explain: "A normal business event."
+      - q: "Why use `logger.info('user %s', uid)` instead of an f-string?"
+        options: ["f-strings are deprecated", "Formatting happens only if the level is enabled and messages group by template", "It's required", "f-strings leak secrets"]
+        answer: 1
+        explain: "Lazy formatting and better aggregation."
+      - q: "What does `has_request_context()` tell you?"
+        options: ["Whether the app is running", "Whether request/g can be used right now", "If logging is configured", "If the user is logged in"]
+        answer: 1
+        explain: "Useful in log filters that also run at startup."
+      - q: "When should logging be configured with dictConfig?"
+        options: ["After the first request", "Once at startup, before creating the app", "In every view", "Never"]
+        answer: 1
+        explain: "So Flask's logger inherits the configuration."
+      - q: "What should never be logged?"
+        options: ["Request ids", "Passwords, tokens and session cookies", "Status codes", "Timings"]
+        answer: 1
+        explain: "Logs are widely accessible and long-lived."
+      - q: "What's the benefit of JSON log lines?"
+        options: ["Smaller files", "Easy machine searching and aggregation by field", "Faster Python", "Required by Flask"]
+        answer: 1
+        explain: "Structured logs work well with log platforms."
+      - q: "How can every log line include the request id?"
+        options: ["Add it to each message manually", "A logging.Filter that sets record.request_id, used in the formatter", "Use print", "It's automatic"]
+        answer: 1
+        explain: "Filters enrich records."
+      - q: "Which is the right destination for logs in Docker?"
+        options: ["/var/log inside the container", "stdout/stderr", "A SQLite table", "The browser console"]
+        answer: 1
+        explain: "The platform collects them."
+      - q: "Which call logs an error with its traceback?"
+        options: ["logger.error(e)", "logger.exception('msg') inside the except block or handler", "print(traceback)", "logger.trace()"]
+        answer: 1
+        explain: "exception() attaches the traceback."
+
+project:
+  title: Resilient Inventory API
+  summary: Make an inventory API fail gracefully — a custom exception hierarchy mapped to status codes, one JSON error format for every error (Flask's own 404/405 too), a safe 500 handler that logs, and request IDs with response timing.
+  deliverable: Submit the folder — `main.py`, `errors.py` and `inventory.py` — from the editor, or upload it as a `.zip`.
+  entrypoint: main.py
+  pass_mark: 70
+  starter: |
+    # The entry point: the grader imports this module and uses the Flask object called `app`.
+    #   errors.py     APIError and its subclasses + register_error_handlers(app)
+    #   inventory.py  business logic: get_item / reserve — raise exceptions, no Flask
+    # Try it: flask --app main run --debug
+
+    import re
+    import time
+    import uuid
+
+    from flask import Flask, g, request
+
+    from errors import register_error_handlers
+    from inventory import ITEMS, get_item, reserve
+
+    # TODO: app, hooks (request id + timing), register_error_handlers(app), routes
+  starter_files:
+    errors.py: |
+      """The API's exceptions and the handlers that turn every error into one JSON format."""
+
+      from flask import g
+      from werkzeug.exceptions import HTTPException
+
+
+      class APIError(Exception):
+          status_code = 400
+          # TODO: __init__(message), to_dict()
+
+
+      class NotFoundError(APIError):
+          pass
+
+
+      class OutOfStockError(APIError):
+          pass
+
+
+      class ValidationError(APIError):
+          pass
+
+
+      def register_error_handlers(app):
+          """APIError → its status; HTTPException → its code; anything else → 500 (logged)."""
+          raise NotImplementedError
+    inventory.py: |
+      """Business logic — plain Python that raises the API's exceptions."""
+
+      from errors import NotFoundError, OutOfStockError, ValidationError
+
+      ITEMS = {
+          "ABC-1": {"sku": "ABC-1", "name": "Widget", "stock": 10, "price": 2.5},
+          "XYZ-9": {"sku": "XYZ-9", "name": "Gadget", "stock": 0, "price": 12.0},
+          "LMN-3": {"sku": "LMN-3", "name": "Doohickey", "stock": 3, "price": 7.25},
+      }
+
+
+      def get_item(items, sku):
+          raise NotImplementedError
+
+
+      def reserve(items, sku, quantity):
+          raise NotImplementedError
+  brief: |
+    ## 🏭 The mission
+
+    The warehouse's inventory API returns HTML error pages, leaks tracebacks and nobody can match a user's complaint
+    to the logs. Make it **fail gracefully**: every error — yours and Flask's — in **one JSON format**, business
+    rules as **exceptions**, a safe **500** that logs the traceback, and a **request id** on everything.
+
+    ## ✅ Requirements
+
+    ### 1. `errors.py` — the exception hierarchy
+    | Class | `status_code` | Constructor | `to_dict()` |
+    |---|---|---|---|
+    | `APIError(Exception)` | 400 | `(message)` | `{"error": message, "status": 400}` |
+    | `NotFoundError(APIError)` | 404 | `(message)` | `{"error": message, "status": 404}` |
+    | `OutOfStockError(APIError)` | 409 | `(message, available)` | `{"error": message, "status": 409, "available": available}` |
+    | `ValidationError(APIError)` | 422 | `(details)` — a dict field → message | `{"error": "Validation failed", "status": 422, "details": details}` |
+
+    `register_error_handlers(app)` registers three handlers; each adds `"request_id": g.request_id` to the body:
+    - `APIError` → `to_dict()` with its `status_code`;
+    - `HTTPException` (Flask's 404, 405, 400…) → `{"error": e.name, "status": e.code}` (e.g. `"Not Found"`, `"Method Not Allowed"`);
+    - any other `Exception` → log it with **`app.logger.exception(...)`** and answer **500**
+      `{"error": "Internal server error", "status": 500}` — never the exception's text.
+
+    ### 2. `inventory.py` — business logic (no Flask)
+    | Function | Behaviour |
+    |---|---|
+    | `get_item(items, sku)` | `items[sku]`, or raise `NotFoundError(f"Item {sku} not found")` |
+    | `reserve(items, sku, quantity)` | `quantity` must be an `int` ≥ 1 (not a bool) else `ValidationError({"quantity": "Quantity must be a positive integer"})`; unknown sku → `NotFoundError`; more than in stock → `OutOfStockError(f"Only {stock} left of {sku}", available=stock)`; otherwise subtract and return `{"sku": sku, "reserved": quantity, "remaining": new_stock}` |
+
+    Check in that order: quantity, then sku, then stock.
+
+    ### 3. `main.py` — hooks and routes
+    - `before_request`: `g.request_id` = the incoming `X-Request-ID` header if it matches `^[A-Za-z0-9-]{1,64}$`,
+      otherwise a new `uuid.uuid4().hex`; remember the start time.
+    - `after_request`: add headers `X-Request-ID` (the id) and `X-Response-Time` (e.g. `"0.4ms"`).
+    - Routes:
+
+    | Method & URL | Behaviour |
+    |---|---|
+    | `GET /items` | list of items |
+    | `GET /items/<sku>` | the item (`get_item`) |
+    | `POST /items/<sku>/reserve` | body `{"quantity": n}` → `reserve(ITEMS, sku, n)` → **200**. A body that isn't a JSON object → `abort(400)` |
+    | `GET /boom` | raises `RuntimeError("database password is hunter2")` — the grader checks your 500 is safe |
+
+    ## 🧪 Examples
+    ```http
+    POST /items/LMN-3/reserve
+    X-Request-ID: order-77
+    {"quantity": 5}
+    ---
+    409 Conflict
+    X-Request-ID: order-77
+
+    {"error": "Only 3 left of LMN-3", "status": 409, "available": 3, "request_id": "order-77"}
+    ```
+    ```http
+    DELETE /items
+    ---
+    405 Method Not Allowed
+
+    {"error": "Method Not Allowed", "status": 405, "request_id": "5f0c…"}
+    ```
+
+    ## 🏁 How you are graded
+    HTTP checks call your app in rubric order (reservations change the stock); hidden unit tests use the exception
+    classes and `reserve` directly. You pass with **70/100**.
+
+    ## 🗂️ Project layout
+    | File | What goes in it |
+    |---|---|
+    | `main.py` | app, hooks, `register_error_handlers(app)`, routes |
+    | `errors.py` | the exceptions and handlers |
+    | `inventory.py` | `ITEMS` (given), `get_item`, `reserve` |
+  criteria:
+    - id: exceptions
+      title: "Exception classes carry status codes and payloads (hidden tests)"
+      type: unit
+      category: Exceptions
+      points: 15
+      tests: |
+        import pytest
+        from errors import APIError, NotFoundError, OutOfStockError, ValidationError
+        from inventory import get_item, reserve
+
+        def make():
+            return {"A": {"sku": "A", "name": "a", "stock": 2, "price": 1.0}}
+
+        def test_not_found():
+            with pytest.raises(NotFoundError) as info:
+                get_item(make(), "Q")
+            assert isinstance(info.value, APIError)
+            assert info.value.status_code == 404
+            assert info.value.to_dict() == {"error": "Item Q not found", "status": 404}
+
+        def test_out_of_stock():
+            with pytest.raises(OutOfStockError) as info:
+                reserve(make(), "A", 3)
+            assert isinstance(info.value, APIError)
+            assert info.value.status_code == 409
+            assert info.value.available == 2
+            assert info.value.to_dict() == {"error": "Only 2 left of A", "status": 409, "available": 2}
+
+        def test_validation():
+            with pytest.raises(ValidationError) as info:
+                reserve(make(), "A", -4)
+            assert isinstance(info.value, APIError)
+            assert info.value.status_code == 422
+            assert info.value.to_dict() == {
+                "error": "Validation failed", "status": 422,
+                "details": {"quantity": "Quantity must be a positive integer"}}
+    - id: inventory
+      title: "reserve() enforces the rules by raising (hidden tests)"
+      type: unit
+      category: Business rules
+      points: 10
+      tests: |
+        import pytest
+        from errors import NotFoundError, OutOfStockError, ValidationError
+        from inventory import get_item, reserve
+
+        def make():
+            return {"A": {"sku": "A", "name": "a", "stock": 5, "price": 1.0}}
+
+        def test_reserve_ok():
+            items = make()
+            assert reserve(items, "A", 2) == {"sku": "A", "reserved": 2, "remaining": 3}
+            assert items["A"]["stock"] == 3
+            assert get_item(items, "A")["stock"] == 3
+
+        def test_errors():
+            items = make()
+            with pytest.raises(OutOfStockError):
+                reserve(items, "A", 6)
+            assert items["A"]["stock"] == 5
+            with pytest.raises(NotFoundError):
+                reserve(items, "B", 1)
+            with pytest.raises(NotFoundError):
+                get_item(items, "B")
+            for bad in [0, -1, "2", 1.5, True, None]:
+                with pytest.raises(ValidationError):
+                    reserve(items, "A", bad)
+            with pytest.raises(ValidationError):
+                reserve(items, "NOPE", 0)          # quantity is checked first
+    - id: handlers
+      title: "Handlers registered; the 500 handler logs with logger.exception"
+      type: static
+      category: Handlers
+      points: 10
+      patterns: ['errorhandler\(\s*APIError|register_error_handler\(\s*APIError', 'errorhandler\(\s*HTTPException|register_error_handler\(\s*HTTPException', 'errorhandler\(\s*Exception|register_error_handler\(\s*Exception', 'logger\.exception\(']
+    - id: list
+      title: "GET /items lists the inventory"
+      type: http
+      category: Routes
+      points: 5
+      steps:
+        - path: /items
+          expect: {status: 200, type: list, len: 3, each_keys: [sku, name, stock, price]}
+    - id: not-found
+      title: "Unknown item → 404 JSON with a request id"
+      type: http
+      category: Errors
+      points: 10
+      steps:
+        - path: /items/NOPE
+          expect: {status: 404, json: {error: Item NOPE not found, status: 404}, keys: [request_id]}
+        - path: /items/ABC-1
+          expect: {status: 200, json: {sku: ABC-1, stock: 10}}
+    - id: framework-errors
+      title: "Flask's own 404 and 405 answer in the same JSON format"
+      type: http
+      category: Errors
+      points: 10
+      steps:
+        - path: /does-not-exist
+          expect: {status: 404, json: {error: Not Found, status: 404}, keys: [request_id]}
+        - method: DELETE
+          path: /items
+          expect: {status: 405, json: {error: Method Not Allowed, status: 405}}
+        - method: POST
+          path: /items/ABC-1/reserve
+          data: {quantity: "2"}
+          expect: {status: 400, json: {error: Bad Request, status: 400}}
+    - id: reserve
+      title: "Reservations: 200, 409 with available, 422 with details"
+      type: http
+      category: Business rules
+      points: 15
+      steps:
+        - method: POST
+          path: /items/ABC-1/reserve
+          json: {quantity: 4}
+          expect: {status: 200, json: {sku: ABC-1, reserved: 4, remaining: 6}}
+        - method: POST
+          path: /items/LMN-3/reserve
+          json: {quantity: 5}
+          expect: {status: 409, json: {error: Only 3 left of LMN-3, status: 409, available: 3}}
+        - method: POST
+          path: /items/XYZ-9/reserve
+          json: {quantity: 1}
+          expect: {status: 409, json: {available: 0}}
+        - method: POST
+          path: /items/ABC-1/reserve
+          json: {quantity: 0}
+          expect: {status: 422, json: {error: Validation failed, status: 422, details: {quantity: Quantity must be a positive integer}}}
+        - method: POST
+          path: /items/ABC-1/reserve
+          json: {quantity: "3"}
+          expect: {status: 422}
+        - path: /items/ABC-1
+          expect: {status: 200, json: {stock: 6}}
+    - id: server-error
+      title: "Unexpected errors → safe 500 JSON (no internals leaked)"
+      type: http
+      category: Errors
+      points: 10
+      steps:
+        - path: /boom
+          expect: {status: 500, json: {error: Internal server error, status: 500}, keys: [request_id], not_keys: [traceback, exception]}
+        - path: /items/ABC-1
+          expect: {status: 200}
+    - id: request-id
+      title: "X-Request-ID echoed (or generated) on every response, plus X-Response-Time"
+      type: http
+      category: Hooks
+      points: 15
+      steps:
+        - path: /items
+          headers: {X-Request-ID: order-77}
+          expect: {status: 200, header_equals: {x-request-id: order-77}, headers: [x-response-time]}
+        - path: /items/NOPE
+          headers: {X-Request-ID: support-ticket-9}
+          expect: {status: 404, json: {request_id: support-ticket-9}, header_equals: {x-request-id: support-ticket-9}}
+        - path: /boom
+          headers: {X-Request-ID: crash-1}
+          expect: {status: 500, json: {request_id: crash-1}, header_equals: {x-request-id: crash-1}}
+        - path: /items
+          expect: {status: 200, headers: [x-request-id, x-response-time]}
+        - path: /items
+          headers: {X-Request-ID: "bad id with spaces!"}
+          expect: {status: 200, headers: [x-request-id]}

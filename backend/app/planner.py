@@ -107,6 +107,37 @@ def _completion_dates(db: Session, user: User, topic: Topic, offset_min: int) ->
     return done
 
 
+def project_minutes(module) -> int:
+    return NOTEBOOK_MINUTES if (module.project.notebook or module.project.web) else PROJECT_MINUTES
+
+
+def module_minutes(module) -> int:
+    """Estimated time for a whole module: every lesson with its quiz, then the project or the module test."""
+    return sum(s.minutes + QUIZ_MINUTES for s in module.sections) + (TEST_MINUTES if module.test is not None else project_minutes(module))
+
+
+def course_minutes(topic: Topic) -> int:
+    """Estimated time for the whole course, final exam included (the same numbers the study planner uses)."""
+    return sum(module_minutes(m) for m in topic.modules) + EXAM_MINUTES
+
+
+def time_estimate(topic: Topic, progress: dict[str, Any]) -> dict[str, Any]:
+    """How long the course takes and how much of it is left for this learner: a step counts as done once its quiz,
+    project, test or the final exam is passed (a project saved for later is still to do)."""
+    modules = []
+    for m, mp in zip(topic.modules, progress["modules"]):
+        steps = [(s.minutes + QUIZ_MINUTES, sp["passed"]) for s, sp in zip(m.sections, mp["sections"])]
+        last = mp["test"] if m.test is not None else mp["project"]
+        steps.append((TEST_MINUTES if m.test is not None else project_minutes(m), bool(last and last["passed"])))
+        modules.append({"slug": m.slug, "total_minutes": sum(n for n, _ in steps),
+                        "remaining_minutes": sum(n for n, done in steps if not done)})
+    exam_left = 0 if progress["exam"]["passed"] else EXAM_MINUTES
+    total = sum(m["total_minutes"] for m in modules) + EXAM_MINUTES
+    remaining = sum(m["remaining_minutes"] for m in modules) + exam_left
+    return {"total_minutes": total, "remaining_minutes": remaining, "done_minutes": total - remaining,
+            "percent": round(100 * (total - remaining) / total) if total else 100, "modules": modules}
+
+
 def work_items(db: Session, user: User, topic: Topic, offset_min: int = 0, progress: dict[str, Any] | None = None) -> list[Item]:
     """Every step of the topic in curriculum order, with the day it was finished (None if it's still to do)."""
     progress = progress or topic_progress(db, user, topic, load_activity(db, user))
@@ -124,7 +155,7 @@ def work_items(db: Session, user: User, topic: Topic, offset_min: int = 0, progr
                               mp["test"]["unlocked"], (dates.get(key) or fallback) if mp["test"]["passed"] else None))
         else:
             key = f"{m.slug}/project"
-            minutes = NOTEBOOK_MINUTES if (m.project.notebook or m.project.web) else PROJECT_MINUTES
+            minutes = project_minutes(m)
             items.append(Item(key, "project", m.project.title, m.title, minutes, f"/learn/{topic.slug}/{m.slug}/project",
                               mp["project"]["unlocked"], (dates.get(key) or fallback) if mp["project"]["passed"] else None))
     exam = progress["exam"]

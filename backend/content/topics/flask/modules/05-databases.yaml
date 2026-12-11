@@ -1,0 +1,1219 @@
+slug: databases
+title: Databases with Flask-SQLAlchemy
+subtitle: Models, sessions, relationships, pagination and migrations
+icon: database
+color: "#0ea5e9"
+description: >
+  Persist data with Flask-SQLAlchemy (SQLAlchemy 2.0 style): declarative models, the session and CRUD,
+  one-to-many and many-to-many relationships, querying, filtering and aggregating, pagination, and evolving the
+  schema safely with Flask-Migrate (Alembic).
+outcomes:
+  - Configure Flask-SQLAlchemy in an app factory and declare typed models
+  - Create, read, update and delete rows with db.session and select()
+  - Model one-to-many and many-to-many relationships with cascades
+  - Filter, sort, search and aggregate with SQLAlchemy expressions
+  - Paginate results with db.paginate
+  - Manage schema changes with Flask-Migrate and seed data with CLI commands
+
+sections:
+  - slug: models
+    title: Setting Up & Defining Models
+    summary: Flask-SQLAlchemy, the database URI, typed models and creating tables.
+    minutes: 20
+    content: |
+      # Setting up & defining models 🗄️
+
+      **SQLAlchemy** is Python's most popular database toolkit and ORM; **Flask-SQLAlchemy** wires it into Flask:
+      one engine per app, a session per request (cleaned up at teardown), `db.paginate`, `get_or_404` and friends.
+
+      ```bash
+      pip install flask-sqlalchemy
+      ```
+
+      ```definition
+      An **ORM** (Object-Relational Mapper) maps database **tables** to Python **classes** and **rows** to
+      **objects**: you write `Book(title="Dune")` and `db.session.add(book)` instead of `INSERT INTO book ...`.
+      ```
+
+      ## Configure the extension
+
+      ```python
+      # library/extensions.py
+      from flask_sqlalchemy import SQLAlchemy
+      from sqlalchemy.orm import DeclarativeBase
+
+
+      class Base(DeclarativeBase):
+          pass
+
+
+      db = SQLAlchemy(model_class=Base)
+      ```
+
+      ```python
+      # library/__init__.py
+      from flask import Flask
+      from .extensions import db
+
+
+      def create_app(test_config=None):
+          app = Flask(__name__)
+          app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///library.db"   # relative → instance/library.db
+          if test_config:
+              app.config.from_mapping(test_config)
+          db.init_app(app)
+          with app.app_context():
+              from . import models          # make sure the models are registered
+              db.create_all()               # create missing tables (fine for dev; use migrations later)
+          return app
+      ```
+
+      | Database | `SQLALCHEMY_DATABASE_URI` |
+      |---|---|
+      | SQLite file | `sqlite:///library.db` (relative to the instance folder) |
+      | SQLite in memory (tests!) | `sqlite://` |
+      | PostgreSQL | `postgresql+psycopg://user:pass@host:5432/dbname` |
+      | MySQL | `mysql+pymysql://user:pass@host/dbname` |
+
+      ## Typed models (SQLAlchemy 2.0 style)
+
+      ```python
+      # library/models.py
+      from sqlalchemy import ForeignKey, String
+      from sqlalchemy.orm import Mapped, mapped_column, relationship
+      from .extensions import db
+
+
+      class Author(db.Model):
+          id: Mapped[int] = mapped_column(primary_key=True)
+          name: Mapped[str] = mapped_column(String(120), unique=True)
+
+
+      class Book(db.Model):
+          id: Mapped[int] = mapped_column(primary_key=True)
+          title: Mapped[str] = mapped_column(String(200))
+          year: Mapped[int]
+          available: Mapped[bool] = mapped_column(default=True)
+          isbn: Mapped[str | None] = mapped_column(String(13), unique=True)   # Optional → NULL allowed
+          author_id: Mapped[int] = mapped_column(ForeignKey("author.id"))
+      ```
+
+      ```steps
+      ## `db.Model`
+      The base class for your tables. The table name defaults to the class name in snake_case (`author`, `book`).
+      ## `Mapped[int]`
+      The Python type decides the column type **and** nullability: `Mapped[str]` is `NOT NULL`, `Mapped[str | None]`
+      allows `NULL`.
+      ## `mapped_column(...)`
+      Extra options: `primary_key`, `unique`, `default`, `index`, a length with `String(120)`.
+      ## `ForeignKey("author.id")`
+      This column references `author.id` — the database enforces the link.
+      ```
+
+      ## Try it — a real database in memory
+
+      ```python-run
+      from flask import Flask
+      from flask_sqlalchemy import SQLAlchemy
+      from sqlalchemy import String
+      from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+      class Base(DeclarativeBase):
+          pass
+
+      db = SQLAlchemy(model_class=Base)
+
+
+      class Book(db.Model):
+          id: Mapped[int] = mapped_column(primary_key=True)
+          title: Mapped[str] = mapped_column(String(200))
+          year: Mapped[int]
+          available: Mapped[bool] = mapped_column(default=True)
+
+
+      app = Flask(__name__)
+      app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite://"
+      db.init_app(app)
+
+      with app.app_context():
+          db.create_all()
+          print(Book.__tablename__, [c.name for c in Book.__table__.columns])
+          db.session.add_all([Book(title="Dune", year=1965), Book(title="Kindred", year=1979)])
+          db.session.commit()
+          for book in db.session.scalars(db.select(Book).order_by(Book.year)):
+              print(book.id, book.title, book.year, book.available)
+      ```
+
+      ```tip
+      `db.create_all()` only creates tables that don't exist — it never alters an existing table. Fine for
+      prototypes and tests; real projects use **migrations** (last lesson of this module).
+      ```
+
+      ```check
+      Q: A model column is declared `nickname: Mapped[str | None]`. What does that mean in the database?
+      - The column is NOT NULL
+      * The column allows NULL
+      - The column is a list of strings
+      - The column is skipped
+      > Optional types map to nullable columns.
+      ```
+
+      ```flashcards
+      ORM :: Maps tables to classes and rows to objects
+      SQLALCHEMY_DATABASE_URI :: Which database Flask-SQLAlchemy connects to
+      sqlite:// :: An in-memory SQLite database (perfect for tests)
+      db.Model :: Base class for your models
+      Mapped[int] / mapped_column :: Typed column declarations (SQLAlchemy 2.0)
+      db.create_all() :: Create missing tables (no schema changes)
+      ```
+
+    quiz:
+      - q: "What does an ORM do?"
+        options: ["Renders HTML", "Maps database tables and rows to Python classes and objects", "Hashes passwords", "Serves static files"]
+        answer: 1
+        explain: "Object-Relational Mapping."
+      - q: "Which URI gives an in-memory SQLite database?"
+        options: ["sqlite:///memory", "sqlite://", "memory://", "sqlite:///:file:"]
+        answer: 1
+        explain: "sqlite:// (or sqlite:///:memory:)."
+      - q: "Where does Flask-SQLAlchemy put `sqlite:///library.db`?"
+        options: ["The current directory", "The app's instance folder", "/tmp", "The static folder"]
+        answer: 1
+        explain: "Relative SQLite paths are relative to app.instance_path."
+      - q: "What does `Mapped[str]` imply about nullability?"
+        options: ["NULL allowed", "NOT NULL", "It depends on the database", "Only empty strings"]
+        answer: 1
+        explain: "Non-optional types are NOT NULL."
+      - q: "What does `db.create_all()` do with an existing table that's missing a new column?"
+        options: ["Adds the column", "Nothing — it only creates missing tables", "Drops and recreates it", "Raises an error"]
+        answer: 1
+        explain: "Use migrations for schema changes."
+      - q: "What's the default table name of `class BookReview(db.Model)`?"
+        options: ["BookReview", "book_review", "bookreviews", "books"]
+        answer: 1
+        explain: "Flask-SQLAlchemy converts CamelCase to snake_case."
+      - q: "Which declares a foreign key to the author table?"
+        options: ["mapped_column(ForeignKey('author.id'))", "mapped_column(references='Author')", "relationship('author.id')", "Mapped[Author]"]
+        answer: 0
+        explain: "ForeignKey('table.column')."
+      - q: "Why call `db.init_app(app)` instead of `SQLAlchemy(app)`?"
+        options: ["It's faster", "So the extension works with an app factory (several apps)", "init_app creates the tables", "SQLAlchemy(app) is removed"]
+        answer: 1
+        explain: "The init_app pattern from Module 4."
+      - q: "Why does create_all() need `with app.app_context():`?"
+        options: ["It doesn't", "db needs current_app to find the engine for that app", "To open a transaction", "To load templates"]
+        answer: 1
+        explain: "Flask-SQLAlchemy looks up the app's engine through current_app."
+      - q: "Which is the correct base for typed SQLAlchemy 2.0 models?"
+        options: ["class Base(DeclarativeBase): pass", "Base = dict()", "class Base(db.Session)", "from flask import Model"]
+        answer: 0
+        explain: "Pass it with SQLAlchemy(model_class=Base)."
+
+  - slug: crud
+    title: Sessions & CRUD
+    summary: add, commit, rollback, get, select, update, delete and integrity errors.
+    minutes: 20
+    content: |
+      # Sessions & CRUD ✍️
+
+      ```definition
+      The **session** is a workspace of changes: you add, change and delete objects, then **commit** them as one
+      **transaction** — all or nothing. If something fails, **rollback** throws the pending changes away.
+      ```
+
+      | Operation | Code |
+      |---|---|
+      | Create | `db.session.add(obj)` → `db.session.commit()` |
+      | Read by id | `db.session.get(Book, 1)` (→ `None`) or `db.get_or_404(Book, 1)` |
+      | Read many | `db.session.scalars(db.select(Book).where(...)).all()` |
+      | Read one | `db.session.scalar(db.select(Book).where(...))` (→ first or `None`) |
+      | Update | change attributes → `db.session.commit()` |
+      | Delete | `db.session.delete(obj)` → `db.session.commit()` |
+
+      ```python-run
+      from flask import Flask
+      from flask_sqlalchemy import SQLAlchemy
+      from sqlalchemy import String
+      from sqlalchemy.exc import IntegrityError
+      from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+      class Base(DeclarativeBase):
+          pass
+
+      db = SQLAlchemy(model_class=Base)
+
+      class Author(db.Model):
+          id: Mapped[int] = mapped_column(primary_key=True)
+          name: Mapped[str] = mapped_column(String(120), unique=True)
+
+          def to_dict(self):
+              return {"id": self.id, "name": self.name}
+
+      app = Flask(__name__)
+      app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite://"
+      db.init_app(app)
+
+      with app.app_context():
+          db.create_all()
+          # Create
+          ada = Author(name="Ada Lovelace")
+          db.session.add(ada)
+          db.session.commit()
+          print("created", ada.to_dict())            # the id was assigned on commit
+
+          # Read
+          print("get 1:", db.session.get(Author, 1).name, "| get 99:", db.session.get(Author, 99))
+
+          # Update
+          ada.name = "Augusta Ada King"
+          db.session.commit()
+          print("updated:", db.session.scalar(db.select(Author.name)))
+
+          # A constraint violation → IntegrityError → rollback
+          db.session.add(Author(name="Augusta Ada King"))
+          try:
+              db.session.commit()
+          except IntegrityError:
+              db.session.rollback()
+              print("duplicate name rejected, rolled back")
+
+          # Delete
+          db.session.delete(ada)
+          db.session.commit()
+          print("count:", db.session.scalar(db.select(db.func.count(Author.id))))
+      ```
+
+      ## In views
+
+      ```python
+      @bp.post("/authors")
+      def create_author():
+          data = request.get_json(silent=True) or {}
+          name = (data.get("name") or "").strip()
+          if not name:
+              return {"error": "name is required"}, 400
+          if db.session.scalar(db.select(Author).where(Author.name == name)):
+              return {"error": "Author already exists"}, 409
+          author = Author(name=name)
+          db.session.add(author)
+          db.session.commit()
+          return author.to_dict(), 201
+
+
+      @bp.get("/authors/<int:author_id>")
+      def get_author(author_id):
+          author = db.session.get(Author, author_id)
+          if author is None:
+              return {"error": "Author not found"}, 404
+          return author.to_dict()
+      ```
+
+      ```tip
+      `db.get_or_404(Author, id)` aborts with an **HTML** 404 — great for pages. For a JSON API either return your own
+      JSON error (as above) or register a JSON error handler (Module 8).
+      ```
+
+      ## Serialising models
+
+      Models aren't JSON. Give each one a `to_dict()` that returns only what clients should see (never a password
+      hash!), and return that.
+
+      ```warning
+      Checking "does it exist?" and then inserting has a race: two requests can both pass the check. The **database
+      constraint** (`unique=True`) is the real guarantee — catch `IntegrityError`, `rollback()`, and answer 409.
+      ```
+
+      ```check
+      Q: You change `book.title` but forget `db.session.commit()`. What is stored after the request ends?
+      - The new title
+      * The old title — the change is discarded when the session is removed at teardown
+      - Both titles
+      - The row is deleted
+      > Uncommitted changes are rolled back when Flask-SQLAlchemy cleans up the session.
+      ```
+
+      ```flashcards
+      db.session.add(obj) :: Stage a new object for INSERT
+      db.session.commit() :: Write all pending changes in one transaction
+      db.session.rollback() :: Discard pending changes after an error
+      db.session.get(Model, id) :: Row by primary key, or None
+      db.select(Model).where(...) :: Build a SELECT (run with session.scalars/scalar)
+      IntegrityError :: A constraint (unique, foreign key, not null) was violated
+      ```
+
+    quiz:
+      - q: "What does `db.session.commit()` do?"
+        options: ["Opens a connection", "Writes all pending changes as one transaction", "Creates tables", "Closes the app"]
+        answer: 1
+        explain: "Commit makes the changes permanent."
+      - q: "What does `db.session.get(Book, 99)` return when no row has id 99?"
+        options: ["Raises 404", "None", "An empty Book", "[]"]
+        answer: 1
+        explain: "get returns None; db.get_or_404 aborts."
+      - q: "How do you run `db.select(Book).where(Book.year > 2000)` and get a list?"
+        options: ["db.session.scalars(stmt).all()", "stmt.list()", "Book.all(stmt)", "db.run(stmt)"]
+        answer: 0
+        explain: "scalars() yields model objects; .all() makes a list."
+      - q: "When is an autoincrement id assigned to a new object?"
+        options: ["At construction", "When it's flushed/committed to the database", "Never", "When you call to_dict"]
+        answer: 1
+        explain: "The database assigns it on INSERT."
+      - q: "What should you do after catching IntegrityError?"
+        options: ["Commit again", "db.session.rollback()", "Restart the app", "Nothing"]
+        answer: 1
+        explain: "The session is in a failed state until you roll back."
+      - q: "How do you update a row?"
+        options: ["db.session.update(obj)", "Change the object's attributes and commit", "Delete and re-add it", "Call obj.save()"]
+        answer: 1
+        explain: "The session tracks changes to loaded objects."
+      - q: "Why give models a to_dict() method?"
+        options: ["SQLAlchemy needs it", "Models aren't JSON-serialisable and you control which fields clients see", "It speeds up queries", "For migrations"]
+        answer: 1
+        explain: "Explicit serialisation avoids leaking fields."
+      - q: "Why isn't 'check then insert' enough to prevent duplicates?"
+        options: ["It is enough", "Two concurrent requests can both pass the check; the unique constraint is the real guarantee", "Because SQLite ignores unique", "Checks are slow"]
+        answer: 1
+        explain: "Race conditions — rely on the constraint and handle IntegrityError."
+      - q: "What does `db.get_or_404(Book, id)` do for a missing id?"
+        options: ["Returns None", "Aborts with 404", "Creates the book", "Returns {}"]
+        answer: 1
+        explain: "It raises a 404 HTTPException."
+      - q: "What happens to uncommitted changes at the end of a request?"
+        options: ["Committed automatically", "Discarded when the session is removed", "Saved to a file", "Kept for the next request"]
+        answer: 1
+        explain: "Flask-SQLAlchemy removes the session at teardown."
+
+  - slug: relationships-queries
+    title: Relationships & Queries
+    summary: One-to-many, many-to-many, cascades, filtering, sorting, searching and aggregates.
+    minutes: 22
+    content: |
+      # Relationships & queries 🔗
+
+      ## One-to-many
+
+      ```python
+      class Author(db.Model):
+          id: Mapped[int] = mapped_column(primary_key=True)
+          name: Mapped[str] = mapped_column(String(120), unique=True)
+          books: Mapped[list["Book"]] = relationship(back_populates="author", cascade="all, delete-orphan")
+
+
+      class Book(db.Model):
+          id: Mapped[int] = mapped_column(primary_key=True)
+          title: Mapped[str] = mapped_column(String(200))
+          author_id: Mapped[int] = mapped_column(ForeignKey("author.id"))
+          author: Mapped["Author"] = relationship(back_populates="books")
+      ```
+
+      ```steps
+      ## The foreign key is the truth
+      `book.author_id` is the column in the database.
+      ## `relationship` gives you objects
+      `author.books` is a list of `Book`s; `book.author` is the `Author`. Python attributes, no SQL.
+      ## `back_populates` keeps both sides in sync
+      Append a book to `author.books` and `book.author` is set (and vice versa).
+      ## `cascade="all, delete-orphan"`
+      Deleting an author deletes their books; removing a book from `author.books` deletes it.
+      ```
+
+      ```python-run
+      from flask import Flask
+      from flask_sqlalchemy import SQLAlchemy
+      from sqlalchemy import ForeignKey, String, func
+      from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+      class Base(DeclarativeBase):
+          pass
+
+      db = SQLAlchemy(model_class=Base)
+
+      class Author(db.Model):
+          id: Mapped[int] = mapped_column(primary_key=True)
+          name: Mapped[str] = mapped_column(String(120), unique=True)
+          books: Mapped[list["Book"]] = relationship(back_populates="author", cascade="all, delete-orphan")
+
+      class Book(db.Model):
+          id: Mapped[int] = mapped_column(primary_key=True)
+          title: Mapped[str] = mapped_column(String(200))
+          year: Mapped[int]
+          author_id: Mapped[int] = mapped_column(ForeignKey("author.id"))
+          author: Mapped["Author"] = relationship(back_populates="books")
+
+      app = Flask(__name__)
+      app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite://"
+      db.init_app(app)
+
+      with app.app_context():
+          db.create_all()
+          herbert = Author(name="Frank Herbert", books=[Book(title="Dune", year=1965), Book(title="Children of Dune", year=1976)])
+          leguin = Author(name="Ursula K. Le Guin")
+          leguin.books.append(Book(title="The Dispossessed", year=1974))
+          db.session.add_all([herbert, leguin])
+          db.session.commit()
+
+          dune = db.session.scalar(db.select(Book).where(Book.title == "Dune"))
+          print(dune.author.name, "|", [b.title for b in herbert.books])
+
+          # filter, search, sort
+          stmt = db.select(Book).where(Book.year >= 1970, Book.title.ilike("%dune%")).order_by(Book.year.desc())
+          print([b.title for b in db.session.scalars(stmt)])
+
+          # join + aggregate: books per author
+          stmt = (db.select(Author.name, func.count(Book.id))
+                  .join(Book, isouter=True).group_by(Author.id).order_by(Author.name))
+          print(db.session.execute(stmt).all())
+
+          # cascade delete
+          db.session.delete(herbert)
+          db.session.commit()
+          print("books left:", db.session.scalar(db.select(func.count(Book.id))))
+      ```
+
+      ## A query cookbook
+
+      | Want | Expression |
+      |---|---|
+      | equality / comparison | `.where(Book.year == 1965)`, `.where(Book.year >= 1970)` |
+      | several conditions (AND) | `.where(a, b)` or `.where(and_(a, b))` |
+      | OR | `.where(or_(Book.year < 1900, Book.year > 2000))` |
+      | case-insensitive contains | `.where(Book.title.ilike(f"%{q}%"))` |
+      | in a list | `.where(Book.id.in_([1, 2, 3]))` |
+      | sort | `.order_by(Book.title)`, `.order_by(Book.year.desc())` |
+      | count | `db.session.scalar(db.select(func.count()).select_from(Book))` |
+      | limit | `.limit(10).offset(20)` |
+
+      ```warning
+      **Never** build SQL with f-strings from user input (`text(f"... WHERE title = '{q}'")`) — that's SQL injection.
+      SQLAlchemy expressions like `Book.title.ilike(f"%{q}%")` send `q` as a **bound parameter**, which is safe.
+      ```
+
+      ## Many-to-many
+
+      Books can have many tags and tags many books — that needs an **association table**:
+
+      ```python
+      book_tags = db.Table(
+          "book_tags",
+          db.Column("book_id", ForeignKey("book.id"), primary_key=True),
+          db.Column("tag_id", ForeignKey("tag.id"), primary_key=True),
+      )
+
+      class Tag(db.Model):
+          id: Mapped[int] = mapped_column(primary_key=True)
+          name: Mapped[str] = mapped_column(unique=True)
+          books: Mapped[list["Book"]] = relationship(secondary=book_tags, back_populates="tags")
+
+      # and on Book:
+      #   tags: Mapped[list["Tag"]] = relationship(secondary=book_tags, back_populates="books")
+      ```
+
+      ```interview
+      "What's the N+1 query problem?" — Loading 100 authors, then touching `author.books` in a loop runs 1 + 100
+      queries. Fix it with eager loading: `db.select(Author).options(selectinload(Author.books))` runs 2 queries.
+      ```
+
+      ```check
+      Q: Author.books has cascade="all, delete-orphan". You delete an author who has 3 books. What happens to the books?
+      - They stay with author_id set to NULL
+      * They are deleted too
+      - The delete fails with IntegrityError
+      - They move to another author
+      > The cascade deletes children along with the parent.
+      ```
+
+      ```flashcards
+      relationship(back_populates=...) :: Object access across a foreign key, both sides in sync
+      cascade="all, delete-orphan" :: Children are deleted with (or removed from) the parent
+      .where(Model.col.ilike("%q%")) :: Case-insensitive search, safely parameterised
+      func.count(...) + group_by :: Aggregate per group
+      Association table :: The join table behind a many-to-many relationship
+      N+1 problem :: One query per parent in a loop — fix with selectinload
+      ```
+
+    quiz:
+      - q: "What does `relationship(back_populates='author')` on Author.books provide?"
+        options: ["A new column", "Python access to the related Book objects, kept in sync with Book.author", "An index", "A unique constraint"]
+        answer: 1
+        explain: "Relationships are object-level views over foreign keys."
+      - q: "Which column actually stores the link between a book and its author?"
+        options: ["Author.books", "Book.author_id (the foreign key)", "Book.author", "A hidden table"]
+        answer: 1
+        explain: "The FK column is what's in the database."
+      - q: "How do you do a case-insensitive 'contains' search on title?"
+        options: ["Book.title == q", "Book.title.ilike(f'%{q}%')", "Book.title.contains_ci(q)", "text(f\"title LIKE '{q}'\")"]
+        answer: 1
+        explain: "ilike with wildcards, bound safely."
+      - q: "Why is `text(f\"SELECT * FROM book WHERE title = '{q}'\")` dangerous?"
+        options: ["It's slow", "User input becomes SQL — SQL injection", "text() is deprecated", "It returns tuples"]
+        answer: 1
+        explain: "Always use bound parameters."
+      - q: "Which sorts by year, newest first?"
+        options: ["order_by(Book.year)", "order_by(Book.year.desc())", "sort(Book.year, reverse=True)", "order_by(-Book.year.asc())"]
+        answer: 1
+        explain: ".desc() reverses the order."
+      - q: "What do you need for a many-to-many relationship?"
+        options: ["Two foreign keys on the same table", "An association table referenced with secondary=", "A JSON column", "Nothing special"]
+        answer: 1
+        explain: "The association table holds pairs of ids."
+      - q: "What does `cascade='all, delete-orphan'` add beyond 'all'?"
+        options: ["Nothing", "Removing a child from the parent's collection deletes the child", "It deletes the parent when a child is deleted", "It copies children"]
+        answer: 1
+        explain: "Orphans (children without a parent) are deleted."
+      - q: "What is the N+1 query problem?"
+        options: ["A query returning N+1 rows", "One query for parents plus one per parent for children", "An off-by-one in pagination", "A deadlock"]
+        answer: 1
+        explain: "Fix it with eager loading like selectinload."
+      - q: "Which gives the number of books per author including authors with none?"
+        options: ["An inner join", "An outer join (isouter=True) with group_by and func.count(Book.id)", "len(Author.books)", "SELECT DISTINCT"]
+        answer: 1
+        explain: "An outer join keeps authors with zero books."
+      - q: "`.where(a, b)` combines conditions with…"
+        options: ["OR", "AND", "XOR", "NOT"]
+        answer: 1
+        explain: "Multiple where criteria are ANDed."
+
+  - slug: pagination
+    title: Pagination
+    summary: db.paginate, page metadata, limits and validating page parameters.
+    minutes: 16
+    content: |
+      # Pagination 📄
+
+      Returning 100 000 rows in one response is slow for everyone. **Paginate**: return one page at a time plus
+      enough metadata for the client to ask for the next one.
+
+      ```python
+      pagination = db.paginate(
+          db.select(Book).order_by(Book.title),
+          page=page, per_page=per_page,
+          max_per_page=50,          # a client can't ask for 1 000 000 per page
+          error_out=False,          # past the last page → empty items instead of a 404
+      )
+      ```
+
+      | Attribute | Meaning |
+      |---|---|
+      | `pagination.items` | the rows of this page |
+      | `pagination.page` / `per_page` | the page number and size used |
+      | `pagination.total` | total rows matching the query |
+      | `pagination.pages` | number of pages |
+      | `has_next` / `next_num` / `has_prev` / `prev_num` | navigation |
+      | `iter_pages()` | page numbers for a page bar (with `None` gaps) |
+
+      ```python-run
+      from flask import Flask
+      from flask_sqlalchemy import SQLAlchemy
+      from sqlalchemy import String
+      from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+      class Base(DeclarativeBase):
+          pass
+
+      db = SQLAlchemy(model_class=Base)
+
+      class Book(db.Model):
+          id: Mapped[int] = mapped_column(primary_key=True)
+          title: Mapped[str] = mapped_column(String(200))
+
+      app = Flask(__name__)
+      app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite://"
+      db.init_app(app)
+
+      with app.app_context():
+          db.create_all()
+          db.session.add_all([Book(title=f"Book {i:02d}") for i in range(1, 24)])
+          db.session.commit()
+          for page in (1, 3, 5, 9):
+              p = db.paginate(db.select(Book).order_by(Book.title), page=page, per_page=5, max_per_page=50, error_out=False)
+              print(f"page {p.page}/{p.pages} total={p.total} items={[b.title for b in p.items]} next={p.next_num}")
+          print(list(db.paginate(db.select(Book), page=3, per_page=2, error_out=False).iter_pages()))
+      ```
+
+      ## A paginated JSON endpoint
+
+      ```python
+      def positive_int(name, default):
+          """The query parameter as an int ≥ 1, or None when it's invalid."""
+          raw = request.args.get(name, str(default))
+          return int(raw) if raw.isdigit() and int(raw) >= 1 else None
+
+
+      @bp.get("/books")
+      def list_books():
+          page, per_page = positive_int("page", 1), positive_int("per_page", 10)
+          if page is None or per_page is None:
+              return {"error": "page and per_page must be positive integers"}, 400
+          per_page = min(per_page, 50)
+          stmt = db.select(Book).order_by(Book.title)
+          if q := request.args.get("q"):
+              stmt = stmt.where(Book.title.ilike(f"%{q}%"))
+          p = db.paginate(stmt, page=page, per_page=per_page, error_out=False)
+          return {"items": [b.to_dict() for b in p.items], "page": p.page, "per_page": p.per_page,
+                  "total": p.total, "pages": p.pages}
+      ```
+
+      ```tip
+      Always **order** paginated queries. Without `ORDER BY` the database may return rows in any order, so items can
+      repeat or go missing between pages.
+      ```
+
+      ```warning
+      Called without `page=`/`per_page=`, `db.paginate` reads them from `request.args` itself and answers **404** for
+      bad values — handy for HTML pages, surprising for a JSON API. Pass them explicitly after validating.
+      ```
+
+      ```recognize
+      Offset pagination (`page`, `per_page`) is simple and lets users jump to page 7. For huge or fast-changing tables,
+      **keyset** ("cursor") pagination — `WHERE id > :last_seen ORDER BY id LIMIT 20` — is faster and stable.
+      ```
+
+      ```check
+      Q: 23 rows, per_page=5. How many pages, and how many items on the last one?
+      - 4 pages, 5 items
+      * 5 pages, 3 items
+      - 5 pages, 5 items
+      - 6 pages, 3 items
+      > ceil(23 / 5) = 5; 23 − 4×5 = 3.
+      ```
+
+      ```flashcards
+      db.paginate(stmt, page, per_page) :: One page of results + metadata
+      max_per_page :: Upper bound on the page size a client can request
+      error_out=False :: Out-of-range pages give empty items, not a 404
+      pagination.total / pages :: Total rows / number of pages
+      Keyset pagination :: WHERE id > last_seen ORDER BY id LIMIT n
+      ```
+
+    quiz:
+      - q: "Why paginate list endpoints?"
+        options: ["SQL requires it", "Huge responses are slow and memory-hungry for server and client", "To hide data", "Browsers can't show more than 100 rows"]
+        answer: 1
+        explain: "Pages keep responses small and fast."
+      - q: "What does `pagination.total` contain?"
+        options: ["Rows on this page", "Total matching rows across all pages", "Number of pages", "The page size"]
+        answer: 1
+        explain: "pages is the page count."
+      - q: "What does `error_out=False` change?"
+        options: ["Errors are logged", "A page past the end returns empty items instead of aborting with 404", "Disables validation", "Returns all rows"]
+        answer: 1
+        explain: "Useful for APIs that prefer empty results."
+      - q: "Why use `max_per_page`?"
+        options: ["To speed up counting", "So clients can't request enormous pages", "It's required", "To enable keyset pagination"]
+        answer: 1
+        explain: "Protects the server from abusive page sizes."
+      - q: "Why must paginated queries be ordered?"
+        options: ["They must not", "Without ORDER BY, rows may come back in any order, so pages can repeat or skip items", "It enables caching", "For SQL injection protection"]
+        answer: 1
+        explain: "Deterministic order gives consistent pages."
+      - q: "With 10 rows and per_page=3, what is `pages`?"
+        options: ["3", "4", "10", "30"]
+        answer: 1
+        explain: "ceil(10/3) = 4."
+      - q: "What do `has_next` and `next_num` help build?"
+        options: ["Database indexes", "Next-page links", "Cache keys", "Migrations"]
+        answer: 1
+        explain: "Navigation between pages."
+      - q: "What does keyset pagination use instead of OFFSET?"
+        options: ["Random sampling", "A WHERE on the last seen key with ORDER BY and LIMIT", "A second database", "Server-side cursors only"]
+        answer: 1
+        explain: "It's fast and stable on big tables."
+      - q: "What does db.paginate do with bad `page` query values when you don't pass page= explicitly?"
+        options: ["Ignores them", "Aborts with 404", "Uses page 1 silently", "Returns 500"]
+        answer: 1
+        explain: "It reads request.args and aborts on invalid values."
+      - q: "Which is a typical shape for a paginated JSON response?"
+        options: ["A bare list", "{'items': [...], 'page', 'per_page', 'total', 'pages'}", "{'next': url} only", "A CSV string"]
+        answer: 1
+        explain: "Items plus metadata."
+
+  - slug: migrations
+    title: Migrations & CLI Commands
+    summary: Flask-Migrate (Alembic) workflow, reviewing autogenerated scripts and seeding with custom commands.
+    minutes: 18
+    content: |
+      # Migrations & CLI commands 🧬
+
+      Your app is live with real data. You need a new column `pages` on `book`. `db.create_all()` won't add it, and
+      dropping the table would lose data. You need a **migration**.
+
+      ```definition
+      A **migration** is a versioned script that changes the schema step by step (`upgrade`) and can undo it
+      (`downgrade`). **Alembic** runs them; **Flask-Migrate** adds `flask db …` commands that use your app's models
+      and database.
+      ```
+
+      ```python
+      # library/extensions.py
+      from flask_migrate import Migrate
+      migrate = Migrate()
+
+      # library/__init__.py (inside create_app)
+      db.init_app(app)
+      migrate.init_app(app, db)
+      ```
+
+      ## The workflow
+
+      ```bash
+      flask --app library db init                       # once: creates migrations/
+      flask --app library db migrate -m "create tables" # compare models ↔ database, write a script
+      flask --app library db upgrade                    # apply pending migrations
+      # change a model (add Book.pages) …
+      flask --app library db migrate -m "add book pages"
+      flask --app library db upgrade
+      flask --app library db downgrade                  # undo the last one
+      flask --app library db history                    # list revisions
+      ```
+
+      A generated script looks like this — **always read it** before applying:
+
+      ```python
+      def upgrade():
+          with op.batch_alter_table("book") as batch_op:
+              batch_op.add_column(sa.Column("pages", sa.Integer(), nullable=True))
+
+      def downgrade():
+          with op.batch_alter_table("book") as batch_op:
+              batch_op.drop_column("pages")
+      ```
+
+      ```warning
+      Autogenerate can't see everything: a **renamed** column looks like "drop + add" (data loss!), and some type
+      or constraint changes aren't detected. Review every script; edit it when needed (e.g. `op.alter_column(...,
+      new_column_name=...)`).
+      ```
+
+      | Rule | Why |
+      |---|---|
+      | commit `migrations/` to git | every environment applies the same history |
+      | don't use `create_all()` in production once you use migrations | the two would disagree |
+      | adding a NOT NULL column to a full table | give it a `server_default`, or add nullable → backfill → make NOT NULL |
+      | run `upgrade` as a deploy step | before the new code serves traffic |
+
+      ## Custom CLI commands — seeding data
+
+      `@app.cli.command` adds your own `flask` subcommands (Click under the hood):
+
+      ```python
+      import click
+
+      def register_commands(app):
+          @app.cli.command("seed")
+          @click.option("--books", default=10, help="How many demo books")
+          def seed(books):
+              """Fill the database with demo data."""
+              author = Author(name="Demo Author")
+              author.books = [Book(title=f"Demo {i}", year=2000 + i) for i in range(books)]
+              db.session.add(author)
+              db.session.commit()
+              click.echo(f"Seeded {books} books")
+      ```
+
+      ```bash
+      flask --app library seed --books 5
+      ```
+
+      ```python-run
+      import click
+      from flask import Flask
+
+      app = Flask(__name__)
+
+      @app.cli.command("hello")
+      @click.argument("name")
+      @click.option("--shout", is_flag=True)
+      def hello(name, shout):
+          """Say hello from the CLI."""
+          msg = f"Hello, {name}!"
+          click.echo(msg.upper() if shout else msg)
+
+      runner = app.test_cli_runner()          # run CLI commands in tests
+      print(runner.invoke(args=["hello", "Ada"]).output, end="")
+      print(runner.invoke(args=["hello", "Ada", "--shout"]).output, end="")
+      ```
+
+      ```tip
+      `app.test_cli_runner()` lets you test commands just like `test_client()` tests routes.
+      ```
+
+      ```check
+      Q: You renamed `Book.name` to `Book.title` and ran `flask db migrate`. What should you check in the script?
+      * That it isn't dropping `name` and adding `title` (losing data) — change it to alter_column with new_column_name
+      - Nothing, autogenerate always gets renames right
+      - That it calls db.create_all()
+      - That the downgrade is empty
+      > Autogenerate sees a rename as drop + add.
+      ```
+
+      ```flashcards
+      Migration :: A versioned upgrade/downgrade script for the schema
+      flask db init :: Create the migrations/ folder (once)
+      flask db migrate -m "msg" :: Autogenerate a migration from model changes
+      flask db upgrade :: Apply pending migrations
+      flask db downgrade :: Undo the last migration
+      @app.cli.command("seed") :: A custom flask subcommand
+      app.test_cli_runner() :: Invoke CLI commands in tests
+      ```
+
+    quiz:
+      - q: "Why can't you just call db.create_all() after adding a column?"
+        options: ["It deletes data", "It only creates missing tables; it never alters existing ones", "It requires PostgreSQL", "It's async"]
+        answer: 1
+        explain: "Schema changes need migrations."
+      - q: "Which command creates a new migration script from model changes?"
+        options: ["flask db upgrade", "flask db migrate -m 'msg'", "flask db init", "flask db create"]
+        answer: 1
+        explain: "migrate autogenerates; upgrade applies."
+      - q: "What does `flask db upgrade` do?"
+        options: ["Upgrades Flask", "Applies pending migrations to the database", "Creates migrations/", "Deletes old migrations"]
+        answer: 1
+        explain: "It runs upgrade() of every pending revision."
+      - q: "Should the migrations/ folder be committed?"
+        options: ["No, it's generated", "Yes, every environment must apply the same history", "Only the env.py", "Only in production"]
+        answer: 1
+        explain: "Migrations are part of the code."
+      - q: "What does autogenerate typically do with a renamed column?"
+        options: ["Detects the rename", "Generates drop + add, which loses data unless you edit it", "Ignores it", "Fails"]
+        answer: 1
+        explain: "Always review scripts."
+      - q: "How do you safely add a NOT NULL column to a table with rows?"
+        options: ["Just add it", "Give it a server_default, or add nullable, backfill, then make it NOT NULL", "Drop the table first", "Use create_all"]
+        answer: 1
+        explain: "Existing rows need a value."
+      - q: "How do you bind Flask-Migrate in a factory?"
+        options: ["Migrate(app)", "migrate.init_app(app, db)", "db.migrate(app)", "app.migrate = True"]
+        answer: 1
+        explain: "The init_app pattern again."
+      - q: "What decorator adds a custom `flask seed` command?"
+        options: ["@app.route('seed')", "@app.cli.command('seed')", "@click.flask('seed')", "@app.command"]
+        answer: 1
+        explain: "app.cli is a Click group."
+      - q: "How do you test a CLI command?"
+        options: ["subprocess only", "app.test_cli_runner().invoke(args=[...])", "app.test_client().cli()", "You can't"]
+        answer: 1
+        explain: "The CLI runner captures output and exit code."
+      - q: "Which tool actually executes Flask-Migrate's scripts?"
+        options: ["Werkzeug", "Alembic", "Jinja", "pytest"]
+        answer: 1
+        explain: "Flask-Migrate is a thin wrapper around Alembic."
+
+project:
+  title: Library Database API
+  summary: Build a database-backed library API with Flask-SQLAlchemy — models with a one-to-many relationship and cascade, CRUD, filtering, search, pagination, aggregates and an app factory that accepts a test database.
+  deliverable: Upload the project as a `.zip` (or use the editor) — `wsgi.py` plus the `library/` package.
+  entrypoint: wsgi.py
+  pass_mark: 70
+  starter: |
+    # The entry point: servers (and the grader) import `app` from here.
+    from library import create_app
+
+    app = create_app()
+  starter_files:
+    library/__init__.py: |
+      """The application factory."""
+
+      from flask import Flask
+
+      from .extensions import db, migrate
+
+
+      def create_app(test_config=None):
+          """Default database: sqlite:///library.db (instance folder). test_config may override
+          SQLALCHEMY_DATABASE_URI (the tests use "sqlite://"). Create the tables, register the API blueprint."""
+          app = Flask(__name__)
+          # TODO
+          return app
+    library/extensions.py: |
+      """Extension objects, created once and bound to each app with init_app."""
+
+      from flask_migrate import Migrate
+      from flask_sqlalchemy import SQLAlchemy
+      from sqlalchemy.orm import DeclarativeBase
+
+
+      class Base(DeclarativeBase):
+          pass
+
+
+      db = SQLAlchemy(model_class=Base)
+      migrate = Migrate()
+    library/models.py: |
+      """Author and Book models."""
+
+      from sqlalchemy import ForeignKey, String
+      from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+      from .extensions import db
+
+      # TODO: Author (id, name unique, books) and Book (id, title, year, available, author_id, author)
+    library/api.py: |
+      """Blueprint "api" — the JSON endpoints."""
+
+      from flask import Blueprint, request
+
+      from .extensions import db
+      from .models import Author, Book
+
+      bp = Blueprint("api", __name__)
+  brief: |
+    ## 📚 The mission
+
+    A community library is moving from a spreadsheet to a real database. Build its JSON API with **Flask-SQLAlchemy**
+    inside an **app factory**, so the tests can point each app at its own in-memory database.
+
+    ## ✅ Requirements
+
+    ### 1. Factory & extensions
+    - `library/extensions.py` (given): `db = SQLAlchemy(model_class=Base)`, `migrate = Migrate()`.
+    - `create_app(test_config=None)`: set `SQLALCHEMY_DATABASE_URI = "sqlite:///library.db"`, then apply
+      `test_config` (it may replace the URI), `db.init_app(app)`, `migrate.init_app(app, db)`, create the tables
+      (`db.create_all()` in an app context) and register the blueprint from `library/api.py` (no URL prefix).
+
+    ### 2. Models (`library/models.py`)
+    | Model | Columns | Relationship |
+    |---|---|---|
+    | `Author` | `id`, `name` (unique, max 120) | `books` → list of `Book`, `back_populates="author"`, `cascade="all, delete-orphan"` |
+    | `Book` | `id`, `title` (max 200), `year` (int), `available` (bool, default `True`), `author_id` (FK → `author.id`) | `author` |
+
+    JSON shapes:
+    - author: `{"id": 1, "name": "Frank Herbert", "book_count": 2}`; `GET /authors/<id>` adds `"books": [book, …]` (ordered by title).
+    - book: `{"id": 1, "title": "Dune", "year": 1965, "available": true, "author_id": 1, "author": "Frank Herbert"}`.
+
+    ### 3. Endpoints
+    | Method & URL | Behaviour |
+    |---|---|
+    | `POST /authors` | `{"name"}` stripped, required → **400** `{"error": "name is required"}`; existing name → **409** `{"error": "Author already exists"}`; → **201** author |
+    | `GET /authors` | all authors **sorted by name** |
+    | `GET /authors/<int:id>` | author with `books`; unknown → **404** `{"error": "Author not found"}` |
+    | `DELETE /authors/<int:id>` | **204**, deleting their books too (cascade); unknown → **404** |
+    | `POST /books` | `{"title", "year", "author_id"}`: title stripped & required, year must be an integer (not a bool/string), else **400** `{"error": ...}`; unknown author → **400** `{"error": "Unknown author"}`; → **201** book |
+    | `GET /books/<int:id>` | the book; unknown → **404** `{"error": "Book not found"}` |
+    | `PATCH /books/<int:id>` | JSON may contain `available` (**must be a boolean**, else 400) and/or `title` (non-empty); → 200 updated book; unknown → **404** |
+    | `GET /books` | paginated, **ordered by title** — see below |
+    | `GET /stats` | `{"authors": n, "books": n, "available": n}` |
+
+    `GET /books` query parameters:
+    | Param | Behaviour |
+    |---|---|
+    | `page` | positive integer, default 1, else **400** |
+    | `per_page` | positive integer, default 10, **capped at 50**, else **400** |
+    | `author_id` | only that author's books |
+    | `available` | `true` / `false` |
+    | `q` | case-insensitive search in the title |
+
+    Response: `{"items": [book, …], "page": 1, "per_page": 10, "total": 6, "pages": 1}`. A page past the end has
+    `"items": []` (use `db.paginate(..., error_out=False)`).
+
+    ## 🏁 How you are graded
+    HTTP checks run against `wsgi.app` (a fresh SQLite file), in rubric order: they create 3 authors and 6 books,
+    then page, filter, update and delete. Hidden unit tests call `create_app({"SQLALCHEMY_DATABASE_URI": "sqlite://"})`
+    several times and expect **independent, empty databases**. You pass with **70/100**.
+
+    ## 🗂️ Project layout
+    | File | What goes in it |
+    |---|---|
+    | `wsgi.py` | `app = create_app()` (given) |
+    | `library/__init__.py` | `create_app` |
+    | `library/extensions.py` | `db`, `migrate` (given) |
+    | `library/models.py` | `Author`, `Book` (+ `to_dict`) |
+    | `library/api.py` | the blueprint and every endpoint |
+  criteria:
+    - id: structure
+      title: "Factory binds SQLAlchemy and Migrate with init_app"
+      type: static
+      category: Structure
+      points: 5
+      files: [library/__init__.py, library/extensions.py, library/models.py, library/api.py]
+      patterns: ['SQLAlchemy\(', 'Migrate\(', 'db\.init_app\(\s*app\s*\)', 'migrate\.init_app\(\s*app\s*,\s*db\s*\)', 'create_all\(']
+    - id: models
+      title: "Models use a ForeignKey and a cascading relationship"
+      type: static
+      category: Models
+      points: 5
+      file: library/models.py
+      patterns: ['ForeignKey\(\s*["'']author\.id["'']', 'relationship\(', 'cascade\s*=\s*["''][^"'']*delete-orphan', 'unique\s*=\s*True']
+    - id: authors
+      title: "Create and list authors (400 / 409 handled)"
+      type: http
+      category: CRUD
+      points: 15
+      steps:
+        - method: POST
+          path: /authors
+          json: {name: Frank Herbert}
+          expect: {status: 201, json: {id: 1, name: Frank Herbert, book_count: 0}}
+        - method: POST
+          path: /authors
+          json: {name: "  Ursula K. Le Guin "}
+          expect: {status: 201, json: {id: 2, name: Ursula K. Le Guin}}
+        - method: POST
+          path: /authors
+          json: {name: Octavia Butler}
+          expect: {status: 201, json: {id: 3}}
+        - method: POST
+          path: /authors
+          json: {name: "   "}
+          expect: {status: 400, json: {error: name is required}}
+        - method: POST
+          path: /authors
+          json: {name: Frank Herbert}
+          expect: {status: 409, json: {error: Author already exists}}
+        - path: /authors
+          expect: {status: 200, len: 3, paths: {"0.name": Frank Herbert, "1.name": Octavia Butler, "2.name": Ursula K. Le Guin}}
+    - id: books
+      title: "Create books linked to authors (validation, unknown author)"
+      type: http
+      category: Relationships
+      points: 15
+      steps:
+        - method: POST
+          path: /books
+          json: {title: Dune, year: 1965, author_id: 1}
+          expect: {status: 201, json: {id: 1, title: Dune, year: 1965, available: true, author_id: 1, author: Frank Herbert}}
+        - method: POST
+          path: /books
+          json: {title: Children of Dune, year: 1976, author_id: 1}
+          expect: {status: 201, json: {id: 2}}
+        - method: POST
+          path: /books
+          json: {title: The Left Hand of Darkness, year: 1969, author_id: 2}
+          expect: {status: 201, json: {id: 3, author: Ursula K. Le Guin}}
+        - method: POST
+          path: /books
+          json: {title: The Dispossessed, year: 1974, author_id: 2}
+          expect: {status: 201}
+        - method: POST
+          path: /books
+          json: {title: A Wizard of Earthsea, year: 1968, author_id: 2}
+          expect: {status: 201}
+        - method: POST
+          path: /books
+          json: {title: Kindred, year: 1979, author_id: 3}
+          expect: {status: 201, json: {id: 6}}
+        - method: POST
+          path: /books
+          json: {title: Ghost Book, year: 1999, author_id: 99}
+          expect: {status: 400, json: {error: Unknown author}}
+        - method: POST
+          path: /books
+          json: {title: "", year: 2000, author_id: 1}
+          expect: {status: 400, keys: [error]}
+        - method: POST
+          path: /books
+          json: {title: Someday, year: soon, author_id: 1}
+          expect: {status: 400, keys: [error]}
+        - path: /authors/2
+          expect: {status: 200, json: {name: Ursula K. Le Guin, book_count: 3}, paths: {"books.0.title": A Wizard of Earthsea, "books.2.title": The Left Hand of Darkness}}
+    - id: pagination
+      title: "GET /books paginates, filters and searches"
+      type: http
+      category: Pagination
+      points: 15
+      steps:
+        - path: /books
+          expect: {status: 200, json: {page: 1, per_page: 10, total: 6, pages: 1}, paths: {"items.0.title": A Wizard of Earthsea, "items.5.title": The Left Hand of Darkness}}
+        - path: /books?per_page=2&page=2
+          expect: {status: 200, json: {page: 2, per_page: 2, total: 6, pages: 3}, paths: {"items.0.title": Dune, "items.1.title": Kindred}}
+        - path: /books?per_page=2&page=9
+          expect: {status: 200, json: {total: 6, items: []}}
+        - path: /books?author_id=2
+          expect: {status: 200, json: {total: 3}}
+        - path: /books?q=DUNE
+          expect: {status: 200, json: {total: 2}, paths: {"items.0.title": Children of Dune}}
+        - path: /books?per_page=500
+          expect: {status: 200, json: {per_page: 50}}
+        - path: /books?page=abc
+          expect: {status: 400, keys: [error]}
+        - path: /books?per_page=0
+          expect: {status: 400, keys: [error]}
+    - id: update-delete
+      title: "PATCH a book; deleting an author cascades to their books"
+      type: http
+      category: CRUD
+      points: 15
+      steps:
+        - method: PATCH
+          path: /books/6
+          json: {available: false}
+          expect: {status: 200, json: {id: 6, title: Kindred, available: false}}
+        - method: PATCH
+          path: /books/6
+          json: {available: "no"}
+          expect: {status: 400, keys: [error]}
+        - path: /books?available=false
+          expect: {status: 200, json: {total: 1}, paths: {"items.0.title": Kindred}}
+        - path: /books?available=true
+          expect: {status: 200, json: {total: 5}}
+        - method: DELETE
+          path: /authors/1
+          expect: {status: 204}
+        - path: /books/1
+          expect: {status: 404, json: {error: Book not found}}
+        - path: /books?q=dune
+          expect: {status: 200, json: {total: 0}}
+        - path: /authors
+          expect: {status: 200, len: 2}
+    - id: stats
+      title: "GET /stats aggregates counts"
+      type: http
+      category: Queries
+      points: 5
+      steps:
+        - path: /stats
+          expect: {status: 200, json: {authors: 2, books: 4, available: 3}}
+    - id: errors
+      title: "Unknown ids → 404 JSON errors"
+      type: http
+      category: CRUD
+      points: 10
+      steps:
+        - path: /authors/99
+          expect: {status: 404, json: {error: Author not found}}
+        - method: DELETE
+          path: /authors/99
+          expect: {status: 404, json: {error: Author not found}}
+        - path: /books/99
+          expect: {status: 404, json: {error: Book not found}}
+        - method: PATCH
+          path: /books/99
+          json: {available: true}
+          expect: {status: 404, json: {error: Book not found}}
+    - id: test-database
+      title: "create_app(test_config) gives isolated databases (hidden tests)"
+      type: unit
+      category: App factory
+      points: 15
+      tests: |
+        from library import create_app
+
+        def make():
+            return create_app({"TESTING": True, "SQLALCHEMY_DATABASE_URI": "sqlite://"}).test_client()
+
+        def test_each_app_has_its_own_empty_database():
+            a, b = make(), make()
+            assert a.post("/authors", json={"name": "Only in A"}).status_code == 201
+            assert a.get("/authors").get_json()[0]["name"] == "Only in A"
+            assert b.get("/authors").get_json() == []
+            assert b.get("/stats").get_json() == {"authors": 0, "books": 0, "available": 0}
+
+        def test_pagination_math():
+            c = make()
+            c.post("/authors", json={"name": "Writer"})
+            for i in range(23):
+                assert c.post("/books", json={"title": f"Book {i:02d}", "year": 2000 + i, "author_id": 1}).status_code == 201
+            body = c.get("/books?per_page=5&page=5").get_json()
+            assert body["total"] == 23 and body["pages"] == 5 and body["page"] == 5
+            assert [b["title"] for b in body["items"]] == ["Book 20", "Book 21", "Book 22"]
+
+        def test_cascade_and_bool_year():
+            c = make()
+            c.post("/authors", json={"name": "Writer"})
+            assert c.post("/books", json={"title": "Bool", "year": True, "author_id": 1}).status_code == 400
+            c.post("/books", json={"title": "Kept?", "year": 2001, "author_id": 1})
+            assert c.delete("/authors/1").status_code == 204
+            assert c.get("/stats").get_json() == {"authors": 0, "books": 0, "available": 0}

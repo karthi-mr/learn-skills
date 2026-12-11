@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import { motion } from 'framer-motion'
-import { ArrowRight, BookOpen, ChevronDown, ClipboardCheck, FlaskConical, Layers, Search } from 'lucide-react'
+import { ArrowRight, BookOpen, ChevronDown, ClipboardCheck, Clock, FlaskConical, Layers, Search } from 'lucide-react'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import ThemeSwitch from '../components/ThemeSwitch'
@@ -82,6 +82,7 @@ export default function CatalogPage() {
                     <span><Layers size={13} /> {c.modules.length} modules</span>
                     <span><BookOpen size={13} /> {c.lessons} lessons</span>
                     {c.projects > 0 ? <span><FlaskConical size={13} /> {c.projects} graded projects</span> : <span><ClipboardCheck size={13} /> {c.modules.length} module tests</span>}
+                    {c.total_minutes > 0 && <span title="Estimated study time for the whole course"><Clock size={13} /> ~{Math.round(c.total_minutes / 60)} h</span>}
                   </div>
                   <button type="button" className="link-btn small catalog-toggle" onClick={() => setOpen(open === c.slug ? null : c.slug)} aria-expanded={open === c.slug}>
                     <ChevronDown size={14} className={open === c.slug ? 'rot' : ''} /> {open === c.slug ? 'Hide' : 'See'} what's inside

@@ -5,6 +5,8 @@ import { ArrowRight, Award, BadgeCheck, BadgePercent, CalendarDays, CheckCircle2
 import { api } from '../api'
 import { Bar, Crumbs, ErrorState, Icon, Loader, Page, ProgressRing } from '../components/ui'
 import LessonLinks from '../components/LessonLinks'
+import TimeToFinish from '../components/TimeToFinish'
+import { fmtDuration } from '../lib/studyTime'
 import { confirmDialog } from '../components/Dialog'
 import { openCertificate } from '../components/CertificateModal'
 import UnlockDialog, { bestOffer, rupees, useOffers, xpText } from '../components/UnlockDialog'
@@ -128,6 +130,8 @@ export default function TopicPage() {
         </div>
       </section>
 
+      <TimeToFinish time={data.time} enrolled={data.enrolled} color={data.gradient[0]} />
+
       <CertificateCard topic={topic} title={data.title} gradient={data.gradient} modules={data.modules_total} exam={data.exam} />
 
       <h2 className="section-title">{data.enrolled ? 'Your roadmap' : 'Course outline'}</h2>
@@ -152,7 +156,19 @@ export default function TopicPage() {
                   <h3>{m.title}</h3>
                   <p className="muted">{m.subtitle}</p>
                 </div>
-                <div className="road-pct">{m.percent}%</div>
+                <div className="road-side">
+                  <div className="road-pct">{m.percent}%</div>
+                  {(() => {
+                    const t = data.time?.modules?.find((x) => x.slug === m.slug)
+                    if (!t) return null
+                    return (
+                      <div className="road-time small" title={`About ${fmtDuration(t.total_minutes)} for the whole module`}>
+                        <Clock size={12} /> {t.remaining_minutes === 0 ? `${fmtDuration(t.total_minutes)} · done`
+                          : t.remaining_minutes < t.total_minutes ? `${fmtDuration(t.remaining_minutes)} left` : `~${fmtDuration(t.total_minutes)}`}
+                      </div>
+                    )
+                  })()}
+                </div>
               </div>
               <Bar percent={m.percent} color={m.color} />
               <div className="road-steps">

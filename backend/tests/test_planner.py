@@ -127,3 +127,32 @@ def test_validation_and_limits(db, user, topic):
             planner.save(db, user, extra, D0 + timedelta(days=30), EVERY_DAY, today=D0)
     assert len(planner.list_plans(db, user, today=D0)) == db.query(StudyPlan).count()
     assert planner.delete(db, user, "python") and not planner.delete(db, user, "python")
+
+
+def test_time_estimate_shows_total_and_what_is_left(db, user, topic):
+    from app.progress import topic_progress
+
+    fresh = planner.time_estimate(topic, topic_progress(db, user, topic))
+    total = planner.course_minutes(topic)
+    assert fresh["total_minutes"] == total == sum(i.minutes for i in planner.work_items(db, user, topic))
+    assert fresh["remaining_minutes"] == total and fresh["done_minutes"] == 0 and fresh["percent"] == 0
+    first = topic.modules[0]
+    assert fresh["modules"][0] == {"slug": first.slug, "total_minutes": planner.module_minutes(first),
+                                   "remaining_minutes": planner.module_minutes(first)}
+
+    _pass_lessons(db, user, topic, 2, D0)                    # in the middle of module 1
+    mid = planner.time_estimate(topic, topic_progress(db, user, topic))
+    done = sum(s.minutes + planner.QUIZ_MINUTES for s in first.sections[:2])
+    assert mid["done_minutes"] == done and mid["remaining_minutes"] == total - done
+    assert mid["modules"][0]["remaining_minutes"] == planner.module_minutes(first) - done
+    assert mid["modules"][1]["remaining_minutes"] == mid["modules"][1]["total_minutes"]
+
+
+def test_the_course_page_and_catalogue_carry_the_estimate():
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    catalogue = TestClient(app).get("/api/catalog").json()
+    python = next(c for c in catalogue if c["slug"] == "python")
+    assert python["total_minutes"] == planner.course_minutes(registry.topic("python"))

@@ -31,8 +31,16 @@ LOCAL = {
 }
 FASTAPI_LOCAL = ("Run `uvicorn main:app --reload` and open http://127.0.0.1:8000/docs to try every endpoint; the HTTP checks "
                  "send the same requests.")
+FLASK_LOCAL = ("Run `flask --app {app} run --debug` and open http://127.0.0.1:5000/ to try every page and endpoint "
+               "(curl or the browser); the HTTP checks send the same requests.")
 
 _TIMED = re.compile(r"perf_counter|time\.time\(|Date\.now\(\)|performance\.now\(\)")
+
+
+def _is_flask(project: Project) -> bool:
+    """A Flask project: its starter code imports Flask."""
+    sources = [project.starter or "", *project.starter_files.values()]
+    return any(re.search(r"^\s*(from flask\b|import flask\b)", src, re.MULTILINE) for src in sources)
 
 
 def _kind(project: Project) -> str:
@@ -110,8 +118,11 @@ def project_guide(module: Module) -> str:
             out += [f"4. **Submit for grading** — in the editor, or upload your `{p.entrypoint}` file."]
         out += ["5. Resubmit as often as you like — your **best score** counts.", ""]
         local = FASTAPI_LOCAL if ext == ".py" and any(c["type"] == "http" for c in p.criteria) else LOCAL.get(ext)
+        if local == FASTAPI_LOCAL and _is_flask(p):
+            local = FLASK_LOCAL
         if local:
-            out += [f"**Trying it on your own machine:** {local.format(file=p.entrypoint.split('/')[-1])}"]
+            out += [f"**Trying it on your own machine:** "
+                    f"{local.format(file=p.entrypoint.split('/')[-1], app=p.entrypoint.removesuffix('/__init__.py').removesuffix('.py').replace('/', '.'))}"]
     out += ["", "## ✅ What is graded", "", "| Check | How it's checked | Points |", "|---|---|---|"]
     for c in p.criteria:
         title = str(c["title"]).replace("|", "\\|")

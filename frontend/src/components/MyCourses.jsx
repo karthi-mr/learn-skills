@@ -5,6 +5,7 @@ import { Link } from 'react-router'
 import { ArrowRight, Award, BookOpen, GraduationCap } from 'lucide-react'
 import { api } from '../api'
 import { Bar, Icon } from './ui'
+import { fmtDuration } from '../lib/studyTime'
 
 export default function MyCourses() {
   const [topics, setTopics] = useState(null)
@@ -33,8 +34,8 @@ export default function MyCourses() {
               <span className="grow my-course-body">
                 <strong>{t.title}</strong>
                 <span className="muted small">
-                  {t.completed ? <><Award size={12} /> Completed</> : t.percent === 0 ? <><BookOpen size={12} /> Not started yet</>
-                    : <>{t.modules_completed}/{t.modules_total} modules · {t.percent}%</>}
+                  {t.completed ? <><Award size={12} /> Completed</> : t.percent === 0 ? <><BookOpen size={12} /> Not started yet{t.time ? ` · ~${fmtDuration(t.time.total_minutes)}` : ''}</>
+                    : <>{t.modules_completed}/{t.modules_total} modules · {t.percent}%{t.time ? ` · ${fmtDuration(t.time.remaining_minutes)} left` : ''}</>}
                 </span>
                 <Bar percent={t.percent} color={t.gradient[0]} />
               </span>

@@ -3,7 +3,8 @@
     python -I .live_app.py <marker> <module> <app attr> <url prefix>
 
 It imports the learner's module, finds the ASGI app (FastAPI / Starlette), runs its startup (lifespan) once, then
-answers one HTTP request per line on stdin with Starlette's TestClient — no network socket, so the sandbox firewall
+answers one HTTP request per line on stdin with Starlette's TestClient (a WSGI app — Flask — with an httpx client
+over WSGI) — no network socket, so the sandbox firewall
 stays as it is. Replies go to stdout after <marker>, as JSON. Variables (an in-memory "database") live as long as the
 process does, like a real server.
 
@@ -52,10 +53,38 @@ def find_app(module):
     app = getattr(module, ATTR, None)
     if app is not None:
         return app
-    for value in vars(module).values():           # `api = FastAPI()` works too
-        if type(value).__name__ in ("FastAPI", "Starlette"):
+    for value in vars(module).values():           # `api = FastAPI()` / `application = Flask(__name__)` work too
+        if type(value).__name__ in ("FastAPI", "Starlette", "Flask"):
             return value
-    raise AttributeError(f"No FastAPI app found — create one in {MODULE.replace('.', '/')}.py, e.g. `app = FastAPI()`.")
+    raise AttributeError(f"No web app found — create one in {MODULE.replace('.', '/')}.py, e.g. `app = FastAPI()` "
+                         "or `app = Flask(__name__)`.")
+
+
+def is_wsgi(app):
+    """A WSGI app (Flask): no ASGI TestClient, an httpx client over WSGI instead."""
+    return hasattr(app, "wsgi_app") and callable(app)
+
+
+def wsgi_client(app):
+    """Serve a WSGI app under PREFIX (SCRIPT_NAME), so url_for() and redirects point at the app's own URL. An
+    exception in a route propagates (PROPAGATE_EXCEPTIONS) and is shown as a traceback page, like Flask's debug
+    server; the platform's error page replaces it."""
+    import httpx
+
+    if hasattr(app, "config") and app.config.get("PROPAGATE_EXCEPTIONS") is None:     # Flask's default is None
+        app.config["PROPAGATE_EXCEPTIONS"] = True
+    mount = PREFIX.rstrip("/")
+
+    def mounted(environ, start_response):
+        # requests arrive with the full URL (/api/preview/app/<token>/…): the prefix is the mount point, like a
+        # WSGI server's SCRIPT_NAME, and the app routes on the rest
+        path = environ.get("PATH_INFO", "")
+        if path == mount or path.startswith(mount + "/"):
+            environ["SCRIPT_NAME"], environ["PATH_INFO"] = mount, path[len(mount):] or "/"
+        return app(environ, start_response)
+
+    transport = httpx.WSGITransport(app=mounted)
+    return httpx.Client(transport=transport, base_url="http://testserver", follow_redirects=False)
 
 
 def error_page(title, detail):
@@ -73,10 +102,13 @@ sys.path.insert(0, os.getcwd())
 try:
     mod = importlib.import_module(MODULE)
     app = find_app(mod)
-    from fastapi.testclient import TestClient
+    if is_wsgi(app):
+        client = wsgi_client(app)
+    else:
+        from fastapi.testclient import TestClient
 
-    client = TestClient(app, root_path=PREFIX, raise_server_exceptions=True, follow_redirects=False)
-    client.__enter__()                       # runs the app's startup / lifespan, like `uvicorn main:app` does
+        client = TestClient(app, root_path=PREFIX, raise_server_exceptions=True, follow_redirects=False)
+        client.__enter__()                   # runs the app's startup / lifespan, like `uvicorn main:app` does
 except BaseException:                        # noqa: BLE001 — SystemExit etc. too
     lines = traceback.format_exc(limit=8).splitlines(True)
     send({"ready": True, "error": "".join(lines[-16:]), "log": log_tail()})
@@ -131,7 +163,16 @@ def add_scalar():
 
 def list_routes():
     """[{path, methods}] — from the OpenAPI schema (it sees routes added with include_router at any depth), else
-    from app.routes (a Starlette app)."""
+    from app.routes (a Starlette app), or from app.url_map (Flask)."""
+    if is_wsgi(app):
+        out = []
+        with contextlib.suppress(Exception):
+            for rule in app.url_map.iter_rules():
+                if rule.endpoint == "static":
+                    continue
+                methods = sorted(m for m in (rule.methods or []) if m not in ("HEAD", "OPTIONS"))
+                out.append({"path": str(rule.rule), "methods": methods})
+        return out
     with contextlib.suppress(Exception):
         paths = app.openapi()["paths"]
         return [{"path": p, "methods": sorted(m.upper() for m in ops if m.upper() not in ("HEAD", "OPTIONS"))}

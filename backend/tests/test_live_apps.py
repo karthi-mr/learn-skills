@@ -122,7 +122,7 @@ def test_an_app_that_does_not_import_reports_why(manager):
     r = manager.start(1, "fastapi/m1", "main.py", {"main.py": "import nosuchmodule\n"})
     assert not r["running"] and "ModuleNotFoundError" in r["error"]
     r = manager.start(1, "fastapi/m1", "main.py", {"main.py": "x = 1\n"})
-    assert not r["running"] and "No FastAPI app found" in r["error"]
+    assert not r["running"] and "No web app found" in r["error"]
     r = manager.start(1, "fastapi/m1", "main.py", {"main.py": "from fastapi import FastAPI\napi = FastAPI()\n"})
     assert r["running"]                                                            # any variable name works
 
@@ -224,3 +224,46 @@ def test_scalar_steps_aside_for_an_app_with_its_own_scalar_route(manager):
     assert manager.start(1, "fastapi/m1", "main.py", {"main.py": no_docs})["scalar"] is None
     starlette = "from starlette.applications import Starlette\napp = Starlette()\n"
     assert manager.start(1, "fastapi/m1", "main.py", {"main.py": starlette})["scalar"] is None
+
+
+FLASK_APP = '''
+from flask import Flask, redirect, request, session, url_for
+
+app = Flask(__name__)
+app.secret_key = "dev"
+notes = []
+
+@app.get("/")
+def home():
+    return {"notes": notes, "self": url_for("home"), "add": url_for("add", _external=True)}
+
+@app.post("/notes")
+def add():
+    notes.append(request.get_json()["text"])
+    session["count"] = len(notes)
+    return redirect(url_for("home"))
+
+@app.get("/notes/<int:i>")
+def note(i):
+    return notes[i]
+
+@app.get("/boom")
+def boom():
+    return 1 / 0
+'''
+
+
+def test_a_flask_app_runs_under_the_prefix(manager, client):
+    r = manager.start(1, "flask/m1", "main.py", {"main.py": FLASK_APP})
+    assert r["running"] and r["error"] is None and r["scalar"] is None            # no OpenAPI spec: opens at /
+    url = r["url"]
+    assert {"path": "/notes/<int:i>", "methods": ["GET"]} in r["routes"]          # from app.url_map
+    home = client.get(url).json()
+    assert home["self"] == url and home["add"].endswith(url + "notes")            # url_for() knows the mount point
+    added = client.post(url + "notes", json={"text": "milk"}, follow_redirects=False)
+    assert added.status_code == 302 and added.headers["location"] == url
+    assert added.headers["set-cookie"].endswith(f"Path={url}")                    # the session stays under the app
+    assert client.get(url + "notes/0").text == "milk"                             # state survives between requests
+    assert client.get(url + "nope").status_code == 404
+    boom = client.get(url + "boom")
+    assert boom.status_code == 500 and "ZeroDivisionError" in boom.text

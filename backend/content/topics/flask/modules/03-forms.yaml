@@ -1,0 +1,1102 @@
+slug: forms
+title: Forms & Validation
+subtitle: Take input from people — and never trust it
+icon: list
+color: "#f59e0b"
+description: >
+  HTML forms end to end: reading request.form, validating on the server and re-rendering the form with errors, the
+  Post/Redirect/Get pattern with flash messages, WTForms and Flask-WTF with CSRF protection, and secure file uploads
+  with size limits.
+outcomes:
+  - Handle GET and POST of a form in one view with request.form
+  - Validate input on the server and re-render the form with errors and the user's values
+  - Apply Post/Redirect/Get and show one-time flash messages
+  - Define forms with WTForms/Flask-WTF and explain how CSRF tokens work
+  - Accept file uploads safely with secure_filename, allowed extensions and MAX_CONTENT_LENGTH
+
+sections:
+  - slug: html-forms
+    title: HTML Forms & request.form
+    summary: How browsers send forms, GET vs POST, request.form and checkboxes.
+    minutes: 16
+    content: |
+      # HTML forms & `request.form` 📝
+
+      A form is how a browser sends data a person typed:
+
+      ```html
+      <form method="post" action="/contact">
+        <label>Name <input name="name" required></label>
+        <label>Topic
+          <select name="topic">
+            <option value="sales">Sales</option>
+            <option value="support">Support</option>
+          </select>
+        </label>
+        <label><input type="checkbox" name="lang" value="python"> Python</label>
+        <label><input type="checkbox" name="lang" value="js"> JavaScript</label>
+        <button>Send</button>
+      </form>
+      ```
+
+      When submitted, the browser sends `POST /contact` with the body
+      `name=Ada&topic=sales&lang=python&lang=js` and `Content-Type: application/x-www-form-urlencoded`.
+
+      ```definition
+      The **`name`** attribute of each input becomes the key in **`request.form`** — an `ImmutableMultiDict` of the
+      submitted fields. Inputs without a `name` are not sent at all; unchecked checkboxes aren't sent either.
+      ```
+
+      ## GET or POST?
+
+      | `method="get"` | `method="post"` |
+      |---|---|
+      | fields go in the **URL** (`?q=flask`) → `request.args` | fields go in the **body** → `request.form` |
+      | bookmarkable, cacheable | not shown in the URL or history |
+      | for **searching / filtering** | for anything that **changes data** (create, log in, pay) |
+
+      ## One view for both showing and handling the form
+
+      ```playground
+      POST /contact
+      ---
+      from flask import Flask, request
+
+      app = Flask(__name__)
+
+      FORM = '<form method="post"><input name="name"><input name="email"><button>Send</button></form>'
+
+      @app.route("/contact", methods=["GET", "POST"])
+      def contact():
+          if request.method == "POST":
+              name = request.form.get("name", "").strip()
+              return f"Thanks, {name or 'stranger'}! We got: {dict(request.form)}"
+          return FORM
+      ```
+
+      The playground sends JSON bodies, so `request.form` is empty there — let's use the test client, which can send
+      real form data with `data=`:
+
+      ```python-run
+      from flask import Flask, request
+
+      app = Flask(__name__)
+
+      @app.route("/contact", methods=["GET", "POST"])
+      def contact():
+          if request.method == "POST":
+              return {
+                  "name": request.form.get("name", "").strip(),
+                  "topic": request.form.get("topic", "sales"),
+                  "langs": request.form.getlist("lang"),          # checkboxes with the same name
+                  "newsletter": "newsletter" in request.form,     # a checkbox is present only when checked
+              }
+          return '<form method="post">...</form>'
+
+      c = app.test_client()
+      print(c.get("/contact").status_code)
+      r = c.post("/contact", data={"name": "  Ada ", "lang": ["python", "js"], "newsletter": "on"})
+      print(r.get_json())
+      r = c.post("/contact", data={"name": "Bob"})
+      print(r.get_json())
+      ```
+
+      ```warning
+      `request.form["email"]` raises a **400 Bad Request** when the field is missing. That's fine for fields a correct
+      form always sends, but use `.get("email", "")` and validate when you want to show a friendly message instead.
+      ```
+
+      ```tip
+      Browsers' `required`, `type="email"` and `maxlength` attributes are a nice **convenience** for honest users — but
+      anyone can bypass them with curl or the dev tools. Server-side validation (next lesson) is the real defence.
+      ```
+
+      ```check
+      Q: A form has `<input type="checkbox" name="agree">`. The user leaves it unchecked and submits. What is in request.form?
+      - agree = "off"
+      - agree = ""
+      * Nothing — unchecked checkboxes aren't sent
+      - agree = False
+      > Only checked boxes are sent (with value "on" unless you set one), so test with `"agree" in request.form`.
+      ```
+
+      ```flashcards
+      request.form :: Form fields from a POST body (MultiDict)
+      request.form.getlist("x") :: Every value of a repeated field (checkboxes)
+      name attribute :: The key a field is sent under
+      method="get" form :: Fields in the URL → request.args; for searches
+      method="post" form :: Fields in the body → request.form; for changes
+      Unchecked checkbox :: Not sent at all
+      ```
+
+    quiz:
+      - q: "Where do fields of a `method=\"post\"` form end up in Flask?"
+        options: ["request.args", "request.form", "request.json", "request.headers"]
+        answer: 1
+        explain: "POSTed form fields are parsed into request.form."
+      - q: "Which attribute decides the key a field is sent under?"
+        options: ["id", "class", "name", "label"]
+        answer: 2
+        explain: "The name attribute becomes the form key."
+      - q: "How do you read every value of checkboxes all named 'lang'?"
+        options: ["request.form['lang']", "request.form.getlist('lang')", "request.form.get('lang', many=True)", "request.args.getlist('lang')"]
+        answer: 1
+        explain: "getlist returns all values of a repeated key."
+      - q: "Which method suits a search form?"
+        options: ["POST, so the query is hidden", "GET, so results can be bookmarked and shared", "DELETE", "PUT"]
+        answer: 1
+        explain: "Searches don't change data; GET keeps them in the URL."
+      - q: "What does `request.form['email']` do if the field wasn't sent?"
+        options: ["Returns None", "Returns ''", "Raises an error Flask turns into 400", "Returns 404"]
+        answer: 2
+        explain: "A missing key raises BadRequestKeyError → 400."
+      - q: "How do you handle both showing and submitting a form in one view?"
+        options: ["Two functions with the same name", "methods=['GET', 'POST'] and check request.method", "A query parameter ?submit=1", "It isn't possible"]
+        answer: 1
+        explain: "Branch on request.method."
+      - q: "Why isn't the browser's `required` attribute enough?"
+        options: ["It only works in Chrome", "Clients can bypass it — the server must validate", "It slows the page", "Flask ignores it"]
+        answer: 1
+        explain: "Client-side checks are a convenience, not security."
+      - q: "What Content-Type does a normal HTML form POST use?"
+        options: ["application/json", "application/x-www-form-urlencoded", "text/plain", "multipart/form-data always"]
+        answer: 1
+        explain: "multipart/form-data is used when enctype says so (file uploads)."
+      - q: "How do you test a form POST with the test client?"
+        options: ["client.post(url, json=...)", "client.post(url, data={...})", "client.form(url, ...)", "client.submit(url)"]
+        answer: 1
+        explain: "data= sends form-encoded fields."
+      - q: "How do you check that a checkbox named 'agree' was ticked?"
+        options: ["request.form['agree'] == True", "'agree' in request.form", "request.form.agree", "request.args.get('agree')"]
+        answer: 1
+        explain: "A checked box is present; an unchecked one is absent."
+
+  - slug: validation
+    title: Server-side Validation
+    summary: Clean, check, collect errors and re-render the form with the user's values.
+    minutes: 20
+    content: |
+      # Server-side validation 🛡️
+
+      ```definition
+      **Validation** checks that input has the right **presence, type, range and format** before you use it.
+      **Normalisation** (stripping spaces, lower-casing an email, converting `"36"` to `36`) makes valid input
+      consistent. Do both on the **server**, every time.
+      ```
+
+      ## A validator as a plain function
+
+      Keep validation out of the view: a function that takes the raw fields and returns **clean data** plus
+      **errors** is easy to read, reuse and unit-test.
+
+      ```python-run
+      import re
+
+      EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[a-zA-Z]{2,}$")
+
+      def validate_signup(form):
+          clean, errors = {}, {}
+
+          name = (form.get("name") or "").strip()
+          if not 2 <= len(name) <= 50:
+              errors["name"] = "Name must be 2 to 50 characters"
+          clean["name"] = name
+
+          email = (form.get("email") or "").strip().lower()
+          if not EMAIL.match(email):
+              errors["email"] = "Enter a valid email address"
+          clean["email"] = email
+
+          raw_age = (form.get("age") or "").strip()
+          if not raw_age.isdigit() or not 16 <= int(raw_age) <= 120:
+              errors["age"] = "Age must be a whole number from 16 to 120"
+          else:
+              clean["age"] = int(raw_age)
+          return clean, errors
+
+      print(validate_signup({"name": " Ada ", "email": "ADA@Example.com", "age": "36"}))
+      print(validate_signup({"name": "A", "email": "nope", "age": "12"}))
+      print(validate_signup({}))
+      ```
+
+      ```recognize
+      The pattern is always **get → strip/convert → check → record an error or the clean value**. Collect *all* errors
+      before answering, so the user can fix everything in one go.
+      ```
+
+      ## Re-render the form with errors and the user's values
+
+      Nobody likes retyping a whole form because one field was wrong. Pass the submitted values and the errors back to
+      the template:
+
+      ```html
+      <!-- templates/signup.html -->
+      <form method="post">
+        <label>Name <input name="name" value="{{ values.get('name', '') }}"></label>
+        {% if errors.name %}<p class="error">{{ errors.name }}</p>{% endif %}
+
+        <label>Email <input name="email" value="{{ values.get('email', '') }}"></label>
+        {% if errors.email %}<p class="error">{{ errors.email }}</p>{% endif %}
+        <button>Sign up</button>
+      </form>
+      ```
+
+      ```python
+      @app.route("/signup", methods=["GET", "POST"])
+      def signup():
+          if request.method == "POST":
+              clean, errors = validate_signup(request.form)
+              if errors:
+                  return render_template("signup.html", values=request.form, errors=errors), 400
+              save_user(clean)
+              return redirect(url_for("welcome"))
+          return render_template("signup.html", values={}, errors={})
+      ```
+
+      ```tip
+      Answer an invalid submission with **400** (some APIs use **422**). The page still renders, but the status tells
+      tests, monitoring and API clients that the request was rejected.
+      ```
+
+      ```warning
+      Re-rendering `value="{{ values.name }}"` is safe **because of autoescaping**: a name like `"><script>` is shown
+      as text. Never build that HTML with f-strings.
+      ```
+
+      ## Rules that depend on each other
+
+      Some checks involve several fields: *"student tickets are only for under-26s"*, *"password and confirmation
+      match"*, *"end date after start date"*. Run them **after** the single-field checks, only when the fields they
+      need are valid:
+
+      ```python
+      if "age" in clean and clean.get("ticket") == "student" and clean["age"] >= 26:
+          errors["ticket"] = "Student tickets are for under-26s"
+      ```
+
+      ## Checks that need the database
+
+      "This email is already registered" can't be decided by a pure validator — it depends on stored data. Do it in the
+      view (or a service function) after the pure validation passes, and report it the same way:
+
+      ```python
+      if not errors and email_taken(clean["email"]):
+          errors["email"] = "This email is already registered"
+      ```
+
+      ```check
+      Q: The user submits a form with three invalid fields. What should the response contain?
+      - Only the first error, so they fix one thing at a time
+      * All three errors next to their fields, with the other values kept
+      - A redirect back to the empty form
+      - A 500 error
+      > Collect all errors and re-render with the submitted values.
+      ```
+
+      ```flashcards
+      Validation :: Checking presence, type, range and format of input
+      Normalisation :: Making valid input consistent (strip, lower, int)
+      (clean, errors) :: A handy return shape for a validator function
+      400 on invalid form :: The page re-renders but the status says "rejected"
+      Cross-field rule :: A check that involves several fields, run after single-field checks
+      ```
+
+    quiz:
+      - q: "Why validate on the server even if the HTML form has `required` and `type=\"email\"`?"
+        options: ["Browsers don't support them", "Any client can bypass browser checks", "Flask needs it to parse forms", "It's faster"]
+        answer: 1
+        explain: "Server-side validation is the only one you control."
+      - q: "What does normalising an email usually involve?"
+        options: ["Encrypting it", "Stripping spaces and lower-casing it", "Removing the @", "Base64 encoding"]
+        answer: 1
+        explain: "Consistent emails avoid duplicates like Ada@X.com vs ada@x.com."
+      - q: "Why return all errors at once?"
+        options: ["It's required by HTTP", "So users can fix every problem in one round trip", "To slow down attackers", "Templates need a dict"]
+        answer: 1
+        explain: "One-at-a-time error reporting is frustrating."
+      - q: "Which status suits a re-rendered form with validation errors?"
+        options: ["200", "302", "400 (or 422)", "500"]
+        answer: 2
+        explain: "It signals the submission was rejected."
+      - q: "Why re-render with the submitted values?"
+        options: ["To log them", "So the user doesn't have to retype valid fields", "Browsers require it", "For CSRF"]
+        answer: 1
+        explain: "Keeping values is basic form usability."
+      - q: "Is `value=\"{{ values.name }}\"` safe when the name contains `\"><script>`?"
+        options: ["No, it breaks out of the attribute", "Yes, autoescaping escapes quotes and angle brackets", "Only with |safe", "Only in POST requests"]
+        answer: 1
+        explain: "Jinja escapes \" and < >, so the value stays inside the attribute as text."
+      - q: "`'36'.isdigit()` and `'-3'.isdigit()` return…"
+        options: ["True, True", "True, False", "False, True", "False, False"]
+        answer: 1
+        explain: "The minus sign isn't a digit — handy for rejecting negatives."
+      - q: "Where does 'email already registered' belong?"
+        options: ["In the pure validator, with a global list", "In the view or a service, after pure validation passes, since it needs stored data", "In the template", "In JavaScript only"]
+        answer: 1
+        explain: "Uniqueness depends on the database."
+      - q: "When should a cross-field rule like 'student ticket requires age < 26' run?"
+        options: ["Before any other check", "After single-field checks, only if the fields it needs are valid", "Only in the browser", "Never, it's too complex"]
+        answer: 1
+        explain: "It needs a valid age and ticket to make sense."
+      - q: "Why put validation in its own function?"
+        options: ["Flask requires it", "It's readable, reusable and unit-testable without HTTP", "It runs faster", "Templates can call it"]
+        answer: 1
+        explain: "Pure functions are easy to test."
+
+  - slug: prg-flash
+    title: Post/Redirect/Get & Flash Messages
+    summary: Avoid double submissions and show one-time messages.
+    minutes: 16
+    content: |
+      # Post/Redirect/Get & flash messages ✨
+
+      ## The double-submit problem
+
+      A user submits an order form; your view answers the POST with an HTML page. They press **refresh** — the browser
+      asks *"Resend form data?"* and, if they click yes, the order is placed **twice**.
+
+      ```definition
+      **Post/Redirect/Get (PRG)**: after a *successful* POST, answer with a **redirect** (302/303) to a GET page.
+      Refreshing then repeats the harmless GET, not the POST.
+      ```
+
+      ```diagram
+      sequenceDiagram
+        participant B as Browser
+        participant F as Flask
+        B->>F: POST /register (form)
+        F->>F: validate + save
+        F-->>B: 302 Location: /attendees  (+ flash in session)
+        B->>F: GET /attendees
+        F-->>B: 200 page with "Thanks, Ada!"
+        Note over B: Refresh = GET /attendees again (safe)
+      ```
+
+      ## Flash messages
+
+      How does the GET page know to say "Thanks, Ada!"? With a **flash message**: stored in the session during the
+      POST, shown — and removed — on the next request that reads it.
+
+      ```python
+      from flask import flash, get_flashed_messages, redirect, url_for
+
+      app.config["SECRET_KEY"] = "change-me"     # flash uses the signed session cookie
+
+      @app.post("/register")
+      def register():
+          ...
+          flash(f"Thanks {clean['name']}, you are registered!", "success")
+          return redirect(url_for("attendees"))
+      ```
+
+      ```html
+      <!-- templates/base.html -->
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% for category, message in messages %}
+          <p class="flash flash-{{ category }}">{{ message }}</p>
+        {% endfor %}
+      {% endwith %}
+      ```
+
+      ```python-run
+      from flask import Flask, flash, get_flashed_messages, redirect, render_template_string, url_for
+
+      app = Flask(__name__)
+      app.config["SECRET_KEY"] = "dev"
+
+      @app.post("/save")
+      def save():
+          flash("Saved!", "success")
+          flash("Your trial ends soon", "warning")
+          return redirect(url_for("home"))
+
+      @app.get("/")
+      def home():
+          return render_template_string(
+              "{% for cat, msg in get_flashed_messages(with_categories=true) %}[{{ cat }}] {{ msg }} {% endfor %}|home")
+
+      c = app.test_client()
+      r = c.post("/save")
+      print(r.status_code, r.headers["Location"])
+      print(c.get("/").get_data(as_text=True))   # messages shown…
+      print(c.get("/").get_data(as_text=True))   # …and gone on the next request
+      r = c.post("/save", follow_redirects=True)  # or let the test client follow the redirect
+      print(r.status_code, r.get_data(as_text=True), [h.request.path for h in r.history])
+      ```
+
+      ```warning
+      `flash` needs `SECRET_KEY` — without it Flask raises *"The session is unavailable because no secret key was
+      set"*. Hard-coding it is fine for a demo; Module 10 shows how to load it from the environment.
+      ```
+
+      ## When **not** to redirect
+
+      | Outcome of the POST | Answer |
+      |---|---|
+      | success | **redirect** (PRG) + flash |
+      | validation errors | **re-render** the form (400) with errors and values — a redirect would lose them |
+
+      ```check
+      Q: After a successful POST, why redirect instead of rendering a "Thank you" page directly?
+      - Redirects are faster
+      * So refreshing the page repeats a harmless GET instead of resubmitting the POST
+      - Templates can't be rendered after a POST
+      - Flash messages only work on GET requests
+      > That's the Post/Redirect/Get pattern.
+      ```
+
+      ```flashcards
+      PRG :: Post/Redirect/Get: redirect after a successful POST
+      flash(msg, category) :: Store a one-time message in the session
+      get_flashed_messages(with_categories=true) :: Read (and clear) flashed messages
+      SECRET_KEY :: Needed to sign the session that flash uses
+      follow_redirects=True :: Test client follows the Location for you
+      ```
+
+    quiz:
+      - q: "What problem does Post/Redirect/Get solve?"
+        options: ["Slow pages", "Duplicate submissions when the user refreshes after a POST", "XSS", "Missing CSS"]
+        answer: 1
+        explain: "Refreshing a redirected GET is harmless."
+      - q: "Where are flash messages stored between requests?"
+        options: ["In a global list", "In the signed session cookie", "In the URL", "In request.args"]
+        answer: 1
+        explain: "flash() stores messages in the session."
+      - q: "What happens to a flashed message after it's read with get_flashed_messages?"
+        options: ["It stays forever", "It's removed from the session", "It's emailed", "It's moved to the database"]
+        answer: 1
+        explain: "Flashes are one-time."
+      - q: "What's required for flash() to work?"
+        options: ["A database", "app.config['SECRET_KEY']", "Flask-Login", "A message broker"]
+        answer: 1
+        explain: "The session must be signed with a secret key."
+      - q: "After a POST with validation errors you should…"
+        options: ["Redirect to the form", "Re-render the form with errors and values (400)", "Return 500", "Flash and redirect"]
+        answer: 1
+        explain: "A redirect would lose the submitted values and errors."
+      - q: "How do you get categories with flashed messages?"
+        options: ["get_flashed_messages(with_categories=true)", "flash.categories()", "session['categories']", "get_flashed_messages(category='all')"]
+        answer: 0
+        explain: "with_categories=true returns (category, message) pairs."
+      - q: "Which status codes are typical for the redirect in PRG?"
+        options: ["200 or 201", "302 or 303", "404", "500"]
+        answer: 1
+        explain: "303 See Other is the textbook choice; 302 is commonly used."
+      - q: "How does the test client follow a redirect automatically?"
+        options: ["client.get(url, redirect=True)", "client.post(url, follow_redirects=True)", "client.follow()", "It always does"]
+        answer: 1
+        explain: "Pass follow_redirects=True; response.history lists the hops."
+      - q: "What's the default category of `flash('Hi')`?"
+        options: ["'info'", "'message'", "'success'", "None"]
+        answer: 1
+        explain: "The default category is 'message'."
+      - q: "Which template construct limits a variable's scope to a block, as used with flashed messages?"
+        options: ["{% with %}", "{% scope %}", "{% let %}", "{% block %}"]
+        answer: 0
+        explain: "{% with messages = ... %} ... {% endwith %}."
+
+  - slug: wtforms-csrf
+    title: WTForms, Flask-WTF & CSRF
+    summary: Declarative forms, validators, rendering — and cross-site request forgery.
+    minutes: 20
+    content: |
+      # WTForms, Flask-WTF & CSRF 🧾
+
+      Writing validators by hand teaches you how it works. For real apps, **WTForms** gives you declarative forms with
+      fields, validators, type conversion and rendering; **Flask-WTF** integrates it with Flask and adds **CSRF**
+      protection.
+
+      ```bash
+      pip install flask-wtf     # also installs WTForms
+      ```
+
+      ## A form class
+
+      ```python
+      from flask_wtf import FlaskForm
+      from wtforms import IntegerField, SelectField, StringField, ValidationError
+      from wtforms.validators import DataRequired, Email, Length, NumberRange
+
+      class RegistrationForm(FlaskForm):
+          name = StringField("Name", validators=[DataRequired(), Length(min=2, max=50)])
+          email = StringField("Email", validators=[DataRequired(), Email()])
+          age = IntegerField("Age", validators=[NumberRange(min=16, max=120)])
+          ticket = SelectField("Ticket", choices=[("standard", "Standard"), ("vip", "VIP"), ("student", "Student")])
+
+          def validate_ticket(self, field):          # validate_<field>: a custom, cross-field rule
+              if field.data == "student" and (self.age.data or 0) >= 26:
+                  raise ValidationError("Student tickets are for under-26s")
+      ```
+
+      ## In the view
+
+      ```python
+      @app.route("/register", methods=["GET", "POST"])
+      def register():
+          form = RegistrationForm()                 # reads request.form automatically
+          if form.validate_on_submit():             # POST *and* valid (incl. CSRF)?
+              save(form.data)
+              flash("Registered!")
+              return redirect(url_for("attendees"))
+          return render_template("register.html", form=form), 400 if form.errors else 200
+      ```
+
+      ## In the template
+
+      ```html
+      <form method="post">
+        {{ form.hidden_tag() }}                   {# the CSRF token #}
+        {{ form.name.label }} {{ form.name(size=30) }}
+        {% for error in form.name.errors %}<p class="error">{{ error }}</p>{% endfor %}
+        ...
+      </form>
+      ```
+
+      ## Try WTForms on its own
+
+      `wtforms.Form` (without Flask-WTF) is handy for seeing how validation works — it has no CSRF and takes the data
+      explicitly:
+
+      ```python-run
+      from werkzeug.datastructures import MultiDict
+      from wtforms import Form, IntegerField, SelectField, StringField, ValidationError
+      from wtforms.validators import DataRequired, Email, Length, NumberRange
+
+      class RegistrationForm(Form):
+          name = StringField("Name", validators=[DataRequired(), Length(min=2, max=50)])
+          email = StringField("Email", validators=[DataRequired(), Email()])
+          age = IntegerField("Age", validators=[NumberRange(min=16, max=120)])
+          ticket = SelectField("Ticket", choices=[("standard", "Standard"), ("vip", "VIP"), ("student", "Student")])
+
+          def validate_ticket(self, field):
+              if field.data == "student" and (self.age.data or 0) >= 26:
+                  raise ValidationError("Student tickets are for under-26s")
+
+      good = RegistrationForm(MultiDict({"name": "Ada", "email": "ada@example.com", "age": "21", "ticket": "student"}))
+      print(good.validate(), good.data)
+
+      bad = RegistrationForm(MultiDict({"name": "A", "email": "nope", "age": "40", "ticket": "student"}))
+      print(bad.validate())
+      for field, errors in bad.errors.items():
+          print(f"  {field}: {errors}")
+      print(bad.name(class_="input"))     # fields render themselves as HTML
+      ```
+
+      ## CSRF — cross-site request forgery
+
+      ```definition
+      **CSRF**: a malicious site makes *your logged-in browser* submit a form to another site (say, your bank). The
+      browser attaches your cookies, so the bank thinks *you* did it. A **CSRF token** — a secret random value placed
+      in each form and checked on submit — stops this: the attacker's page can't read it.
+      ```
+
+      ```steps
+      ## Render
+      Flask-WTF generates a token tied to the user's session and puts it in a hidden input (`form.hidden_tag()` or
+      `{{ csrf_token() }}`).
+      ## Submit
+      The browser sends the token with the form.
+      ## Check
+      `validate_on_submit()` compares it with the session; a missing or wrong token fails validation (or `CSRFProtect`
+      answers **400**).
+      ## The attacker
+      Their page can make your browser POST, but it can't read your page to learn the token (same-origin policy).
+      ```
+
+      ```tip
+      Protect every form app-wide with `CSRFProtect(app)` — it also covers forms you build by hand. In tests, set
+      `app.config["WTF_CSRF_ENABLED"] = False` so the test client doesn't need tokens. JSON APIs that use tokens in
+      headers (not cookies) for auth aren't exposed to CSRF in the same way.
+      ```
+
+      ```interview
+      "Is a POST-only endpoint safe from CSRF?" — No. An attacker's page can auto-submit a hidden POST form. You need
+      a CSRF token (or SameSite cookies plus checks) for cookie-authenticated, state-changing requests.
+      ```
+
+      ```flashcards
+      FlaskForm :: A WTForms form wired to Flask (request data + CSRF)
+      validate_on_submit() :: True when the request is a POST and every validator passes
+      validate_<field>(self, field) :: A custom validator method on a form
+      form.hidden_tag() :: Renders hidden fields, including the CSRF token
+      CSRF :: Tricking a logged-in browser into submitting a request
+      CSRFProtect(app) :: Enforce CSRF tokens on every form app-wide
+      WTF_CSRF_ENABLED=False :: Disable CSRF checks (tests only!)
+      ```
+
+    quiz:
+      - q: "What does `form.validate_on_submit()` check?"
+        options: ["Only that the request is a GET", "That it's a POST (or PUT/PATCH/DELETE) and all validators — including CSRF — pass", "Only the CSRF token", "That the form has a submit button"]
+        answer: 1
+        explain: "It combines the submission check with validation."
+      - q: "Which validator enforces a string length?"
+        options: ["Size", "Length", "Range", "Chars"]
+        answer: 1
+        explain: "wtforms.validators.Length(min, max)."
+      - q: "How do you add a custom validator for the field `ticket`?"
+        options: ["A method validate_ticket(self, field) on the form", "@app.validator('ticket')", "A Jinja filter", "Override __init__"]
+        answer: 0
+        explain: "WTForms calls validate_<fieldname> automatically."
+      - q: "What is CSRF?"
+        options: ["Injecting scripts into a page", "Making a victim's browser send an unwanted, authenticated request to another site", "Guessing passwords", "Reading cookies over HTTP"]
+        answer: 1
+        explain: "Cross-site request forgery abuses the browser's automatic cookies."
+      - q: "Why can't the attacker just copy the CSRF token?"
+        options: ["It's encrypted with RSA", "Their page can't read your site's pages (same-origin policy)", "Tokens are only sent over email", "Browsers delete it"]
+        answer: 1
+        explain: "The token lives in pages only your origin can read."
+      - q: "What renders the CSRF token inside a FlaskForm template?"
+        options: ["{{ form.csrf }}", "{{ form.hidden_tag() }}", "{{ csrf() }}", "{% csrf %}"]
+        answer: 1
+        explain: "hidden_tag() renders hidden fields including csrf_token (or use {{ csrf_token() }})."
+      - q: "How do you protect every form, including hand-written ones?"
+        options: ["CSRFProtect(app)", "app.csrf = True", "@csrf on each view", "SESSION_COOKIE_SECURE"]
+        answer: 0
+        explain: "Flask-WTF's CSRFProtect extension."
+      - q: "What do tests commonly set to avoid needing CSRF tokens?"
+        options: ["SECRET_KEY = None", "WTF_CSRF_ENABLED = False", "TESTING = False", "DEBUG = True"]
+        answer: 1
+        explain: "Only ever in the testing configuration."
+      - q: "What does `IntegerField` do with the input '42'?"
+        options: ["Keeps it as '42'", "Converts it to the int 42", "Rejects it", "Converts it to 42.0"]
+        answer: 1
+        explain: "Fields convert data to Python types."
+      - q: "`form.errors` after a failed validation is…"
+        options: ["A list of strings", "A dict mapping field names to lists of messages", "An exception", "Always empty"]
+        answer: 1
+        explain: "e.g. {'email': ['Invalid email address.']}."
+
+  - slug: file-uploads
+    title: File Uploads
+    summary: multipart forms, request.files, secure_filename, allowed types and size limits.
+    minutes: 18
+    content: |
+      # File uploads 📎
+
+      ```html
+      <form method="post" enctype="multipart/form-data">
+        <input type="file" name="photo" accept="image/png,image/jpeg">
+        <button>Upload</button>
+      </form>
+      ```
+
+      ```warning
+      Without `enctype="multipart/form-data"` the browser sends only the **file name**, not the file. It's the #1
+      "why is request.files empty?" bug.
+      ```
+
+      ## `request.files` and `FileStorage`
+
+      Each uploaded file is a `FileStorage`: `.filename` (as the *client* named it), `.mimetype`, `.stream`, and
+      `.save(path)`.
+
+      ```python
+      import os
+      from flask import request
+      from werkzeug.utils import secure_filename
+
+      ALLOWED = {"png", "jpg", "jpeg"}
+      app.config["MAX_CONTENT_LENGTH"] = 1 * 1024 * 1024      # 1 MB → bigger requests get 413
+
+      @app.post("/avatar")
+      def upload_avatar():
+          file = request.files.get("photo")
+          if file is None or file.filename == "":
+              return {"error": "No file uploaded"}, 400
+          ext = file.filename.rsplit(".", 1)[-1].lower() if "." in file.filename else ""
+          if ext not in ALLOWED:
+              return {"error": "Only PNG and JPEG images are allowed"}, 400
+          name = secure_filename(file.filename)
+          os.makedirs("uploads", exist_ok=True)
+          file.save(os.path.join("uploads", name))
+          return {"saved": name}, 201
+      ```
+
+      ## Never trust the file name
+
+      ```python-run
+      from werkzeug.utils import secure_filename
+
+      for name in ["holiday photo.png", "../../etc/passwd", "C:\\Windows\\evil.exe", "résumé (final).pdf", "..png"]:
+          print(f"{name!r:28} → {secure_filename(name)!r}")
+      ```
+
+      ```definition
+      **Path traversal**: a file name like `../../app.py` makes `save()` write *outside* your upload folder —
+      overwriting your code or config. `secure_filename` removes path separators and other dangerous characters. Even
+      better: **choose the stored name yourself** (an id or a UUID) and keep only a validated extension.
+      ```
+
+      ## Size limits
+
+      Setting `MAX_CONTENT_LENGTH` makes Werkzeug refuse larger request bodies with **413 Request Entity Too Large**
+      the moment you touch `request.files`/`request.form` — before a huge upload fills your memory or disk.
+
+      ```python-run
+      import io
+      from flask import Flask, request
+
+      app = Flask(__name__)
+      app.config["MAX_CONTENT_LENGTH"] = 1024           # 1 KB for the demo
+
+      @app.post("/upload")
+      def upload():
+          f = request.files.get("doc")
+          if f is None or f.filename == "":
+              return {"error": "No file uploaded"}, 400
+          data = f.read()
+          return {"name": f.filename, "bytes": len(data), "type": f.mimetype}, 201
+
+      c = app.test_client()
+      print(c.post("/upload", data={"doc": (io.BytesIO(b"hello"), "hi.txt")}).get_json())
+      print(c.post("/upload", data={}).status_code)
+      big = c.post("/upload", data={"doc": (io.BytesIO(b"x" * 5000), "big.txt")})
+      print(big.status_code)
+      ```
+
+      | Check | Why |
+      |---|---|
+      | file present and named | `request.files.get(...)` may be `None` or have `filename == ""` |
+      | extension in an allow-list | stops `.html`/`.exe`/`.php` uploads (allow-list, never a block-list) |
+      | `MAX_CONTENT_LENGTH` | protects memory and disk |
+      | `secure_filename` or your own name | stops path traversal |
+      | store outside `static/` or serve with `send_from_directory` | uploaded HTML can't run as your site |
+
+      ```tip
+      Serve uploads back with `send_from_directory(UPLOAD_FOLDER, name)` — it refuses paths that escape the folder.
+      ```
+
+      ```check
+      Q: request.files is empty although the user picked a file. What's the most likely cause?
+      - The file is too big
+      * The form is missing enctype="multipart/form-data"
+      - SECRET_KEY isn't set
+      - The input has no id attribute
+      > Without multipart encoding only the file name is sent.
+      ```
+
+      ```flashcards
+      enctype="multipart/form-data" :: Required for forms that upload files
+      request.files["x"] :: A FileStorage: filename, mimetype, stream, save()
+      secure_filename(name) :: Strips path separators and unsafe characters
+      MAX_CONTENT_LENGTH :: Larger requests get 413 Request Entity Too Large
+      Allow-list extensions :: Accept only the types you expect
+      send_from_directory :: Serve a file from a folder safely
+      ```
+
+    quiz:
+      - q: "Which form attribute is required to upload files?"
+        options: ["method=get", "enctype=multipart/form-data", "accept=*", "action=/upload"]
+        answer: 1
+        explain: "Files are only sent with multipart encoding."
+      - q: "Where do uploaded files appear in Flask?"
+        options: ["request.form", "request.files", "request.data", "request.args"]
+        answer: 1
+        explain: "request.files maps field names to FileStorage objects."
+      - q: "What does `secure_filename('../../etc/passwd')` return?"
+        options: ["'../../etc/passwd'", "'etc_passwd'", "''", "An exception"]
+        answer: 1
+        explain: "Path separators are removed and parts joined with underscores."
+      - q: "What does Flask answer when a request exceeds MAX_CONTENT_LENGTH?"
+        options: ["400", "404", "413 Request Entity Too Large", "500"]
+        answer: 2
+        explain: "Werkzeug raises RequestEntityTooLarge → 413."
+      - q: "Why use an allow-list of extensions rather than a block-list?"
+        options: ["It's shorter", "You can't foresee every dangerous type; allow only what you expect", "Browsers require it", "Block-lists are deprecated"]
+        answer: 1
+        explain: "Allow-lists fail safe."
+      - q: "A user picks no file and submits. What's typically in request.files['photo'].filename?"
+        options: ["None", "'' (an empty string)", "'blank'", "The form is rejected by the browser"]
+        answer: 1
+        explain: "Browsers send an empty part with an empty file name."
+      - q: "What is path traversal?"
+        options: ["Following redirects", "Using ../ in a name to write or read outside the intended folder", "Listing a directory", "A routing feature"]
+        answer: 1
+        explain: "secure_filename and choosing your own names prevent it."
+      - q: "Which is the safest way to name stored uploads?"
+        options: ["Keep the client's file name", "Generate your own name (id/UUID) plus a validated extension", "Use the user's email", "Base64 of the content"]
+        answer: 1
+        explain: "You control the name completely."
+      - q: "How do you send a file in a test client POST?"
+        options: ["data={'f': (io.BytesIO(b'..'), 'a.txt')}", "json={'f': '...'}", "files=...", "upload=..."]
+        answer: 0
+        explain: "Flask's test client takes (stream, filename) tuples in data."
+      - q: "Which helper serves a stored upload without allowing ../ escapes?"
+        options: ["send_file(path) with string concatenation", "send_from_directory(folder, name)", "redirect('/uploads/' + name)", "render_template(name)"]
+        answer: 1
+        explain: "send_from_directory validates the path stays inside the folder."
+
+project:
+  title: Event Registration
+  summary: Build a registration flow — a validated form that re-renders with errors, Post/Redirect/Get with a flash message, an attendee list and a safe photo upload.
+  deliverable: Submit the folder — `main.py`, `validators.py` and `templates/` — from the editor, or upload it as a `.zip`.
+  entrypoint: main.py
+  pass_mark: 70
+  starter: |
+    # The entry point: the grader imports this module and uses the Flask object called `app`.
+    #   validators.py  validate_registration(form) -> (clean, errors) — pure, no Flask
+    #   templates/     base.html (flash messages), register.html, attendees.html
+    # Try it: flask --app main run --debug   then open http://127.0.0.1:5000/register
+
+    import os
+
+    from flask import Flask, flash, redirect, render_template, request, url_for
+    from werkzeug.utils import secure_filename
+
+    from validators import validate_registration
+
+    ATTENDEES = []          # [{"id": 1, "name": ..., "email": ..., "age": ..., "ticket": ..., "photo": None}]
+
+    # TODO: app = Flask(__name__), SECRET_KEY, MAX_CONTENT_LENGTH, and the routes in the brief
+  starter_files:
+    validators.py: |
+      """Validation for the registration form — plain Python, no Flask, so it is easy to test."""
+
+      import re
+
+      EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[a-zA-Z]{2,}$")
+      TICKETS = {"standard", "vip", "student"}
+
+
+      def validate_registration(form):
+          """form: a dict-like of raw strings (request.form). Returns (clean, errors) — see the brief."""
+          raise NotImplementedError
+    templates/base.html: |
+      <!doctype html>
+      <html lang="en">
+      <head><meta charset="utf-8"><title>{% block title %}DevConf 2026{% endblock %}</title></head>
+      <body>
+        {# TODO: show flashed messages here #}
+        <main>{% block content %}{% endblock %}</main>
+      </body>
+      </html>
+  brief: |
+    ## 🎟️ The mission
+
+    **DevConf 2026** needs an online registration form. Attendees fill in their details, see helpful errors if
+    something's wrong, land on the attendee list with a thank-you message, and can upload a profile photo.
+
+    ## ✅ Requirements
+
+    ### 1. `validators.py` → `validate_registration(form)`
+    `form` is a dict-like of raw strings (`request.form`, or a plain `dict` in the tests). Return a tuple
+    **`(clean, errors)`**: `errors` maps field name → message (empty when valid); `clean` holds the normalised values.
+
+    | Field | Rule (after stripping spaces) | Normalised | Error message |
+    |---|---|---|---|
+    | `name` | 2–50 characters | stripped | `Name must be 2 to 50 characters` |
+    | `email` | matches `EMAIL` (given) | stripped, **lower-cased** | `Enter a valid email address` |
+    | `age` | digits only, 16–120 | `int` | `Age must be a whole number from 16 to 120` |
+    | `ticket` | one of `standard`, `vip`, `student` | stripped | `Choose a valid ticket` |
+    | `ticket` (cross-field) | `student` only when age < 26 (check only if age and ticket are valid) | | `Student tickets are for under-26s` |
+
+    Missing fields count as empty. Example:
+    ```python
+    validate_registration({"name": " Ada Lovelace ", "email": "ADA@Example.com", "age": "36", "ticket": "vip"})
+    # → ({"name": "Ada Lovelace", "email": "ada@example.com", "age": 36, "ticket": "vip"}, {})
+    validate_registration({"name": "A", "email": "x", "age": "12", "ticket": "gold"})[1]
+    # → {"name": "Name must be 2 to 50 characters", "email": "Enter a valid email address",
+    #    "age": "Age must be a whole number from 16 to 120", "ticket": "Choose a valid ticket"}
+    ```
+
+    ### 2. `GET /register`
+    Renders `register.html` (extends `base.html`): a `<form method="post">` with inputs named `name`, `email`, `age`
+    and a `<select name="ticket">` with the three tickets.
+
+    ### 3. `POST /register`
+    - Validate with `validate_registration(request.form)`. If the (clean) email is already registered, add the error
+      `email`: `This email is already registered`.
+    - **Errors** → re-render the form with status **400**, every error message shown, and the submitted values kept
+      (`value="..."` on the inputs).
+    - **Success** → append `{"id": n, **clean, "photo": None}` to `ATTENDEES` (ids 1, 2, 3…), `flash` the message
+      **`Thanks <name>, you are registered!`** and **redirect (302)** to `/attendees` (Post/Redirect/Get).
+
+    ### 4. `GET /attendees`
+    Renders `attendees.html`: the flashed messages (put them in `base.html` so every page shows them) and every
+    attendee as `<li>Name (ticket)</li>`, e.g. `<li>Ada Lovelace (vip)</li>`.
+
+    ### 5. `GET /api/attendees`
+    JSON list of attendees: `id`, `name`, `email`, `age`, `ticket`, `photo`.
+
+    ### 6. `POST /attendees/<int:attendee_id>/photo` — upload
+    Multipart field **`photo`**.
+    | Case | Response |
+    |---|---|
+    | unknown attendee | **404** `{"error": "Attendee not found"}` |
+    | no file / empty file name | **400** `{"error": "No file uploaded"}` |
+    | extension not `png`, `jpg` or `jpeg` (case-insensitive) | **400** `{"error": "Only PNG and JPEG images are allowed"}` |
+    | request bigger than **1 MB** (`MAX_CONTENT_LENGTH = 1024 * 1024`) | **413** (automatic) |
+    | success | save as `uploads/<id>.<ext>` (lower-case ext; create the folder), set the attendee's `photo` to that file name, **201** `{"photo": "1.png"}` |
+
+    Use `secure_filename` on the client's file name before you look at its extension.
+
+    ## 🏁 How you are graded
+    HTTP checks submit the form like a browser (form-encoded and multipart bodies, cookies kept between requests, in
+    rubric order); a hidden unit test calls `validate_registration`. You pass with **70/100**.
+
+    ## 🗂️ Project layout
+    | File | What goes in it |
+    |---|---|
+    | `main.py` | the app, config and routes |
+    | `validators.py` | `validate_registration` |
+    | `templates/base.html` | layout + flashed messages |
+    | `templates/register.html`, `templates/attendees.html` | the pages |
+  criteria:
+    - id: validator
+      title: "validate_registration cleans input and reports every error (hidden tests)"
+      type: unit
+      category: Validation
+      points: 20
+      tests: |
+        from validators import validate_registration
+
+        def test_valid_is_normalised():
+            clean, errors = validate_registration({"name": " Ada Lovelace ", "email": " ADA@Example.com ", "age": " 36 ", "ticket": "vip"})
+            assert errors == {}
+            assert clean == {"name": "Ada Lovelace", "email": "ada@example.com", "age": 36, "ticket": "vip"}
+
+        def test_every_error_at_once():
+            _, errors = validate_registration({"name": "A", "email": "x@", "age": "12", "ticket": "gold"})
+            assert errors == {
+                "name": "Name must be 2 to 50 characters",
+                "email": "Enter a valid email address",
+                "age": "Age must be a whole number from 16 to 120",
+                "ticket": "Choose a valid ticket",
+            }
+
+        def test_missing_fields_count_as_empty():
+            _, errors = validate_registration({})
+            assert set(errors) == {"name", "email", "age", "ticket"}
+
+        def test_age_bounds_and_digits():
+            base = {"name": "Bo", "email": "bo@example.org", "ticket": "standard"}
+            assert validate_registration({**base, "age": "16"})[1] == {}
+            assert validate_registration({**base, "age": "120"})[1] == {}
+            for bad in ["15", "121", "-20", "2.5", "abc", ""]:
+                assert "age" in validate_registration({**base, "age": bad})[1], bad
+
+        def test_name_length():
+            base = {"email": "bo@example.org", "age": "30", "ticket": "standard"}
+            assert validate_registration({**base, "name": "x" * 50})[1] == {}
+            assert validate_registration({**base, "name": "x" * 51})[1] == {"name": "Name must be 2 to 50 characters"}
+
+        def test_student_rule():
+            base = {"name": "Sam", "email": "sam@example.net", "ticket": "student"}
+            assert validate_registration({**base, "age": "25"})[1] == {}
+            assert validate_registration({**base, "age": "26"})[1] == {"ticket": "Student tickets are for under-26s"}
+            assert validate_registration({**base, "age": "abc"})[1] == {"age": "Age must be a whole number from 16 to 120"}
+    - id: form-page
+      title: "GET /register renders the form"
+      type: http
+      category: Forms
+      points: 10
+      steps:
+        - path: /register
+          expect: {status: 200, contains: 'method="post"'}
+        - path: /register
+          expect: {status: 200, contains: 'name="email"'}
+        - path: /register
+          expect: {status: 200, contains: 'name="age"'}
+        - path: /register
+          expect: {status: 200, contains: '<select name="ticket"'}
+        - path: /register
+          expect: {status: 200, contains: 'value="student"'}
+    - id: invalid
+      title: "Invalid POST → 400, errors shown, values kept"
+      type: http
+      category: Validation
+      points: 15
+      steps:
+        - method: POST
+          path: /register
+          data: {name: A, email: nope, age: "12", ticket: vip}
+          expect: {status: 400, contains: Name must be 2 to 50 characters}
+        - method: POST
+          path: /register
+          data: {name: A, email: nope, age: "12", ticket: vip}
+          expect: {status: 400, contains: Enter a valid email address}
+        - method: POST
+          path: /register
+          data: {name: Grace Hopper, email: grace@example.com, age: "40", ticket: student}
+          expect: {status: 400, contains: Student tickets are for under-26s}
+        - method: POST
+          path: /register
+          data: {name: Grace Hopper, email: grace@example.com, age: "40", ticket: student}
+          expect: {status: 400, contains: 'value="Grace Hopper"'}
+        - path: /api/attendees
+          expect: {status: 200, type: list, len: 0}
+    - id: prg
+      title: "Valid POST → 302 to /attendees with a flash message"
+      type: http
+      category: Post/Redirect/Get
+      points: 15
+      steps:
+        - method: POST
+          path: /register
+          data: {name: " Ada Lovelace ", email: ADA@Example.com, age: "36", ticket: vip}
+          follow_redirects: false
+          expect: {status: [302, 303], header_equals: {location: /attendees}}
+        - path: /attendees
+          expect: {status: 200, contains: "Thanks Ada Lovelace, you are registered!"}
+        - method: POST
+          path: /register
+          data: {name: Alan Turing, email: alan@example.com, age: "22", ticket: student}
+          expect: {status: 200, contains: "Thanks Alan Turing, you are registered!"}
+    - id: attendees
+      title: "Attendees page and JSON list"
+      type: http
+      category: Pages
+      points: 10
+      steps:
+        - path: /attendees
+          expect: {status: 200, contains: "<li>Ada Lovelace (vip)</li>"}
+        - path: /attendees
+          expect: {status: 200, contains: "<li>Alan Turing (student)</li>"}
+        - path: /api/attendees
+          expect: {status: 200, len: 2, paths: {"0.id": 1, "0.email": ada@example.com, "0.age": 36, "0.photo": null, "1.id": 2}}
+    - id: duplicate
+      title: "A registered email is rejected"
+      type: http
+      category: Validation
+      points: 10
+      steps:
+        - method: POST
+          path: /register
+          data: {name: Ada Again, email: " ada@EXAMPLE.com", age: "37", ticket: standard}
+          expect: {status: 400, contains: This email is already registered}
+        - path: /api/attendees
+          expect: {status: 200, len: 2}
+    - id: upload
+      title: "Photo upload: 201, 400s, 404 and 413"
+      type: http
+      category: Uploads
+      points: 15
+      steps:
+        - method: POST
+          path: /attendees/1/photo
+          files: {photo: {filename: "My Photo.PNG", content: "fake image bytes", content_type: image/png}}
+          expect: {status: 201, json: {photo: 1.png}}
+        - path: /api/attendees
+          expect: {status: 200, paths: {"0.photo": 1.png}}
+        - method: POST
+          path: /attendees/2/photo
+          files: {photo: {filename: notes.txt, content: hello, content_type: text/plain}}
+          expect: {status: 400, json: {error: Only PNG and JPEG images are allowed}}
+        - method: POST
+          path: /attendees/2/photo
+          files: {other: {filename: a.png, content: x, content_type: image/png}}
+          expect: {status: 400, json: {error: No file uploaded}}
+        - method: POST
+          path: /attendees/99/photo
+          files: {photo: {filename: a.png, content: x, content_type: image/png}}
+          expect: {status: 404, json: {error: Attendee not found}}
+        - method: POST
+          path: /attendees/2/photo
+          files: {photo: {filename: huge.jpg, content: "0123456789", repeat: 120000, content_type: image/jpeg}}
+          expect: {status: 413}
+    - id: safety
+      title: "Uses secure_filename, MAX_CONTENT_LENGTH and flash"
+      type: static
+      category: Security
+      points: 5
+      patterns: ['secure_filename\s*\(', 'MAX_CONTENT_LENGTH', 'flash\s*\(']

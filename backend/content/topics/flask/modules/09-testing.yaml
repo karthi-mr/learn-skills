@@ -1,0 +1,798 @@
+slug: testing
+title: Testing Flask Apps with pytest
+subtitle: Fixtures, the test client and tests that actually catch bugs
+icon: bug
+color: "#22c55e"
+description: >
+  Write the tests that let you change code without fear: pytest basics, the application factory with a test
+  configuration, app/client fixtures in conftest.py, testing sessions, logins and JSON APIs, faking slow or external
+  things with monkeypatch, and measuring how good a suite is with coverage and planted bugs.
+outcomes:
+  - Write pytest tests with plain assert, fixtures and parametrize
+  - Build app and client fixtures from create_app with a test configuration
+  - Test JSON APIs, sessions and logins with the Flask test client
+  - Replace external dependencies with monkeypatch
+  - Judge a test suite by the bugs it catches, not only its coverage
+
+sections:
+  - slug: pytest-basics
+    title: pytest Basics
+    summary: Test discovery, plain assert, fixtures, parametrize and pytest.raises.
+    minutes: 18
+    content: |
+      # pytest basics 🧪
+
+      pytest finds files named `test_*.py`, runs every function named `test_*` and reports which ones raised.
+      There's no special assertion API — just `assert`, and pytest shows the values when it fails.
+
+      ```python
+      # tests/test_pricing.py
+      from app.pricing import apply_discount
+
+      def test_ten_percent_off():
+          assert apply_discount(50.0, 10) == 45.0
+      ```
+
+      ```bash
+      pytest            # run everything
+      pytest -q         # quieter
+      pytest -k cart    # only tests whose name contains "cart"
+      pytest -x         # stop at the first failure
+      ```
+
+      ## Fixtures
+
+      ```definition
+      A **fixture** is a function decorated with `@pytest.fixture` that prepares something a test needs. A test asks
+      for it by **naming it as a parameter**; pytest calls the fixture and passes the result in. Code after `yield`
+      runs as clean-up once the test finishes.
+      ```
+
+      ```python
+      import pytest
+
+      @pytest.fixture
+      def cart():
+          return {"items": [], "code": None}       # a fresh cart for every test
+
+      def test_empty_cart_total(cart):
+          assert cart["items"] == []
+      ```
+
+      Fixtures in **`tests/conftest.py`** are available to every test file in that folder, without imports.
+
+      ## Parametrize & expected exceptions
+
+      ```python-run
+      import pytest
+
+      def apply_discount(price, percent):
+          if not 0 <= percent <= 100:
+              raise ValueError("percent must be 0–100")
+          return round(price * (100 - percent) / 100, 2)
+
+      # @pytest.mark.parametrize runs one test per row:
+      CASES = [(50.0, 10, 45.0), (19.99, 0, 19.99), (80.0, 50, 40.0), (10.0, 100, 0.0)]
+
+      @pytest.mark.parametrize("price, percent, expected", CASES)
+      def test_apply_discount(price, percent, expected):
+          assert apply_discount(price, percent) == expected
+
+      def test_rejects_bad_percent():
+          with pytest.raises(ValueError, match="0–100"):
+              apply_discount(10, 120)
+
+      # What pytest does for you, by hand:
+      for row in CASES:
+          test_apply_discount(*row)
+          print("passed", row)
+      test_rejects_bad_percent()
+      print("passed pytest.raises")
+      ```
+
+      ```tip
+      Test **behaviour at the edges**: 0, 1, the maximum, one past the maximum, empty input, unknown ids. Bugs live
+      at the boundaries.
+      ```
+
+      ```check
+      Q: How does a test get the value of a fixture called `client`?
+      - It imports it from conftest.py
+      * It names `client` as a parameter; pytest injects it
+      - It calls client()
+      - Through a global variable
+      > pytest matches parameter names to fixtures — no import needed for conftest fixtures.
+      ```
+
+      ```flashcards
+      test_*.py / test_* :: How pytest discovers tests
+      @pytest.fixture :: Prepares something tests ask for by parameter name
+      yield in a fixture :: Code after it is clean-up
+      conftest.py :: Fixtures shared by every test in the folder
+      @pytest.mark.parametrize :: One test, many input rows
+      pytest.raises(Err, match=...) :: Assert that code raises
+      ```
+
+    quiz:
+      - q: "Which function does pytest collect as a test?"
+        options: ["check_total()", "test_total()", "TotalTest()", "total_test()"]
+        answer: 1
+        explain: "Functions named test_* in files named test_*.py."
+      - q: "How do you write an assertion in pytest?"
+        options: ["self.assertEqual", "A plain assert statement", "pytest.equal()", "expect().toBe()"]
+        answer: 1
+        explain: "pytest rewrites asserts to show values on failure."
+      - q: "Where do you put fixtures shared by many test files?"
+        options: ["setup.py", "tests/conftest.py", "__init__.py", "pytest.ini"]
+        answer: 1
+        explain: "conftest.py fixtures need no import."
+      - q: "What runs after `yield` in a fixture?"
+        options: ["Nothing", "Clean-up, after the test finishes", "The test itself", "The next fixture"]
+        answer: 1
+        explain: "Setup before yield, teardown after."
+      - q: "What does `@pytest.mark.parametrize` do?"
+        options: ["Runs tests in parallel", "Runs one test function once per parameter row", "Skips tests", "Adds fixtures"]
+        answer: 1
+        explain: "Each row is its own test."
+      - q: "How do you assert that code raises ValueError?"
+        options: ["assert raises(ValueError)", "with pytest.raises(ValueError):", "try/except and pass", "assert ValueError"]
+        answer: 1
+        explain: "Optionally with match= on the message."
+      - q: "What does `pytest -x` do?"
+        options: ["Runs in debug mode", "Stops at the first failure", "Excludes slow tests", "Shows coverage"]
+        answer: 1
+        explain: "Handy when many tests fail for one reason."
+      - q: "By default, how often is a fixture created?"
+        options: ["Once per session", "Once per test that uses it", "Once per file", "Once ever"]
+        answer: 1
+        explain: "Function scope — every test gets a fresh one."
+      - q: "Why test boundary values?"
+        options: ["They're easier", "Off-by-one and edge bugs hide there", "pytest requires it", "For speed"]
+        answer: 1
+        explain: "0, max, max+1, empty…"
+      - q: "What does `pytest -k cart` run?"
+        options: ["Tests in cart.py only", "Tests whose names match 'cart'", "Nothing", "The cart fixture"]
+        answer: 1
+        explain: "-k filters by name expression."
+
+  - slug: test-client
+    title: The Test Client & Fixtures for Flask
+    summary: create_app with test config, app/client fixtures, and making requests in tests.
+    minutes: 20
+    content: |
+      # The test client & Flask fixtures 🧰
+
+      The application factory (Module 4) pays off here: every test gets a **brand-new app** with a **test
+      configuration**, so tests never share state and never touch real data.
+
+      ```python
+      # tests/conftest.py
+      import pytest
+      from app import create_app
+
+      @pytest.fixture
+      def app():
+          app = create_app({"TESTING": True, "SECRET_KEY": "test"})
+          yield app
+
+      @pytest.fixture
+      def client(app):
+          return app.test_client()
+      ```
+
+      ```python
+      # tests/test_products.py
+      def test_list_products(client):
+          response = client.get("/products")
+          assert response.status_code == 200
+          assert [p["name"] for p in response.get_json()] == ["Mug", "Tee", "Cap"]
+      ```
+
+      ## What `TESTING=True` changes
+
+      | Effect | Why it helps |
+      |---|---|
+      | exceptions **propagate** to the test | you see the real traceback instead of a 500 |
+      | extensions switch to test behaviour | e.g. Flask-WTF can disable CSRF with `WTF_CSRF_ENABLED=False`, Flask-Login with `LOGIN_DISABLED` |
+
+      ## The test client in action
+
+      ```python-run
+      from flask import Flask, abort, request, session
+
+      def create_app(test_config=None):
+          app = Flask(__name__)
+          app.config.update(SECRET_KEY="dev", PRODUCTS={1: {"id": 1, "name": "Mug", "price": 8.0}})
+          if test_config:
+              app.config.update(test_config)
+
+          @app.get("/products/<int:pid>")
+          def product(pid):
+              item = app.config["PRODUCTS"].get(pid)
+              if item is None:
+                  abort(404)
+              return item
+
+          @app.post("/cart")
+          def add():
+              session.setdefault("cart", []).append(request.get_json()["product_id"])
+              session.modified = True
+              return {"cart": session["cart"]}, 201
+
+          return app
+
+      app = create_app({"TESTING": True, "SECRET_KEY": "test"})
+      client = app.test_client()
+
+      r = client.get("/products/1")
+      print(r.status_code, r.get_json())              # JSON body
+      print(client.get("/products/99").status_code)   # 404
+      r = client.post("/cart", json={"product_id": 1})  # json= sets the body and Content-Type
+      print(r.status_code, r.get_json())
+      r = client.post("/cart", json={"product_id": 1})  # the client keeps cookies → same session
+      print(r.get_json())
+      with client.session_transaction() as sess:      # read (or set) the session directly
+          print("session cart:", sess["cart"])
+      print("fresh client, fresh session:", app.test_client().post("/cart", json={"product_id": 1}).get_json())
+      ```
+
+      | Test-client feature | Use |
+      |---|---|
+      | `client.get/post/put/patch/delete(url, json=…, data=…, headers=…)` | make requests |
+      | `response.status_code`, `.get_json()`, `.data`, `.text`, `.headers` | inspect the response |
+      | `follow_redirects=True` | follow a redirect and get the final page |
+      | `client.session_transaction()` | read or pre-set session values |
+      | `app.test_cli_runner()` | invoke `flask` CLI commands |
+      | `with app.app_context():` | call code that needs `current_app` / `db` directly |
+
+      ```warning
+      A module-level `app = Flask(__name__)` with module-level data (a global dict, a SQLite file) leaks state
+      between tests: one test's POST changes what the next test sees. A factory that builds fresh state per call
+      fixes this.
+      ```
+
+      ```check
+      Q: Two tests both POST to /cart with their own `client` fixture. Do they share a cart?
+      - Yes, the session is global
+      * No — each test gets a new app and a new client with its own cookies
+      - Only if SECRET_KEY matches
+      - Only in TESTING mode
+      > Function-scoped fixtures create fresh objects for every test.
+      ```
+
+      ```flashcards
+      create_app(test_config) :: A fresh app per test with test settings
+      app.test_client() :: Makes requests without a server; keeps cookies
+      client.post(url, json=...) :: Sends a JSON body
+      response.get_json() :: Parsed JSON body
+      client.session_transaction() :: Read/set the session in a test
+      app.test_cli_runner() :: Test flask CLI commands
+      ```
+
+    quiz:
+      - q: "Why does the factory pattern make testing easier?"
+        options: ["It's faster", "Each test can build a fresh app with test configuration", "It disables errors", "It's required by pytest"]
+        answer: 1
+        explain: "No shared state between tests."
+      - q: "What does `TESTING=True` do with unhandled exceptions?"
+        options: ["Hides them", "Propagates them to the test", "Turns them into 404s", "Logs them only"]
+        answer: 1
+        explain: "You see the real error."
+      - q: "How do you send a JSON body with the test client?"
+        options: ["data=json.dumps(x)", "json=x", "body=x", "payload=x"]
+        answer: 1
+        explain: "json= also sets Content-Type."
+      - q: "Does the test client keep cookies between requests?"
+        options: ["No", "Yes, so sessions work across requests", "Only with follow_redirects", "Only in debug"]
+        answer: 1
+        explain: "Like a browser."
+      - q: "How do you set a session value before a request in a test?"
+        options: ["session['x'] = 1 at module level", "with client.session_transaction() as sess: sess['x'] = 1", "app.session = {}", "Not possible"]
+        answer: 1
+        explain: "session_transaction opens the client's session."
+      - q: "Where should the `app` and `client` fixtures live?"
+        options: ["In every test file", "tests/conftest.py", "app/__init__.py", "setup.cfg"]
+        answer: 1
+        explain: "Shared by all tests."
+      - q: "What does the `client` fixture usually depend on?"
+        options: ["Nothing", "The app fixture", "The database URL", "The session"]
+        answer: 1
+        explain: "def client(app): return app.test_client()"
+      - q: "What's the problem with module-level data in tests?"
+        options: ["None", "State leaks from one test into the next", "It's slower", "pytest can't import it"]
+        answer: 1
+        explain: "Tests must be independent."
+      - q: "How do you follow a redirect in a test request?"
+        options: ["redirect=True", "follow_redirects=True", "allow_redirects=True", "It's automatic"]
+        answer: 1
+        explain: "Flask's test client argument."
+      - q: "How do you call code that needs `current_app` directly in a test?"
+        options: ["Just call it", "Inside `with app.app_context():`", "Use a request", "Not possible"]
+        answer: 1
+        explain: "Push an application context."
+
+  - slug: testing-patterns
+    title: Testing Logins, Errors & External Services
+    summary: Helper fixtures, auth flows, error paths and monkeypatch.
+    minutes: 20
+    content: |
+      # Testing logins, errors & external services 🔐
+
+      ## Fixtures that build on fixtures
+
+      ```python
+      @pytest.fixture
+      def logged_in(client):
+          r = client.post("/login", json={"username": "ada"})
+          assert r.status_code == 200
+          return client                              # same client → same cookie
+
+      @pytest.fixture
+      def add_to_cart(client):
+          def _add(product_id, quantity=1):
+              return client.post("/cart/items", json={"product_id": product_id, "quantity": quantity})
+          return _add                                # a "factory fixture": tests call it with arguments
+      ```
+
+      ## Test the unhappy paths too
+
+      For every endpoint, ask: *what if the caller isn't logged in? sends nothing? an unknown id? too much?* —
+      and assert the **status code and the body and the side effects**:
+
+      ```python
+      def test_checkout_requires_login(client, add_to_cart):
+          add_to_cart(1)
+          r = client.post("/checkout", json={})
+          assert r.status_code == 401
+          assert client.get("/cart").get_json()["items"]      # nothing was bought
+
+      def test_checkout_decrements_stock(logged_in, add_to_cart):
+          add_to_cart(1, 2)
+          assert logged_in.post("/checkout", json={}).status_code == 201
+          assert logged_in.get("/products/1").get_json()["stock"] == 3
+          assert logged_in.get("/cart").get_json()["items"] == []
+      ```
+
+      ```recognize
+      A test that only checks `status_code == 200` passes for many bugs. Assert the **content** and what **changed**:
+      the stock went down, the cart is empty, the item is gone.
+      ```
+
+      ## monkeypatch: replacing what you can't (or shouldn't) call
+
+      ```python-run
+      import pytest
+
+      # app code
+      import random
+
+      def shipping_quote(weight_kg):
+          """Pretend this calls a slow external carrier API."""
+          raise RuntimeError("no network in tests!")
+
+      def order_summary(weight_kg):
+          return {"shipping": shipping_quote(weight_kg), "lucky": random.randint(1, 100) == 7}
+
+      # a test, with pytest's monkeypatch fixture done by hand
+      mp = pytest.MonkeyPatch()
+      mp.setitem(globals(), "shipping_quote", lambda kg: 4.99)      # in a real test: monkeypatch.setattr(module, "shipping_quote", ...)
+      mp.setattr(random, "randint", lambda a, b: 7)                  # make randomness deterministic
+      print(order_summary(2))
+      mp.undo()                                                       # pytest undoes this after each test
+      try:
+          order_summary(2)
+      except RuntimeError as e:
+          print("restored:", e)
+      ```
+
+      | Use `monkeypatch` for | Example |
+      |---|---|
+      | external HTTP APIs, email, payments | `monkeypatch.setattr(shop, "send_email", fake)` |
+      | time and randomness | freeze `time.time`, fix `random.randint` |
+      | environment variables | `monkeypatch.setenv("API_KEY", "test")` |
+
+      ```tip
+      Patch the name **where it's used**: if `shop.py` does `from mail import send_email`, patch
+      `shop.send_email`, not `mail.send_email`.
+      ```
+
+      ```check
+      Q: shop.py has `from mail import send_email`. Which patch stops a test from sending email?
+      * monkeypatch.setattr(shop, "send_email", fake)
+      - monkeypatch.setattr(mail, "send_email", fake)
+      - monkeypatch.delattr(shop, "mail")
+      - monkeypatch.setenv("NO_EMAIL", "1")
+      > shop already holds its own reference to the function; replace that one.
+      ```
+
+      ```flashcards
+      Factory fixture :: A fixture that returns a function tests call with arguments
+      Logged-in fixture :: Logs in with the client and returns it
+      Unhappy paths :: Not logged in, bad input, unknown id, too much — test them all
+      Side effects :: Assert what changed, not only the status
+      monkeypatch.setattr :: Replace an attribute for one test (undone afterwards)
+      Patch where it's used :: module_that_imports.name
+      ```
+
+    quiz:
+      - q: "What does a 'factory fixture' return?"
+        options: ["An app", "A function the test calls with arguments", "A database", "A class"]
+        answer: 1
+        explain: "Handy for creating several items with different data."
+      - q: "Why can a `logged_in` fixture just return the client?"
+        options: ["It can't", "The client keeps the session cookie from the login request", "Flask logs in automatically", "TESTING disables auth"]
+        answer: 1
+        explain: "Same client, same cookies."
+      - q: "Which assertion catches the bug 'checkout doesn't decrease stock'?"
+        options: ["status == 201", "The product's stock after checkout", "The cart has items", "The response is JSON"]
+        answer: 1
+        explain: "Check the side effect."
+      - q: "What does monkeypatch undo?"
+        options: ["Nothing", "Every patch, automatically after the test", "Only setenv", "Database changes"]
+        answer: 1
+        explain: "Tests stay isolated."
+      - q: "shop.py imports `from mail import send_email`. Patch…"
+        options: ["mail.send_email", "shop.send_email", "builtins.send_email", "Both are equivalent"]
+        answer: 1
+        explain: "Patch where it's looked up."
+      - q: "How do you make code that uses random deterministic in a test?"
+        options: ["Run it many times", "monkeypatch random functions (or seed)", "Skip the test", "Use TESTING=True"]
+        answer: 1
+        explain: "Tests must be repeatable."
+      - q: "Which is an 'unhappy path' test?"
+        options: ["Listing products", "Checking out without logging in", "Getting product 1", "Adding a valid item"]
+        answer: 1
+        explain: "Failure cases are part of the contract."
+      - q: "How do you set an environment variable for one test?"
+        options: ["os.environ['X']='1' at import", "monkeypatch.setenv('X', '1')", "export X=1", "app.config['X']"]
+        answer: 1
+        explain: "Restored after the test."
+      - q: "Why should tests never call real payment or email services?"
+        options: ["They're free", "Slow, flaky, costly and have real side effects", "pytest blocks them", "They're always down"]
+        answer: 1
+        explain: "Replace them with fakes."
+      - q: "Why is asserting only `status_code == 200` weak?"
+        options: ["It's not", "Many bugs still return 200 with wrong data", "200 isn't valid", "It's slow"]
+        answer: 1
+        explain: "Assert bodies and effects."
+
+  - slug: suite-quality
+    title: Coverage & Bug-Catching Suites
+    summary: pytest-cov, what coverage doesn't tell you, and mutation testing.
+    minutes: 15
+    content: |
+      # Coverage & bug-catching suites 🐞
+
+      ## Coverage
+
+      ```bash
+      pip install pytest-cov
+      pytest --cov=app --cov-report=term-missing
+      ```
+
+      ```text
+      Name           Stmts   Miss  Cover   Missing
+      app/shop.py       78      6    92%   41-43, 88, 101-102
+      ```
+
+      Coverage tells you which lines **ran** during the tests — and therefore which lines **no test looked at**.
+      Those missing lines are a to-do list.
+
+      ```warning
+      100% coverage doesn't mean bug-free. A test that calls `/checkout` and asserts nothing covers every line of it
+      and catches no bugs.
+      ```
+
+      ## Mutation testing — testing your tests
+
+      ```definition
+      **Mutation testing** plants small bugs (*mutants*) in the code — flip `>` to `>=`, delete a line, change a
+      number — and reruns the suite. If the suite still passes, the mutant **survived**: your tests don't check that
+      behaviour. Tools like `mutmut` automate it; this module's project grades your suite exactly this way.
+      ```
+
+      ```steps
+      ## Read the contract
+      For every endpoint: inputs, outputs, status codes, side effects, who may call it.
+      ## One test per rule
+      "Out-of-stock → 409", "unknown code → 400", "checkout empties the cart"…
+      ## Assert precisely
+      Exact totals, exact status codes, the state afterwards.
+      ## Imagine the bug
+      For each line, ask "if someone broke this, which test would fail?" — if none, write one.
+      ```
+
+      ```interview
+      Q: What's a good test suite, beyond a coverage number?
+      A: One that fails when behaviour breaks: tests for each rule in the contract, including error paths and side
+      effects, precise assertions, independent tests (fresh app/data per test), fast and deterministic (no real
+      network, time or randomness). Coverage shows what's untested; mutation testing shows what's tested weakly.
+      ```
+
+      ```check
+      Q: A mutant changes `if qty > stock` to `if qty > stock + 1` and your suite still passes. What's missing?
+      - Nothing — the suite is fine
+      * A test that reserves exactly stock + 1 items (the boundary) and expects a 409
+      - More coverage of other files
+      - A faster test runner
+      > Surviving mutants point to untested boundaries.
+      ```
+
+      ```flashcards
+      pytest --cov=app :: Measure line coverage
+      term-missing :: Show which lines never ran
+      Coverage limit :: Lines ran ≠ behaviour checked
+      Mutant :: A small planted bug
+      Surviving mutant :: A bug your suite didn't catch
+      ```
+
+    quiz:
+      - q: "What does line coverage measure?"
+        options: ["Correctness", "Which lines ran during the tests", "Speed", "Number of tests"]
+        answer: 1
+        explain: "Not whether results were checked."
+      - q: "Can a suite with 100% coverage miss bugs?"
+        options: ["No", "Yes — lines can run without their results being asserted", "Only in Flask", "Only with mocks"]
+        answer: 1
+        explain: "Coverage is necessary, not sufficient."
+      - q: "What is a mutant in mutation testing?"
+        options: ["A flaky test", "A small deliberate bug planted in the code", "A new feature", "A fixture"]
+        answer: 1
+        explain: "The suite should fail on it."
+      - q: "A mutant 'survives'. What does that mean?"
+        options: ["The code is correct", "The suite still passed — that behaviour isn't really tested", "The test crashed", "Coverage dropped"]
+        answer: 1
+        explain: "Add a test that catches it."
+      - q: "Which option prints the line numbers that never ran?"
+        options: ["--cov-report=term-missing", "--lines", "-vv", "--missing-only"]
+        answer: 0
+        explain: "term-missing lists them."
+      - q: "Which test kills the mutant `> stock` → `>= stock`?"
+        options: ["Reserving 1 of 100", "Reserving exactly the stock and expecting success", "Listing products", "A 404 test"]
+        answer: 1
+        explain: "Test the boundary."
+      - q: "Which tool automates mutation testing in Python?"
+        options: ["black", "mutmut", "flake8", "pip"]
+        answer: 1
+        explain: "mutmut (or cosmic-ray)."
+      - q: "What makes tests deterministic?"
+        options: ["Running them twice", "No real network, time or randomness", "Using sleep", "Global state"]
+        answer: 1
+        explain: "Fake the unpredictable parts."
+      - q: "Best way to use the 'Missing' column?"
+        options: ["Ignore it", "As a list of behaviour still to test", "Delete those lines", "Add # pragma: no cover everywhere"]
+        answer: 1
+        explain: "Write tests for untested behaviour."
+      - q: "Which assertion is strongest for a discount endpoint?"
+        options: ["status == 200", "The exact subtotal, discount and total", "'total' in body", "body is a dict"]
+        answer: 1
+        explain: "Precise assertions catch math bugs."
+
+project:
+  title: Bulletproof the Shop
+  summary: You're given a working Flask shop API (products, session cart, login, discount codes, checkout). Write a pytest suite strong enough to catch five planted bugs.
+  deliverable: Upload a `.zip` containing the unchanged `app/` package plus your `tests/` folder.
+  entrypoint: app/__init__.py
+  pass_mark: 70
+  starter_files:
+    app/__init__.py: |
+      """The shop's application factory — DO NOT MODIFY (the grader plants bugs in app/shop.py)."""
+
+      import copy
+
+      from flask import Flask
+
+      SEED_PRODUCTS = {
+          1: {"id": 1, "name": "Mug", "price": 8.0, "stock": 5},
+          2: {"id": 2, "name": "Tee", "price": 15.0, "stock": 2},
+          3: {"id": 3, "name": "Cap", "price": 12.0, "stock": 0},
+      }
+
+
+      def create_app(test_config=None):
+          app = Flask(__name__)
+          app.config.from_mapping(SECRET_KEY="dev-only-secret")
+          if test_config:
+              app.config.update(test_config)
+          app.extensions["products"] = copy.deepcopy(SEED_PRODUCTS)   # fresh data for every app
+          app.extensions["orders"] = []
+
+          from .shop import bp
+          app.register_blueprint(bp)
+          return app
+    app/shop.py: |
+      """Shop routes and pricing — the code your tests must protect."""
+
+      from flask import Blueprint, abort, current_app, request, session
+
+      bp = Blueprint("shop", __name__)
+
+      DISCOUNTS = {"SAVE10": 10, "HALF": 50}
+
+
+      def products():
+          return current_app.extensions["products"]
+
+
+      def price_cart(cart, code=None):
+          """cart: {product_id(str): quantity} → {"subtotal", "discount", "total"}."""
+          subtotal = sum(products()[int(pid)]["price"] * qty for pid, qty in cart.items())
+          percent = DISCOUNTS[code] if code else 0
+          discount = round(subtotal * percent / 100, 2)
+          return {"subtotal": round(subtotal, 2), "discount": discount, "total": round(subtotal - discount, 2)}
+
+
+      @bp.errorhandler(404)
+      def not_found(e):
+          return {"error": e.description}, 404
+
+
+      @bp.get("/products")
+      def list_products():
+          return list(products().values())
+
+
+      @bp.get("/products/<int:pid>")
+      def show_product(pid):
+          if pid not in products():
+              abort(404, description="Product not found")
+          return products()[pid]
+
+
+      @bp.post("/login")
+      def login():
+          username = (request.get_json(silent=True) or {}).get("username", "")
+          if not isinstance(username, str) or not username.strip():
+              return {"error": "username is required"}, 400
+          session["user"] = username.strip()
+          return {"user": session["user"]}
+
+
+      @bp.get("/cart")
+      def show_cart():
+          cart = session.get("cart", {})
+          items = [{"product_id": int(pid), "quantity": qty} for pid, qty in cart.items()]
+          return {"items": items, **price_cart(cart)}
+
+
+      @bp.post("/cart/items")
+      def add_to_cart():
+          data = request.get_json(silent=True) or {}
+          pid, quantity = data.get("product_id"), data.get("quantity", 1)
+          if pid not in products():
+              abort(404, description="Product not found")
+          if not isinstance(quantity, int) or isinstance(quantity, bool) or quantity < 1:
+              return {"error": "quantity must be a positive integer"}, 400
+          cart = session.get("cart", {})
+          in_cart = cart.get(str(pid), 0)
+          if quantity + in_cart > products()[pid]["stock"]:
+              return {"error": "Not enough stock", "available": products()[pid]["stock"] - in_cart}, 409
+          cart[str(pid)] = in_cart + quantity
+          session["cart"] = cart
+          return {"items": [{"product_id": int(p), "quantity": q} for p, q in cart.items()]}, 201
+
+
+      @bp.post("/checkout")
+      def checkout():
+          if "user" not in session:
+              return {"error": "Login required"}, 401
+          cart = session.get("cart", {})
+          if not cart:
+              return {"error": "Cart is empty"}, 400
+          code = (request.get_json(silent=True) or {}).get("code")
+          if code is not None and code not in DISCOUNTS:
+              return {"error": "Unknown discount code"}, 400
+          totals = price_cart(cart, code)
+          for pid, qty in cart.items():
+              products()[int(pid)]["stock"] -= qty
+          orders = current_app.extensions["orders"]
+          order = {"id": len(orders) + 1, "user": session["user"], **totals}
+          orders.append(order)
+          session.pop("cart", None)
+          return order, 201
+  brief: |
+    ## 🧪 The mission
+
+    This time **you don't write the app — you write the tests.** The starter is a working shop API built with
+    an application factory. Your job: a pytest suite strong enough that **any of five realistic bugs makes it
+    fail.**
+
+    The grader will:
+    1. run your suite against the **original** app — it must pass;
+    2. plant **one bug at a time** into `app/shop.py` and run your suite again — it must now **fail**.
+
+    You don't know which bugs will be planted — so test the whole contract.
+
+    ## 📁 What to upload (zip)
+    ```text
+    shop-tests/
+    ├── app/
+    │   ├── __init__.py      # create_app — DO NOT MODIFY
+    │   └── shop.py          # the routes — DO NOT MODIFY
+    └── tests/
+        ├── conftest.py      # fixtures: app, client, helpers
+        └── test_shop.py     # at least 10 tests
+    ```
+
+    ## ✅ Requirements for your suite
+    1. **At least 10 passing tests** (`pytest` from the project root, `from app import create_app`).
+    2. A **`tests/conftest.py`** with `@pytest.fixture`s, including an app fixture built with
+       **`create_app({...})`** passing **`"TESTING": True`**, and a client from **`app.test_client()`**.
+    3. Tests that pin down the API's contract:
+
+    | Endpoint | Contract |
+    |---|---|
+    | `GET /products` | 3 products: Mug (8.0, stock 5), Tee (15.0, stock 2), Cap (12.0, stock 0) |
+    | `GET /products/<id>` | the product, or **404** `{"error": "Product not found"}` |
+    | `POST /login` | `{"username": "ada"}` → **200** `{"user": "ada"}`, stores the user in the session; blank → **400** |
+    | `POST /cart/items` | `{"product_id", "quantity" (default 1)}` → **201** `{"items": [...]}`; unknown product **404**; quantity not a positive int **400**; more than stock (counting what's already in the cart) → **409** `{"error": "Not enough stock", "available": n}` |
+    | `GET /cart` | `{"items": [{"product_id", "quantity"}], "subtotal", "discount", "total"}` |
+    | `POST /checkout` | not logged in → **401**; empty cart → **400**; body `{"code": "SAVE10"}` (10%) or `"HALF"` (50%), unknown code → **400**; success → **201** `{"id", "user", "subtotal", "discount", "total"}`, stock decreases, cart is emptied |
+
+    ## 🧪 Example
+    ```http
+    POST /checkout          (logged in; cart: 2 × Mug, 1 × Tee)
+    {"code": "SAVE10"}
+    ---
+    201 Created
+    {"id": 1, "user": "ada", "subtotal": 31.0, "discount": 3.1, "total": 27.9}
+    ```
+
+    ## 💡 Hints
+    - Check status codes **and** bodies **and** side effects (stock after checkout, cart after checkout).
+    - Test boundaries: exactly the stock, one more than the stock, quantity 0.
+    - Every test gets a fresh app from your fixture, so tests can't affect each other.
+
+    ## 🏁 Grading
+    Suite & structure 35 pts + 5 planted bugs × 13 pts. Pass mark **70**.
+  criteria:
+    - id: suite
+      title: "Your suite passes on the original app with ≥ 10 tests"
+      type: pytest
+      category: Suite
+      points: 15
+      min_tests: 10
+    - id: conftest
+      title: "tests/conftest.py defines fixtures with create_app(TESTING) and test_client()"
+      type: static
+      category: Fixtures
+      points: 10
+      files: [tests/conftest.py]
+      patterns: ['@pytest\.fixture', 'create_app\(', 'TESTING', 'test_client\(']
+    - id: assertions
+      title: "tests/test_shop.py inspects JSON bodies and status codes"
+      type: static
+      category: Assertions
+      points: 10
+      file: tests/test_shop.py
+      patterns: ['status_code', 'get_json\(\)|\.json\b']
+    - id: bug-stock
+      title: "Catches bug: the stock check is gone"
+      type: pytest
+      category: Planted bugs
+      points: 13
+      mutation: {file: app/shop.py, replace: 'if quantity + in_cart > products()[pid]["stock"]:', with: "if False:"}
+    - id: bug-discount
+      title: "Catches bug: discounts are ten times too big"
+      type: pytest
+      category: Planted bugs
+      points: 13
+      mutation: {file: app/shop.py, replace: "discount = round(subtotal * percent / 100, 2)", with: "discount = round(subtotal * percent / 10, 2)"}
+    - id: bug-login
+      title: "Catches bug: checkout no longer requires login"
+      type: pytest
+      category: Planted bugs
+      points: 13
+      mutation: {file: app/shop.py, replace: 'if "user" not in session:', with: "if False:"}
+    - id: bug-stock-decrement
+      title: "Catches bug: checkout doesn't reduce stock"
+      type: pytest
+      category: Planted bugs
+      points: 13
+      mutation: {file: app/shop.py, replace: 'products()[int(pid)]["stock"] -= qty', with: "pass"}
+    - id: bug-cart-cleared
+      title: "Catches bug: the cart isn't emptied after checkout"
+      type: pytest
+      category: Planted bugs
+      points: 13
+      mutation: {file: app/shop.py, replace: 'session.pop("cart", None)', with: "pass"}

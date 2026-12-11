@@ -1,8 +1,9 @@
-"""HTTP checks for FastAPI projects, in two halves that never share a process.
+"""HTTP checks for web-app projects (FastAPI, Flask), in two halves that never share a process.
 
 * The **learner side** (`python -I runner.py serve <marker> <workdir> <module> <app attr>`) runs in the sandbox as the
-  run's own user: it imports the learner's app, starts it with Starlette's TestClient and answers one operation per
-  stdin line (an HTTP request, a WebSocket send / receive) with the raw response after <marker> on stdout. It never sees
+  run's own user: it imports the learner's app, starts it with Starlette's TestClient (an httpx client over WSGI for a
+  Flask app) and answers one operation per stdin line (an HTTP request, a WebSocket send / receive) with the raw
+  response after <marker> on stdout. It never sees
   the checks, only the requests.
 * The **checker** (`run_checks`, called by the grader in the server process) sends the requests, judges the
   responses and builds the report. Learner code can't reach it, so it can't fake a pass — it can only answer requests,
@@ -312,6 +313,28 @@ def run_checks(spec: dict, client, deadline: float) -> dict[str, Any]:
 
 # ------------------------------------------------------------------------------------------- the learner side
 
+def _client_for(app):
+    """A test client for the learner's app: Starlette's TestClient for an ASGI app (FastAPI, Starlette), an httpx
+    client over WSGI for a WSGI app (Flask: anything with `.wsgi_app`). Both keep cookies between requests and follow
+    redirects unless a step says `follow_redirects: false`; an exception in a route becomes a 500."""
+    if hasattr(app, "wsgi_app") and callable(app):
+        import httpx
+
+        def safe(environ, start_response):          # the app's own error → 500, as a real WSGI server answers
+            try:
+                return app(environ, start_response)
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+                start_response("500 INTERNAL SERVER ERROR", [("Content-Type", "text/plain; charset=utf-8")])
+                return [b"Internal Server Error"]
+
+        return httpx.Client(transport=httpx.WSGITransport(app=safe, raise_app_exceptions=False),
+                            base_url="http://testserver", follow_redirects=True)
+    from fastapi.testclient import TestClient
+
+    return TestClient(app, raise_server_exceptions=False)
+
+
 def serve() -> None:
     import base64
 
@@ -336,11 +359,9 @@ def serve() -> None:
         send({"import_error": "".join(traceback.format_exc(limit=6).splitlines(True)[-12:])})
         return
 
-    from fastapi.testclient import TestClient
-
     stack = contextlib.ExitStack()
     try:
-        client = stack.enter_context(TestClient(app, raise_server_exceptions=False))
+        client = stack.enter_context(_client_for(app))
     except BaseException:  # noqa: BLE001 - lifespan startup crashed
         send({"import_error": "Application crashed while starting or running:\n"
                               + "".join(traceback.format_exc(limit=6).splitlines(True)[-12:])})

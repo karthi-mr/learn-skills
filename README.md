@@ -1449,6 +1449,44 @@ topic and dashboard pages).
 | 10 | Deployment & Production | Docker & Compose, Gunicorn/Uvicorn, CI/CD, structured logging, monitoring, cloud deploy | Ship It — Dockerfile, CI, metrics, logging (zip) |
 | 11 | Capstone | designing a production API, production readiness review | **TaskFlow** — full production-grade API, 13 criteria, scored /100 |
 
+## 🧪 The Flask course
+
+11 modules · 47 sections · 470 quiz questions · 11 graded projects · 57 runnable examples (`python-run` and Flask playgrounds)
+
+| # | Module | Sections | Project |
+|---|---|---|---|
+| 1 | Foundations | what Flask is, first app, routing & converters, the request object, building responses | Quote Board API |
+| 2 | Templates with Jinja2 | render_template, logic & autoescaping, inheritance/includes/macros, url_for, static files, filters & context processors | Recipe Book Site |
+| 3 | Forms & Validation | HTML forms & request.form, server-side validation, Post/Redirect/Get & flash, WTForms/Flask-WTF & CSRF, file uploads | Event Registration (with uploads) |
+| 4 | Blueprints & the App Factory | create_app, blueprints, application & request contexts, configuration & the extension pattern | Modular Notes Service (zip) |
+| 5 | Databases with Flask-SQLAlchemy | models, sessions & CRUD, relationships & queries, pagination, Flask-Migrate & CLI commands | Library Database API (zip) |
+| 6 | Authentication & Sessions | cookies & the session, password hashing, login/logout & protecting routes, Flask-Login, auth security checklist | Members' Journal (admin role) |
+| 7 | REST APIs & JSON | REST design, MethodView, validating JSON, filtering/sorting/pagination, API keys & CORS | Task Tracker REST API |
+| 8 | Error Handling & Logging | HTTP exceptions & error handlers, custom exceptions & safe 500s, request hooks, request IDs & timing, logging | Resilient Inventory API |
+| 9 | Testing with pytest | pytest basics, the test client & fixtures, testing logins/errors/external services, coverage & mutation testing | Bulletproof the Shop — your tests must catch 5 planted bugs |
+| 10 | Configuration & Deployment | config per environment, Gunicorn, Docker & health checks, ProxyFix & security headers | Ship It — config, Gunicorn, Dockerfile, ProxyFix (zip) |
+| 11 | Capstone | planning a service, production review | **Bookmarks Hub** — factory, blueprints, DB, auth, ownership, errors and your own tests, /100 |
+
+Flask apps are WSGI apps: the grader drives them through `httpx.WSGITransport` (`backend/app/grader/runner.py`), so
+HTTP checks, playgrounds and **Run / Open app** work the same way as for FastAPI. Reference solutions live in
+`backend/reference_solutions/flask/`.
+
+## 🎯 The Interview Prep course
+
+`backend/content/topics/interview-prep/` takes a learner from application to signed offer in 7 modules:
+
+| # | Module | Ends with |
+|---|---|---|
+| 1 | Hiring Process & Résumé | project: `resume_lint.py`, a résumé bullet linter (hidden unit tests) |
+| 2 | Behavioural Interviews | 15-question scenario test |
+| 3 | The Coding Interview Method | project: five classic problems with speed checks |
+| 4 | Coding Patterns Review (LeetCode lists per section) | project: six problems, one per pattern |
+| 5 | Take-Home Assignments | project: `settle/` expense splitter — hidden tests, the learner's own pytest suite (≥ 8 tests) and README checks |
+| 6 | The System Design Interview | 15-question scenario test |
+| 7 | Offers & Negotiation | 15-question scenario test |
+
+Reference solutions live in `backend/reference_solutions/interview-prep/`. It's priced in the standard tier.
+
 ## ➕ Adding a new topic
 
 Topics are plain YAML — no code changes needed:
@@ -1550,13 +1588,14 @@ own editor, optionally submitting at once; **Submit for grading** saves a normal
 The files are packed into the same `.zip` an upload would be and graded by the same code, so the score is identical either
 way (`tests/test_project_editor.py`). Work in progress is kept in the browser; **Upload a file** still works as before.
 
-**Opening a web-app project in the browser.** FastAPI projects (the FastAPI course, the System Design capstone — any
-Python project whose code creates `FastAPI(…)` or `Starlette(…)`) also get **Run** and **Open app**. It runs your files as a live
+**Opening a web-app project in the browser.** Web-app projects (the FastAPI and Flask courses, the System Design capstone — any
+Python project whose code creates `FastAPI(…)`, `Starlette(…)` or `Flask(…)`) also get **Run** and **Open app**. It runs your files as a live
 server and opens it in a new tab at its own URL, `/api/preview/app/<token>/` — straight to **`/scalar`**, a
 [Scalar](https://github.com/scalar/scalar) API reference with a request client (**Send** in each endpoint), added by the
 platform (`scalar-fastapi`, telemetry off, no request proxy; `/_docs/scalar` if your app has a `/scalar` of its own).
 Swagger UI stays at `/docs`, and `/redoc`, `/openapi.json` and every route work too, as they would under
-`uvicorn main:app --reload`.
+`uvicorn main:app --reload`. A Flask app has no OpenAPI spec, so it opens at `/` instead (as under
+`flask --app main run`), and the page lists its GET routes from `app.url_map`.
 The project page shows the URL (**Copy URL** for curl, Postman or a frontend), links to the docs and your GET routes,
 and what the app printed (`print()`, logging, tracebacks; **Refresh log**). Data kept in memory or in a SQLite file
 lasts between requests. **Run** (or ⌘/Ctrl + Enter) starts the app right there, without a tab — the panel below the

@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import attempts, mistakes, pricing
+from .. import attempts, mistakes, planner, pricing
 from ..attempts import EXAM_PASS_MARK, EXAM_SECONDS_PER_QUESTION, EXAM_SLUG, TEST_SLUG
 from ..config import get_settings
 from ..content.loader import Module, Section, Topic, registry
@@ -109,6 +109,8 @@ def list_topics(db: DB, user: CurrentUser) -> list[dict[str, Any]]:
     progress = all_progress(db, user)
     for index, topic in enumerate(registry.topics.values()):
         p = {k: v for k, v in progress[topic.slug].items() if k != "modules"}
+        estimate = planner.time_estimate(topic, progress[topic.slug])
+        p["time"] = {k: estimate[k] for k in ("total_minutes", "remaining_minutes", "percent")}
         p["pinned"] = topic.slug in pinned_at
         p["search_text"] = _search_text(topic)
         p["order"] = index
@@ -177,7 +179,8 @@ def set_topic_pin(topic_slug: str, body: PinToggle, db: DB, user: CurrentUser) -
 @router.get("/topics/{topic_slug}")
 def get_topic(topic_slug: str, db: DB, user: CurrentUser) -> dict[str, Any]:
     topic = _topic(topic_slug)
-    return {**topic_progress(db, user, topic), "further_reading": topic.further_reading}
+    progress = topic_progress(db, user, topic)
+    return {**progress, "further_reading": topic.further_reading, "time": planner.time_estimate(topic, progress)}
 
 
 @router.get("/topics/{topic_slug}/modules/{module_slug}")

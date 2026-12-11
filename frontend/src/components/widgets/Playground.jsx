@@ -65,17 +65,18 @@ export default function Playground({ source }) {
   const status = result?.response?.status
   const tone = !status ? '' : status >= 500 ? 'bad' : status >= 400 ? 'warn' : 'good'
   const showBody = !['GET', 'DELETE', 'OPTIONS'].includes(method) || body
+  const framework = /\bFlask\s*\(/.test(code) ? 'Flask' : 'FastAPI'
 
   return (
     <div className="playground">
       <div className="pg-head">
         <span className="pg-badge"><Terminal size={14} /> Live playground</span>
-        <span className="muted small">Runs on a real FastAPI server — edit anything, then Run</span>
+        <span className="muted small">Runs on a real {framework} server — edit anything, then Run</span>
         <button className="icon-btn" onClick={reset} title="Reset"><RotateCcw size={16} /></button>
         <EditorSettingsButton compact />
       </div>
       <div className="pg-editor">
-        <CodeEditor value={code} onChange={setCode} lang="python" tabSize={4} onRun={run} label="FastAPI app code" />
+        <CodeEditor value={code} onChange={setCode} lang="python" tabSize={4} onRun={run} label={`${framework} app code`} />
       </div>
       <div className="pg-request">
         <select value={method} onChange={(e) => setMethod(e.target.value)} className={`method-select m-${method.toLowerCase()}`}>

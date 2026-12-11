@@ -177,7 +177,8 @@ def build(module: Module) -> tuple[str, bytes] | None:
     if api_lines:
         files["API_CHECKS.md"] = "\n".join([f"# HTTP checks — {p.title}", "",
                                             "Each check sends these requests to your app in order (`<name>` = a value saved from an earlier "
-                                            "response). Try them in `/docs` or with curl while `uvicorn` runs.", "", *api_lines])
+                                            "response). Try them in `/docs` or with curl while `uvicorn` runs (a Flask app: "
+                                            "curl or the browser while `flask run` runs).", "", *api_lines])
         readme += ["## API checks", "", "`API_CHECKS.md` lists the requests every HTTP check sends and what must come back.", ""]
     if other:
         readme += ["## Also graded (not runnable here)", "", *other, ""]

@@ -6,7 +6,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
-from .. import pricing
+from .. import planner, pricing
 from ..content.loader import registry
 from ..db import get_db
 
@@ -26,6 +26,7 @@ def catalog(db: Annotated[Session, Depends(get_db)]) -> list[dict[str, Any]]:
                          "ends_with": "test" if m.test else "project"} for m in t.modules],
             "lessons": sum(len(m.sections) for m in t.modules),
             "projects": sum(1 for m in t.modules if m.project),
+            "total_minutes": planner.course_minutes(t),
             "price_paise": p.price_paise, "xp_cost": p.xp_cost, "free": p.free,
         })
     return out

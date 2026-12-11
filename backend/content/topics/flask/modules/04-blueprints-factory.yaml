@@ -1,0 +1,1000 @@
+slug: blueprints-factory
+title: Blueprints & the App Factory
+subtitle: Structure that scales beyond one file
+icon: layers
+color: "#10b981"
+description: >
+  Grow past a single main.py: the application factory, Blueprints for grouping routes, the application and request
+  contexts with current_app and g, request hooks per blueprint, configuration objects and the init_app pattern every
+  Flask extension follows.
+outcomes:
+  - Write a create_app() factory and explain why tests and multiple configs need one
+  - Group routes into Blueprints with URL prefixes and endpoint names like api.list_notes
+  - Use current_app and g and explain application vs request context
+  - Load configuration from objects and mappings, and keep per-app state in app.extensions
+  - Follow the extension init_app pattern
+
+sections:
+  - slug: app-factory
+    title: The Application Factory
+    summary: create_app(), why a global app hurts, and how the CLI and servers find a factory.
+    minutes: 18
+    content: |
+      # The application factory 🏭
+
+      So far every app has been a module-level global: `app = Flask(__name__)`. That's fine for small apps, but it
+      hurts as projects grow:
+
+      | Problem with one global `app` | With a factory |
+      |---|---|
+      | Tests share one app — state leaks between tests | each test gets a **fresh** app |
+      | Only one configuration at a time | `create_app({"TESTING": True})`, `create_app(ProdConfig)` |
+      | Modules import `app`, `app` imports them → **circular imports** | modules use `current_app` and Blueprints |
+      | Extensions bound to one app | `db.init_app(app)` for each app |
+
+      ```definition
+      An **application factory** is a function — conventionally `create_app()` — that builds, configures and returns
+      a **new** Flask app each time it's called.
+      ```
+
+      ```python
+      # notes_app/__init__.py
+      from flask import Flask
+
+
+      def create_app(test_config=None):
+          app = Flask(__name__)
+          app.config.from_object("notes_app.config.Config")     # defaults
+          if test_config:
+              app.config.from_mapping(test_config)              # overrides (tests)
+
+          from . import api, pages                              # import inside: no circular imports
+          app.register_blueprint(api.bp)
+          app.register_blueprint(pages.bp)
+
+          @app.get("/health")
+          def health():
+              return {"status": "ok"}
+
+          return app
+      ```
+
+      ## Who calls the factory?
+
+      ```bash
+      flask --app notes_app run --debug          # the CLI finds create_app() in the package automatically
+      flask --app "notes_app:create_app()" run   # or say it explicitly (you can pass arguments too)
+      gunicorn "notes_app:create_app()"          # production servers too
+      ```
+
+      Many projects add a tiny `wsgi.py` so every tool can import a ready-made `app`:
+
+      ```python
+      # wsgi.py
+      from notes_app import create_app
+
+      app = create_app()
+      ```
+
+      ## Fresh apps in tests
+
+      ```python-run
+      from flask import Flask
+
+
+      def create_app(test_config=None):
+          app = Flask(__name__)
+          app.config.from_mapping(GREETING="Hello", ITEMS=[])
+          if test_config:
+              app.config.from_mapping(test_config)
+
+          @app.get("/")
+          def index():
+              return {"greeting": app.config["GREETING"], "items": app.config["ITEMS"]}
+
+          @app.post("/items")
+          def add():
+              app.config["ITEMS"].append("x")
+              return {"count": len(app.config["ITEMS"])}, 201
+
+          return app
+
+
+      a = create_app({"ITEMS": []})
+      b = create_app({"GREETING": "Bonjour", "ITEMS": []})
+      a.test_client().post("/items")
+      a.test_client().post("/items")
+      print("a:", a.test_client().get("/").get_json())
+      print("b:", b.test_client().get("/").get_json())   # untouched by a's requests
+      print(a is b)
+      ```
+
+      ```warning
+      Mutable state at **module level** (a global `NOTES = []`) is shared by every app the factory creates — it
+      defeats the purpose. Keep per-app state on the app (`app.extensions[...]`, `app.config`) or in a database.
+      ```
+
+      ```check
+      Q: Why import blueprint modules *inside* create_app?
+      - It makes the app start faster
+      * To avoid circular imports between the package and the modules that define routes
+      - Flask requires imports inside functions
+      - So the blueprints are registered twice
+      > The package imports them only when an app is being built, after the package itself has finished importing.
+      ```
+
+      ```flashcards
+      Application factory :: A function (create_app) that builds and returns a new app
+      create_app(test_config) :: Defaults first, then overrides from the mapping
+      flask --app pkg run :: The CLI finds create_app() automatically
+      wsgi.py :: A tiny module exposing app = create_app() for servers
+      Module-level mutable state :: Shared by every app — avoid with a factory
+      ```
+
+    quiz:
+      - q: "What does an application factory return?"
+        options: ["A Blueprint", "A new, configured Flask app each call", "A WSGI server", "The same global app every time"]
+        answer: 1
+        explain: "That's the point: a fresh app per call."
+      - q: "Which is NOT a benefit of create_app()?"
+        options: ["Fresh apps per test", "Different configs per app", "Fewer circular imports", "Faster request handling"]
+        answer: 3
+        explain: "The factory is about structure, not speed."
+      - q: "How does `flask --app notes_app run` find a factory?"
+        options: ["It can't", "It looks for create_app or make_app in the package", "It reads setup.py", "It needs FLASK_FACTORY set"]
+        answer: 1
+        explain: "The CLI detects app/application variables or create_app/make_app factories."
+      - q: "Why is a module-level `NOTES = []` a problem with a factory?"
+        options: ["Lists aren't allowed", "Every app created shares it, so tests leak state", "It's slower", "Flask clears it"]
+        answer: 1
+        explain: "Module state is shared across apps."
+      - q: "Which call applies test overrides after defaults?"
+        options: ["app.config.update_defaults(...)", "app.config.from_mapping(test_config)", "app.override(test_config)", "Flask(test_config)"]
+        answer: 1
+        explain: "from_mapping (or update) overrides keys."
+      - q: "What does a typical wsgi.py contain?"
+        options: ["The routes", "app = create_app()", "The database schema", "Gunicorn settings"]
+        answer: 1
+        explain: "A ready-made app for servers and tools."
+      - q: "How do you run a factory with Gunicorn?"
+        options: ["gunicorn create_app", "gunicorn 'notes_app:create_app()'", "gunicorn --factory notes_app", "It's not possible"]
+        answer: 1
+        explain: "Gunicorn can call a factory using the module:callable() syntax."
+      - q: "`create_app() is create_app()` evaluates to…"
+        options: ["True", "False", "An error", "None"]
+        answer: 1
+        explain: "Each call builds a new object."
+      - q: "Where should per-app state like an in-memory store live in a factory app?"
+        options: ["A module global", "On the app (app.extensions / app.config) or in a database", "In request.args", "In a Jinja template"]
+        answer: 1
+        explain: "Tie state to the app instance."
+      - q: "When is a single global app perfectly fine?"
+        options: ["Never", "Small single-module apps and quick prototypes", "Only in production", "Only with Blueprints"]
+        answer: 1
+        explain: "Factories pay off as apps and tests grow."
+
+  - slug: blueprints
+    title: Blueprints
+    summary: Group routes, templates and hooks; URL prefixes; endpoint names and url_for.
+    minutes: 20
+    content: |
+      # Blueprints 🗺️
+
+      ```definition
+      A **Blueprint** is a group of routes (plus optional templates, static files, hooks and error handlers) that
+      you **register** on an app. It records what to add; nothing happens until `app.register_blueprint(bp)`.
+      ```
+
+      ```python
+      # notes_app/api.py
+      from flask import Blueprint
+
+      bp = Blueprint("api", __name__, url_prefix="/api/notes")
+
+      @bp.get("")                 # → GET /api/notes      endpoint "api.list_notes"
+      def list_notes(): ...
+
+      @bp.post("")                # → POST /api/notes     endpoint "api.create_note"
+      def create_note(): ...
+
+      @bp.get("/<int:note_id>")   # → GET /api/notes/7    endpoint "api.get_note"
+      def get_note(note_id): ...
+      ```
+
+      ```python
+      # notes_app/pages.py
+      bp = Blueprint("pages", __name__)            # no prefix → "/"
+
+      @bp.get("/")
+      def index(): ...                              # endpoint "pages.index"
+      ```
+
+      ## Endpoint names get the blueprint's name
+
+      ```python-run
+      from flask import Blueprint, Flask, url_for
+
+      api = Blueprint("api", __name__, url_prefix="/api/notes")
+      pages = Blueprint("pages", __name__)
+
+      @api.get("")
+      def list_notes():
+          return []
+
+      @api.get("/<int:note_id>")
+      def get_note(note_id):
+          return {"id": note_id, "self": url_for(".get_note", note_id=note_id)}   # "." = this blueprint
+
+      @pages.get("/")
+      def index():
+          return f'<a href="{url_for("api.list_notes")}">notes</a>'
+
+      app = Flask(__name__)
+      app.register_blueprint(api)
+      app.register_blueprint(pages)
+
+      for rule in app.url_map.iter_rules():
+          print(f"{rule.endpoint:18} {','.join(sorted(rule.methods - {'HEAD', 'OPTIONS'})):6} {rule.rule}")
+      c = app.test_client()
+      print(c.get("/").get_data(as_text=True))
+      print(c.get("/api/notes/3").get_json())
+      print(sorted(app.blueprints))
+      ```
+
+      | Inside blueprint `api` | Means |
+      |---|---|
+      | `url_for("api.get_note", note_id=1)` | the full endpoint name — works anywhere |
+      | `url_for(".get_note", note_id=1)` | "in the **current** blueprint" — handy inside it |
+      | `url_for("pages.index")` | another blueprint's endpoint |
+
+      ```warning
+      `url_for("get_note")` without the blueprint name raises `BuildError` — the endpoint is `api.get_note`. That's
+      the most common error when you move routes into a blueprint.
+      ```
+
+      ## Blueprint hooks and error handlers
+
+      ```python
+      @bp.before_request          # runs before every request *to this blueprint*
+      def load_user():
+          g.user = request.headers.get("X-User", "anonymous")
+
+      @bp.after_request           # can modify every response of this blueprint
+      def add_count(response):
+          response.headers["X-Notes-Count"] = str(len(store.all()))
+          return response
+
+      @bp.errorhandler(404)       # only for 404s raised inside this blueprint's views
+      def not_found(e):
+          return {"error": "Not found"}, 404
+      ```
+
+      Use `@bp.before_app_request` / `@bp.app_errorhandler` when a blueprint wants to hook into **every** request of
+      the app.
+
+      ## Blueprint templates and static files
+
+      ```python
+      bp = Blueprint("admin", __name__, template_folder="templates", static_folder="static", url_prefix="/admin")
+      ```
+
+      Template lookup searches the **app's** `templates/` first, then each blueprint's folder — so namespace them:
+      `admin/templates/admin/index.html`, rendered as `render_template("admin/index.html")`.
+
+      ## A layout that scales
+
+      ```text
+      notes_app/
+      ├── __init__.py      create_app()
+      ├── config.py        Config classes
+      ├── store.py         an extension object (init_app)
+      ├── api.py           Blueprint "api"   → /api/notes
+      ├── pages.py         Blueprint "pages" → /
+      └── templates/pages/index.html
+      wsgi.py              app = create_app()
+      ```
+
+      ```check
+      Q: A blueprint named "shop" with url_prefix="/shop" defines `@bp.get("/cart") def cart()`. What is the endpoint and URL?
+      - endpoint "cart", URL /cart
+      * endpoint "shop.cart", URL /shop/cart
+      - endpoint "shop/cart", URL /cart
+      - endpoint "cart", URL /shop/cart
+      > Endpoints are prefixed with the blueprint name; URLs with the url_prefix.
+      ```
+
+      ```flashcards
+      Blueprint("api", __name__, url_prefix="/api") :: A named group of routes
+      app.register_blueprint(bp) :: Adds the blueprint's routes to the app
+      api.list_notes :: Endpoint names are "blueprint.function"
+      url_for(".view") :: An endpoint in the current blueprint
+      @bp.before_request :: A hook for this blueprint's requests only
+      @bp.app_errorhandler :: A blueprint handler for errors anywhere in the app
+      ```
+
+    quiz:
+      - q: "When do a blueprint's routes become active?"
+        options: ["When the module is imported", "When it's registered with app.register_blueprint", "When the first request arrives", "Never without Flask-Blueprints"]
+        answer: 1
+        explain: "Blueprints record operations to apply at registration."
+      - q: "What is the endpoint of `list_notes` in blueprint 'api'?"
+        options: ["'list_notes'", "'api.list_notes'", "'/api/list_notes'", "'api:list_notes'"]
+        answer: 1
+        explain: "blueprint name + '.' + function name."
+      - q: "What does `url_for('.get_note', note_id=1)` mean inside blueprint 'api'?"
+        options: ["The app-level get_note", "get_note in the current blueprint (api.get_note)", "A relative URL ./get_note", "An error"]
+        answer: 1
+        explain: "A leading dot refers to the current blueprint."
+      - q: "With `url_prefix='/api/notes'`, what URL does `@bp.get('/<int:note_id>')` serve?"
+        options: ["/<int:note_id>", "/api/notes/<note_id>", "/api/<note_id>", "/notes/<note_id>"]
+        answer: 1
+        explain: "The prefix is prepended."
+      - q: "Which hook runs only for requests handled by a blueprint?"
+        options: ["@app.before_request", "@bp.before_request", "@bp.before_app_request", "@app.teardown_request"]
+        answer: 1
+        explain: "before_app_request would run for every request."
+      - q: "What does an after_request function receive and return?"
+        options: ["Nothing / nothing", "The response / a response", "The request / the request", "An exception / a string"]
+        answer: 1
+        explain: "It can modify and must return the response."
+      - q: "Why namespace blueprint templates as admin/index.html?"
+        options: ["Required by Jinja", "Template folders are searched together, so names could clash", "For speed", "To make them private"]
+        answer: 1
+        explain: "The app folder and all blueprint folders share one search path."
+      - q: "`app.blueprints` is…"
+        options: ["A list of URL rules", "A dict of registered blueprints by name", "The config", "A Jinja loader"]
+        answer: 1
+        explain: "e.g. {'api': <Blueprint>, 'pages': <Blueprint>}."
+      - q: "Which error do you get from `url_for('get_note')` after moving the view into blueprint 'api'?"
+        options: ["KeyError", "werkzeug.routing.BuildError", "404", "ImportError"]
+        answer: 1
+        explain: "There's no endpoint called just 'get_note' anymore."
+      - q: "Can one app register several blueprints with different prefixes?"
+        options: ["No, one blueprint per app", "Yes — that's the usual way to split a large app", "Only two", "Only without prefixes"]
+        answer: 1
+        explain: "Large apps commonly have many blueprints."
+
+  - slug: contexts
+    title: Application & Request Contexts
+    summary: current_app, g, the context lifecycle and teardown.
+    minutes: 18
+    content: |
+      # Application & request contexts 🧩
+
+      With a factory there's no global `app` to import. So how does code in `api.py` read the configuration? Through
+      **context-locals**, the same mechanism as `request`.
+
+      | Name | Context | What it is |
+      |---|---|---|
+      | `current_app` | application | the app handling the current request (or CLI command) |
+      | `g` | application | a scratch namespace for **one** request |
+      | `request` | request | the current request |
+      | `session` | request | the current user's session (Module 6) |
+
+      ```steps
+      ## A request arrives
+      Flask pushes an **app context** (making `current_app` and `g` work) and a **request context** (`request`,
+      `session`).
+      ## Hooks, then your view
+      `before_request` functions run, then the view, then `after_request` functions — all can use these names.
+      ## Teardown
+      `teardown_request` / `teardown_appcontext` functions run (even after errors) — the place to close a database
+      connection.
+      ## Popped
+      Both contexts are popped; `g` is gone. The next request gets a fresh `g`.
+      ```
+
+      ## `current_app` — the app without importing it
+
+      ```python
+      from flask import current_app
+
+      @bp.get("/about")
+      def about():
+          return {"app": current_app.config["APP_NAME"], "blueprints": sorted(current_app.blueprints)}
+      ```
+
+      ## `g` — per-request storage
+
+      ```python-run
+      from flask import Flask, g, request
+
+      app = Flask(__name__)
+
+      @app.before_request
+      def identify():
+          g.user = request.headers.get("X-User", "anonymous")
+          g.calls = 0
+
+      def audit(action):                      # any helper can read g — no parameters needed
+          g.calls += 1
+          return f"{g.user} {action} (call {g.calls})"
+
+      @app.get("/notes")
+      def notes():
+          return {"log": [audit("listed notes"), audit("read settings")]}
+
+      @app.teardown_appcontext
+      def bye(exc):
+          print("teardown, error:", exc)
+
+      c = app.test_client()
+      print(c.get("/notes", headers={"X-User": "ada"}).get_json())
+      print(c.get("/notes").get_json())       # a new request → a new, empty g
+      ```
+
+      ```warning
+      `g` is **not** for data that must survive between requests — it's reset every request. For that use the
+      session (per user) or a database.
+      ```
+
+      ## Working outside a request
+
+      Scripts, CLI commands and tests sometimes need `current_app` without a request:
+
+      ```python-run
+      from flask import Flask, current_app, url_for
+
+      app = Flask(__name__)
+      app.config["APP_NAME"] = "Notes"
+
+      @app.get("/notes/<int:n>")
+      def note(n):
+          return {}
+
+      try:
+          current_app.config
+      except RuntimeError as exc:
+          print("Error:", exc)
+
+      with app.app_context():                          # current_app and g, no request
+          print(current_app.config["APP_NAME"])
+      with app.test_request_context("/notes/3?x=1"):   # a fake request too (url_for, request)
+          from flask import request
+          print(request.path, request.args["x"], url_for("note", n=4))
+      ```
+
+      ```recognize
+      *"Working outside of application context"* → you need `with app.app_context():`.
+      *"Working outside of request context"* → you need a request (`test_request_context()` or a real one).
+      ```
+
+      ```check
+      Q: You set `g.user` in a before_request hook. What is `g.user` during the *next* request if that request's hook doesn't run?
+      - The previous user
+      * Not set — g is created fresh for every request
+      - "anonymous"
+      - Whatever was saved in the session
+      > g lives only as long as the app context of one request.
+      ```
+
+      ```flashcards
+      current_app :: Proxy to the app handling the current request/command
+      g :: Per-request scratch space (reset every request)
+      App context :: Makes current_app and g available
+      Request context :: Makes request and session available
+      teardown_appcontext :: Runs when the app context ends, even after an error
+      with app.app_context(): :: Use current_app outside a request
+      ```
+
+    quiz:
+      - q: "Why use `current_app` instead of importing `app` in a blueprint module?"
+        options: ["It's faster", "With a factory there's no global app to import, and it avoids circular imports", "current_app is a copy so it's safer", "Blueprints can't import"]
+        answer: 1
+        explain: "current_app points at whichever app is handling the request."
+      - q: "How long does data stored on `g` live?"
+        options: ["Forever", "One request (one app context)", "One user session", "Until the server restarts"]
+        answer: 1
+        explain: "g is per app context."
+      - q: "Which context makes `request` available?"
+        options: ["Application context", "Request context", "Jinja context", "CLI context"]
+        answer: 1
+        explain: "request and session need a request context."
+      - q: "Where should you close a per-request database connection?"
+        options: ["In the view", "In a teardown_appcontext function", "In before_request", "In a template"]
+        answer: 1
+        explain: "Teardown functions run even when an error occurred."
+      - q: "What fixes 'Working outside of application context' in a script?"
+        options: ["Restart the server", "with app.app_context():", "import g", "Set DEBUG=True"]
+        answer: 1
+        explain: "Push an app context explicitly."
+      - q: "Which is best for remembering a user between requests?"
+        options: ["g", "the session or a database", "current_app.config", "a module global"]
+        answer: 1
+        explain: "g is reset per request; config is shared by all users."
+      - q: "`app.test_request_context('/x?y=1')` gives you…"
+        options: ["A running server", "A request context for that URL so request and url_for work", "A test client response", "A database"]
+        answer: 1
+        explain: "It pushes a fake request context."
+      - q: "Which runs first for a request?"
+        options: ["after_request hooks", "The view", "before_request hooks", "teardown functions"]
+        answer: 2
+        explain: "before_request → view → after_request → teardown."
+      - q: "Is `current_app` the same object in two different apps' requests?"
+        options: ["Yes, always", "No — it proxies whichever app is handling the request", "Only in debug", "Only with blueprints"]
+        answer: 1
+        explain: "It's a context-local proxy."
+      - q: "What does a teardown function receive?"
+        options: ["The response", "The exception that ended the request, or None", "The request", "Nothing"]
+        answer: 1
+        explain: "Teardown callbacks get the unhandled exception or None."
+
+  - slug: config-extensions
+    title: Configuration & the Extension Pattern
+    summary: Config objects, mappings and env vars, the instance folder, and init_app.
+    minutes: 18
+    content: |
+      # Configuration & the extension pattern ⚙️
+
+      ## Configuration sources
+
+      `app.config` is a dict with helpers to load it. Only **UPPERCASE** names are loaded from objects.
+
+      ```python
+      class Config:
+          APP_NAME = "Notes Service"
+          MAX_NOTES = 50
+          SECRET_KEY = "dev"          # replaced in production (Module 10)
+
+      class TestingConfig(Config):
+          TESTING = True
+          MAX_NOTES = 3
+
+      app.config.from_object(Config)                     # class or "module.Class" string
+      app.config.from_mapping(MAX_NOTES=10)              # keyword args or a dict
+      app.config.from_prefixed_env()                     # FLASK_MAX_NOTES=10 → MAX_NOTES = 10 (JSON-parsed)
+      app.config.from_pyfile("config.py", silent=True)   # from the instance folder
+      ```
+
+      ```python-run
+      import os
+      from flask import Flask
+
+      class Config:
+          APP_NAME = "Notes Service"
+          MAX_NOTES = 50
+          lower_case_is_ignored = True
+
+      class TestingConfig(Config):
+          TESTING = True
+          MAX_NOTES = 3
+
+      app = Flask(__name__)
+      app.config.from_object(TestingConfig)
+      print(app.config["APP_NAME"], app.config["MAX_NOTES"], app.config["TESTING"], "lower_case_is_ignored" in app.config)
+
+      os.environ["FLASK_MAX_NOTES"] = "7"
+      app.config.from_prefixed_env()
+      print(app.config["MAX_NOTES"], type(app.config["MAX_NOTES"]).__name__)
+      print(app.config.get_namespace("MAX_"))
+      ```
+
+      ```tip
+      Order matters: load **defaults first**, then more specific sources (environment, test overrides) so they win.
+      ```
+
+      ## The instance folder
+
+      `app.instance_path` (by default an `instance/` folder next to your package) is for files that belong to **this
+      deployment** and must not be committed: a local SQLite database, `config.py` with secrets. Create the app with
+      `Flask(__name__, instance_relative_config=True)` to load `from_pyfile("config.py")` from there.
+
+      ## The extension pattern: `init_app`
+
+      Every well-behaved Flask extension (Flask-SQLAlchemy, Flask-Login, Flask-WTF…) works like this:
+
+      ```python
+      # extensions.py — create the object once, with no app
+      db = SQLAlchemy()
+      login_manager = LoginManager()
+
+      # __init__.py — bind it to each app the factory builds
+      def create_app():
+          app = Flask(__name__)
+          db.init_app(app)
+          login_manager.init_app(app)
+          return app
+      ```
+
+      ```definition
+      The **extension object** is shared and stateless; **per-app state** is stored on the app — usually in
+      `app.extensions["name"]` — and found through `current_app` at request time. That's how one extension object
+      can serve many apps (and many tests) without mixing their data.
+      ```
+
+      Let's write our own tiny extension: an in-memory note store.
+
+      ```python-run
+      from flask import Flask, current_app
+
+
+      class NoteStore:
+          def __init__(self, app=None):
+              if app is not None:
+                  self.init_app(app)
+
+          def init_app(self, app):
+              app.extensions["note_store"] = {"items": [], "next_id": 1}
+
+          @property
+          def _state(self):
+              return current_app.extensions["note_store"]
+
+          def add(self, text):
+              note = {"id": self._state["next_id"], "text": text}
+              self._state["next_id"] += 1
+              self._state["items"].append(note)
+              return note
+
+          def all(self):
+              return list(self._state["items"])
+
+
+      store = NoteStore()            # one object, no app yet
+
+
+      def create_app():
+          app = Flask(__name__)
+          store.init_app(app)
+
+          @app.post("/notes/<text>")
+          def add(text):
+              return store.add(text), 201
+
+          @app.get("/notes")
+          def all_notes():
+              return store.all()
+
+          return app
+
+
+      a, b = create_app(), create_app()
+      a.test_client().post("/notes/milk")
+      a.test_client().post("/notes/eggs")
+      print("a:", a.test_client().get("/notes").get_json())
+      print("b:", b.test_client().get("/notes").get_json())
+      ```
+
+      ```interview
+      "How do Flask extensions support the application factory?" — The extension is created without an app and
+      bound later with `init_app(app)`; it keeps per-app state on the app (`app.extensions`) and reads it through
+      `current_app`, so one extension object serves any number of apps.
+      ```
+
+      ```check
+      Q: Your extension stores notes in `self.items` (on the extension object). Two apps from the factory use it. What happens?
+      - Each app gets its own notes
+      * Both apps share the same notes — state on the extension object is global
+      - Flask raises an error
+      - The second app clears the first app's notes
+      > Keep per-app state on the app, e.g. app.extensions["…"].
+      ```
+
+      ```flashcards
+      app.config.from_object(Config) :: Load UPPERCASE attributes of a class/module
+      app.config.from_mapping(...) :: Load from a dict or keyword args
+      from_prefixed_env() :: FLASK_X=... environment variables → config X
+      Instance folder :: Deployment-specific files (secrets, local DB), not committed
+      ext.init_app(app) :: Bind a shared extension object to one app
+      app.extensions :: Where extensions keep per-app state
+      ```
+
+    quiz:
+      - q: "Which attributes does `from_object` load?"
+        options: ["All attributes", "Only UPPERCASE attributes", "Only methods", "Only those starting with FLASK_"]
+        answer: 1
+        explain: "Lower-case names are ignored."
+      - q: "With `FLASK_MAX_NOTES=7` in the environment, what does from_prefixed_env() set?"
+        options: ["FLASK_MAX_NOTES = '7'", "MAX_NOTES = 7 (an int, JSON-parsed)", "MAX_NOTES = '7'", "Nothing"]
+        answer: 1
+        explain: "The prefix is stripped and values are parsed as JSON when possible."
+      - q: "In what order should config sources be applied?"
+        options: ["Most specific first", "Defaults first, then overrides like env vars and test config", "Random", "Only one source is allowed"]
+        answer: 1
+        explain: "Later sources overwrite earlier ones."
+      - q: "What belongs in the instance folder?"
+        options: ["Templates", "Deployment-specific files like secrets or a local SQLite DB", "Blueprints", "Static CSS"]
+        answer: 1
+        explain: "It's outside the package and not committed."
+      - q: "What does `ext.init_app(app)` do?"
+        options: ["Creates a new Flask app", "Binds the extension to that app (registering hooks, storing per-app state)", "Starts the server", "Deletes app.config"]
+        answer: 1
+        explain: "That's the factory-friendly extension API."
+      - q: "Where should an extension store per-app state?"
+        options: ["self.state on the extension", "app.extensions['name'] on the app", "A module global", "g"]
+        answer: 1
+        explain: "So several apps don't share it."
+      - q: "How does extension code find the right app during a request?"
+        options: ["It imports app", "current_app", "request.app", "g.app"]
+        answer: 1
+        explain: "current_app is the app handling the request."
+      - q: "`TestingConfig(Config)` with `MAX_NOTES = 3` — after from_object(TestingConfig), what's APP_NAME (defined only in Config)?"
+        options: ["Missing", "Inherited from Config", "None", "An error"]
+        answer: 1
+        explain: "Class inheritance applies; from_object reads inherited attributes."
+      - q: "What does `app.config.get_namespace('MAX_')` return for MAX_NOTES=3?"
+        options: ["{'MAX_NOTES': 3}", "{'notes': 3}", "[3]", "An error"]
+        answer: 1
+        explain: "Keys are stripped of the prefix and lower-cased."
+      - q: "Why create extension objects without an app (`db = SQLAlchemy()`)?"
+        options: ["To save memory", "So modules can import them without importing the app, and each factory app can be bound later", "Because SQLAlchemy requires it", "To disable them in tests"]
+        answer: 1
+        explain: "That's what makes extensions work with factories."
+
+project:
+  title: Modular Notes Service
+  summary: Restructure a notes app into a package — create_app() factory, two Blueprints, config classes, a custom extension with init_app, request hooks with g and url_for across blueprints.
+  deliverable: Upload the project as a `.zip` (or use the editor) — `wsgi.py` plus the `notes_app/` package.
+  entrypoint: wsgi.py
+  pass_mark: 70
+  starter: |
+    # The entry point: servers (and the grader) import `app` from here.
+    from notes_app import create_app
+
+    app = create_app()
+  starter_files:
+    notes_app/__init__.py: |
+      """The application factory."""
+
+      from flask import Flask
+
+
+      def create_app(test_config=None):
+          """Build a new app: defaults from config.Config, then test_config overrides, the store, both blueprints."""
+          app = Flask(__name__)
+          # TODO
+          return app
+    notes_app/config.py: |
+      """Configuration classes."""
+
+
+      class Config:
+          APP_NAME = "Notes Service"
+          MAX_NOTES = 50
+          SECRET_KEY = "dev"
+    notes_app/store.py: |
+      """A tiny Flask extension: an in-memory note store whose state lives on each app."""
+
+      from flask import current_app
+
+
+      class NoteStore:
+          def init_app(self, app):
+              # TODO: app.extensions["note_store"] = {"items": [], "next_id": 1}
+              ...
+
+
+      store = NoteStore()
+    notes_app/api.py: |
+      """Blueprint "api" — the JSON API under /api/notes."""
+
+      from flask import Blueprint, current_app, g, request
+
+      from .store import store
+
+      bp = Blueprint("api", __name__, url_prefix="/api/notes")
+    notes_app/pages.py: |
+      """Blueprint "pages" — HTML pages and info endpoints."""
+
+      from flask import Blueprint, current_app, render_template, url_for
+
+      bp = Blueprint("pages", __name__)
+    notes_app/templates/pages/index.html: |
+      <!doctype html>
+      <title>{{ config.APP_NAME }}</title>
+      {# TODO: <h1>APP_NAME</h1> and one <li> per note #}
+  brief: |
+    ## 🗂️ The mission
+
+    A notes service outgrew its single file. Rebuild it as a **package** with an **application factory**, two
+    **Blueprints**, **config classes** and a small **extension** — the structure real Flask projects use.
+
+    ## ✅ Requirements
+
+    ### 1. `notes_app/config.py`
+    `Config` with `APP_NAME = "Notes Service"`, `MAX_NOTES = 50`, `SECRET_KEY = "dev"` (given).
+
+    ### 2. `notes_app/store.py` — an extension with `init_app`
+    `NoteStore.init_app(app)` puts fresh state on the app: `app.extensions["note_store"] = {"items": [], "next_id": 1}`.
+    Give it methods (using `current_app.extensions["note_store"]`): `all()`, `add(text, owner)` (returns
+    `{"id", "text", "owner"}`, ids 1, 2, 3… **per app**), `get(note_id)` (or `None`), `delete(note_id)` (→ bool).
+    Module-level: `store = NoteStore()`. **No module-level list of notes** — two apps must never share notes.
+
+    ### 3. `notes_app/__init__.py` → `create_app(test_config=None)`
+    1. `app = Flask(__name__)`, then `app.config.from_object(Config)`;
+    2. if `test_config` is given, `app.config.from_mapping(test_config)` (it overrides the defaults);
+    3. `store.init_app(app)`;
+    4. register the blueprints `api` and `pages`; return the app.
+
+    ### 4. Blueprint `api` (`notes_app/api.py`, `url_prefix="/api/notes"`)
+    | Method & URL | View function | Behaviour |
+    |---|---|---|
+    | `GET /api/notes` | `list_notes` | list of notes |
+    | `POST /api/notes` | `create_note` | JSON `{"text": "..."}` (stripped, non-empty, else **400** `{"error": "text is required"}`); when the app already has `MAX_NOTES` notes → **409** `{"error": "Note limit reached"}`; else **201** `{"id", "text", "owner"}` |
+    | `GET /api/notes/<int:note_id>` | `get_note` | the note, or **404** `{"error": "Note not found"}` |
+    | `DELETE /api/notes/<int:note_id>` | `delete_note` | **204**, or **404** `{"error": "Note not found"}` |
+
+    Hooks on this blueprint:
+    - `@bp.before_request`: `g.user` = the `X-User` header (stripped), or `"anonymous"` when missing/blank. New
+      notes get `owner = g.user`.
+    - `@bp.after_request`: add the header **`X-Notes-Count`** = the number of notes in this app.
+
+    ### 5. Blueprint `pages` (`notes_app/pages.py`, no prefix)
+    | URL | View | Response |
+    |---|---|---|
+    | `GET /` | `index` | renders `pages/index.html` (in `notes_app/templates/`): `<h1>APP_NAME</h1>` and `<li>text</li>` per note |
+    | `GET /about` | `about` | `{"app": APP_NAME, "blueprints": ["api", "pages"], "max_notes": MAX_NOTES}` (use `current_app`) |
+    | `GET /links` | `links` | `{"home": url_for("pages.index"), "notes": url_for("api.list_notes"), "first_note": url_for("api.get_note", note_id=1)}` → `{"home": "/", "notes": "/api/notes", "first_note": "/api/notes/1"}` |
+
+    ### 6. `wsgi.py` (given): `app = create_app()`
+
+    ## 🧪 Example
+    ```http
+    POST /api/notes
+    X-User: ada
+    Content-Type: application/json
+
+    {"text": "  Buy milk "}
+    ---
+    201 Created
+    X-Notes-Count: 1
+
+    {"id": 1, "owner": "ada", "text": "Buy milk"}
+    ```
+
+    ## 🏁 How you are graded
+    HTTP checks import `wsgi.py` and send requests to `app`. Hidden unit tests import `notes_app` and call
+    **`create_app(...)` several times** with different settings, then use each app's `test_client()` — so module-level
+    state or ignoring `test_config` loses points. You pass with **70/100**.
+
+    ## 🗂️ Project layout
+    | File | What goes in it |
+    |---|---|
+    | `wsgi.py` | `app = create_app()` (given) |
+    | `notes_app/__init__.py` | `create_app` |
+    | `notes_app/config.py` | `Config` |
+    | `notes_app/store.py` | `NoteStore` + `store` |
+    | `notes_app/api.py` | Blueprint `api` + hooks |
+    | `notes_app/pages.py` | Blueprint `pages` |
+    | `notes_app/templates/pages/index.html` | the home page |
+  criteria:
+    - id: layout
+      title: "Package layout with Blueprints registered by the factory"
+      type: static
+      category: Structure
+      points: 5
+      files: [notes_app/__init__.py, notes_app/config.py, notes_app/store.py, notes_app/api.py, notes_app/pages.py]
+      patterns: ['def\s+create_app\s*\(', 'Blueprint\(\s*["'']api["'']', 'Blueprint\(\s*["'']pages["'']', 'register_blueprint\(']
+    - id: extension
+      title: "NoteStore follows the init_app pattern with state in app.extensions"
+      type: static
+      category: Extensions
+      points: 5
+      file: notes_app/store.py
+      patterns: ['def\s+init_app\s*\(\s*self\s*,\s*app', 'app\.extensions\[', 'current_app']
+    - id: factory
+      title: "create_app() builds independent apps (hidden tests)"
+      type: unit
+      category: App factory
+      points: 20
+      tests: |
+        from notes_app import create_app
+
+        def test_defaults_and_blueprints():
+            app = create_app()
+            assert app.config["APP_NAME"] == "Notes Service"
+            assert app.config["MAX_NOTES"] == 50
+            assert sorted(app.blueprints) == ["api", "pages"]
+
+        def test_apps_do_not_share_notes():
+            a = create_app({"TESTING": True})
+            b = create_app({"TESTING": True})
+            ca, cb = a.test_client(), b.test_client()
+            assert ca.post("/api/notes", json={"text": "only in a"}).status_code == 201
+            assert ca.post("/api/notes", json={"text": "also a"}).get_json()["id"] == 2
+            assert len(ca.get("/api/notes").get_json()) == 2
+            assert cb.get("/api/notes").get_json() == []
+            assert cb.post("/api/notes", json={"text": "first in b"}).get_json()["id"] == 1
+
+        def test_a_fresh_app_starts_empty():
+            a = create_app()
+            a.test_client().post("/api/notes", json={"text": "x"})
+            assert create_app().test_client().get("/api/notes").get_json() == []
+    - id: config
+      title: "test_config overrides the defaults (hidden tests)"
+      type: unit
+      category: Configuration
+      points: 10
+      tests: |
+        from notes_app import create_app
+
+        def test_overrides():
+            app = create_app({"MAX_NOTES": 2, "APP_NAME": "Mini Notes"})
+            assert app.config["MAX_NOTES"] == 2 and app.config["SECRET_KEY"] == "dev"
+            c = app.test_client()
+            assert c.post("/api/notes", json={"text": "one"}).status_code == 201
+            assert c.post("/api/notes", json={"text": "two"}).status_code == 201
+            r = c.post("/api/notes", json={"text": "three"})
+            assert r.status_code == 409 and r.get_json() == {"error": "Note limit reached"}
+            assert c.get("/about").get_json() == {"app": "Mini Notes", "blueprints": ["api", "pages"], "max_notes": 2}
+
+        def test_home_page_uses_config():
+            c = create_app({"APP_NAME": "Team Notes"}).test_client()
+            c.post("/api/notes", json={"text": "Standup at 10"})
+            html = c.get("/").get_data(as_text=True)
+            assert "<h1>Team Notes</h1>" in html and "<li>Standup at 10</li>" in html
+    - id: api
+      title: "JSON API: list, create, get, delete"
+      type: http
+      category: Blueprint api
+      points: 20
+      steps:
+        - path: /api/notes
+          expect: {status: 200, type: list, len: 0}
+        - method: POST
+          path: /api/notes
+          json: {text: "  Buy milk "}
+          expect: {status: 201, json: {id: 1, text: Buy milk}}
+        - method: POST
+          path: /api/notes
+          json: {text: "   "}
+          expect: {status: 400, json: {error: text is required}}
+        - method: POST
+          path: /api/notes
+          json: {text: Call Bob}
+          expect: {status: 201, json: {id: 2}}
+        - path: /api/notes/2
+          expect: {status: 200, json: {id: 2, text: Call Bob}}
+        - method: DELETE
+          path: /api/notes/2
+          expect: {status: 204}
+        - path: /api/notes
+          expect: {status: 200, len: 1}
+    - id: not-found
+      title: "Unknown notes → 404 JSON"
+      type: http
+      category: Blueprint api
+      points: 10
+      steps:
+        - path: /api/notes/999
+          expect: {status: 404, json: {error: Note not found}}
+        - method: DELETE
+          path: /api/notes/999
+          expect: {status: 404, json: {error: Note not found}}
+    - id: hooks
+      title: "before_request sets g.user (X-User); after_request adds X-Notes-Count"
+      type: http
+      category: Hooks & g
+      points: 10
+      steps:
+        - method: POST
+          path: /api/notes
+          headers: {X-User: "  ada "}
+          json: {text: Write report}
+          expect: {status: 201, json: {owner: ada, text: Write report}}
+        - method: POST
+          path: /api/notes
+          json: {text: No header}
+          expect: {status: 201, json: {owner: anonymous}}
+        - path: /api/notes
+          expect: {status: 200, len: 3, header_equals: {x-notes-count: "3"}}
+    - id: pages
+      title: "Pages blueprint: home page and /about via current_app"
+      type: http
+      category: Blueprint pages
+      points: 10
+      steps:
+        - path: /
+          expect: {status: 200, contains: "<h1>Notes Service</h1>"}
+        - path: /
+          expect: {status: 200, contains: "<li>Write report</li>"}
+        - path: /about
+          expect: {status: 200, json: {app: Notes Service, blueprints: [api, pages], max_notes: 50}}
+    - id: links
+      title: "/links builds URLs with url_for across blueprints"
+      type: http
+      category: url_for
+      points: 10
+      steps:
+        - path: /links
+          expect: {status: 200, json: {home: /, notes: /api/notes, first_note: /api/notes/1}}

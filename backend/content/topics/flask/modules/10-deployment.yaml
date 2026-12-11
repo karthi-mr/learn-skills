@@ -1,0 +1,791 @@
+slug: deployment
+title: Configuration & Deployment
+subtitle: From `flask run` to a production container
+icon: rocket
+color: "#0ea5e9"
+description: >
+  Take a Flask app to production: configuration per environment with secrets from environment variables, a real
+  WSGI server (Gunicorn), a small and safe Docker image, running behind a reverse proxy with ProxyFix, security
+  headers, and health endpoints that platforms can probe.
+outcomes:
+  - Organise configuration into classes per environment and read secrets from environment variables
+  - Refuse to start in production without required settings
+  - Serve the app with Gunicorn and a gunicorn.conf.py
+  - Write a slim, non-root Dockerfile with a health check
+  - Run correctly behind a reverse proxy with ProxyFix, secure cookies and security headers
+  - Expose liveness and readiness endpoints
+
+sections:
+  - slug: configuration
+    title: Configuration per Environment
+    summary: Config classes, from_object, from_prefixed_env and secrets that never live in code.
+    minutes: 18
+    content: |
+      # Configuration per environment ⚙️
+
+      The same code runs on your laptop, in the test suite and in production — with different settings. Keep them
+      in **config classes** and pick one when the app is created:
+
+      ```python
+      # shipit/config.py
+      class Config:
+          VERSION = "1.2.0"
+          SESSION_COOKIE_HTTPONLY = True
+          SESSION_COOKIE_SAMESITE = "Lax"
+
+      class DevelopmentConfig(Config):
+          DEBUG = True
+          SECRET_KEY = "dev-only-not-secret"
+
+      class TestingConfig(Config):
+          TESTING = True
+          SECRET_KEY = "test"
+
+      class ProductionConfig(Config):
+          DEBUG = False
+          SESSION_COOKIE_SECURE = True        # cookies only over HTTPS
+          SECRET_KEY = None                   # must come from the environment
+
+      CONFIGS = {"development": DevelopmentConfig, "testing": TestingConfig, "production": ProductionConfig}
+      ```
+
+      ## Loading settings
+
+      | Method | Reads |
+      |---|---|
+      | `app.config.from_object(ProductionConfig)` | UPPERCASE attributes of a class/module |
+      | `app.config.from_prefixed_env()` | every `FLASK_*` environment variable: `FLASK_SECRET_KEY=…` → `SECRET_KEY` (values parsed as JSON when possible, so `FLASK_DEBUG=false` → `False`) |
+      | `app.config.from_file("config.toml", load=tomllib.load, text=False)` | a file (e.g. in the instance folder) |
+      | `app.config.update(mapping)` | a dict — handy for tests |
+
+      ```python-run
+      import os
+      from flask import Flask
+
+      class Config:
+          VERSION = "1.2.0"
+
+      class ProductionConfig(Config):
+          DEBUG = False
+          SECRET_KEY = None
+
+      os.environ["FLASK_SECRET_KEY"] = "from-the-environment"
+      os.environ["FLASK_MAX_CONTENT_LENGTH"] = "1048576"          # JSON-parsed → int
+
+      def create_app(overrides=None):
+          app = Flask(__name__)
+          app.config.from_object(ProductionConfig)
+          app.config.from_prefixed_env()                          # environment beats the class
+          app.config.update(overrides or {})                      # explicit overrides beat both
+          if not app.config.get("SECRET_KEY"):
+              raise RuntimeError("SECRET_KEY must be set in production")
+          return app
+
+      app = create_app()
+      print(app.config["VERSION"], app.config["SECRET_KEY"], app.config["MAX_CONTENT_LENGTH"], app.config["DEBUG"])
+
+      del os.environ["FLASK_SECRET_KEY"]
+      try:
+          create_app()
+      except RuntimeError as e:
+          print("refused to start:", e)
+      ```
+
+      ```warning
+      Never commit secrets (secret keys, database passwords, API tokens) to git — not in `config.py`, not in
+      `.env` files that get committed. Read them from **environment variables** (or a secret manager) at startup, and
+      **fail fast** if a required one is missing instead of falling back to an insecure default.
+      ```
+
+      ## Choosing the environment
+
+      ```python
+      def create_app(env=None, overrides=None):
+          env = env or os.environ.get("APP_ENV", "development")
+          if env not in CONFIGS:
+              raise ValueError(f"Unknown environment {env!r}")
+          app = Flask(__name__)
+          app.config.from_object(CONFIGS[env])
+          ...
+      ```
+
+      ```tip
+      Debug mode is **never** for production: the Werkzeug debugger lets anyone who can reach an error page run
+      Python code on your server. Production config sets `DEBUG = False`, and you never use `flask run --debug` there.
+      ```
+
+      ```check
+      Q: Production starts without SECRET_KEY in the environment. What should create_app do?
+      - Use "dev" so the site stays up
+      * Raise an error so the deploy fails loudly
+      - Generate a random key each start
+      - Disable sessions silently
+      > A random key logs everyone out on every restart and differs between workers; a default key is insecure.
+      ```
+
+      ```flashcards
+      Config classes :: Base Config + Development/Testing/Production subclasses
+      from_object(cls) :: Load UPPERCASE attributes
+      from_prefixed_env() :: FLASK_* environment variables → config
+      Secrets :: From the environment, never from git
+      Fail fast :: Refuse to start without required settings
+      DEBUG in production :: Never — the debugger runs code
+      ```
+
+    quiz:
+      - q: "Which config attributes does `from_object` load?"
+        options: ["All attributes", "UPPERCASE ones", "Only strings", "Private ones"]
+        answer: 1
+        explain: "Lowercase names are ignored."
+      - q: "What does `FLASK_SECRET_KEY=abc` set after `from_prefixed_env()`?"
+        options: ["FLASK_SECRET_KEY", "SECRET_KEY = 'abc'", "Nothing", "An env var only"]
+        answer: 1
+        explain: "The prefix is removed."
+      - q: "Where should production secrets come from?"
+        options: ["config.py in git", "Environment variables or a secret manager", "The URL", "A cookie"]
+        answer: 1
+        explain: "Keep them out of the repository."
+      - q: "Why is a random SECRET_KEY per start a bad fallback?"
+        options: ["It's slow", "Sessions break on every restart and differ between workers", "Flask forbids it", "It's insecure"]
+        answer: 1
+        explain: "Each worker would sign cookies differently."
+      - q: "Why must DEBUG be off in production?"
+        options: ["Speed only", "The interactive debugger allows running code on the server", "It logs too much", "Gunicorn requires it"]
+        answer: 1
+        explain: "A serious security hole."
+      - q: "What does SESSION_COOKIE_SECURE = True do?"
+        options: ["Encrypts the cookie", "Only sends the cookie over HTTPS", "Makes it HttpOnly", "Shortens it"]
+        answer: 1
+        explain: "Set it in production behind HTTPS."
+      - q: "Which config should tests use?"
+        options: ["ProductionConfig", "A TestingConfig with TESTING=True", "No config", "DevelopmentConfig"]
+        answer: 1
+        explain: "Predictable, isolated settings."
+      - q: "In what order should settings be applied so the environment wins over defaults?"
+        options: ["env then class", "class, then environment, then explicit overrides", "Random", "Only the class"]
+        answer: 1
+        explain: "Later calls overwrite earlier values."
+      - q: "What should create_app do with an unknown APP_ENV value?"
+        options: ["Use production", "Raise an error", "Ignore it", "Use testing"]
+        answer: 1
+        explain: "Fail fast on misconfiguration."
+      - q: "How does from_prefixed_env treat FLASK_DEBUG=false?"
+        options: ["As the string 'false'", "As the boolean False (JSON-parsed)", "As None", "Raises"]
+        answer: 1
+        explain: "Values are parsed as JSON when possible."
+
+  - slug: production-server
+    title: Production Servers & Gunicorn
+    summary: Why not flask run, WSGI servers, workers and gunicorn.conf.py.
+    minutes: 16
+    content: |
+      # Production servers & Gunicorn 🦄
+
+      `flask run` starts Werkzeug's **development server**: single process, auto-reload, debugger — great for
+      coding, not built for production traffic or security. In production a **WSGI server** imports your `app` object
+      and runs it in several worker processes.
+
+      | Server | Notes |
+      |---|---|
+      | **Gunicorn** | the usual choice on Linux; pre-fork worker processes |
+      | **Waitress** | pure Python, works on Windows too |
+      | **uWSGI** | many features, more complex |
+      | mod_wsgi | inside Apache |
+
+      ```bash
+      pip install gunicorn
+      gunicorn --workers 3 --bind 0.0.0.0:8000 "wsgi:app"          # module:variable
+      gunicorn "shipit:create_app()"                               # or call the factory
+      ```
+
+      ## `wsgi.py` — the entry point
+
+      ```python
+      # wsgi.py
+      from shipit import create_app
+
+      app = create_app()          # environment chosen by APP_ENV
+      ```
+
+      ## `gunicorn.conf.py`
+
+      Gunicorn reads its settings from a Python file — versioned with your code:
+
+      ```python
+      # gunicorn.conf.py
+      import multiprocessing
+      import os
+
+      bind = f"0.0.0.0:{os.environ.get('PORT', '8000')}"
+      workers = int(os.environ.get("WEB_CONCURRENCY", multiprocessing.cpu_count() * 2 + 1))
+      timeout = 30              # kill a worker stuck for 30 s
+      accesslog = "-"           # access log to stdout
+      errorlog = "-"            # error log to stderr
+      ```
+
+      ```bash
+      gunicorn -c gunicorn.conf.py wsgi:app
+      ```
+
+      ```definition
+      A **worker** is a separate process running a copy of your app. With 4 sync workers, 4 requests are processed
+      at the same time. A common starting point is `2 × CPU cores + 1`; measure and adjust. Because workers are
+      separate processes, **in-memory state isn't shared** between them — use a database or Redis for anything shared.
+      ```
+
+      ```warning
+      Code at import time (in `create_app`) runs once **per worker**. Don't do heavy one-off jobs like database
+      migrations there — run them as a separate release step (`flask db upgrade`) before starting the new version.
+      ```
+
+      ```check
+      Q: You store a visit counter in a global dict and run Gunicorn with 4 workers. What happens?
+      - All workers share the counter
+      * Each worker has its own counter, so the numbers jump around
+      - Gunicorn refuses to start
+      - The counter is saved to disk
+      > Separate processes, separate memory. Use a database or Redis.
+      ```
+
+      ```flashcards
+      flask run :: Development server only
+      WSGI server :: Gunicorn / Waitress / uWSGI run the app in production
+      wsgi:app :: module:variable Gunicorn imports
+      gunicorn.conf.py :: Versioned server settings (bind, workers, timeout, logs)
+      Worker :: A process with its own copy of the app (no shared memory)
+      Release step :: Run migrations once, not in every worker
+      ```
+
+    quiz:
+      - q: "Why not use `flask run` in production?"
+        options: ["It's slower to type", "It's a development server, not built for production load or security", "It doesn't support JSON", "It needs Docker"]
+        answer: 1
+        explain: "Use a WSGI server."
+      - q: "What does `gunicorn wsgi:app` import?"
+        options: ["wsgi.py's variable app", "app.py's wsgi", "A package called app", "Nothing"]
+        answer: 0
+        explain: "module:variable."
+      - q: "A common starting worker count is…"
+        options: ["1", "2 × CPU cores + 1", "100", "Equal to RAM in GB"]
+        answer: 1
+        explain: "Then measure."
+      - q: "Do Gunicorn workers share Python globals?"
+        options: ["Yes", "No — they're separate processes", "Only dicts", "Only with threads"]
+        answer: 1
+        explain: "Shared state belongs in a database/Redis."
+      - q: "Where should access logs go in a container?"
+        options: ["A file in /tmp", "stdout ('-')", "Nowhere", "The database"]
+        answer: 1
+        explain: "accesslog = '-'."
+      - q: "What does Gunicorn's `timeout` setting do?"
+        options: ["Limits the request body", "Restarts a worker that's been silent for that many seconds", "Closes idle connections only", "Sets a cache TTL"]
+        answer: 1
+        explain: "Protects against stuck workers."
+      - q: "Where should database migrations run during a deploy?"
+        options: ["In create_app in every worker", "As a separate release step before starting the new version", "Never", "In a template"]
+        answer: 1
+        explain: "Once, not per worker."
+      - q: "Which server runs on Windows without Unix features?"
+        options: ["Gunicorn", "Waitress", "uWSGI with fork", "None"]
+        answer: 1
+        explain: "Gunicorn needs Unix."
+      - q: "How do you point Gunicorn at an app factory?"
+        options: ["gunicorn create_app", "gunicorn \"shipit:create_app()\"", "gunicorn --factory", "Impossible"]
+        answer: 1
+        explain: "Gunicorn can call it."
+      - q: "Why keep gunicorn.conf.py in the repo?"
+        options: ["Required by Flask", "Server settings are versioned and reviewed with the code", "It's secret", "For pytest"]
+        answer: 1
+        explain: "Configuration as code (without secrets)."
+
+  - slug: docker
+    title: Docker Images & Health Checks
+    summary: A slim, cached, non-root Dockerfile with HEALTHCHECK and liveness/readiness endpoints.
+    minutes: 18
+    content: |
+      # Docker images & health checks 🐳
+
+      ```text
+      # Dockerfile
+      FROM python:3.13-slim
+
+      ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+      WORKDIR /app
+
+      COPY requirements.txt .
+      RUN pip install --no-cache-dir -r requirements.txt     # cached unless requirements change
+
+      COPY . .
+      RUN useradd --create-home appuser
+      USER appuser                                           # don't run as root
+
+      ENV APP_ENV=production
+      EXPOSE 8000
+      HEALTHCHECK --interval=30s --timeout=3s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"
+      CMD ["gunicorn", "-c", "gunicorn.conf.py", "wsgi:app"]
+      ```
+
+      ```steps
+      ## Slim base image
+      `python:3.x-slim` is a fraction of the full image's size and has fewer packages to patch.
+      ## Copy requirements first
+      Docker caches each layer: dependencies are only reinstalled when `requirements.txt` changes, not on every code
+      edit.
+      ## Non-root user
+      If someone breaks into the app, they don't get root inside the container.
+      ## Exec-form CMD
+      `CMD ["gunicorn", ...]` makes Gunicorn PID 1, so it receives the stop signal and shuts down gracefully.
+      ## HEALTHCHECK
+      Docker marks the container unhealthy when the probe fails.
+      ```
+
+      A **`.dockerignore`** keeps junk and secrets out of the image (and speeds up builds):
+
+      ```text
+      .git
+      .venv
+      __pycache__/
+      *.pyc
+      .env
+      instance/
+      tests/
+      ```
+
+      ## Liveness vs readiness
+
+      | Endpoint | Question | Should check |
+      |---|---|---|
+      | `/healthz` (liveness) | *is the process alive?* | nothing external — just answer 200 |
+      | `/readyz` (readiness) | *can it serve traffic now?* | database reachable, config loaded… → 503 if not |
+
+      Orchestrators (Kubernetes, ECS, Cloud Run) **restart** containers that fail liveness and **stop routing traffic**
+      to ones that fail readiness.
+
+      ```playground
+      GET /readyz
+      ---
+      from flask import Flask
+
+      app = Flask(__name__)
+      DEPENDENCIES = {"config": lambda: True, "database": lambda: True}
+
+      @app.get("/healthz")
+      def healthz():
+          return {"status": "ok"}
+
+      @app.get("/readyz")
+      def readyz():
+          checks = {}
+          for name, probe in DEPENDENCIES.items():
+              try:
+                  checks[name] = "ok" if probe() else "failing"
+              except Exception:
+                  checks[name] = "failing"
+          ready = all(v == "ok" for v in checks.values())
+          return {"status": "ready" if ready else "not ready", "checks": checks}, 200 if ready else 503
+      ```
+
+      ```check
+      Q: The database is down for a minute. Which endpoint should fail?
+      - /healthz — so the container restarts
+      * /readyz — so traffic is routed elsewhere until it recovers
+      - Both
+      - Neither
+      > Restarting the app won't fix the database; just stop sending it traffic.
+      ```
+
+      ```flashcards
+      python:3.x-slim :: Small base image
+      COPY requirements first :: Layer caching for dependencies
+      USER appuser :: Don't run as root
+      CMD ["gunicorn", ...] :: Exec form — receives signals
+      .dockerignore :: Keep .git, .env, venvs out of the image
+      /healthz vs /readyz :: Alive vs able to serve traffic
+      ```
+
+    quiz:
+      - q: "Why copy requirements.txt before the rest of the code?"
+        options: ["Alphabetical order", "So the pip install layer is cached when only code changes", "Docker requires it", "Security"]
+        answer: 1
+        explain: "Layer caching."
+      - q: "Why add a USER instruction?"
+        options: ["Speed", "So the app doesn't run as root", "For logging", "Required by Gunicorn"]
+        answer: 1
+        explain: "Limit damage from a compromise."
+      - q: "What's the benefit of exec-form `CMD [...]`?"
+        options: ["Shorter", "The server is PID 1 and receives stop signals", "It enables debug", "Nothing"]
+        answer: 1
+        explain: "Graceful shutdown."
+      - q: "What belongs in .dockerignore?"
+        options: ["requirements.txt", ".git, .env, virtualenvs, caches", "wsgi.py", "Dockerfile only"]
+        answer: 1
+        explain: "Keep secrets and junk out."
+      - q: "What should /healthz check?"
+        options: ["Every dependency", "Only that the process answers", "The database", "Disk space"]
+        answer: 1
+        explain: "Liveness is minimal."
+      - q: "What should /readyz return when the database is unreachable?"
+        options: ["200", "503 with the failing check", "404", "302"]
+        answer: 1
+        explain: "Not ready for traffic."
+      - q: "What does an orchestrator do when liveness fails?"
+        options: ["Nothing", "Restarts the container", "Scales up", "Sends an email only"]
+        answer: 1
+        explain: "Readiness failure stops traffic instead."
+      - q: "Why `PYTHONUNBUFFERED=1` in containers?"
+        options: ["Faster imports", "Logs appear immediately instead of being buffered", "Smaller image", "Security"]
+        answer: 1
+        explain: "See output as it happens."
+      - q: "Which base image is usually best for a Flask app?"
+        options: ["ubuntu:latest", "python:3.x-slim", "node:alpine", "scratch"]
+        answer: 1
+        explain: "Small, with Python ready."
+      - q: "Why use `pip install --no-cache-dir` in a Dockerfile?"
+        options: ["Faster pip", "Keeps pip's download cache out of the image", "Required", "Security"]
+        answer: 1
+        explain: "Smaller image."
+
+  - slug: behind-a-proxy
+    title: Behind a Proxy — ProxyFix & Security Headers
+    summary: X-Forwarded-* headers, ProxyFix, HTTPS cookies and security headers.
+    minutes: 16
+    content: |
+      # Behind a proxy — ProxyFix & security headers 🛡️
+
+      In production, requests usually reach Gunicorn through a **reverse proxy or load balancer** (nginx, Traefik,
+      a cloud load balancer) that terminates HTTPS. Gunicorn then sees a plain-HTTP request from the proxy's IP. The
+      proxy passes the original details in headers:
+
+      | Header | Original… |
+      |---|---|
+      | `X-Forwarded-For` | client IP |
+      | `X-Forwarded-Proto` | scheme (`https`) |
+      | `X-Forwarded-Host` | host name |
+
+      **`ProxyFix`** middleware applies them, so `request.scheme`, `request.remote_addr` and `url_for(..., _external=True)`
+      are right:
+
+      ```python-run
+      from flask import Flask, request
+      from werkzeug.middleware.proxy_fix import ProxyFix
+
+      app = Flask(__name__)
+      app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)   # trust ONE proxy hop
+
+      @app.get("/whoami")
+      def whoami():
+          return {"scheme": request.scheme, "remote_addr": request.remote_addr, "host": request.host}
+
+      headers = {"X-Forwarded-For": "203.0.113.9", "X-Forwarded-Proto": "https", "X-Forwarded-Host": "shop.example.com"}
+      print(app.test_client().get("/whoami", headers=headers).get_json())
+      print(app.test_client().get("/whoami").get_json())
+      ```
+
+      ```warning
+      Only use ProxyFix when the app really sits behind that many trusted proxies. Otherwise anyone can send
+      `X-Forwarded-For: 1.2.3.4` and fake their IP (bypassing rate limits or IP-based logging).
+      ```
+
+      ## Security headers
+
+      A few response headers switch on browser protections. Add them in one `after_request` hook:
+
+      ```python
+      SECURITY_HEADERS = {
+          "X-Content-Type-Options": "nosniff",                   # don't guess content types
+          "X-Frame-Options": "DENY",                             # no embedding in iframes (clickjacking)
+          "Referrer-Policy": "strict-origin-when-cross-origin",  # don't leak full URLs to other sites
+          "Content-Security-Policy": "default-src 'self'",      # only load scripts/styles from our origin
+      }
+
+      @app.after_request
+      def security_headers(response):
+          for name, value in SECURITY_HEADERS.items():
+              response.headers.setdefault(name, value)
+          return response
+      ```
+
+      Over HTTPS, also send `Strict-Transport-Security: max-age=31536000; includeSubDomains` (HSTS) so browsers never
+      use plain HTTP for your site again. Extensions such as **Flask-Talisman** bundle all of this.
+
+      ## Release checklist
+
+      ```steps
+      ## Config
+      `APP_ENV=production`, `DEBUG` off, secrets from the environment, `SESSION_COOKIE_SECURE=True`.
+      ## Server
+      Gunicorn with sensible workers and timeouts, logs to stdout.
+      ## Proxy
+      HTTPS at the proxy, ProxyFix for the right number of hops, static files served by the proxy or a CDN.
+      ## Data
+      Migrations as a release step; backups.
+      ## Observability
+      `/healthz` + `/readyz`, request IDs, error tracking (e.g. Sentry).
+      ```
+
+      ```check
+      Q: Behind an HTTPS load balancer, url_for(..., _external=True) produces http:// links. What fixes it?
+      * ProxyFix with x_proto=1, so Flask trusts X-Forwarded-Proto
+      - Setting DEBUG=False
+      - A Content-Security-Policy header
+      - Running more workers
+      > Without it, Flask only sees the plain-HTTP hop from the proxy.
+      ```
+
+      ```flashcards
+      Reverse proxy :: nginx/load balancer in front of Gunicorn, terminating HTTPS
+      X-Forwarded-For / -Proto :: Original client IP / scheme
+      ProxyFix(app.wsgi_app, x_for=1, x_proto=1) :: Trust one proxy hop's headers
+      X-Content-Type-Options: nosniff :: No MIME sniffing
+      X-Frame-Options: DENY :: No iframes (clickjacking)
+      Content-Security-Policy :: Where scripts/styles may load from
+      HSTS :: Always use HTTPS for this site
+      ```
+
+    quiz:
+      - q: "What does `request.remote_addr` show behind a proxy without ProxyFix?"
+        options: ["The client's IP", "The proxy's IP", "None", "127.0.0.1 always"]
+        answer: 1
+        explain: "The direct peer is the proxy."
+      - q: "What does `x_for=1` mean in ProxyFix?"
+        options: ["Trust 1 hop of X-Forwarded-For", "Use the first IP always", "Enable logging", "Allow one request"]
+        answer: 0
+        explain: "Number of trusted proxies."
+      - q: "Why is ProxyFix dangerous without a proxy in front?"
+        options: ["It's slow", "Clients can fake their IP and scheme with headers", "It breaks JSON", "It disables HTTPS"]
+        answer: 1
+        explain: "Only trust headers your proxy sets."
+      - q: "Which header prevents clickjacking via iframes?"
+        options: ["X-Content-Type-Options", "X-Frame-Options: DENY", "Referrer-Policy", "Vary"]
+        answer: 1
+        explain: "Or CSP frame-ancestors."
+      - q: "What does `X-Content-Type-Options: nosniff` do?"
+        options: ["Compresses", "Stops browsers guessing a different content type", "Blocks cookies", "Enables CORS"]
+        answer: 1
+        explain: "Prevents MIME confusion attacks."
+      - q: "What does HSTS tell browsers?"
+        options: ["Cache forever", "Always use HTTPS for this site", "Allow iframes", "Send referrers"]
+        answer: 1
+        explain: "Strict-Transport-Security."
+      - q: "Where are security headers best added?"
+        options: ["In every view", "In one after_request hook (or an extension like Talisman)", "In templates", "In the database"]
+        answer: 1
+        explain: "Once, for every response."
+      - q: "Why does url_for(_external=True) produce http:// behind an HTTPS proxy?"
+        options: ["Bug in Flask", "Flask sees the plain-HTTP hop unless ProxyFix applies X-Forwarded-Proto", "DEBUG is on", "Cookies are insecure"]
+        answer: 1
+        explain: "Fix with x_proto=1."
+      - q: "What does `Content-Security-Policy: default-src 'self'` restrict?"
+        options: ["Cookies", "Resources to load only from your own origin", "HTTP methods", "Upload size"]
+        answer: 1
+        explain: "A strong defence against injected scripts."
+      - q: "Who usually serves static files efficiently in production?"
+        options: ["Flask views", "The reverse proxy or a CDN", "The database", "pytest"]
+        answer: 1
+        explain: "Let Flask focus on dynamic responses."
+
+project:
+  title: Ship It
+  summary: Make a small Flask service production-ready — configuration per environment with fail-fast secrets, Gunicorn settings, a slim non-root Dockerfile, ProxyFix, security headers, health endpoints and a few tests.
+  deliverable: Upload a `.zip` of your project folder (it must contain `wsgi.py` and the `shipit/` package).
+  entrypoint: wsgi.py
+  pass_mark: 70
+  starter: |
+    # The entry point Gunicorn (and the grader) imports: `app` is the Flask application.
+    from shipit import create_app
+
+    app = create_app()
+  starter_files:
+    shipit/__init__.py: |
+      """create_app(env=None, overrides=None) — see the brief."""
+
+      import os
+
+      from flask import Flask, request
+      from werkzeug.middleware.proxy_fix import ProxyFix
+
+      from .config import CONFIGS
+
+
+      def create_app(env=None, overrides=None):
+          raise NotImplementedError
+    shipit/config.py: |
+      """Config classes per environment."""
+
+
+      class Config:
+          VERSION = "1.2.0"
+
+
+      CONFIGS = {}
+  brief: |
+    ## 🚀 The mission
+
+    The service works on a laptop. Now make it **production-ready**: settings per environment with secrets from the
+    environment, a real WSGI server, a Docker image, correct behaviour behind a load balancer, security headers and
+    health checks — plus a few tests.
+
+    ## ✅ Requirements
+
+    ### 1. `shipit/config.py`
+    | Class | Settings |
+    |---|---|
+    | `Config` | `VERSION = "1.2.0"`, `SESSION_COOKIE_HTTPONLY = True`, `SESSION_COOKIE_SAMESITE = "Lax"` |
+    | `DevelopmentConfig(Config)` | `DEBUG = True`, `SECRET_KEY = "dev-only-not-secret"` |
+    | `TestingConfig(Config)` | `TESTING = True`, `SECRET_KEY = "test"` |
+    | `ProductionConfig(Config)` | `DEBUG = False`, `SESSION_COOKIE_SECURE = True`, `SECRET_KEY = None` |
+
+    and `CONFIGS = {"development": …, "testing": …, "production": …}`.
+
+    ### 2. `shipit/__init__.py` — `create_app(env=None, overrides=None)`
+    1. `env` defaults to the `APP_ENV` environment variable, else `"development"`; an unknown name → `ValueError`.
+    2. Load, in this order: `from_object(CONFIGS[env])`, then `from_prefixed_env()` (so `FLASK_SECRET_KEY` works),
+       then `overrides` (a dict) if given.
+    3. If `SECRET_KEY` is still empty → raise **`RuntimeError`** (production must never start without one).
+    4. Wrap the app in **`ProxyFix(app.wsgi_app, x_for=1, x_proto=1)`**.
+    5. An `after_request` hook adds these headers to **every** response (errors too):
+
+    | Header | Value |
+    |---|---|
+    | `X-Content-Type-Options` | `nosniff` |
+    | `X-Frame-Options` | `DENY` |
+    | `Referrer-Policy` | `strict-origin-when-cross-origin` |
+    | `Content-Security-Policy` | `default-src 'self'` |
+
+    6. Routes:
+
+    | Method & URL | Response |
+    |---|---|
+    | `GET /healthz` | `{"status": "ok"}` |
+    | `GET /readyz` | `{"status": "ready", "checks": {"config": "ok"}}` (`config` is `"ok"` when `SECRET_KEY` is set) |
+    | `GET /version` | `{"version": <VERSION>, "env": <env name>}` |
+    | `GET /whoami` | `{"scheme": request.scheme, "remote_addr": request.remote_addr}` |
+
+    ### 3. Deployment files
+    | File | Must contain |
+    |---|---|
+    | `wsgi.py` | `app = create_app()` (given) |
+    | `gunicorn.conf.py` | `bind` on `0.0.0.0` (port from `PORT`, default 8000), `workers`, `timeout`, `accesslog = "-"` |
+    | `Dockerfile` | `FROM python:3.x-slim`, `COPY requirements.txt` before `RUN pip install`, a non-root `USER`, `HEALTHCHECK` hitting `/healthz`, `ENV APP_ENV=production`, exec-form `CMD ["gunicorn", …, "wsgi:app"]` |
+    | `.dockerignore` | at least `.git`, `.env` and `__pycache__` |
+    | `requirements.txt` | `flask` and `gunicorn` |
+    | `tests/test_app.py` | at least 3 passing pytest tests |
+
+    ## 🧪 Example
+    ```http
+    GET /whoami
+    X-Forwarded-For: 203.0.113.9
+    X-Forwarded-Proto: https
+    ---
+    200 OK
+    X-Frame-Options: DENY
+
+    {"scheme": "https", "remote_addr": "203.0.113.9"}
+    ```
+
+    ## 🏁 How you are graded
+    The grader imports `wsgi.py` (no `APP_ENV` set → development) for the HTTP checks, calls `create_app` directly
+    in hidden unit tests, reads your deployment files and runs your tests. You pass with **70/100**.
+  criteria:
+    - id: files
+      title: "Production file set present"
+      type: static
+      category: Packaging
+      points: 5
+      files: [wsgi.py, shipit/__init__.py, shipit/config.py, gunicorn.conf.py, Dockerfile, .dockerignore, requirements.txt, tests/test_app.py]
+    - id: config
+      title: "create_app picks config per environment and fails fast without a secret (hidden tests)"
+      type: unit
+      category: Configuration
+      points: 20
+      tests: |
+        import pytest
+        from shipit import create_app
+
+        def test_environments():
+            assert create_app("testing").config["TESTING"] is True
+            dev = create_app("development")
+            assert dev.config["DEBUG"] is True
+            assert dev.config["VERSION"] == "1.2.0"
+            assert dev.config["SESSION_COOKIE_HTTPONLY"] is True
+
+        def test_production():
+            with pytest.raises(RuntimeError):
+                create_app("production")
+            prod = create_app("production", {"SECRET_KEY": "s3cret-from-env"})
+            assert prod.config["DEBUG"] is False
+            assert prod.config["SESSION_COOKIE_SECURE"] is True
+            assert prod.config["SECRET_KEY"] == "s3cret-from-env"
+            r = prod.test_client().get("/version")
+            assert r.get_json() == {"version": "1.2.0", "env": "production"}
+
+        def test_unknown_env():
+            with pytest.raises(ValueError):
+                create_app("staging-typo")
+    - id: health
+      title: "GET /healthz and GET /readyz"
+      type: http
+      category: Health checks
+      points: 10
+      steps:
+        - path: /healthz
+          expect: {status: 200, json: {status: ok}}
+        - path: /readyz
+          expect: {status: 200, json: {status: ready, checks: {config: ok}}}
+    - id: version
+      title: "GET /version reports the version and environment"
+      type: http
+      category: Configuration
+      points: 5
+      steps:
+        - path: /version
+          expect: {status: 200, json: {version: "1.2.0", env: development}}
+    - id: security-headers
+      title: "Security headers on every response (404s too)"
+      type: http
+      category: Security
+      points: 15
+      steps:
+        - path: /healthz
+          expect: {status: 200, header_equals: {x-content-type-options: nosniff, x-frame-options: DENY, referrer-policy: strict-origin-when-cross-origin, content-security-policy: "default-src 'self'"}}
+        - path: /no-such-page
+          expect: {status: 404, header_equals: {x-content-type-options: nosniff, x-frame-options: DENY}}
+    - id: proxyfix
+      title: "ProxyFix applies X-Forwarded-For and X-Forwarded-Proto"
+      type: http
+      category: Proxy
+      points: 10
+      steps:
+        - path: /whoami
+          headers: {X-Forwarded-For: 203.0.113.9, X-Forwarded-Proto: https}
+          expect: {status: 200, json: {scheme: https, remote_addr: 203.0.113.9}}
+        - path: /whoami
+          expect: {status: 200, json: {scheme: http}}
+    - id: dockerfile
+      title: "Dockerfile: slim base, cached deps, non-root USER, HEALTHCHECK, production env, exec-form gunicorn CMD"
+      type: static
+      category: Docker
+      points: 15
+      file: Dockerfile
+      patterns: ['(?mi)^FROM\s+python:3[\d.]*-slim', '(?mi)COPY\s+requirements[^\n]*\n(.*\n)*?RUN\s+pip', '(?mi)^USER\s+\S+', '(?mi)^HEALTHCHECK\s[^\n]*healthz', '(?mi)^ENV\s[^\n]*APP_ENV=production', '(?mi)^CMD\s*\[\s*"gunicorn"[^\n]*wsgi:app']
+      hint: "Use python:3.x-slim, COPY requirements.txt then RUN pip install, USER, HEALTHCHECK on /healthz, ENV APP_ENV=production and CMD [\"gunicorn\", ..., \"wsgi:app\"]."
+    - id: gunicorn
+      title: "gunicorn.conf.py binds 0.0.0.0 with workers, timeout and access log to stdout"
+      type: static
+      category: Server
+      points: 5
+      file: gunicorn.conf.py
+      patterns: ['(?m)^bind\s*=[^\n]*0\.0\.0\.0', '(?m)^workers\s*=', '(?m)^timeout\s*=', '(?m)^accesslog\s*=\s*["'']-["'']']
+    - id: dockerignore
+      title: ".dockerignore keeps .git, .env and caches out"
+      type: static
+      category: Docker
+      points: 5
+      file: .dockerignore
+      patterns: ['(?m)^\.git\b', '(?m)^\.env\b', '__pycache__']
+    - id: tests
+      title: "Your tests/test_app.py passes with ≥ 3 tests"
+      type: pytest
+      category: Testing
+      points: 10
+      min_tests: 3
