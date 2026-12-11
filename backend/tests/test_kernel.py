@@ -162,3 +162,10 @@ def test_an_empty_run_starts_the_kernel_and_replay_still_happens(km):
     assert r["fresh"] and r["cells"] == [] and r["kernel_id"]
     r = km.run(1, "nb", r["kernel_id"], [cell("a", "z = 7")], [cell("b", "z * 6")], replay=True)
     assert not r["fresh"] and r["cells"][0]["display"] == "42"
+
+
+def test_a_kernel_that_dies_on_start_says_why_in_the_server_log(km, monkeypatch, caplog):
+    monkeypatch.setattr(kmod, "KERNEL", "import sys\nsys.stderr.write('ImportError: no module named boom')\nsys.exit(3)\n")
+    with caplog.at_level("WARNING", logger="skillforge.kernel"), pytest.raises(kmod.SubmissionError, match="didn't start"):
+        km.run(1, "nb", None, [], [cell("a", "x = 1")])
+    assert "exit code 3" in caplog.text and "no module named boom" in caplog.text

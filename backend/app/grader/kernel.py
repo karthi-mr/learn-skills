@@ -13,7 +13,9 @@ fails just because the server restarted or the kernel was closed.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 import os
 import queue
 import secrets
@@ -31,6 +33,7 @@ from . import service as _service
 from .notebook import MAX_OUTPUT, MPL_CACHE, TIMEOUT
 from .service import SAMPLE_DATA, SANDBOX, SubmissionError, _cleanup, _new_tmp, _sandbox_env, _sandboxed, _uid_for, copy_tree
 
+log = logging.getLogger("skillforge.kernel")
 settings = get_settings()
 
 # Runs inside the sandbox: one long-lived interpreter, one namespace (kernel_runtime.py — copied in as .kernel.py).
@@ -73,12 +76,16 @@ class Kernel:
         if MPL_CACHE.is_dir():
             shutil.copytree(MPL_CACHE, self.tmp / ".mplconfig")
             env["MPLCONFIGDIR"] = str(self.tmp / ".mplconfig")
-        self.proc = subprocess.Popen(
-            _sandboxed([sys.executable, "-I", ".kernel.py", self.marker, str(MAX_OUTPUT)], settings.notebook_kernel_lifetime_seconds,
-                       _uid_for(self.tmp)),
-            cwd=self.tmp, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            text=True, encoding="utf-8", bufsize=1, start_new_session=True,
-        )
+        # The kernel's own stderr (not the learner's: the kernel captures that) goes to a file, so a kernel that
+        # dies before it is ready can say why in the server log.
+        self.err_path = self.tmp / ".kernel.err"
+        with open(self.err_path, "w", encoding="utf-8") as err:
+            self.proc = subprocess.Popen(
+                _sandboxed([sys.executable, "-I", ".kernel.py", self.marker, str(MAX_OUTPUT)], settings.notebook_kernel_lifetime_seconds,
+                           _uid_for(self.tmp)),
+                cwd=self.tmp, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
+                text=True, encoding="utf-8", bufsize=1, start_new_session=True,
+            )
         self.replies: queue.Queue[dict[str, Any] | None] = queue.Queue()
         self.lock = threading.Lock()          # one request at a time
         self.write_lock = threading.Lock()
@@ -123,7 +130,20 @@ class Kernel:
         return reply
 
     def start(self, timeout: float = 30) -> None:
-        if not (self._wait(timeout) or {}).get("ready"):
+        try:
+            ready = (self._wait(timeout) or {}).get("ready")
+        except KernelDead:                    # it exited before saying it was ready
+            ready = False
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                self.proc.wait(timeout=2)
+        if not ready:
+            code = self.proc.poll()
+            try:
+                tail = self.err_path.read_text(encoding="utf-8", errors="replace")[-2000:].strip()
+            except OSError:
+                tail = ""
+            log.warning("notebook kernel didn't start (%s): %s",
+                        f"exit code {code}" if code is not None else f"no reply in {timeout:g}s", tail or "no error output")
             self.close()
             raise KernelDead()
 
