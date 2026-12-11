@@ -10,6 +10,7 @@ from app.config import get_settings
 from app.content.loader import registry
 from app.db import Base
 from app.models import QuizAttempt, StudyPlan, User
+from tests.test_account import client  # noqa: F401  (the fixture)
 
 D0 = date(2026, 3, 2)          # a Monday
 EVERY_DAY = list(range(7))
@@ -148,11 +149,8 @@ def test_time_estimate_shows_total_and_what_is_left(db, user, topic):
     assert mid["modules"][1]["remaining_minutes"] == mid["modules"][1]["total_minutes"]
 
 
-def test_the_course_page_and_catalogue_carry_the_estimate():
-    from fastapi.testclient import TestClient
-
-    from app.main import app
-
-    catalogue = TestClient(app).get("/api/catalog").json()
+def test_the_course_page_and_catalogue_carry_the_estimate(client):  # noqa: F811  (the fixture)
+    # The shared client uses an in-memory database, so this runs without Postgres (as in CI).
+    catalogue = client.get("/api/catalog").json()
     python = next(c for c in catalogue if c["slug"] == "python")
     assert python["total_minutes"] == planner.course_minutes(registry.topic("python"))

@@ -1,0 +1,867 @@
+slug: caching
+title: Caching Patterns
+subtitle: Make slow things fast without serving wrong data
+icon: gauge
+color: "#eab308"
+description: >
+  Caching is Redis's most common job — and the easiest to get subtly wrong. Learn cache-aside with sensible TTLs,
+  keeping the cache correct when data changes, batching reads with MGET and pipelines, protecting the database from
+  stampedes, and what happens when Redis runs out of memory. Then build the cache layer for a product catalogue that's
+  measured by how few database calls it makes.
+outcomes:
+  - Implement cache-aside with TTLs, serialisation and hit/miss statistics
+  - Keep caches correct with invalidation and choose between write strategies
+  - Batch cache reads and writes with MGET and pipelines
+  - Prevent cache stampedes with locks, jittered TTLs and negative caching
+  - Configure memory limits and eviction policies sensibly
+
+sections:
+  - slug: cache-aside
+    title: Cache-Aside
+    summary: Check the cache, fall back to the database, fill the cache with a TTL — and measure the hit rate.
+    minutes: 17
+    content: |
+      # Cache-aside 🧠
+
+      ```definition
+      **Cache-aside** (lazy loading): the application asks the cache first; on a **miss** it loads from the database,
+      stores the result in the cache with a TTL, and returns it. The next request is a **hit**.
+      ```
+
+      ```diagram
+      flowchart LR
+          A[Request] --> B{In Redis?}
+          B -- hit --> C[Return cached value]
+          B -- miss --> D[Query database]
+          D --> E[SET key value EX ttl]
+          E --> C
+      ```
+
+      ```python-run
+      import json
+      import time
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+      DB = {7: {"id": 7, "name": "Keyboard", "price": 49.9}}
+
+      def slow_query(pid):
+          time.sleep(0.1)                                  # pretend this is a 100 ms SQL query
+          return DB.get(pid)
+
+      def get_product(pid):
+          key = f"cache:product:{pid}"
+          if (cached := r.get(key)) is not None:
+              r.hincrby("cache:stats", "hits", 1)
+              return json.loads(cached)
+          r.hincrby("cache:stats", "misses", 1)
+          product = slow_query(pid)
+          if product is not None:
+              r.set(key, json.dumps(product), ex=300)
+          return product
+
+      for _ in range(3):
+          start = time.perf_counter()
+          get_product(7)
+          print(f"{(time.perf_counter() - start) * 1000:6.1f} ms")
+      print(r.hgetall("cache:stats"))
+      ```
+
+      ## Choosing a TTL
+
+      | Data | Typical TTL | Why |
+      |---|---|---|
+      | product details, profiles | minutes to hours | changes rarely; invalidate on update |
+      | prices, stock | seconds | staleness costs money |
+      | expensive reports | hours | recomputing is costly |
+      | feature flags, config | 30–60 s | must propagate quickly |
+
+      ```tip
+      Always set a TTL, even when you also invalidate on updates. The TTL is your **safety net**: if an invalidation is
+      ever missed, stale data heals itself.
+      ```
+
+      ```recognize
+      A healthy cache shows a **hit rate** (hits ÷ (hits + misses)) of 80–99%. A low hit rate means keys expire too
+      soon, keys are too specific (e.g. include a timestamp), or the data isn't reused.
+      ```
+
+      ```check
+      Q: In cache-aside, who puts data into the cache?
+      * The application, after a miss
+      - The database, automatically
+      - Redis, by polling the database
+      - Nobody — it's filled at startup only
+      > Lazy loading by the app.
+      ```
+
+      ```flashcards
+      Cache-aside :: Check cache → miss → load DB → SET with TTL
+      Hit rate :: hits ÷ (hits + misses)
+      TTL safety net :: Stale data eventually expires
+      Serialise :: json.dumps / json.loads for objects
+      Key design :: cache:product:{id}
+      ```
+    quiz:
+      - q: "In cache-aside, what happens on a miss?"
+        options: ["Return 404", "Load from the database, store with a TTL, return it", "Retry the cache", "Clear the cache"]
+        answer: 1
+        explain: "The next request hits."
+      - q: "Why set a TTL even if you invalidate on updates?"
+        options: ["It's a safety net if an invalidation is missed", "It's required", "It speeds up writes", "No reason"]
+        answer: 0
+        explain: "Stale data heals."
+      - q: "How do you store a dict in a cache key?"
+        options: ["json.dumps it", "str(d)", "You can't", "pickle is required"]
+        answer: 0
+        explain: "And json.loads to read."
+      - q: "What's the hit rate with 90 hits and 10 misses?"
+        options: ["90%", "10%", "9%", "100%"]
+        answer: 0
+        explain: "90 / 100."
+      - q: "Which data should get the shortest TTL?"
+        options: ["Stock levels", "Product descriptions", "Monthly reports", "Country lists"]
+        answer: 0
+        explain: "Staleness costs money."
+      - q: "A key like cache:search:{query}:{timestamp} gives a low hit rate because…"
+        options: ["Every request has a unique key", "Timestamps are slow", "Redis rejects it", "It's fine"]
+        answer: 0
+        explain: "Keys must repeat to be reused."
+      - q: "Who fills the cache in cache-aside?"
+        options: ["The application", "Redis", "The database", "The browser"]
+        answer: 0
+        explain: "Lazy loading."
+      - q: "Where are hit/miss stats conveniently kept in Redis?"
+        options: ["A hash with HINCRBY", "A list", "A sorted set", "A JSON file"]
+        answer: 0
+        explain: "Atomic counters per field."
+      - q: "What's a typical healthy hit rate?"
+        options: ["80–99%", "5%", "50% exactly", "0%"]
+        answer: 0
+        explain: "Depends on reuse."
+      - q: "What's the main benefit of caching a 100 ms query?"
+        options: ["Later reads take well under a millisecond and the DB does less work", "Data becomes more accurate", "It saves disk", "Nothing"]
+        answer: 0
+        explain: "Speed and load."
+
+  - slug: invalidation
+    title: Invalidation & Write Strategies
+    summary: Deleting stale entries, write-through vs write-behind, and versioned keys.
+    minutes: 17
+    content: |
+      # Invalidation & write strategies ✍️
+
+      When data changes, the cache must not keep serving the old version.
+
+      ## Invalidate on write
+
+      ```steps
+      ## Update the database first
+      The database is the source of truth.
+      ## Then DELETE the cache key
+      The next read misses and loads the new value. Deleting is safer than writing the new value into the cache,
+      because two concurrent updates can't leave the older value cached.
+      ## Keep the TTL as a safety net
+      If the delete is ever lost (crash between steps), the TTL still fixes it.
+      ```
+
+      ```python-run
+      import json
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+      DB = {1: {"id": 1, "name": "Mug", "price": 8.0}}
+
+      def get(pid):
+          if (c := r.get(f"cache:product:{pid}")) is not None:
+              return json.loads(c)
+          r.set(f"cache:product:{pid}", json.dumps(DB[pid]), ex=300)
+          return DB[pid]
+
+      def update_price(pid, price):
+          DB[pid] = {**DB[pid], "price": price}      # 1. database first
+          r.delete(f"cache:product:{pid}")           # 2. invalidate
+
+      print(get(1)["price"])
+      update_price(1, 9.5)
+      print(get(1)["price"])                         # 9.5 — fresh
+      ```
+
+      ## Strategies compared
+
+      | Strategy | On write | Pros | Cons |
+      |---|---|---|---|
+      | **Cache-aside + invalidate** | DB, then DEL key | simple, cache holds only what's read | first read after a write is slow |
+      | **Write-through** | DB and cache together | reads always warm | caches data nobody reads; two writes per update |
+      | **Write-behind** | cache first, DB later (queue) | very fast writes | data loss risk if Redis dies; complex |
+
+      ## Versioned keys
+
+      ```definition
+      For data that's cached under **many keys** (a product appears in search pages, category pages, recommendations),
+      keep a version counter: `INCR catalog:version` on every change, and include it in keys —
+      `cache:category:shoes:v17`. Old keys are never read again and expire on their own.
+      ```
+
+      ```warning
+      Never invalidate *before* updating the database: a read between the two steps would load the **old** value
+      and cache it again for a whole TTL.
+      ```
+
+      ```check
+      Q: A product's price changes. What's the safest cache-aside sequence?
+      * Update the database, then delete the cache key
+      - Delete the cache key, then update the database
+      - Write the new price only to the cache
+      - Do nothing; the TTL will handle it
+      > DB first, then invalidate.
+      ```
+
+      ```flashcards
+      Invalidate :: DELETE the key after updating the DB
+      Delete vs update cache :: Delete is safer under concurrency
+      Write-through :: Write DB and cache together
+      Write-behind :: Cache first, DB later — risky
+      Versioned keys :: INCR a version, include it in keys
+      Wrong order :: Invalidating before the DB write re-caches stale data
+      ```
+    quiz:
+      - q: "What's the safest order on update?"
+        options: ["Update DB, then delete the cache key", "Delete cache, then update DB", "Update cache only", "Restart Redis"]
+        answer: 0
+        explain: "Avoids re-caching old data."
+      - q: "Why delete rather than overwrite the cache on update?"
+        options: ["Concurrent updates can't leave an older value cached", "Deleting is faster to type", "Overwriting is impossible", "No difference"]
+        answer: 0
+        explain: "The next read loads the truth."
+      - q: "What is write-through?"
+        options: ["Writing to the DB and cache together", "Writing only to the cache", "Never writing", "Writing to a queue"]
+        answer: 0
+        explain: "Reads stay warm."
+      - q: "What's the main risk of write-behind?"
+        options: ["Losing data if the cache fails before the DB write", "Slow writes", "Too many reads", "None"]
+        answer: 0
+        explain: "Redis isn't the source of truth."
+      - q: "What do versioned keys solve?"
+        options: ["Invalidating data cached under many keys at once", "Key length", "Memory leaks", "Auth"]
+        answer: 0
+        explain: "Bump the version."
+      - q: "What happens to old versioned keys?"
+        options: ["They're never read again and expire via TTL", "They must be deleted one by one", "They cause errors", "They're reused"]
+        answer: 0
+        explain: "Garbage-collected by TTL."
+      - q: "What's a downside of cache-aside + invalidate?"
+        options: ["The first read after a write is a miss", "Data is always stale", "It can't use TTLs", "None"]
+        answer: 0
+        explain: "One slow read."
+      - q: "Which is the source of truth in cache-aside?"
+        options: ["The database", "Redis", "The browser", "The CDN"]
+        answer: 0
+        explain: "Cache is a copy."
+      - q: "Write-through caches data that…"
+        options: ["May never be read", "Is always read", "Is encrypted", "Has no TTL"]
+        answer: 0
+        explain: "Memory cost."
+      - q: "Which command bumps a version counter?"
+        options: ["INCR", "SET", "EXPIRE", "DEL"]
+        answer: 0
+        explain: "Atomic."
+
+  - slug: batching-stampedes
+    title: Batching & Stampedes
+    summary: MGET and pipelines for many keys, cache stampedes, locks, jitter and negative caching.
+    minutes: 19
+    content: |
+      # Batching & stampedes 🐘
+
+      ## Batching
+
+      Each command is a network round trip (~0.2–1 ms). Fetching 50 products one by one costs 50 round trips;
+      **`MGET`** reads them all in one, and a **pipeline** sends many writes in one.
+
+      ```python-run
+      import json
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+      r.set("cache:product:1", json.dumps({"id": 1}))
+      r.set("cache:product:3", json.dumps({"id": 3}))
+
+      ids = [1, 2, 3, 4]
+      cached = r.mget([f"cache:product:{i}" for i in ids])       # one round trip, None for misses
+      missing = [i for i, c in zip(ids, cached) if c is None]
+      print("misses:", missing)
+
+      with r.pipeline(transaction=False) as pipe:                 # queue commands, send them together
+          for i in missing:
+              pipe.set(f"cache:product:{i}", json.dumps({"id": i}), ex=300)
+          print(pipe.execute())
+      ```
+
+      ## The stampede problem
+
+      ```definition
+      A **cache stampede** (thundering herd): a popular key expires, and hundreds of requests miss at the same moment —
+      all of them run the expensive query at once and can knock the database over.
+      ```
+
+      | Defence | How |
+      |---|---|
+      | **lock on miss** | only the request that wins `SET lock:key 1 NX PX 5000` rebuilds; others wait briefly for the cache |
+      | **jittered TTLs** | `ex=300 + random.randint(0, 30)` so keys written together don't all expire together |
+      | **negative caching** | cache "not found" too (short TTL), so lookups for missing items don't hit the DB every time |
+      | **early refresh** | refresh hot keys in the background before they expire |
+
+      ```python-run
+      import random
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+      NONE = "__none__"
+
+      def lookup(pid, db):
+          key = f"cache:product:{pid}"
+          cached = r.get(key)
+          if cached == NONE:
+              return None                                 # negative cache hit
+          if cached is not None:
+              return cached
+          value = db.get(pid)
+          if value is None:
+              r.set(key, NONE, ex=30)                     # remember "not found" briefly
+          else:
+              r.set(key, value, ex=300 + random.randint(0, 30))
+          return value
+
+      print(lookup(404, {}), r.get("cache:product:404"), r.ttl("cache:product:404"))
+      print(lookup(1, {1: "Mug"}), r.ttl("cache:product:1"))
+      ```
+
+      ```warning
+      Locks need a **timeout** (`PX`). If the process holding the lock crashes, the lock frees itself instead of
+      blocking every future rebuild. Module 5 covers locks in depth.
+      ```
+
+      ```check
+      Q: 1,000 cache keys were all written at 09:00 with ex=600. What happens at 09:10, and how do you prevent it?
+      * They all expire together and the DB gets a burst — add random jitter to the TTL
+      - Nothing; Redis spreads expiry automatically
+      - Redis refuses to expire them
+      - Increase the TTL to 601
+      > Jitter spreads expiry.
+      ```
+
+      ```flashcards
+      MGET :: Read many keys in one round trip
+      Pipeline :: Send many commands at once
+      Cache stampede :: Many simultaneous misses on a hot key
+      Lock on miss :: SET lock NX PX — one rebuilder
+      Jitter :: Random extra TTL to spread expiry
+      Negative caching :: Cache "not found" with a short TTL
+      ```
+    quiz:
+      - q: "What does MGET return for keys that are missing?"
+        options: ["None in those positions", "An error", "''", "It skips them"]
+        answer: 0
+        explain: "Positional."
+      - q: "Why use a pipeline for 50 SETs?"
+        options: ["One round trip instead of 50", "It makes them atomic always", "It compresses data", "No reason"]
+        answer: 0
+        explain: "Latency."
+      - q: "What is a cache stampede?"
+        options: ["Many requests missing a hot key at once and hitting the DB", "Too many keys", "A Redis crash", "A slow network"]
+        answer: 0
+        explain: "Thundering herd."
+      - q: "How does jitter help?"
+        options: ["Keys written together expire at different times", "It encrypts keys", "It increases hit rate to 100%", "It removes TTLs"]
+        answer: 0
+        explain: "Spreads load."
+      - q: "What is negative caching?"
+        options: ["Caching 'not found' results briefly", "Deleting the cache", "Caching negative numbers", "Never caching"]
+        answer: 0
+        explain: "Stops repeated DB misses."
+      - q: "Why should a rebuild lock have a timeout?"
+        options: ["So a crashed holder doesn't block rebuilds forever", "To make it faster", "Redis requires it", "No reason"]
+        answer: 0
+        explain: "Self-healing."
+      - q: "Which command acquires the rebuild lock?"
+        options: ["SET lock:key 1 NX PX 5000", "GET lock:key", "INCR lock:key", "DEL lock:key"]
+        answer: 0
+        explain: "Only one wins."
+      - q: "What should requests that lose the lock do?"
+        options: ["Wait briefly for the cache to fill", "Also query the DB immediately", "Return an error always", "Delete the lock"]
+        answer: 0
+        explain: "Then fall back if needed."
+      - q: "`pipeline(transaction=False)` means…"
+        options: ["Batch commands without MULTI/EXEC", "Disable the pipeline", "Encrypt the commands", "Run them on a replica"]
+        answer: 0
+        explain: "Just batching."
+      - q: "Why give negative-cache entries a short TTL?"
+        options: ["The item may be created soon", "They use more memory", "Redis requires it", "No reason"]
+        answer: 0
+        explain: "Don't hide new data."
+
+  - slug: memory-eviction
+    title: Memory Limits & Eviction
+    summary: maxmemory, eviction policies (LRU, LFU, volatile vs allkeys) and sizing a cache.
+    minutes: 14
+    content: |
+      # Memory limits & eviction 🧹
+
+      Redis keeps everything in RAM, so you tell it how much it may use with **`maxmemory`**, and what to do when it's
+      full with **`maxmemory-policy`**.
+
+      ```text
+      # redis.conf (or CONFIG SET at runtime)
+      maxmemory 2gb
+      maxmemory-policy allkeys-lru
+      ```
+
+      | Policy | Evicts | Use for |
+      |---|---|---|
+      | `noeviction` (default) | nothing — writes fail with an OOM error | data you can't lose (queues, primary data) |
+      | `allkeys-lru` | least recently used key | a pure cache |
+      | `allkeys-lfu` | least frequently used key | caches with a stable "hot set" |
+      | `volatile-lru` / `volatile-lfu` | only keys **with a TTL** | mixed use: cache keys have TTLs, important keys don't |
+      | `volatile-ttl` | keys closest to expiring | short-lived data |
+      | `allkeys-random` | random keys | rarely the best choice |
+
+      ```recognize
+      **Pure cache → `allkeys-lru` or `allkeys-lfu`.** **Mixed cache + important data on one server →
+      `volatile-lru`**, and make sure every cache key has a TTL. **Queues or sessions you can't lose →
+      `noeviction`** (and alert on memory).
+      ```
+
+      ```python-run
+      import json
+      import sys
+
+      product = {"id": 123456, "name": "Mechanical keyboard", "price": 49.9, "stock": 12, "tags": ["usb", "rgb"]}
+      value_bytes = len(json.dumps(product).encode())
+      key_bytes = len("cache:product:123456")
+      overhead = 60                                  # rough per-key bookkeeping in Redis
+      per_item = value_bytes + key_bytes + overhead
+      for items in (10_000, 1_000_000):
+          print(f"{items:>9,} products ≈ {items * per_item / 1e6:,.0f} MB")
+      ```
+
+      ```tip
+      Watch `INFO memory` (`used_memory_human`) and `INFO stats` (`evicted_keys`, `keyspace_hits`,
+      `keyspace_misses`). Rising evictions with a falling hit rate means the cache is too small.
+      ```
+
+      ```warning
+      With `noeviction`, a full Redis **rejects writes** — your app sees errors instead of slow responses. Decide which
+      behaviour you want before production does it for you.
+      ```
+
+      ```check
+      Q: One Redis server holds both cache entries (with TTLs) and job queues (no TTL). Which policy?
+      * volatile-lru — evict only keys with a TTL, so the queues are safe
+      - allkeys-lru
+      - allkeys-random
+      - Remove maxmemory
+      > Protect keys without a TTL.
+      ```
+
+      ```flashcards
+      maxmemory :: How much RAM Redis may use
+      noeviction :: Default — writes fail when full
+      allkeys-lru :: Evict least recently used — pure cache
+      allkeys-lfu :: Evict least frequently used
+      volatile-* :: Only evict keys with a TTL
+      INFO stats :: evicted_keys, keyspace_hits, keyspace_misses
+      ```
+    quiz:
+      - q: "What does maxmemory control?"
+        options: ["How much RAM Redis may use", "The number of clients", "Disk size", "Key length"]
+        answer: 0
+        explain: "Then the policy decides."
+      - q: "What's the default eviction policy?"
+        options: ["noeviction", "allkeys-lru", "volatile-ttl", "allkeys-random"]
+        answer: 0
+        explain: "Writes fail when full."
+      - q: "Best policy for a pure cache?"
+        options: ["allkeys-lru or allkeys-lfu", "noeviction", "volatile-ttl", "None"]
+        answer: 0
+        explain: "Any key can go."
+      - q: "Which policies only evict keys with a TTL?"
+        options: ["volatile-*", "allkeys-*", "noeviction", "random"]
+        answer: 0
+        explain: "Protects permanent keys."
+      - q: "What happens with noeviction when memory is full?"
+        options: ["Writes fail with an OOM error", "Old keys are deleted", "Redis restarts", "Disk is used"]
+        answer: 0
+        explain: "Errors, not slowness."
+      - q: "LFU evicts keys that are…"
+        options: ["Least frequently used", "Least recently used", "Largest", "Newest"]
+        answer: 0
+        explain: "Frequency counters."
+      - q: "Which INFO field shows evictions?"
+        options: ["evicted_keys", "used_cpu", "connected_clients", "role"]
+        answer: 0
+        explain: "In INFO stats."
+      - q: "Rising evictions and falling hit rate suggest…"
+        options: ["The cache is too small", "Redis is too fast", "TTLs are too long only", "Nothing"]
+        answer: 0
+        explain: "Add memory or cache less."
+      - q: "A server holds caches and queues. Policy?"
+        options: ["volatile-lru with TTLs on cache keys", "allkeys-random", "allkeys-lru", "No limit"]
+        answer: 0
+        explain: "Queues have no TTL."
+      - q: "How can you set maxmemory without restarting?"
+        options: ["CONFIG SET maxmemory 2gb", "You can't", "FLUSHALL", "SHUTDOWN"]
+        answer: 0
+        explain: "Runtime config."
+
+project:
+  title: Product Catalogue Cache
+  summary: Put a Redis cache in front of a slow product database — cache-aside with jittered TTLs, negative caching, invalidation on update, batched reads with MGET and a pipeline, hit/miss statistics, and a stampede lock. The tests count every database call you make.
+  deliverable: Submit `cache.py` (keep `conn.py` and `db.py` as given) from the editor or upload all three.
+  entrypoint: cache.py
+  pass_mark: 70
+  starter_files:
+    conn.py: |
+      """Gives every module the same Redis client. DO NOT RENAME — the tests use get_client() too.
+
+      The course runs on fakeredis (Redis in memory). To use a real server instead:
+          import redis
+          def get_client():
+              return redis.Redis(host="localhost", port=6379, decode_responses=True)
+      """
+      import fakeredis
+
+      _server = fakeredis.FakeServer()
+
+
+      def get_client():
+          return fakeredis.FakeRedis(server=_server, decode_responses=True)
+    db.py: |
+      """A pretend slow product database — DO NOT MODIFY (the tests count its calls)."""
+      import copy
+      import time
+
+      from conn import get_client
+
+      _SEED = {
+          1: {"id": 1, "name": "Mechanical keyboard", "price": 49.9, "stock": 12},
+          2: {"id": 2, "name": "USB-C cable", "price": 7.5, "stock": 140},
+          3: {"id": 3, "name": "27-inch monitor", "price": 219.0, "stock": 4},
+          4: {"id": 4, "name": "Laptop stand", "price": 29.0, "stock": 0},
+      }
+      PRODUCTS: dict[int, dict] = {}
+      CALLS = {"fetch": 0, "fetch_many": 0, "save": 0}
+      LOCK_SEEN: list[int] = []         # PTTL of lock:product:{pid} while fetch_product ran (-2 = no lock)
+
+
+      def reset() -> None:
+          PRODUCTS.clear()
+          PRODUCTS.update(copy.deepcopy(_SEED))
+          CALLS.update(fetch=0, fetch_many=0, save=0)
+          LOCK_SEEN.clear()
+
+
+      def fetch_product(pid: int) -> dict | None:
+          CALLS["fetch"] += 1
+          LOCK_SEEN.append(get_client().pttl(f"lock:product:{pid}"))
+          time.sleep(0.02)
+          product = PRODUCTS.get(pid)
+          return copy.deepcopy(product) if product else None
+
+
+      def fetch_many(pids: list[int]) -> dict[int, dict]:
+          """One query for many products: {pid: product} for those that exist."""
+          CALLS["fetch_many"] += 1
+          time.sleep(0.02)
+          return {pid: copy.deepcopy(PRODUCTS[pid]) for pid in pids if pid in PRODUCTS}
+
+
+      def save_product(pid: int, product: dict) -> None:
+          CALLS["save"] += 1
+          PRODUCTS[pid] = copy.deepcopy(product)
+
+
+      reset()
+    cache.py: |
+      """Product catalogue cache — see the brief for the exact keys and rules."""
+      import json
+      import random
+      import time
+
+      import db
+      from conn import get_client
+
+      r = get_client()
+      TTL = 300            # seconds, plus 0–30 s of jitter
+      JITTER = 30
+      NEGATIVE_TTL = 30    # how long "not found" is remembered
+      NONE = "__none__"    # what a negative-cache entry holds
+
+
+      def get_product(pid: int) -> dict | None:
+          raise NotImplementedError
+
+
+      def update_product(pid: int, fields: dict) -> dict:
+          raise NotImplementedError
+
+
+      def get_many(pids: list[int]) -> dict[int, dict]:
+          raise NotImplementedError
+
+
+      def stats() -> dict:
+          raise NotImplementedError
+
+
+      def get_product_locked(pid: int) -> dict | None:
+          raise NotImplementedError
+  brief: |
+    ## 🛒 The mission
+
+    The product database (`db.py`, given — don't change it) takes 20 ms per query. Put Redis in front of it. The hidden
+    tests **count every call** to `db.fetch_product`, `db.fetch_many` and `db.save_product`, and inspect Redis with the
+    same client, so both the call counts and the keys below are part of the contract.
+
+    ## 🗝️ Keys
+
+    | Key | Type | Holds |
+    |---|---|---|
+    | `cache:product:{pid}` | string | the product as JSON — or `"__none__"` (`NONE`) for "doesn't exist" |
+    | `cache:stats` | hash | `hits` and `misses` counters |
+    | `lock:product:{pid}` | string | the rebuild lock used by `get_product_locked` |
+
+    ## ✅ Functions
+
+    1. **`get_product(pid)`** — cache-aside.
+       - **Hit** (key exists): `HINCRBY cache:stats hits 1`, return the product (`json.loads`), or `None` if it holds
+         `NONE`. No database call.
+       - **Miss**: `HINCRBY cache:stats misses 1`, call `db.fetch_product(pid)` **once**. Store the JSON with a TTL of
+         `TTL + random.randint(0, JITTER)` seconds (**300–330**). If the product doesn't exist, store `NONE` with
+         `NEGATIVE_TTL` (30 s) and return `None`.
+    2. **`update_product(pid, fields)`** — load the product **from the database** (`db.fetch_product`, not the cache);
+       if it doesn't exist raise **`KeyError`**. Merge `fields` into it, `db.save_product(pid, merged)`, **then delete**
+       `cache:product:{pid}`. Return the merged product. (Updating must also clear a negative-cache entry.)
+    3. **`get_many(pids)`** — `{pid: product}` for the products that exist (missing ones are left out).
+       - Read all keys with **one `MGET`**. Each key found counts as a **hit**, each key not found as a **miss**
+         (one `HINCRBY` per kind is enough: add the counts).
+       - Load all the misses with **one** `db.fetch_many(misses)` call (none if there are no misses) and write them back
+         with a **pipeline** — products with the jittered TTL, products that don't exist as `NONE` with `NEGATIVE_TTL`.
+       - Negative-cache hits are left out of the result.
+    4. **`stats()`** — `{"hits": int, "misses": int, "hit_rate": float}`; `hit_rate` = hits ÷ (hits + misses) rounded to
+       2 decimals, `0.0` when there were no lookups.
+    5. **`get_product_locked(pid)`** — like `get_product`, protected against stampedes:
+       - A hit works exactly like `get_product`.
+       - On a miss, try to take the lock with **`SET lock:product:{pid} 1 NX PX 5000`**.
+         - **Got it** → fetch from the database *while holding the lock*, fill the cache as in `get_product`, delete the
+           lock, return the product.
+         - **Someone else holds it** → poll the cache every 50 ms for up to **1 second**; if it fills, return that value
+           (a hit, counted as one). If it never fills, fall back to `db.fetch_product(pid)` and return the result
+           **without** writing the cache and **without** touching the other process's lock.
+       - Count the miss once (`misses + 1`) when the first cache read misses.
+
+    ## 🧪 Example
+    ```python
+    get_product(1)        # miss → 1 database call, cached for 300–330 s
+    get_product(1)        # hit  → no database call
+    get_product(99)       # miss → None, "__none__" cached for 30 s
+    get_product(99)       # hit  → None, no database call
+    update_product(1, {"price": 44.9})   # DB updated, cache:product:1 deleted
+    get_many([1, 2, 3, 99])              # 99 is a hit (negative), 1–3 are misses → one fetch_many([1, 2, 3])
+    stats()               # {'hits': 3, 'misses': 5, 'hit_rate': 0.38}
+    ```
+
+    ## 🏁 How you are graded
+    Hidden tests count database calls and check keys, TTLs, stats and the lock (90 points); a style check looks for
+    `mget`, a pipeline and `nx=True` (10 points). You pass with **70/100**.
+  criteria:
+    - id: cache-aside
+      title: "get_product() — hits, misses, jittered TTLs and negative caching"
+      type: unit
+      category: Cache-aside
+      points: 25
+      tests: |
+        import json
+        from conn import get_client
+        import cache
+        import db
+
+        def setup_function():
+            get_client().flushall()
+            db.reset()
+
+        def test_miss_then_hit():
+            r = get_client()
+            first = cache.get_product(1)
+            assert first == {"id": 1, "name": "Mechanical keyboard", "price": 49.9, "stock": 12}
+            assert db.CALLS["fetch"] == 1
+            assert cache.get_product(1) == first
+            assert db.CALLS["fetch"] == 1
+            assert json.loads(r.get("cache:product:1")) == first
+            assert r.hgetall("cache:stats") == {"hits": "1", "misses": "1"}
+
+        def test_jittered_ttl():
+            r = get_client()
+            ttls = set()
+            for pid in (1, 2, 3, 4):
+                cache.get_product(pid)
+                ttl = r.ttl(f"cache:product:{pid}")
+                assert 295 <= ttl <= 330
+                ttls.add(ttl)
+            r.flushall()
+            for pid in (1, 2, 3, 4):
+                cache.get_product(pid)
+                ttls.add(r.ttl(f"cache:product:{pid}"))
+            assert len(ttls) > 1            # jitter: not every key gets the same TTL
+
+        def test_negative_cache():
+            r = get_client()
+            assert cache.get_product(99) is None
+            assert r.get("cache:product:99") == "__none__"
+            assert 25 <= r.ttl("cache:product:99") <= 30
+            assert cache.get_product(99) is None
+            assert db.CALLS["fetch"] == 1
+    - id: invalidate
+      title: "update_product() writes the database, then invalidates"
+      type: unit
+      category: Invalidation
+      points: 15
+      tests: |
+        import pytest
+        from conn import get_client
+        import cache
+        import db
+
+        def setup_function():
+            get_client().flushall()
+            db.reset()
+
+        def test_update():
+            r = get_client()
+            cache.get_product(2)
+            updated = cache.update_product(2, {"price": 6.0, "stock": 99})
+            assert updated == {"id": 2, "name": "USB-C cable", "price": 6.0, "stock": 99}
+            assert db.PRODUCTS[2]["price"] == 6.0 and db.CALLS["save"] == 1
+            assert r.exists("cache:product:2") == 0
+            assert cache.get_product(2)["price"] == 6.0
+
+        def test_reads_from_database_not_cache():
+            r = get_client()
+            r.set("cache:product:3", '{"id": 3, "name": "STALE", "price": 1, "stock": 1}')
+            assert cache.update_product(3, {"stock": 5})["name"] == "27-inch monitor"
+
+        def test_missing():
+            with pytest.raises(KeyError):
+                cache.update_product(99, {"price": 1})
+            assert db.CALLS["save"] == 0
+
+        def test_clears_negative_entry():
+            r = get_client()
+            cache.get_product(5)
+            db.save_product(5, {"id": 5, "name": "Webcam", "price": 35.0, "stock": 3})
+            cache.update_product(5, {"stock": 2})
+            assert r.exists("cache:product:5") == 0
+            assert cache.get_product(5)["stock"] == 2
+    - id: batch
+      title: "get_many() — one MGET, one fetch_many for all misses, pipelined writes"
+      type: unit
+      category: Batching
+      points: 25
+      tests: |
+        from conn import get_client
+        import cache
+        import db
+
+        def setup_function():
+            get_client().flushall()
+            db.reset()
+
+        def test_mixed():
+            r = get_client()
+            cache.get_product(1)                         # warm 1 (1 miss)
+            cache.get_product(99)                        # negative-cache 99 (1 miss)
+            fetches = db.CALLS["fetch"]
+            result = cache.get_many([1, 2, 3, 99, 98])
+            assert result == {1: db.PRODUCTS[1], 2: db.PRODUCTS[2], 3: db.PRODUCTS[3]}
+            assert db.CALLS["fetch"] == fetches          # no single fetches
+            assert db.CALLS["fetch_many"] == 1
+            assert r.get("cache:product:98") == "__none__"
+            assert 295 <= r.ttl("cache:product:2") <= 330
+            assert 25 <= r.ttl("cache:product:98") <= 30
+            assert r.hgetall("cache:stats") == {"hits": "2", "misses": "5"}
+
+        def test_all_hits():
+            cache.get_many([1, 2])
+            assert db.CALLS["fetch_many"] == 1
+            assert cache.get_many([1, 2]) == {1: db.PRODUCTS[1], 2: db.PRODUCTS[2]}
+            assert db.CALLS["fetch_many"] == 1
+
+        def test_empty():
+            assert cache.get_many([]) == {}
+            assert db.CALLS["fetch_many"] == 0
+    - id: stats
+      title: "stats() reports hits, misses and the hit rate"
+      type: unit
+      category: Monitoring
+      points: 10
+      tests: |
+        from conn import get_client
+        import cache
+        import db
+
+        def setup_function():
+            get_client().flushall()
+            db.reset()
+
+        def test_stats():
+            assert cache.stats() == {"hits": 0, "misses": 0, "hit_rate": 0.0}
+            cache.get_product(1)
+            cache.get_product(1)
+            cache.get_product(1)
+            assert cache.stats() == {"hits": 2, "misses": 1, "hit_rate": 0.67}
+    - id: lock
+      title: "get_product_locked() holds a lock while rebuilding and respects others' locks"
+      type: unit
+      category: Stampedes
+      points: 15
+      tests: |
+        import time
+        from conn import get_client
+        import cache
+        import db
+
+        def setup_function():
+            get_client().flushall()
+            db.reset()
+
+        def test_takes_and_releases_lock():
+            r = get_client()
+            assert cache.get_product_locked(3)["name"] == "27-inch monitor"
+            assert len(db.LOCK_SEEN) == 1 and 0 < db.LOCK_SEEN[0] <= 5000     # held, with a PX timeout
+            assert r.exists("lock:product:3") == 0
+            assert r.exists("cache:product:3") == 1
+            assert cache.get_product_locked(3)["id"] == 3
+            assert db.CALLS["fetch"] == 1
+
+        def test_someone_else_holds_lock():
+            r = get_client()
+            r.set("lock:product:1", "other-process", px=60_000)
+            start = time.perf_counter()
+            product = cache.get_product_locked(1)
+            elapsed = time.perf_counter() - start
+            assert product["id"] == 1
+            assert 0.8 <= elapsed < 3
+            assert r.exists("cache:product:1") == 0
+            assert r.get("lock:product:1") == "other-process"
+            assert db.CALLS["fetch"] == 1
+
+        def test_plain_get_takes_no_lock():
+            cache.get_product(2)
+            assert db.LOCK_SEEN == [-2]
+    - id: style
+      title: "Uses MGET, a pipeline and SET NX for the lock"
+      type: static
+      category: Style
+      points: 10
+      file: cache.py
+      patterns: ['\.mget\(', '\.pipeline\(', 'nx\s*=\s*True', 'px\s*=']
