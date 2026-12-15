@@ -23,6 +23,8 @@ from .models import (
     FlashcardReview,
     FocusSession,
     LessonNote,
+    ModulePlacement,
+    PlacementTest,
     PlaygroundNotebook,
     PlaygroundSnippet,
     ProblemProgress,
@@ -44,6 +46,8 @@ TABLES: dict[str, tuple[Any, tuple[str, ...], str | None]] = {
     "problem_progress": (ProblemProgress, ("slug",), None),
     "topic_pins": (TopicPin, ("topic_slug",), None),
     "project_skips": (ProjectSkip, ("topic_slug", "module_slug"), None),
+    "placement_tests": (PlacementTest, ("topic_slug",), None),
+    "module_placements": (ModulePlacement, ("topic_slug", "module_slug"), None),
     "lesson_notes": (LessonNote, ("topic_slug", "module_slug", "section_slug"), "updated_at"),
     "topic_view_modes": (TopicViewMode, ("topic_slug",), None),
     "enrollments": (Enrollment, ("topic_slug",), None),
@@ -53,7 +57,7 @@ TABLES: dict[str, tuple[Any, tuple[str, ...], str | None]] = {
     "playground_notebooks": (PlaygroundNotebook, ("title", "created_at"), None),
     "playground_snippets": (PlaygroundSnippet, ("title", "created_at"), "updated_at"),
 }
-NOT_IMPORTED = ("certificates", "shared_playgrounds", "course_unlocks", "coupon_redemptions", "payments")
+NOT_IMPORTED = ("certificates", "path_certificates", "shared_playgrounds", "course_unlocks", "coupon_redemptions", "payments")
 
 
 class ImportError_(ValueError):

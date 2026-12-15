@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { useLocation, useNavigate } from 'react-router'
-import { Award, Download, Fingerprint, Receipt, FileText, KeyRound, Laptop, Loader2, LogOut, ShieldAlert, ShieldCheck, Trash2, Upload, UserRound } from 'lucide-react'
+import { Link, useLocation, useNavigate } from 'react-router'
+import { Award, Download, Fingerprint, Mail, Receipt, FileText, KeyRound, Laptop, Loader2, LogOut, ShieldAlert, ShieldCheck, Trash2, Upload, UserRound } from 'lucide-react'
 import { confirmDialog } from '../components/Dialog'
 import { api } from '../api'
 import { useAuth } from '../auth'
@@ -38,6 +38,43 @@ function Profile() {
         <Status state={a.state} />
         <button className="btn btn-primary" disabled={a.busy || !name.trim() || name.trim() === user.name}>{a.busy && <Loader2 size={16} className="spin" />} Save name</button>
       </form>
+    </section>
+  )
+}
+
+const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+
+function Emails() {
+  const { user, setUser } = useAuth()
+  const [preview, setPreview] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const toggle = async (on) => {
+    setBusy(true); setError('')
+    setUser((u) => ({ ...u, weekly_email: on }))           // the switch moves at once; the server's answer follows
+    try { setUser(await api.setWeeklyEmail(on)) } catch (e) { setUser((u) => ({ ...u, weekly_email: !on })); setError(e.message) } finally { setBusy(false) }
+  }
+  const show = async () => {
+    if (preview) { setPreview(null); return }
+    try { setPreview(await api.weeklyEmailPreview()) } catch (e) { setError(e.message) }
+  }
+  return (
+    <section className="card account-card" id="emails">
+      <h2><Mail size={18} /> Emails</h2>
+      <label className="switch-row">
+        <input type="checkbox" checked={!!user.weekly_email} disabled={busy} onChange={(e) => toggle(e.target.checked)} />
+        <span><strong>Weekly progress email</strong><span className="muted small"> — lessons finished, time studied, your streak and the next lesson to open. Sent once a week while you're studying.</span></span>
+      </label>
+      {!user.email_verified && <p className="muted small">Verify your email address to get it.</p>}
+      {error && <p className="error">{error}</p>}
+      <button type="button" className="link-btn" onClick={show}>{preview ? 'Hide the example' : "See this week's email"}</button>
+      {preview && (
+        <div className="email-preview">
+          <p className="muted small">Goes out on {WEEKDAYS[preview.weekday] || 'Mondays'}s{!preview.smtp ? ' — but this server has no email set up yet, so nothing is sent' : ''}.</p>
+          <p className="email-preview-subject"><strong>{preview.subject}</strong></p>
+          <pre>{preview.body.replace(/token=[\w.-]+/, 'token=…')}</pre>
+        </div>
+      )}
     </section>
   )
 }
@@ -308,7 +345,11 @@ function Passkeys() {
 
 function Certificates() {
   const [certs, setCerts] = useState(null)
-  useEffect(() => { api.certificates().then(setCerts).catch(() => setCerts([])) }, [])
+  const [pathCerts, setPathCerts] = useState([])
+  useEffect(() => {
+    api.certificates().then(setCerts).catch(() => setCerts([]))
+    api.paths().then((rows) => setPathCerts(rows.filter((r) => r.certificate))).catch(() => {})
+  }, [])
   return (
     <section className="card account-card" id="certificates">
       <h2><Award size={18} /> Certificates</h2>
@@ -323,6 +364,12 @@ function Certificates() {
             <li key={c.code}>
               <button type="button" className="link-btn" onClick={() => openCertificate({ code: c.code })}><strong>{c.topic.title}</strong></button>
               <span className="muted small">exam {c.exam_score}/{c.exam_total} · {new Date(c.issued_at).toLocaleDateString()}</span>
+            </li>
+          ))}
+          {pathCerts.map((p) => (
+            <li key={p.certificate}>
+              <Link className="link-btn" to={`/path-certificate/${p.certificate}`}><strong>{p.title}</strong></Link>
+              <span className="muted small">learning path · {p.total} courses</span>
             </li>
           ))}
         </ul>
@@ -489,6 +536,7 @@ export default function AccountPage() {
       <div className="account-grid">
         <Profile />
         <Password />
+        <Emails />
         <TwoFactor />
         <Passkeys />
         <Devices />

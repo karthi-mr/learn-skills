@@ -14,6 +14,7 @@ export const test = base.extend({
     expect(res.status(), await res.text()).toBe(201)
     const { access_token: token } = await res.json()
     const api = await playwright.request.newContext({ baseURL: workerInfo.project.use.baseURL, extraHTTPHeaders: { Authorization: `Bearer ${token}` } })
+    await api.post('/api/auth/me/tour', { data: { seen: true } })    // the first-visit tour has its own test
     await use({ email, password, token, api })
     await api.dispose()
     await request.delete('/api/auth/me', { headers: { Authorization: `Bearer ${token}` }, data: { password, confirm: 'DELETE' } })

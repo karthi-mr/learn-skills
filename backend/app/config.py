@@ -106,6 +106,11 @@ class Settings(BaseSettings):
     update_check: bool = True
     update_check_repo: str = "karthi-mr/learn-skills"
     update_notice_for: Literal["everyone", "admins"] = "everyone"
+    # The weekly progress email (app/weekly_email.py): on Mondays from this hour (UTC; 3 = 08:30 in India), to
+    # learners who studied in the last 30 days and haven't turned it off. Needs SMTP; WEEKLY_EMAIL=false: never.
+    weekly_email: bool = True
+    weekly_email_weekday: int = 0                 # 0 = Monday … 6 = Sunday
+    weekly_email_hour_utc: int = 3
     metrics_token: str | None = None              # GET /api/metrics for a scraper (Bearer); admins can always read it
     api_docs: bool = True                         # /api/docs, /api/redoc, /api/openapi.json (set API_DOCS=false in production)
 

@@ -60,7 +60,7 @@ export default function GitLab({ source }) {
         </div>
       )}
       <div className="git-lab-grid">
-        <GitTerminal s={s} height={260} hint="This is a real repository. Run git commands here — the checks above update after every command." />
+        <GitTerminal s={s} height={260} resetLabel="Start this lab again?" hint="This is a real repository. Run git commands here — the checks above update after every command." />
         <div className="git-lab-side">
           <HistoryPanel s={s} maxHeight={240} />
           <GitFiles s={s} />

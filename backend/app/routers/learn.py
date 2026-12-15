@@ -12,13 +12,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import attempts, mistakes, planner, pricing
+from .. import attempts, mistakes, paths, placement, planner, pricing
 from ..attempts import EXAM_PASS_MARK, EXAM_SECONDS_PER_QUESTION, EXAM_SLUG, TEST_SLUG
 from ..config import get_settings
 from ..content.loader import Module, Section, Topic, registry
 from ..db import get_db
 from ..flashcards import local_today
-from ..models import Certificate, Enrollment, QuizAttempt, TopicPin, TopicViewMode, User
+from ..models import Certificate, Enrollment, PathCertificate, QuizAttempt, TopicPin, TopicViewMode, User
 from ..progress import all_progress, enroll_user, load_activity, quiz_passed, test_passed, topic_progress
 from ..related import related_lessons
 from ..security import get_current_user
@@ -379,6 +379,29 @@ EXAM_INTRO = (
 )
 
 
+# ---------------------------------------------------------------- placement test (skip what you already know)
+@router.get("/topics/{topic_slug}/placement")
+def get_placement(topic_slug: str, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """The questions (answers stripped) and the signed attempt token. app/placement.py has the rules."""
+    topic = _topic(topic_slug)
+    placement.require_available(topic_progress(db, user, topic))
+    refs = placement.draw(topic)
+    return {
+        "per_module": placement.PER_MODULE, "pass": placement.PASS,
+        "modules": [{"slug": m.slug, "title": m.title} for m in placement.tested_modules(topic)],
+        **attempts.serve(topic, refs, user.id, placement.KIND, placement.SCOPE, with_source=True),
+    }
+
+
+@router.post("/topics/{topic_slug}/placement")
+def submit_placement(topic_slug: str, body: QuizSubmission, db: DB, user: CurrentUser) -> dict[str, Any]:
+    topic = _topic(topic_slug)
+    placement.require_available(topic_progress(db, user, topic))
+    refs = attempts.read_token(body.attempt, user.id, placement.KIND, topic, placement.SCOPE)
+    out = placement.grade(db, user, topic, refs, body.answers)
+    return {**out, "progress": topic_progress(db, user, topic)}
+
+
 @router.get("/topics/{topic_slug}/exam")
 def get_exam(topic_slug: str, db: DB, user: CurrentUser, timed: bool = False) -> dict[str, Any]:
     """A fresh exam paper. `timed=true` starts a clock (90 s per question); the server checks it on submit."""
@@ -613,3 +636,24 @@ def public_certificate(code: str, db: DB) -> dict[str, Any]:
     if cert is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Certificate not found")
     return _certificate_out(cert)
+
+
+# ---------------------------------------------------------------- learning paths and path certificates
+@router.get("/paths")
+def learning_paths(db: DB, user: CurrentUser) -> list[dict[str, Any]]:
+    return paths.progress(db, user)
+
+
+@router.post("/paths/{path_id}/certificate")
+def claim_path_certificate(path_id: str, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Every course on the path has its certificate → the path certificate (the same one on later calls)."""
+    return paths.public(paths.claim(db, user, path_id))
+
+
+@router.get("/path-certificates/{code}")
+def public_path_certificate(code: str, db: DB) -> dict[str, Any]:
+    """Public, shareable: no sign-in needed. Shows the learner's name, never their email."""
+    cert = db.scalar(select(PathCertificate).where(PathCertificate.code == code)) if len(code) <= 32 else None
+    if cert is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Certificate not found")
+    return paths.public(cert)

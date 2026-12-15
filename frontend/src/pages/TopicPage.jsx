@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { motion } from 'framer-motion'
-import { ArrowRight, Award, BadgeCheck, BadgePercent, CalendarDays, CheckCircle2, Circle, ClipboardCheck, Clock, Eye, FlaskConical, Database, GraduationCap, Lock, PlayCircle, Timer, Trophy } from 'lucide-react'
+import { ArrowRight, Award, BadgeCheck, BadgePercent, CalendarDays, CheckCircle2, Circle, ClipboardCheck, Clock, Compass, Eye, FlaskConical, Database, GraduationCap, Lock, PlayCircle, Timer, Trophy } from 'lucide-react'
 import { api } from '../api'
 import { Bar, Crumbs, ErrorState, Icon, Loader, Page, ProgressRing } from '../components/ui'
 import LessonLinks from '../components/LessonLinks'
@@ -11,7 +11,7 @@ import { confirmDialog } from '../components/Dialog'
 import { openCertificate } from '../components/CertificateModal'
 import UnlockDialog, { bestOffer, rupees, useOffers, xpText } from '../components/UnlockDialog'
 
-const STATUS_LABEL = { completed: 'Completed', in_progress: 'In progress', available: 'Ready to start', locked: 'Locked', deferred: 'Project deferred' }
+const STATUS_LABEL = { completed: 'Completed', in_progress: 'In progress', available: 'Ready to start', locked: 'Locked', deferred: 'Project deferred', placed: 'Skipped (placement test)' }
 
 export default function TopicPage() {
   const { topic } = useParams()
@@ -32,6 +32,7 @@ export default function TopicPage() {
     try {
       const r = on ? await api.enroll(topic) : await api.leaveCourse(topic)
       setData((d) => ({ ...d, enrolled: r.enrolled, enrolled_at: r.enrolled_at ?? null }))
+      reload()                                   // the placement test opens on enrolling
       window.dispatchEvent(new Event('skillforge:progress'))
     } catch (e) { setEnrollError(e.message) } finally { setEnrolling(false) }
   }
@@ -131,6 +132,20 @@ export default function TopicPage() {
       </section>
 
       <TimeToFinish time={data.time} enrolled={data.enrolled} color={data.gradient[0]} />
+
+      {data.placement?.available && (
+        <section className="card placement-cta" aria-label="Placement test">
+          <Compass size={22} className="placement-cta-icon" />
+          <div className="grow">
+            <strong>Already know some of this?</strong>
+            <p className="muted small">Take the placement test — 3 questions per module — and skip the modules you already know.</p>
+          </div>
+          <Link className="btn btn-ghost" to={`/learn/${topic}/placement`}>Take the placement test <ArrowRight size={15} /></Link>
+        </section>
+      )}
+      {data.placement?.taken && data.placement.placed > 0 && (
+        <p className="placement-done small"><Compass size={14} /> The placement test skipped {data.placement.placed} module{data.placement.placed === 1 ? '' : 's'} — marked <em>Skipped</em> below.</p>
+      )}
 
       <CertificateCard topic={topic} title={data.title} gradient={data.gradient} modules={data.modules_total} exam={data.exam} />
 

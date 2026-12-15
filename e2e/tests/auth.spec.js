@@ -25,6 +25,10 @@ test('sign up, log out, log in, and an old token is swapped for the cookie', asy
     await page.locator('form').getByRole('button', { name: 'Create account' }).click()
     await expect(page.getByRole('button', { name: 'Your account menu' })).toBeVisible()
     await expect(page).not.toHaveURL(/\/login/)
+    // a brand-new account gets the first-visit tour (tests/v166.spec.js walks it); skip it here
+    await expect(page.getByRole('dialog', { name: 'Welcome to SkillForge 👋' })).toBeVisible()
+    await page.locator('.tour-card').getByRole('button', { name: 'Skip', exact: true }).click()
+    await expect(page.locator('.tour')).toHaveCount(0)
 
     let cookie = await session(context)
     expect(cookie, 'the session cookie is set').toBeTruthy()

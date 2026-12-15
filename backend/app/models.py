@@ -1,6 +1,6 @@
 from datetime import UTC, date, datetime
 
-from sqlalchemy import JSON, Boolean, Date, DateTime, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint, false
+from sqlalchemy import JSON, Boolean, Date, DateTime, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint, false, true
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -44,6 +44,11 @@ class User(Base):
     totp_recovery: Mapped[list | None] = mapped_column(JSON, nullable=True)
     # browsers / apps this account has signed in from (hashes of the User-Agent): a sign-in from a new one gets an email
     known_devices: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # the first-visit tour (Layout → Tour): when it was finished or skipped; None = show it
+    tour_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # the weekly progress email (app/weekly_email.py): on unless the learner turns it off; when the last one went
+    weekly_email: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    weekly_email_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     quiz_attempts: Mapped[list["QuizAttempt"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     submissions: Mapped[list["ProjectSubmission"]] = relationship(back_populates="user", cascade="all, delete-orphan")
@@ -542,3 +547,68 @@ class SignedCode(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     cancelled_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+
+class PlacementTest(Base):
+    """A course's placement test (app/placement.py): taken once, it lets the learner skip the modules they already
+    know — `placed` modules count as cleared (the next one opens) but not as completed (the certificate still needs
+    them done)."""
+
+    __tablename__ = "placement_tests"
+    __table_args__ = (UniqueConstraint("user_id", "topic_slug", name="uq_placement_test"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    topic_slug: Mapped[str] = mapped_column(String(100))
+    score: Mapped[int] = mapped_column(Integer)
+    total: Mapped[int] = mapped_column(Integer)
+    placed: Mapped[list] = mapped_column(JSON, default=list)          # module slugs skipped (also ModulePlacement rows)
+    details: Mapped[dict] = mapped_column(JSON, default=dict)         # per module: {slug: [right, asked]}
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ModulePlacement(Base):
+    """A module the placement test let the learner skip (one row each, so progress loads them with the project
+    skips in one query)."""
+
+    __tablename__ = "module_placements"
+    __table_args__ = (UniqueConstraint("user_id", "topic_slug", "module_slug", name="uq_module_placement"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    topic_slug: Mapped[str] = mapped_column(String(100))
+    module_slug: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PathCertificate(Base):
+    """A learning-path certificate (app/paths.py): every course on the path has its own certificate."""
+
+    __tablename__ = "path_certificates"
+    __table_args__ = (UniqueConstraint("user_id", "path_id", name="uq_path_certificate"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(32), unique=True, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    path_id: Mapped[str] = mapped_column(String(40))
+    name: Mapped[str] = mapped_column(String(120))                    # the learner's name when it was issued
+    details: Mapped[dict] = mapped_column(JSON, default=dict)         # path title, courses with their certificates
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class LessonOverride(Base):
+    """An admin's edit of a built-in lesson (Admin → Lessons, app/lesson_edits.py): applied over the course files
+    at start-up and on save; deleting the row puts the file's text back."""
+
+    __tablename__ = "lesson_overrides"
+    __table_args__ = (UniqueConstraint("topic_slug", "module_slug", "section_slug", name="uq_lesson_override"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    topic_slug: Mapped[str] = mapped_column(String(100))
+    module_slug: Mapped[str] = mapped_column(String(100))
+    section_slug: Mapped[str] = mapped_column(String(100))
+    title: Mapped[str] = mapped_column(String(200))
+    summary: Mapped[str] = mapped_column(Text)
+    content: Mapped[str] = mapped_column(Text)
+    updated_by: Mapped[str] = mapped_column(String(255))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

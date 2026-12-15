@@ -784,7 +784,11 @@ fails if query counts start growing with the number of topics again.
   the files panel, a lesson lab, and the repository surviving a reload.
 - **Git terminal without suggestions (v1.0.164):** the input has no grey `git status` ghost text, and the browser's
   own suggestions (earlier entries, autocorrect, password-manager pop-ups) are switched off, so it behaves like a terminal.
-  `clear` (empty the screen) and `reset` (rebuild the scenario or lab) stay listed in the terminal's header.
+- **Git terminal buttons and Tab completion (v1.0.166):** **Clear** (empty the screen; also `clear` or Ctrl+L) and
+  **Reset** (start the scenario or lab again, after a confirmation; also `reset`) are buttons in the terminal's header.
+  **Tab** completes like a shell: the first word (git, cat, ls…), git subcommands, then branches, tags and the
+  repository's files and folders — one match is filled in, several are listed under the prompt
+  (`frontend/src/lib/gitComplete.js`, unit-tested).
 - **Exercises in lessons** (`frontend/src/lib/exercises.js` has the formats): ` ```predict-output ` (type what the
   code prints), ` ```fill-blank ` (fill the `___` gaps), ` ```order-lines ` (drag scrambled lines into order) and
   ` ```spot-bug ` (click the buggy line). Each checks in the browser and shows its explanation once solved or
@@ -800,6 +804,37 @@ fails if query counts start growing with the number of topics again.
   error"); without it they come from the check itself, like the free hint ladder that opens after repeated failures.
   XP spent on hints comes off the same balance as course unlocks; the level is unchanged. Table `project_hints`
   (migration 0028), `GET /api/topics/{t}/modules/{m}/project/hints`, `POST …/project/hint`.
+
+## 🧭 Tour, placement tests, weekly email, path certificates, lesson editing (v1.0.166)
+
+- **First-visit tour:** a new account's first dashboard visit shows 9 short stops around the top bar (Dashboard,
+  Topics and learning paths, Search, Planner, Notebook, Playground, Insights, XP, the account menu), each pointing at
+  what it explains. ← → move, Esc skips; finishing or skipping is remembered on the server (`users.tour_seen_at`), and
+  **Take the tour** in the account menu shows it again. Accounts that existed before v1.0.166 don't get it unasked.
+- **Placement test** (`app/placement.py`): once enrolled, a course page offers **Take the placement test** — 3
+  questions per module from its lesson quizzes (an "I don't know this yet" button too). Modules are skipped in order
+  from module 1: 2 of 3 right skips a module, and the course goes on from the first module that isn't skipped. A
+  skipped module counts as *cleared* (the next opens; marked **Skipped** on the roadmap) but not *completed*: its
+  lessons stay open, and the certificate still needs it done. Paid modules stay paid. One try per course, before any
+  module past the first is finished. Tables `placement_tests` and `module_placements`;
+  `GET/POST /api/topics/{t}/placement`.
+- **Weekly progress email** (`app/weekly_email.py`): on Mondays from `WEEKLY_EMAIL_HOUR_UTC` (default 3 = 08:30 in
+  India) — lessons finished, quizzes, module tests, projects, problems, focus time, days studied, the streak and the
+  next lesson to open, with a link. It goes to learners with a verified email who studied in the last 30 days and
+  haven't turned it off, at most once every 6 days. Every email has a one-click **stop these emails** link
+  (`/api/email/weekly-off`, no sign-in); **Account → Emails** has the switch and "See this week's email". Needs SMTP;
+  `WEEKLY_EMAIL=false` turns it off for the whole site, `WEEKLY_EMAIL_WEEKDAY` (0 = Monday) moves the day.
+- **Learning-path certificates** (`app/paths.py`): each path on the Topics page shows how many of its course
+  certificates you hold; with all of them, **Get your path certificate** issues one, shown on a public page
+  (`/path-certificate/<code>`, name only, links to each course certificate, print or save as PDF) and in Account →
+  Certificates. The path list in `app/paths.py` must match `frontend/src/lib/paths.js` (a test checks).
+- **Admin → Lessons** (`app/lesson_edits.py`): edit a built-in lesson's title, summary and text (Markdown, widgets
+  included, with a preview) without touching the course files. Edits are kept in the database (`lesson_overrides`),
+  applied at start-up, after **Reload course content** and on every save, so they survive updates; **Reset to the
+  file** brings back the original, and saving text identical to the file drops the edit. Quizzes, projects and
+  exercises stay file-only (they're graded). Each save or reset is in Admin → Activity.
+
+All of it comes with migration 0029, which runs on start-up.
 
 ## 🍅 Focus timer (Pomodoro)
 

@@ -6,6 +6,7 @@ import { api } from '../api'
 import CodeEditor from '../components/CodeEditor'
 import { confirmDialog } from '../components/Dialog'
 import FileExplorer from './FileExplorer'
+import { complete } from '../lib/gitComplete'
 import { describeStatus, labelsByCommit, layoutGraph } from './gitGraph'
 import { dirName, fileLang } from './projectFiles'
 
@@ -85,14 +86,22 @@ export function useGitSession({ storageKey, start, checks = null, initial = null
 }
 
 // ------------------------------------------------------------------------------------------- terminal
-export function GitTerminal({ s, height = 380, hint }) {
+export function GitTerminal({ s, height = 380, hint, resetLabel = 'Reset the repository?' }) {
   const [hIndex, setHIndex] = useState(-1)
+  const [options, setOptions] = useState([])
   const end = useRef(null)
   useEffect(() => { end.current?.parentElement && (end.current.parentElement.scrollTop = end.current.parentElement.scrollHeight) }, [s.log, s.busy])
   const g = s.graph
   const prompt = `learner@skillforge:~/repo${g.branch ? ` (${g.branch}${g.state ? `|${g.state.toUpperCase()}` : ''})` : g.head ? ` (${short(g.head)}…)` : ''}$`
   const keys = (e) => {
     const h = s.history
+    if (e.key === 'Tab' && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
+      e.preventDefault()
+      const c = complete(s.input, s.graph)
+      s.setInput(c.text); setOptions(c.options.slice(0, 40))
+      return
+    }
+    setOptions([])
     if (e.key === 'Enter') { e.preventDefault(); setHIndex(-1); s.run(s.input) }
     else if (e.key === 'ArrowUp') { e.preventDefault(); const i = hIndex < 0 ? h.length - 1 : Math.max(0, hIndex - 1); if (h[i] != null) { setHIndex(i); s.setInput(h[i]) } }
     else if (e.key === 'ArrowDown') { e.preventDefault(); if (hIndex < 0) return; const i = hIndex + 1; if (i >= h.length) { setHIndex(-1); s.setInput('') } else { setHIndex(i); s.setInput(h[i]) } }
@@ -100,7 +109,11 @@ export function GitTerminal({ s, height = 380, hint }) {
   }
   return (
     <div className="gp-term" onClick={(e) => { if (!window.getSelection()?.toString() && e.target.tagName !== 'BUTTON') s.inputRef.current?.focus({ preventScroll: true }) }}>
-      <div className="gp-term-head"><Terminal size={13} /> Terminal <span className="grow" /><span className="muted small">↑/↓ history · <code>clear</code> · <code>reset</code></span></div>
+      <div className="gp-term-head"><Terminal size={13} /> Terminal <span className="grow" /><span className="muted small">Tab completes · ↑/↓ history</span>
+        <button type="button" className="gp-term-btn" onClick={() => { s.setLog([]); setOptions([]); s.inputRef.current?.focus({ preventScroll: true }) }} title="Clear the screen (or type clear, or Ctrl+L) — the repository stays as it is">Clear</button>
+        <button type="button" className="gp-term-btn" disabled={s.busy} title="Start the repository again (or type reset)"
+          onClick={async () => { if (await confirmDialog({ title: resetLabel, message: 'Your commits and changes in this repository are lost — it goes back to how it starts.', confirmLabel: 'Reset', danger: true })) { setOptions([]); s.reset() } }}>Reset</button>
+      </div>
       <div className="gp-term-body" style={{ height }}>
         {s.log.length === 0 && <div className="gp-line muted">{hint || 'Type a git command and press Enter.'}</div>}
         {s.log.map((l, i) => (
@@ -118,6 +131,7 @@ export function GitTerminal({ s, height = 380, hint }) {
             data-1p-ignore="true" data-lpignore="true" data-form-type="other" enterKeyHint="send" aria-label="Git command" />
           {s.busy && <Loader2 size={14} className="spin" />}
         </div>
+        {options.length > 0 && <div className="gp-complete" aria-live="polite">{options.map((o) => <span key={o}>{o}</span>)}</div>}
         <div ref={end} />
       </div>
     </div>

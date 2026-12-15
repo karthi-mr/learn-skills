@@ -11,6 +11,8 @@ const TopicPage = lazy(() => import('./pages/TopicPage'))
 const ModulePage = lazy(() => import('./pages/ModulePage'))
 const LessonPage = lazy(() => import('./pages/LessonPage'))
 const QuizPage = lazy(() => import('./pages/QuizPage'))
+const PlacementPage = lazy(() => import('./pages/PlacementPage'))
+const PathCertificatePage = lazy(() => import('./pages/PathCertificatePage'))
 const ProjectPage = lazy(() => import('./pages/ProjectPage'))
 const SearchPage = lazy(() => import('./pages/SearchPage'))
 const TopicsPage = lazy(() => import('./pages/TopicsPage'))
@@ -55,11 +57,13 @@ export default function App() {
         <Route path="/admin" element={<Protected><AdminPage /></Protected>} />
         <Route path="/certificate/sample/:topic" element={<CertificatePage sample />} />
         <Route path="/certificate/:code" element={<CertificatePage />} />
+        <Route path="/path-certificate/:code" element={<PathCertificatePage />} />
         <Route path="/account" element={<Protected><AccountPage /></Protected>} />
         <Route path="/planner" element={<Protected><PlannerPage /></Protected>} />
         <Route path="/playground" element={<Protected><PlaygroundPage /></Protected>} />
         <Route path="/sql-playground" element={<Navigate to="/playground?lang=postgresql" replace />} />
         <Route path="/learn/:topic/exam" element={<Protected><QuizPage kind="exam" /></Protected>} />
+        <Route path="/learn/:topic/placement" element={<Protected><PlacementPage /></Protected>} />
         <Route path="/" element={<Protected><Dashboard /></Protected>} />
         <Route path="/topics" element={<Protected><TopicsPage /></Protected>} />
         <Route path="/notebook" element={<Protected><NotebookPage /></Protected>} />

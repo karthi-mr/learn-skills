@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 from sqlalchemy import func, or_, select, union_all
 from sqlalchemy.orm import Session
 
-from .. import audit, backup_restore, course_insights, custom_courses, payments, pricing, signed_codes, system_status
+from .. import audit, backup_restore, course_insights, custom_courses, lesson_edits, payments, pricing, signed_codes, system_status
 from ..config import get_settings
 from ..content.loader import registry
 from ..db import get_db
@@ -188,6 +188,7 @@ def reload_content(admin: Admin, db: DB):
     """Re-read topic YAML from disk (handy while authoring new topics), plus the published courses built here."""
     registry.load(settings.content_dir, settings.project_pass_mark)
     custom_courses.refresh(db)
+    lesson_edits.apply(db)
     audit.record(db, admin, "content.reload", detail=f"{len(registry.topics)} courses")
     db.commit()
     return {"topics": list(registry.topics)}
@@ -676,3 +677,40 @@ def course_insight(topic_slug: str, _: Admin, db: DB):
     topic = _known(topic_slug)
     return {"slug": topic.slug, "title": topic.title, "funnel": course_insights.funnel(db, topic),
             "questions": course_insights.question_stats(db, topic)}
+
+
+# ---------------------------------------------------------------- built-in lessons (app/lesson_edits.py)
+class LessonEditIn(BaseModel):
+    title: str = Field(max_length=lesson_edits.MAX_TITLE)
+    summary: str = Field(default="", max_length=lesson_edits.MAX_SUMMARY)
+    content: str = Field(max_length=lesson_edits.MAX_CONTENT)
+
+
+@router.get("/lessons")
+def lesson_tree(admin: Admin, db: DB):
+    """Every built-in course → modules → lessons, marking the edited ones."""
+    return lesson_edits.tree(db)
+
+
+@router.get("/lessons/{topic_slug}/{module_slug}/{section_slug}")
+def lesson_get(topic_slug: str, module_slug: str, section_slug: str, admin: Admin, db: DB):
+    return lesson_edits.get(db, topic_slug, module_slug, section_slug)
+
+
+@router.put("/lessons/{topic_slug}/{module_slug}/{section_slug}")
+def lesson_save(topic_slug: str, module_slug: str, section_slug: str, body: LessonEditIn, admin: Admin, db: DB):
+    edited = lesson_edits.save(db, topic_slug, module_slug, section_slug, body.title, body.summary, body.content, admin.email)
+    audit.record(db, admin, "lesson.edit" if edited else "lesson.reset", f"{topic_slug}/{module_slug}/{section_slug}",
+                 body.title[:200])
+    db.commit()
+    lesson_edits.apply(db)
+    return lesson_edits.get(db, topic_slug, module_slug, section_slug)
+
+
+@router.delete("/lessons/{topic_slug}/{module_slug}/{section_slug}")
+def lesson_reset(topic_slug: str, module_slug: str, section_slug: str, admin: Admin, db: DB):
+    if lesson_edits.reset(db, topic_slug, module_slug, section_slug):
+        audit.record(db, admin, "lesson.reset", f"{topic_slug}/{module_slug}/{section_slug}", "back to the course file")
+        db.commit()
+        lesson_edits.apply(db)
+    return lesson_edits.get(db, topic_slug, module_slug, section_slug)

@@ -18,14 +18,25 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, literal, select, union_all
 from sqlalchemy.orm import Session
 
 from . import pricing
 from .attempts import EXAM_PASS_MARK, EXAM_QUESTIONS, EXAM_SLUG, TEST_SLUG, module_test_size
 from .config import get_settings
 from .content.loader import Topic, registry
-from .models import Certificate, Enrollment, ProblemProgress, ProjectSkip, ProjectSubmission, QuizAttempt, TopicViewMode, User
+from .models import (
+    Certificate,
+    Enrollment,
+    ModulePlacement,
+    PlacementTest,
+    ProblemProgress,
+    ProjectSkip,
+    ProjectSubmission,
+    QuizAttempt,
+    TopicViewMode,
+    User,
+)
 
 settings = get_settings()
 
@@ -50,6 +61,8 @@ class Activity:
     view_modes: set[str]                                             # topics in view-only mode
     enrolled: dict[str, Any]                                         # topic → enrollment date (registered courses)
     unlocked: set[str] = field(default_factory=set)                  # courses fully open (app/pricing.py)
+    placed: set[tuple[str, str]] = field(default_factory=set)        # (topic, module) skipped by the placement test
+    placement_taken: set[str] = field(default_factory=set)           # topics whose placement test was taken
     prices: dict[str, Any] = field(default_factory=dict)             # topic → pricing.Price
 
 
@@ -74,7 +87,12 @@ def load_activity(db: Session, user: User, *, earned_here: bool = False) -> Acti
         .where(ProjectSubmission.user_id == user.id, *proj_only)
         .group_by(ProjectSubmission.topic_slug, ProjectSubmission.module_slug)
     ).all()
-    skipped = db.execute(select(ProjectSkip.topic_slug, ProjectSkip.module_slug).where(ProjectSkip.user_id == user.id)).all()
+    # deferred projects and modules the placement test skipped, in one query
+    skips = db.execute(union_all(
+        select(ProjectSkip.topic_slug, ProjectSkip.module_slug, literal("skip")).where(ProjectSkip.user_id == user.id),
+        select(ModulePlacement.topic_slug, ModulePlacement.module_slug, literal("placed")).where(ModulePlacement.user_id == user.id),
+        select(PlacementTest.topic_slug, literal(""), literal("test")).where(PlacementTest.user_id == user.id),
+    )).all()
     solved = db.scalars(select(ProblemProgress.slug).where(ProblemProgress.user_id == user.id)).all()
     certificates = db.scalars(select(Certificate).where(Certificate.user_id == user.id)).all()
     view_modes = db.scalars(select(TopicViewMode.topic_slug).where(TopicViewMode.user_id == user.id)).all()
@@ -83,7 +101,9 @@ def load_activity(db: Session, user: User, *, earned_here: bool = False) -> Acti
     return Activity(
         quiz_best={(t, m, s): (best, total, n) for t, m, s, best, total, n in quiz_rows},
         proj_best={(t, m): (best, n) for t, m, best, n in proj_rows},
-        skipped={(t, m) for t, m in skipped},
+        skipped={(t, m) for t, m, kind in skips if kind == "skip"},
+        placed={(t, m) for t, m, kind in skips if kind == "placed"},
+        placement_taken={t for t, _m, kind in skips if kind == "test"},
         solved=set(solved),
         certificates={c.topic_slug: c for c in certificates},
         view_modes=set(view_modes),
@@ -125,6 +145,7 @@ def topic_progress(db: Session, user: User, topic: Topic, activity: Activity | N
     quiz_best = {(m, s): v for (t, m, s), v in activity.quiz_best.items() if t == topic.slug}
     proj_best = {m: v for (t, m), v in activity.proj_best.items() if t == topic.slug}
     skipped = {m for t, m in activity.skipped if t == topic.slug}
+    placed = {m for t, m in activity.placed if t == topic.slug}
     solved = activity.solved
 
     modules: list[dict[str, Any]] = []
@@ -179,11 +200,14 @@ def topic_progress(db: Session, user: User, topic: Topic, activity: Activity | N
             project_passed = p_best is not None and p_best >= m.project.pass_mark
             project_skipped = all_quizzes and not project_passed and m.slug in skipped
         completed = all_quizzes and project_passed
-        cleared = completed or project_skipped          # cleared modules unlock the next one
+        module_placed = m.slug in placed and not completed
+        cleared = completed or project_skipped or module_placed     # cleared modules unlock the next one
         steps_total = len(sections) + 1
         steps_done = quizzes_passed + (1 if project_passed else 0)
         if completed:
             status = "completed"
+        elif module_placed:
+            status = "placed"
         elif not unlocked:
             status = "locked"
         elif project_skipped:
@@ -207,6 +231,7 @@ def topic_progress(db: Session, user: User, topic: Topic, activity: Activity | N
             "paywalled": index > 0 and topic.slug not in activity.unlocked,
             "completed": completed,
             "cleared": cleared,
+            "placed": module_placed,
             "percent": round(100 * steps_done / steps_total),
             "sections": sections,
             "quizzes_passed": quizzes_passed,
@@ -257,6 +282,10 @@ def topic_progress(db: Session, user: User, topic: Topic, activity: Activity | N
         "tags": topic.tags,
         "playground": topic.playground,
         "view_mode": topic.slug in activity.view_modes,
+        "placement": {"taken": topic.slug in activity.placement_taken, "placed": sum(1 for m in modules if m["placed"]),
+                      "available": topic.slug in activity.enrolled and topic.slug not in activity.placement_taken
+                      and topic.slug not in activity.view_modes and len(modules) >= 2
+                      and not any(m["completed"] for m in modules[1:])},
         "enrolled": topic.slug in activity.enrolled,
         "access": _access(topic.slug, activity),
         "enrolled_at": activity.enrolled[topic.slug].isoformat() if topic.slug in activity.enrolled else None,

@@ -23,8 +23,11 @@ from ..models import (
     FocusSession,
     LessonNote,
     LoginSession,
+    ModulePlacement,
     Passkey,
+    PathCertificate,
     PaymentOrder,
+    PlacementTest,
     PlaygroundNotebook,
     PlaygroundSnippet,
     ProblemProgress,
@@ -38,6 +41,7 @@ from ..models import (
     TopicViewMode,
     User,
     WebAuthnChallenge,
+    utcnow,
 )
 from ..passwords import NewPassword, same_as_email
 from ..ratelimit import client_ip, limiter
@@ -106,13 +110,16 @@ class UserOut(BaseModel):
     is_admin: bool = False
     two_factor: bool = False
     recovery_codes_left: int | None = None      # two-step sign-in's unused recovery codes (None when it's off)
+    tour_seen: bool = True                      # False: show the first-visit tour
+    weekly_email: bool = True                   # the weekly progress email (Account → Emails)
 
 
 def _user_out(user: User) -> UserOut:
     return UserOut(id=user.id, name=user.name, email=user.email,
                    email_verified=user.email_verified_at is not None, is_admin=is_admin(user),
                    two_factor=user.totp_enabled_at is not None,
-                   recovery_codes_left=len(user.totp_recovery or []) if user.totp_enabled_at is not None else None)
+                   recovery_codes_left=len(user.totp_recovery or []) if user.totp_enabled_at is not None else None,
+                   tour_seen=user.tour_seen_at is not None, weekly_email=bool(user.weekly_email))
 
 
 class TokenOut(BaseModel):
@@ -375,6 +382,38 @@ def update_profile(body: ProfileIn, user: CurrentUser, db: DB):
     return _user_out(user)
 
 
+class TourIn(BaseModel):
+    seen: bool = True
+
+
+@router.post("/me/tour", response_model=UserOut)
+def set_tour(body: TourIn, user: CurrentUser, db: DB):
+    """The first-visit tour was finished or skipped (seen=true), or the learner asked to see it again (false)."""
+    user.tour_seen_at = utcnow() if body.seen else None
+    db.commit()
+    return _user_out(user)
+
+
+class WeeklyEmailIn(BaseModel):
+    on: bool
+
+
+@router.put("/me/weekly-email", response_model=UserOut)
+def set_weekly_email(body: WeeklyEmailIn, user: CurrentUser, db: DB):
+    user.weekly_email = body.on
+    db.commit()
+    return _user_out(user)
+
+
+@router.get("/me/weekly-email/preview")
+def preview_weekly_email(user: CurrentUser, db: DB):
+    """This week's email as it would go out now (nothing is sent)."""
+    from .. import weekly_email
+    subject, body = weekly_email.compose(user, weekly_email.report(db, user))
+    return {"subject": subject, "body": body, "on": bool(user.weekly_email), "email_verified": user.email_verified_at is not None,
+            "smtp": bool(settings.smtp_host), "weekday": settings.weekly_email_weekday}
+
+
 class PasswordChangeIn(BaseModel):
     current_password: str = Field(max_length=128)
     new_password: NewPassword
@@ -493,7 +532,8 @@ def reset_password(body: ResetIn, request: Request, response: Response, db: DB):
 
 USER_TABLES = (QuizAttempt, ProjectSubmission, ProblemProgress, TopicPin, ProjectSkip, LessonNote, Certificate,
                TopicViewMode, Enrollment, FlashcardReview, FocusSession, StudyPlan, SharedPlayground, PlaygroundNotebook,
-               PlaygroundSnippet, CourseUnlock, CouponRedemption, QuizMistake)
+               PlaygroundSnippet, CourseUnlock, CouponRedemption, QuizMistake, PlacementTest, ModulePlacement,
+               PathCertificate)
 
 
 def _row(obj: Any, skip: tuple[str, ...] = ("id", "user_id")) -> dict[str, Any]:

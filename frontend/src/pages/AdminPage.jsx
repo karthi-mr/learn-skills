@@ -5,19 +5,20 @@
 // ADMIN_EMAILS see it; the API checks that too.
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
-import { Activity, Award, BookOpen, ChevronLeft, ChevronRight, GraduationCap, HeartPulse, History, LayoutDashboard, MailCheck, Megaphone, RefreshCw, Search, ShieldCheck, TrendingDown, UserPlus, Users } from 'lucide-react'
+import { Activity, Award, BookOpen, FilePenLine, ChevronLeft, ChevronRight, GraduationCap, HeartPulse, History, LayoutDashboard, MailCheck, Megaphone, RefreshCw, Search, ShieldCheck, TrendingDown, UserPlus, Users } from 'lucide-react'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import { Crumbs, ErrorState, Loader, Page } from '../components/ui'
 import { CouponsCard, LearnerAccess, PaymentsCard, PricesCard, RevenueSummary } from '../components/AdminShop'
 import SignedCodesCard from '../components/AdminSignedCodes'
 import AdminCourses from '../components/AdminCourses'
+import AdminLessons from '../components/AdminLessons'
 import AdminActivity from '../components/AdminActivity'
 import AdminInsights from '../components/AdminInsights'
 import AdminStatus from '../components/AdminStatus'
 import AdminAnnouncements from '../components/AdminAnnouncements'
 
-const TABS = [['overview', 'Overview', LayoutDashboard], ['courses', 'Courses', GraduationCap], ['insights', 'Insights', TrendingDown], ['activity', 'Activity', History], ['announcements', 'Announcements', Megaphone], ['status', 'Status', HeartPulse]]
+const TABS = [['overview', 'Overview', LayoutDashboard], ['courses', 'Courses', GraduationCap], ['lessons', 'Lessons', FilePenLine], ['insights', 'Insights', TrendingDown], ['activity', 'Activity', History], ['announcements', 'Announcements', Megaphone], ['status', 'Status', HeartPulse]]
 
 const PAGE = 50
 const fmtDate = (s) => (s ? new Date(s).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '—')
@@ -111,6 +112,7 @@ export default function AdminPage() {
       </div>
 
       {tab === 'courses' && <AdminCourses />}
+      {tab === 'lessons' && <AdminLessons />}
       {tab === 'insights' && <AdminInsights />}
       {tab === 'activity' && <AdminActivity />}
       {tab === 'status' && <AdminStatus />}

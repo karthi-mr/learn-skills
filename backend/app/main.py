@@ -8,7 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from . import alerts, custom_courses, models, system_status, updates  # noqa: F401  (register tables)
+from . import alerts, custom_courses, lesson_edits, models, system_status, updates, weekly_email  # noqa: F401  (register tables)
 from .backup_restore import MaintenanceMiddleware
 from .config import get_settings
 from .content.loader import registry
@@ -78,11 +78,13 @@ async def lifespan(app: FastAPI):
     registry.load(settings.content_dir, settings.project_pass_mark)
     with SessionLocal() as db:
         log.info("courses built in the app: %d published", custom_courses.refresh(db))
+        log.info("built-in lessons edited in the app: %d", lesson_edits.apply(db))
         log.info("expired logins forgotten: %d", prune_sessions(db))
     if settings.rate_limits_in_database:
         limiter.use_database(engine)
         log.info("rate limits: kept in the database (%d old entries removed)", limiter.prune())
     updates.start()                    # is a newer version out? (GitHub tags, twice a day; UPDATE_CHECK=false: off)
+    weekly_email.start()               # Monday progress emails (needs SMTP; WEEKLY_EMAIL=false: off)
     yield
     nb_kernels.shutdown_all()
     live_apps.shutdown_all()
@@ -90,7 +92,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=f"{settings.app_name} API",
-    version="1.0.165",
+    version="1.0.166",
     lifespan=lifespan,
     docs_url="/api/docs" if settings.api_docs else None,
     redoc_url="/api/redoc" if settings.api_docs else None,
@@ -153,3 +155,31 @@ def health():
     return {"status": "ok", "topics": len(registry.topics)}
 
 
+
+
+@app.get("/api/email/weekly-off", tags=["meta"], include_in_schema=False)
+def weekly_email_off(token: str = ""):
+    """The one-click "stop these emails" link at the bottom of the weekly progress email (no sign-in needed)."""
+    from fastapi.responses import HTMLResponse
+
+    from .db import SessionLocal
+    from .models import User
+    from .weekly_email import read_unsubscribe
+    user_id = read_unsubscribe(token)
+    done = False
+    if user_id is not None:
+        with SessionLocal() as db:
+            user = db.get(User, user_id)
+            if user is not None:
+                user.weekly_email = False
+                db.commit()
+                done = True
+    msg = ("You won't get the weekly progress email any more. Turn it back on any time in Account → Emails."
+           if done else "This link doesn't work any more. You can turn the weekly email off in Account → Emails.")
+    url = settings.public_url.rstrip("/")
+    return HTMLResponse(
+        "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+        "<title>SkillForge emails</title><body style=\"font-family:system-ui,sans-serif;max-width:520px;margin:12vh auto;"
+        "padding:0 20px;line-height:1.5;color:#1d2140\"><h1 style=\"font-size:22px\">⚡ SkillForge</h1>"
+        f"<p>{msg}</p><p><a href=\"{url}/account#emails\">Open Account → Emails</a></p></body>",
+        status_code=200 if done else 400)
