@@ -12,13 +12,17 @@ export default defineConfig({
   optimizeDeps: { exclude: ['@electric-sql/pglite'] },
   worker: { format: 'es' },
   build: {
-    // the largest files are loaded only when needed: Mermaid's diagram code (~650–700 kB, when a lesson shows a
-    // diagram) and the Python autocomplete data (~530 kB, when a Python editor opens). Anything bigger is a mistake.
-    chunkSizeWarningLimit: 720,
+    // the largest files are loaded only when needed: Prettier's TypeScript plugin (~900 kB as published, when
+    // TypeScript code is formatted), Mermaid's diagram code (~650–700 kB, when a lesson shows a diagram) and the
+    // Python autocomplete data (~530 kB, when a Python editor opens). Anything bigger is a mistake.
+    chunkSizeWarningLimit: 920,
     rollupOptions: {
       output: {
         // big libraries in their own files: they change less often than the app, so browsers keep them cached
         manualChunks(id) {
+          // Prism and the module that sets its global (src/lib/prism.js) in one file, so the global is set before the
+          // language files run (in separate files, Vite 8 ran the languages first: "Prism is not defined")
+          if (/[\\/]src[\\/]lib[\\/]prism(Languages)?\.js$/.test(id)) return 'prism'
           if (!id.includes('node_modules')) return undefined
           if (/[\\/](react|react-dom|react-router|react-router-dom|scheduler)[\\/]/.test(id)) return 'react'
           if (id.includes('framer-motion')) return 'motion'
