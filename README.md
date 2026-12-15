@@ -149,7 +149,16 @@ cd ../frontend && npm install && npm run dev    # http://localhost:5173
   `BACKUP_KEEP_DAYS` (7) are deleted. `BACKUP_DIR` puts them elsewhere — ideally a disk or synced folder that isn't
   this computer's only copy. The files hold account emails and password hashes: keep them private.
   `docker compose logs backup` shows each run.
-- **Restore** (replaces everything in the database, after you type `RESTORE`):
+- **Restore from Admin → Status (v1.0.165).** "Restore a backup" lists every backup, newest first. Pick one, type
+  `RESTORE`, and the `backup` service saves the current database as `skillforge-…-before-restore.dump`, then restores
+  the chosen one with `pg_restore --single-transaction` (if anything fails, nothing changes). The site answers 503
+  "being restored" for the few seconds it takes; afterwards the backend upgrades the restored schema to this version and
+  writes `backup.restore` to the activity log. Anyone who signed in after that backup signs in again. To undo it,
+  restore the newest *before restore* backup. How it works: the backend writes a request into `backups/restore/`
+  (mounted at `/code/restore`, which learner code can't enter); the backup service, which has the matching
+  PostgreSQL tools and can read the dumps on any host, picks it up within 5 seconds and writes `status.json`
+  (`app/backup_restore.py`). It needs v1.0.165's `docker-compose.yml`; with an older one the page says so.
+- **Restore by hand** (the same, from a terminal, after you type `RESTORE`):
 
   ```bash
   scripts/restore-backup.sh backups/skillforge-20261207-0300.dump
@@ -734,6 +743,63 @@ fails if query counts start growing with the number of topics again.
   (1 → 3 → 7 → 16 → 35 → 90 days, ≤ 10 new a day); `GET/POST /api/me/flashcards`, table `flashcard_reviews`.
 - **"Show the working":** quiz questions may have a `working:` (markdown steps) shown after answering, in quiz
   reviews and the daily review; lesson ` ```check ` blocks take `>>` lines for the same.
+
+## 🎮 Interactive lessons: step through, exercises, animations and hints (v1.0.160)
+
+- **Step-through visualizer:** every ` ```python-run ` block has a **Visualize** button that runs the code line by
+  line and shows the call stack, each frame's variables and the lists, dicts, sets and objects they point to (numbered
+  ①②③, the same object keeps its number), plus the output so far. Forward, back, play and ←/→ keys. A
+  ` ```python-visualize ` block opens straight into it. The server runs the code under `sys.settrace` in the same
+  sandbox as Run (`backend/app/grader/tracer_runtime.py`, `POST /api/playground/trace`): 400 steps and 10 seconds at
+  most, 10,000 characters of code.
+- **Visualize everywhere Python runs (v1.0.161):** besides lessons, the button is in the Python Playground, on every
+  code cell of the Python notebook, on each task of a course notebook project, and in the course project editor.
+  - **Several files:** the other `.py` files of the Playground or project are sent too, and the visualizer steps into
+    them (`import shapes` → the code panel switches to `shapes.py`). Only the learner's own files are stepped; the
+    standard library and installed packages run at full speed.
+  - **Notebooks:** the cells above run first, not stepped (`setup`), so the cell has their variables; `%magic` and
+    `!shell` lines become `pass` (`frontend/src/lib/notebookTrace.js`) and `display()` prints. The Playground
+    notebook's `data/*.csv` files are there too (`sample_data`). If an earlier cell fails, that error is shown.
+  - Not for FastAPI/Flask web apps (they run as a server, not line by line).
+- **Visualize in every language that runs step by step (v1.0.162):** the same panel, wherever that language has a Run
+  button: the Playground tabs (and the side Playground beside lessons), lesson blocks and course project files.
+  - **JavaScript / TypeScript** (`backend/app/grader/tracer_js.mjs`): the program runs on Node's main thread while a
+    worker thread attaches the inspector (`Session.connectToMainThread`) and steps through it statement by statement,
+    reading each frame's scopes; values are encoded on the main thread so arrays, objects, Maps and Sets keep their
+    numbers. Only the learner's files are stepped (everything else is blackboxed); timers and promises run to the end.
+    TypeScript is stripped by esbuild with a source map, so the steps point at the `.ts` lines and files.
+  - **Bash** (`backend/app/grader/tracer_sh.sh`): a `DEBUG` trap before every command records the line, the function
+    stack (`FUNCNAME`/`BASH_LINENO`) and `declare -p` of the script's variables, arrays and associative arrays.
+  - **Redis** (`redis_cli.trace_commands`, `POST /api/playground/redis/trace`): one step per command, with the reply
+    in the transcript and every key's value (strings, lists, sets, hashes, sorted sets, time to live) after it.
+  - **SQL** (`sqlEngine.traceScript`, in the browser's PostgreSQL): one step per statement, on a fresh copy of the
+    dataset in a database of its own: its result rows or rows changed, and the tables it names as they are now.
+  - React, HTML & CSS, spreadsheets and Git have no Visualize: they aren't programs that run line by line (Git's
+    playground already draws its commit graph live).
+- **Git playground fixes (v1.0.163):** file names with spaces or accents, and renamed files, now get their U/M/A/R
+  badge in the Files panel (the report reads `git status -z`, so names arrive exactly as they are); `git commit` without
+  `-m` explains that editors are off and shows the `-m` form; switching files with unsaved edits asks before discarding
+  them. `e2e/tests/git-playground.spec.js` walks through every scenario type: steps, terminal history, `clear`/`reset`,
+  editing and committing, picking a hash from the diagram, resolving a conflict in the editor, rebase and detached HEAD,
+  the files panel, a lesson lab, and the repository surviving a reload.
+- **Git terminal without suggestions (v1.0.164):** the input has no grey `git status` ghost text, and the browser's
+  own suggestions (earlier entries, autocorrect, password-manager pop-ups) are switched off, so it behaves like a terminal.
+  `clear` (empty the screen) and `reset` (rebuild the scenario or lab) stay listed in the terminal's header.
+- **Exercises in lessons** (`frontend/src/lib/exercises.js` has the formats): ` ```predict-output ` (type what the
+  code prints), ` ```fill-blank ` (fill the `___` gaps), ` ```order-lines ` (drag scrambled lines into order) and
+  ` ```spot-bug ` (click the buggy line). Each checks in the browser and shows its explanation once solved or
+  revealed. `backend/tests/test_exercises.py` checks every block in the courses and **runs each Python
+  predict-output block**, so a stated answer can't drift from what Python prints.
+- **Algorithm animations** (` ```algo-animate `, `frontend/src/lib/algorithms.js`): bubble, insertion, selection,
+  merge and quick sort, binary search, BFS, DFS, building a min-heap and the LCS table — play, step, back, four
+  speeds and the learner's own input. Used in the DSA course (heap, sorting, binary search, graphs, DP).
+- **Hints for a failing project check, bought with XP:** under a failing check, **Get a hint** gives a nudge (5 XP),
+  then the idea to use (10 XP), then where in your code to look (20 XP). None gives the solution; each is kept, so
+  seeing it again is free, and nothing is charged if writing it fails. With `ANTHROPIC_API_KEY` set, Claude writes
+  them from the brief, the check and the code in the editor (the same model, limits and per-site cap as "Explain this
+  error"); without it they come from the check itself, like the free hint ladder that opens after repeated failures.
+  XP spent on hints comes off the same balance as course unlocks; the level is unchanged. Table `project_hints`
+  (migration 0028), `GET /api/topics/{t}/modules/{m}/project/hints`, `POST …/project/hint`.
 
 ## 🍅 Focus timer (Pomodoro)
 

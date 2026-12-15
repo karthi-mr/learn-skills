@@ -76,8 +76,11 @@ to `docker-compose.yml`; the last 7 days are kept. Copy that folder somewhere sa
 emails and password hashes, so keep it private. To change the time or how many days are kept, set `BACKUP_HOUR` and
 `BACKUP_KEEP_DAYS` in `.env`.
 
-To go back to a backup (⚠️ this replaces all accounts and progress with the backup's), pick a file and run, in the
-SkillForge folder:
+To go back to a backup (⚠️ this replaces all accounts and progress with the backup's), the easy way is
+**Admin → Status → Restore a backup**: pick one and type `RESTORE`. The current database is saved first as a
+"before restore" backup, so you can undo it the same way. (This needs the `docker-compose.yml` from v1.0.165 or later.)
+
+Or by hand, in the SkillForge folder:
 
 ```bash
 docker compose stop backend

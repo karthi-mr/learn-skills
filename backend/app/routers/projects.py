@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from .. import react_preview
+from .. import project_hints, react_preview
 from ..content.loader import Module, Topic
 from ..content.project_guide import project_guide
 from ..content.sample_tests import build as build_sample_tests
@@ -381,6 +381,50 @@ def _save_submission(db: Session, user: User, topic: Topic, module: Module, mp: 
         "best_score": mp_after["project"]["best_score"],
         "hints": _hints(db, user, topic, module),
     }
+
+
+class HintIn(BaseModel):
+    criterion_id: str = Field(max_length=100)
+    level: int = Field(ge=1, le=project_hints.LEVELS)
+    files: dict[str, str] = Field(default_factory=dict, max_length=60)
+    message: str = Field(default="", max_length=20_000)
+
+
+def _hint_module(topic_slug: str, module_slug: str, db: Session, user: User) -> Module:
+    topic = _topic(topic_slug)
+    module = _project_module(topic, module_slug)
+    if module.project.notebook or module.project.web:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Notebook and HTML tasks have their hints beside each task.")
+    if not _module_progress(topic_progress(db, user, topic), module_slug)["project"]["unlocked"]:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Pass every section quiz in this module to unlock the project.")
+    return module
+
+
+@router.get("/topics/{topic_slug}/modules/{module_slug}/project/hints")
+def project_hint_list(topic_slug: str, module_slug: str, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """The hints this learner has bought for this project, what the next ones cost, and their XP to spend."""
+    module = _project_module(_topic(topic_slug), module_slug)
+    if module.project.notebook or module.project.web:
+        return {"available": False}                       # their tasks carry their own hints
+    _hint_module(topic_slug, module_slug, db, user)
+    return {"available": True, **project_hints.summary(db, user, topic_slug, module_slug)}
+
+
+@router.post("/topics/{topic_slug}/modules/{module_slug}/project/hint")
+def project_hint_buy(topic_slug: str, module_slug: str, body: HintIn, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Buy the next hint for one failing check with XP. With the Claude API on, it is written from the learner's code."""
+    module = _hint_module(topic_slug, module_slug, db, user)
+    try:
+        files = clean_files(module.project.entrypoint, body.files) if body.files else {}
+    except SubmissionError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    s = settings
+    limiter.hit(f"hint:{user.id}", 30, 3600, "You've asked for 30 hints in the last hour")
+    if project_hints.explain.enabled():
+        limiter.hit(f"explain:{user.id}", s.explain_per_user_per_hour, 3600,
+                    f"You've asked for {s.explain_per_user_per_hour} explanations and hints in the last hour")
+        limiter.hit("explain:site", s.explain_per_site_per_day, 86400, "The site has used up today's hints")
+    return project_hints.buy(db, user, topic_slug, module, body.criterion_id, body.level, files, body.message)
 
 
 @router.post("/topics/{topic_slug}/modules/{module_slug}/project/skip")

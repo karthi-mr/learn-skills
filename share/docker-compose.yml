@@ -63,6 +63,8 @@ services:
       # Admin → Status reads when the last backup was made. Inside /code, which learner code can't enter (a folder
       # shared from a Mac or Windows host ignores file owners, so anywhere else the dumps would be readable to it).
       - ${BACKUP_DIR:-./backups}:/code/backups:ro
+      # Admin → Status → Restore: the backend leaves a request here; the backup service restores and reports back
+      - ${BACKUP_DIR:-./backups}/restore:/code/restore
     depends_on:
       db:
         condition: service_healthy
@@ -87,7 +89,8 @@ services:
         condition: service_healthy
 
   # Nightly database backups into ./backups (pg_dump custom format), keeping the last BACKUP_KEEP_DAYS days.
-  # One is made at start-up too if there's none for today. Restore: see "Backups" in the README.
+  # One is made at start-up too if there's none for today. It also restores one when an admin asks in Admin → Status
+  # (saving the current database first); or restore by hand: see "Backups" in the README.
   backup:
     image: postgres:16-alpine
     restart: unless-stopped
@@ -108,22 +111,49 @@ services:
       - |
         set -u
         umask 077                       # backups hold account emails and password hashes
-        backup() {
-          f="/backups/skillforge-$$(date -u +%Y%m%d-%H%M).dump"
+        R=/backups/restore              # Admin → Status → Restore: the backend asks here, this service does it
+        mkdir -p "$$R" && chmod 1733 "$$R"   # the backend may write its request; only this service reads the folder
+        backup() {                      # backup [suffix]
+          f="/backups/skillforge-$$(date -u +%Y%m%d-%H%M$${1:+%S})$${1:-}.dump"   # before-restore copies get seconds too
           if pg_dump -Fc -f "$$f.part"; then
             mv "$$f.part" "$$f"; echo "backup: wrote $$f ($$(du -h "$$f" | cut -f1))"
           else
             mv -f "$$f.part" /backups/last-failed.part 2>/dev/null; echo "backup: FAILED — see the error above" >&2
+            return 1
           fi
           find /backups -name 'skillforge-*.dump' -mtime +$$((BACKUP_KEEP_DAYS - 1)) -print -delete
         }
+        status() {                      # status STATE BACKUP ID DETAIL → restore/status.json (the backend reads it)
+          d=$$(printf '%s' "$$4" | tr '\n\r\t"\\' '     ' | cut -c1-400)
+          printf '{"state":"%s","backup":"%s","id":"%s","at":"%s","detail":"%s"}\n' "$$1" "$$2" "$$3" \
+            "$$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$d" > "$$R/status.tmp" && chmod 644 "$$R/status.tmp" && mv -f "$$R/status.tmp" "$$R/status.json"
+        }
+        restore() {
+          read -r id name _ < "$$R/request" || true
+          mv -f "$$R/request" "$$R/request.taken"
+          case "$$id" in *[!0-9a-f]*|'') return;; esac
+          case "$$name" in skillforge-*.dump) ;; *) status failed "" "$$id" "Not a backup name."; return;; esac
+          case "$$name" in */*|*..*) status failed "" "$$id" "Not a backup name."; return;; esac
+          [ -f "/backups/$$name" ] || { status failed "$$name" "$$id" "That backup isn't there any more."; return; }
+          status running "$$name" "$$id" "Saving the current database first…"
+          backup -before-restore || { status failed "$$name" "$$id" "Couldn't save the current database first, so nothing was changed."; return; }
+          status running "$$name" "$$id" "Restoring…"
+          psql -qAt -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()" >/dev/null
+          if pg_restore --clean --if-exists --no-owner --single-transaction -d "$$PGDATABASE" "/backups/$$name" 2> /tmp/restore.err; then
+            echo "restore: restored $$name"; status done "$$name" "$$id" ""
+          else
+            echo "restore: FAILED for $$name — nothing was changed" >&2; cat /tmp/restore.err >&2
+            status failed "$$name" "$$id" "Nothing was changed: $$(tail -c 300 /tmp/restore.err)"
+          fi
+        }
         ls /backups/skillforge-$$(date -u +%Y%m%d)-*.dump >/dev/null 2>&1 || backup
+        next=$$(date -u -d "$$(date -u +%Y-%m-%d) $$BACKUP_HOUR:00" +%s)
+        [ "$$next" -gt "$$(date -u +%s)" ] || next=$$((next + 86400))
         while true; do
-          now=$$(date -u +%s)
-          next=$$(date -u -d "$$(date -u +%Y-%m-%d) $$BACKUP_HOUR:00" +%s)
-          [ "$$next" -gt "$$now" ] || next=$$((next + 86400))
-          sleep $$((next - now))
-          backup
+          touch "$$R/alive" && chmod 644 "$$R/alive"   # tells the backend this service is running (restores need it)
+          [ -f "$$R/request" ] && restore
+          if [ "$$(date -u +%s)" -ge "$$next" ]; then backup; next=$$((next + 86400)); fi
+          sleep 5
         done
 
 volumes:

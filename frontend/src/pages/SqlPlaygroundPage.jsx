@@ -1,13 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import CodeEditor from '../components/CodeEditor'
-import { ChevronDown, ChevronRight, Database, History, KeyRound, Loader2, Play, RotateCcw, Sparkles, Table2 } from 'lucide-react'
+import { ChevronDown, ChevronRight, Database, Footprints, History, KeyRound, Loader2, Play, RotateCcw, Sparkles, Table2 } from 'lucide-react'
 import { ResultList, useSessionState } from '../components/widgets/SqlRunner'
 import { DATASETS } from '../lib/sqlDatasets'
-import { SqlSession } from '../lib/sqlClient'
+import { SqlSession, visualizerSession } from '../lib/sqlClient'
 import { HandoffBanner, useHandoff } from '../playground/HandoffBanner'
 import { sqlErrorProblems } from '../lib/problems'
 import EditorSettingsButton from '../components/EditorSettings'
 import FocusView, { FocusButton, useFocusShortcut } from '../playground/FocusView'
+
+const Visualizer = lazy(() => import('../components/widgets/Visualizer'))
 
 const STORE = 'skillforge.sqlPlayground'
 const load = () => { try { return JSON.parse(localStorage.getItem(STORE)) || {} } catch { return {} } }
@@ -100,6 +102,7 @@ export default function SqlPlayground({ onShareData }) {
   const { handoff, backup, close } = useHandoff('postgresql', load())
   const saved = useMemo(() => (handoff ? { ...load(), code: handoff.payload.code, ...(handoff.payload.dataset ? { dataset: handoff.payload.dataset } : {}) } : load()), [])   // eslint-disable-line react-hooks/exhaustive-deps
   const [dataset, setDataset] = useState(saved.dataset || 'shop')
+  const [viz, setViz] = useState(0)                 // >0: the step-through visualizer is open (each click re-runs it)
   const [code, setCode] = useState(saved.code || SAMPLES[1][1])
   const [history, setHistory] = useState(saved.history || [])
   const [out, setOut] = useState(null)
@@ -146,6 +149,17 @@ export default function SqlPlayground({ onShareData }) {
   }
 
   const runButton = <button className="btn btn-run" onClick={run} disabled={running}>{running ? <Loader2 size={16} className="spin" /> : <Play size={16} />} Run</button>
+  const vizButton = (
+    <button type="button" className="btn btn-ghost" onClick={() => setViz((n) => n + 1)}
+      title="Run the statements one at a time, on a fresh copy of the dataset, and see each result and the tables it uses">
+      <Footprints size={16} /> Visualize
+    </button>
+  )
+  const vizPanel = viz > 0 && (
+    <Suspense fallback={<div className="viz-loading muted"><Loader2 size={16} className="spin" /> Loading…</div>}>
+      <Visualizer key={viz} language="sql" code={code} getTrace={(sql) => visualizerSession().trace(sql, dataset)} onClose={() => setViz(0)} />
+    </Suspense>
+  )
   const status = running
     ? <span className="muted small">{state === 'starting' ? 'Starting PostgreSQL in your browser…' : 'Running…'}</span>
     : out && <span className={`status ${out.error ? 's-bad' : 's-good'}`}>{out.error ? '✗ error' : '✓ done'} · {out.ms ?? 0} ms</span>
@@ -168,6 +182,7 @@ export default function SqlPlayground({ onShareData }) {
             <>
               <span className="pg-badge"><Database size={14} /> query.sql</span>
               {runButton}
+              {vizButton}
               <span className="pgf-status">{status}</span>
               <span className="grow" />
               <span className="muted small pgf-hint">⌘/Ctrl + Enter runs · ⌘/Ctrl + Shift + F leaves</span>
@@ -191,7 +206,7 @@ export default function SqlPlayground({ onShareData }) {
             <section className="pgf-pane pgf-out" aria-label="Results">
               <div className="pgf-label"><Table2 size={13} /> Results</div>
               <div className="pgf-scroll">
-                {out ? <ResultList out={out} /> : <p className="muted small pgf-empty">{running ? 'Running…' : 'Run a query (⌘/Ctrl + Enter) to see the results here.'}</p>}
+                {vizPanel || (out ? <ResultList out={out} /> : <p className="muted small pgf-empty">{running ? 'Running…' : 'Run a query (⌘/Ctrl + Enter) to see the results here.'}</p>)}
               </div>
             </section>
           )} />
@@ -241,9 +256,11 @@ export default function SqlPlayground({ onShareData }) {
             <div className="pg-editor sqlpg-editor">{editor}</div>
             <div className="pyrun-bar">
               {runButton}
+              {vizButton}
               {running ? status : <span className="muted small">⌘/Ctrl + Enter · statements run one by one, like psql</span>}
               {!running && status}
             </div>
+            {vizPanel}
             <ResultList out={out} />
           </div>
         </section>

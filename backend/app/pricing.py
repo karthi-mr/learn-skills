@@ -16,7 +16,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .content.loader import Topic, registry
-from .models import Coupon, CouponRedemption, CoursePrice, CourseUnlock, Enrollment, User
+from .models import Coupon, CouponRedemption, CoursePrice, CourseUnlock, Enrollment, ProjectHint, User
 from .security import is_admin
 
 # ---------------------------------------------------------------- default prices
@@ -142,11 +142,14 @@ def xp_earned(db: Session, user: User) -> int:
 
 
 def xp_spent(db: Session, user: User) -> int:
-    return db.scalar(select(func.coalesce(func.sum(CourseUnlock.xp_spent), 0)).where(CourseUnlock.user_id == user.id)) or 0
+    """XP used on course unlocks and on project hints."""
+    unlocks = select(func.coalesce(func.sum(CourseUnlock.xp_spent), 0)).where(CourseUnlock.user_id == user.id).scalar_subquery()
+    hints = select(func.coalesce(func.sum(ProjectHint.xp_spent), 0)).where(ProjectHint.user_id == user.id).scalar_subquery()
+    return db.scalar(select(unlocks + hints)) or 0          # one query: the dashboard counts them
 
 
 def xp_balance(db: Session, user: User) -> int:
-    """Spendable XP: earned here (imported XP doesn't count) minus what unlocks already used."""
+    """Spendable XP: earned here (imported XP doesn't count) minus what unlocks and hints already used."""
     return max(0, xp_earned(db, user) - (user.xp_imported or 0) - xp_spent(db, user))
 
 

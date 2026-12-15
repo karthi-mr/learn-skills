@@ -85,7 +85,7 @@ export function useGitSession({ storageKey, start, checks = null, initial = null
 }
 
 // ------------------------------------------------------------------------------------------- terminal
-export function GitTerminal({ s, height = 380, placeholder = 'git status', hint }) {
+export function GitTerminal({ s, height = 380, hint }) {
   const [hIndex, setHIndex] = useState(-1)
   const end = useRef(null)
   useEffect(() => { end.current?.parentElement && (end.current.parentElement.scrollTop = end.current.parentElement.scrollHeight) }, [s.log, s.busy])
@@ -113,7 +113,9 @@ export function GitTerminal({ s, height = 380, placeholder = 'git status', hint 
         <div className="gp-input-line">
           <span className="gp-prompt">{prompt}</span>
           <input ref={s.inputRef} value={s.input} onChange={(e) => s.setInput(e.target.value)} onKeyDown={keys} disabled={s.busy}
-            spellCheck={false} autoComplete="off" autoCapitalize="off" aria-label="Git command" placeholder={s.busy ? '' : placeholder} />
+            // a terminal: no ghost text, and none of the browser's own suggestions (earlier entries, autocorrect, password managers)
+            type="text" name="git-command" spellCheck={false} autoComplete="off" autoCorrect="off" autoCapitalize="off"
+            data-1p-ignore="true" data-lpignore="true" data-form-type="other" enterKeyHint="send" aria-label="Git command" />
           {s.busy && <Loader2 size={14} className="spin" />}
         </div>
         <div ref={end} />
@@ -292,11 +294,10 @@ export function GitExplorer({ s }) {
   // folders git knows about only while they hold a file; empty ones are kept here until a file goes in
   useEffect(() => { setFolders((fs) => fs.filter((d) => !g.files.some((f) => f.path.startsWith(`${d}/`)))) }, [g.files])
 
-  const open = (path) => {
+  const open = async (path) => {
     const f = g.files.find((x) => x.path === path)
-    if (!f) return
-    if (f.content == null) return
-    if (dirty && file.path !== path) { s.setFile((cur) => cur); return }
+    if (!f || f.content == null || file?.path === path) return
+    if (dirty && !(await confirmDialog({ title: `Discard your changes to ${file.path}?`, message: 'They aren’t saved yet. Save first to keep them.', confirmLabel: 'Discard', danger: true }))) return
     s.setFile({ path, text: f.content, original: f.content })
   }
   const create = async (path) => { const r = await sh(`${mkdirFor(path)}touch ${quote(path)}`); if (r) s.setFile({ path, text: '', original: '' }) }

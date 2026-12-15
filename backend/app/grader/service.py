@@ -1301,6 +1301,227 @@ def run_python(code: str, stdin: str = "", files: list[dict[str, str]] | None = 
         _cleanup(tmp)
 
 
+TRACER = (Path(__file__).parent / "tracer_runtime.py").read_text(encoding="utf-8")
+TRACE_MAX_STEPS = 400
+TRACE_MAX_BYTES = 4_000_000
+
+
+def trace_python(code: str, stdin: str = "", files: list[dict[str, str]] | None = None, setup: str = "",
+                 sample_data: bool = False) -> dict[str, Any]:
+    """Run a short program line by line for the step-through visualizer: each step's stack, variables and objects.
+    `files` are the Playground's other files (stepped into too); `setup` runs first, untraced (earlier notebook cells)."""
+    import secrets
+
+    tmp = _new_tmp("tr_")
+    try:
+        (tmp / "main.py").write_text(code, encoding="utf-8")
+        write_project_files(tmp, files)
+        (tmp / ".tracer.py").write_text(TRACER, encoding="utf-8")
+        if setup.strip():
+            (tmp / ".setup.py").write_text(setup, encoding="utf-8")
+        if sample_data:                                   # notebooks read data/*.csv
+            copy_tree(SAMPLE_DATA, tmp / "data")
+        env = _sandbox_env(tmp)
+        env["MPLBACKEND"] = "Agg"                         # plots don't open windows
+        marker = "\x1e" + secrets.token_hex(12) + "\x1f"
+        try:
+            proc = _run([sys.executable, "-I", ".tracer.py", marker, str(TRACE_MAX_STEPS)], cwd=tmp, env=env,
+                        input=stdin, timeout=10)
+            text, err = proc.stdout, proc.stderr
+        except subprocess.TimeoutExpired:
+            return {"steps": [], "stdout": "", "error": "⏱️ Stopped after 10 seconds (infinite loop?)", "stopped": None, "entry": "main.py"}
+        return _trace_result(text, err, marker, "main.py")
+    finally:
+        _cleanup(tmp)
+
+
+TRACER_JS = (Path(__file__).parent / "tracer_js.mjs").read_text(encoding="utf-8")
+
+
+def _trace_result(text: str, err: str, marker: str, entry: str) -> dict[str, Any]:
+    """The tracer's JSON line (after the marker) as the visualizer's response."""
+    i = text.rfind(marker)
+    if i < 0 or len(text) - i > TRACE_MAX_BYTES:
+        tail = (err or "").strip().splitlines()[-1:] or ["The program ended before the visualizer could finish."]
+        return {"steps": [], "stdout": "", "error": tail[0][:500], "stopped": None, "entry": entry}
+    try:
+        data = json.loads(text[i + len(marker):].split("\n")[0])      # not splitlines(): U+2028 in a string isn't a line end
+    except (ValueError, IndexError):
+        return {"steps": [], "stdout": "", "error": "The visualizer couldn't read the program's steps.", "stopped": None, "entry": entry}
+    return {
+        "steps": data.get("steps", [])[:TRACE_MAX_STEPS],
+        "stdout": str(data.get("stdout", ""))[-20000:],
+        "error": data.get("error"),
+        "stopped": data.get("stopped"),
+        "entry": entry,
+    }
+
+
+def trace_javascript(code: str, stdin: str = "", files: list[dict[str, str]] | None = None,
+                     typescript: bool = False) -> dict[str, Any]:
+    """The step-through visualizer for JavaScript (main.mjs) and TypeScript (main.ts, types stripped by esbuild with a
+    source map back to the .ts lines): every statement's stack, variables and objects, stepping into the other files."""
+    import secrets
+
+    main = "main.ts" if typescript else "main.mjs"
+    tmp = _new_tmp("tj_")
+    try:
+        (tmp / main).write_text(code, encoding="utf-8")
+        extra = write_project_files(tmp, files)
+        (tmp / ".tracer.mjs").write_text(TRACER_JS, encoding="utf-8")
+        env = _sandbox_env(tmp)
+        source_map = ""
+        if typescript:
+            _link_react_kit(tmp)
+            esbuild = settings.react_kit / "node_modules" / "esbuild" / "bin" / "esbuild"
+            bundle = ["--bundle", "--platform=node", "--packages=external"] if extra else ["--platform=neutral"]
+            build = _run([str(esbuild), "main.ts", "--format=esm", *bundle, "--target=es2022", "--sourcemap",
+                          "--log-level=error", "--outfile=out.mjs"], cwd=tmp, env=env, timeout=30)
+            if build.returncode != 0 or not (tmp / "out.mjs").exists():
+                err = re.sub(r"\x1b\[[0-9;]*m", "", build.stderr or build.stdout).replace(str(tmp) + "/", "")
+                return {"steps": [], "stdout": "", "error": err.strip()[:500] or "Syntax error", "stopped": None, "entry": main}
+            entry, source_map = "out.mjs", "out.mjs.map"
+        else:
+            if extra:
+                (tmp / "package.json").write_text('{"type": "module"}', encoding="utf-8")
+            entry = "main.mjs"
+        program = (tmp / entry).read_text(encoding="utf-8")
+        (tmp / entry).write_text("debugger;" + program, encoding="utf-8")      # the first stop; line numbers unchanged
+        marker = "\x1e" + secrets.token_hex(12) + "\x1f"
+        try:
+            proc = _run(["node", ".tracer.mjs", marker, str(TRACE_MAX_STEPS), entry, main, source_map], cwd=tmp, env=env,
+                        input=stdin, timeout=10)
+        except subprocess.TimeoutExpired:
+            return {"steps": [], "stdout": "", "error": "⏱️ Stopped after 10 seconds (infinite loop?)", "stopped": None, "entry": main}
+        return _trace_result(proc.stdout, proc.stderr, marker, main)
+    finally:
+        _cleanup(tmp)
+
+
+TRACER_SH = (Path(__file__).parent / "tracer_sh.sh").read_text(encoding="utf-8")
+_DECLARE = re.compile(r"declare -(\S+) ([A-Za-z_][A-Za-z0-9_]*)(?:=(.*))?\Z", re.DOTALL)
+_SH_PAIR = re.compile(r'\[((?:[^\]\\]|\\.)*)\]=("(?:[^"\\]|\\.)*"|\$\'(?:[^\'\\]|\\.)*\'|\S*)')
+
+
+def _sh_unquote(text: str) -> str:
+    """A value as `declare -p` prints it ("…" or $'…') back to the string."""
+    if text.startswith('"') and text.endswith('"') and len(text) >= 2:
+        return re.sub(r'\\([\\"$`])', r"\1", text[1:-1])
+    if text.startswith("$'") and text.endswith("'"):
+        try:
+            return text[2:-1].encode("latin-1", "backslashreplace").decode("unicode_escape")
+        except UnicodeDecodeError:
+            return text[2:-1]
+    return text
+
+
+def _sh_short(s: str) -> str:
+    return s if len(s) <= 80 else s[:79] + "…"
+
+
+def _sh_steps(trace: str, out: str, main_path: str, work: str, numbers: dict[str, int]) -> tuple[list[dict[str, Any]], bool]:
+    """The DEBUG trap's records (see tracer_sh.sh) as visualizer steps; True if it stopped at the step limit."""
+    def own(src: str) -> str | None:
+        if src == main_path:
+            return "main.sh"
+        if src.startswith(work + "/"):
+            return src[len(work) + 1:]
+        return None if src.startswith("/") or ".." in src or not src.endswith(".sh") else src
+
+    steps: list[dict[str, Any]] = []
+    stopped = False
+    for block in trace.split("@@")[1:]:
+        if block.startswith("STOP"):
+            stopped = True
+            continue
+        if not block.startswith("STEP\x1f"):
+            continue
+        head, _, rest = block.partition("\n")
+        parts = head.split("\x1f")
+        if len(parts) < 6:
+            continue
+        line, funcs, sources, linenos, size = int(parts[1] or 0), parts[2].split(), parts[3].split(), parts[4].split(), parts[5]
+        heap: dict[str, Any] = {}
+        variables: list[list[Any]] = []
+        for decl in re.split(r"\n(?=declare -)", rest.rstrip("\n")):
+            m = _DECLARE.match(decl.strip("\n"))
+            if not m or m[3] is None:
+                continue
+            flags, name, value = m[1], m[2], m[3]
+            if "a" in flags or "A" in flags:
+                oid = numbers.setdefault(name, len(numbers) + 1)
+                pairs = [(_sh_unquote(k) if "A" in flags else k, _sh_unquote(v)) for k, v in _SH_PAIR.findall(value)]
+                if "A" in flags:
+                    heap[str(oid)] = {"type": "associative array", "pairs": [[{"p": _sh_short(k), "s": 0}, {"p": _sh_short(json.dumps(v)), "s": 1}] for k, v in pairs[:40]], "more": max(0, len(pairs) - 40)}
+                else:
+                    heap[str(oid)] = {"type": "array", "items": [{"p": _sh_short(json.dumps(v)), "s": 1} for _, v in pairs[:40]], "more": max(0, len(pairs) - 40)}
+                variables.append([name, {"r": oid}])
+            elif "i" in flags:
+                variables.append([name, {"p": _sh_unquote(value)}])
+            else:
+                variables.append([name, {"p": _sh_short(json.dumps(_sh_unquote(value))), "s": 1}])
+        # the stack: FUNCNAME ends with "main" (the tracer) and has "source" for each sourced file
+        frames: list[dict[str, Any]] = []
+        if funcs and funcs[-1] == "main":
+            funcs = funcs[:-1]
+        top_file = own(sources[0]) if sources else "main.sh"
+        for i, fn in enumerate(funcs):
+            if fn == "source":
+                continue
+            at = line if i == 0 else int(linenos[i - 1]) if i - 1 < len(linenos) and linenos[i - 1].isdigit() else line
+            file = own(sources[i]) if i < len(sources) else top_file
+            frames.append({"name": fn, "file": file or "main.sh", "line": at})
+        frames.reverse()
+        call_line = line
+        if funcs:
+            m_idx = len(funcs) - 1                     # the last "source": the main script's current line
+            call_line = int(linenos[m_idx - 1]) if m_idx >= 1 and m_idx - 1 < len(linenos) and linenos[m_idx - 1].isdigit() else line
+        frames.insert(0, {"name": "Global frame", "file": "main.sh", "line": call_line})
+        for f in frames:
+            f["vars"] = []
+        frames[-1]["vars"] = variables
+        if len(frames) > 1:
+            frames[0]["note"] = "Bash variables are global unless declared local: they're all shown in the running function."
+        steps.append({"event": "line", "line": line, "file": top_file or "main.sh", "frames": frames, "heap": heap,
+                      "out": len(out.encode("utf-8")[: int(size)].decode("utf-8", "ignore")) if size.isdigit() else 0})
+    return steps, stopped
+
+
+def trace_shell(code: str, stdin: str = "", files: list[dict[str, str]] | None = None, practice: bool = False) -> dict[str, Any]:
+    """The step-through visualizer for Bash: every command's line, the function stack, the variables and arrays."""
+    tmp = _new_tmp("tsh_")
+    try:
+        work = tmp / "playground"
+        work.mkdir()
+        if practice:
+            copy_tree(PRACTICE_FILES, work)
+        write_project_files(work, files)
+        (tmp / "main.sh").write_text(code, encoding="utf-8")
+        (tmp / ".tracer.sh").write_text(TRACER_SH, encoding="utf-8")
+        trace, out_file = tmp / ".viz.trace", tmp / ".viz.out"
+        env = {**_sandbox_env(tmp), "USER": "learner", "SHELL": "/bin/bash", "TERM": "dumb", "TZ": "UTC"}
+        timed_out = False
+        try:
+            _run(["bash", str(tmp / ".tracer.sh"), str(TRACE_MAX_STEPS), str(tmp / "main.sh"), str(trace), str(out_file), str(work)],
+                 cwd=work, env=env, input=stdin, timeout=10)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        text = trace.read_text(encoding="utf-8", errors="replace")[:TRACE_MAX_BYTES] if trace.is_file() else ""
+        out = out_file.read_text(encoding="utf-8", errors="replace") if out_file.is_file() else ""
+        numbers: dict[str, int] = {}
+        steps, stopped = _sh_steps(text, out, str(tmp / "main.sh"), str(work), numbers)
+        end = re.search(r"@@END\x1f(\d+)", text)
+        error = None
+        if timed_out:
+            error = "⏱️ Stopped after 10 seconds (infinite loop or waiting for input?)"
+        elif end and end[1] != "0" and not stopped:
+            error = f"The script ended with exit code {end[1]}."
+        return {"steps": steps[:TRACE_MAX_STEPS], "stdout": out[-20000:], "error": error, "entry": "main.sh",
+                "stopped": f"Stopped after {TRACE_MAX_STEPS} steps — the visualizer is for short scripts." if stopped else None}
+    finally:
+        _cleanup(tmp)
+
+
 _TSC_LINE = re.compile(r"^([\w\-./]+\.ts)\((\d+),(\d+)\): error (TS\d+): (.*)$")
 
 

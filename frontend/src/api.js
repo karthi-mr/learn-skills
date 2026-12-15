@@ -102,6 +102,8 @@ export const api = {
   submitQuiz: (t, m, s, answers, attempt) => request(`${base(t, m)}/sections/${s}/quiz?tz_offset=${-new Date().getTimezoneOffset()}`, { method: 'POST', body: { answers, attempt } }),
   project: (t, m) => request(`${base(t, m)}/project`),
   checkProjectCode: (t, m, files) => request(`${base(t, m)}/project/check`, { method: 'POST', body: { files } }),
+  projectHints: (t, m) => request(`${base(t, m)}/project/hints`),
+  buyProjectHint: (t, m, body) => request(`${base(t, m)}/project/hint`, { method: 'POST', body }),
   submitProjectCode: (t, m, files) => request(`${base(t, m)}/project/submit-code`, { method: 'POST', body: { files } }),
   // a FastAPI project running live, opened in a browser tab (/docs too)
   startProjectApp: (t, m, files) => request(`${base(t, m)}/project/app`, { method: 'POST', body: { files } }),
@@ -137,6 +139,9 @@ export const api = {
   resendVerification: () => request('/auth/verify/resend', { method: 'POST' }),
   adminOverview: () => request('/admin/overview'),
   adminStatus: () => request('/admin/status'),
+  adminBackups: () => request('/admin/backups'),
+  adminRestoreBackup: (name) => request('/admin/backups/restore', { method: 'POST', body: { name, confirm: 'RESTORE' } }),
+  restoreStatus: () => request('/restore-status'),
   announcements: () => request('/announcements'),
   updates: () => request('/updates'),
   adminAnnouncements: () => request('/admin/announcements'),
@@ -197,6 +202,10 @@ export const api = {
   setProblem: (slug, done) => request(`/problems/${encodeURIComponent(slug)}`, { method: 'PUT', body: { done } }),
   // `files`: the Playground's other files ([{name, content}]), written next to the main file
   runPython: (code, stdin = '', files = []) => request('/playground/python', { method: 'POST', body: { code, stdin, files } }),
+  tracePython: (code, stdin = '', files = [], setup = '', sampleData = false) => request('/playground/trace', { method: 'POST', body: { code, stdin, files, setup, sample_data: sampleData } }),
+  /** The step-through visualizer for python | javascript | typescript | bash (same step format for all). */
+  trace: (body) => request('/playground/trace', { method: 'POST', body }),
+  traceRedis: (code) => request('/playground/redis/trace', { method: 'POST', body: { code } }),
   runTypeScript: (code, stdin = '', files = []) => request('/playground/typescript', { method: 'POST', body: { code, stdin, files } }),
   runJavaScript: (code, stdin = '', html = null, files = []) => request('/playground/javascript', { method: 'POST', body: { code, stdin, files, ...(html == null ? {} : { html }) } }),
   runRedis: (code) => request('/playground/redis', { method: 'POST', body: { code } }),

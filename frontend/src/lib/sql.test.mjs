@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { PGlite } from '@electric-sql/pglite'
 import YAML from 'yaml'
-import { checkScript, compareTables, lastTable, resetDb, runScript, splitSql } from './sqlEngine.js'
+import { checkScript, compareTables, lastTable, resetDb, runScript, splitSql, statementLine, tablesNamed, traceScript } from './sqlEngine.js'
 
 const DIR = new URL('../../../backend/content/topics/sql-postgres/modules/', import.meta.url)
 const modules = readdirSync(DIR).filter((f) => f.endsWith('.yaml')).sort()
@@ -117,4 +117,28 @@ test('engine: checking as you type finds errors without changing anything', asyn
   assert.match((await one('SELECT b FROM mine;')).message, /column "b"/)
   assert.equal((await db.query("SELECT to_regclass('mine') AS r")).rows[0].r, 'mine')
   await runScript(db, 'ROLLBACK;')
+})
+
+test('visualizer: one step per statement with its result and the tables it names', async () => {
+  await fresh()
+  const sql = `-- a scratch table\nCREATE TABLE pets (id int PRIMARY KEY, name text);\nINSERT INTO pets VALUES (1, 'Rex'), (2, 'Tom');\n\nUPDATE pets SET name = 'Max' WHERE id = 2;\nSELECT name FROM pets ORDER BY id;\nSELECT * FROM nope;\nSELECT 1;`
+  const t = await traceScript(db, sql)
+  assert.equal(t.entry, 'query.sql')
+  assert.deepEqual(t.steps.map((s) => s.line), [2, 3, 5, 6, 7])          // stops at the failing statement
+  const vars = (s) => Object.fromEntries(s.frames[0].vars)
+  assert.equal(vars(t.steps[1])['rows changed'].p, '2')
+  const pets = t.steps[2].heap[vars(t.steps[2]).pets.r]
+  assert.deepEqual(pets.columns, ['id', 'name'])
+  assert.deepEqual(pets.rows, [['1', 'Rex'], ['2', 'Max']])
+  assert.match(pets.type, /table pets · 2 rows/)
+  const result = t.steps[3].heap[vars(t.steps[3]).result.r]
+  assert.deepEqual(result.rows, [['Rex'], ['Max']])
+  assert.match(t.steps[4].exc, /nope/)
+  assert.equal(vars(t.steps[0]).pets.r, vars(t.steps[3]).pets.r)       // the same table keeps its number
+})
+
+test('visualizer: statement lines and the tables a statement names', () => {
+  assert.equal(statementLine('SELECT 1;\n\n-- note\nSELECT 2;', 9), 4)
+  // names inside strings and comments don't count; a column like customer_id isn't the table customers
+  assert.deepEqual(tablesNamed(`SELECT * FROM "orders" o -- products\nJOIN customers c ON c.id = o.customer_id WHERE note = 'products'`, ['orders', 'customers', 'products', 'customer']), ['orders', 'customers'])
 })

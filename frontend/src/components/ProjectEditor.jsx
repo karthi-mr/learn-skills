@@ -6,10 +6,11 @@
 // their own URL — /scalar (the API reference it opens at), /docs (Swagger UI), /redoc and every route — with the app's printed output shown here. React
 // projects (.jsx / .tsx) get "Preview": the files built and opened in a new tab.
 // Work in progress (files and empty folders) is kept in this browser.
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ClipboardPaste, Eye, FlaskConical, Loader2, Play, RotateCcw, ShieldCheck, Terminal, X } from 'lucide-react'
+import { ClipboardPaste, Eye, FlaskConical, Footprints, Loader2, Play, RotateCcw, ShieldCheck, Terminal, X } from 'lucide-react'
 import { api } from '../api'
+import { storeKey } from '../lib/savedProject'
 import CodeEditor from './CodeEditor'
 import EditorSettingsButton from './EditorSettings'
 import { confirmDialog } from './Dialog'
@@ -18,7 +19,8 @@ import { LiveAppPanel, OpenAppButton, buildsWebApp, openInNewTab, useLiveApp } f
 import { FileTabs } from '../playground/CodeProject'
 import { deleteFolder, dirName, maxFiles, renameFolder } from '../playground/projectFiles'
 
-const storeKey = (t, m) => `skillforge.projectcode.${t}.${m}`
+
+const Visualizer = lazy(() => import('./widgets/Visualizer'))
 const EXPLORER_KEY = 'skillforge.project.explorer'
 const extOf = (path) => (path.match(/\.([a-z0-9]+)$/i) || [null, ''])[1].toLowerCase()
 const LANG = { py: 'python', sh: 'bash', js: 'javascript', mjs: 'javascript', jsx: 'jsx', ts: 'typescript', tsx: 'tsx', sql: 'sql', html: 'html', css: 'css' }
@@ -85,6 +87,7 @@ export default function ProjectEditor({ data, topic, module, onSubmit, renderChe
   const [pasting, setPasting] = useState(false)
   const [busy, setBusy] = useState(null)              // 'run' | 'check' | 'submit'
   const [run, setRun] = useState(null)
+  const [viz, setViz] = useState(0)                   // >0: the step-through visualizer is open (each click re-runs it)
   const [check, setCheck] = useState(null)
   const [error, setError] = useState('')
   const outRef = useRef(null)
@@ -114,6 +117,12 @@ export default function ProjectEditor({ data, topic, module, onSubmit, renderChe
   const ext = extOf(active)
   const runner = RUNNERS[ext]
   const canRun = !!runner && paths.length === 1 && !webApp            // a web app's Run starts its server (OpenAppButton)
+  // Visualize the open file, stepping into the project's other files of the same language
+  const VIZ = { py: ['python', /\.py$/], js: ['javascript', /\.(m?js)$/], mjs: ['javascript', /\.(m?js)$/], ts: ['typescript', /\.ts$/], sh: ['bash', /\.sh$/] }
+  const vizLang = !webApp && VIZ[ext] ? VIZ[ext][0] : null
+  const canViz = Boolean(vizLang)
+  const RESERVED = ['main.py', 'main.mjs', 'main.ts', 'main.sh', 'out.mjs', 'package.json', 'tsconfig.json']
+  const vizFiles = canViz ? list.filter((f) => f.name !== active && !RESERVED.includes(f.name) && VIZ[ext][1].test(f.name)).map((f) => ({ name: f.name, content: f.content })) : []
   const setActiveCode = (code) => setFiles((f) => ({ ...f, [active]: code }))
 
   // the explorer: open, add, rename / move, delete — files and folders
@@ -231,6 +240,12 @@ export default function ProjectEditor({ data, topic, module, onSubmit, renderChe
             {busy === 'run' ? <Loader2 size={16} className="spin" /> : <Play size={16} />} Run
           </button>
         )}
+        {canViz && (
+          <button type="button" className="btn btn-ghost" onClick={() => setViz((n) => n + 1)}
+            title="Run this file one line at a time and see its variables and objects (it can import your other files)">
+            <Footprints size={16} /> Visualize
+          </button>
+        )}
         {webApp && <OpenAppButton live={live} disabled={!!busy} />}
         {react && (
           <button type="button" className="btn btn-ghost" onClick={doPreview} disabled={!!busy} title="Build your components and open them in a new browser tab">
@@ -250,6 +265,11 @@ export default function ProjectEditor({ data, topic, module, onSubmit, renderChe
       {(error || live.error) && <div className="form-error">{error || live.error}</div>}
 
       <div ref={outRef}>
+        {canViz && viz > 0 && (
+          <Suspense fallback={<div className="viz-loading muted"><Loader2 size={16} className="spin" /> Loading…</div>}>
+            <Visualizer key={viz} language={vizLang} code={files[active]} files={vizFiles} mainName={active} onClose={() => setViz(0)} />
+          </Suspense>
+        )}
         {run && (
           <div className="pe-run">
             <div className="pe-run-head"><Terminal size={14} /> Output <span className="muted small">{run.exit_code === 0 ? '✓ finished' : `exit code ${run.exit_code}`}{run.duration_ms != null ? ` · ${run.duration_ms} ms` : ''}</span>

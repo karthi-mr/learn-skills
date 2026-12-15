@@ -92,6 +92,8 @@ class Settings(BaseSettings):
     # where the backup service's dumps are mounted (read-only), for Admin → Status. Inside /code, which learner code
     # can't enter: a folder shared from a Mac or Windows host ignores file owners, so /backups would be readable.
     backup_dir: str = "/code/backups"
+    # Admin → Status → Restore: where the backend asks the backup service for a restore (read-write, also inside /code)
+    restore_dir: str = "/code/restore"
     private_signup: bool = False                  # sign-up never reveals whether an email has an account (needs SMTP)
     # "Explain this error" in the Playground (Claude API). Off without a key; each use is a paid API call.
     anthropic_api_key: str | None = None

@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 from sqlalchemy import func, or_, select, union_all
 from sqlalchemy.orm import Session
 
-from .. import audit, course_insights, custom_courses, payments, pricing, signed_codes, system_status
+from .. import audit, backup_restore, course_insights, custom_courses, payments, pricing, signed_codes, system_status
 from ..config import get_settings
 from ..content.loader import registry
 from ..db import get_db
@@ -62,6 +62,30 @@ def _activity():
 def server_status(_: Admin, db: DB, request: Request):
     """Is everything working? Database, code sandbox, backups, email, recent errors and alerts (app/system_status.py)."""
     return system_status.report(db, request.app.version)
+
+
+@router.get("/backups")
+def backups(_: Admin):
+    """The backups that can be restored (newest first), whether restoring works here, and the latest restore."""
+    ready, why = backup_restore.service_ready()
+    return {"ready": ready, "reason": why, "backups": backup_restore.list_backups(), "restore": backup_restore.status()}
+
+
+class RestoreIn(BaseModel):
+    name: str = Field(max_length=80)
+    confirm: str = Field(max_length=20, description='Must be "RESTORE"')
+
+
+@router.post("/backups/restore")
+def restore_backup(body: RestoreIn, admin: Admin):
+    """Replace the whole database with a backup. The backup service saves the current database first; the site
+    answers 503 until it's done (app/backup_restore.py). Logged in the activity log once it has finished."""
+    if body.confirm != "RESTORE":
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, 'Type RESTORE to confirm.')
+    try:
+        return backup_restore.ask(body.name, admin.email)
+    except backup_restore.RestoreError as e:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(e)) from e
 
 
 @router.get("/overview")

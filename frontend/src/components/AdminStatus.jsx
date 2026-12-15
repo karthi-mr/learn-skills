@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { AlertTriangle, CheckCircle2, CircleHelp, Database, FileText, HardDrive, Mail, RefreshCw, Server, ShieldCheck, XCircle } from 'lucide-react'
 import { api } from '../api'
+import AdminBackups from './AdminBackups'
 import { ErrorState, Loader } from './ui'
 
 const when = (s) => (s ? new Date(s).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—')
@@ -93,6 +94,8 @@ export default function AdminStatus() {
           </Check>
         )}
       </div>
+
+      <AdminBackups onRestored={load} />
 
       <section className="card insights-card">
         <h2 className="section-title"><Server size={18} /> Recent server errors <span className="muted small">· since the last restart</span></h2>

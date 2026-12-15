@@ -59,9 +59,19 @@ export class SqlSession {
   /** Problems in `sql`, checked against the database without changing it (see sqlEngine.checkScript). */
   async check(sql, dataset = 'shop') { const r = await this.call({ op: 'check', sql, dataset }); return r.ok ? r.problems || [] : [] }
   reset(dataset = 'shop') { return this.call({ op: 'reset', dataset }) }
+  /** The step-through visualizer's trace (see sqlEngine.traceScript), on a clean copy of the dataset. */
+  async trace(sql, dataset = 'shop') {
+    const r = await this.call({ op: 'trace', sql, dataset })
+    if (!r.ok) throw new Error(r.error?.message || 'The statements could not run.')
+    return r.trace
+  }
   schema(dataset = 'shop') { return this.call({ op: 'schema', dataset }) }
 }
 
 // Lesson blocks share one database; each run resets it to a clean copy of the dataset first.
 let shared = null
 export const lessonSession = () => (shared ||= new SqlSession())
+
+// The visualizer has a database of its own, so stepping through never resets the one you're working in.
+let visual = null
+export const visualizerSession = () => (visual ||= new SqlSession())

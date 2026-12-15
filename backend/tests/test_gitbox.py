@@ -123,3 +123,17 @@ def test_lab_starts_unsolved_and_its_solution_passes(lab):
     final = gitbox.run("", state, checks=tests)
     failing = [c["label"] for c, ok in zip(lab["checks"], final["checks"]) if not ok]
     assert not failing, f"the reference solution fails: {failing}"
+
+
+def test_status_names_are_exact_even_with_spaces_accents_and_renames():
+    st = gitbox.run("", None, "basics")["state"]
+    r = gitbox.run("touch 'my notes.txt' café.md && git add . && git mv app.py main.py", st)
+    status = {x["path"]: x["code"] for x in r["graph"]["status"]}
+    assert status == {"my notes.txt": "A ", "café.md": "A ", "main.py": "R "}          # no quotes, the new name for a rename
+    assert {"my notes.txt", "café.md", "main.py"} <= {f["path"] for f in r["graph"]["files"]}
+
+
+def test_commit_without_a_message_says_to_use_m():
+    st = gitbox.run("", None, "basics")["state"]
+    r = gitbox.run("echo x >> app.py && git commit -a", st)
+    assert r["exit_code"] != 0 and 'git commit -m "' in r["stderr"]

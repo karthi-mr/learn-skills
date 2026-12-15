@@ -17,6 +17,12 @@ const SheetRunner = lazy(() => import('./SheetRunner'))
 const SqlRunner = lazy(() => import('./widgets/SqlRunner'))
 const SqlChallenge = named(() => import('./widgets/SqlRunner'), 'SqlChallenge')
 const Trace = named(() => import('./widgets/Visuals'), 'Trace')
+const VisualizeBlock = named(() => import('./widgets/Visualizer'), 'VisualizeBlock')
+const PredictOutput = named(() => import('./widgets/Exercises'), 'PredictOutput')
+const FillBlank = named(() => import('./widgets/Exercises'), 'FillBlank')
+const OrderLines = named(() => import('./widgets/Exercises'), 'OrderLines')
+const SpotBug = named(() => import('./widgets/Exercises'), 'SpotBug')
+const AlgoAnimator = lazy(() => import('./widgets/AlgoAnimator'))
 const Chart = named(() => import('./widgets/Visuals'), 'Chart')
 const Diagram = named(() => import('./widgets/Visuals'), 'Diagram')
 const Explore = lazy(() => import('./widgets/Explore'))
@@ -53,7 +59,7 @@ function Pre({ node }) {
   )
 }
 
-const BLOCK_LABELS = { 'git-lab': 'Git lab', 'sheet-challenge': 'spreadsheet challenge', math: 'formula', 'sql-run': 'SQL', 'sql-challenge': 'SQL challenge', 'python-run': 'Python', 'js-run': 'JavaScript', 'ts-run': 'TypeScript', 'jsx-run': 'React', explore: 'interactive', 'web-run': 'HTML & CSS', 'web-challenge': 'HTML & CSS challenge' }
+const BLOCK_LABELS = { 'git-lab': 'Git lab', 'sheet-challenge': 'spreadsheet challenge', math: 'formula', 'sql-run': 'SQL', 'sql-challenge': 'SQL challenge', 'python-run': 'Python', 'js-run': 'JavaScript', 'ts-run': 'TypeScript', 'jsx-run': 'React', explore: 'interactive', 'web-run': 'HTML & CSS', 'web-challenge': 'HTML & CSS challenge', 'python-visualize': 'step-through', 'predict-output': 'exercise', 'fill-blank': 'exercise', 'order-lines': 'exercise', 'spot-bug': 'exercise', 'algo-animate': 'animation' }
 
 function langOf(node) {
   const code = node?.children?.[0]
@@ -72,6 +78,12 @@ function Block({ node, lang }) {
   if (lang === 'http') return <HttpExchange source={text} />
   if (lang === 'playground') return <Playground source={text} />
   if (lang === 'python-run') return <PythonRunner source={text} />
+  if (lang === 'python-visualize') return <VisualizeBlock source={text} />
+  if (lang === 'predict-output') return <PredictOutput source={text} />
+  if (lang === 'fill-blank') return <FillBlank source={text} />
+  if (lang === 'order-lines') return <OrderLines source={text} />
+  if (lang === 'spot-bug') return <SpotBug source={text} />
+  if (lang === 'algo-animate') return <AlgoAnimator source={text} />
   if (lang === 'bash-run') return <PythonRunner source={text} lang="bash" />
   if (lang === 'ts-run') return <PythonRunner source={text} lang="typescript" />
   if (lang === 'js-run') return <PythonRunner source={text} lang="javascript" />

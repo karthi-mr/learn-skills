@@ -1,13 +1,16 @@
 // Module-end notebook: Jupyter-style cells. Setup cells are read-only, task cells are yours to write.
 // Running a cell re-runs every code cell above it on the server (fresh sandbox, shared namespace), so variables
 // flow between cells like in Jupyter. Task cells show their hidden check's verdict; "Submit" scores the notebook.
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { CheckCircle2, ChevronDown, Lightbulb, Loader2, Play, PlayCircle, RotateCcw, Send, XCircle, Eye, EyeOff, NotebookPen } from 'lucide-react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { CheckCircle2, ChevronDown, Footprints, Lightbulb, Loader2, Play, PlayCircle, RotateCcw, Send, XCircle, Eye, EyeOff, NotebookPen } from 'lucide-react'
 import { api } from '../api'
 import CodeBlock from './CodeBlock'
 import CodeEditor from './CodeEditor'
 import EditorSettingsButton from './EditorSettings'
 import Markdown from './Markdown'
+import { plainCell, setupFrom } from '../lib/notebookTrace'
+
+const Visualizer = lazy(() => import('./widgets/Visualizer'))
 
 const storeKey = (t, m) => `skillforge.notebook.${t}.${m}`
 const load = (k) => { try { return JSON.parse(localStorage.getItem(k) || 'null') } catch { return null } }
@@ -50,6 +53,17 @@ export default function Notebook({ data, topic, module, onSubmitted }) {
   const [error, setError] = useState('')
   const [hints, setHints] = useState({})
   const [shown, setShown] = useState({})
+  const [viz, setViz] = useState(null)              // {id, n}: the task open in the step-through visualizer
+  // the code that runs before a cell, as the grader runs it: setup cells as written, earlier tasks with the learner's code
+  const earlierCode = (id) => {
+    const out = []
+    for (const c of nb.cells) {
+      if (c.id === id) break
+      if (c.type === 'code') out.push(c.code)
+      else if (c.type === 'task') out.push(answers[c.id] ?? c.starter ?? '')
+    }
+    return out
+  }
   const counter = useRef(0)
 
   useEffect(() => { save(key, answers) }, [key, answers])
@@ -128,12 +142,22 @@ export default function Notebook({ data, topic, module, onSubmitted }) {
               <button type="button" className="btn btn-primary btn-xs" disabled={busy} onClick={() => run(c.id)}>
                 {running === c.id ? <Loader2 size={13} className="spin" /> : <Play size={13} />} Run
               </button>
+              <button type="button" className="btn btn-ghost btn-xs" onClick={() => setViz((v) => ({ id: c.id, n: (v?.n || 0) + 1 }))}
+                title="Step through your code line by line (the cells above run first)" aria-label={`Visualize task ${taskNo}`}>
+                <Footprints size={13} /> Visualize
+              </button>
             </div>
             <div className="pg-editor nb-editor">
               <CodeEditor value={answers[c.id]} onChange={(v) => setAnswers((a) => ({ ...a, [c.id]: v }))} lang="python" tabSize={4}
                 onRun={() => run(c.id)} minHeight={90} label={`Task ${taskNo} code`} check="syntax" statusBar={false} />
             </div>
             {hints[c.id] && <div className="nb-hint"><Lightbulb size={14} /> <Markdown className="inline-md">{c.hint}</Markdown></div>}
+            {viz?.id === c.id && (
+              <Suspense fallback={<div className="viz-loading muted"><Loader2 size={16} className="spin" /> Loading…</div>}>
+                <Visualizer key={viz.n} code={plainCell(answers[c.id] ?? '')} mainName={`task ${taskNo}`} onClose={() => setViz(null)}
+                  setup={setupFrom(earlierCode(c.id))} />
+              </Suspense>
+            )}
             <Output out={out} running={isRunning} />
             <Verdict check={out?.check} />
             {solution && (

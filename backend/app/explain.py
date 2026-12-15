@@ -79,51 +79,57 @@ def trim(lang: str, files: list[tuple[str, str]], error: str) -> tuple[list[tupl
     return kept, error
 
 
-def explain(lang: str, files: list[tuple[str, str]], error: str) -> dict:
-    """Returns {"text": markdown, "model": id}. Raises HTTPException with a message fit for the learner."""
+def ask(system: str, prompt: str, *, what: str = "The explainer") -> str:
+    """One short Claude call; returns the Markdown answer. Raises HTTPException with a message fit for the learner
+    (`what` names the feature in it: "The explainer", "The hint writer")."""
     if not enabled():
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Explaining errors isn't turned on on this site.")
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"{what} isn't turned on on this site.")
     s = get_settings()
-    files, error = trim(lang, files, error)
     try:
         response = _client().beta.messages.create(
             model=s.explain_model,
             max_tokens=MAX_TOKENS,
-            system=SYSTEM,
-            messages=[{"role": "user", "content": _prompt(lang, files, error)}],
+            system=system,
+            messages=[{"role": "user", "content": prompt}],
             output_config={"effort": "low"},
             # If the model declines (a safety classifier), the API retries on a fallback model in the same call.
             betas=["server-side-fallback-2026-07-01"],
             fallbacks="default",
         )
     except anthropic.AuthenticationError:
-        log.error("explain: the Anthropic API key was rejected")
+        log.error("%s: the Anthropic API key was rejected", what)
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
-                            "Explaining errors isn't set up correctly on this site (the API key was rejected).") from None
+                            f"{what} isn't set up correctly on this site (the API key was rejected).") from None
     except anthropic.PermissionDeniedError:
-        log.error("explain: the Anthropic API key may not use model %s", s.explain_model)
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
-                            "Explaining errors isn't set up correctly on this site.") from None
+        log.error("%s: the Anthropic API key may not use model %s", what, s.explain_model)
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, f"{what} isn't set up correctly on this site.") from None
     except anthropic.RateLimitError:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
-                            "The explainer is busy — please try again in a minute.") from None
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, f"{what} is busy — please try again in a minute.") from None
     except anthropic.BadRequestError as e:
-        log.warning("explain: request rejected: %s", e.message)
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The explainer couldn't read this error.") from None
+        log.warning("%s: request rejected: %s", what, e.message)
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"{what} couldn't read this.") from None
     except anthropic.APIStatusError as e:
-        log.warning("explain: API error %s", e.status_code)
+        log.warning("%s: API error %s", what, e.status_code)
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
-                            "The explainer isn't answering right now — please try again later.") from None
+                            f"{what} isn't answering right now — please try again later.") from None
     except anthropic.APIConnectionError:  # includes timeouts
-        log.warning("explain: couldn't reach the Anthropic API")
+        log.warning("%s: couldn't reach the Anthropic API", what)
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
-                            "The explainer isn't answering right now — please try again later.") from None
+                            f"{what} isn't answering right now — please try again later.") from None
 
     if response.stop_reason == "refusal":
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "The explainer can't help with this code.")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"{what} can't help with this code.")
     text = "\n".join(b.text for b in response.content if b.type == "text").strip()
     if not text:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The explainer didn't send an answer — please try again.")
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"{what} didn't send an answer — please try again.")
     if response.stop_reason == "max_tokens":
-        text += "\n\n_(The explanation was cut short.)_"
-    return {"text": text, "model": response.model}
+        text += "\n\n_(The answer was cut short.)_"
+    return text
+
+
+def explain(lang: str, files: list[tuple[str, str]], error: str) -> dict:
+    """Returns {"text": markdown, "model": id}. Raises HTTPException with a message fit for the learner."""
+    if not enabled():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Explaining errors isn't turned on on this site.")
+    files, error = trim(lang, files, error)
+    return {"text": ask(SYSTEM, _prompt(lang, files, error)), "model": get_settings().explain_model}

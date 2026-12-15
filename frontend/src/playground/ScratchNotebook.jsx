@@ -13,14 +13,15 @@
 // data/. Your files are saved with the notebook and written into the kernel's folder before each run; after a run the
 // folder is read back, so files made by code appear. The kernel speaks IPython: magics (%time, %timeit, %%writefile,
 // !ls…), display(), rich tables, full tracebacks, Tab completion from the live variables and Shift+Tab help.
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowDown, ArrowUp, BookOpen, ChevronDown, ChevronRight, Database, Download, Eraser, FileUp, FolderTree, Keyboard, ListTree, Loader2,
+  ArrowDown, ArrowUp, BookOpen, ChevronDown, ChevronRight, Database, Download, Eraser, FileUp, FolderTree, Footprints, Keyboard, ListTree, Loader2,
   Pencil, Play, PlayCircle, Plus, RotateCcw, Search, Square, Trash2, Type, Variable, X,
 } from 'lucide-react'
 import { api } from '../api'
 import CodeEditor from '../components/CodeEditor'
 import { importLineFor } from '../lib/autoImport'
+import { plainCell, setupFrom } from '../lib/notebookTrace'
 import NotebookOutput, { InputPrompt } from './notebookOutput'
 import FileExplorer from './FileExplorer'
 import { FileTabs } from './CodeProject'
@@ -47,6 +48,8 @@ const MAX_ALL_FILES = 1_400_000
 const TEXT_EXT = /\.(py|txt|csv|tsv|json|md|html|css|js|yaml|yml|xml|ini|cfg|sql|sh)$/i
 let seq = 0
 const newId = () => `c${Date.now().toString(36)}${(seq++).toString(36)}`
+const Visualizer = lazy(() => import('../components/widgets/Visualizer'))
+
 const withIds = (cells) => cells.map((c) => ({ id: newId(), type: c.type, source: c.source }))
 const keepIds = (cells) => {
   const seen = new Set()
@@ -137,6 +140,7 @@ export default function ScratchNotebook({ onShareData }) {
   const [outputs, setOutputs] = useState({})
   const [counts, setCounts] = useState({})
   const [running, setRunning] = useState(null)      // ids of the cells being run
+  const [viz, setViz] = useState(null)              // {id, n}: the cell open in the step-through visualizer
   const [waiting, setWaiting] = useState(null)      // a cell paused in input(): { id, prompt, password, seq }
   const [error, setError] = useState('')
   const [editing, setEditing] = useState({})        // markdown cells being edited
@@ -742,7 +746,7 @@ export default function ScratchNotebook({ onShareData }) {
     <div className="pg-lang snb" ref={rootRef}>
       <HandoffBanner info={handoff} onClose={closeHandoff} onRestore={backup ? () => { switchTo(null); reset(backup) } : null} />
       <p className="muted small pg-note">
-        Python 3.12 with numpy, pandas, matplotlib and seaborn, in an isolated sandbox · a live kernel keeps your
+        Python 3.13 with numpy, pandas, matplotlib and seaborn, in an isolated sandbox · a live kernel keeps your
         variables between runs (it closes after 10 idle minutes — the next run replays the cells above first) ·
         25 s per run · the Files panel is the notebook&apos;s folder: add modules to import, upload data, see files your code writes ·
         IPython magics (<code>%timeit</code>, <code>%%writefile</code>, <code>!ls</code>, <code>len?</code>) · <kbd>Tab</kbd> completes, <kbd>Shift</kbd>+<kbd>Tab</kbd> shows help ·
@@ -861,6 +865,12 @@ export default function ScratchNotebook({ onShareData }) {
                           {isRunning ? <Loader2 size={13} className="spin" /> : <Play size={13} />} Run
                         </button>
                       )}
+                      {c.type === 'code' && (
+                        <button type="button" className="btn btn-ghost btn-xs" onClick={() => setViz((v) => ({ id: c.id, n: (v?.n || 0) + 1 }))}
+                          title="Step through this cell line by line (the cells above run first)" aria-label={`Visualize cell ${i + 1}`}>
+                          <Footprints size={13} /> Visualize
+                        </button>
+                      )}
                       {c.type === 'markdown' && c.source.trim() && !editing[c.id] && (
                         <button type="button" className="btn btn-ghost btn-xs" onClick={() => { selectOnly(i); setMode('edit') }}><Pencil size={13} /> Edit</button>
                       )}
@@ -896,6 +906,14 @@ export default function ScratchNotebook({ onShareData }) {
                       {hidden[c.id]
                         ? (out && <button type="button" className="snb-hidden-out" onClick={() => setHidden((h) => ({ ...h, [c.id]: false }))}>Output hidden — press O or click to show</button>)
                         : <NotebookOutput out={out} running={isRunning} />}
+                      {viz?.id === c.id && (
+                        <Suspense fallback={<div className="viz-loading muted"><Loader2 size={16} className="spin" /> Loading…</div>}>
+                          <Visualizer key={viz.n} code={plainCell(c.source)} sampleData
+                            setup={setupFrom(cells.slice(0, i).filter((o) => o.type === 'code').map((o) => o.source))}
+                            files={nbFiles.files.filter((f) => f.content != null && f.encoding !== 'base64' && f.path.endsWith('.py')).map((f) => ({ name: f.path, content: f.content }))}
+                            mainName={`cell ${i + 1}`} onClose={() => setViz(null)} />
+                        </Suspense>
+                      )}
                       {waiting?.id === c.id && (
                         <InputPrompt key={waiting.seq} prompt={waiting.prompt} password={waiting.password}
                           onSubmit={(v) => answerInput(v)} onCancel={() => answerInput('', true)} />

@@ -231,3 +231,74 @@ export function compareTables(expected, actual, ordered = false) {
   const missing = e.filter((k) => !a.includes(k)).length
   return { ok: false, message: `Same shape, different values — ${missing} expected row${missing === 1 ? ' is' : 's are'} missing from your result.` }
 }
+
+const TRACE_ROWS = 10      // rows shown per table / result in the step-through
+const TRACE_TABLES = 4     // tables shown per statement (the ones it names)
+const TRACE_STEPS = 100
+const quoteIdent = (name) => `"${name.replace(/"/g, '""')}"`
+const rowsOf = (r) => r.rows.map((row) => row.map((v, i) => (v == null ? null : formatValue(v, r.fields[i].dataTypeID))))
+
+/** The line a statement starts on (after leading blank lines and comments). */
+export function statementLine(sql, start) {
+  const lead = /^(?:\s|--[^\n]*|\/\*[\s\S]*?\*\/)*/.exec(sql.slice(start))[0].length
+  return sql.slice(0, start + lead).split('\n').length
+}
+
+/** The tables of the public schema that a statement names (as a word, quoted or not). */
+export function tablesNamed(text, tables) {
+  const plain = text.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:[^']|'')*'/g, ' ').toLowerCase()
+  return tables.filter((t) => new RegExp(`(^|[^a-z0-9_"])"?${t.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"?($|[^a-z0-9_"])`).test(plain))
+}
+
+/**
+ * The step-through visualizer for SQL: run the script one statement at a time and, after each, record its result
+ * (rows, or how many rows it changed) and the tables it names as they are now — in the visualizer's step format.
+ */
+export async function traceScript(db, sql) {
+  const steps = []
+  const numbers = new Map()             // table / result → 1, 2, 3… (the same in every step)
+  const idFor = (name) => { if (!numbers.has(name)) numbers.set(name, numbers.size + 1); return numbers.get(name) }
+  const statements = splitSql(sql)
+  for (let n = 0; n < statements.length && n < TRACE_STEPS; n++) {
+    const { text, start } = statements[n]
+    const line = statementLine(sql, start)
+    const frame = { name: `Statement ${n + 1} of ${statements.length}`, plain: 1, line, vars: [] }
+    const step = { event: 'line', line, file: 'query.sql', frames: [frame], heap: {}, out: 0 }
+    steps.push(step)
+    let r
+    try {
+      const out = await db.exec(text, { rowMode: 'array' })
+      r = out[out.length - 1] || { fields: [], rows: [] }
+    } catch (e) {
+      step.exc = describeError(e, sql, start).message
+      return { steps, stdout: '', error: null, stopped: null, entry: 'query.sql' }
+    }
+    const command = commandOf(text)
+    frame.vars.push(['command', { p: command }])
+    if (r.fields.length) {
+      const id = idFor('(result)')
+      step.heap[id] = { type: `result · ${r.rows.length} row${r.rows.length === 1 ? '' : 's'}`, columns: r.fields.map((f) => f.name),
+        rows: rowsOf({ ...r, rows: r.rows.slice(0, TRACE_ROWS) }), more: Math.max(0, r.rows.length - TRACE_ROWS) }
+      frame.vars.push(['result', { r: id }])
+    } else if (r.affectedRows != null && /^(INSERT|UPDATE|DELETE|MERGE)$/.test(command)) {
+      frame.vars.push(['rows changed', { p: String(r.affectedRows) }])
+    }
+    let tables = []
+    try {
+      tables = (await db.query("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY 1")).rows.map((t) => t.table_name)
+    } catch { /* an aborted transaction: no tables to show */ }
+    for (const name of tablesNamed(text, tables).slice(0, TRACE_TABLES)) {
+      try {
+        const q = quoteIdent(name)
+        const count = Number((await db.query(`SELECT count(*) AS n FROM ${q}`)).rows[0].n)
+        let rows
+        try { rows = await db.query(`SELECT * FROM ${q} ORDER BY 1 LIMIT ${TRACE_ROWS}`, [], { rowMode: 'array' }) } catch { rows = await db.query(`SELECT * FROM ${q} LIMIT ${TRACE_ROWS}`, [], { rowMode: 'array' }) }
+        const id = idFor(name)
+        step.heap[id] = { type: `table ${name} · ${count} row${count === 1 ? '' : 's'}`, columns: rows.fields.map((f) => f.name), rows: rowsOf(rows), more: Math.max(0, count - TRACE_ROWS) }
+        frame.vars.push([name, { r: id }])
+      } catch { /* dropped by this statement */ }
+    }
+  }
+  const stopped = statements.length > TRACE_STEPS ? `Stopped after ${TRACE_STEPS} statements — the visualizer is for short scripts.` : null
+  return { steps, stdout: '', error: null, stopped, entry: 'query.sql' }
+}

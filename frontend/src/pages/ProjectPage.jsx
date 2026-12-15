@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from 'framer-motion'
 import { ArrowRight, BookOpen, Clock, CheckCircle2, ChevronDown, Code2, Columns2, Rows2, Compass, Maximize2, Minimize2, Eye, EyeOff, FileCode2, FlaskConical, History, ListChecks, Loader2, Lock, ScrollText, ShieldCheck, SkipForward, Trophy, UploadCloud, X, XCircle, Download } from 'lucide-react'
 import { api, downloadFile } from '../api'
 import CodeBlock from '../components/CodeBlock'
+import HintShop from '../components/HintShop'
 import Markdown from '../components/Markdown'
 import Notebook from '../components/Notebook'
 import WebLab from '../components/WebLab'
@@ -71,6 +72,7 @@ function CriterionRow({ c, i, hint, topic, module }) {
           {c.message && <pre>{c.message}</pre>}
           {c.hint && c.hint !== c.message && <div className="crit-hint">💡 {c.hint}</div>}
           <HintLadder hint={hint} topic={topic} module={module} />
+          <HintShop topic={topic} module={module} criterion={c.id} message={c.message} />
         </div>
       )}
     </motion.div>

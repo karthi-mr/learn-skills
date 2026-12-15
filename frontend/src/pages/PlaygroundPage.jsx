@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import CodeEditor from '../components/CodeEditor'
-import { Globe, Atom, Clock, Columns2, FileSpreadsheet, FolderOpen, FolderTree, GitBranch, ChevronDown, ChevronRight, Code2, Database, DatabaseZap, FileCode2, Keyboard, Loader2, NotebookPen, Play, RotateCcw, Rows2, SquareTerminal, Terminal } from 'lucide-react'
+import { Globe, Atom, Clock, Columns2, FileSpreadsheet, FolderOpen, FolderTree, GitBranch, ChevronDown, ChevronRight, Code2, Database, DatabaseZap, FileCode2, Footprints, Keyboard, Loader2, NotebookPen, Play, RotateCcw, Rows2, SquareTerminal, Terminal } from 'lucide-react'
 import { api } from '../api'
 import { Page } from '../components/ui'
 import PracticeFiles from '../playground/PracticeFiles'
@@ -27,10 +27,12 @@ import { LiveAppPanel, OpenAppButton, buildsWebApp, useLiveApp } from '../compon
 import { baseName, deleteFolder, dirName, fileLang, historyEntry, loadHistory, normaliseFiles, pushHistory, renameFolder, saveHistory, starterContent } from '../playground/projectFiles'
 import { addImport, importLineFor, insertImportLine, jsSpecifier, pythonModuleOf } from '../lib/autoImport'
 
+const Visualizer = lazy(() => import('../components/widgets/Visualizer'))
+
 export const LANGS = {
   python: {
     label: 'Python', icon: SquareTerminal, prism: 'python', tab: 4, file: 'main.py',
-    note: 'Python 3.12 on the server, in an isolated sandbox · 10 s limit · standard library plus numpy, pandas and more',
+    note: 'Python 3.13 on the server, in an isolated sandbox · 10 s limit · standard library plus numpy, pandas and more',
     run: (code, stdin, files) => api.runPython(code, stdin, files),
     examples: [
       ['Hello & input', `name = input("What's your name? ")\nprint(f"Hello, {name}! 👋")\n\nfor i in range(1, 4):\n    print(i, "×", i, "=", i * i)\n`],
@@ -333,6 +335,7 @@ function CodePlayground({ lang, onShareData }) {
   const [showInput, setShowInput] = useState(Boolean(saved?.stdin))
   const [out, setOut] = useState(null)
   const [running, setRunning] = useState(false)
+  const [viz, setViz] = useState(0)                      // >0: the step-through visualizer is open (each click re-runs it)
   const [focus, setFocus] = useState(false)
   const [layout, setLayout] = useState(readLayout)
   const [history, setHistory] = useState(() => loadHistory(lang))
@@ -506,6 +509,19 @@ function CodePlayground({ lang, onShareData }) {
     </>
   )
   const runButton = webApp ? null : <button className="btn btn-run" onClick={run} disabled={running}>{running ? <Loader2 size={16} className="spin" /> : <Play size={16} />} Run</button>
+  const canViz = ['python', 'javascript', 'typescript', 'bash', 'redis'].includes(lang) && !webApp
+  const vizButton = canViz && (
+    <button type="button" className="btn btn-ghost" onClick={() => setViz((n) => n + 1)}
+      title={lang === 'redis' ? 'Run the commands one at a time and see every key after each' : 'Run the code one line at a time and see the variables and objects'}>
+      <Footprints size={16} /> Visualize
+    </button>
+  )
+  const vizPanel = canViz && viz > 0 && (
+    <Suspense fallback={<div className="viz-loading muted"><Loader2 size={16} className="spin" /> Loading…</div>}>
+      <Visualizer key={viz} language={lang} practice={lang === 'bash'} code={files[0].content} stdin={stdin}
+        files={files.slice(1).map((f) => ({ name: f.name, content: f.content }))} mainName={files[0].name} onClose={() => setViz(0)} />
+    </Suspense>
+  )
   const fileNames = files.map((f) => f.name)
   const openFiles = openTabs.map((n) => files.find((f) => f.name === n)).filter(Boolean)
   const editors = (minHeight) => (
@@ -580,6 +596,7 @@ function CodePlayground({ lang, onShareData }) {
               <span className="pg-badge"><cfg.icon size={14} /> {cfg.label}</span>
               {where}
               {runButton}
+              {vizButton}
               {appButton}
               <span className="pgf-status">{status}</span>
               <span className="grow" />
@@ -603,7 +620,7 @@ function CodePlayground({ lang, onShareData }) {
           aside={cfg.files && showFiles ? <PracticeFiles onInsert={(cmd) => setCode((c) => `${c.replace(/\s*$/, '')}${c.trim() ? '\n' : ''}${cmd}\n`)} /> : null}
           dock={(
             <>
-              <div className="pgf-pane pgf-out">{output}</div>
+              <div className="pgf-pane pgf-out">{vizPanel || output}</div>
               {showInput && !cfg.plain && (
                 <section className="pgf-pane pgf-in" aria-label="Program input">
                   <div className="pgf-label"><Keyboard size={13} /> Input (stdin)</div>
@@ -629,6 +646,7 @@ function CodePlayground({ lang, onShareData }) {
       )}
       <div className="pyrun-bar">
         {runButton}
+        {vizButton}
         {appButton}
         {status}
       </div>
@@ -664,6 +682,7 @@ function CodePlayground({ lang, onShareData }) {
           </>
         )}
       </div>
+      {vizPanel}
       {webApp && live.error && <div className="form-error">{live.error}</div>}
       {webApp && <div className="pg-app"><LiveAppPanel live={live} /></div>}
       {modals}

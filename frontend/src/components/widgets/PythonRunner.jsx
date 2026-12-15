@@ -9,15 +9,17 @@
 //   --- js
 //   document.querySelector('#list').append(Object.assign(document.createElement('li'), { textContent: 'Hi' }))
 //   ```
-import { useMemo, useState } from 'react'
+import { lazy, Suspense, useMemo, useState } from 'react'
 import CodeEditor from '../CodeEditor'
 import { runProblems } from '../../lib/problems'
 import EditorSettingsButton from '../EditorSettings'
 import WebPreview from '../WebPreview'
 import { motion } from 'framer-motion'
-import { CheckCircle2, Code2, FileCode2, Loader2, Play, RotateCcw, SquareTerminal, XCircle } from 'lucide-react'
+import { CheckCircle2, Code2, FileCode2, Footprints, Loader2, Play, RotateCcw, SquareTerminal, XCircle } from 'lucide-react'
 import { api } from '../../api'
 import { OpenInPlayground } from '../../playground/HandoffBanner'
+
+const Visualizer = lazy(() => import('./Visualizer'))
 
 const LABEL = { bash: 'Run in bash', typescript: 'Run TypeScript', javascript: 'Run JavaScript', python: 'Run Python' }
 const EMPTY = { bash: '(no output — try echo)', typescript: '(no output — try console.log())', javascript: '(no output — try console.log())', python: '(no output — try print())' }
@@ -39,6 +41,7 @@ export default function PythonRunner({ source, lang = 'python' }) {
   const [result, setResult] = useState(null)
   const problems = useMemo(() => runProblems(lang, result), [lang, result])
   const [running, setRunning] = useState(false)
+  const [visualizing, setVisualizing] = useState(false)
   const hasPage = initial.html != null
 
   const run = async () => {
@@ -78,6 +81,12 @@ export default function PythonRunner({ source, lang = 'python' }) {
         <button className="btn btn-run" onClick={run} disabled={running}>
           {running ? <Loader2 size={16} className="spin" /> : <Play size={16} />} Run
         </button>
+        {!hasPage && (                                 /* a script that runs against a page (jsdom) isn't stepped */
+          <button type="button" className="btn btn-ghost" onClick={() => setVisualizing((v) => !v)} aria-pressed={visualizing}
+            title="Run the code one line at a time and see the variables and objects">
+            <Footprints size={16} /> {visualizing ? 'Hide steps' : 'Visualize'}
+          </button>
+        )}
         {result && (
           <span className={`status ${ok ? 's-good' : 's-bad'}`}>
             {ok ? '✓ finished' : `✗ exit code ${result.exit_code}`} · {result.duration_ms} ms
@@ -89,6 +98,11 @@ export default function PythonRunner({ source, lang = 'python' }) {
           </span>
         )}
       </div>
+      {visualizing && (
+        <Suspense fallback={<div className="viz-loading muted"><Loader2 size={16} className="spin" /> Loading…</div>}>
+          <Visualizer key={code} code={code} language={lang} onClose={() => setVisualizing(false)} />
+        </Suspense>
+      )}
       {result && (
         <motion.div className="pyrun-out" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }}>
           {isTs && result.type_errors && (

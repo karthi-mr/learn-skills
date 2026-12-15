@@ -230,8 +230,12 @@ gd=$(git rev-parse --git-dir)
 [ -f "$gd/REVERT_HEAD" ] && echo "STATE${G}reverting"
 git for-each-ref --format="REF${G}%(refname)${G}%(objectname)" refs/heads refs/tags refs/remotes 2>/dev/null
 git log --all --topo-order --max-count=MAXC --format="C${G}%H${G}%P${G}%s${G}%an${G}%aI" 2>/dev/null
-git status --porcelain=v1 2>/dev/null | sed "s/^/S${G}/"
-git ls-files --cached --others --exclude-standard 2>/dev/null | sort -u | head -n MAXF | while IFS= read -r f; do
+# -z: names exactly as they are (no quotes around spaces or accents); a rename lists the new name, then the old one
+git status --porcelain=v1 -z 2>/dev/null | while IFS= read -r -d '' e; do
+  case "$e" in [RC]?\ *) IFS= read -r -d '' _old;; esac
+  printf 'S%s%s\n' "$G" "$e"
+done
+git -c core.quotepath=false ls-files --cached --others --exclude-standard 2>/dev/null | sort -u | head -n MAXF | while IFS= read -r f; do
   if [ -f "$f" ] && [ ! -L "$f" ]; then
     size=$(wc -c < "$f")
     if [ "$size" -le MAXB ] && ! grep -qI . "$f" 2>/dev/null && [ "$size" -gt 0 ]; then
@@ -379,6 +383,8 @@ def run(command: str = "", state: str | None = None, scenario: str | None = None
                 out = exc.stdout if isinstance(exc.stdout, str) else (exc.stdout or b"").decode(errors="replace")
                 err, code = f"⏱️ Stopped after {TIMEOUT} seconds — was the command waiting for input?", -1
         duration = round((time.perf_counter() - started) * 1000)
+        if code and "empty commit message" in err:      # editors are off here: say how to give the message
+            err += 'Editors are switched off in this playground — give the message with -m: git commit -m "Describe the change"\n'
         # 4. lab checks, report, pack
         results = None
         if checks:

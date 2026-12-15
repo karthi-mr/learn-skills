@@ -28,6 +28,9 @@ from ..grader.service import (
     run_python,
     run_shell,
     run_typescript,
+    trace_javascript,
+    trace_python,
+    trace_shell,
 )
 from ..ratelimit import limiter
 from .learn import DB, CurrentUser
@@ -92,12 +95,44 @@ def redis_playground(body: RedisRunIn, user: CurrentUser) -> dict[str, Any]:
     return redis_cli.run_commands(body.code)
 
 
+@router.post("/playground/redis/trace")
+def redis_trace(body: RedisRunIn, user: CurrentUser) -> dict[str, Any]:
+    """The Redis step-through: one step per command, with its reply and every key's value after it."""
+    limiter.hit(f"run:{user.id}", RUNS_PER_MINUTE, 60, RUN_LIMIT_MESSAGE)
+    return redis_cli.trace_commands(body.code)
+
+
 @router.post("/playground/python")
 def python_playground(body: PythonRunIn, user: CurrentUser) -> dict[str, Any]:
     """Run a plain Python snippet (```python-run lesson blocks, the Playground with its extra files)."""
     limiter.hit(f"run:{user.id}", RUNS_PER_MINUTE, 60, RUN_LIMIT_MESSAGE)
     try:
         return run_python(body.code, body.stdin, body.extra())
+    except ProjectFileError as e:
+        raise _bad_file(e) from e
+
+
+class TraceIn(BaseModel):
+    code: str = Field(max_length=10_000)
+    stdin: str = Field(default="", max_length=10_000)
+    files: list[ProjectFile] = Field(default_factory=list, max_length=20, description="The Playground's or project's other files")
+    setup: str = Field(default="", max_length=100_000, description="Run first, not stepped through (a notebook's earlier cells)")
+    sample_data: bool = Field(default=False, description="The notebook's data/*.csv files are there")
+    language: Literal["python", "javascript", "typescript", "bash"] = "python"
+    practice: bool = Field(default=False, description="Bash: start in the Playground's practice files")
+
+
+@router.post("/playground/trace")
+def trace_playground(body: TraceIn, user: CurrentUser) -> dict[str, Any]:
+    """Step-through visualizer: run a short program and return every line's stack, variables and objects."""
+    limiter.hit(f"run:{user.id}", RUNS_PER_MINUTE, 60, RUN_LIMIT_MESSAGE)
+    try:
+        files = [f.model_dump() for f in body.files]
+        if body.language == "bash":
+            return trace_shell(body.code, body.stdin, files, body.practice)
+        if body.language in ("javascript", "typescript"):
+            return trace_javascript(body.code, body.stdin, files, typescript=body.language == "typescript")
+        return trace_python(body.code, body.stdin, files, body.setup, body.sample_data)
     except ProjectFileError as e:
         raise _bad_file(e) from e
 

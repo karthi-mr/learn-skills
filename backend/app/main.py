@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from . import alerts, custom_courses, models, system_status, updates  # noqa: F401  (register tables)
+from .backup_restore import MaintenanceMiddleware
 from .config import get_settings
 from .content.loader import registry
 from .db import SessionLocal, engine, wait_for_db
@@ -89,7 +90,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=f"{settings.app_name} API",
-    version="1.0.159",
+    version="1.0.165",
     lifespan=lifespan,
     docs_url="/api/docs" if settings.api_docs else None,
     redoc_url="/api/redoc" if settings.api_docs else None,
@@ -107,6 +108,7 @@ class PlatformCORS(CORSMiddleware):
         return await super().__call__(scope, receive, send)
 
 
+app.add_middleware(MaintenanceMiddleware, engine=engine)   # 503 while a backup is being restored (Admin → Status)
 app.add_middleware(RequestIdMiddleware)
 app.add_middleware(MetricsMiddleware)       # outside RequestIdMiddleware, so crashed requests count as 500s
 app.add_middleware(
@@ -136,6 +138,14 @@ app.include_router(admin.router)
 app.include_router(announcements.router)
 app.include_router(shop.router)
 app.include_router(metrics.router)
+
+
+@app.get("/api/restore-status", tags=["meta"])
+def restore_status():
+    """Is the site being restored from a backup right now? (open to everyone: the site is closed while it runs)"""
+    from .backup_restore import cached_status
+    st = cached_status()
+    return {"state": st["state"]}
 
 
 @app.get("/api/health", tags=["meta"])

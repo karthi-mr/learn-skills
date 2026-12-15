@@ -1,15 +1,17 @@
-import { useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import CodeEditor from '../CodeEditor'
 import { sqlErrorProblems } from '../../lib/problems'
 import EditorSettingsButton from '../EditorSettings'
 import { motion } from 'framer-motion'
-import { CheckCircle2, Database, Eye, EyeOff, Lightbulb, Loader2, Play, RotateCcw, Target, XCircle } from 'lucide-react'
+import { CheckCircle2, Database, Eye, EyeOff, Footprints, Lightbulb, Loader2, Play, RotateCcw, Target, XCircle } from 'lucide-react'
 import { highlight } from '../CodeBlock'
 import Markdown from '../Markdown'
 import { lessonSession } from '../../lib/sqlClient'
 import { compareTables, lastTable } from '../../lib/sqlEngine'
 import { SHOP_SCHEMA } from '../../lib/sqlDatasets'
 import { OpenInPlayground } from '../../playground/HandoffBanner'
+
+const Visualizer = lazy(() => import('./Visualizer'))
 
 /* ---------------------------------------------------------------- shared bits */
 
@@ -110,6 +112,7 @@ export default function SqlRunner({ source }) {
   const [code, setCode] = useState(initial)
   const [out, setOut] = useState(null)
   const [running, setRunning] = useState(false)
+  const [viz, setViz] = useState(false)
 
   const run = async () => {
     setRunning(true)
@@ -130,9 +133,18 @@ export default function SqlRunner({ source }) {
       <SqlEditor code={code} setCode={setCode} onRun={run} db={meta.db} error={out?.error} />
       <div className="pyrun-bar">
         <button className="btn btn-run" onClick={run} disabled={running}>{running ? <Loader2 size={16} className="spin" /> : <Play size={16} />} Run</button>
+        <button type="button" className="btn btn-ghost" onClick={() => setViz((v) => !v)} aria-pressed={viz}
+          title="Run the statements one at a time and see each result and the tables it uses">
+          <Footprints size={16} /> {viz ? 'Hide steps' : 'Visualize'}
+        </button>
         {running && <span className="muted small">{bootText(state)}</span>}
         {!running && out && <span className={`status ${out.error ? 's-bad' : 's-good'}`}>{out.error ? '✗ error' : '✓ done'} · {out.ms ?? 0} ms</span>}
       </div>
+      {viz && (
+        <Suspense fallback={<div className="viz-loading muted"><Loader2 size={16} className="spin" /> Loading…</div>}>
+          <Visualizer key={code} language="sql" code={code} getTrace={(sql) => session.trace(sql, meta.db)} onClose={() => setViz(false)} />
+        </Suspense>
+      )}
       <ResultList out={out} />
     </div>
   )
