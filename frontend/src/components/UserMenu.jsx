@@ -2,13 +2,21 @@
 // keeps room for the navigation and search. Esc or a click outside closes it; ↑ / ↓ move between the items.
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
-import { Award, Compass, LogOut, ShieldCheck, UserRound } from 'lucide-react'
+import { Award, Compass, LogOut, ShieldCheck, Sparkles, UserRound } from 'lucide-react'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import ThemeSwitch from './ThemeSwitch'
+import { whatsNewUnseen } from '../lib/whatsNew'
 
 export default function UserMenu({ user, onLogout }) {
   const [open, setOpen] = useState(false)
+  const [unseen, setUnseen] = useState(whatsNewUnseen)
+  useEffect(() => {
+    const update = () => setUnseen(whatsNewUnseen())
+    window.addEventListener('sf-whats-new-seen', update)
+    window.addEventListener('storage', update)
+    return () => { window.removeEventListener('sf-whats-new-seen', update); window.removeEventListener('storage', update) }
+  }, [])
   const box = useRef(null)
   const menu = useRef(null)
   const navigate = useNavigate()
@@ -41,7 +49,8 @@ export default function UserMenu({ user, onLogout }) {
   return (
     <div className="user-menu" ref={box}>
       <button type="button" className="avatar" onClick={() => setOpen((o) => !o)} aria-haspopup="menu" aria-expanded={open}
-        title={`${user?.name || ''} · account, theme, log out`} aria-label="Your account menu">{initial}</button>
+        title={`${user?.name || ''} · account, theme, log out`} aria-label="Your account menu">{initial}
+        {unseen && <span className="wn-dot wn-dot-avatar" aria-hidden />}</button>
       {open && (
         <div className="user-menu-pop card" role="menu" aria-label="Your account" ref={menu}>
           <div className="um-who">
@@ -52,6 +61,8 @@ export default function UserMenu({ user, onLogout }) {
           <Link to="/account#certificates" role="menuitem" className="um-item" onClick={() => setOpen(false)}><Award size={15} /> Certificates</Link>
           {user?.is_admin && <Link to="/admin" role="menuitem" className="um-item" onClick={() => setOpen(false)}><ShieldCheck size={15} /> Admin</Link>}
           <button type="button" role="menuitem" className="um-item" onClick={() => { setOpen(false); takeTour() }}><Compass size={15} /> Take the tour</button>
+          <Link to="/whats-new" role="menuitem" className="um-item" onClick={() => setOpen(false)}><Sparkles size={15} /> What&apos;s new
+            {unseen && <span className="wn-dot" aria-label="new version" />}</Link>
           <div className="um-theme"><span className="muted small">Theme</span><ThemeSwitch /></div>
           <button type="button" role="menuitem" className="um-item um-logout" onClick={() => { setOpen(false); onLogout() }}><LogOut size={15} /> Log out</button>
         </div>

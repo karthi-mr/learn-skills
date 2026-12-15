@@ -8,6 +8,9 @@ previous one is mastered.
 
 [![CI](https://github.com/karthi-mr/learn-skills/actions/workflows/ci.yml/badge.svg)](https://github.com/karthi-mr/learn-skills/actions/workflows/ci.yml)
 
+What changed in each version: [backend/RELEASE_NOTES.md](backend/RELEASE_NOTES.md), also shown in the app at
+**What's new** (`/whats-new`, linked from the version in the footer and the account menu).
+
 ## 🚀 Run it
 
 ```bash

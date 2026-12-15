@@ -28,7 +28,8 @@ test('the first-visit tour walks the top bar and can be replayed', async ({ page
   await expect(page.getByRole('dialog', { name: 'Your account' })).toBeVisible()
   await page.locator('.tour-card').getByRole('button', { name: 'Finish' }).click()
   await expect(page.locator('.tour')).toHaveCount(0)
-  expect((await (await account.api.get('/api/auth/me')).json()).tour_seen).toBe(true)
+  // the tour closes at once and saves in the background, so wait for the save
+  await expect.poll(async () => (await (await account.api.get('/api/auth/me')).json()).tour_seen).toBe(true)
 })
 
 test('the placement test skips nothing when every answer is "I don\'t know"', async ({ page, account }) => {

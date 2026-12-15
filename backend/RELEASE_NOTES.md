@@ -1,0 +1,313 @@
+# SkillForge release notes
+
+What each version added or fixed, newest first. Versions that were built and shipped together share one entry
+(for example **1.0.160–1.0.165**). The git history starts at 1.0.17; everything before that is summed up at the end.
+
+To update a copy to the newest version: `docker compose pull`, then `docker compose up -d`. Database changes
+(migrations) run by themselves when the backend starts.
+
+---
+
+## 1.0.167 — 15 Dec 2026
+- **What's new** page in the app (`/whats-new`): every release on a timeline grouped by month, newest first, with
+  topic tags (Courses, Learning, Playgrounds, Admin, Security, Fixes, Tooling), topic filters, search and a
+  jump-to-month sidebar. Open it from the version number in the footer or **What's new** in the account menu; a dot
+  marks a version you haven't looked at yet.
+- These release notes (`backend/RELEASE_NOTES.md`), served by `GET /api/release-notes`. A test checks that the
+  newest entry matches the app's version, so every version bump comes with its notes.
+
+## 1.0.166 — 15 Dec 2026
+- **Placement test** for every course: 3 questions per module from its lesson quizzes. Modules you know are skipped
+  in order from module 1 (2 of 3 right), so the course continues from the first one you don't. Skipped modules open
+  the next one but still count toward the certificate; paid modules stay paid; one try per course.
+- **Weekly progress email** on Mondays: lessons finished, quizzes, focus time, days studied, streak and the next
+  lesson. Only to learners with a verified email who studied in the last 30 days. One-click unsubscribe link;
+  **Account → Emails** has the switch and a preview. Settings: `WEEKLY_EMAIL`, `WEEKLY_EMAIL_WEEKDAY`,
+  `WEEKLY_EMAIL_HOUR_UTC`.
+- **First-visit tour** for new accounts: 9 stops around the top bar; **Take the tour** in the account menu replays it.
+- **Admin → Lessons:** edit a built-in lesson's title, summary and text with a preview, without touching the course
+  files; **Reset to the file** brings the original back.
+- **Learning-path certificates:** with every course certificate on a path, claim a path certificate with its own
+  public, printable page.
+- **Git terminal:** **Clear** and **Reset** buttons, and **Tab** completion for commands, branches, tags and files.
+- Migration 0029.
+
+## 1.0.165 — 15 Dec 2026
+- **Restore a backup from Admin → Status:** pick a backup, type `RESTORE`. The current database is saved first as a
+  "before restore" backup, the restore runs in one transaction, and the site shows "being restored" meanwhile.
+  Needs the newer `docker-compose.yml`.
+
+## 1.0.164 — 15 Dec 2026
+- Git terminal: no grey placeholder text and no browser suggestions (autofill, autocorrect).
+
+## 1.0.163 — 15 Dec 2026
+- Git playground fixes: status badges for file names with spaces, accents and renames; a clear hint for
+  `git commit` without `-m`; asks before discarding unsaved file edits. New end-to-end Git playground tests.
+
+## 1.0.162 — 15 Dec 2026
+- **Visualize** for JavaScript, TypeScript, Bash, Redis and SQL: step through code line by line with the variables
+  (or keys, or tables) after each step, in the playgrounds, lessons and project editor.
+
+## 1.0.161 — 15 Dec 2026
+- **Visualize** everywhere Python runs: the Playground (stepping into your other files), notebook cells, course
+  notebook tasks and the project editor.
+
+## 1.0.160 — 15 Dec 2026
+- **Step-through visualizer** for Python lesson code.
+- **Hints bought with XP** for a failing project check: a nudge, then the idea, then where to look (never the answer).
+- **New exercise types in lessons:** predict the output, fill in the blank, put the lines in order, spot the bug.
+- **Algorithm animations** for DSA: five sorts, binary search, BFS, DFS, building a heap, the LCS table.
+- Migration 0028.
+
+## 1.0.159 — 15 Dec 2026
+- Vite 8 and `@vitejs/plugin-react` 6; fixed code highlighting load order; builds in under a second.
+
+## 1.0.158 — 15 Dec 2026
+- The DSA sweep-line speed check gets more room on slow machines; CI shows why a backend test failed.
+
+## 1.0.157 — 15 Dec 2026
+- Browser tests wait for a new notebook to open before typing (fixed random failures on slow machines).
+
+## 1.0.156 — 15 Dec 2026
+- React 19. CI posts failed backend tests as annotations, readable without signing in to GitHub.
+
+## 1.0.155 — 15 Dec 2026
+- Dependency updates: Node 26, Playwright 1.66, CodeMirror and pglite patches, higher backend minimum versions.
+
+## 1.0.154 — 15 Dec 2026
+- CI reports browser-test failures and backend errors as annotations.
+
+## 1.0.153 — 11 Dec 2026
+- **Redis course:** 8 modules, 32 sections, 320 quiz questions, a graded project per module (capstone: Flash-Sale API).
+- **Redis playground tab:** redis-cli style commands on a fresh server each run.
+- Flask notes-API and Redis examples in the Python playground.
+- Notebook kernels log why they fail to start.
+
+## 1.0.149–1.0.150 — 11 Dec 2026
+- **Flask course:** 11 modules, 47 sections, a graded project per module (capstone: Bookmarks Hub); Flask apps run in
+  the grader, live app and playground.
+- **Interview Prep course:** 7 modules, 28 sections, 4 graded projects.
+- Course pages show an **estimated time to finish** with an hours-per-week slider.
+- 1.0.150: a test fix for CI.
+
+## 1.0.146 — 11 Dec 2026
+- Hidden tests pass large lists of tuples to the grader much faster (0.72 s → 0.16 s), so correct DSA solutions no
+  longer fail speed checks on slower machines.
+- Browser tests tick the new 18+ box at sign-up.
+
+## 1.0.145 — 11 Dec 2026
+- Dependency updates: bcrypt 5.1.0, SQLAlchemy 2.1.10, pglite 0.6.2, react-router 7.18.7.
+
+## 1.0.143–1.0.144 — 10 Dec 2026
+- Sign-up asks **"I'm 18 or older and agree to the Terms and Privacy Policy"**; consent time and policy version are
+  recorded (migration 0027).
+- Admins have every paid course open without paying.
+
+## 1.0.142 — 10 Dec 2026
+- **Terms, Privacy, Refund and Contact pages** with India-specific wording (DPDP Act, GST-inclusive prices, refunds);
+  the site's details come from `.env`.
+
+## 1.0.141 — 10 Dec 2026
+- Fixed the "Docker image + full suite" CI jobs (test import path).
+
+## 1.0.140 — 10 Dec 2026
+- Backend on **Python 3.13**; framer-motion 14, react-markdown 10 and other dependency updates; newer GitHub Actions.
+
+## 1.0.139 — 10 Dec 2026
+- Search no longer shows text from paid lessons you haven't unlocked (titles still appear).
+- Security updates for the grading toolkit and base images.
+
+## 1.0.137–1.0.138 — 10 Dec 2026
+- **Cancel signed codes** in Admin; other copies refuse them once they update (migration 0025).
+- **Grafana dashboard** (optional): `docker compose --profile monitoring up -d`.
+- Security fixes: backups moved where learner code can't read them; temporary files cleaned after every run;
+  imported data no longer counts toward certificates (migration 0026); correct visitor addresses behind an HTTPS
+  proxy (`TRUSTED_PROXIES`).
+
+## 1.0.136 — 9 Dec 2026
+- **"A new version is out" banner**, using GitHub version tags (`UPDATE_CHECK`, `UPDATE_NOTICE_FOR`).
+- Notebook and Vitest graders run apart from the learner's code (merged from 1.0.132), plus a crash fix in the
+  JavaScript grader.
+
+## 1.0.134–1.0.135 — 9 Dec 2026
+- **Signed unlock codes for other copies:** free-course codes made on your copy work on any copy, tied to one email
+  or install, once, until a date (migration 0023).
+- The built-in **FREE100** coupon is removed on every copy (migration 0024).
+
+## 1.0.133 — 9 Dec 2026
+- Two-step sign-in **recovery codes** and **passkey** sign-in.
+- Wrong quiz answers come back in the daily review after 1, 3 and 7 days.
+- **Admin → Status** (database, sandbox, backups, email, errors) and **announcements** banners.
+- **"Explain this error"** in the Playground via the Claude API (needs `ANTHROPIC_API_KEY`).
+- `/api/metrics` for Prometheus; a lighter first page load. Migrations 0021–0022.
+
+## 1.0.132 — 9 Dec 2026
+- Notebook checks and Vitest suites run in a separate process from the learner's code, so it can't fake a pass.
+
+## 1.0.130–1.0.131 — 7 Dec 2026
+- **Nightly backups** and a restore script; email on sign-in from a new browser; alert emails for server errors;
+  error IDs on every response; rate limits kept in the database (migration 0020); accessibility checks.
+- Hidden Python unit tests run apart from the learner's code.
+
+## 1.0.128–1.0.129 — 6 Dec 2026
+- The keyboard shortcuts sheet no longer hides under the top bar; a CI lint fix.
+
+## 1.0.123–1.0.127 — 6 Dec 2026
+- **Security hardening:** a separate sandbox user per run, sealed grading results, tamper checks.
+- **Accounts:** login cookie with CSRF protection, **signed-in devices** list, lockout after wrong passwords,
+  **two-step sign-in (TOTP)**, private sign-up option.
+- Vite 7, Node 22, parallel backend tests, CI split across 3 machines, dependency audit and Dependabot.
+
+## 1.0.120–1.0.122 — 6 Dec 2026
+- Projects split into several files like real code (routers, models, components…), with a layout table per brief.
+- JavaScript/TypeScript suggestions know your interfaces and classes; notebook cells know classes from other cells.
+
+## 1.0.119 — 6 Dec 2026
+- Live FastAPI apps open at a Scalar API reference; project **Full screen**; **Run / Restart / Open app** buttons;
+  suggestions for your models across files.
+
+## 1.0.118 — 6 Dec 2026
+- FastAPI projects and the Python playground run as a **live app** you can open; React projects get a preview.
+
+## 1.0.117 — 6 Dec 2026
+- Python suggestions for FastAPI, pydantic, SQLAlchemy and 130+ modules, plus keyword arguments inside calls.
+
+## 1.0.116 — 6 Dec 2026
+- **Project workspace:** brief on the left, editor with a file explorer on the right.
+
+## 1.0.115 — 6 Dec 2026
+- Built-in FREE100 and SAVE80 coupons (FREE100 was removed again in 1.0.135); percentage coupons also cut the XP cost.
+
+## 1.0.114 — 4 Dec 2026
+- Public **course catalogue** at `/courses`; **Admin → Insights** (drop-off and question statistics); pictures in
+  lessons; course builder export/import and autosave.
+
+## 1.0.112–1.0.113 — 4 Dec 2026
+- Admin account made on the server (`python -m app.create_admin`); **Admin → Activity** log; **Admin → Courses**:
+  build a course in the app (migration 0015).
+
+## 1.0.110–1.0.111 — 4 Dec 2026
+- Browser tests reach the app on 127.0.0.1; the frontend image starts on a fresh build, with a real health check.
+
+## 1.0.106–1.0.109 — 3 Dec 2026
+- **Course prices in rupees:** module 1 free, the rest unlocked by paying (Razorpay), spending XP, or a coupon;
+  admin price editor, coupons, payments and Account → Purchases (migrations 0013–0014).
+- 1.0.109: previews allowed inside the app again.
+
+## 1.0.105 — 3 Dec 2026
+- **Email confirmation** at sign-up (migration 0012); a read-only **Admin page**; lighter editors.
+
+## 1.0.92–1.0.104 — 3 Dec 2026
+- VS Code-style help in every playground: wrong calls flagged as you type, hover docs, parameter hints, SQL checked
+  against the database, CSS warnings, spreadsheet function signatures.
+
+## 1.0.91 — 2 Dec 2026
+- File systems for the React, Git and notebook playgrounds; a Jupyter-style notebook kernel with rich output,
+  magics, Tab completion and Shift+Tab help (migration 0011).
+
+## 1.0.89–1.0.90 — 2 Dec 2026
+- Playground file explorer with folders and packages; imports across folders.
+
+## 1.0.85–1.0.88 — 2 Dec 2026
+- VS Code-style editor: auto-import, quick fixes, hover docs, formatting, folding, multi-cursor.
+- Up to 8 extra files per playground tab, run history and **snippets** saved to the account (migration 0010).
+
+## 1.0.78–1.0.84 — 2 Dec 2026
+- **JavaScript course:** 12 modules, 48 lessons, 12 graded projects.
+- **Course enrollment** (migration 0009) and **My courses**.
+- Certificates: samples, PDF/PNG download, Add to LinkedIn, QR code, share links.
+- Downloadable sample tests for every project; no browser pop-ups.
+
+## 1.0.75–1.0.77 — 30 Nov 2026
+- VS Code-style problems in editors (Pyflakes, ShellCheck), related lessons, **learning paths**, avatar menu, a
+  lighter dashboard.
+
+## 1.0.71–1.0.74 — 29 Nov 2026
+- Editor settings with scopes; focus view shortcut; "Pick up where you stopped"; import a data file from another
+  copy; notes as Markdown; ESLint and Ruff; locked backend dependencies.
+
+## 1.0.65–1.0.70 — 29 Nov 2026
+- **Sandbox hardening:** learner code has no network, memory caps, run limits; stronger password rules.
+- **Focus view** in every playground.
+
+## 1.0.61–1.0.64 — 29 Nov 2026
+- **Editor settings** everywhere (font, size, wrap, tabs…); smarter suggestions after a dot.
+
+## 1.0.60 — 29 Nov 2026
+- Built-in types get their own colour; type-aware suggestions for Python, JavaScript and TypeScript.
+
+## 1.0.59 — 29 Nov 2026
+- Write, run, check and submit **projects in the browser**.
+
+## 1.0.58 — 29 Nov 2026
+- Fix for two HTML & CSS module outcomes.
+
+## 1.0.57 — 28 Nov 2026
+- UI/UX pass: labelled navigation, lesson headings list and Previous/Next bar, quiz review screen, resizable panes,
+  first-visit welcome, **⌘K command palette**.
+
+## 1.0.56 — 28 Nov 2026
+- **HTML & CSS course:** 12 modules, 48 lessons, live examples, 41 challenges, skills tests; HTML & CSS playground tab.
+
+## 1.0.55 — 28 Nov 2026
+- Live notebook kernel with a variables panel; notebooks saved to the account (migration 0008).
+
+## 1.0.53–1.0.54 — 28 Nov 2026
+- Jupyter-style notebook shortcuts; running one cell updates only that cell.
+
+## 1.0.44–1.0.52 — 28 Nov 2026
+- **Open in Playground** from lessons; the playground docked beside lessons.
+- **Git labs** (10) and **spreadsheet challenges** (10).
+- Shareable playground links (migration 0007); better autocomplete; in-app dialogs.
+
+## 1.0.40–1.0.43 — 28 Nov 2026
+- Spreadsheet works like Excel / Google Sheets (fill handle, formatting, right-click menu).
+- **Git playground:** a real repository driven from a terminal, with a live history diagram and scenarios.
+- Dark-mode colour fix.
+
+## 1.0.39 — 28 Nov 2026
+- **Spreadsheet playground tab** (105 functions, dynamic arrays).
+
+## 1.0.37–1.0.38 — 28 Nov 2026
+- **React playground tab** with a live preview; top bar fits laptop widths.
+
+## 1.0.35–1.0.36 — 27 Nov 2026
+- CI fixes for notebook projects and a DSA speed check.
+
+## 1.0.33–1.0.34 — 27 Nov 2026
+- **Study planner** (migration 0006); **Python notebook** and **Bash** playground tabs.
+
+## 1.0.28–1.0.32 — 27 Nov 2026
+- Maths visuals, **flashcards** (migration 0004), "Show the working" for answers.
+- **NumPy & pandas** and **Matplotlib & Seaborn** courses with graded notebooks.
+- Code blocks follow the light/dark theme; **Pomodoro focus timer** (migration 0005).
+
+## 1.0.24–1.0.27 — 27 Nov 2026
+- **Playground tab** (Python, JavaScript, TypeScript, PostgreSQL); **CodeMirror editor** everywhere.
+- **Maths for AI/ML & DSA course** with formulas (KaTeX).
+
+## 1.0.22–1.0.23 — 27 Nov 2026
+- **View mode** per course (read everything, take nothing; migration 0003).
+- **AI & LLM Engineering course.**
+
+## 1.0.21 — 27 Nov 2026
+- **AWS Cloud Fundamentals course.**
+
+## 1.0.20 — 27 Nov 2026
+- **SQL & PostgreSQL course** with PostgreSQL running in the browser and a SQL playground.
+
+## 1.0.18–1.0.19 — 26 Nov 2026
+- Database migrations at start-up; GitHub Actions CI.
+- Daily and weekly goals, goal streaks; optional **timed final exam**.
+
+## 1.0.17 — 26 Nov 2026
+- Freshly shuffled questions on every quiz attempt, graded on the server.
+- Account self-service: change name or password, reset a forgotten password, export data, delete the account.
+- A 30-question **final exam** per course and a printable **certificate**.
+
+## 1.0.0–1.0.16 — before the git history
+The first versions built the core of SkillForge: sign-up and login, the dashboard, interactive lessons with scored
+quizzes (70% to pass), module tests, auto-graded projects run in a sandbox, XP and levels, and the first eleven
+courses: Python, Data Structures & Algorithms, FastAPI, React, TypeScript, Linux & Shell Scripting, Git & CI/CD,
+Docker & Kubernetes, Networking & Security, System Design, and Excel & Google Sheets. Docker images and the sharing
+kit (`share/`) let others run their own copy.

@@ -109,7 +109,7 @@ export default function Layout({ children }) {
       <FocusPanel />
       {user && user.tour_seen === false && location.pathname === '/' && <Tour />}
       <footer className="footer">
-        <span>Built with FastAPI · React · PostgreSQL — learn by doing ⚡ <span className="version-badge" title={`SkillForge version ${APP_VERSION}`}>v{APP_VERSION}</span></span>
+        <span>Built with FastAPI · React · PostgreSQL — learn by doing ⚡ <Link to="/whats-new" className="version-badge" title={`SkillForge version ${APP_VERSION} · what's new`}>v{APP_VERSION}</Link></span>
         <LegalLinks />
       </footer>
     </div>

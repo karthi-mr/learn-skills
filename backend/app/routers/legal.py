@@ -5,6 +5,7 @@ from typing import Any
 
 from fastapi import APIRouter
 
+from .. import release_notes
 from ..config import get_settings
 
 router = APIRouter(prefix="/api", tags=["legal"])
@@ -39,3 +40,9 @@ def legal_details() -> dict[str, Any]:
 @router.get("/legal")
 def legal() -> dict[str, Any]:
     return legal_details()
+
+
+@router.get("/release-notes")
+def notes() -> dict[str, Any]:
+    """What's new: every version's changes, newest first. Public, like the legal pages (nothing private in it)."""
+    return release_notes.load()

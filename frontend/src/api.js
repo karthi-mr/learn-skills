@@ -196,6 +196,7 @@ export const api = {
   adminInsight: (slug) => request(`/admin/insights/${slug}`),
   catalog: () => request('/catalog'),
   legal: () => request('/legal'),
+  releaseNotes: () => request('/release-notes'),
   adminUsers: ({ q = '', sort = 'newest', offset = 0, limit = 50 } = {}) => request(`/admin/users?${new URLSearchParams({ q, sort, offset, limit })}`),
   exportData: () => request('/auth/export'),
   importData: (data) => request('/auth/import', { method: 'POST', body: data }),

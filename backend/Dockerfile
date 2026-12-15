@@ -54,6 +54,7 @@ COPY app ./app
 COPY migrations ./migrations
 COPY alembic.ini ./
 COPY content ./content
+COPY RELEASE_NOTES.md ./
 RUN chown root:skillforge /code && chmod 0750 /code
 
 EXPOSE 8000

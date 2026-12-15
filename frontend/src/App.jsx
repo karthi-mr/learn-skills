@@ -28,6 +28,7 @@ const AdminPage = lazy(() => import('./pages/AdminPage'))
 const VerifyEmailPage = lazy(() => import('./pages/VerifyEmailPage'))
 const CatalogPage = lazy(() => import('./pages/CatalogPage'))
 const LegalPage = lazy(() => import('./pages/LegalPage'))
+const WhatsNewPage = lazy(() => import('./pages/WhatsNewPage'))
 
 function Protected({ children }) {
   const { user, loading } = useAuth()
@@ -52,6 +53,7 @@ export default function App() {
         <Route path="/privacy" element={<LegalPage doc="privacy" />} />
         <Route path="/refund" element={<LegalPage doc="refund" />} />
         <Route path="/contact" element={<LegalPage doc="contact" />} />
+        <Route path="/whats-new" element={<WhatsNewPage />} />
         <Route path="/reset-password" element={<ResetPasswordPage />} />
         <Route path="/verify-email" element={<VerifyEmailPage />} />
         <Route path="/admin" element={<Protected><AdminPage /></Protected>} />
