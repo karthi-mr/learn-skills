@@ -11,7 +11,7 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,                       // one notebook kernel per learner at a time; keep the server load small
   retries: process.env.CI ? 1 : 0,
-  reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',
+  reporter: process.env.CI ? [['list'], ['github'], ['html', { open: 'never' }]] : 'list',   // github: failures become annotations
   use: {
     baseURL: process.env.BASE_URL || 'http://127.0.0.1:8080',
     viewport: { width: 1440, height: 900 },      // SkillForge is made for laptops
