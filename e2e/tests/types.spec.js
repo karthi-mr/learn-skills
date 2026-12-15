@@ -53,6 +53,8 @@ test('Python notebook: a cell knows the model another cell defines', async ({ pa
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/playground?lang=notebook')
   await page.getByRole('button', { name: 'New notebook' }).first().click()
+  // the new notebook opens once the server has saved it: typing before that goes into the old one, which it then replaces
+  await expect(page.locator('.snb-doc-btn')).toContainText('Untitled notebook')
   const first = page.locator('.snb-cell .cm-content').first()
   await first.click()
   await page.keyboard.insertText('from pydantic import BaseModel\n\nclass FilterParams(BaseModel):\n    completed: bool = False\n    limit: int = 20\n')

@@ -4,6 +4,8 @@ import { test, expect } from './fixtures.js'
 async function newNotebook(page) {
   await page.goto('/playground?lang=notebook')
   await page.getByRole('button', { name: 'New notebook' }).first().click()
+  // the new notebook opens once the server has saved it: typing before that goes into the old one, which it then replaces
+  await expect(page.locator('.snb-doc-btn')).toContainText('Untitled notebook')
   const editor = page.locator('.snb-cell .cm-content').first()
   await expect(editor).toBeVisible()
   return editor
