@@ -2,21 +2,24 @@
 use a 100% coupon, or be given it by an admin. Module 1 of every course is a free preview.
 
 Money is kept in paise (integers). XP: what you've earned never goes down (your level comes from it); unlocking a
-course with XP spends from your balance = earned − spent.
+course with XP spends from your balance = earned − spent + referral rewards.
+
+An all-access pass (pass_plans, access_passes) opens every course while it lasts: paid once for 30 or 365 days, no
+automatic renewal. Courses unlocked on their own stay open after a pass ends; the rest lock again.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, literal, select, union_all
 from sqlalchemy.orm import Session
 
 from .content.loader import Topic, registry
-from .models import Coupon, CouponRedemption, CoursePrice, CourseUnlock, Enrollment, ProjectHint, User
+from .models import AccessPass, Coupon, CouponRedemption, CoursePrice, CourseUnlock, Enrollment, PassPlan, ProjectHint, ReferralReward, User
 from .security import is_admin
 
 # ---------------------------------------------------------------- default prices
@@ -35,7 +38,7 @@ COURSE_TIER = {
     "dsa": "large", "react": "large", "system-design": "large", "typescript": "large",
 }
 METHOD_LABEL = {"paid": "Paid", "xp": "Unlocked with XP", "coupon": "Free with a coupon", "admin": "Given by an admin",
-                "legacy": "Enrolled before prices", "free": "Free course"}
+                "legacy": "Enrolled before prices", "free": "Free course", "pass": "All-access pass"}
 
 
 def tier_of(topic: Topic) -> str:
@@ -89,7 +92,15 @@ def unlocked_topics(db: Session, user: User, prices: dict[str, Price] | None = N
     prices = prices or all_prices(db)
     if is_admin(user):
         return set(prices) | set(registry.topics)
-    mine = set(db.scalars(select(CourseUnlock.topic_slug).where(CourseUnlock.user_id == user.id)))
+    # one query (the dashboard counts them): the learner's unlocks, plus a marker row while a pass is active
+    rows = union_all(
+        select(CourseUnlock.topic_slug.label("slug")).where(CourseUnlock.user_id == user.id),
+        select(literal(PASS_MARK).label("slug")).where(AccessPass.user_id == user.id, AccessPass.ends_at > _now(),
+                                                         AccessPass.starts_at <= _now()),
+    )
+    mine = set(db.scalars(rows))
+    if PASS_MARK in mine:
+        return set(prices) | set(registry.topics)
     return mine | {slug for slug, p in prices.items() if p.free}
 
 
@@ -113,7 +124,55 @@ def require_access(db: Session, user: User, topic_slug: str, module_slug: str | 
         return
     if db.scalar(select(CourseUnlock.id).where(CourseUnlock.user_id == user.id, CourseUnlock.topic_slug == topic_slug)):
         return
+    if active_pass(db, user) is not None:
+        return
     raise HTTPException(status.HTTP_402_PAYMENT_REQUIRED, locked_message(db, topic))
+
+
+# ---------------------------------------------------------------- all-access passes
+PASS_MARK = "*pass*"
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _aware(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def active_pass(db: Session, user: User) -> AccessPass | None:
+    """The pass open right now (the one that ends last), if any."""
+    now = _now()
+    return db.scalar(select(AccessPass).where(AccessPass.user_id == user.id, AccessPass.starts_at <= now,
+                                              AccessPass.ends_at > now).order_by(AccessPass.ends_at.desc()).limit(1))
+
+
+def pass_ends_at(db: Session, user_id: int) -> datetime | None:
+    """When the learner's all-access ends, counting passes bought ahead (None if they have none now or later)."""
+    end = db.scalar(select(func.max(AccessPass.ends_at)).where(AccessPass.user_id == user_id))
+    return _aware(end) if end and _aware(end) > _now() else None
+
+
+def plans(db: Session, *, active_only: bool = True) -> list[PassPlan]:
+    q = select(PassPlan).order_by(PassPlan.days)
+    return list(db.scalars(q.where(PassPlan.active) if active_only else q))
+
+
+def grant_pass(db: Session, user_id: int, plan: PassPlan, method: str, *, amount_paise: int = 0,
+               order_id: int | None = None) -> AccessPass:
+    """Add a pass. It starts now, or when the current one ends, so buying early never wastes days. Idempotent per
+    order (the browser and the webhook can both report one payment). The caller commits."""
+    if order_id is not None:
+        existing = db.scalar(select(AccessPass).where(AccessPass.order_id == order_id))
+        if existing is not None:
+            return existing
+    start = pass_ends_at(db, user_id) or _now()
+    row = AccessPass(user_id=user_id, plan=plan.slug, starts_at=start, ends_at=start + timedelta(days=plan.days),
+                     method=method, amount_paise=amount_paise, order_id=order_id)
+    db.add(row)
+    db.flush()
+    return row
 
 
 def grant(db: Session, user_id: int, topic_slug: str, method: str, *, amount_paise: int = 0, xp_spent: int = 0,
@@ -141,16 +200,25 @@ def xp_earned(db: Session, user: User) -> int:
     return sum(p["xp"] for p in all_progress(db, user).values())
 
 
-def xp_spent(db: Session, user: User) -> int:
-    """XP used on course unlocks and on project hints."""
+def xp_ledger(db: Session, user: User) -> tuple[int, int]:
+    """(XP used on course unlocks and project hints, XP given for referrals) in one query: the dashboard counts them."""
     unlocks = select(func.coalesce(func.sum(CourseUnlock.xp_spent), 0)).where(CourseUnlock.user_id == user.id).scalar_subquery()
     hints = select(func.coalesce(func.sum(ProjectHint.xp_spent), 0)).where(ProjectHint.user_id == user.id).scalar_subquery()
-    return db.scalar(select(unlocks + hints)) or 0          # one query: the dashboard counts them
+    bonus = select(func.coalesce(func.sum(ReferralReward.xp), 0)).where(ReferralReward.referrer_id == user.id).scalar_subquery()
+    spent, given = db.execute(select(unlocks + hints, bonus)).one()
+    return int(spent or 0), int(given or 0)
+
+
+def xp_spent(db: Session, user: User) -> int:
+    """XP used on course unlocks and on project hints."""
+    return xp_ledger(db, user)[0]
 
 
 def xp_balance(db: Session, user: User) -> int:
-    """Spendable XP: earned here (imported XP doesn't count) minus what unlocks and hints already used."""
-    return max(0, xp_earned(db, user) - (user.xp_imported or 0) - xp_spent(db, user))
+    """Spendable XP: earned here (imported XP doesn't count) plus referral rewards, minus what unlocks and hints used.
+    Referral XP can be spent but doesn't raise your level."""
+    spent, bonus = xp_ledger(db, user)
+    return max(0, xp_earned(db, user) - (user.xp_imported or 0) + bonus - spent)
 
 
 # ---------------------------------------------------------------- coupons

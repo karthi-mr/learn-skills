@@ -1,7 +1,8 @@
 // Unlocking a course: pay with Razorpay (UPI, cards, netbanking, wallets), spend XP, or use a coupon.
 // Module 1 of every course is a free preview; this dialog opens from the course page, a locked module or a locked lesson.
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { BadgePercent, CheckCircle2, CreditCard, IndianRupee, Lock, Sparkles, Ticket } from 'lucide-react'
+import { Link } from 'react-router'
+import { ArrowRight, BadgePercent, CheckCircle2, CreditCard, Crown, Gift, IndianRupee, Lock, Sparkles, Ticket } from 'lucide-react'
 import { api } from '../api'
 import Modal from './Modal'
 
@@ -46,7 +47,7 @@ export function bestOffer(offers, slug, pricePaise) {
 }
 
 let razorpayScript = null
-function loadRazorpay() {
+export function loadRazorpay() {
   if (window.Razorpay) return Promise.resolve()
   razorpayScript ||= new Promise((resolve, reject) => {
     const s = Object.assign(document.createElement('script'), { src: 'https://checkout.razorpay.com/v1/checkout.js', async: true })
@@ -58,7 +59,7 @@ function loadRazorpay() {
 }
 
 /** Open Razorpay Checkout for an order; resolves with what our server says after checking the payment. */
-function payWithRazorpay(order) {
+export function payWithRazorpay(order) {
   return new Promise((resolve, reject) => {
     const rzp = new window.Razorpay({
       key: order.key, order_id: order.order_id, amount: order.amount, currency: order.currency,
@@ -145,7 +146,7 @@ export default function UnlockDialog({ topic, onClose, onUnlocked }) {
   return (
     <Modal title={title} icon={Lock} onClose={onClose}>
       {!info ? (error ? <div className="form-error">{error}</div> : <p className="muted">Loading the price…</p>) : info.unlocked ? (
-        <p className="muted">{info.title} is already open to you.</p>
+        <p className="muted">{info.method === 'pass' ? <>{info.title} is open with your <Link to="/pass" onClick={onClose}>all-access pass</Link>.</> : <>{info.title} is already open to you.</>}</p>
       ) : (
         <div className="unlock">
           <p className="muted small unlock-lead">Module 1 is a free preview. Unlock to open every module, the projects, the final exam and the certificate — yours for good, no subscription.</p>
@@ -158,7 +159,7 @@ export default function UnlockDialog({ topic, onClose, onUnlocked }) {
                 <div className="muted small">One-time payment · prices include GST · UPI, cards, netbanking, wallets</div>
               </div>
               <div className="unlock-price">
-                {coupon && <s className="muted">{rupees(info.price_paise)}</s>}
+                {(coupon || info.referral) && info.final_paise !== info.price_paise && <s className="muted">{rupees(info.price_paise)}</s>}
                 <strong>{rupees(info.final_paise)}</strong>
               </div>
             </div>
@@ -180,6 +181,9 @@ export default function UnlockDialog({ topic, onClose, onUnlocked }) {
               <p className={`small unlock-coupon-msg ${info.coupon.valid ? 'ok' : 'bad'}`}>
                 {info.coupon.valid ? <><BadgePercent size={13} /> {info.coupon.signed ? 'Signed code' : info.coupon.code}: {info.coupon.message} — you save {rupees(info.coupon.discount_paise)}{info.coupon.discount_xp > 0 && <> or {xpText(info.coupon.discount_xp)}</>}</> : info.coupon.message}
               </p>
+            )}
+            {info.referral && !info.coupon && (
+              <p className="small unlock-coupon-msg ok"><Gift size={13} /> Friend&apos;s referral: {info.referral.percent_off}% off your first purchase — you save {rupees(info.referral.discount_paise)}</p>
             )}
             {info.final_paise === 0 ? (
               <button type="button" className="btn btn-primary unlock-btn" onClick={pay} disabled={!!busy}>
@@ -219,6 +223,14 @@ export default function UnlockDialog({ topic, onClose, onUnlocked }) {
                 <Sparkles size={16} /> {busy === 'xp' ? 'Unlocking…' : xpCost === 0 ? 'Unlock free with this coupon' : `Spend ${xpText(xpCost)}`}
               </button>
             </section>
+          )}
+          {info.pass && (
+            <Link to="/pass" className="unlock-pass" onClick={onClose}>
+              <Crown size={18} />
+              <span className="grow"><strong>Or open all {info.pass.courses} courses</strong>
+                <span className="muted small"> with the all-access pass — {rupees(info.pass.price_paise)} for {info.pass.days} days, no auto-renewal</span></span>
+              <ArrowRight size={16} />
+            </Link>
           )}
           {error && <div className="form-error">{error}</div>}
         </div>

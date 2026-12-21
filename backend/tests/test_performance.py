@@ -50,7 +50,7 @@ def test_query_counts_do_not_grow_with_topics(env):
     assert n_topics <= 11, n_topics         # 7 activity queries (incl. enrollments) + unlocks + prices + pins + user
     assert n_dash <= 19, n_dash             # (+2 for course unlocks and prices)
     assert n_insights <= 12, n_insights
-    assert set(dash) == {"stats", "insights", "summary"}
+    assert set(dash) == {"stats", "insights", "summary", "nudges"}
 
 
 def test_dashboard_matches_individual_endpoints(env):

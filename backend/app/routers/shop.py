@@ -11,11 +11,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import payments, pricing, signed_codes
+from .. import payments, pricing, referrals, signed_codes
 from ..config import get_settings
 from ..content.loader import registry
 from ..db import get_db
-from ..models import CourseUnlock, Enrollment, PaymentOrder, User
+from ..models import AccessPass, CourseUnlock, Enrollment, PassPlan, PaymentOrder, User
 from ..ratelimit import limiter
 from ..security import get_current_user, is_admin
 
@@ -48,14 +48,21 @@ def course_access(topic_slug: str, db: DB, user: CurrentUser,
     price = pricing.price_of(db, topic_slug)
     row = _unlock_row(db, user, topic_slug)
     admin = is_admin(user)                              # admins have every course open (no unlock needed)
+    on_pass = row is None and not price.free and not admin and pricing.active_pass(db, user) is not None
     out: dict[str, Any] = {
         "slug": topic_slug, "title": topic.title, "preview_module": topic.modules[0].slug if topic.modules else None,
-        "unlocked": row is not None or price.free or admin,
-        "method": row.method if row else ("free" if price.free else "admin" if admin else None),
+        "unlocked": row is not None or price.free or admin or on_pass,
+        "method": row.method if row else ("free" if price.free else "admin" if admin else "pass" if on_pass else None),
         "free": price.free, "price_paise": price.price_paise, "xp_cost": price.xp_cost,
         "xp_balance": pricing.xp_balance(db, user), "payments_enabled": payments.enabled(),
-        "coupon": None, "final_paise": price.price_paise, "final_xp": price.xp_cost,
+        "coupon": None, "final_paise": price.price_paise, "final_xp": price.xp_cost, "referral": None,
+        "pass": _pass_teaser(db),
     }
+    ref = referrals.discount_percent(db, user)
+    if ref and not coupon.strip() and not price.free:
+        off = referrals.discount_paise(ref, price.price_paise)
+        out["referral"] = {"percent_off": ref, "discount_paise": off}
+        out["final_paise"] = price.price_paise - off
     if coupon.strip():
         limiter.hit(f"coupon-check:{user.id}", 30, 600, "You've tried 30 coupon codes in 10 minutes")
         try:
@@ -115,7 +122,8 @@ def checkout(topic_slug: str, body: CheckoutIn, db: DB, user: CurrentUser) -> di
     if price.free or is_admin(user) or _unlock_row(db, user, topic_slug):
         raise HTTPException(status.HTTP_409_CONFLICT, f"{topic.title} is already open to you.")
     coupon = pricing.find_coupon(db, user, body.coupon, topic_slug, lock=True) if body.coupon.strip() else None
-    off = pricing.discount_paise(coupon, price.price_paise) if coupon else 0
+    ref = 0 if coupon else referrals.discount_percent(db, user)       # a coupon replaces the friend's discount
+    off = pricing.discount_paise(coupon, price.price_paise) if coupon else referrals.discount_paise(ref, price.price_paise)
     amount = price.price_paise - off
     if amount <= 0:                                       # a 100% coupon: no payment needed
         pricing.grant(db, user.id, topic_slug, "coupon")
@@ -126,7 +134,7 @@ def checkout(topic_slug: str, body: CheckoutIn, db: DB, user: CurrentUser) -> di
     order_id = payments.create_order(amount, receipt, {"course": topic_slug, "user_id": str(user.id)})
     order = PaymentOrder(user_id=user.id, email=user.email, topic_slug=topic_slug, list_price_paise=price.price_paise,
                          discount_paise=off, amount_paise=amount, coupon_id=coupon.id if coupon else None,
-                         razorpay_order_id=order_id)
+                         razorpay_order_id=order_id, referral=bool(ref))
     db.add(order)
     db.commit()
     return {
@@ -140,14 +148,101 @@ def checkout(topic_slug: str, body: CheckoutIn, db: DB, user: CurrentUser) -> di
 
 
 def complete_order(db: Session, order: PaymentOrder, payment_id: str) -> None:
-    """Mark a Razorpay order paid and unlock its course. Safe to call twice (browser + webhook)."""
+    """Mark a Razorpay order paid and unlock its course (or start its pass), then reward a referral.
+    Safe to call twice (browser + webhook)."""
     if order.status != "paid":
         order.status, order.paid_at, order.razorpay_payment_id = "paid", datetime.now(UTC), payment_id
     if order.user_id is not None:
-        pricing.grant(db, order.user_id, order.topic_slug, "paid", amount_paise=order.amount_paise, order_id=order.id)
+        if order.kind == "pass":
+            plan = db.get(PassPlan, order.topic_slug.removeprefix("pass:"))
+            if plan is not None:
+                pricing.grant_pass(db, order.user_id, plan, "paid", amount_paise=order.amount_paise, order_id=order.id)
+            else:
+                log.error("Paid pass order %s names an unknown plan %s", order.id, order.topic_slug)
+        else:
+            pricing.grant(db, order.user_id, order.topic_slug, "paid", amount_paise=order.amount_paise, order_id=order.id)
         if order.coupon_id:
             pricing.redeem(db, order.coupon_id, order.user_id, order.topic_slug)
+        referrals.reward(db, order)
     db.commit()
+
+
+def order_title(order: PaymentOrder) -> str:
+    if order.kind == "pass":
+        return f"All-access pass · {order.topic_slug.removeprefix('pass:').replace('month', 'Monthly').replace('year', 'Yearly')}"
+    topic = registry.topic(order.topic_slug)
+    return topic.title if topic else order.topic_slug
+
+
+# ---------------------------------------------------------------- all-access pass
+def _pass_teaser(db: Session) -> dict[str, Any] | None:
+    """The cheapest pass on sale, for the unlock dialog's "or get every course" line."""
+    on_sale = pricing.plans(db)
+    if not on_sale:
+        return None
+    cheapest = min(on_sale, key=lambda p: p.price_paise)
+    return {"slug": cheapest.slug, "title": cheapest.title, "days": cheapest.days, "price_paise": cheapest.price_paise,
+            "courses": len(registry.topics)}
+
+
+def _pass_out(row: AccessPass | None, ends_at: datetime | None) -> dict[str, Any] | None:
+    if row is None or ends_at is None:
+        return None
+    left = max(0, (ends_at - datetime.now(UTC)).days)
+    return {"plan": row.plan, "since": pricing._aware(row.starts_at).isoformat(), "ends_at": ends_at.isoformat(), "days_left": left}
+
+
+@router.get("/pass")
+def pass_info(db: DB, user: CurrentUser) -> dict[str, Any]:
+    """The all-access pass page: plans on sale (with the friend's discount if you have one) and your pass."""
+    ref = referrals.discount_percent(db, user)
+    ends = pricing.pass_ends_at(db, user.id)
+    current = pricing.active_pass(db, user)
+    plans = []
+    for p in pricing.plans(db):
+        off = referrals.discount_paise(ref, p.price_paise)
+        plans.append({"slug": p.slug, "title": p.title, "days": p.days, "price_paise": p.price_paise,
+                      "final_paise": p.price_paise - off, "per_month_paise": round(p.price_paise * 30 / p.days)})
+    return {"plans": plans, "courses": len(registry.topics), "referral_percent_off": ref, "is_admin": is_admin(user),
+            "payments_enabled": payments.enabled(), "current": _pass_out(current, ends)}
+
+
+class PassCheckoutIn(BaseModel):
+    plan: str = Field(max_length=16)
+
+
+@router.post("/pass/checkout")
+def pass_checkout(body: PassCheckoutIn, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Start paying for an all-access pass. Buying while one is active adds the days after it."""
+    limiter.hit(f"checkout:{user.id}", 20, 3600, "You've started 20 payments in the last hour")
+    plan = db.get(PassPlan, body.plan)
+    if plan is None or not plan.active:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That pass isn't on sale.")
+    pricing.lock_user(db, user)
+    ref = referrals.discount_percent(db, user)
+    off = referrals.discount_paise(ref, plan.price_paise)
+    amount = plan.price_paise - off
+    receipt = f"sf-{user.id}-{int(datetime.now(UTC).timestamp())}"
+    order_id = payments.create_order(amount, receipt, {"pass": plan.slug, "user_id": str(user.id)})
+    order = PaymentOrder(user_id=user.id, email=user.email, topic_slug=f"pass:{plan.slug}", kind="pass",
+                         list_price_paise=plan.price_paise, discount_paise=off, amount_paise=amount,
+                         razorpay_order_id=order_id, referral=bool(ref))
+    db.add(order)
+    db.commit()
+    return {
+        "unlocked": False,
+        "order": {
+            "key": get_settings().razorpay_key_id, "order_id": order_id, "amount": amount, "currency": "INR",
+            "name": "SkillForge", "description": f"All-access pass — {plan.days} days, every course",
+            "prefill": {"name": user.name, "email": user.email},
+        },
+    }
+
+
+@router.get("/me/referrals")
+def my_referrals(db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Account → Invite friends."""
+    return referrals.summary(db, user)
 
 
 class VerifyIn(BaseModel):
@@ -169,8 +264,7 @@ def verify_payment(body: VerifyIn, db: DB, user: CurrentUser) -> dict[str, Any]:
                             "We couldn't verify this payment. If money left your account, it will be matched "
                             "automatically within a few minutes — or contact us with your payment ID.")
     complete_order(db, order, body.razorpay_payment_id)
-    topic = registry.topic(order.topic_slug)
-    return {"unlocked": True, "slug": order.topic_slug, "title": topic.title if topic else order.topic_slug,
+    return {"unlocked": True, "slug": order.topic_slug, "kind": order.kind, "title": order_title(order),
             "receipt": receipt_no(order)}
 
 
@@ -242,4 +336,16 @@ def my_purchases(db: DB, user: CurrentUser) -> list[dict[str, Any]]:
             "receipt": receipt_no(o) if o else None, "payment_id": o.razorpay_payment_id if o else None,
             "list_price_paise": o.list_price_paise if o else None, "discount_paise": o.discount_paise if o else None,
         })
+    passes = db.execute(select(AccessPass, PaymentOrder).outerjoin(PaymentOrder, PaymentOrder.id == AccessPass.order_id)
+                        .where(AccessPass.user_id == user.id)).all()
+    for a, o in passes:
+        out.append({
+            "slug": f"pass:{a.plan}", "kind": "pass",
+            "title": f"All-access pass · {'Monthly' if a.plan == 'month' else 'Yearly' if a.plan == 'year' else a.plan}",
+            "method": a.method, "method_label": pricing.METHOD_LABEL.get(a.method, a.method), "at": a.created_at.isoformat(),
+            "amount_paise": a.amount_paise, "xp_spent": 0, "ends_at": pricing._aware(a.ends_at).isoformat(),
+            "receipt": receipt_no(o) if o else None, "payment_id": o.razorpay_payment_id if o else None,
+            "list_price_paise": o.list_price_paise if o else None, "discount_paise": o.discount_paise if o else None,
+        })
+    out.sort(key=lambda r: r["at"], reverse=True)
     return out

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
-import { Award, Download, Fingerprint, Mail, Receipt, FileText, KeyRound, Laptop, Loader2, LogOut, ShieldAlert, ShieldCheck, Trash2, Upload, UserRound } from 'lucide-react'
+import { Award, Check, Copy, Crown, Download, Fingerprint, Gift, Mail, Receipt, FileText, KeyRound, Laptop, Loader2, LogOut, ShieldAlert, ShieldCheck, Trash2, Upload, UserRound } from 'lucide-react'
 import { confirmDialog } from '../components/Dialog'
 import { api } from '../api'
 import { useAuth } from '../auth'
@@ -436,14 +436,14 @@ function Purchases() {
       {rows && !rows.length && <p className="muted">Nothing yet — module 1 of every course is free, and you can unlock a whole course with a payment, XP or a coupon.</p>}
       {rows?.length > 0 && (
         <ul className="purchase-list">
-          {rows.map((r) => (
-            <li key={r.slug}>
+          {rows.map((r, i) => (
+            <li key={`${r.slug}-${i}`}>
               <div className="grow">
-                <strong>{r.title}</strong>
-                <div className="muted small">{r.method_label} · {date(r.at)}{r.receipt && <> · receipt {r.receipt}</>}</div>
+                <strong>{r.kind === 'pass' && <Crown size={14} className="pass-ico" />} {r.title}</strong>
+                <div className="muted small">{r.method_label} · {date(r.at)}{r.ends_at && <> · {new Date(r.ends_at) > new Date() ? 'until' : 'ended'} {date(r.ends_at)}</>}{r.receipt && <> · receipt {r.receipt}</>}</div>
               </div>
               <div className="purchase-amount">
-                {r.method === 'paid' ? <>{rupees(r.amount_paise)}{r.discount_paise > 0 && <div className="muted small">saved {rupees(r.discount_paise)}</div>}</>
+                {r.method === 'paid' || (r.kind === 'pass' && r.amount_paise > 0) ? <>{rupees(r.amount_paise)}{r.discount_paise > 0 && <div className="muted small">saved {rupees(r.discount_paise)}</div>}</>
                   : r.method === 'xp' ? xpText(r.xp_spent) : <span className="muted">₹0</span>}
               </div>
             </li>
@@ -522,6 +522,40 @@ function DeleteAccount() {
   )
 }
 
+function InviteFriends() {
+  const [ref, setRef] = useState(null)
+  const [copied, setCopied] = useState(false)
+  useEffect(() => { api.myReferrals().then(setRef).catch(() => setRef({ code: null })) }, [])
+  if (!ref?.code) return null
+  const link = `${window.location.origin}/login?ref=${encodeURIComponent(ref.code)}`
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(link); setCopied(true); setTimeout(() => setCopied(false), 2000) } catch { /* the link stays selectable */ }
+  }
+  return (
+    <section className="card account-card invite-card" id="invite">
+      <h2><Gift size={18} /> Invite friends</h2>
+      <p className="muted small">
+        Friends who sign up with your link get <strong>{ref.percent_off}% off</strong> their first course or pass.
+        When they buy, you get <strong>{ref.xp_each.toLocaleString('en-IN')} XP</strong> to spend on unlocks (your level stays the same).
+      </p>
+      <div className="invite-code">
+        <span className="invite-label small muted">Your code</span>
+        <code data-testid="referral-code">{ref.code}</code>
+      </div>
+      <div className="invite-link">
+        <input readOnly value={link} aria-label="Your invite link" onFocus={(e) => e.target.select()} />
+        <button type="button" className="btn btn-primary btn-sm" onClick={copy}>{copied ? <><Check size={14} /> Copied</> : <><Copy size={14} /> Copy link</>}</button>
+      </div>
+      <dl className="invite-stats">
+        <div><dt>Signed up</dt><dd>{ref.joined}</dd></div>
+        <div><dt>Bought</dt><dd>{ref.bought}</dd></div>
+        <div><dt>XP earned</dt><dd>{ref.xp_earned.toLocaleString('en-IN')}</dd></div>
+      </dl>
+      {ref.my_discount > 0 && <p className="small ok-text">You joined with a friend&apos;s invite: {ref.my_discount}% off your first purchase.</p>}
+    </section>
+  )
+}
+
 export default function AccountPage() {
   const { hash } = useLocation()
   useEffect(() => {                                 // /account#certificates (from the avatar menu) → that section
@@ -542,6 +576,7 @@ export default function AccountPage() {
         <Devices />
         <Certificates />
         <Purchases />
+        <InviteFriends />
         <ExportData />
         <DeleteAccount />
       </div>

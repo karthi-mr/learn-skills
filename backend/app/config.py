@@ -111,6 +111,11 @@ class Settings(BaseSettings):
     weekly_email: bool = True
     weekly_email_weekday: int = 0                 # 0 = Monday … 6 = Sunday
     weekly_email_hour_utc: int = 3
+    # Referral codes (app/referrals.py): a friend who signs up with your code gets this much off their first payment,
+    # and you get this much spendable XP once they pay. REFERRALS=false turns codes off for new sign-ups and payments.
+    referrals: bool = True
+    referral_percent_off: int = 10
+    referral_xp: int = 500
     metrics_token: str | None = None              # GET /api/metrics for a scraper (Bearer); admins can always read it
     api_docs: bool = True                         # /api/docs, /api/redoc, /api/openapi.json (set API_DOCS=false in production)
 

@@ -55,4 +55,5 @@ def test_release_notes_api_is_public(client):  # noqa: F811
     assert r.status_code == 200
     body = r.json()
     assert body["releases"][0]["last"] == client.app.version
-    assert "What's new" in body["releases"][0]["body"]
+    assert body["releases"][0]["body"].lstrip().startswith("- ")              # the newest entry has its notes
+    assert any("What's new" in r["body"] for r in body["releases"])          # and older ones are there too

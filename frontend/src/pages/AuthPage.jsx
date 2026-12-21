@@ -20,8 +20,13 @@ export default function AuthPage() {
   const { user, login, register, acceptToken } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
-  const [mode, setMode] = useState(location.state?.signup ? 'register' : 'login')
-  const [form, setForm] = useState({ name: '', email: '', password: '', code: '', adult: false })
+  // ?ref=CODE (an invite link) opens sign-up with the friend's code filled in; it's remembered for this browser
+  const refParam = new URLSearchParams(location.search).get('ref')?.trim().slice(0, 40) || ''
+  if (refParam) { try { localStorage.setItem('sf-referral', refParam) } catch { /* private mode */ } }
+  const savedRef = refParam || (() => { try { return localStorage.getItem('sf-referral') || '' } catch { return '' } })()
+  const [mode, setMode] = useState(location.state?.signup || refParam ? 'register' : 'login')
+  const [form, setForm] = useState({ name: '', email: '', password: '', code: '', adult: false, referral: savedRef })
+  const [showRef, setShowRef] = useState(!!savedRef)
   const [needCode, setNeedCode] = useState(false)          // two-step sign-in: the password was right, now the code
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -50,7 +55,8 @@ export default function AuthPage() {
       if (mode === 'forgot') { setSent((await api.forgotPassword(form.email)).detail); return }
       if (mode === 'login') await login(form.email, form.password, needCode ? form.code : undefined)
       else {
-        const res = await register(form.name, form.email, form.password, form.adult)
+        const res = await register(form.name, form.email, form.password, form.adult, form.referral.trim())
+        try { localStorage.removeItem('sf-referral') } catch { /* private mode */ }
         if (res?.pending) { setSent(res.detail); setMode('login'); return }     // the server asks to confirm the email first
       }
       navigate(location.state?.from || '/', { replace: true })
@@ -122,6 +128,13 @@ export default function AuthPage() {
               autoComplete="one-time-code" placeholder="123456" maxLength={12} required autoFocus />
               <span className="muted small">Lost your phone? Enter one of your recovery codes instead.</span></label>
           )}
+          {mode === 'register' && (showRef ? (
+            <label><span>Invite code <span className="muted">(optional)</span></span>
+              <input value={form.referral} onChange={set('referral')} placeholder="ASHA7K2M" maxLength={40} autoComplete="off" spellCheck={false} />
+              {form.referral && <span className="muted small">Your friend&apos;s invite gives you a discount on your first course or pass.</span>}</label>
+          ) : (
+            <button type="button" className="link-btn auth-ref-toggle" onClick={() => setShowRef(true)}>Have an invite code?</button>
+          ))}
           {mode === 'register' && (
             <label className="auth-consent">
               <input type="checkbox" checked={form.adult} onChange={(e) => setForm((f) => ({ ...f, adult: e.target.checked }))} required />

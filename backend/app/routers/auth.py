@@ -15,12 +15,14 @@ from ..config import get_settings
 from ..data_import import ImportError_, import_data
 from ..db import get_db
 from ..models import (
+    AccessPass,
     Certificate,
     CouponRedemption,
     CourseUnlock,
     Enrollment,
     FlashcardReview,
     FocusSession,
+    LessonFeedback,
     LessonNote,
     LoginSession,
     ModulePlacement,
@@ -86,6 +88,7 @@ class RegisterIn(BaseModel):
     # the sign-up checkbox: "I'm 18 or older and agree to the Terms of Service and Privacy Policy" (SkillForge is for
     # adults only: India's DPDP Act needs verifiable parental consent for anyone younger, which a checkbox can't give)
     adult: bool = False
+    referral: str = Field(default="", max_length=40)   # a friend's referral code (app/referrals.py), optional
 
     @model_validator(mode="after")
     def _not_the_email(self) -> "RegisterIn":
@@ -147,7 +150,8 @@ def register(body: RegisterIn, request: Request, response: Response, background:
         return _private_signup(body, existing, background, db)
     if existing:
         raise HTTPException(status.HTTP_409_CONFLICT, "An account with this email already exists")
-    user = User(name=body.name.strip(), email=email, password_hash=hash_password(body.password), **_consent())
+    user = User(name=body.name.strip(), email=email, password_hash=hash_password(body.password), **_consent(),
+                **_referred(db, body.referral))
     db.add(user)
     _note_device(user, request, background)             # the browser it was made in counts as known
     db.commit()
@@ -156,6 +160,14 @@ def register(body: RegisterIn, request: Request, response: Response, background:
     background.add_task(mailer.send, user.email, subject, text, user.id)
     limiter.hit(f"verify-mail:{user.id}", settings.verification_emails_per_account, 3600)
     return _token_for(user, db, response, request)
+
+
+def _referred(db: Session, code: str) -> dict[str, Any]:
+    """Who invited the new account, from the referral code typed (or carried in by a ?ref= link). Unknown codes are
+    ignored: sign-up never fails over one."""
+    from .. import referrals
+    friend = referrals.referrer_for(db, code) if code.strip() else None
+    return {"referred_by_id": friend.id} if friend else {}
 
 
 def _consent() -> dict[str, Any]:
@@ -172,7 +184,7 @@ def _private_signup(body: RegisterIn, existing: User | None, background: Backgro
     who uses SkillForge. A new account works once its email is confirmed; the owner of an existing one gets a note."""
     if existing is None:
         user = User(name=body.name.strip(), email=body.email.lower(), password_hash=hash_password(body.password),
-                    **_consent())
+                    **_consent(), **_referred(db, body.referral))
         db.add(user)
         db.commit()
         db.refresh(user)
@@ -533,7 +545,7 @@ def reset_password(body: ResetIn, request: Request, response: Response, db: DB):
 USER_TABLES = (QuizAttempt, ProjectSubmission, ProblemProgress, TopicPin, ProjectSkip, LessonNote, Certificate,
                TopicViewMode, Enrollment, FlashcardReview, FocusSession, StudyPlan, SharedPlayground, PlaygroundNotebook,
                PlaygroundSnippet, CourseUnlock, CouponRedemption, QuizMistake, PlacementTest, ModulePlacement,
-               PathCertificate)
+               PathCertificate, LessonFeedback, AccessPass)
 
 
 def _row(obj: Any, skip: tuple[str, ...] = ("id", "user_id")) -> dict[str, Any]:

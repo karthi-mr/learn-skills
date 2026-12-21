@@ -13,7 +13,19 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 from sqlalchemy import func, or_, select, union_all
 from sqlalchemy.orm import Session
 
-from .. import audit, backup_restore, course_insights, custom_courses, lesson_edits, payments, pricing, signed_codes, system_status
+from .. import (
+    audit,
+    backup_restore,
+    course_insights,
+    custom_courses,
+    lesson_edits,
+    lesson_feedback,
+    payments,
+    pricing,
+    sales,
+    signed_codes,
+    system_status,
+)
 from ..config import get_settings
 from ..content.loader import registry
 from ..db import get_db
@@ -28,6 +40,7 @@ from ..models import (
     CustomCourse,
     Enrollment,
     FocusSession,
+    PassPlan,
     PaymentOrder,
     ProblemProgress,
     ProjectSubmission,
@@ -248,6 +261,61 @@ def reset_price(topic_slug: str, admin: Admin, db: DB):
     return {"slug": topic_slug, "price_paise": d.price_paise, "xp_cost": d.xp_cost, "custom": False}
 
 
+# ---------------------------------------------------------------- sales and all-access passes
+@router.get("/sales")
+def sales_report(_: Admin, db: DB, days: Annotated[int, Query(ge=7, le=365)] = 30):
+    return sales.sales(db, days)
+
+
+def _plan_out(p: PassPlan) -> dict:
+    return {"slug": p.slug, "title": p.title, "days": p.days, "price_paise": p.price_paise, "active": p.active}
+
+
+@router.get("/pass-plans")
+def pass_plans(_: Admin, db: DB):
+    return [_plan_out(p) for p in pricing.plans(db, active_only=False)]
+
+
+class PassPlanIn(BaseModel):
+    price_rupees: int = Field(ge=1, le=1_000_000)
+    active: bool = True
+
+
+@router.put("/pass-plans/{slug}")
+def set_pass_plan(slug: str, body: PassPlanIn, admin: Admin, db: DB):
+    plan = db.get(PassPlan, slug)
+    if plan is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such pass")
+    plan.price_paise, plan.active = body.price_rupees * 100, body.active
+    audit.record(db, admin, "pass.price", f"All-access pass · {plan.title}",
+                 f"₹{body.price_rupees} for {plan.days} days, {'on sale' if body.active else 'not on sale'}")
+    db.commit()
+    return _plan_out(plan)
+
+
+class GivePassIn(BaseModel):
+    plan: str = Field(max_length=16)
+
+
+@router.post("/users/{user_id}/pass")
+def give_pass(user_id: int, body: GivePassIn, admin: Admin, db: DB):
+    """Give a learner an all-access pass (free). It starts now, or after the pass they already have."""
+    u = _user(db, user_id)
+    plan = db.get(PassPlan, body.plan)
+    if plan is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such pass")
+    row = pricing.grant_pass(db, u.id, plan, "admin")
+    audit.record(db, admin, "pass.give", u.email, f"{plan.title} pass until {row.ends_at:%d %b %Y}")
+    db.commit()
+    return {"ends_at": pricing._aware(row.ends_at).isoformat()}
+
+
+# ---------------------------------------------------------------- lesson feedback
+@router.get("/feedback")
+def feedback_report(_: Admin, db: DB, topic: Annotated[str, Query(max_length=100)] = ""):
+    return lesson_feedback.report(db, topic or None)
+
+
 # ---------------------------------------------------------------- coupons
 def _coupon_out(c: Coupon, uses: int) -> dict:
     topic = registry.topic(c.topic_slug) if c.topic_slug else None
@@ -420,13 +488,13 @@ def delete_coupon(coupon_id: int, admin: Admin, db: DB):
 @router.get("/payments")
 def list_payments(_: Admin, db: DB, offset: Annotated[int, Query(ge=0)] = 0,
                   limit: Annotated[int, Query(ge=1, le=100)] = 50):
-    from .shop import receipt_no
+    from .shop import order_title, receipt_no
     q = select(PaymentOrder, Coupon.code).outerjoin(Coupon, Coupon.id == PaymentOrder.coupon_id).where(PaymentOrder.status == "paid")
     rows = db.execute(q.order_by(PaymentOrder.paid_at.desc()).offset(offset).limit(limit)).all()
     total = db.scalar(select(func.count()).select_from(PaymentOrder).where(PaymentOrder.status == "paid")) or 0
     return {"total": total, "payments": [
         {"id": o.id, "receipt": receipt_no(o), "email": o.email, "user_id": o.user_id,
-         "course": (registry.topic(o.topic_slug).title if registry.topic(o.topic_slug) else o.topic_slug),
+         "course": order_title(o), "kind": o.kind, "referral": o.referral,
          "list_price_paise": o.list_price_paise, "discount_paise": o.discount_paise, "amount_paise": o.amount_paise,
          "coupon": code, "payment_id": o.razorpay_payment_id, "paid_at": o.paid_at}
         for o, code in rows]}

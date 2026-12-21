@@ -49,6 +49,8 @@ class User(Base):
     # the weekly progress email (app/weekly_email.py): on unless the learner turns it off; when the last one went
     weekly_email: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     weekly_email_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    referral_code: Mapped[str | None] = mapped_column(String(16), unique=True, index=True, nullable=True)   # made on first use
+    referred_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
 
     quiz_attempts: Mapped[list["QuizAttempt"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     submissions: Mapped[list["ProjectSubmission"]] = relationship(back_populates="user", cascade="all, delete-orphan")
@@ -341,6 +343,8 @@ class PaymentOrder(Base):
     razorpay_order_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     razorpay_payment_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(String(16), default="created")       # created · paid
+    kind: Mapped[str] = mapped_column(String(16), default="course", server_default="course")   # course · pass
+    referral: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())       # friend's discount
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -612,3 +616,62 @@ class LessonOverride(Base):
     content: Mapped[str] = mapped_column(Text)
     updated_by: Mapped[str] = mapped_column(String(255))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class LessonFeedback(Base):
+    """"Was this lesson helpful?" — one answer per learner and lesson, with an optional comment (Admin → Insights)."""
+
+    __tablename__ = "lesson_feedback"
+    __table_args__ = (UniqueConstraint("user_id", "topic_slug", "module_slug", "section_slug", name="uq_lesson_feedback"),
+                      Index("ix_lesson_feedback_topic", "topic_slug", "module_slug", "section_slug"))
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    topic_slug: Mapped[str] = mapped_column(String(100))
+    module_slug: Mapped[str] = mapped_column(String(100))
+    section_slug: Mapped[str] = mapped_column(String(100))
+    helpful: Mapped[bool] = mapped_column(Boolean)
+    comment: Mapped[str] = mapped_column(Text, default="", server_default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class PassPlan(Base):
+    """An all-access pass on sale: every course for `days` days, paid once (no automatic renewal)."""
+
+    __tablename__ = "pass_plans"
+
+    slug: Mapped[str] = mapped_column(String(16), primary_key=True)      # month · year
+    title: Mapped[str] = mapped_column(String(60))
+    days: Mapped[int] = mapped_column(Integer)
+    price_paise: Mapped[int] = mapped_column(Integer)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+
+
+class AccessPass(Base):
+    """A period of all-access: every course open from starts_at until ends_at. Buying again extends from the end."""
+    __table_args__ = (Index("uq_access_passes_order", "order_id", unique=True),)   # one pass per payment
+    __tablename__ = "access_passes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    plan: Mapped[str] = mapped_column(String(16))
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    method: Mapped[str] = mapped_column(String(16))                       # paid · admin
+    amount_paise: Mapped[int] = mapped_column(Integer, default=0)
+    order_id: Mapped[int | None] = mapped_column(ForeignKey("payment_orders.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ReferralReward(Base):
+    """XP a learner got because a friend they invited made a first payment. One per friend."""
+
+    __tablename__ = "referral_rewards"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    referrer_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    friend_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True)
+    order_id: Mapped[int | None] = mapped_column(ForeignKey("payment_orders.id", ondelete="SET NULL"), nullable=True)
+    xp: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+

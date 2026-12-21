@@ -29,6 +29,7 @@ const VerifyEmailPage = lazy(() => import('./pages/VerifyEmailPage'))
 const CatalogPage = lazy(() => import('./pages/CatalogPage'))
 const LegalPage = lazy(() => import('./pages/LegalPage'))
 const WhatsNewPage = lazy(() => import('./pages/WhatsNewPage'))
+const PassPage = lazy(() => import('./pages/PassPage'))
 
 function Protected({ children }) {
   const { user, loading } = useAuth()
@@ -61,6 +62,7 @@ export default function App() {
         <Route path="/certificate/:code" element={<CertificatePage />} />
         <Route path="/path-certificate/:code" element={<PathCertificatePage />} />
         <Route path="/account" element={<Protected><AccountPage /></Protected>} />
+        <Route path="/pass" element={<Protected><PassPage /></Protected>} />
         <Route path="/planner" element={<Protected><PlannerPage /></Protected>} />
         <Route path="/playground" element={<Protected><PlaygroundPage /></Protected>} />
         <Route path="/sql-playground" element={<Navigate to="/playground?lang=postgresql" replace />} />

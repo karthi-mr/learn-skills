@@ -839,6 +839,23 @@ fails if query counts start growing with the number of topics again.
 
 All of it comes with migration 0029, which runs on start-up.
 
+## 💡 Lesson feedback, certificate nudges, all-access pass, referrals and sales (v1.0.168)
+
+- **"Was this lesson helpful?"** — under every lesson, a 👍 / 👎 (click again to take it back) and an optional
+  comment. **Admin → Insights → Lesson feedback** lists the chosen course's lessons with the most 👎 first, the
+  share found helpful, and the latest comments.
+- **Certificates within reach** — the dashboard (and the weekly email) says "You're 2 modules from your Python
+  certificate" for enrolled courses that are half done or have three modules or fewer left, with the next step.
+- **All-access pass** (`/pass`) — every course for 30 days (₹399) or 365 days (₹2,999), one Razorpay payment, no
+  automatic renewal. Buying while a pass is active adds the days after it. Unlocked courses and certificates are
+  kept when a pass ends. Admin → Sales edits the prices or takes a plan off sale;
+  `POST /api/admin/users/{id}/pass` gives a learner a pass.
+- **Referral codes** — Account → **Invite friends** shows your code and `/login?ref=CODE` link. A friend who signs
+  up with it gets `REFERRAL_PERCENT_OFF`% (default 10) off their first course or pass; a coupon replaces it. When
+  they buy, the inviter gets `REFERRAL_XP` (default 500) spendable XP, once per friend. `REFERRALS=false` turns it off.
+- **Admin → Sales** — revenue for 30 days / 90 days / 12 months vs the period before, a bar per day, orders,
+  average order, % of learners who paid, what sells, enrolled → paid per course, coupons, referrals, active passes.
+
 ## 🍅 Focus timer (Pomodoro)
 
 A **Focus** button in the top bar opens a Pomodoro timer: 25-minute focus sessions, 5-minute short breaks and a

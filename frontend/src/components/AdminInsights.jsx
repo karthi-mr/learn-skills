@@ -2,7 +2,7 @@
 // every quiz question does (% answered right, hardest first) — to find lessons that lose people and questions that
 // are too hard, too easy or simply wrong. Data: backend/app/course_insights.py.
 import { useEffect, useMemo, useState } from 'react'
-import { BarChart3, HelpCircle, TrendingDown } from 'lucide-react'
+import { BarChart3, HelpCircle, MessageSquareText, ThumbsDown, ThumbsUp, TrendingDown } from 'lucide-react'
 import { api } from '../api'
 import { Loader } from './ui'
 
@@ -118,6 +118,69 @@ export default function AdminInsights() {
           </>
         ) : <p className="muted"><BarChart3 size={14} /> No answers {filter !== 'all' || minAnswers > 1 ? 'match these filters' : 'in this course'} yet.</p>}
       </section>
+      <LessonFeedbackCard slug={slug} title={courses.find((c) => c.slug === slug)?.title} />
     </>
+  )
+}
+
+// "Was this lesson helpful?" answers for the chosen course, least helpful first, with learners' comments.
+function LessonFeedbackCard({ slug, title }) {
+  const [data, setData] = useState(null)
+  const [error, setError] = useState('')
+  const [open, setOpen] = useState(null)
+  useEffect(() => {
+    if (!slug) return undefined
+    let alive = true
+    setData(null); setOpen(null)
+    api.adminFeedback(slug).then((d) => alive && setData(d)).catch((e) => alive && setError(e.message))
+    return () => { alive = false }
+  }, [slug])
+  const total = data ? data.up + data.down : 0
+  return (
+    <section className="card insights-card" aria-label="Lesson feedback">
+      <div className="row between center-v wrap admin-users-head">
+        <h2><MessageSquareText size={18} /> Lesson feedback</h2>
+        {data && total > 0 && (
+          <span className="muted small"><ThumbsUp size={13} /> {data.up} · <ThumbsDown size={13} /> {data.down} · {pctOf(data.up, total)}% helpful</span>
+        )}
+      </div>
+      <p className="muted small cb-lead">What learners answered under each lesson of {title || 'this course'}. Lessons with the most 👎 come first — read the comments to see what to rewrite.</p>
+      {error ? <div className="form-error">{error}</div> : !data ? <Loader variant="inline" /> : data.lessons.length ? (
+        <div className="admin-table-wrap">
+          <table className="insights-table ins-feedback">
+            <thead><tr><th>Lesson</th><th className="num">👍</th><th className="num">👎</th><th>Helpful</th><th>Comments</th></tr></thead>
+            <tbody>{data.lessons.map((l) => {
+              const key = `${l.module}/${l.section}`
+              return (
+                <tr key={key}>
+                  <td className="small"><a href={`/learn/${l.topic}/${l.module}/${l.section}`} target="_blank" rel="noopener"><strong>{l.title}</strong></a><div className="muted">{l.module_title}</div></td>
+                  <td className="num">{l.up}</td>
+                  <td className="num">{l.down}</td>
+                  <td className="ins-pct">
+                    <div className={`ins-pct-bar ${l.helpful_pct < 50 ? 'bad' : l.helpful_pct >= 90 ? 'easy' : 'ok'}`}><span style={{ width: `${l.helpful_pct}%` }} /></div>
+                    <strong>{l.helpful_pct}%</strong>
+                  </td>
+                  <td className="small fb-comments">
+                    {l.comments.length === 0 ? <span className="muted">—</span> : (
+                      <>
+                        <button type="button" className="link-btn" onClick={() => setOpen(open === key ? null : key)} aria-expanded={open === key}>
+                          {open === key ? 'Hide' : `Read ${l.comments.length}`}
+                        </button>
+                        {open === key && (
+                          <ul className="fb-list">{l.comments.map((c, i) => (
+                            <li key={i} className={c.helpful ? 'up' : 'down'}>{c.helpful ? <ThumbsUp size={12} /> : <ThumbsDown size={12} />} {c.text}
+                              <span className="muted"> · {new Date(c.at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}</span></li>
+                          ))}</ul>
+                        )}
+                      </>
+                    )}
+                  </td>
+                </tr>
+              )
+            })}</tbody>
+          </table>
+        </div>
+      ) : <p className="muted"><MessageSquareText size={14} /> No lesson feedback for this course yet. Learners see “Was this lesson helpful?” under every lesson.</p>}
+    </section>
   )
 }

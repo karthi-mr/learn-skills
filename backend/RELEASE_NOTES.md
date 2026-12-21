@@ -8,6 +8,26 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.168 — 21 Dec 2026
+- **"Was this lesson helpful?"** under every lesson: a thumbs up or down (click again to take it back) and, after a
+  thumbs down, a box for what could be better. **Admin → Insights → Lesson feedback** lists each course's lessons
+  with the most 👎 first, with the share found helpful and learners' comments.
+- **Certificates within reach:** the dashboard shows "You're 2 modules from your Python certificate" for enrolled
+  courses that are well under way (half done, or three modules or fewer left), with a progress bar and the next
+  step. The weekly progress email mentions them too.
+- **All-access pass** (`/pass`): every course for 30 days (₹399) or 365 days (₹2,999), paid once with Razorpay. It
+  never renews on its own; buying again adds the days after the current pass. Courses you unlocked stay yours and
+  certificates are kept when a pass ends. The unlock dialog links to it, passes show in Account → Purchases, and
+  admins can change the prices, take a plan off sale, or give a learner a pass.
+- **Referral codes:** Account → **Invite friends** has your code and link. A friend who signs up with it gets 10% off
+  their first course or pass (a coupon replaces it, they don't add up); when they buy, you get 500 XP to spend on
+  unlocks (your level stays the same). Sign-up has an optional invite-code field, filled in from `?ref=` links.
+  Settings: `REFERRALS`, `REFERRAL_PERCENT_OFF`, `REFERRAL_XP`.
+- **Admin → Sales:** revenue for the last 30 days, 90 days or 12 months against the period before, a bar per day,
+  orders and the average order, the share of learners who paid, what sells, enrolled → paid per course, coupons
+  used, referrals, active passes, and the pass price editor.
+- Database update: migration 0030 (lesson feedback, pass plans and passes, referral codes and rewards).
+
 ## 1.0.167 — 15 Dec 2026
 - **What's new** page in the app (`/whats-new`): every release on a timeline grouped by month, newest first, with
   topic tags (Courses, Learning, Playgrounds, Admin, Security, Fixes, Tooling), topic filters, search and a

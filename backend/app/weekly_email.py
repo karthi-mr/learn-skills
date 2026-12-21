@@ -18,7 +18,7 @@ import jwt
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from . import mailer
+from . import mailer, nudges
 from .attempts import EXAM_SLUG, TEST_SLUG
 from .config import get_settings
 from .content.loader import registry
@@ -107,6 +107,7 @@ def report(db: Session, user: User, now: datetime | None = None) -> dict[str, An
         "minutes": int(minutes), "streak": streak, "courses": courses,
         "active_days": len({d for d in days if since.date() <= d <= now.date()}),
         "next": _next_lesson(progress, set(activity.enrolled)),
+        "nudges": nudges.certificate_nudges(progress, activity.enrolled)[:2],
     }
 
 
@@ -138,6 +139,10 @@ def compose(user: User, r: dict[str, Any]) -> tuple[str, str]:
             lines += ["", "By course:"] + [f"  • {c['title']}: {c['lessons']} lesson{'' if c['lessons'] == 1 else 's'}" for c in r["courses"][:5]]
     else:
         lines += ["You didn't study on SkillForge in the last 7 days — a short session this week keeps it fresh."]
+    for n in r.get("nudges") or []:
+        lines += ["", f"🎓 {n['text']}."]
+        if n.get("next"):
+            lines.append(f"  Next: {n['next']['label']} — {url}{n['next']['path']}")
     if r["next"]:
         n = r["next"]
         lines += ["", f"Up next: {n['course']} › {n['module']} › {n['lesson']}", f"  {url}{n['path']}"]

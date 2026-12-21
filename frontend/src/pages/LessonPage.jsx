@@ -6,6 +6,7 @@ import { api } from '../api'
 import Markdown from '../components/Markdown'
 import ProblemList from '../components/ProblemList'
 import LessonLinks from '../components/LessonLinks'
+import LessonFeedback from '../components/LessonFeedback'
 import { BookmarkButton, NotesPanel, useLessonNote } from '../components/LessonNotes'
 import { clearHighlights, paintHighlights, searchTerms } from '../components/Highlight'
 import { Crumbs, ErrorState, Loader, Page } from '../components/ui'
@@ -149,6 +150,7 @@ export default function LessonPage() {
           <Markdown className="lesson-md">{s.content}</Markdown>
           {s.problems?.length > 0 && <ProblemList problems={s.problems} color={data.module.color} />}
 
+          <LessonFeedback topic={topic} module={module} section={s.slug} />
           <NotesPanel note={note} />
 
           {data.view_mode ? (

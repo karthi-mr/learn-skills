@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from .. import flashcards as flashcard_srs
 from .. import focus as focus_log
 from .. import insights as learner_insights
-from .. import planner, pricing
+from .. import lesson_feedback, nudges, planner, pricing
 from .. import review as daily_review
 from ..attempts import EXAM_SLUG, TEST_SLUG
 from ..content.loader import registry
@@ -78,11 +78,12 @@ def _stats(db: Session, user: User, progress: dict[str, dict] | None = None) -> 
     ]
     activity.sort(key=lambda a: a["at"], reverse=True)
     level = 1 + xp // 500
-    spent = pricing.xp_spent(db, user)
+    spent, bonus = pricing.xp_ledger(db, user)
     return {
         "xp": xp,
         "xp_spent": spent,                                # unlocking courses with XP spends it…
-        "xp_balance": max(0, xp - (user.xp_imported or 0) - spent),   # …but the level stays with everything earned
+        "xp_referrals": bonus,                            # …friends you invited add spendable XP…
+        "xp_balance": max(0, xp - (user.xp_imported or 0) + bonus - spent),   # …but the level stays with what you earned
         "xp_imported": user.xp_imported or 0,
         "level": level,
         "level_progress": round((xp % 500) / 5),
@@ -125,10 +126,12 @@ def my_insights(db: DB, user: CurrentUser, tz_offset: TzOffset = 0) -> dict[str,
 @router.get("/me/dashboard")
 def my_dashboard(db: DB, user: CurrentUser, tz_offset: TzOffset = 0) -> dict[str, Any]:
     """Everything the dashboard needs in one request: progress and raw activity are loaded once and shared."""
-    progress = all_progress(db, user)
+    activity = load_activity(db, user)
+    progress = all_progress(db, user, activity)
     loaded = learner_insights._load(db, user)
     return {
         "stats": _stats(db, user, progress),
+        "nudges": nudges.certificate_nudges(progress, activity.enrolled),
         "insights": learner_insights.insights(db, user, tz_offset, progress=progress, loaded=loaded),
         "summary": learner_insights.summary(db, user, tz_offset, progress=progress, loaded=loaded),
     }
@@ -183,6 +186,26 @@ def save_note(topic_slug: str, module_slug: str, section_slug: str, body: NoteIn
     db.commit()
     db.refresh(row)
     return _note_out(row)
+
+
+class FeedbackIn(BaseModel):
+    helpful: bool | None = None                      # None takes your answer back
+    comment: str | None = Field(default=None, max_length=lesson_feedback.MAX_COMMENT)
+
+
+@router.get("/topics/{topic_slug}/modules/{module_slug}/sections/{section_slug}/feedback")
+def get_feedback(topic_slug: str, module_slug: str, section_slug: str, db: DB, user: CurrentUser) -> dict[str, Any]:
+    _section(_module(_topic(topic_slug), module_slug), section_slug)
+    return lesson_feedback.mine(db, user, topic_slug, module_slug, section_slug)
+
+
+@router.put("/topics/{topic_slug}/modules/{module_slug}/sections/{section_slug}/feedback")
+def save_feedback(topic_slug: str, module_slug: str, section_slug: str, body: FeedbackIn, db: DB,
+                  user: CurrentUser) -> dict[str, Any]:
+    """"Was this lesson helpful?" — your thumbs up or down, and what could be better."""
+    _section(_module(_topic(topic_slug), module_slug), section_slug)
+    limiter.hit(f"lesson-feedback:{user.id}", 120, 3600, "You've sent a lot of lesson feedback in the last hour")
+    return lesson_feedback.save(db, user, topic_slug, module_slug, section_slug, body.helpful, body.comment)
 
 
 @router.get("/me/notebook")
