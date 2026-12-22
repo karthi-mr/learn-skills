@@ -27,6 +27,7 @@ export default function CatalogPage() {
     const text = `${c.title} ${c.tagline} ${c.description} ${c.tags.join(' ')} ${c.modules.map((m) => m.title).join(' ')}`.toLowerCase()
     return (!q.trim() || text.includes(q.trim().toLowerCase())) && (!level || c.level === level)
   })
+  const allFree = courses?.length > 0 && courses.every((c) => c.free)
   const start = (slug) => (user ? { to: `/learn/${slug}` } : { to: '/login', state: { from: `/learn/${slug}`, signup: true } })
 
   return (
@@ -47,7 +48,7 @@ export default function CatalogPage() {
 
       <section className="catalog-hero">
         <h1 className="hero-title">Courses you <span className="grad-text">learn by doing.</span></h1>
-        <p className="hero-sub">Short lessons, a quiz after each one, graded projects and a certificate at the end. Module 1 of every course is free — no card needed.</p>
+        <p className="hero-sub">Short lessons, a quiz after each one, graded projects and a certificate at the end.{courses && (allFree ? ' Every course is free.' : ' Module 1 of every course is free — no card needed.')}</p>
         <div className="row center-v catalog-filters">
           <label className="admin-search catalog-search"><Search size={16} aria-hidden /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search courses, topics, tools…" aria-label="Search courses" /></label>
           {levels.length > 1 && <div className="seg" role="group" aria-label="Level">

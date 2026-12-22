@@ -9,7 +9,7 @@ import { Activity, Award, IndianRupee, BookOpen, FilePenLine, ChevronLeft, Chevr
 import { api } from '../api'
 import { useAuth } from '../auth'
 import { Crumbs, ErrorState, Loader, Page } from '../components/ui'
-import { CouponsCard, LearnerAccess, PaymentsCard, PricesCard, RevenueSummary } from '../components/AdminShop'
+import { CouponsCard, LearnerAccess, PaymentsCard, PricesCard, RevenueSummary, PaidSwitch } from '../components/AdminShop'
 import SignedCodesCard from '../components/AdminSignedCodes'
 import AdminCourses from '../components/AdminCourses'
 import AdminLessons from '../components/AdminLessons'
@@ -127,6 +127,7 @@ export default function AdminPage() {
         <Kpi icon={MailCheck} tone="amber" label="Confirmed emails" value={`${pct(o.verified)}%`} sub={`${o.verified} of ${o.users}`} />
       </section>
 
+      <PaidSwitch />
       <RevenueSummary o={o} />
 
       <div className="insights-grid">

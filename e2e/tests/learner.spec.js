@@ -1,6 +1,6 @@
 // A learner's path through a course: enrol, pass a section quiz on the quiz page, pass the rest, submit the module
-// project from the editor and get a score. Then the paywall: a paid module's project shows its brief, but not its
-// starter files or sample tests.
+// project from the editor and get a score. Then a later module's project: its
+// brief always shows; its starter files and sample tests don't while the course is paid for and not unlocked.
 import { test, expect, passQuiz, quizAnswers } from './fixtures.js'
 
 const TOPIC = 'python'
@@ -49,17 +49,18 @@ test('the module project is submitted from the editor and scored', async ({ page
   await expect(page.getByText(/You need \d+\/100 to pass|You scored/)).toBeVisible()
 })
 
-test('a paid module shows its brief but locks the starter files and sample tests', async ({ page, account }) => {
+test('a later module shows its brief, and locks the starter files only while courses are paid', async ({ page, account }) => {
   const topic = await (await account.api.get(`/api/topics/${TOPIC}`)).json()
   const paid = topic.modules[1].slug
+  const locked = !topic.access.unlocked          // courses are free unless an admin turned prices on (backend/tests/test_paid_switch.py covers both)
   const base = `/api/topics/${TOPIC}/modules/${paid}/project`
   const project = await account.api.get(base)
   expect(project.ok(), await project.text()).toBeTruthy()
   const body = await project.json()
-  expect(body.starter_locked).toBe(true)
-  expect(body.starter ?? null).toBeNull()
-  expect((await account.api.get(`${base}/starter`)).status()).toBe(402)
-  if (body.has_sample_tests !== undefined) expect((await account.api.get(`${base}/sample-tests`)).status()).toBe(402)
+  expect(body.starter_locked).toBe(locked)
+  if (locked) expect(body.starter ?? null).toBeNull()
+  expect((await account.api.get(`${base}/starter`)).status() === 402).toBe(locked)
+  if (body.has_sample_tests !== undefined) expect((await account.api.get(`${base}/sample-tests`)).status() === 402).toBe(locked)
 
   await page.goto(`/learn/${TOPIC}/${paid}/project`)
   await expect(page.locator('h1, h2').first()).toBeVisible()

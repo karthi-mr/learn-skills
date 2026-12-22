@@ -69,3 +69,20 @@ export async function passQuiz(api, path) {
   expect(res.ok(), await res.text()).toBeTruthy()
   expect((await res.json()).passed).toBe(true)
 }
+
+/** Courses are free until an admin turns prices on, and the test learner isn't an admin: answer as if they were on.
+ * `course` costs ₹449 / 7,500 XP and isn't unlocked; the passes are on sale. */
+export async function fakePaidCourses(page, course) {
+  const access = { unlocked: false, free: false, price_paise: 44900, xp_cost: 7500 }
+  const patch = (pattern, change) => page.route(pattern, async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback()
+    const response = await route.fetch()
+    return route.fulfill({ response, json: { ...(await response.json()), ...change } })
+  })
+  await patch(`**/api/topics/${course}`, { access })
+  await patch(`**/api/topics/${course}/access*`, { ...access, method: null, final_paise: 44900, final_xp: 7500, xp_balance: 0, payments_enabled: true,
+    pass: { slug: 'month', title: 'Monthly', days: 30, price_paise: 39900, courses: 22 } })
+  await patch('**/api/pass', { all_free: false, payments_enabled: true, plans: [
+    { slug: 'month', title: 'Monthly', days: 30, price_paise: 39900, final_paise: 39900, per_month_paise: 39900 },
+    { slug: 'year', title: 'Yearly', days: 365, price_paise: 299900, final_paise: 299900, per_month_paise: 24649 }] })
+}

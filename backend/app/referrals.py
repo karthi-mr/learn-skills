@@ -12,6 +12,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from . import pricing
 from .config import get_settings
 from .models import PaymentOrder, ReferralReward, User
 
@@ -56,7 +57,7 @@ def has_paid(db: Session, user_id: int) -> bool:
 def discount_percent(db: Session, user: User) -> int:
     """The friend's discount this learner can use now: only with a referral, before their first payment."""
     s = get_settings()
-    if not s.referrals or not user.referred_by_id or s.referral_percent_off <= 0 or has_paid(db, user.id):
+    if not s.referrals or not user.referred_by_id or s.referral_percent_off <= 0 or not pricing.paid_courses(db) or has_paid(db, user.id):
         return 0
     return min(90, s.referral_percent_off)
 
@@ -87,13 +88,14 @@ def reward(db: Session, order: PaymentOrder) -> ReferralReward | None:
 def summary(db: Session, user: User) -> dict[str, Any]:
     """Account → Invite friends: your code, how many joined with it, how many bought, the XP you got."""
     s = get_settings()
+    on = s.referrals and pricing.paid_courses(db)         # nothing to discount while courses are free
     joined = db.scalar(select(func.count()).select_from(User).where(User.referred_by_id == user.id)) or 0
     rewards = db.execute(select(func.count(), func.coalesce(func.sum(ReferralReward.xp), 0))
                          .where(ReferralReward.referrer_id == user.id)).one()
     return {
-        "enabled": s.referrals,
-        "code": code_for(db, user) if s.referrals else None,
-        "link": f"{s.public_url.rstrip('/')}/login?ref={user.referral_code}" if s.referrals and user.referral_code else None,
+        "enabled": on,
+        "code": code_for(db, user) if on else None,
+        "link": f"{s.public_url.rstrip('/')}/login?ref={user.referral_code}" if on and user.referral_code else None,
         "percent_off": s.referral_percent_off, "xp_each": s.referral_xp,
         "joined": joined, "bought": int(rewards[0] or 0), "xp_earned": int(rewards[1] or 0),
         "my_discount": discount_percent(db, user),

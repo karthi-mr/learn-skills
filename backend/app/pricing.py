@@ -4,6 +4,9 @@ use a 100% coupon, or be given it by an admin. Module 1 of every course is a fre
 Money is kept in paise (integers). XP: what you've earned never goes down (your level comes from it); unlocking a
 course with XP spends from your balance = earned − spent + referral rewards.
 
+All of this applies only while the admin's "Paid courses" switch is on (Admin → Overview, paid_courses below). It's
+off by default: every course is then free, and all_prices / price_of answer 0, so nothing can ask for money.
+
 An all-access pass (pass_plans, access_passes) opens every course while it lasts: paid once for 30 or 365 days, no
 automatic renewal. Courses unlocked on their own stay open after a pass ends; the rest lock again.
 """
@@ -19,7 +22,19 @@ from sqlalchemy import func, literal, select, union_all
 from sqlalchemy.orm import Session
 
 from .content.loader import Topic, registry
-from .models import AccessPass, Coupon, CouponRedemption, CoursePrice, CourseUnlock, Enrollment, PassPlan, ProjectHint, ReferralReward, User
+from .models import (
+    AccessPass,
+    Coupon,
+    CouponRedemption,
+    CoursePrice,
+    CourseUnlock,
+    Enrollment,
+    PassPlan,
+    ProjectHint,
+    ReferralReward,
+    SiteInfo,
+    User,
+)
 from .security import is_admin
 
 # ---------------------------------------------------------------- default prices
@@ -66,7 +81,54 @@ def price_of_default(topic_slug: str) -> Price:
     return default_price(topic) if topic else Price(0, 0)
 
 
+# ---------------------------------------------------------------- the "Paid courses" switch
+FREE = Price(0, 0)
+PAID_KEY, FREE_SINCE_KEY = "paid_courses", "courses_free_since"
+
+
+def paid_courses(db: Session) -> bool:
+    """Whether courses cost money on this copy. Off until an admin turns it on."""
+    row = db.get(SiteInfo, PAID_KEY)
+    return row is not None and row.value == "on"
+
+
+def _joined_free(db: Session) -> list[tuple[int, str]]:
+    """(learner, course) enrollments made since courses became free that have no unlock of their own."""
+    since = db.get(SiteInfo, FREE_SINCE_KEY)
+    q = select(Enrollment.user_id, Enrollment.topic_slug).where(
+        ~select(CourseUnlock.id).where(CourseUnlock.user_id == Enrollment.user_id,
+                                       CourseUnlock.topic_slug == Enrollment.topic_slug).exists())
+    if since is not None:                                 # no row: free since the start
+        q = q.where(Enrollment.created_at >= datetime.fromisoformat(since.value))
+    return [(u, t) for u, t in db.execute(q)]
+
+
+def paid_status(db: Session) -> dict[str, bool | int]:
+    on = paid_courses(db)
+    return {"paid": on, "joined_free": 0 if on else len(_joined_free(db))}
+
+
+def set_paid_courses(db: Session, on: bool) -> int:
+    """Turn prices on or off (the caller commits). Turning them on lets everyone who enrolled while courses were free
+    keep those courses; returns how many. Nothing anyone bought, and no price, is lost either way."""
+    if on == paid_courses(db):
+        return 0
+    kept = _joined_free(db) if on else []
+    for user_id, slug in kept:
+        grant(db, user_id, slug, "legacy")
+    db.merge(SiteInfo(key=PAID_KEY, value="on" if on else "off"))
+    if not on:
+        db.merge(SiteInfo(key=FREE_SINCE_KEY, value=_now().isoformat()))
+    return len(kept)
+
+
 def all_prices(db: Session) -> dict[str, Price]:
+    """What each course costs learners now: nothing while courses are free."""
+    return set_prices(db) if paid_courses(db) else dict.fromkeys(registry.topics, FREE)
+
+
+def set_prices(db: Session) -> dict[str, Price]:
+    """The prices the admin set (or the defaults), whether or not they're being charged."""
     custom = {r.topic_slug: r for r in db.scalars(select(CoursePrice))}
     out = {}
     for slug, topic in registry.topics.items():
@@ -76,6 +138,8 @@ def all_prices(db: Session) -> dict[str, Price]:
 
 
 def price_of(db: Session, topic_slug: str) -> Price:
+    if not paid_courses(db):
+        return FREE
     topic = registry.topic(topic_slug)
     r = db.get(CoursePrice, topic_slug)
     return Price(r.price_paise, r.xp_cost, True) if r else default_price(topic)
@@ -271,6 +335,8 @@ def find_coupon(db: Session, user: User, code: str, topic_slug: str, *, lock: bo
 
 def featured_offers(db: Session, user: User) -> list[Coupon]:
     """Featured coupons this learner can still use somewhere: live, not expired, not used up, not used by them."""
+    if not paid_courses(db):
+        return []
     now = datetime.now(UTC)
     used = set(db.scalars(select(CouponRedemption.coupon_id).where(CouponRedemption.user_id == user.id)))
     out = []

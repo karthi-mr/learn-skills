@@ -95,8 +95,9 @@ def test_flashcards_and_review_use_enrolled_courses_only(db, user):
     assert (t, m, s) in flashcards._passed_sections(db, user)
 
 
-def test_search_hides_the_text_of_paid_lessons_until_the_course_is_unlocked(db, user):
+def test_search_hides_the_text_of_paid_lessons_until_the_course_is_unlocked(db, user, monkeypatch):
     """Snippets would let someone piece a paid course together search by search; module 1 is a free preview."""
+    monkeypatch.setattr("app.pricing.paid_courses", lambda db: True)      # an admin turned prices on
     from app import pricing
     from app.routers.study import search
     topic = registry.topic("python")

@@ -9,6 +9,7 @@ import TimeToFinish from '../components/TimeToFinish'
 import { fmtDuration } from '../lib/studyTime'
 import { confirmDialog } from '../components/Dialog'
 import { openCertificate } from '../components/CertificateModal'
+import { useEnroll } from '../components/useEnroll'
 import UnlockDialog, { bestOffer, rupees, useOffers, xpText } from '../components/UnlockDialog'
 
 const STATUS_LABEL = { completed: 'Completed', in_progress: 'In progress', available: 'Ready to start', locked: 'Locked', deferred: 'Project deferred', placed: 'Skipped (placement test)' }
@@ -26,13 +27,14 @@ export default function TopicPage() {
   const reload = () => api.topic(topic).then(setData).catch(setError)
   useEffect(() => { reload() }, [topic]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const setEnrolled = async (on) => {
-    if (!on && !(await confirmDialog({ title: `Leave ${data.title}?`, message: 'Your progress, notes and certificate are kept — enroll again any time to carry on where you left off.', confirmLabel: 'Leave course', danger: true }))) return
+  const joining = useEnroll(topic, reload)
+  const leave = async () => {
+    if (!(await confirmDialog({ title: `Leave ${data.title}?`, message: 'Your progress, notes and certificate are kept — enroll again any time to carry on where you left off.', confirmLabel: 'Leave course', danger: true }))) return
     setEnrolling(true); setEnrollError('')
     try {
-      const r = on ? await api.enroll(topic) : await api.leaveCourse(topic)
+      const r = await api.leaveCourse(topic)
       setData((d) => ({ ...d, enrolled: r.enrolled, enrolled_at: r.enrolled_at ?? null }))
-      reload()                                   // the placement test opens on enrolling
+      reload()
       window.dispatchEvent(new Event('skillforge:progress'))
     } catch (e) { setEnrollError(e.message) } finally { setEnrolling(false) }
   }
@@ -70,8 +72,8 @@ export default function TopicPage() {
             </div>
             <div className="topic-actions">
               {!data.enrolled && (
-                <button type="button" className="btn btn-primary btn-lg" onClick={() => setEnrolled(true)} disabled={enrolling}>
-                  <GraduationCap size={18} /> Enroll in this course
+                <button type="button" className="btn btn-primary btn-lg" onClick={joining.enroll} disabled={joining.busy}>
+                  <GraduationCap size={18} /> Enroll in this course{locked && <> · {rupees(access.price_paise)}</>}
                 </button>
               )}
               {data.enrolled && current && !current.paywalled && (
@@ -79,8 +81,8 @@ export default function TopicPage() {
                   <PlayCircle size={18} /> {current.status === 'available' ? 'Start' : 'Continue'} module {current.index}: {current.title}
                 </Link>
               )}
-              {locked && (
-                <button type="button" className={`btn ${data.enrolled && current?.paywalled ? 'btn-primary' : 'btn-ghost'} btn-lg unlock-cta`} onClick={openUnlock}>
+              {locked && data.enrolled && (
+                <button type="button" className={`btn ${current?.paywalled ? 'btn-primary' : 'btn-ghost'} btn-lg unlock-cta`} onClick={openUnlock}>
                   <Lock size={17} /> Unlock full course · {rupees(access.price_paise)}
                 </button>
               )}
@@ -95,10 +97,10 @@ export default function TopicPage() {
             {data.enrolled ? (
               <p className="enrolled-line small">
                 <CheckCircle2 size={14} /> Enrolled{data.enrolled_at && <> since {new Date(data.enrolled_at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</>}
-                {' · '}<button type="button" className="link-btn small" onClick={() => setEnrolled(false)} disabled={enrolling}>Leave course</button>
+                {' · '}<button type="button" className="link-btn small" onClick={leave} disabled={enrolling}>Leave course</button>
               </p>
             ) : (
-              <p className="muted small enroll-note">{locked ? 'Enrolling is free, and module 1 is a free preview.' : 'Free · enroll to open the lessons, quizzes, projects and final exam.'} The outline below is open to everyone.</p>
+              <p className="muted small enroll-note">{locked ? 'One payment for the whole course. You can try module 1 free first.' : 'Free · enroll to open the lessons, quizzes, projects and final exam.'} The outline below is open to everyone.</p>
             )}
             {locked ? (
               <p className="access-line small">
@@ -118,7 +120,7 @@ export default function TopicPage() {
             {locked ? null : !access.free ? (
               <p className="access-line owned small"><BadgeCheck size={14} /> Full course unlocked</p>
             ) : null}
-            {enrollError && <div className="form-error">{enrollError}</div>}
+            {(enrollError || joining.error) && <div className="form-error">{enrollError || joining.error}</div>}
             {deferred.length > 0 && (
               <div className="deferred-note">
                 <Clock size={16} /> {deferred.length} project{deferred.length > 1 ? 's' : ''} saved for later:{' '}
@@ -223,6 +225,7 @@ export default function TopicPage() {
       </div>
       {data.exam && <FinalExam topic={topic} exam={data.exam} title={data.title} viewMode={data.view_mode} paywalled={locked} onUnlock={openUnlock} onClaim={(cert) => setData({ ...data, exam: { ...data.exam, certificate: cert } })} />}
       <LessonLinks reading={data.further_reading} topic={topic} />
+      {joining.dialog}
       {unlockOpen && <UnlockDialog topic={topic} onClose={() => setUnlockOpen(false)} onUnlocked={reload} />}
     </Page>
   )

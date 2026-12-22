@@ -198,12 +198,13 @@ def pass_info(db: DB, user: CurrentUser) -> dict[str, Any]:
     ref = referrals.discount_percent(db, user)
     ends = pricing.pass_ends_at(db, user.id)
     current = pricing.active_pass(db, user)
+    paid = pricing.paid_courses(db)
     plans = []
-    for p in pricing.plans(db):
+    for p in pricing.plans(db) if paid else []:
         off = referrals.discount_paise(ref, p.price_paise)
         plans.append({"slug": p.slug, "title": p.title, "days": p.days, "price_paise": p.price_paise,
                       "final_paise": p.price_paise - off, "per_month_paise": round(p.price_paise * 30 / p.days)})
-    return {"plans": plans, "courses": len(registry.topics), "referral_percent_off": ref, "is_admin": is_admin(user),
+    return {"plans": plans, "all_free": not paid, "courses": len(registry.topics), "referral_percent_off": ref, "is_admin": is_admin(user),
             "payments_enabled": payments.enabled(), "current": _pass_out(current, ends)}
 
 
@@ -215,6 +216,8 @@ class PassCheckoutIn(BaseModel):
 def pass_checkout(body: PassCheckoutIn, db: DB, user: CurrentUser) -> dict[str, Any]:
     """Start paying for an all-access pass. Buying while one is active adds the days after it."""
     limiter.hit(f"checkout:{user.id}", 20, 3600, "You've started 20 payments in the last hour")
+    if not pricing.paid_courses(db):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Every course is free right now — you don't need a pass.")
     plan = db.get(PassPlan, body.plan)
     if plan is None or not plan.active:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "That pass isn't on sale.")

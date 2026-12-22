@@ -8,6 +8,15 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.170 — 22 Dec 2026
+- **Paid courses switch** in Admin → Overview, for admins only. It is **off by default: every course is free** for
+  everyone, and nothing can be bought.
+- Turn it on and prices apply: **enrolling asks for the course price** (card, UPI, XP or a coupon), with a link to try
+  module 1 free first.
+- People who enrolled while courses were free keep those courses when you turn prices on. Prices, coupons and past
+  purchases are kept when you turn them off.
+- While courses are free, the pass page, offers and invite discounts are hidden. Database update 0031.
+
 ## 1.0.169 — 22 Dec 2026
 - **Give a learner an all-access pass** from Admin → Overview: open a learner's courses and pick **Give 30 days** or
   **Give 365 days**. It's free for them, and the days are added after any pass they already have. The panel also

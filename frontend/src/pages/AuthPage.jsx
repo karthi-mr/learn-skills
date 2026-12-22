@@ -82,7 +82,7 @@ export default function AuthPage() {
         <div className="brand big"><span className="brand-mark">⚡</span><span>Skill<span className="grad-text">Forge</span></span></div>
         <h1 className="hero-title">Stop reading.<br /><span className="grad-text">Start building.</span></h1>
         <p className="hero-sub">An interactive learning platform where every concept is something you run, test and ship.</p>
-        <Link className="catalog-link" to="/courses">Browse all the courses — module 1 of each is free <ArrowRight size={16} /></Link>
+        <Link className="catalog-link" to="/courses">Browse all the courses <ArrowRight size={16} /></Link>
         <div className="feature-grid">
           {FEATURES.map((f, i) => (
             <motion.div key={f.title} className="feature" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.15 + i * 0.08 }}>

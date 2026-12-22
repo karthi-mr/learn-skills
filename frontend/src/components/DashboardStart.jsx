@@ -6,6 +6,7 @@ import { ArrowRight, BookOpen, CheckCircle2, Clock, History, Loader2, PlayCircle
 import { ago, readResume } from '../lib/resume'
 import { PATHS, choosePath, pathProgress } from '../lib/paths'
 import { api } from '../api'
+import { useEnroll } from './useEnroll'
 import { Icon } from './ui'
 
 const DISMISSED = 'skillforge.welcome.dismissed'
@@ -24,22 +25,18 @@ export function Welcome({ goal, onGoal, onDone }) {
   const [pick, setPick] = useState(null)
   const [byGoal, setByGoal] = useState(true)          // step 2: choose a learning path (its first topic), or any topic
   const [path, setPath] = useState(null)
-  const [starting, setStarting] = useState(false)
   useEffect(() => { if (step === 2 && !topics) api.topics().then(setTopics).catch(() => setTopics([])) }, [step, topics])
   const dismiss = () => { try { localStorage.setItem(DISMISSED, '1') } catch { /* ignore */ } onDone() }
-  const start = async () => {
-    if (!pick) return
+  const { enroll, busy: starting, error, dialog } = useEnroll(pick?.slug, async () => {
     if (byGoal && path) choosePath(path)
-    setStarting(true)
     try {
-      await api.enroll(pick.slug)
       const t = await api.topic(pick.slug)
       const m = t.modules?.[0]
       const s = m?.sections?.[0]
       try { localStorage.setItem(DISMISSED, '1') } catch { /* ignore */ }
       navigate(s ? `/learn/${pick.slug}/${m.slug}/${s.slug}` : `/learn/${pick.slug}`)
     } catch { navigate(`/learn/${pick.slug}`) }
-  }
+  })
   return (
     <section className="card welcome" aria-labelledby="welcome-title">
       <button type="button" className="icon-btn welcome-close" onClick={dismiss} aria-label="Skip the welcome" title="Skip"><X size={16} /></button>
@@ -111,10 +108,12 @@ export function Welcome({ goal, onGoal, onDone }) {
           <p>You picked <strong>{pick.title}</strong>. Each lesson takes about 10–20 minutes and ends with a short quiz — get 70% or more to unlock the next one.</p>
           <div className="welcome-actions">
             <button type="button" className="btn btn-ghost" onClick={() => setStep(2)}>Back</button>
-            <button type="button" className="btn btn-primary btn-lg" onClick={start} disabled={starting}>
+            <button type="button" className="btn btn-primary btn-lg" onClick={enroll} disabled={starting}>
               {starting ? <Loader2 size={18} className="spin" /> : <PlayCircle size={18} />} Start the first lesson
             </button>
           </div>
+          {error && <div className="form-error">{error}</div>}
+          {dialog}
         </div>
       )}
     </section>

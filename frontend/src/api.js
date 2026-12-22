@@ -183,6 +183,8 @@ export const api = {
   adminPayments: ({ offset = 0, limit = 50 } = {}) => request(`/admin/payments?${new URLSearchParams({ offset, limit })}`),
   adminUserAccess: (id) => request(`/admin/users/${id}/access`),
   adminSales: (days = 30) => request(`/admin/sales?days=${days}`),
+  adminPaidCourses: () => request('/admin/paid-courses'),
+  adminSetPaidCourses: (paid) => request('/admin/paid-courses', { method: 'PUT', body: { paid } }),
   adminPassPlans: () => request('/admin/pass-plans'),
   adminSetPassPlan: (slug, body) => request(`/admin/pass-plans/${slug}`, { method: 'PUT', body }),
   adminGivePass: (id, plan) => request(`/admin/users/${id}/pass`, { method: 'POST', body: { plan } }),

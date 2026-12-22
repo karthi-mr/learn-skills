@@ -2,8 +2,8 @@ import { useState } from 'react'
 import { motion } from 'framer-motion'
 import { Link, useLocation } from 'react-router'
 import canvasConfetti from 'canvas-confetti'
-import { api } from '../api'
 import UnlockDialog from './UnlockDialog'
+import { useEnroll } from './useEnroll'
 import { Atom, Binary, BookOpen, Compass, Terminal, Brain, ChevronRight, Cloud, Code2, Database, FlaskConical, Gauge, Layers, Lock, Rocket, Server, ShieldCheck, Trophy, Zap, AlertTriangle, Table2, BarChart3, Filter, Sigma, Search, Users, Wand2, LayoutDashboard, Shield, Network, KeyRound, Siren, Globe, Flame, Target, GraduationCap, Timer, Award, Palette, LayoutGrid, Image as ImageIcon, TextCursorInput, Type as TypeIcon, Smartphone, Sparkles, Accessibility, FileCode2, Columns3, Box, Heading1, MapPinOff, RotateCw, Braces, Repeat, SquareFunction, List, Boxes, Bug, Clock, Package, MousePointerClick, Puzzle } from 'lucide-react'
 
 export const ICONS = {
@@ -142,25 +142,20 @@ function EnrollPrompt({ message }) {
   const { pathname } = useLocation()
   const topic = pathname.split('/')[2]
   const title = /^Enroll in (.+?) to start/.exec(message)?.[1] || 'this course'
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState('')
-  const go = async () => {
-    setBusy(true); setErr('')
-    try { await api.enroll(topic); window.dispatchEvent(new Event('skillforge:progress')); window.location.reload() }
-    catch (e) { setErr(e.message); setBusy(false) }
-  }
+  const { enroll, busy, error: err, dialog } = useEnroll(topic, () => window.location.reload())
   return (
     <Page>
       <div className="card empty-state">
         <div className="empty-icon"><GraduationCap size={34} /></div>
         <h2>Enroll in {title} to start learning</h2>
-        <p className="muted">Lessons, quizzes and projects open once you've enrolled in the course. It's free, and you can leave at any time — your progress is kept.</p>
+        <p className="muted">Lessons, quizzes and projects open once you've enrolled in the course. You can leave at any time — your progress is kept.</p>
         {err && <div className="form-error">{err}</div>}
         <div className="row gap-sm wrap empty-actions">
-          <button type="button" className="btn btn-primary" onClick={go} disabled={busy}><GraduationCap size={16} /> Enroll in {title}</button>
+          <button type="button" className="btn btn-primary" onClick={enroll} disabled={busy}><GraduationCap size={16} /> Enroll in {title}</button>
           <Link className="btn btn-ghost" to={`/learn/${topic}`}>See the course page</Link>
         </div>
       </div>
+      {dialog}
     </Page>
   )
 }

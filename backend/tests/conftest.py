@@ -28,6 +28,7 @@ def pytest_collection_modifyitems(config, items):
 def pytest_configure(config):
     config.addinivalue_line("markers", "enrollment: run with the real course-enrollment check")
     config.addinivalue_line("markers", "pricing: run with the real paywall (module 1 free, the rest needs an unlock)")
+    config.addinivalue_line("markers", "paid_switch: leave the admin's Paid courses switch as the database has it")
 
 
 @pytest.fixture(autouse=True)
@@ -37,6 +38,14 @@ def _skip_paywall(request, monkeypatch):
         return
     from app import pricing
     monkeypatch.setattr(pricing, "require_access", lambda *a, **k: None)
+
+
+@pytest.fixture(autouse=True)
+def _courses_are_paid(request, monkeypatch):
+    """Courses are free until an admin turns prices on; the pricing tests run with them on."""
+    if request.node.get_closest_marker("pricing") and not request.node.get_closest_marker("paid_switch"):
+        from app import pricing
+        monkeypatch.setattr(pricing, "paid_courses", lambda db: True)
 
 
 @pytest.fixture(autouse=True)

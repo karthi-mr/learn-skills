@@ -9,6 +9,49 @@ import { rupees, xpText } from './UnlockDialog'
 const fmtDate = (s) => (s ? new Date(s).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '—')
 const METHODS = { paid: 'Paid', xp: 'XP', coupon: 'Coupon', admin: 'Given', legacy: 'Before prices', free: 'Free' }
 
+/** The "Paid courses" switch: off (the default), every course is free; on, enrolling asks for the course's price. */
+export function PaidSwitch() {
+  const [s, setS] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [note, setNote] = useState('')
+  useEffect(() => { api.adminPaidCourses().then(setS).catch((e) => setError(e.message)) }, [])
+  const flip = async () => {
+    const on = !s.paid
+    const kept = s.joined_free
+    if (!(await confirmDialog(on ? {
+      title: 'Turn on paid courses?',
+      message: `Learners will be asked for the course price when they enroll.${kept ? ` ${kept} enrollment${kept === 1 ? '' : 's'} made while courses were free will stay free.` : ''}${s.payments_enabled ? '' : ' Online payment is not set up yet, so learners could only use XP or a coupon.'}`,
+      confirmLabel: 'Turn on',
+    } : {
+      title: 'Make every course free?',
+      message: 'Every module opens to every learner at once, and nothing can be bought. Your prices are kept for when you turn this back on.',
+      confirmLabel: 'Make free',
+    }))) return
+    setBusy(true); setError(''); setNote('')
+    try {
+      const r = await api.adminSetPaidCourses(on)
+      setS(r)
+      setNote(on ? `Paid courses are on.${r.kept ? ` ${r.kept} free enrollment${r.kept === 1 ? '' : 's'} kept.` : ''}` : 'Every course is free now.')
+    } catch (e) { setError(e.message) } finally { setBusy(false) }
+  }
+  return (
+    <section className="card insights-card admin-paid">
+      <div className="row center-v">
+        <IndianRupee size={20} aria-hidden />
+        <div className="grow">
+          <h2 id="paid-courses">Paid courses</h2>
+          <p className="muted small">{!s ? 'Loading…' : s.paid ? 'On: enrolling asks for the course price below. Module 1 can be tried free.' : 'Off: every course is free for everyone. The prices below are saved but not charged.'}</p>
+        </div>
+        <button type="button" role="switch" aria-checked={!!s?.paid} aria-labelledby="paid-courses" className="switch" onClick={flip} disabled={!s || busy}><span className="switch-knob" /></button>
+      </div>
+      {s?.paid && !s.payments_enabled && <p className="small verify-bad">Online payment is off — set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in .env (see .env.example). Learners can only unlock with XP or coupons.</p>}
+      {note && <p className="small ok-text" role="status">{note}</p>}
+      {error && <div className="form-error">{error}</div>}
+    </section>
+  )
+}
+
 export function RevenueSummary({ o }) {
   const methods = Object.entries(o.unlocks_by_method || {})
   return (
@@ -22,9 +65,6 @@ export function RevenueSummary({ o }) {
           <div className="admin-methods">{methods.length ? methods.map(([m, n]) => <span key={m} className="tag">{METHODS[m] || m} · {n}</span>) : <span className="muted small">none yet</span>}</div>
         </div>
       </div>
-      {!o.payments_enabled && (
-        <p className="small verify-bad admin-pay-off">Online payment is off — set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in .env (see .env.example). Learners can still unlock with XP or coupons.</p>
-      )}
       <p className="muted small">Amounts include GST; Razorpay's fee (about 2%) is taken before payouts reach your bank.</p>
     </section>
   )

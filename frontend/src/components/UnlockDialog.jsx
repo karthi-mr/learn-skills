@@ -73,7 +73,7 @@ export function payWithRazorpay(order) {
   })
 }
 
-export default function UnlockDialog({ topic, onClose, onUnlocked }) {
+export default function UnlockDialog({ topic, onClose, onUnlocked, enrolling = false, onPreview }) {
   const [info, setInfo] = useState(null)
   const [error, setError] = useState('')
   const [code, setCode] = useState('')
@@ -122,7 +122,8 @@ export default function UnlockDialog({ topic, onClose, onUnlocked }) {
     try { const r = await api.unlockWithXp(topic, coupon?.code || ''); finish(r.method === 'coupon' ? 'coupon' : 'xp') } catch (err) { setError(err.message) } finally { setBusy('') }
   }
 
-  const title = info ? `Unlock ${info.title}` : 'Unlock this course'
+  const verb = enrolling ? 'Enroll in' : 'Unlock'
+  const title = `${verb} ${info ? info.title : 'this course'}`
   if (done) {
     return (
       <Modal title={title} icon={CheckCircle2} onClose={onClose}
@@ -149,7 +150,10 @@ export default function UnlockDialog({ topic, onClose, onUnlocked }) {
         <p className="muted">{info.method === 'pass' ? <>{info.title} is open with your <Link to="/pass" onClick={onClose}>all-access pass</Link>.</> : <>{info.title} is already open to you.</>}</p>
       ) : (
         <div className="unlock">
-          <p className="muted small unlock-lead">Module 1 is a free preview. Unlock to open every module, the projects, the final exam and the certificate — yours for good, no subscription.</p>
+          <p className="muted small unlock-lead">{enrolling ? 'Pay once to enroll: every module, the projects, the final exam and the certificate — yours for good, no subscription.' : 'Module 1 is a free preview. Unlock to open every module, the projects, the final exam and the certificate — yours for good, no subscription.'}</p>
+          {onPreview && (
+            <p className="small unlock-preview">Not sure yet? <button type="button" className="link-btn small" onClick={onPreview}>Try module 1 free</button> and pay later.</p>
+          )}
 
           <section className="unlock-option">
             <div className="unlock-option-head">

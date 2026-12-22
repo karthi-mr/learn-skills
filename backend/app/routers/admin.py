@@ -210,7 +210,7 @@ def reload_content(admin: Admin, db: DB):
 # ---------------------------------------------------------------- prices
 @router.get("/pricing")
 def course_prices(_: Admin, db: DB):
-    prices = pricing.all_prices(db)
+    prices = pricing.set_prices(db)
     sales = dict(db.execute(select(PaymentOrder.topic_slug, func.count()).where(PaymentOrder.status == "paid")
                             .group_by(PaymentOrder.topic_slug)).all())
     revenue = dict(db.execute(select(PaymentOrder.topic_slug, func.sum(PaymentOrder.amount_paise))
@@ -224,6 +224,32 @@ def course_prices(_: Admin, db: DB):
                     "default_price_paise": d.price_paise, "default_xp_cost": d.xp_cost,
                     "sales": sales.get(slug, 0), "revenue_paise": revenue.get(slug, 0) or 0, "unlocks": unlocks.get(slug, 0)})
     return out
+
+
+class PaidIn(BaseModel):
+    paid: bool
+
+
+def _paid_out(db: Session) -> dict:
+    return {**pricing.paid_status(db), "payments_enabled": payments.enabled()}
+
+
+@router.get("/paid-courses")
+def paid_courses(_: Admin, db: DB):
+    """The "Paid courses" switch, and how many enrollments would stay free if it were turned on."""
+    return _paid_out(db)
+
+
+@router.put("/paid-courses")
+def set_paid_courses(body: PaidIn, admin: Admin, db: DB):
+    """Charge for courses, or make every course free. People who enrolled while courses were free keep them."""
+    changed = body.paid != pricing.paid_courses(db)
+    kept = pricing.set_paid_courses(db, body.paid)
+    if changed:
+        audit.record(db, admin, "price.mode", "Paid courses on" if body.paid else "Every course free",
+                     f"{kept} enrollments made while free stay free" if body.paid else "prices are kept for later")
+    db.commit()
+    return {**_paid_out(db), "kept": kept}
 
 
 class PriceIn(BaseModel):

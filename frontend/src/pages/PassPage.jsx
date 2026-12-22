@@ -30,6 +30,18 @@ export default function PassPage() {
   }
 
   if (!info) return <Page className="pass-wrap">{error ? <p className="form-error">{error}</p> : <div className="skeleton" style={{ height: 320 }} />}</Page>
+  if (info.all_free) {
+    return (
+      <Page className="pass-wrap">
+        <div className="card empty-state">
+          <div className="empty-icon"><Gift size={34} /></div>
+          <h2>Every course is free right now</h2>
+          <p className="muted">You don&apos;t need a pass: enroll in any of the {info.courses} courses and start learning.</p>
+          <Link className="btn btn-primary" to="/topics">See the courses</Link>
+        </div>
+      </Page>
+    )
+  }
   const cur = info.current
   const best = info.plans.length > 1 ? info.plans.reduce((a, b) => (b.per_month_paise < a.per_month_paise ? b : a)) : null
   return (

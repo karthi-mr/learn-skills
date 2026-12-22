@@ -306,7 +306,8 @@ def test_course_funnel_and_question_stats(client, admin):
 
 
 # ---------------------------------------------------------------- public catalogue
-def test_public_catalogue(client, admin):
+def test_public_catalogue(client, admin, monkeypatch):
+    monkeypatch.setattr("app.pricing.paid_courses", lambda db: True)      # an admin turned prices on
     assert client.post("/api/admin/courses", headers=admin, json=_course()).status_code == 201
     cat = client.get("/api/catalog")                                   # no sign-in
     assert cat.status_code == 200

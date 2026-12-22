@@ -16,7 +16,7 @@ export const STOPS = [
   { target: '.topnav a[href="/notebook"]', title: 'Notebook', text: 'Python notebooks with data files and charts — your own, or the course ones.' },
   { target: '.topnav a[href="/playground"]', title: 'Playground', text: 'Run code in many languages. Visualize steps through it line by line, showing every variable.' },
   { target: '.topnav a[href="/insights"]', title: 'Insights', text: 'Time studied, strong and weak areas, and how your scores change.' },
-  { target: '.topbar .chip-xp', title: 'XP and level', text: 'Lessons, quizzes and projects earn XP. Spend it on hints when a project check fails, or on unlocking courses.' },
+  { target: '.topbar .chip-xp', title: 'XP and level', text: 'Lessons, quizzes and projects earn XP. Spend it on hints when a project check fails, or on unlocking paid courses.' },
   { target: '.topbar .user-menu', title: 'Your account', text: 'Settings, certificates, the weekly progress email — and "Take the tour" to see this again.' },
 ]
 

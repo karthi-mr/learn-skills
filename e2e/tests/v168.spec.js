@@ -1,5 +1,5 @@
 // v1.0.168: "Was this lesson helpful?", the all-access pass page, Account → Invite friends and invite links on sign-up.
-import { test, expect } from './fixtures'
+import { test, expect, fakePaidCourses } from './fixtures'
 
 test('a learner rates a lesson, comments, and takes the answer back', async ({ page, account }) => {
   await account.api.post('/api/topics/python/enroll')
@@ -25,6 +25,7 @@ test('a learner rates a lesson, comments, and takes the answer back', async ({ p
 })
 
 test('the all-access pass page shows the plans and the unlock dialog links to it', async ({ page, account }) => {
+  await fakePaidCourses(page, 'dsa')
   await page.goto('/pass')
   await expect(page.getByRole('heading', { name: /Every course\. One price\./ })).toBeVisible()
   const plans = page.locator('.pass-plan')
@@ -43,6 +44,7 @@ test('the all-access pass page shows the plans and the unlock dialog links to it
 })
 
 test('Account → Invite friends shows a code, and an invite link fills in sign-up', async ({ page, account, browser, baseURL }) => {
+  await page.route('**/api/me/referrals', (route) => route.fulfill({ json: { enabled: true, code: 'ASHA7K2M', percent_off: 10, xp_each: 500, joined: 0, bought: 0, xp_earned: 0, my_discount: 0 } }))    // only shown while courses are paid
   await page.goto('/account#invite')
   const card = page.getByRole('heading', { name: 'Invite friends' }).locator('..')
   const code = (await page.getByTestId('referral-code').textContent()).trim()

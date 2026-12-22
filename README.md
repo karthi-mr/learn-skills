@@ -1056,6 +1056,11 @@ earn it) linking to the sample — or to your own certificate once earned.
 
 ## 💳 Course prices (India, ₹)
 
+**Every course is free until an admin turns prices on:** Admin → Overview → **Paid courses** (off by default). While
+it's off nothing can be bought and passes, offers and invite discounts are hidden; prices are kept. When it's on,
+enrolling asks for the course price, with module 1 free to try. Turning it on lets everyone who enrolled while courses
+were free keep those courses (`pricing.set_paid_courses`). Everything below applies while it's on.
+
 Enrolling is free and **module 1 of every course is a free preview**. The rest of the course — its other modules,
 projects, final exam and certificate — opens once the learner **unlocks** it, in one of three ways:
 

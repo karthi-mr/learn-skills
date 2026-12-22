@@ -433,7 +433,7 @@ function Purchases() {
       <h2><Receipt size={18} /> Purchases</h2>
       <p className="muted small">Courses you've unlocked and how. Prices include GST. Need help with a payment? Contact us with the receipt number.</p>
       {error && <div className="form-error">{error}</div>}
-      {rows && !rows.length && <p className="muted">Nothing yet — module 1 of every course is free, and you can unlock a whole course with a payment, XP or a coupon.</p>}
+      {rows && !rows.length && <p className="muted">Nothing yet. Courses you unlock with a payment, XP or a coupon show up here.</p>}
       {rows?.length > 0 && (
         <ul className="purchase-list">
           {rows.map((r, i) => (
