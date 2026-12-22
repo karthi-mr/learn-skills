@@ -513,7 +513,10 @@ def user_access(user_id: int, _: Admin, db: DB):
     u = _user(db, user_id)
     rows = {r.topic_slug: r for r in db.scalars(select(CourseUnlock).where(CourseUnlock.user_id == u.id))}
     prices = pricing.all_prices(db)
-    return {"user": {"id": u.id, "name": u.name, "email": u.email}, "courses": [
+    ends = pricing.pass_ends_at(db, u.id)
+    return {"user": {"id": u.id, "name": u.name, "email": u.email},
+            "pass_ends_at": ends.isoformat() if ends else None,
+            "pass_plans": [_plan_out(p) for p in pricing.plans(db, active_only=False)], "courses": [
         {"slug": slug, "title": t.title, "free": prices[slug].free, "unlocked": slug in rows or prices[slug].free,
          "method": rows[slug].method if slug in rows else ("free" if prices[slug].free else None),
          "method_label": pricing.METHOD_LABEL.get(rows[slug].method) if slug in rows else None,

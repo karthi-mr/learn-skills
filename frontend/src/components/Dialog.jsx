@@ -69,7 +69,7 @@ export function DialogHost() {
   if (!current) return null
   const Icon = current.kind === 'alert' ? Info : current.danger ? AlertTriangle : HelpCircle
   return (
-    <div className="dlg-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) close(false) }}>
+    <div className="dlg-overlay dlg-top" onMouseDown={(e) => { if (e.target === e.currentTarget) close(false) }}>
       <div ref={card} className={`dlg-card ${current.danger ? 'danger' : ''}`} role={current.kind === 'alert' ? 'alertdialog' : 'dialog'}
         aria-modal="true" aria-labelledby="dlg-title" aria-describedby={current.message ? 'dlg-message' : undefined}>
         <div className="dlg-icon"><Icon size={20} /></div>

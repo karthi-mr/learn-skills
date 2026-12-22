@@ -12,6 +12,7 @@ export default function Modal({ title, icon: Icon, onClose, children, footer, wi
     const restore = document.activeElement
     setTimeout(() => (card.current?.querySelector('[data-autofocus]') || card.current?.querySelector('.app-modal-close'))?.focus(), 0)
     const onKey = (e) => {
+      if (document.querySelector('.dlg-top')) return      // a confirmation is open on top: the keys are for it
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeRef.current() }
       else if (e.key === 'Tab') {
         const items = [...(card.current?.querySelectorAll('button:not([disabled]), a[href], input, textarea, select') || [])]

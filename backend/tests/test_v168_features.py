@@ -140,7 +140,13 @@ def test_admins_set_pass_prices_and_give_passes(client):  # noqa: F811
     client.put("/api/admin/pass-plans/year", json={"price_rupees": 2999, "active": False}, headers=boss)
     assert [p["slug"] for p in client.get("/api/pass", headers=h).json()["plans"]] == ["month"]
     assert client.post("/api/pass/checkout", json={"plan": "year"}, headers=h).status_code == 404
-    assert client.post(f"/api/admin/users/{uid}/pass", json={"plan": "month"}, headers=boss).status_code == 200
+    access = f"/api/admin/users/{uid}/access"
+    before = client.get(access, headers=boss).json()
+    assert before["pass_ends_at"] is None and [p["slug"] for p in before["pass_plans"]] == ["month", "year"]   # off sale too
+    assert client.post(f"/api/admin/users/{uid}/pass", json={"plan": "month"}, headers=h).status_code == 403
+    given = client.post(f"/api/admin/users/{uid}/pass", json={"plan": "month"}, headers=boss)
+    assert given.status_code == 200
+    assert client.get(access, headers=boss).json()["pass_ends_at"] == given.json()["ends_at"]
     with client.Session() as s:
         assert pricing.unlocked_topics(s, s.get(User, uid)) >= set(registry.topics)
 

@@ -1,6 +1,6 @@
 // Admin: course prices (₹ and XP), coupons, payments received, and opening or closing a course for one learner.
 import { useEffect, useState } from 'react'
-import { BadgePercent, CheckCircle2, IndianRupee, KeyRound, Loader2, Lock, Plus, Receipt, RotateCcw, Trash2 } from 'lucide-react'
+import { BadgePercent, CheckCircle2, Crown, IndianRupee, KeyRound, Loader2, Lock, Plus, Receipt, RotateCcw, Trash2 } from 'lucide-react'
 import { api } from '../api'
 import { confirmDialog } from './Dialog'
 import Modal from './Modal'
@@ -214,6 +214,7 @@ export function LearnerAccess({ user, onClose }) {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
+  const [given, setGiven] = useState('')
   const load = () => api.adminUserAccess(user.id).then(setData).catch((e) => setError(e.message))
   useEffect(() => { load() }, [user.id]) // eslint-disable-line react-hooks/exhaustive-deps
   const flip = async (c) => {
@@ -225,11 +226,39 @@ export function LearnerAccess({ user, onClose }) {
     setBusy(c.slug); setError('')
     try { await (c.unlocked ? api.adminRevokeAccess(user.id, c.slug) : api.adminGrantAccess(user.id, c.slug)); await load() } catch (e) { setError(e.message) } finally { setBusy('') }
   }
+  const givePass = async (p) => {
+    // passes run one after another, so a new one starts when the current one ends (pricing.grant_pass)
+    const until = new Date((data.pass_ends_at ? new Date(data.pass_ends_at).getTime() : Date.now()) + p.days * 86_400_000)
+    if (!(await confirmDialog({
+      title: `Give ${user.name} the ${p.title.toLowerCase()} pass?`,
+      message: `It's free for them and opens every course until ${fmtDate(until)}.${data.pass_ends_at ? ` The ${p.days} days are added after their current pass.` : ''} You can't take a pass back from the app.`,
+      confirmLabel: 'Give pass',
+    }))) return
+    setBusy(`pass:${p.slug}`); setError(''); setGiven('')
+    try {
+      const r = await api.adminGivePass(user.id, p.slug)
+      setGiven(`Done. Every course is open to ${user.name} until ${fmtDate(r.ends_at)}.`)
+      await load()
+    } catch (e) { setError(e.message) } finally { setBusy('') }
+  }
   return (
     <Modal title={`${user.name}'s courses`} icon={KeyRound} onClose={onClose} wide>
       <p className="muted small">{user.email} · give a course for free (e.g. a scholarship), or take one back after a refund.</p>
       {error && <div className="form-error">{error}</div>}
-      {!data ? <Loader2 size={18} className="spin" /> : (
+      {!data ? <Loader2 size={18} className="spin" /> : (<>
+        <section className="admin-give-pass" aria-label="All-access pass">
+          <Crown size={18} className="pass-ico" />
+          <div className="grow">
+            <strong>All-access pass</strong>
+            <div className="muted small">{data.pass_ends_at ? `Every course is open until ${fmtDate(data.pass_ends_at)}` : 'No pass right now'}</div>
+          </div>
+          {data.pass_plans.map((p) => (
+            <button key={p.slug} type="button" className="btn btn-ghost btn-sm" onClick={() => givePass(p)} disabled={!!busy}>
+              {busy === `pass:${p.slug}` ? 'Giving…' : `Give ${p.days} days`}
+            </button>
+          ))}
+        </section>
+        {given && <p className="small ok-text" role="status">{given}</p>}
         <ul className="admin-access-list">
           {data.courses.map((c) => (
             <li key={c.slug}>
@@ -241,7 +270,7 @@ export function LearnerAccess({ user, onClose }) {
             </li>
           ))}
         </ul>
-      )}
+      </>)}
     </Modal>
   )
 }

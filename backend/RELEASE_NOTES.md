@@ -8,6 +8,13 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.169 — 22 Dec 2026
+- **Give a learner an all-access pass** from Admin → Overview: open a learner's courses and pick **Give 30 days** or
+  **Give 365 days**. It's free for them, and the days are added after any pass they already have. The panel also
+  shows when their pass ends, and each gift is recorded in Admin → Activity.
+- Fixed: a confirmation asked from inside a panel, such as **Take away** in a learner's courses, opened behind the
+  panel, so nothing seemed to happen. Esc now closes only the confirmation.
+
 ## 1.0.168 — 21 Dec 2026
 - **"Was this lesson helpful?"** under every lesson: a thumbs up or down (click again to take it back) and, after a
   thumbs down, a box for what could be better. **Admin → Insights → Lesson feedback** lists each course's lessons
