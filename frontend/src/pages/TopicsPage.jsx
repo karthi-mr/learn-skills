@@ -6,13 +6,15 @@ import { api } from '../api'
 import { ErrorState, Loader, Page } from '../components/ui'
 import TopicCard, { matchesTopic, sortTopics, useTopicPins, useTopicViewModes } from '../components/TopicCard'
 
-function TopicGrid({ items, onTogglePin, onToggleView, delayBase = 0 }) {
+// Cards animate when you pin, unpin or search. They leave together and quickly: a leaving card keeps its place until the
+// last one is gone, so a delay per card would hold up the ones you asked for.
+function TopicGrid({ items, onTogglePin, onToggleView }) {
   return (
     <div className="topics-grid">
       <AnimatePresence initial={false}>
-        {items.map((t, i) => (
-          <motion.div key={t.slug} layout initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.97 }}
-            transition={{ delay: delayBase + i * 0.05, layout: { duration: 0.35 } }}>
+        {items.map((t) => (
+          <motion.div key={t.slug} layout initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.1 } }}
+            transition={{ duration: 0.2, layout: { duration: 0.25 } }}>
             <TopicCard topic={t} onTogglePin={onTogglePin} onToggleView={onToggleView} compact />
           </motion.div>
         ))}
@@ -51,6 +53,7 @@ export default function TopicsPage() {
   const pinned = visible.filter((t) => t.pinned)
   const others = visible.filter((t) => !t.pinned)
   const totalPinned = topics.filter((t) => t.pinned).length
+  const kind = { enrolled: 'enrolled ', 'not-enrolled': 'not-enrolled ' }[show] || ''
 
   return (
     <Page>
@@ -96,12 +99,12 @@ export default function TopicsPage() {
           <span className="muted small">{pinned.length}{query ? ` of ${totalPinned}` : ''}</span>
         </div>
         {pinned.length > 0 ? (
-          <TopicGrid items={pinned} onTogglePin={togglePin} onToggleView={toggleView} />
+          <TopicGrid key={show} items={pinned} onTogglePin={togglePin} onToggleView={toggleView} />
         ) : (
           <div className="card topics-empty">
             <Pin size={20} className="muted" />
             <span className="muted">
-              {query && totalPinned ? `No pinned topics match “${query}”.` : 'Nothing pinned yet — use the pin button on any topic below to keep it here.'}
+              {query && totalPinned ? `No pinned topics match “${query}”.` : kind && totalPinned ? `None of these ${kind}courses is pinned.` : 'Nothing pinned yet — use the pin button on any topic below to keep it here.'}
             </span>
           </div>
         )}
@@ -113,11 +116,11 @@ export default function TopicsPage() {
           <span className="muted small">{others.length}{query ? ` of ${topics.length - totalPinned}` : ''}</span>
         </div>
         {others.length > 0 ? (
-          <TopicGrid items={others} onTogglePin={togglePin} onToggleView={toggleView} delayBase={0.05} />
+          <TopicGrid key={show} items={others} onTogglePin={togglePin} onToggleView={toggleView} />
         ) : (
           <div className="card topics-empty">
             <Search size={20} className="muted" />
-            <span className="muted">{query ? `No other topics match “${query}”.` : 'Every topic is pinned.'}</span>
+            <span className="muted">{query ? `No other topics match “${query}”.` : kind ? `No ${pinned.length ? 'other ' : ''}${kind}courses.` : 'Every topic is pinned.'}</span>
           </div>
         )}
       </section>

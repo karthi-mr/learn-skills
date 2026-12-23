@@ -8,6 +8,10 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.184 — 23 Dec 2026
+- Fixed: on the Topics page, switching from **Not enrolled** to **Enrolled** took over a second to show your courses. The
+  filters and the search now show them right away.
+
 ## 1.0.183 — 23 Dec 2026
 - Newer versions of the icon set (lucide-react 1), the passkey library (webauthn 3) and a code checker
   (eslint-plugin-react-hooks 7). Passkeys you already have keep working.
