@@ -16,7 +16,7 @@ test("What's new lists the release notes and clears the new dot", async ({ page,
   await expect(page.locator('.wn-item')).toHaveCount(12)
   await page.getByRole('button', { name: /Show \d+ older releases/ }).click()
   await expect(page.locator('.wn-month').last().locator('.wn-month-title')).toHaveText('Earlier')
-  await page.getByRole('searchbox', { name: 'Search the release notes' }).fill('Redis playground')
+  await page.getByRole('searchbox', { name: 'Search the release notes' }).fill('Redis playground tab')
   await expect(page.locator('.wn-item')).toHaveCount(1)
   await expect(page.locator('.wn-ver')).toHaveText('v1.0.153')
   await page.getByRole('button', { name: 'Clear the search' }).click()

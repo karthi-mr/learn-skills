@@ -12,6 +12,7 @@ This file intentionally imports nothing from the platform package.
 from __future__ import annotations
 
 import os
+import resource
 import shutil
 import signal
 import subprocess
@@ -51,13 +52,19 @@ def start(folder: str) -> tuple[subprocess.Popen, str]:
             time.sleep(0.02)
     if server.poll() == -signal.SIGILL:
         raise SystemExit("MongoDB can't run on this computer: its processor has no AVX instructions, which MongoDB needs.")
+    if server.poll() is not None:
+        raise SystemExit(f"The MongoDB server stopped while it was starting (exit code {server.returncode}).")
     server.kill()
     raise SystemExit("The MongoDB server didn't start in time. Try again in a moment.")
 
 
 def main() -> int:
     folder = tempfile.mkdtemp(prefix="mg")          # TMPDIR is the run's own folder
+    # mongod may reserve up to the hard memory limit; the learner's code gets the soft one, and can't raise it again
+    soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
+    resource.setrlimit(resource.RLIMIT_DATA, (hard, hard))
     server, uri = start(folder)
+    resource.setrlimit(resource.RLIMIT_DATA, (soft, soft))
     try:
         child = subprocess.Popen(sys.argv[1:], env={**os.environ, "MONGODB_URI": uri},
                                  close_fds=False)                         # the grader hands over an open socket

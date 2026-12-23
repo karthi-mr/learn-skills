@@ -8,6 +8,13 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.180 — 23 Dec 2026
+- Fixed: on computers with an **Intel or AMD** processor, the MongoDB course, projects and playground didn't work. Every run said
+  "The MongoDB server didn't start in time". Copies on ARM computers, such as Macs with Apple silicon, weren't affected.
+- Fixed: a diagram in the Flask lesson on cookies and sessions showed an error instead of the picture.
+- Dependency updates: framer-motion 15, Mermaid 13, Vite 8.4.4, React Router 7.18.8, Prettier 3.10.3 and Playwright 1.66.1, and
+  newer minimum versions of five backend packages.
+
 ## 1.0.179 — 23 Dec 2026
 - **README and sharing guides brought up to date:** a table of all 27 courses, the Redis playground, which price group each
   course is in, what CI checks, and current download, disk and memory sizes. Nothing changes in the app itself.

@@ -140,11 +140,14 @@ def _sandboxed(cmd: list[str], timeout: float, uid: int | None = None) -> list[s
         return cmd
     uid = uid or settings.sandbox_uid
     gid = uid if uid != settings.sandbox_uid else settings.sandbox_gid
+    memory = str(settings.sandbox_max_memory_bytes)
+    if any(str(c).endswith(MONGO_SCRIPT) for c in cmd):      # soft:hard - mongo_run.py uses the hard limit for mongod only
+        memory += f":{max(MONGO_MAX_MEMORY_BYTES, settings.sandbox_max_memory_bytes)}"
     return [
         "setpriv", f"--reuid={uid}", f"--regid={gid}", "--clear-groups",
         "--inh-caps=-all", "--ambient-caps=-all", "--",
         "prlimit", f"--nproc={settings.sandbox_max_procs}", f"--fsize={settings.sandbox_max_file_bytes}",
-        f"--data={settings.sandbox_max_memory_bytes}", "--core=0", "--",
+        f"--data={memory}", "--core=0", "--",
         "timeout", "--kill-after=2", str(int(timeout)), *cmd,
     ]
 
@@ -152,6 +155,9 @@ def _sandboxed(cmd: list[str], timeout: float, uid: int | None = None) -> list[s
 # Code that uses MongoDB gets a private server for its run (mongo_run.py starts it, inside the sandbox). At most a few
 # run at once: each takes about 200 MB.
 MONGO_RUN = (Path(__file__).parent / "mongo_run.py").read_text(encoding="utf-8")
+MONGO_SCRIPT = ".mongo_run.py"
+# mongod reserves 1.07 GB of address space at start-up on Intel and AMD (0.78 GB on ARM) and uses about 200 MB of it
+MONGO_MAX_MEMORY_BYTES = 4 * 1024**3
 MONGO_EXTRA_SECONDS = 20                                 # added to a run's time limit: starting takes under 1 s, longer when busy
 USES_MONGO = re.compile(r"\bMONGODB_URI\b|^\s*(?:from|import)\s+(?:pymongo|beanie|gridfs)\b", re.M)
 _mongo_slots = threading.BoundedSemaphore(4)
@@ -168,7 +174,7 @@ def project_uses_mongo(root: Path) -> bool:
 
 def with_mongo(tmp: Path, cmd: list[str]) -> list[str]:
     """`cmd` with a MongoDB server of its own, whose address it finds in MONGODB_URI."""
-    script = tmp / ".mongo_run.py"
+    script = tmp / MONGO_SCRIPT
     if not script.exists():
         script.write_text(MONGO_RUN, encoding="utf-8")
     return [sys.executable, "-I", str(script), *cmd]

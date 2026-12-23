@@ -3,7 +3,7 @@ import shutil
 
 import pytest
 
-from app.grader.service import run_python, trace_python, uses_mongo
+from app.grader.service import MONGO_MAX_MEMORY_BYTES, run_python, trace_python, uses_mongo
 from app.mongo_cli import run_commands, trace_commands
 
 pytestmark = pytest.mark.skipif(not shutil.which("mongod"), reason="needs MongoDB (it's in the backend image)")
@@ -58,6 +58,17 @@ def test_python_code_finds_its_own_server():
     assert ["db", {"p": "Database"}] in steps[-1]["frames"][0]["vars"]
     wrong = run_python("from pymongo import MongoClient\nMongoClient(serverSelectionTimeoutMS=100).a.b.find_one()\n")
     assert 'os.environ["MONGODB_URI"]' in wrong["stderr"]
+
+
+def test_the_server_may_reserve_more_memory_than_learners_code():
+    """mongod needs over 1 GB of address space on Intel and AMD; the code it runs beside keeps the sandbox's limit."""
+    from app.config import get_settings
+    limit = get_settings().sandbox_max_memory_bytes
+    out = run_python('import os, resource, pathlib\nos.environ["MONGODB_URI"]\nprint(*resource.getrlimit(resource.RLIMIT_DATA))\n'
+                     'pid = next(p.name for p in pathlib.Path("/proc").glob("[0-9]*") if (p / "comm").read_text().strip() == "mongod" and p.stat().st_uid == os.getuid())\n'
+                     'print(next(x for x in open(f"/proc/{pid}/limits") if x.startswith("Max data")).split()[3])\n')
+    assert out["stdout"].split()[:2] == [str(limit)] * 2, out
+    assert int(out["stdout"].split()[2]) == MONGO_MAX_MEMORY_BYTES
 
 
 def test_only_code_that_uses_mongodb_starts_a_server():
