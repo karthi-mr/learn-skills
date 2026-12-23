@@ -8,6 +8,10 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.171 — 23 Dec 2026
+- Security audit: skips one Pillow advisory (CVE-2026-137940) that has no fix yet and is in a feature the app doesn't
+  use. Every other advisory still fails the audit. Nothing changes in the app itself.
+
 ## 1.0.170 — 22 Dec 2026
 - **Paid courses switch** in Admin → Overview, for admins only. It is **off by default: every course is free** for
   everyone, and nothing can be bought.
