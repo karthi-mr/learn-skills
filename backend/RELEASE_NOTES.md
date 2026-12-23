@@ -8,6 +8,18 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.177 — 23 Dec 2026
+- **Clearer projects in every course.** All 191 graded projects were checked for a clear explanation, exact rules and correct
+  examples.
+- Fixed: starter files in 27 JavaScript, TypeScript, React and FastAPI projects mentioned names that were never explained.
+  Each one now says what to write. In 16 of the JavaScript, TypeScript and React projects, a correct solution could lose
+  points because of the ready-made entry file; that no longer happens.
+- The TypeScript **Bank Accounts** project now has a full specification, and the comments in **Type-Level Challenges** sit next to
+  the types they describe.
+- New **worked examples** in 35 briefs: Python, FastAPI, Git & CI/CD, Linux, Flask, Redis and TypeScript. The Python, API, Git
+  and Linux ones were made by running a finished solution.
+- **Open in Playground** no longer shows on console sessions, which mix commands with their output and can't be run.
+
 ## 1.0.176 — 23 Dec 2026
 - New course: **MongoDB**. 10 modules, 52 lessons, 520 quiz questions, 108 runnable examples and a graded project in
   every module: a contact book, a recipe finder, a shopping basket, a course platform, a sales report, a streaming

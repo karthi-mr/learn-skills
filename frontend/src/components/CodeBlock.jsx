@@ -33,7 +33,8 @@ export default function CodeBlock({ code, lang = 'text', title, compact = false,
       <div className="codeblock-head">
         <span className="dots"><i /><i /><i /></span>
         <span className="codeblock-lang">{title || lang}</span>
-        {playground && <OpenInPlayground lang={lang} code={code} />}
+        {/* a console session mixes commands with their output, so it can't be run as it is */}
+        {playground && !/^(>>> |\$ )/m.test(code) && <OpenInPlayground lang={lang} code={code} />}
         <button className="copy-btn" onClick={copy} title="Copy code">
           {copied ? <><Check size={14} /> Copied</> : <><Copy size={14} /> Copy</>}
         </button>
