@@ -1,5 +1,5 @@
 # The MongoDB course and playground run real MongoDB: every run starts a private server for a moment (grader/mongo_run.py)
-FROM mongo:8 AS mongo
+FROM mongo:9 AS mongo
 
 FROM python:3.13-slim
 
