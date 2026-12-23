@@ -8,6 +8,10 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.183 — 23 Dec 2026
+- Newer versions of the icon set (lucide-react 1), the passkey library (webauthn 3) and a code checker
+  (eslint-plugin-react-hooks 7). Passkeys you already have keep working.
+
 ## 1.0.182 — 23 Dec 2026
 - mypy 2.5, the type checker that some Python projects are graded with.
 - Automatic update requests for backend packages now open only when a new version is outside the allowed range.

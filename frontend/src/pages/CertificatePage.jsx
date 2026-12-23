@@ -1,11 +1,22 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router'
-import { Award, BadgeCheck, Check, Copy, Download, FileDown, Linkedin, Loader2, Sparkles, Timer, UserRound } from 'lucide-react'
+import { Award, BadgeCheck, Check, Copy, Download, FileDown, Loader2, Sparkles, Timer, UserRound } from 'lucide-react'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import ThemeSwitch from '../components/ThemeSwitch'
 import { FullPageLoader } from '../components/ui'
 import { downloadPdf, downloadPng, linkedInUrl, qrDataUrl, shareUrl } from '../lib/certificateExport'
+
+// lucide-react 1.x has no brand logos.
+function LinkedInLogo({ size }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-4 0v7h-4v-7a6 6 0 0 1 6-6z" />
+      <rect width="4" height="12" x="2" y="9" />
+      <circle cx="4" cy="4" r="2" />
+    </svg>
+  )
+}
 
 /** Copy the certificate's share link (/c/<code>, which shows a preview card when pasted); true when it worked. */
 export async function copyCertificateLink(cert) {
@@ -36,7 +47,7 @@ export function CertificateActions({ cert, certRef, compact = false }) {
       </button>
       <a className={`btn btn-ghost ${cls} btn-linkedin`} href={linkedInUrl(cert)} target="_blank" rel="noopener noreferrer"
         title="Opens LinkedIn's Add licence or certification form, already filled in">
-        <Linkedin size={size} /> Add to LinkedIn
+        <LinkedInLogo size={size} /> Add to LinkedIn
       </a>
       <button type="button" className={`btn btn-ghost ${cls}`} onClick={copy}>{copied ? <Check size={size} /> : <Copy size={size} />} {copied ? 'Link copied' : 'Copy link'}</button>
       {error && <span className="form-error small">{error}</span>}
