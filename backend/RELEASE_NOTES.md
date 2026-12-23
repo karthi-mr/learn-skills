@@ -8,6 +8,12 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.174 — 23 Dec 2026
+- New course: **Celery & Background Jobs**. 8 modules, 32 lessons, 320 quiz questions, 63 runnable examples and a
+  graded project in every module: an order desk, parcel notifications, a payment collector, wallet top-ups, book
+  statistics, library reminders, a worker monitor, and an export service with FastAPI as the capstone.
+- The examples run a **real Celery worker** inside the lesson, with an in-memory queue, so nothing has to be installed.
+
 ## 1.0.173 — 23 Dec 2026
 - New course: **Statistics for Data Analysis**. 8 modules, 32 lessons, 320 quiz questions, 73 runnable examples and a
   graded project in every module: a salary survey, call centre planning, a customer survey, a training study, an A/B

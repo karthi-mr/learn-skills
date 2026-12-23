@@ -1,0 +1,792 @@
+slug: production
+title: "Into Production"
+subtitle: "Choose a broker, test, deploy, and notice trouble first"
+icon: server
+color: "#6366f1"
+description: >
+  Your tasks work on your computer. Now they have to run for months without you watching. This module covers the
+  choice of a broker, tests that need no server, deployments that lose no jobs, and the few numbers that tell you
+  early that something is wrong.
+outcomes:
+  - "Choose and configure a broker and a result backend"
+  - "Test tasks at three levels"
+  - "Deploy workers without losing or breaking jobs"
+  - "Measure failures, durations and queue lengths"
+
+sections:
+  - slug: brokers-settings
+    title: "Brokers and Settings"
+    summary: "Redis or RabbitMQ? And where do the passwords go?"
+    minutes: 11
+    content: |
+      # Brokers and Settings
+
+      | | Redis | RabbitMQ |
+      |---|---|---|
+      | Setup | often there already, as a cache | a server of its own |
+      | Lost jobs in a crash | up to the last second, depending on its settings | very unlikely with durable queues |
+      | Priorities, per-message rules | limited | good |
+      | Special trap | visibility timeout | more to learn |
+
+      For most web projects, Redis is enough. If each lost message costs money, or you need finer control, take RabbitMQ. Amazon SQS works too, with fewer features.
+
+      If you use Redis for both a cache and jobs, give them **separate servers**. A full cache throws old keys away, and those could be your jobs.
+
+      ## Settings from the environment
+
+      The same code runs on your laptop, in tests and in production. What differs comes from outside:
+
+      ```python-run
+      from celery import Celery
+
+      def make_app(env):
+          app = Celery("shop", broker=env["BROKER_URL"], backend=env.get("RESULT_BACKEND"))
+          app.conf.update(
+              task_time_limit=int(env.get("TASK_TIME_LIMIT", "300")),
+              worker_prefetch_multiplier=1,
+              task_acks_late=True,
+              result_expires=3600,
+              timezone="Asia/Kolkata",
+          )
+          return app
+
+      app = make_app({"BROKER_URL": "redis://cache.internal:6379/0", "TASK_TIME_LIMIT": "120"})
+      print(app.conf.broker_url, "|", app.conf.task_time_limit, "|", app.conf.result_backend)
+      ```
+
+      Values from the environment are always **text**. Turn numbers into numbers, and be careful with yes and no:
+
+      ```predict-output
+      for text in ("true", "false", "0", ""):
+          print(repr(text), bool(text), text.lower() in ("1", "true", "yes"))
+      --- output
+      'true' True True
+      'false' True False
+      '0' True False
+      '' False False
+      --- explain
+      `bool("false")` is True, because the text isn't empty. Compare with the words you accept.
+      ```
+
+      ## Keep the broker private
+
+      Whoever can write to the broker can start your tasks. So: no access from the internet, a password, TLS between data centres (`rediss://`), and only JSON (`task_serializer` and `accept_content`, which is the default).
+
+      ```check
+      Q: `DEBUG=false` is set, but `bool(os.environ["DEBUG"])` gives True. Why?
+      - The variable is missing
+      * Any non-empty text is true
+      - Environment variables are reversed
+      - false needs a capital F
+      > Compare the text itself.
+      ```
+    quiz:
+      - q: "Which broker is enough for most web projects?"
+        options: ["Redis", "A CSV file", "SQLite", "An FTP server"]
+        answer: 0
+        explain: "It's often there already."
+      - q: "When is RabbitMQ the better choice?"
+        options: ["When losing a message is expensive", "When you have only one task", "When there's no server", "Never"]
+        answer: 0
+        explain: "Durable queues and finer control."
+      - q: "Why separate the cache from the job queue?"
+        options: ["A full cache may throw away jobs", "Redis can hold only one key", "Jobs are slower than caches", "Passwords would collide"]
+        answer: 0
+        explain: "It removes keys when memory runs out."
+      - q: "Values from the environment are…"
+        options: ["Text", "Numbers", "Booleans", "Typed automatically"]
+        answer: 0
+        explain: "Convert them yourself."
+      - q: "bool(\"false\") is…"
+        options: ["True", "False", "None", "An error"]
+        answer: 0
+        explain: "The text isn't empty."
+      - q: "Where should the broker's password be?"
+        options: ["In the environment or a secret store", "In the source code", "In the task's name", "In the README"]
+        answer: 0
+        explain: "Code ends up in many places."
+      - q: "Why must the broker not be reachable from the internet?"
+        options: ["Whoever writes to it can start your tasks", "It would be too slow", "Redis has no network", "It saves electricity"]
+        answer: 0
+        explain: "Treat it like a database."
+      - q: "rediss:// (with two s) means…"
+        options: ["Redis over an encrypted connection", "A spelling mistake", "Redis Sentinel", "Two Redis servers"]
+        answer: 0
+        explain: "TLS."
+      - q: "A setting without which the app can't work should…"
+        options: ["Stop the program at the start with a clear message", "Be guessed", "Be ignored", "Be asked for in each task"]
+        answer: 0
+        explain: "Better than failing at the first job."
+      - q: "result_expires=3600 means…"
+        options: ["Results are removed after an hour", "Tasks stop after an hour", "Jobs wait an hour", "Workers restart hourly"]
+        answer: 0
+        explain: "The default is one day."
+
+  - slug: testing
+    title: "Testing Tasks"
+    summary: "Most tests need neither a broker nor a worker."
+    minutes: 12
+    content: |
+      # Testing Tasks
+
+      ## Level 1: the function
+
+      Put the logic into a plain function, and let the task be a thin shell:
+
+      ```python-run
+      from celery import Celery
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+
+      def invoice_total(items):                          # logic: easy to test
+          return round(sum(i["price"] * i["quantity"] for i in items), 2)
+
+      @app.task
+      def make_invoice(items):                           # shell
+          return {"total": invoice_total(items)}
+
+      assert invoice_total([{"price": 0.1, "quantity": 3}]) == 0.3
+      assert make_invoice([{"price": 2, "quantity": 2}]) == {"total": 4}      # a task can be called directly
+      print("ok")
+      ```
+
+      ## Level 2: the task with retries
+
+      `.apply()` runs a task right here, including retries, but **without** the pauses:
+
+      ```python-run
+      from celery import Celery
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+      answers = [ConnectionError("down"), ConnectionError("down"), "ok"]
+
+      @app.task(autoretry_for=(ConnectionError,), retry_backoff=60, max_retries=3)
+      def ping():
+          answer = answers.pop(0)
+          if isinstance(answer, Exception):
+              raise answer
+          return answer
+
+      result = ping.apply()
+      print(result.state, result.result, "| answers left:", len(answers))
+      ```
+
+      ## Level 3: with a real worker
+
+      `start_worker`, which you know from these pages, is Celery's own test helper. With `memory://` you need no server. Test a few complete paths this way, not every detail.
+
+      ## What about always eager?
+
+      `task_always_eager=True` makes every `.delay()` run at once, in the same process. It's convenient, but it hides real problems:
+
+      ```python-run
+      from celery import Celery
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+      app.conf.task_routes = {"mail.*": {"queue": "male"}}            # a typing mistake: no worker reads "male"
+
+      @app.task(name="mail.welcome")
+      def welcome(user_id): return f"mail to user {user_id}"
+
+      app.conf.task_always_eager = True
+      print("eager:     ", welcome.delay(7).state)
+      app.conf.task_always_eager = False
+      print("real queue:", welcome.delay(7).state)
+      ```
+
+      The first job never saw a queue. The second would wait forever. Eager mode also hides the race with the commit (module 4), and jobs that hang or run twice.
+
+      ## Is the job queued?
+
+      A test for the web part only wants to know that the job was sent. Replace `.delay` with a stand-in:
+
+      ```python-run
+      from unittest.mock import patch
+      from celery import Celery
+      app = Celery("shop", broker="memory://")
+
+      @app.task
+      def confirm(order_id): ...
+
+      def place_order():
+          confirm.delay(1001)
+          return "thanks"
+
+      with patch.object(confirm, "delay") as fake:
+          print(place_order())
+          fake.assert_called_once_with(1001)
+          print("queued once with", fake.call_args.args)
+      ```
+
+      ```check
+      Q: All tests pass in eager mode. In production, the new job never runs. What could the tests not notice?
+      - A wrong return value
+      * That no worker reads the job's queue
+      - An exception in the function
+      - A wrong argument
+      > In eager mode there's no queue and no worker.
+      ```
+    quiz:
+      - q: "What makes tasks easy to test?"
+        options: ["Logic in plain functions", "Long tasks", "Global variables", "Many arguments"]
+        answer: 0
+        explain: "The task is a thin shell."
+      - q: "task.apply() …"
+        options: ["Runs the task here, including retries", "Sends it to the queue", "Starts a worker", "Only checks the arguments"]
+        answer: 0
+        explain: "Without the pauses between them."
+      - q: "What does task_always_eager do?"
+        options: [".delay() runs the task at once in the same process", "Runs tasks twice", "Starts more workers", "Raises the priority"]
+        answer: 0
+        explain: "Convenient, but unlike production."
+      - q: "What does eager mode hide?"
+        options: ["A queue that no worker reads", "Syntax errors", "Wrong return values", "Exceptions"]
+        answer: 0
+        explain: "No message is ever sent."
+      - q: "How do you check that a web request queues a job?"
+        options: ["Replace .delay with a mock and look at the call", "Wait an hour", "Read the worker's log", "Count the users"]
+        answer: 0
+        explain: "assert_called_once_with(1001)."
+      - q: "How do you run a real worker inside a test?"
+        options: ["celery.contrib.testing.worker.start_worker", "task.run_worker()", "pytest --worker", "app.main()"]
+        answer: 0
+        explain: "With the memory:// broker it needs no server."
+      - q: "How many tests with a real worker do you need?"
+        options: ["A few, for complete paths", "One for each line", "None, ever", "Only those"]
+        answer: 0
+        explain: "They're slower than tests of functions."
+      - q: "Can a task be called like a normal function?"
+        options: ["Yes, add(2, 3)", "No", "Only in production", "Only with a broker"]
+        answer: 0
+        explain: "It then runs right here."
+      - q: "A task has retry_backoff=60. With .apply(), two retries take…"
+        options: ["Almost no time", "180 s", "60 s", "120 s"]
+        answer: 0
+        explain: "The pauses are skipped."
+      - q: "Which bug do you find only with a real queue and database?"
+        options: ["Queueing before the commit", "A wrong sum", "A typing mistake in a function", "A wrong return type"]
+        answer: 0
+        explain: "In eager mode the same connection sees the row."
+
+  - slug: deploying
+    title: "Deploying Workers"
+    summary: "New code, while old jobs are still waiting."
+    minutes: 12
+    content: |
+      # Deploying Workers
+
+      In production, something must start the worker again after a crash or a reboot. With Docker Compose:
+
+      ```yaml
+      services:
+        web:
+          build: .
+          command: uvicorn api:app --host 0.0.0.0
+        worker:
+          build: .                       # the same image, another command
+          command: celery -A tasks worker -Q default,mail -c 4 --loglevel=info
+          restart: unless-stopped
+          stop_grace_period: 2m          # time to finish running jobs
+        beat:
+          build: .
+          command: celery -A tasks beat --loglevel=info
+          restart: unless-stopped
+        redis:
+          image: redis:8
+          command: redis-server --appendonly yes
+          volumes: [redis-data:/data]
+      volumes:
+        redis-data:
+      ```
+
+      - Web and worker use the **same image**, so their code matches.
+      - `stop_grace_period`: Docker sends TERM, and Celery finishes running jobs. After the time is up, it's killed. Docker's default is only 10 seconds.
+      - `--appendonly yes` with a volume lets the queue survive a restart of Redis.
+
+      ## Old messages meet new code
+
+      While you deploy, jobs from the old version are waiting. You add an argument:
+
+      ```python-run
+      def old_message(): return {"args": [1001]}
+
+      def send_receipt(order_id, language):              # new version
+          return f"{order_id} in {language}"
+
+      try:
+          print(send_receipt(*old_message()["args"]))
+      except TypeError as error:
+          print("fails:", error)
+
+      def send_receipt(order_id, language="en"):         # understands both
+          return f"{order_id} in {language}"
+      print("works:", send_receipt(*old_message()["args"]))
+      ```
+
+      | Change | Safe way |
+      |---|---|
+      | new argument | give it a default value |
+      | remove an argument | first stop sending it, and remove it in the next release |
+      | rename a task | keep the old name for one release, calling the new task |
+      | delete a task | first stop sending it, wait until the queue is empty |
+
+      ## In which order?
+
+      New task or new optional argument: **workers first**, then the web app. Otherwise the web app sends jobs that no worker knows yet.
+
+      ```spot-bug
+      # release 2: the parameter "size" was added
+      @app.task(name="photo.resize")
+      def resize(photo_id, size):
+          ...
+      # in the web app
+      resize.delay(photo.id, size=800)
+      --- bug 3
+      --- explain
+      Jobs that are still waiting have no `size` and fail with a TypeError. Write `size=800` in the function's definition.
+      ```
+
+      ```check
+      Q: Why should the worker get two minutes to stop?
+      - To write logs
+      * So that running jobs can finish instead of being killed
+      - To empty the whole queue
+      - Docker needs it
+      > Waiting jobs stay in the broker anyway.
+      ```
+    quiz:
+      - q: "Why do web and worker use the same image?"
+        options: ["So that both have the same code", "To save a port", "Docker requires it", "To share memory"]
+        answer: 0
+        explain: "Different commands, same version."
+      - q: "You add an argument to a task. It needs…"
+        options: ["A default value", "A longer name", "A new broker", "A new queue"]
+        answer: 0
+        explain: "Waiting jobs don't have it."
+      - q: "What does Celery do after a TERM signal?"
+        options: ["Finishes running jobs and takes no new ones", "Stops at once", "Deletes the queue", "Restarts"]
+        answer: 0
+        explain: "A warm shutdown."
+      - q: "What's Docker's default time before it kills a container?"
+        options: ["10 seconds", "2 minutes", "1 hour", "None"]
+        answer: 0
+        explain: "stop_grace_period changes it."
+      - q: "A new task is introduced. Which goes first?"
+        options: ["The workers", "The web app", "Beat", "It doesn't matter"]
+        answer: 0
+        explain: "They must know it before jobs arrive."
+      - q: "How do you rename a task safely?"
+        options: ["Keep the old name for a while, calling the new one", "Rename it everywhere at night", "Delete the queue", "Rename the worker"]
+        answer: 0
+        explain: "Old messages carry the old name."
+      - q: "What lets a Redis queue survive a restart?"
+        options: ["Append-only file on a volume", "More memory", "A longer password", "An additional Beat"]
+        answer: 0
+        explain: "Without storage it starts empty."
+      - q: "How many copies of the beat service?"
+        options: ["1", "One per worker", "2", "4"]
+        answer: 0
+        explain: "Otherwise jobs are sent several times."
+      - q: "Which setting restarts a crashed worker in Compose?"
+        options: ["restart: unless-stopped", "depends_on", "build: .", "-c 4"]
+        answer: 0
+        explain: "Without it, it stays down."
+      - q: "You want to delete a task. First…"
+        options: ["Stop sending it, and let the queue run empty", "Delete the code", "Stop the broker", "Rename it"]
+        answer: 0
+        explain: "Then no message needs it any more."
+
+  - slug: monitoring
+    title: "Watching the Queue"
+    summary: "Four numbers that show trouble early."
+    minutes: 12
+    content: |
+      # Watching the Queue
+
+      | Number | Tells you |
+      |---|---|
+      | queue length | are the workers keeping up? |
+      | age of the oldest message | how long does a customer wait? |
+      | failure rate per task | is something broken? |
+      | duration per task | is something getting slower? |
+
+      ## Let Celery tell you
+
+      **Signals** call your function at certain moments:
+
+      ```python-run
+      from celery import Celery
+      from celery.contrib.testing.worker import start_worker
+
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+      from celery.signals import task_failure, task_postrun, task_prerun
+      import time
+
+      started, log = {}, []
+
+      @task_prerun.connect
+      def begin(task_id, **_):
+          started[task_id] = time.perf_counter()
+
+      @task_postrun.connect
+      def end(task_id, task, state, **_):
+          seconds = time.perf_counter() - started.pop(task_id)
+          log.append((task.name.split(".")[-1], state, f"{seconds:.1f} s"))
+
+      @app.task
+      def quick(): return 1
+      @app.task
+      def slow(): time.sleep(0.3)
+      @app.task
+      def broken(): raise KeyError("name")
+
+      worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL")
+      worker.__enter__()
+      for task in (quick, slow, broken):
+          task.delay().get(timeout=8, propagate=False)
+      time.sleep(0.3)
+      print(*log, sep="\n")
+      ```
+
+      `state` can also be `RETRY`: every attempt has its own start and end.
+
+      ```warning
+      Celery keeps only **weak** references to signal handlers. A function defined inside another function disappears, and is never called. Use module-level functions, or `connect(handler, weak=False)`.
+      ```
+
+      ## How long is the queue?
+
+      ```python-run
+      from celery import Celery
+      app = Celery("shop", broker="memory://")
+
+      @app.task(queue="mail")
+      def send(n): ...
+      for n in range(3):
+          send.delay(n)
+
+      with app.connection_for_read() as connection:
+          print("mail:", connection.default_channel.queue_declare("mail", passive=True).message_count)
+      ```
+
+      With Redis you can also look directly: `redis-cli llen mail`. A queue may be long for a while. The danger is a queue that **keeps growing**.
+
+      ## Ready-made tools
+
+      - **Flower**, a web page with workers, tasks and queues: `celery -A shop flower`. Protect it with a password.
+      - `celery -A shop inspect active` shows what's running, `inspect registered` which tasks a worker knows.
+      - **Sentry** collects exceptions, **Prometheus** and **Grafana** draw the numbers.
+
+      ## Alerts that help
+
+      Alert on what users feel: "the oldest mail is waiting 10 minutes", or "30% of `invoice.create` failed in the last quarter of an hour". With few jobs, percentages mean little: 1 of 2 failed is 50%. Require a minimum number.
+
+      ```predict-output
+      done, failed = 27, 3
+      rate = failed / (done + failed)
+      print(f"{rate:.0%}")
+      print(failed + done >= 10 and rate > 0.05)
+      --- output
+      10%
+      True
+      --- explain
+      30 finished jobs are enough to judge, and 10% is above the limit of 5%.
+      ```
+
+      ```check
+      Q: The queue has had 5,000 messages all day, and the number stays the same. What does it mean?
+      - The workers have stopped
+      * The workers just keep up, but don't catch up
+      - Everything is perfect
+      - The broker is broken
+      > A few more slots would let the queue shrink.
+      ```
+    quiz:
+      - q: "Which number shows whether workers keep up?"
+        options: ["The queue's length over time", "The number of tasks in the code", "The size of the results", "The Python version"]
+        answer: 0
+        explain: "Growing is the warning sign."
+      - q: "What does task_postrun tell you?"
+        options: ["An attempt has ended, and with which state", "A job was sent", "The worker has started", "The queue is empty"]
+        answer: 0
+        explain: "SUCCESS, FAILURE or RETRY."
+      - q: "A handler defined inside a function is never called. Why?"
+        options: ["Celery holds only a weak reference to it", "Signals work only in Beat", "It has too many arguments", "It needs a queue"]
+        answer: 0
+        explain: "Use weak=False or a module-level function."
+      - q: "What is Flower?"
+        options: ["A web page showing workers and tasks", "A broker", "A test tool", "A result backend"]
+        answer: 0
+        explain: "Protect it with a password."
+      - q: "1 of 2 jobs failed. An alert for \"over 5% failed\" should…"
+        options: ["Wait until there are enough jobs to judge", "Fire at once", "Stop the worker", "Delete the job"]
+        answer: 0
+        explain: "Use a minimum number."
+      - q: "Which command shows running tasks?"
+        options: ["celery -A shop inspect active", "celery -A shop delay", "redis-cli stop", "celery beat active"]
+        answer: 0
+        explain: "inspect asks the workers."
+      - q: "45 done and 5 failed is a failure rate of…"
+        options: ["10%", "11%", "5%", "9%"]
+        answer: 0
+        explain: "5 / 50."
+      - q: "What do users feel first?"
+        options: ["How long their job waits", "The number of workers", "The broker's version", "The log format"]
+        answer: 0
+        explain: "So alert on waiting time."
+      - q: "A task's duration rises slowly over weeks. This shows…"
+        options: ["Growing data or a slower service", "Nothing", "A wrong time zone", "A full mailbox"]
+        answer: 0
+        explain: "Without measuring you'd notice at the time limit."
+      - q: "Where do exceptions of tasks belong?"
+        options: ["In a tool such as Sentry, with an alert", "Only in the worker's console", "In the queue's name", "Nowhere"]
+        answer: 0
+        explain: "Nobody watches the console."
+
+project:
+  title: "Worker Monitor"
+  summary: "Collect numbers about every task with signals, measure the queues, turn both into warnings, and read settings from the environment."
+  deliverable: "Submit `monitor.py` with the given files from the editor, or upload the folder as a `.zip`."
+  entrypoint: monitor.py
+  pass_mark: 70
+  brief: |
+    ## 📈 The mission
+
+    Last week the invoice task failed for two days before a customer called. Build a monitor that would have noticed it within minutes.
+
+    ## The files
+
+    | File | What it's for |
+    |---|---|
+    | `monitor.py` | **your code** |
+    | `jobs.py` | given: an app with three tasks. `jobs.fine(seconds)` takes some time, `jobs.broken()` fails, `jobs.shaky()` is retried once and then succeeds |
+    | `kit.py` | given: start a worker, or look at the waiting messages |
+
+    ## What to write
+
+    | Function | Behaviour | Points |
+    |---|---|---|
+    | `install()` | Connects your signal handlers. Calling it twice mustn't count anything twice. | 10 |
+    | `report()` | A dictionary: task name → `{"done", "failed", "retried", "slowest"}` for every task that has run since `install()`. `slowest` is the longest attempt in seconds. | 35 |
+    | `queue_lengths(app, names)` | A dictionary: queue name → waiting messages. A queue that doesn't exist (yet) has 0. The messages must stay in the queue. | 15 |
+    | `problems(report, waiting, limits)` | A list of texts, see below. | 20 |
+    | `settings(env)` | A dictionary of Celery settings, see below. | 20 |
+
+    **`problems`**: first the queues in alphabetical order, then the tasks in alphabetical order.
+
+    - `queue mail: 120 waiting`, if more than `limits["waiting"]` are waiting
+    - `task jobs.broken: 30% failed`, if the share of failed jobs among the finished ones (`done + failed`) is above `limits["failed"]` (for example 0.05), and at least `limits["least"]` jobs have finished. Round to a whole percent.
+
+    **`settings`**: `env` is a dictionary of texts, like `os.environ`.
+
+    | Result | From | If missing |
+    |---|---|---|
+    | `broker_url` | `BROKER_URL` | `ValueError` that names `BROKER_URL`. Empty counts as missing |
+    | `result_backend` | `RESULT_BACKEND` | `None` |
+    | `worker_concurrency` | `CONCURRENCY`, as a whole number | `4` |
+    | `task_always_eager` | `EAGER`: `1`, `true` or `yes`, in any case, mean `True`. Everything else is `False` | `False` |
+
+    ## Worked example
+
+    ```python
+    problems({"a.b": {"done": 7, "failed": 3, "retried": 0, "slowest": 1.2}}, {"mail": 120, "slow": 3},
+             {"waiting": 100, "failed": 0.05, "least": 10})
+    # ["queue mail: 120 waiting", "task a.b: 30% failed"]
+    ```
+
+    ## 🏁 Grading
+
+    Hidden tests run the three tasks on a real worker and compare your numbers. Pass mark **70**, scored out of 100.
+  starter: |
+    """Watch Celery tasks and queues. See the brief for the exact behaviour."""
+
+    import time
+
+    from celery import signals
+
+
+    def install():
+        """Connect the signal handlers. Safe to call twice."""
+        raise NotImplementedError
+
+
+    def report():
+        """Task name -> done, failed, retried, slowest."""
+        raise NotImplementedError
+
+
+    def queue_lengths(app, names):
+        """Queue name -> waiting messages."""
+        raise NotImplementedError
+
+
+    def problems(report, waiting, limits):
+        """Warnings about queues and tasks, as texts."""
+        raise NotImplementedError
+
+
+    def settings(env):
+        """Celery settings from environment variables."""
+        raise NotImplementedError
+
+
+    if __name__ == "__main__":
+        import jobs
+        from kit import run_worker
+
+        install()
+        run_worker(jobs.app)
+        for job in (jobs.fine.delay(0.2), jobs.broken.delay(), jobs.shaky.delay()):
+            job.get(timeout=10, propagate=False)
+        time.sleep(0.3)
+        print(report())
+  starter_files:
+    jobs.py: |
+      """Three tasks to watch. Leave this file as it is."""
+
+      import time
+
+      from celery import Celery
+
+      app = Celery("jobs", broker="memory://", backend="cache+memory://")
+
+
+      @app.task(name="jobs.fine")
+      def fine(seconds):
+          time.sleep(seconds)
+
+
+      @app.task(name="jobs.broken")
+      def broken():
+          raise RuntimeError("broken")
+
+
+      @app.task(name="jobs.shaky", bind=True)
+      def shaky(self):
+          if self.request.retries == 0:
+              raise self.retry(countdown=0.05)
+    kit.py: |
+      """Helpers for trying the project out. Leave this file as it is: the hidden tests use it too.
+
+      run_worker(app)       start a worker inside this program (normally: celery -A tasks worker)
+      take_messages(app)    remove the waiting messages from a queue and return them
+      """
+
+      from celery.contrib.testing.worker import start_worker
+
+      _workers = []
+
+
+      def run_worker(app, queues=("celery",)):
+          app.conf.broker_transport_options = {"polling_interval": 0.02}
+          worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL",
+                                queues=list(queues))
+          worker.__enter__()
+          _workers.append(worker)
+
+
+      def take_messages(app, queue="celery"):
+          found = []
+          with app.connection_for_write() as connection:
+              channel = connection.default_channel
+              channel.queue_declare(queue)
+              while (message := channel.basic_get(queue, no_ack=True)) is not None:
+                  args, kwargs, _ = message.payload
+                  head = message.headers
+                  found.append({"id": head["id"], "task": head["task"], "args": list(args), "kwargs": dict(kwargs),
+                                "eta": head["eta"], "expires": head["expires"], "priority": message.properties.get("priority")})
+          return found
+  criteria:
+    - id: install
+      title: "install connects the handlers once"
+      type: unit
+      category: Signals
+      points: 10
+      tests: |
+        import time
+        import jobs
+        import kit
+        import monitor
+        def test_twice():
+            monitor.install(); monitor.install()
+            kit.run_worker(jobs.app)
+            jobs.fine.delay(0).get(timeout=10)
+            time.sleep(0.4)
+            got = monitor.report()
+            assert got["jobs.fine"]["done"] == 1, f"after one job and two calls of install(): {got}"
+    - id: report
+      title: "report counts results, retries and time"
+      type: unit
+      category: Signals
+      points: 35
+      tests: |
+        import gc
+        import time
+        import jobs
+        import kit
+        import monitor
+        def test_report():
+            monitor.install()
+            gc.collect()
+            assert monitor.report() == {}
+            kit.run_worker(jobs.app)
+            waiting = [jobs.fine.delay(s) for s in (0.05, 0.5, 0)] + [jobs.broken.delay(), jobs.broken.delay(), jobs.shaky.delay()]
+            for job in waiting:
+                job.get(timeout=15, propagate=False)
+            time.sleep(0.5)
+            got = monitor.report()
+            counts = {name: {k: v for k, v in row.items() if k != "slowest"} for name, row in got.items()}
+            assert counts == {"jobs.fine": {"done": 3, "failed": 0, "retried": 0}, "jobs.broken": {"done": 0, "failed": 2, "retried": 0},
+                              "jobs.shaky": {"done": 1, "failed": 0, "retried": 1}}, f"got {counts}"
+            assert 0.45 <= got["jobs.fine"]["slowest"] < 2, f"the longest jobs.fine took 0.5 s, reported {got['jobs.fine']['slowest']}"
+            assert 0 <= got["jobs.broken"]["slowest"] < 0.45, "each attempt has its own time"
+    - id: queues
+      title: "queue_lengths counts without removing"
+      type: unit
+      category: Queues
+      points: 15
+      tests: |
+        import jobs
+        import kit
+        import monitor
+        def test_lengths():
+            for _ in range(3):
+                jobs.fine.apply_async((0,), queue="mail")
+            jobs.fine.delay(0)
+            for _ in range(2):
+                assert monitor.queue_lengths(jobs.app, ["mail", "celery", "ghost"]) == {"mail": 3, "celery": 1, "ghost": 0}
+            assert len(kit.take_messages(jobs.app, "mail")) == 3
+            assert monitor.queue_lengths(jobs.app, ["mail"]) == {"mail": 0}
+            assert monitor.queue_lengths(jobs.app, []) == {}
+    - id: problems
+      title: "problems warns about queues and tasks"
+      type: unit
+      category: Alerts
+      points: 20
+      tests: |
+        import monitor
+        LIMITS = {"waiting": 100, "failed": 0.05, "least": 10}
+        def _row(done, failed):
+            return {"done": done, "failed": failed, "retried": 0, "slowest": 1.0}
+        def test_problems():
+            rep = {"z.last": _row(8, 2), "a.b": _row(7, 3), "ok": _row(95, 5), "few": _row(0, 9), "idle": _row(0, 0), "worse": _row(939, 61)}
+            got = monitor.problems(rep, {"slow": 101, "mail": 120, "fine": 100}, LIMITS)
+            assert got == ["queue mail: 120 waiting", "queue slow: 101 waiting", "task a.b: 30% failed", "task worse: 6% failed", "task z.last: 20% failed"], f"got {got}"
+            assert monitor.problems({}, {}, LIMITS) == []
+            assert monitor.problems({"idle": _row(0, 0)}, {}, {"waiting": 1, "failed": 0, "least": 0}) == [], "a task that never finished has no failure rate"
+    - id: settings
+      title: "settings reads and checks the environment"
+      type: unit
+      category: Settings
+      points: 20
+      tests: |
+        import monitor
+        import pytest
+        def test_defaults():
+            assert monitor.settings({"BROKER_URL": "redis://r/0"}) == {"broker_url": "redis://r/0", "result_backend": None, "worker_concurrency": 4, "task_always_eager": False}
+        def test_values():
+            got = monitor.settings({"BROKER_URL": "a", "RESULT_BACKEND": "b", "CONCURRENCY": "12", "EAGER": "TRUE", "HOME": "/x"})
+            assert got == {"broker_url": "a", "result_backend": "b", "worker_concurrency": 12, "task_always_eager": True}
+            for text, want in (("yes", True), ("1", True), ("false", False), ("0", False), ("", False), ("no", False)):
+                assert monitor.settings({"BROKER_URL": "a", "EAGER": text})["task_always_eager"] is want, f"EAGER={text!r}"
+        def test_missing():
+            for env in ({}, {"BROKER_URL": ""}):
+                with pytest.raises(ValueError, match="BROKER_URL"):
+                    monitor.settings(env)

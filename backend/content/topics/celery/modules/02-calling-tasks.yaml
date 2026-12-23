@@ -1,0 +1,774 @@
+slug: calling-tasks
+title: "Calling Tasks"
+subtitle: "Now, later, not at all, and on which worker"
+icon: globe
+color: "#0ea5e9"
+description: >
+  `.delay()` is only the beginning. Here you'll choose when a task runs and when it's too late for it, store a
+  call for later as a signature, keep urgent work apart from slow work with queues, and start workers that suit
+  the kind of work they do.
+outcomes:
+  - "Delay jobs and let them expire"
+  - "Build calls ahead of time with signatures"
+  - "Route tasks to separate queues"
+  - "Choose pool, concurrency and prefetch for a worker"
+
+sections:
+  - slug: when-to-run
+    title: "When Should It Run?"
+    summary: "`apply_async`: countdown, eta and expires."
+    minutes: 12
+    content: |
+      # When Should It Run?
+
+      `.delay(1, 2)` is short for `.apply_async((1, 2))`. The long form takes options:
+
+      ```python-run
+      import time
+      from celery import Celery
+      from celery.contrib.testing.worker import start_worker
+
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+
+      @app.task
+      def remind(name):
+          return f"hello {name}"
+
+      worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL")
+      worker.__enter__()
+
+      start = time.perf_counter()
+      now = remind.apply_async(("Asha",))
+      later = remind.apply_async(args=("Ben",), countdown=2)         # not before 2 seconds from now
+      print(now.get(timeout=5), f"after about {time.perf_counter() - start:.0f} s")
+      print(later.get(timeout=5), f"after about {time.perf_counter() - start:.0f} s")
+      ```
+
+      | Option | Meaning |
+      |---|---|
+      | `countdown=60` | not before 60 seconds from now |
+      | `eta=datetime` | not before this moment |
+      | `expires=3600` | don't start it after this many seconds (or this datetime) |
+      | `queue="urgent"` | which queue to use |
+      | `priority=5` | order within a queue, if the broker supports it |
+
+      "Not before" is a minimum. If all workers are busy, it takes longer.
+
+      ## A time needs a time zone
+
+      ```python-run
+      from datetime import datetime, timedelta, timezone
+      from zoneinfo import ZoneInfo
+
+      local = datetime(2026, 1, 5, 9, 0, tzinfo=ZoneInfo("Asia/Kolkata"))
+      print("9:00 in Chennai is", local.astimezone(timezone.utc).strftime("%H:%M"), "UTC")
+      print("one hour from now:", (datetime.now(timezone.utc) + timedelta(hours=1)).tzinfo)
+      ```
+
+      A naive datetime such as `datetime(2026, 1, 5, 9)` doesn't say whose nine o'clock it means. Always pass one with a time zone.
+
+      ## Too late is worse than never
+
+      "Your taxi arrives in 2 minutes" is useless half an hour later. After a long outage, the queue is full of such messages.
+      With `expires`, the worker throws them away:
+
+      ```python-run
+      from celery import Celery
+      from celery.contrib.testing.worker import start_worker
+      from celery.exceptions import TaskRevokedError
+
+      app = Celery("taxi", broker="memory://", backend="cache+memory://")
+
+      @app.task
+      def arriving(minutes):
+          return f"taxi in {minutes} minutes"
+
+      old = arriving.apply_async((2,), expires=-1)                    # already too late when the worker sees it
+      worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL")
+      worker.__enter__()
+      try:
+          old.get(timeout=5)
+      except TaskRevokedError:
+          print("not sent, state:", old.state)
+      ```
+
+      ```warning
+      Don't plan weeks ahead with `eta`. The worker takes such messages early and keeps them **in its memory**. With Redis, a delay longer than the **visibility timeout** (1 hour by default)
+      makes the job run several times. For "in 30 days", store the date in your database, and let a scheduled job look for what's due (module 6).
+      ```
+
+      ```check
+      Q: `countdown=10`, but the job ran after 45 seconds. Why?
+      - countdown is measured in minutes
+      * All workers were busy; the countdown is only the earliest time
+      - The job failed
+      - The broker rounds up
+      > There's no promise about the latest time. `expires` sets that.
+      ```
+    quiz:
+      - q: "add.delay(1, 2) is the same as…"
+        options: ["add.apply_async((1, 2))", "add.apply_async(1, 2)", "add(1, 2)", "add.countdown(1, 2)"]
+        answer: 0
+        explain: "The arguments go in as one tuple."
+      - q: "countdown=30 means…"
+        options: ["Not before 30 seconds from now", "Exactly in 30 seconds", "At most 30 seconds of run time", "30 repetitions"]
+        answer: 0
+        explain: "A busy worker makes it later."
+      - q: "What does expires=600 do?"
+        options: ["The job isn't started after 10 minutes", "The job is stopped after 10 minutes", "The result is deleted after 10 minutes", "The job starts in 10 minutes"]
+        answer: 0
+        explain: "Time limits, in module 3, stop running jobs."
+      - q: "Which job should have an expiry?"
+        options: ["\"Your taxi is arriving\"", "\"Create the yearly invoice\"", "\"Delete my account\"", "\"Charge the customer\""]
+        answer: 0
+        explain: "It's worthless when late."
+      - q: "What is wrong with eta=datetime(2026, 1, 5, 9)?"
+        options: ["It has no time zone", "It's too early in the day", "eta takes only seconds", "It needs a string"]
+        answer: 0
+        explain: "Nine o'clock where?"
+      - q: "An expired job gets the state…"
+        options: ["REVOKED", "SUCCESS", "RETRY", "STARTED"]
+        answer: 0
+        explain: "get() raises TaskRevokedError."
+      - q: "How do you send a reminder in 30 days?"
+        options: ["Store the date and let a daily job find what's due", "countdown=2592000", "time.sleep in the task", "Keep the browser open"]
+        answer: 0
+        explain: "Long delays sit in a worker's memory."
+      - q: "With Redis, an eta beyond the visibility timeout can…"
+        options: ["Make the job run more than once", "Delete the job for sure", "Make it run at once", "Crash the web app"]
+        answer: 0
+        explain: "Redis hands the unconfirmed message out again."
+      - q: "Where does the worker keep jobs that wait for their eta?"
+        options: ["In its memory", "In the web app", "In the result backend", "On the user's device"]
+        answer: 0
+        explain: "They are taken from the queue early."
+      - q: "priority=9…"
+        options: ["Works only if the broker and queue support priorities", "Always runs the job first", "Starts nine workers", "Repeats it nine times"]
+        answer: 0
+        explain: "Separate queues are more reliable."
+
+  - slug: signatures
+    title: "Signatures: a Call in Your Pocket"
+    summary: "Store a call, complete it later, pass it on."
+    minutes: 11
+    content: |
+      # Signatures: a Call in Your Pocket
+
+      `add(2, 3)` runs a function. `add.delay(2, 3)` sends it. `add.s(2, 3)` does neither: it **describes** the call.
+
+      ```python-run
+      from celery import Celery
+      from celery.contrib.testing.worker import start_worker
+
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+
+      @app.task
+      def price(amount, percent):
+          return round(amount * (1 + percent / 100), 2)
+
+      worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL")
+      worker.__enter__()
+
+      call = price.s(100, 18)
+      print("a signature:", call, "| task:", call.task, "| args:", call.args)
+      print("sent now:   ", call.delay().get(timeout=5))
+
+      with_tax = price.s(percent=18)                        # the amount is missing
+      print("completed:  ", with_tax.delay(250).get(timeout=5))
+      ```
+
+      ```definition
+      A **signature** is a task plus arguments and options, stored as data. If arguments are missing, it's a **partial**: those given later are put **in front**.
+      ```
+
+      ```predict-output
+      from celery import Celery
+      app = Celery("demo", broker="memory://")
+
+      @app.task
+      def show(*args):
+          return args
+
+      print(show.s(3).clone(args=(1, 2)).args)
+      --- output
+      (1, 2, 3)
+      --- explain
+      New arguments go before the stored ones. This is how a workflow passes a result to the next step as its first argument.
+      ```
+
+      ## Options travel along
+
+      ```python-run
+      from celery import Celery
+      app = Celery("demo", broker="memory://")
+
+      @app.task
+      def mail(to): ...
+
+      call = mail.s("asha@example.com").set(countdown=60, queue="mail")
+      print(call.options)
+      ```
+
+      ## Immutable signatures
+
+      Sometimes the later arguments aren't wanted. `.si(...)` ignores them:
+
+      ```python-run
+      from celery import Celery
+      app = Celery("demo", broker="memory://")
+
+      @app.task
+      def cleanup(folder): ...
+
+      print(cleanup.s("tmp").clone(args=("extra",)).args)
+      print(cleanup.si("tmp").clone(args=("extra",)).args)
+      ```
+
+      You'll need this when a step doesn't care about the previous step's result.
+
+      ## What it's good for
+
+      - **Callbacks:** `job.apply_async(link=mail.si("boss@example.com"))` sends the mail after a success.
+      - **Error callbacks:** `link_error=…` runs after a failure.
+      - **Workflows:** chains, groups and chords are built from signatures (module 5).
+
+      ```check
+      Q: `total.s(10)` is called later with a result of 5. Which call happens?
+      - total(10, 5)
+      * total(5, 10)
+      - total(15)
+      - total(10)
+      > Later arguments go first.
+      ```
+    quiz:
+      - q: "What does add.s(2, 3) do?"
+        options: ["Describes the call without running it", "Runs it", "Sends it", "Schedules it for 2:03"]
+        answer: 0
+        explain: "It's a signature."
+      - q: "How do you send a signature?"
+        options: ["sig.delay() or sig.apply_async()", "sig.run_worker()", "send(sig, now)", "print(sig)"]
+        answer: 0
+        explain: "It then behaves like the task."
+      - q: "add.s(10), completed with 1, calls…"
+        options: ["add(1, 10)", "add(10, 1)", "add(11)", "add(10)"]
+        answer: 0
+        explain: "New arguments go in front."
+      - q: "What does .si() do differently?"
+        options: ["It ignores arguments added later", "It runs instantly", "It is silent", "It sends SMS"]
+        answer: 0
+        explain: "\"i\" for immutable."
+      - q: "What does .set(queue=\"mail\") do?"
+        options: ["Stores an option in the signature", "Creates a worker", "Runs the task in the web app", "Deletes the queue"]
+        answer: 0
+        explain: "Also countdown, expires and more."
+      - q: "link=mail.s() runs…"
+        options: ["After the task succeeded", "Before the task", "After it failed", "Every hour"]
+        answer: 0
+        explain: "link_error is for failures."
+      - q: "A callback made with .s() receives as its first argument…"
+        options: ["The previous task's result", "The job id", "Nothing", "The queue's name"]
+        answer: 0
+        explain: "Use .si() if you don't want it."
+      - q: "A partial is a signature…"
+        options: ["With some arguments missing", "That failed", "Without a task", "That runs half the task"]
+        answer: 0
+        explain: "They're filled in later."
+      - q: "What are workflows built from?"
+        options: ["Signatures", "Results", "Workers", "Threads"]
+        answer: 0
+        explain: "chain(a.s(), b.s())."
+      - q: "Can a signature be sent as an argument in a message?"
+        options: ["Yes, it's plain data", "No, never", "Only with pickle", "Only without arguments"]
+        answer: 0
+        explain: "That's how callbacks travel."
+
+  - slug: queues-routing
+    title: "Queues and Routing"
+    summary: "Don't let a password email wait behind ten thousand reports."
+    minutes: 12
+    content: |
+      # Queues and Routing
+
+      By default all tasks share one queue, called `celery`. Workers take messages roughly in order:
+
+      ```python-run
+      queue = [("report", 60)] * 5 + [("password email", 1)]       # (task, seconds)
+      clock = 0
+      for task, seconds in queue:
+          clock += seconds
+      print(f"one shared queue: the {task} is done after {clock} s")
+      print("its own queue:    the password email is done after 1 s")
+      ```
+
+      ## Send tasks to their own queue
+
+      ```python-run
+      from celery import Celery
+
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+      app.conf.task_default_queue = "default"
+      app.conf.task_routes = {
+          "mail.*":       {"queue": "urgent"},
+          "reports.year": {"queue": "slow"},
+      }
+
+      @app.task(name="mail.password")
+      def password(user_id): ...
+      @app.task(name="reports.year")
+      def year(y): ...
+      @app.task(name="stats.count")
+      def count(): ...
+
+      password.delay(7); year.delay(2026); count.delay()
+      year.apply_async((2025,), queue="urgent")                       # this one call goes elsewhere
+
+      with app.connection_for_read() as connection:
+          for name in ("urgent", "slow", "default"):
+              print(f"{name:<8}", connection.default_channel.queue_declare(name, passive=True).message_count)
+      ```
+
+      Which wins? The queue in `apply_async` beats `task_routes`, which beats the queue in the `@app.task` decorator.
+
+      ## Workers choose their queues
+
+      ```bash
+      celery -A shop worker -Q urgent -c 4 -n urgent@%h
+      celery -A shop worker -Q slow,default -c 2 -n slow@%h
+      ```
+
+      `-Q` lists the queues, `-c` sets how many tasks run at once, and `-n` gives each worker its own name.
+
+      ```warning
+      A queue that no worker listens to fills up silently. After adding a route, check that some worker has the queue in its `-Q`.
+      ```
+
+      ## How many queues?
+
+      Split by **how long may it wait**, not by feature:
+
+      | Queue | Jobs | Waiting time that's fine |
+      |---|---|---|
+      | `urgent` | password mails, payments | seconds |
+      | `default` | most things | a minute |
+      | `slow` | reports, videos | an hour |
+
+      Three are easy to watch. Thirty aren't.
+
+      ```fill-blank
+      from celery import Celery
+      app = Celery("shop", broker="memory://")
+      app.conf.___ = {"video.*": {"queue": "slow"}}
+      command = "celery -A shop worker ___ slow -c 1"
+      --- answers
+      task_routes
+      -Q
+      --- explain
+      Routes decide where a message goes. `-Q` decides which queues a worker reads. You need both.
+      ```
+
+      ```check
+      Q: You route `video.*` to `slow`. Since then, no video is processed. Why?
+      - Routes need a restart of the broker
+      * No worker listens to `slow`
+      - Videos can't be routed
+      - The queue is full
+      > A worker without `-Q` reads only the default queue (and those defined in `task_queues`).
+      ```
+    quiz:
+      - q: "Why use several queues?"
+        options: ["So that quick jobs don't wait behind slow ones", "To need fewer workers", "To make tasks smaller", "Because one queue holds only 100 jobs"]
+        answer: 0
+        explain: "They're like separate checkouts."
+      - q: "What does task_routes decide?"
+        options: ["Which queue a task's messages go to", "Which worker is started", "How often a task is retried", "The format of the results"]
+        answer: 0
+        explain: "Patterns such as \"mail.*\" are allowed."
+      - q: "Which option makes a worker read the queue \"slow\"?"
+        options: ["-Q slow", "-c slow", "-n slow", "-P slow"]
+        answer: 0
+        explain: "Several are separated by commas."
+      - q: "What does -c 4 mean?"
+        options: ["Up to four tasks at the same time", "Four queues", "Four retries", "Four brokers"]
+        answer: 0
+        explain: "c for concurrency."
+      - q: "apply_async(queue=\"urgent\") and a route to \"slow\". The job goes to…"
+        options: ["urgent", "slow", "both", "default"]
+        answer: 0
+        explain: "The call itself wins."
+      - q: "A new queue keeps growing. The likely cause is…"
+        options: ["No worker reads it", "The tasks are too fast", "Its name is too long", "The results have expired"]
+        answer: 0
+        explain: "Compare the routes with -Q."
+      - q: "What's a good basis for splitting queues?"
+        options: ["How long a job may wait", "The name of the author", "The size of the source file", "The alphabet"]
+        answer: 0
+        explain: "Urgent, normal, slow."
+      - q: "What does -n urgent@%h set?"
+        options: ["The worker's name, with the host name", "The queue", "The number of tasks", "The log level"]
+        answer: 0
+        explain: "Names must be unique per machine."
+      - q: "The default queue is called…"
+        options: ["celery", "default", "main", "tasks"]
+        answer: 0
+        explain: "Change it with task_default_queue."
+      - q: "5 reports of 60 s wait in front of a 1 s mail, with one worker process. The mail is done after…"
+        options: ["301 s", "1 s", "61 s", "5 s"]
+        answer: 0
+        explain: "5 × 60 + 1."
+
+  - slug: running-workers
+    title: "Running Workers"
+    summary: "Processes or threads, how many, and how much each may grab."
+    minutes: 12
+    content: |
+      # Running Workers
+
+      | Pool | Good for | Command |
+      |---|---|---|
+      | `prefork` (default) | calculations: PDFs, images, data | `-P prefork -c 4` |
+      | `threads` | waiting: APIs, mails, databases | `-P threads -c 20` |
+      | `gevent` | very many connections | `-P gevent -c 200` |
+      | `solo` | debugging, one task at a time | `-P solo` |
+
+      **Prefork** starts separate processes, so calculations really run side by side. **Threads** share one process, which is ideal for tasks that mostly wait:
+
+      ```python-run
+      import time
+      from celery import Celery, group
+      from celery.contrib.testing.worker import start_worker
+
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+
+      @app.task
+      def call_api(i):
+          time.sleep(0.5)                       # waiting for an answer
+          return i
+
+      worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=8, loglevel="CRITICAL")
+      worker.__enter__()
+      start = time.perf_counter()
+      print(group(call_api.s(i) for i in range(8)).delay().get(timeout=8))
+      seconds = time.perf_counter() - start
+      print("8 × 0.5 s of waiting took", "less than 3 s" if seconds < 3 else f"{seconds:.1f} s", "with 8 threads")
+      ```
+
+      ## How many at once?
+
+      - Calculations: about one process per CPU core. More only makes them take turns.
+      - Waiting: many threads, limited by what the other side allows.
+
+      > workers needed ≈ jobs per second × seconds per job
+
+      ```predict-output
+      jobs_per_minute = 600
+      seconds_per_job = 1.5
+      print(jobs_per_minute / 60 * seconds_per_job)
+      --- output
+      15.0
+      --- explain
+      10 jobs arrive every second and each occupies a slot for 1.5 s, so 15 are running at any moment. Plan some reserve on top, for example 20.
+      ```
+
+      ## Prefetch: how much a worker grabs
+
+      A worker takes more messages than it can run: by default 4 per process (`worker_prefetch_multiplier`). That saves trips for short tasks. For long ones it's harmful: three jobs wait in the
+      hands of a busy worker, while another worker is idle.
+
+      ```python
+      app.conf.worker_prefetch_multiplier = 1        # for long tasks
+      app.conf.task_acks_late = True                 # module 4 explains this
+      ```
+
+      ## Memory
+
+      Some libraries keep growing in memory. A process can be replaced after a number of tasks:
+
+      ```bash
+      celery -A shop worker -c 4 --max-tasks-per-child=200
+      ```
+
+      ## Stopping
+
+      `Ctrl+C` or a TERM signal starts a **warm shutdown**: no new jobs, running ones may finish. A second one stops hard, and running jobs may be lost. Give your workers time when you deploy.
+
+      ```check
+      Q: A task spends 95% of its time waiting for a payment service. Which worker suits it best?
+      - prefork with 4 processes
+      * threads with 20 or more
+      - solo
+      - Four separate brokers
+      > Waiting needs no CPU, so many can wait at the same time.
+      ```
+    quiz:
+      - q: "Which pool suits heavy calculations?"
+        options: ["prefork", "threads", "solo", "gevent"]
+        answer: 0
+        explain: "Separate processes use several cores."
+      - q: "Which pool suits tasks that wait for other services?"
+        options: ["threads or gevent", "prefork with 1 process", "solo", "none"]
+        answer: 0
+        explain: "Many can wait at once."
+      - q: "20 jobs arrive per second, each taking 0.5 s. You need at least…"
+        options: ["10 slots", "40 slots", "20 slots", "5 slots"]
+        answer: 0
+        explain: "20 × 0.5."
+      - q: "What does prefetch mean?"
+        options: ["A worker takes messages in advance", "A worker loads the code early", "Results are read early", "The broker starts first"]
+        answer: 0
+        explain: "By default 4 per process."
+      - q: "For tasks of 10 minutes, set the prefetch multiplier to…"
+        options: ["1", "4", "100", "0.5"]
+        answer: 0
+        explain: "Otherwise waiting jobs are stuck with a busy worker."
+      - q: "What happens in a warm shutdown?"
+        options: ["Running jobs finish, and no new ones start", "Everything stops at once", "The queue is emptied", "The computer restarts"]
+        answer: 0
+        explain: "A second signal stops hard."
+      - q: "What is --max-tasks-per-child for?"
+        options: ["Replacing processes before their memory grows too large", "Limiting the queue", "Limiting retries", "Speeding up JSON"]
+        answer: 0
+        explain: "A simple cure for leaks."
+      - q: "A 4-core machine calculates images. A good start is…"
+        options: ["-c 4", "-c 400", "-c 1", "-P solo"]
+        answer: 0
+        explain: "About one process per core."
+      - q: "16 processes on 4 cores for pure calculation…"
+        options: ["Aren't faster, since they take turns", "Are four times as fast", "Are forbidden", "Need no memory"]
+        answer: 0
+        explain: "The cores are the limit."
+      - q: "What is the solo pool good for?"
+        options: ["Debugging", "Large sites", "Many API calls", "Video processing in production"]
+        answer: 0
+        explain: "One task at a time, in the main process."
+
+project:
+  title: "Parcel Notifications"
+  summary: "Route urgent messages apart from reports, schedule reminders that expire, and describe the workers."
+  deliverable: "Submit `dispatch.py` with the given files from the editor, or upload the folder as a `.zip`."
+  entrypoint: dispatch.py
+  pass_mark: 70
+  brief: |
+    ## 🚚 The mission
+
+    A courier company sends SMS, emails and monthly reports. Everything shares one queue, so "your parcel arrives in 10 minutes" waits behind a report. Put the calls in order: the right
+    queue, the right time, and no messages that come too late.
+
+    ## The files
+
+    | File | What it's for |
+    |---|---|
+    | `dispatch.py` | **your code** |
+    | `parcels.py` | given: the app and three tasks |
+    | `kit.py` | given: start a worker, or look at the waiting messages |
+
+    The tasks in `parcels.py`: `send_sms(parcel_id, text)` is named `notify.sms`, `send_email(parcel_id, text)` is named `notify.email`, and
+    `monthly_report(month)` is named `reports.monthly`.
+
+    ## What to write
+
+    | Function | Behaviour | Points |
+    |---|---|---|
+    | `configure(app)` | Default queue `default`. `notify.sms` goes to `urgent`, **every** task starting with `reports.` to `reports`. | 25 |
+    | `remind(parcel_id, delivery)` | Queue `send_email(parcel_id, "Your parcel arrives today")` so that it runs **2 hours before** `delivery` and **expires at** `delivery`. `ValueError` if `delivery` has no time zone. Return the job's id. | 25 |
+    | `spread(parcel_ids, text, gap)` | One `send_sms` per parcel. The first may run at once, each further one `gap` seconds later than the one before. Return the list of job ids. | 20 |
+    | `message_for(parcel)` | Return a **signature**, unsent: `send_sms` if `parcel["phone"]` is set, otherwise `send_email`, with the parcel's `id` and the text `Out for delivery`. Arguments added later must be ignored. | 15 |
+    | `worker_command(queues, concurrency, waits)` | The command for a worker of the app in `parcels`: see the example. `waits` is `True` for tasks that mostly wait: use the pool `threads`, otherwise `prefork`. | 15 |
+
+    ## Worked example
+
+    ```python
+    worker_command(["reports"], 2, waits=False)
+    # 'celery -A parcels worker -Q reports -c 2 -P prefork -n reports@%h'
+    worker_command(["urgent", "default"], 20, waits=True)
+    # 'celery -A parcels worker -Q urgent,default -c 20 -P threads -n urgent@%h'
+    ```
+
+    The worker's name comes from its first queue.
+
+    ## 🏁 Grading
+
+    Hidden tests look at the messages that your functions put into the queues. Pass mark **70**, scored out of 100.
+  starter: |
+    """When and where the courier's jobs run. See the brief for the exact behaviour."""
+
+    from datetime import timedelta
+
+    from parcels import app, monthly_report, send_email, send_sms
+
+
+    def configure(app):
+        """Default queue, and the routes for SMS and reports."""
+        raise NotImplementedError
+
+
+    def remind(parcel_id, delivery):
+        """An email 2 hours before the delivery, worthless after it."""
+        raise NotImplementedError
+
+
+    def spread(parcel_ids, text, gap):
+        """One SMS per parcel, `gap` seconds apart."""
+        raise NotImplementedError
+
+
+    def message_for(parcel):
+        """An unsent signature: SMS if there's a phone number, otherwise email."""
+        raise NotImplementedError
+
+
+    def worker_command(queues, concurrency, waits):
+        """The terminal command that starts a worker."""
+        raise NotImplementedError
+
+
+    if __name__ == "__main__":
+        from kit import take_messages
+
+        configure(app)
+        monthly_report.delay("2026-01")
+        spread([1, 2, 3], "On its way", gap=30)
+        for queue in ("urgent", "default", "reports"):
+            print(queue, take_messages(app, queue))
+  starter_files:
+    parcels.py: |
+      """The courier's Celery app and its tasks. Leave this file as it is."""
+
+      from celery import Celery
+
+      app = Celery("parcels", broker="memory://", backend="cache+memory://")
+
+
+      @app.task(name="notify.sms")
+      def send_sms(parcel_id, text):
+          return f"SMS for parcel {parcel_id}: {text}"
+
+
+      @app.task(name="notify.email")
+      def send_email(parcel_id, text):
+          return f"email for parcel {parcel_id}: {text}"
+
+
+      @app.task(name="reports.monthly")
+      def monthly_report(month):
+          return f"report for {month}"
+    kit.py: |
+      """Helpers for trying the project out. Leave this file as it is: the hidden tests use it too.
+
+      run_worker(app)       start a worker inside this program (normally: celery -A tasks worker)
+      take_messages(app)    remove the waiting messages from a queue and return them
+      """
+
+      from celery.contrib.testing.worker import start_worker
+
+      _workers = []
+
+
+      def run_worker(app, queues=("celery",)):
+          app.conf.broker_transport_options = {"polling_interval": 0.02}
+          worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL",
+                                queues=list(queues))
+          worker.__enter__()
+          _workers.append(worker)
+
+
+      def take_messages(app, queue="celery"):
+          found = []
+          with app.connection_for_write() as connection:
+              channel = connection.default_channel
+              channel.queue_declare(queue)
+              while (message := channel.basic_get(queue, no_ack=True)) is not None:
+                  args, kwargs, _ = message.payload
+                  head = message.headers
+                  found.append({"id": head["id"], "task": head["task"], "args": list(args), "kwargs": dict(kwargs),
+                                "eta": head["eta"], "expires": head["expires"], "priority": message.properties.get("priority")})
+          return found
+  criteria:
+    - id: routes
+      title: "configure sends each kind of task to its queue"
+      type: unit
+      category: Routing
+      points: 25
+      tests: |
+        import dispatch
+        import kit
+        import parcels
+        def test_routes():
+            dispatch.configure(parcels.app)
+            parcels.send_sms.delay(1, "a"); parcels.send_email.delay(2, "b"); parcels.monthly_report.delay("2026-01")
+            parcels.app.send_task("reports.yearly", args=[2026])
+            got = {q: [m["task"] for m in kit.take_messages(parcels.app, q)] for q in ("urgent", "default", "reports", "celery")}
+            assert got == {"urgent": ["notify.sms"], "default": ["notify.email"], "reports": ["reports.monthly", "reports.yearly"], "celery": []}, f"got {got}"
+    - id: remind
+      title: "remind runs 2 hours before and expires at the delivery"
+      type: unit
+      category: Timing
+      points: 25
+      tests: |
+        from datetime import datetime, timedelta, timezone
+        import dispatch
+        import kit
+        import parcels
+        import pytest
+        def _all():
+            return [m for q in ("celery", "default", "urgent") for m in kit.take_messages(parcels.app, q)]
+        def test_remind():
+            for zone in (timezone.utc, timezone(timedelta(hours=5, minutes=30))):
+                when = (datetime.now(zone) + timedelta(days=1)).replace(microsecond=0)
+                job = dispatch.remind(17, when)
+                [m] = _all()
+                assert m["id"] == job, "return the job's id"
+                assert m["task"] == "notify.email" and m["args"] == [17, "Your parcel arrives today"], f"got {m['task']} {m['args']}"
+                assert m["eta"] and datetime.fromisoformat(m["eta"]) == when - timedelta(hours=2), f"for a delivery at {when} the eta is {m['eta']}"
+                assert m["expires"] and datetime.fromisoformat(m["expires"]) == when, f"for a delivery at {when} it expires at {m['expires']}"
+        def test_time_zone_needed():
+            with pytest.raises(ValueError):
+                dispatch.remind(17, datetime(2030, 1, 5, 9, 0))
+            assert _all() == [], "nothing should be queued"
+    - id: spread
+      title: "spread leaves a gap between the messages"
+      type: unit
+      category: Timing
+      points: 20
+      tests: |
+        from datetime import datetime, timezone
+        import dispatch
+        import kit
+        import parcels
+        def test_spread():
+            before = datetime.now(timezone.utc)
+            ids = dispatch.spread([5, 6, 7], "On its way", 30)
+            got = {m["id"]: m for q in ("celery", "default", "urgent") for m in kit.take_messages(parcels.app, q)}
+            assert list(ids) == [j for j in ids if j in got] and len(ids) == 3 == len(got), "return the three job ids, in order"
+            for i, (job, parcel) in enumerate(zip(ids, (5, 6, 7))):
+                m = got[job]
+                assert m["task"] == "notify.sms" and m["args"] == [parcel, "On its way"], f"got {m['task']} {m['args']}"
+                wait = (datetime.fromisoformat(m["eta"]) - before).total_seconds() if m["eta"] else 0
+                assert abs(wait - 30 * i) < 5, f"message {i + 1} should wait about {30 * i} s, but waits {wait:.0f} s"
+            assert dispatch.spread([], "x", 30) == []
+    - id: signature
+      title: "message_for returns an immutable signature"
+      type: unit
+      category: Signatures
+      points: 15
+      tests: |
+        import dispatch
+        import kit
+        import parcels
+        def test_signature():
+            a = dispatch.message_for({"id": 3, "phone": "+91 1"})
+            b = dispatch.message_for({"id": 4, "phone": None})
+            c = dispatch.message_for({"id": 5, "phone": ""})
+            assert [s.task for s in (a, b, c)] == ["notify.sms", "notify.email", "notify.email"]
+            assert all(kit.take_messages(parcels.app, q) == [] for q in ("celery", "urgent", "default")), "return the signature without sending it"
+            assert list(a.args) + list(a.kwargs.values()) == [3, "Out for delivery"]
+            assert a.immutable and b.immutable, "arguments added later must be ignored"
+    - id: command
+      title: "worker_command describes a worker"
+      type: unit
+      category: Workers
+      points: 15
+      tests: |
+        import dispatch
+        def test_command():
+            assert dispatch.worker_command(["reports"], 2, waits=False) == "celery -A parcels worker -Q reports -c 2 -P prefork -n reports@%h"
+            assert dispatch.worker_command(["urgent", "default"], 20, waits=True) == "celery -A parcels worker -Q urgent,default -c 20 -P threads -n urgent@%h"

@@ -1,0 +1,815 @@
+slug: workflows
+title: "Workflows"
+subtitle: "One after another, side by side, and all together at the end"
+icon: network
+color: "#ec4899"
+description: >
+  Real jobs have several steps: download, resize fifty photos, then send one message. This module connects tasks
+  into chains, groups and chords, without a task ever waiting for another one. You'll also see what happens to the
+  rest when one step fails.
+outcomes:
+  - "Pass results along a chain"
+  - "Run tasks side by side with a group"
+  - "Collect the results with a chord"
+  - "Handle failures inside a workflow"
+
+sections:
+  - slug: chains
+    title: "Chains: Step by Step"
+    summary: "The result of one task becomes the input of the next."
+    minutes: 11
+    content: |
+      # Chains: Step by Step
+
+      The obvious way is wrong:
+
+      ```python
+      @app.task
+      def publish(video_id):
+          path = download.delay(video_id).get()       # a task that waits for a task
+          small = resize.delay(path).get()
+          notify.delay(small)
+      ```
+
+      `publish` occupies a worker slot and does nothing but wait. With enough of them, no slot is left for `download`, and everything stands still. Describe the order instead, and let the messages do the waiting:
+
+      ```python-run
+      from celery import Celery
+      from celery.contrib.testing.worker import start_worker
+
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+      from celery import chain
+
+      @app.task
+      def download(video_id):   return f"video-{video_id}.mp4"
+      @app.task
+      def resize(path, width):  return path.replace(".mp4", f"-{width}.mp4")
+      @app.task
+      def publish(path):        return f"online: {path}"
+
+      worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL")
+      worker.__enter__()
+      steps = chain(download.s(7), resize.s(640), publish.s())
+      print(steps.delay().get(timeout=9))
+      ```
+
+      Each result goes to the next task as its **first** argument: `resize("video-7.mp4", 640)`. The short form is `download.s(7) | resize.s(640) | publish.s()`.
+
+      ## Steps that don't need the result
+
+      ```python-run
+      from celery import Celery
+      from celery.contrib.testing.worker import start_worker
+
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+
+      @app.task
+      def save(text):          return len(text)
+      @app.task
+      def notify(address):     return f"told {address}"
+
+      worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL")
+      worker.__enter__()
+      job = (save.s("hello") | notify.si("asha@example.com")).delay()      # .si ignores the 5
+      print(job.get(timeout=9))
+      print("step before:", job.parent.get(timeout=9))
+      ```
+
+      `delay()` returns the **last** step's result. The earlier ones are reached through `.parent`.
+
+      ## What should travel?
+
+      Results pass through the backend and the broker. So hand on small things: ids, paths, counts. A chain whose steps pass a 50 MB table to each other is slow; store it and pass the path.
+
+      ```spot-bug
+      steps = chain(
+          load_order.s(1001),
+          make_pdf.s(),
+          send_mail.s("asha@example.com"),
+          log_done.s("mail sent"),
+      )
+      # def log_done(text): ...
+      --- bug 5
+      --- explain
+      `log_done` would get two arguments: the previous result and the text. Use `log_done.si("mail sent")`.
+      ```
+
+      ```check
+      Q: Why shouldn't a task call `.get()` on another task?
+      - Results are always None in tasks
+      * It blocks a worker slot, and in the end all may wait for each other
+      - It's slower than print
+      - The other task is then deleted
+      > A chain needs no waiting worker.
+      ```
+    quiz:
+      - q: "In a chain, the result of a step becomes…"
+        options: ["The first argument of the next step", "The last argument of the next step", "A global variable", "The job's id"]
+        answer: 0
+        explain: "Your own arguments come after it."
+      - q: "chain(a.s(1), b.s(2)) calls b with…"
+        options: ["(result of a, 2)", "(2, result of a)", "(2)", "(1, 2)"]
+        answer: 0
+        explain: "The result goes in front."
+      - q: "Which form ignores the previous result?"
+        options: ["b.si(2)", "b.s(2)", "b.delay(2)", "b(2)"]
+        answer: 0
+        explain: "Immutable."
+      - q: "What does a | b create?"
+        options: ["A chain", "A group", "A choice between two tasks", "A bitwise number"]
+        answer: 0
+        explain: "The pipe is the short form."
+      - q: "chain(...).delay() returns the result of…"
+        options: ["The last step", "The first step", "All steps as a list", "The slowest step"]
+        answer: 0
+        explain: "Use .parent for the step before."
+      - q: "Task A waits with .get() for task B, and there's one worker slot. What happens?"
+        options: ["Neither ever finishes", "B runs first", "A is retried", "Both run faster"]
+        answer: 0
+        explain: "A holds the only slot that B needs."
+      - q: "What's good to pass between steps?"
+        options: ["A file path or an id", "A 50 MB table", "A database connection", "An open file"]
+        answer: 0
+        explain: "Results travel through broker and backend."
+      - q: "The second of three steps fails. The third…"
+        options: ["Doesn't run", "Runs with None", "Runs first", "Runs twice"]
+        answer: 0
+        explain: "The chain stops there."
+      - q: "Who starts the second step?"
+        options: ["The worker, after the first step succeeded", "The web app, which waits", "The user", "Beat"]
+        answer: 0
+        explain: "The rest of the chain travels in the message."
+      - q: "Where do the steps of a chain run?"
+        options: ["On any free worker", "All on the same worker, always", "In the web process", "In the broker"]
+        answer: 0
+        explain: "So don't rely on local files unless the workers share a disk."
+
+  - slug: groups-chords
+    title: "Groups and Chords"
+    summary: "Fifty photos at the same time, one message when all are done."
+    minutes: 12
+    content: |
+      # Groups and Chords
+
+      ```python-run
+      from celery import Celery
+      from celery.contrib.testing.worker import start_worker
+
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+      from celery import group
+
+      @app.task
+      def thumbnail(photo): return f"{photo}-small"
+
+      worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL")
+      worker.__enter__()
+      job = group(thumbnail.s(p) for p in ["cat", "dog", "owl"]).delay()
+      print(job.get(timeout=9))
+      print("finished:", job.completed_count(), "of", len(job.results))
+      ```
+
+      A **group** sends its tasks at once. The results come back in the order of the group, whichever finished first.
+
+      ## Then do something with all of them
+
+      ```definition
+      A **chord** is a group plus a **callback**, which runs once when all tasks of the group have succeeded. It gets the list of results.
+      ```
+
+      ```python-run
+      from celery import Celery
+      from celery.contrib.testing.worker import start_worker
+
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+      from celery import chord
+
+      @app.task
+      def count_rows(file): return {"jan": 120, "feb": 95, "mar": 143}[file]
+      @app.task
+      def total(counts, year): return f"{year}: {sum(counts)} rows in {len(counts)} files"
+
+      worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL")
+      worker.__enter__()
+      print(chord([count_rows.s(f) for f in ("jan", "feb", "mar")], total.s(2026)).delay().get(timeout=9))
+      ```
+
+      This pattern is also called **map and reduce**, or fan-out and fan-in. In a chain, a group followed by a task becomes a chord by itself:
+
+      ```python-run
+      from celery import Celery
+      from celery.contrib.testing.worker import start_worker
+
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+      from celery import group
+
+      @app.task
+      def find_files(): return "3 files"
+      @app.task
+      def convert(n): return n * 10
+      @app.task
+      def merge(parts): return sum(parts)
+      @app.task
+      def report(value): return f"total {value}"
+
+      worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL")
+      worker.__enter__()
+      flow = find_files.si() | group(convert.si(n) for n in (1, 2, 3)) | merge.s() | report.s()
+      print(flow.delay().get(timeout=9))
+      ```
+
+      ```warning
+      Chords need a **result backend**, since something has to count the finished parts. Tasks inside the group mustn't use `ignore_result=True`.
+      ```
+
+      ```predict-output
+      results = [0, 1, 4, 9]          # what the group's tasks returned
+
+      def callback(parts, label):
+          return f"{label}={max(parts)}"
+
+      print(callback(results, "max"))
+      --- output
+      max=9
+      --- explain
+      The callback of a chord gets the list first, then its own arguments: `callback.s("max")`.
+      ```
+
+      ```check
+      Q: 200 files are converted, and one mail should go out at the end. What do you need?
+      - 200 chains
+      * A chord: a group of 200, and the mail as callback
+      - A group and `time.sleep`
+      - A task that waits for 200 results
+      > The callback runs once, after the last part.
+      ```
+    quiz:
+      - q: "What does a group do?"
+        options: ["Sends several tasks to run side by side", "Runs tasks one after another", "Merges queues", "Retries a task"]
+        answer: 0
+        explain: "How many run at once depends on the workers."
+      - q: "In which order are a group's results?"
+        options: ["In the order of the group", "In the order of finishing", "Random", "Sorted by size"]
+        answer: 0
+        explain: "Results stay with their positions."
+      - q: "A chord is…"
+        options: ["A group plus a callback for all results", "Two chains", "A group without results", "A failed group"]
+        answer: 0
+        explain: "Fan-out, then fan-in."
+      - q: "The callback total.s(2026) receives…"
+        options: ["(list of results, 2026)", "(2026, list of results)", "each result separately", "only 2026"]
+        answer: 0
+        explain: "The list goes first."
+      - q: "What does a chord need?"
+        options: ["A result backend", "Exactly two workers", "A schedule", "Redis as the broker"]
+        answer: 0
+        explain: "It counts the finished parts."
+      - q: "group(...) | merge.s() is…"
+        options: ["A chord", "A syntax error", "Two separate jobs", "A retry"]
+        answer: 0
+        explain: "Celery turns it into one."
+      - q: "One part of a chord fails. The callback…"
+        options: ["Doesn't run", "Runs with the other results", "Runs with None", "Runs twice"]
+        answer: 0
+        explain: "Next lesson: handling that."
+      - q: "100 tasks of 1 s in a group, with 10 slots, take about…"
+        options: ["10 s", "1 s", "100 s", "1000 s"]
+        answer: 0
+        explain: "100 / 10 rounds."
+      - q: "completed_count() tells you…"
+        options: ["How many parts have succeeded so far", "How many workers there are", "The total time", "The number of retries"]
+        answer: 0
+        explain: "Good for a progress bar."
+      - q: "Tasks inside a chord should not…"
+        options: ["Set ignore_result=True", "Return numbers", "Have arguments", "Be fast"]
+        answer: 0
+        explain: "The chord needs their results."
+
+  - slug: workflow-errors
+    title: "When a Step Fails"
+    summary: "The rest doesn't run. Who tells the user?"
+    minutes: 11
+    content: |
+      # When a Step Fails
+
+      ```python-run
+      from celery import Celery
+      from celery.contrib.testing.worker import start_worker
+
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+      from celery import chord
+      import time
+      log = []
+
+      @app.task
+      def convert(page):
+          if page == 2:
+              raise ValueError("page 2 is damaged")
+          return page
+      @app.task
+      def bind(pages): log.append("book bound")
+      @app.task
+      def sorry(book): log.append(f"{book}: something went wrong")
+
+      worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL")
+      worker.__enter__()
+      flow = chord([convert.s(n) for n in (1, 2, 3)], bind.s()).on_error(sorry.si("Atlas"))
+      job = flow.delay()
+      print(repr(job.get(timeout=9, propagate=False)))
+      time.sleep(1.5)
+      print(log)
+      ```
+
+      The callback `bind` didn't run. `on_error` attached `sorry`, which ran **once** for the whole workflow.
+
+      ## What about the other parts?
+
+      Pages 1 and 3 were converted anyway: a failure doesn't stop the group. Their results may be lying around as files. Remove them in the error task, or make the workflow repeatable, so that a second run overwrites them.
+
+      ## Is one failure really the end?
+
+      Often 49 of 50 photos are better than nothing. Then the part mustn't raise. It returns the problem as a result:
+
+      ```python-run
+      def convert(page):
+          if page == 2:
+              return {"page": page, "ok": False, "error": "damaged"}
+          return {"page": page, "ok": True}
+
+      def bind(results):
+          good = [r["page"] for r in results if r["ok"]]
+          bad = [f"page {r['page']}: {r['error']}" for r in results if not r["ok"]]
+          return f"bound {len(good)} pages, skipped {bad}"
+
+      print(bind([convert(n) for n in (1, 2, 3)]))
+      ```
+
+      Decide per workflow: *all or nothing* (an invoice run), or *as much as possible* (a photo import).
+
+      ## Retries inside a workflow
+
+      They work as usual. The next step simply starts later. Only a job that has **finally** failed breaks the workflow.
+
+      ```fill-blank
+      from celery import chain
+      flow = chain(fetch.s(1), parse.s(), store.s())
+      flow = flow.___(alert.___("import failed"))
+      --- answers
+      on_error
+      si
+      --- explain
+      `on_error` attaches a task for failures. `.si` keeps extra arguments away from `alert`, which only wants its text.
+      ```
+
+      ```check
+      Q: One of 50 parts of a chord fails after all its retries. What has happened to the other 49?
+      - They were cancelled
+      * They ran normally, but the callback doesn't
+      - They were rolled back
+      - They are repeated
+      > A workflow isn't a transaction.
+      ```
+    quiz:
+      - q: "What does .on_error(task) do for a workflow?"
+        options: ["Runs the task if a step fails", "Ignores errors", "Retries every step", "Stops the worker"]
+        answer: 0
+        explain: "Good for telling the user."
+      - q: "A part of a chord fails for good. The callback…"
+        options: ["Doesn't run", "Gets None for that part", "Runs early", "Is retried"]
+        answer: 0
+        explain: "The job ends with a ChordError."
+      - q: "Does a failed part stop the other parts of the group?"
+        options: ["No", "Yes, at once", "Only with Redis", "Only the later ones"]
+        answer: 0
+        explain: "They were sent already."
+      - q: "You'd rather have 49 of 50 photos. The part should…"
+        options: ["Return the problem as a result", "Raise an error", "Sleep", "Call .get()"]
+        answer: 0
+        explain: "The callback then sorts good from bad."
+      - q: "A step is retried twice and then succeeds. The workflow…"
+        options: ["Continues normally", "Has failed", "Starts again", "Skips the step"]
+        answer: 0
+        explain: "Only a final failure breaks it."
+      - q: "A workflow is…"
+        options: ["Not a transaction: finished steps stay done", "A transaction with rollback", "Always all or nothing", "A single task"]
+        answer: 0
+        explain: "Clean up yourself."
+      - q: "Why alert.si(\"text\") in on_error?"
+        options: ["alert wants only its own argument", "It's faster", "It's required for strings", "It hides the error"]
+        answer: 0
+        explain: "Extra arguments are ignored."
+      - q: "What helps against leftovers of a failed run?"
+        options: ["Steps that overwrite their files when repeated", "More workers", "Longer names", "Fewer logs"]
+        answer: 0
+        explain: "Idempotent steps again."
+      - q: "\"All or nothing\" fits…"
+        options: ["An invoice run that must be complete", "A photo import", "A weather map with missing stations", "A search index"]
+        answer: 0
+        explain: "There, a missing part matters."
+      - q: "In a chain a | b | c, step b fails. Which ran?"
+        options: ["a and b", "Only a", "a, b and c", "None"]
+        answer: 0
+        explain: "c never starts."
+
+  - slug: big-batches
+    title: "Big Batches"
+    summary: "A million rows: not one job, and not a million either."
+    minutes: 11
+    content: |
+      # Big Batches
+
+      A job per row means a million messages, each with overhead for sending, receiving and storing a result. One single job is slow and hard to repeat. The answer is in between:
+
+      ```python-run
+      overhead, work, slots = 0.005, 0.001, 8              # seconds per job, seconds per row, tasks at once
+      rows = 1_000_000
+      for size in (1, 100, 10_000, 1_000_000):
+          jobs = rows // size
+          seconds = max(1, jobs / slots) * (overhead + size * work)
+          print(f"{size:>9} rows per job: {jobs:>9} jobs, {seconds:>6.0f} s in total, {size * work:>7.1f} s per job")
+      ```
+
+      From 100 rows on, the overhead hardly matters. With 10,000 per job, each takes 10 seconds: easy to repeat, and it stays within any time limit.
+
+      > Rule of thumb: a job should take between a few seconds and a few minutes.
+
+      ## Send ranges, not rows
+
+      ```python-run
+      from celery import Celery
+      from celery.contrib.testing.worker import start_worker
+
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+      from celery import chord
+
+      ORDERS = {i: i % 7 for i in range(1, 1001)}                       # pretend: a table with ids 1 to 1000
+
+      @app.task
+      def add_up(first, last):
+          return sum(v for i, v in ORDERS.items() if first <= i <= last)
+      @app.task
+      def total(parts):
+          return {"parts": len(parts), "total": sum(parts)}
+
+      worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL")
+      worker.__enter__()
+      size = 250
+      ranges = [(start, min(start + size - 1, 1000)) for start in range(1, 1001, size)]
+      print(ranges)
+      print(chord([add_up.s(a, b) for a, b in ranges], total.s()).delay().get(timeout=9))
+      ```
+
+      Celery can also cut lists itself: `task.chunks(items, 100)`. Ranges have the advantage that the messages stay tiny.
+
+      ## Be a good neighbour
+
+      - Send large batches to their own queue, so that they don't block daily business.
+      - Limit the speed if another service is involved: `@app.task(rate_limit="100/m")`. The limit counts **per worker**, not in total.
+      - Don't create all jobs at once if there are hundreds of thousands. Let one task create the next thousand.
+
+      ```predict-output
+      import math
+      rows, size = 10_050, 500
+      print(math.ceil(rows / size))
+      print(rows - (math.ceil(rows / size) - 1) * size)
+      --- output
+      21
+      50
+      --- explain
+      20 full jobs and one with the remaining 50 rows. Forgetting the last, shorter one is a classic mistake.
+      ```
+
+      ```check
+      Q: `rate_limit="60/m"` and three workers. How many jobs run per minute at most?
+      - 60
+      * 180
+      - 20
+      - Unlimited
+      > The limit applies to each worker.
+      ```
+    quiz:
+      - q: "What's the problem with one job per row?"
+        options: ["The overhead is larger than the work", "Rows can't be sent", "It needs a million workers", "Results get mixed up"]
+        answer: 0
+        explain: "Batches solve that."
+      - q: "What's the problem with one job for a million rows?"
+        options: ["A crash near the end loses everything", "It needs no worker", "It's too fast", "Celery refuses it"]
+        answer: 0
+        explain: "And nothing runs in parallel."
+      - q: "A good length for a job is…"
+        options: ["A few seconds to a few minutes", "Under a millisecond", "Several hours", "Exactly one hour"]
+        answer: 0
+        explain: "Easy to repeat, little overhead."
+      - q: "What should the messages of a batch contain?"
+        options: ["The first and last id", "All rows", "The database file", "The worker's name"]
+        answer: 0
+        explain: "They stay tiny."
+      - q: "1,000 rows in ranges of 300 give…"
+        options: ["4 jobs", "3 jobs", "300 jobs", "5 jobs"]
+        answer: 0
+        explain: "The last has 100 rows."
+      - q: "rate_limit=\"10/s\" with 2 workers allows…"
+        options: ["20 per second", "10 per second", "5 per second", "12 per second"]
+        answer: 0
+        explain: "It counts per worker."
+      - q: "Why give large batches their own queue?"
+        options: ["So that they don't hold up urgent jobs", "They run faster there", "Queues are limited to one task type", "To avoid the broker"]
+        answer: 0
+        explain: "See module 2."
+      - q: "How do you add up the partial results?"
+        options: ["With a chord's callback", "With .get() inside each part", "With a global variable", "By hand"]
+        answer: 0
+        explain: "The callback gets the list."
+      - q: "task.chunks(items, 100)…"
+        options: ["Puts 100 calls into each job", "Runs 100 workers", "Limits the task to 100 s", "Deletes 100 items"]
+        answer: 0
+        explain: "A built-in way to make batches."
+      - q: "500,000 jobs are needed. It's best to…"
+        options: ["Create them in portions", "Create all in one web request", "Raise the retries", "Turn off the result backend and hope"]
+        answer: 0
+        explain: "A task can create the next portion."
+
+project:
+  title: "Book Statistics"
+  summary: "Count the words of every chapter side by side, merge the results, save a report, and tell the reader how it went."
+  deliverable: "Submit `books.py` with the given files from the editor, or upload the folder as a `.zip`."
+  entrypoint: books.py
+  pass_mark: 70
+  brief: |
+    ## 📚 The mission
+
+    A publisher wants statistics for each book. Long books take minutes, so the chapters are counted side by side, and then put together. If a chapter is damaged, there must be no
+    report, but one message about the failure.
+
+    ## The files
+
+    | File | What it's for |
+    |---|---|
+    | `books.py` | **your code** |
+    | `library.py` | given: the books, the reports and the message service |
+    | `kit.py` | given: start a worker, or look at the waiting messages |
+
+    | In `library.py` | |
+    |---|---|
+    | `title(book_id)` | the title, or `LookupError` |
+    | `chapter_count(book_id)` | how many chapters there are, or `LookupError` |
+    | `read(book_id, number)` | a chapter's text. Numbers start at 0. `ValueError` if it's damaged |
+    | `save_report(book_id, report)`, `notify(text)` | store a report, send a message |
+
+    ## What to write
+
+    | Item | Behaviour | Points |
+    |---|---|---|
+    | task `count_words(book_id, number)` | Reads one chapter and returns a dictionary: word → how often. Words are in lower case and consist of the letters a–z and the apostrophe. | 20 |
+    | task `merge(counts, book_id)` | Gets the list of those dictionaries. Returns `{"book": <id>, "words": <all words>, "top": [[word, n], …]}` with the **3** most frequent words. Equal counts are ordered alphabetically. | 20 |
+    | `statistics(book_id)` | A plain function. Returns the whole workflow as a **signature, unsent**: count all chapters side by side → `merge` → save the report → send `Report for <title> is ready`. | 35 |
+    | … errors | If any chapter fails, no report is saved, and exactly **one** message is sent: `Report for <title> failed`. | 15 |
+    | … checks | `LookupError` for an unknown book, `ValueError` for a book without chapters. | 10 |
+
+    You need two or three more small tasks, for example for saving and for sending messages. Their names are up to you.
+
+    ## Worked example
+
+    ```python
+    library.add_book("b1", "Tiny", ["The cat. The dog!", "the owl's nest"])
+    run_worker(app)
+    statistics("b1").delay()
+    # a moment later:
+    library.report("b1")     # {"book": "b1", "words": 7, "top": [["the", 3], ["cat", 1], ["dog", 1]]}
+    library.messages()       # ["Report for Tiny is ready"]
+    ```
+
+    No task may wait for another one with `.get()`.
+
+    ## 🏁 Grading
+
+    Hidden tests run your workflow on a real worker with healthy and damaged books. Pass mark **70**, scored out of 100.
+  starter: |
+    """Word statistics for books, as a workflow. See the brief for the exact behaviour."""
+
+    from celery import Celery
+
+    import library
+
+    app = Celery("books", broker="memory://", backend="cache+memory://")
+
+
+    @app.task
+    def count_words(book_id, number):
+        """Word -> how often, for one chapter."""
+        raise NotImplementedError
+
+
+    @app.task
+    def merge(counts, book_id):
+        """Put the chapters together: all words, and the top 3."""
+        raise NotImplementedError
+
+
+    # TODO: small tasks for saving the report and sending messages
+
+
+    def statistics(book_id):
+        """The whole workflow as a signature. Don't send it here."""
+        raise NotImplementedError
+
+
+    if __name__ == "__main__":
+        import time
+
+        from kit import run_worker
+
+        library.add_book("b1", "Tiny", ["The cat. The dog!", "the owl's nest"])
+        run_worker(app)
+        statistics("b1").delay()
+        time.sleep(2)
+        print(library.report("b1"), library.messages())
+  starter_files:
+    library.py: |
+      """The publisher's books, reports and messages. Leave this file as it is."""
+
+      _books, _reports, _messages, _reads = {}, {}, [], []
+
+
+      def add_book(book_id, title, chapters):
+          """A chapter that is None counts as damaged."""
+          _books[book_id] = (title, list(chapters))
+
+
+      def _book(book_id):
+          if book_id not in _books:
+              raise LookupError(f"no book {book_id}")
+          return _books[book_id]
+
+
+      def title(book_id):
+          return _book(book_id)[0]
+
+
+      def chapter_count(book_id):
+          return len(_book(book_id)[1])
+
+
+      def read(book_id, number):
+          _reads.append((book_id, number))
+          text = _book(book_id)[1][number]
+          if text is None:
+              raise ValueError(f"chapter {number} of {book_id} is damaged")
+          return text
+
+
+      def save_report(book_id, report):
+          _reports[book_id] = report
+
+
+      def report(book_id):
+          return _reports.get(book_id)
+
+
+      def notify(text):
+          _messages.append(text)
+
+
+      def messages():
+          return list(_messages)
+
+
+      def reads():
+          return list(_reads)
+
+
+      def reset():
+          for store in (_books, _reports, _messages, _reads):
+              store.clear()
+    kit.py: |
+      """Helpers for trying the project out. Leave this file as it is: the hidden tests use it too.
+
+      run_worker(app)       start a worker inside this program (normally: celery -A tasks worker)
+      take_messages(app)    remove the waiting messages from a queue and return them
+      """
+
+      from celery.contrib.testing.worker import start_worker
+
+      _workers = []
+
+
+      def run_worker(app, queues=("celery",)):
+          app.conf.broker_transport_options = {"polling_interval": 0.02}
+          worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL",
+                                queues=list(queues))
+          worker.__enter__()
+          _workers.append(worker)
+
+
+      def take_messages(app, queue="celery"):
+          found = []
+          with app.connection_for_write() as connection:
+              channel = connection.default_channel
+              channel.queue_declare(queue)
+              while (message := channel.basic_get(queue, no_ack=True)) is not None:
+                  args, kwargs, _ = message.payload
+                  head = message.headers
+                  found.append({"id": head["id"], "task": head["task"], "args": list(args), "kwargs": dict(kwargs),
+                                "eta": head["eta"], "expires": head["expires"], "priority": message.properties.get("priority")})
+          return found
+  criteria:
+    - id: count
+      title: "count_words counts one chapter"
+      type: unit
+      category: Tasks
+      points: 20
+      tests: |
+        import books
+        import library
+        def test_count():
+            library.reset()
+            library.add_book("b1", "Tiny", ["The cat. The dog!", "the owl's nest: 2 eggs, THE end"])
+            assert books.count_words("b1", 0) == {"the": 2, "cat": 1, "dog": 1}
+            assert books.count_words("b1", 1) == {"the": 2, "owl's": 1, "nest": 1, "eggs": 1, "end": 1}
+            assert hasattr(books.count_words, "delay"), "count_words should be a task"
+    - id: merge
+      title: "merge adds up and finds the top 3"
+      type: unit
+      category: Tasks
+      points: 20
+      tests: |
+        import json
+        import books
+        def test_merge():
+            got = books.merge([{"the": 2, "cat": 1}, {"zoo": 3, "the": 2, "ant": 1}, {"cat": 2}], "b7")
+            assert json.loads(json.dumps(got)) == {"book": "b7", "words": 11, "top": [["the", 4], ["cat", 3], ["zoo", 3]]}, f"got {got}"
+            got = books.merge([{"b": 1}, {"a": 1}], "b8")
+            assert json.loads(json.dumps(got)) == {"book": "b8", "words": 2, "top": [["a", 1], ["b", 1]]}, f"got {got}"
+    - id: flow
+      title: "statistics counts side by side, saves and tells"
+      type: unit
+      category: Workflow
+      points: 35
+      tests: |
+        import time
+        import books
+        import kit
+        import library
+        def _wait(n):
+            for _ in range(120):
+                if len(library.messages()) >= n:
+                    break
+                time.sleep(0.1)
+            return library.messages()
+        def test_flow():
+            library.reset()
+            library.add_book("b1", "Tiny", ["The cat. The dog!", "the owl's nest"])
+            library.add_book("b2", "Single", ["one two two"])
+            library.add_book("b3", "Long", [f"word{'a' * i} and and" for i in range(12)])
+            flow = books.statistics("b1")
+            assert library.reads() == [] and kit.take_messages(books.app) == [], "statistics should only describe the workflow"
+            flow.delay()
+            first = kit.take_messages(books.app)
+            assert len(first) == 2, f"both chapters should wait in the queue side by side, found {[m['task'] for m in first]}"
+            kit.run_worker(books.app)
+            books.statistics("b1").delay()
+            assert _wait(1) == ["Report for Tiny is ready"]
+            assert library.report("b1") == {"book": "b1", "words": 7, "top": [["the", 3], ["cat", 1], ["dog", 1]]}, f"got {library.report('b1')}"
+            books.statistics("b2").delay()
+            assert _wait(2)[1:] == ["Report for Single is ready"], "a book with one chapter should work too"
+            assert library.report("b2")["top"] == [["two", 2], ["one", 1]]
+            books.statistics("b3").delay()
+            assert _wait(3)[2:] == ["Report for Long is ready"]
+            assert library.report("b3")["words"] == 36 and library.report("b3")["top"][0] == ["and", 24]
+    - id: errors
+      title: "A damaged chapter gives one message and no report"
+      type: unit
+      category: Errors
+      points: 15
+      tests: |
+        import time
+        import books
+        import kit
+        import library
+        def test_damaged():
+            library.reset()
+            library.add_book("b1", "Broken", ["fine text", None, "more text", None])
+            kit.run_worker(books.app)
+            books.statistics("b1").delay()
+            for _ in range(100):
+                if library.messages():
+                    break
+                time.sleep(0.1)
+            time.sleep(1)
+            assert library.messages() == ["Report for Broken failed"], f"the messages were {library.messages()}"
+            assert library.report("b1") is None
+    - id: checks
+      title: "Unknown and empty books are refused"
+      type: unit
+      category: Errors
+      points: 10
+      tests: |
+        import books
+        import library
+        import pytest
+        def test_checks():
+            library.reset()
+            library.add_book("b0", "Empty", [])
+            with pytest.raises(LookupError):
+                books.statistics("nope")
+            with pytest.raises(ValueError):
+                books.statistics("b0")

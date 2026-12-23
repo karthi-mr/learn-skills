@@ -1,0 +1,802 @@
+slug: first-job
+title: "Your First Background Job"
+subtitle: "Answer the user now, do the slow part later"
+icon: zap
+color: "#84cc16"
+description: >
+  A web page should answer in a fraction of a second, but an invoice, an email or a video takes longer. This
+  module shows how a queue separates the two. You'll write Celery tasks, start a worker, look at the message that
+  travels between them, and find out what became of a job.
+outcomes:
+  - "Decide which work belongs in the background"
+  - "Define tasks and run them with a worker"
+  - "Pass arguments that survive the trip through a queue"
+  - "Read a job's state and result without misreading PENDING"
+
+sections:
+  - slug: why-background
+    title: "Why Background Jobs?"
+    summary: "What happens to the user while your code is waiting."
+    minutes: 11
+    content: |
+      # Why Background Jobs?
+
+      A customer clicks **Order**. The shop saves the order (20 ms), makes a PDF invoice (3 s) and sends an email (2 s). If all of it
+      happens inside the request, the customer stares at a spinner for five seconds. And if the mail server is down, the whole order fails,
+      though only the email had a problem.
+
+      ```python-run
+      import time
+
+      def save_order():   time.sleep(0.02)
+      def make_invoice(): time.sleep(0.3)      # pretend: 3 s in real life
+      def send_email():   time.sleep(0.2)
+
+      start = time.perf_counter()
+      save_order(); make_invoice(); send_email()
+      print(f"everything in the request: {time.perf_counter() - start:.2f} s")
+
+      queue = []
+      start = time.perf_counter()
+      save_order()
+      queue.append(("make_invoice", 1001))
+      queue.append(("send_email", 1001))
+      print(f"save, and write two notes: {time.perf_counter() - start:.2f} s   waiting: {queue}")
+      ```
+
+      The second version only writes down **what has to be done**. Somebody else does it.
+
+      ## Who's involved
+
+      ```definition
+      The **producer** (your web app) puts messages into a queue. The **broker**, such as Redis or RabbitMQ, stores the queue. The **worker**
+      is a separate program that takes messages out and runs the matching function, called a **task**. The **result backend** stores
+      what came out, if you want to know.
+      ```
+
+      Celery provides the producer and worker parts. You bring the broker.
+
+      ## What belongs in the background?
+
+      | Move it | Keep it in the request |
+      |---|---|
+      | emails, SMS, webhooks | checking a password |
+      | PDFs, images, videos | saving the order |
+      | calls to slow or unreliable services | what the next page has to show |
+      | imports, exports, nightly reports | anything under about 100 ms |
+
+      Ask: *does the user need the result to continue?* If not, it can wait.
+
+      ## What it costs
+
+      - More to run: a broker and at least one worker.
+      - The work finishes **later**, so the page has to say "we're preparing your invoice".
+      - Jobs can fail when nobody is watching. Most of this course is about that.
+
+      ```tip
+      Python threads or FastAPI's `BackgroundTasks` are enough for small extras. But they die with the web process: after a restart, their jobs
+      are gone. A broker keeps them.
+      ```
+
+      ```check
+      Q: The email service is down for ten minutes. What happens to orders, if emails are sent by a worker?
+      - Orders fail for ten minutes
+      * Orders go through, and the emails are sent later
+      - Emails are lost
+      - The broker sends the emails itself
+      > The order only needs the queue. The worker can retry until the service is back.
+      ```
+    quiz:
+      - q: "What does a worker do?"
+        options: ["Takes messages from the queue and runs the matching task", "Stores the queue", "Shows web pages", "Writes the tasks"]
+        answer: 0
+        explain: "It's a separate program, often on another machine."
+      - q: "What does the broker do?"
+        options: ["Stores messages until a worker takes them", "Runs the tasks", "Checks passwords", "Sends the emails"]
+        answer: 0
+        explain: "Redis and RabbitMQ are the usual choices."
+      - q: "Which work should stay in the request?"
+        options: ["Checking the password at sign-in", "Making a PDF invoice", "Sending a welcome email", "Resizing a photo"]
+        answer: 0
+        explain: "The user can't continue without the answer."
+      - q: "What's the main gain for the user?"
+        options: ["A quick answer", "Fewer emails", "A smaller page", "A cheaper order"]
+        answer: 0
+        explain: "The slow part happens afterwards."
+      - q: "The producer is…"
+        options: ["The program that puts jobs into the queue", "The program that runs them", "The database", "The user's browser"]
+        answer: 0
+        explain: "Usually the web application."
+      - q: "Why not simply use a thread in the web process?"
+        options: ["Its work is lost when the process restarts", "Threads can't send emails", "Threads are forbidden in Python", "It makes the page slower"]
+        answer: 0
+        explain: "A broker keeps the job."
+      - q: "What does a result backend store?"
+        options: ["States and return values of tasks", "The waiting messages", "The source code", "The users"]
+        answer: 0
+        explain: "It's optional."
+      - q: "A job takes 5 ms and the page needs its result. You should…"
+        options: ["Do it in the request", "Put it in a queue", "Schedule it nightly", "Start a second broker"]
+        answer: 0
+        explain: "The queue would only add delay."
+      - q: "What's a cost of background jobs?"
+        options: ["There are more parts to run and watch", "Pages get slower", "Python gets slower", "The database is no longer needed"]
+        answer: 0
+        explain: "A broker and workers need care too."
+      - q: "The page after an order with a background invoice should say…"
+        options: ["\"Your invoice is being prepared\"", "\"Your invoice is attached\", straight away", "Nothing at all", "\"Error\""]
+        answer: 0
+        explain: "The job isn't finished yet."
+
+  - slug: first-task
+    title: "A Task and a Worker"
+    summary: "Ten lines that move a function into another process."
+    minutes: 12
+    content: |
+      # A Task and a Worker
+
+      ```python-run
+      from celery import Celery
+      from celery.contrib.testing.worker import start_worker
+
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+
+      @app.task
+      def add(a, b):
+          return a + b
+
+      worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL")
+      worker.__enter__()                       # the worker now runs in the background
+
+      job = add.delay(2, 3)                    # put a message into the queue
+      print("job id:", type(job.id).__name__, "with", len(job.id), "characters")
+      print("result:", job.get(timeout=5))     # wait for the answer
+      ```
+
+      Three steps:
+
+      1. **`Celery(...)`** creates the app and names the broker and the result backend.
+      2. **`@app.task`** registers a function as a task. You can still call `add(2, 3)` normally. It then runs right here.
+      3. **`.delay(...)`** doesn't run it. It sends a message, and returns an `AsyncResult`, a kind of receipt.
+
+      ## About the worker on this page
+
+      In a real project the worker runs in its own terminal, and there's a real broker:
+
+      ```bash
+      celery -A shop worker --loglevel=info
+      ```
+
+      ```python
+      app = Celery("shop", broker="redis://localhost:6379/0", backend="redis://localhost:6379/1")
+      ```
+
+      On these pages the broker is the program's memory, and `start_worker` runs the worker in a thread. Everything else is real Celery. The two worker lines are the same in every
+      example, so you can skip over them.
+
+      ## Without a worker, nothing happens
+
+      ```python-run
+      from celery import Celery
+
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+
+      @app.task
+      def send_email(to):
+          print("sending to", to)
+
+      job = send_email.delay("asha@example.com")
+      print("state:", job.state)
+      with app.connection_for_read() as connection:
+          print("messages waiting:", connection.default_channel.queue_declare("celery", passive=True).message_count)
+      ```
+
+      No error and no email: the message simply waits. "My task doesn't run" often means that no worker is running, or that it's listening to another queue.
+
+      ## Names
+
+      A task is found by its **name**, normally module and function: `shop.add`. Web app and worker must import the same code. If the worker doesn't
+      know the name, it reports `Received unregistered task`. An explicit name survives moving the function to another file:
+
+      ```predict-output
+      from celery import Celery
+      app = Celery("shop", broker="memory://")
+
+      @app.task(name="mail.welcome")
+      def send_welcome(user_id):
+          return f"hello {user_id}"
+
+      print(send_welcome.name)
+      print(send_welcome(7))
+      --- output
+      mail.welcome
+      hello 7
+      --- explain
+      The name identifies the task in messages. Calling the function directly runs it at once, without a queue.
+      ```
+
+      ```warning
+      After changing a task's code, **restart the worker**. It loaded the old version when it started and doesn't notice changes.
+      ```
+
+      ```check
+      Q: What does `send_email.delay("asha@example.com")` do?
+      - Sends the email after a pause
+      * Puts a message into the queue and returns immediately
+      - Runs the function in this process
+      - Starts a worker
+      > The work begins when a worker takes the message.
+      ```
+    quiz:
+      - q: "What does @app.task do?"
+        options: ["Registers a function as a task", "Runs it at once", "Starts a worker", "Schedules it daily"]
+        answer: 0
+        explain: "The function can still be called normally."
+      - q: "What does .delay() return?"
+        options: ["An AsyncResult, a receipt for the job", "The function's return value", "None", "The message count"]
+        answer: 0
+        explain: "The value may not exist yet."
+      - q: "add(2, 3), without .delay…"
+        options: ["Runs right here, without a queue", "Sends a message", "Raises an error", "Starts a worker"]
+        answer: 0
+        explain: "The decorator keeps the function usable."
+      - q: "Tasks are sent, but nothing happens and there's no error. First check…"
+        options: ["Whether a worker is running and listening to that queue", "Whether Python is installed", "The colour of the log", "The result backend's size"]
+        answer: 0
+        explain: "Messages wait patiently."
+      - q: "\"Received unregistered task\" means…"
+        options: ["The worker doesn't know a task of that name", "The broker is down", "The task failed", "The result expired"]
+        answer: 0
+        explain: "The worker hasn't imported the module."
+      - q: "How does the worker find the function to run?"
+        options: ["By the task's name in the message", "The message contains the source code", "By the job id", "By the arguments"]
+        answer: 0
+        explain: "So both sides need the same code."
+      - q: "You changed a task and the old behaviour continues. You must…"
+        options: ["Restart the worker", "Restart the broker", "Clear the browser cache", "Wait an hour"]
+        answer: 0
+        explain: "It loaded the code when it started."
+      - q: "What starts a worker in a terminal?"
+        options: ["celery -A shop worker", "python shop.py delay", "celery start queue", "redis-server worker"]
+        answer: 0
+        explain: "-A names the module with the app."
+      - q: "What's the advantage of name=\"mail.welcome\"?"
+        options: ["The function can move to another file without breaking waiting messages", "It runs faster", "It needs no worker", "It hides the task"]
+        answer: 0
+        explain: "The default name contains the module."
+      - q: "job.get(timeout=5)…"
+        options: ["Waits up to 5 seconds for the result", "Runs the job 5 times", "Delays the job by 5 seconds", "Cancels it after 5 seconds"]
+        answer: 0
+        explain: "It raises TimeoutError if the result isn't there."
+
+  - slug: messages
+    title: "What Travels Through the Queue"
+    summary: "The worker gets a piece of text, not your objects."
+    minutes: 12
+    content: |
+      # What Travels Through the Queue
+
+      A message is data: the task's name and its arguments, as JSON. Look at a real one:
+
+      ```python-run
+      from celery import Celery
+
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+
+      @app.task(name="mail.receipt")
+      def send_receipt(order_id, copy=False): ...
+
+      send_receipt.delay(1001, copy=True)
+      with app.connection_for_read() as connection:
+          message = connection.default_channel.basic_get("celery")
+          print("task:", message.headers["task"])
+          print("body:", message.body)
+          print("type:", message.content_type)
+      ```
+
+      ## What survives JSON
+
+      ```python-run
+      import json
+      from datetime import date
+
+      for value in [42, "text", [1, 2], (1, 2), {"a": 1}, {1: "one"}, None, date(2026, 1, 5), {1, 2}]:
+          try:
+              print(f"{value!r:<28} -> {json.loads(json.dumps(value))!r}")
+          except TypeError as error:
+              print(f"{value!r:<28} -> {error}")
+      ```
+
+      Tuples come back as lists, and number keys as strings. Your own classes, open files and database connections can't travel at all. (Celery adds support for
+      a few types, such as dates, UUIDs and Decimals. Don't count on it for data that other programs will read.)
+
+      ## Send ids, not objects
+
+      ```python-run
+      from celery import Celery
+      from celery.contrib.testing.worker import start_worker
+
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+      USERS = {7: {"name": "Asha", "email": "old@example.com"}}          # pretend: the database
+
+      @app.task
+      def mail_copy(user):
+          return f"to {user['email']}"
+
+      @app.task
+      def mail_by_id(user_id):
+          return f"to {USERS[user_id]['email']}"
+
+      first, second = mail_copy.delay(USERS[7]), mail_by_id.delay(7)
+      USERS[7]["email"] = "new@example.com"                              # changed while the jobs were waiting
+
+      worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL")
+      worker.__enter__()
+      print("copy:", first.get(timeout=5))
+      print("id:  ", second.get(timeout=5))
+      ```
+
+      The first job carries an old copy. The second looks up the current data when it runs. Ids also keep messages small, and no personal data sits in the broker or the logs.
+
+      ```tip
+      Large files don't belong in a message. Store the file, for example in S3 or on a shared disk, and send its path.
+      ```
+
+      ## Why not pickle?
+
+      Celery could also use `pickle`, which carries nearly any Python object. But loading a pickle can run any code, so whoever can write to your
+      broker could take over your workers. Keep the default, JSON.
+
+      ```spot-bug
+      from celery import Celery
+      app = Celery("shop", broker="memory://")
+      @app.task
+      def resize(photo_path, size):
+          print("resizing", photo_path)
+      photo = open("/etc/hostname", "rb")
+      resize.delay(photo, (200, 200))
+      --- bug 7
+      --- explain
+      An open file can't be turned into JSON, so `.delay` raises an error. Send the path, and let the worker open the file.
+      ```
+
+      ```check
+      Q: A task gets `(200, 200)` as an argument. What does the function receive in the worker?
+      - A tuple
+      * A list, [200, 200]
+      - A string
+      - An error
+      > JSON has no tuples. Unpacking `w, h = size` still works with a list.
+      ```
+    quiz:
+      - q: "In which format do arguments travel by default?"
+        options: ["JSON", "Pickle", "XML", "Python source code"]
+        answer: 0
+        explain: "It's safe and readable."
+      - q: "What's best to send for a user?"
+        options: ["The user's id", "The whole user object", "The database connection", "The user's password"]
+        answer: 0
+        explain: "The task then loads current data."
+      - q: "A dictionary {1: \"one\"} arrives as…"
+        options: ["{\"1\": \"one\"}", "{1: \"one\"}", "[1, \"one\"]", "An error"]
+        answer: 0
+        explain: "JSON keys are always strings."
+      - q: "Why is pickle risky?"
+        options: ["Loading it can run arbitrary code", "It's slower than JSON", "It can't store numbers", "It needs the internet"]
+        answer: 0
+        explain: "Anyone who can write to the broker could use that."
+      - q: "A job waited an hour with a copy of the customer's address. The risk is…"
+        options: ["The address may be out of date", "The job is cancelled", "The broker changes the address", "The copy is encrypted"]
+        answer: 0
+        explain: "With an id, the task reads the current one."
+      - q: "What should you send for a 200 MB video?"
+        options: ["Its storage path", "Its bytes", "Its bytes as a list", "Its first frame"]
+        answer: 0
+        explain: "Messages should stay small."
+      - q: "What does a message contain?"
+        options: ["The task's name and arguments, plus details such as the id", "The function's source code", "The worker's address", "The result"]
+        answer: 0
+        explain: "The worker has the code already."
+      - q: "A set {1, 2} as plain JSON…"
+        options: ["Raises an error", "Becomes a list", "Stays a set", "Becomes a string"]
+        answer: 0
+        explain: "Convert it with sorted() or list() first."
+      - q: "Another benefit of ids is that…"
+        options: ["No personal data sits in the broker and logs", "They're always even", "The task runs twice", "They need no database"]
+        answer: 0
+        explain: "Logs often print the arguments."
+      - q: "A task needs a database connection. It should…"
+        options: ["Open its own in the worker", "Receive it as an argument", "Use the browser's", "Work without one"]
+        answer: 0
+        explain: "Connections can't travel to another process."
+
+  - slug: results-and-states
+    title: "Results and States"
+    summary: "What became of my job? And why PENDING may mean \"never heard of it\"."
+    minutes: 12
+    content: |
+      # Results and States
+
+      ```python-run
+      import time
+      from celery import Celery
+      from celery.contrib.testing.worker import start_worker
+
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+
+      @app.task
+      def divide(a, b):
+          return a / b
+
+      good, bad = divide.delay(6, 3), divide.delay(1, 0)
+      print("before:", good.state, good.ready())
+
+      worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL")
+      worker.__enter__()
+      time.sleep(1.5)
+      print("good:", good.state, good.result)
+      print("bad: ", bad.state, repr(bad.result))
+      ```
+
+      | State | Meaning |
+      |---|---|
+      | `PENDING` | waiting, **or unknown** |
+      | `STARTED` | running (only with `task_track_started=True`) |
+      | `RETRY` | failed, will be tried again |
+      | `SUCCESS` | done; `.result` is the return value |
+      | `FAILURE` | failed; `.result` is the exception |
+
+      ## The PENDING trap
+
+      ```python-run
+      from celery import Celery
+
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+      print(app.AsyncResult("this-id-does-not-exist").state)
+      ```
+
+      The backend only knows jobs that have reported something. For all others it answers `PENDING`. If users can ask about a job, keep your own record of the ids you handed out, and answer "not found" for the rest.
+
+      ## Pick up a result later
+
+      Any program with the same app and backend can ask by id. This is how a web page follows a job:
+
+      ```python-run
+      from celery import Celery
+      from celery.contrib.testing.worker import start_worker
+
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+
+      @app.task
+      def report(year):
+          return {"year": year, "rows": 120}
+
+      worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL")
+      worker.__enter__()
+
+      saved_id = report.delay(2026).id               # request 1: store the id, answer the user
+      later = app.AsyncResult(saved_id)              # request 2: ask about it
+      print(later.get(timeout=5))
+      ```
+
+      ## get() is for scripts
+
+      `.get()` waits. In a web request, that undoes the whole idea. Inside **another task** it's worse: if all workers are waiting for tasks that wait in the queue behind them, everything stands
+      still. Celery raises `RuntimeError: Never call result.get() within a task!`. Module 5 shows the right way.
+
+      `.get()` also raises the task's exception. Use `job.get(propagate=False)`, or look at `job.state` first, if you don't want that.
+
+      ## Do you need results at all?
+
+      Often not: nobody reads the return value of `send_email`. Then switch it off with `@app.task(ignore_result=True)`, which saves a write per job. Results that you keep expire after a day (`result_expires`). Anything that matters, such as an invoice, belongs in your database, saved by the task itself.
+
+      ```fill-blank
+      from celery import Celery
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+
+      @app.task(ignore_result=___)
+      def ping(): ...
+
+      job = ping.delay()
+      print(app.___(job.id).state)
+      --- answers
+      True
+      AsyncResult
+      --- explain
+      `ignore_result=True` stores nothing. `app.AsyncResult(id)` looks up any job by its id.
+      ```
+
+      ```check
+      Q: A page shows "PENDING" for a job from last week. What's the likely explanation?
+      - It's still waiting in the queue
+      * The result has expired, and unknown jobs are shown as PENDING
+      - It failed
+      - The worker is slow
+      > Results are kept for one day by default.
+      ```
+    quiz:
+      - q: "What can PENDING mean?"
+        options: ["Waiting, or unknown to the backend", "Certainly waiting", "Running", "Failed"]
+        answer: 0
+        explain: "The backend can't tell the two apart."
+      - q: "After a failure, job.result is…"
+        options: ["The exception", "None", "0", "The input"]
+        answer: 0
+        explain: ".traceback has the details as text."
+      - q: "How do you look up a job by a stored id?"
+        options: ["app.AsyncResult(id)", "app.task(id)", "broker.get(id)", "worker.find(id)"]
+        answer: 0
+        explain: "Any program with the same app and backend can."
+      - q: "Why avoid .get() in a web request?"
+        options: ["The user would wait for the slow job again", "It deletes the job", "It isn't allowed in Python", "It starts a worker"]
+        answer: 0
+        explain: "Return the id and ask later."
+      - q: "Why is .get() inside a task dangerous?"
+        options: ["Workers can end up waiting for each other", "It returns a tuple", "It skips the queue", "It uses JSON"]
+        answer: 0
+        explain: "Celery refuses with a RuntimeError."
+      - q: "ignore_result=True suits…"
+        options: ["send_email", "A report that the page shows", "A price calculation used later", "A sum for the next step"]
+        answer: 0
+        explain: "Nobody reads the return value."
+      - q: "How long are results kept by default?"
+        options: ["1 day", "1 minute", "Forever", "1 year"]
+        answer: 0
+        explain: "See result_expires."
+      - q: "Where should an important result go?"
+        options: ["Into your database, written by the task", "Only into the result backend", "Into the message", "Into the log"]
+        answer: 0
+        explain: "Backends are for temporary results."
+      - q: "job.get() for a failed task…"
+        options: ["Raises the task's exception", "Returns None", "Returns \"FAILURE\"", "Tries it again"]
+        answer: 0
+        explain: "propagate=False prevents that."
+      - q: "Which state means \"will be tried again\"?"
+        options: ["RETRY", "STARTED", "FAILURE", "PENDING"]
+        answer: 0
+        explain: "Module 3 covers it."
+
+project:
+  title: "Order Desk"
+  summary: "Move a shop's emails and invoices into background tasks, and let the page ask how each job is doing."
+  deliverable: "Submit `tasks.py` with the given files from the editor, or upload the folder as a `.zip`."
+  entrypoint: tasks.py
+  pass_mark: 70
+  brief: |
+    ## 📦 The mission
+
+    A shop's order page takes six seconds, because it makes an invoice and sends an email before it answers. Write the tasks that do this in
+    the background, and the function that the page calls instead.
+
+    ## The files
+
+    | File | What it's for |
+    |---|---|
+    | `tasks.py` | **your code** |
+    | `shop.py` | given: the "database" (`save_order`, `get_order`) and `send_mail` |
+    | `kit.py` | given: start a worker, or look at the waiting messages |
+
+    An order from `get_order(order_id)` is a dictionary:
+
+    ```python
+    {"id": 1, "email": "asha@example.com", "date": date(2026, 1, 5),
+     "items": [{"name": "Pen", "price": 12.5, "quantity": 4}]}
+    ```
+
+    `get_order` raises `LookupError` for an unknown id.
+
+    ## What to write
+
+    | Item | Behaviour | Points |
+    |---|---|---|
+    | task `send_confirmation(order_id)` | Named **`shop.send_confirmation`**. Calls `send_mail(to, subject)` with the subject `Order 1 confirmed`. Returns `"sent to asha@example.com"`. | 20 |
+    | task `make_invoice(order_id)` | Named **`shop.make_invoice`**. Returns a dictionary with `order_id`, `date` (as text, `"2026-01-05"`), `lines` (number of items in the list) and `total` (sum of price × quantity, rounded to 2 decimals). | 20 |
+    | `place_order(email, items)` | A plain function. Saves the order, queues both tasks and returns `{"order_id": …, "confirmation": <job id>, "invoice": <job id>}`. It must not wait, and must send **only the order's id**. | 35 |
+    | `job_status(job_id)` | A plain function. Returns `{"id", "state", "ready", "result", "error"}`. `result` is the return value after a success, `error` the exception's message after a failure. Otherwise they're `None`. | 25 |
+
+    ## Worked example
+
+    ```python
+    ids = place_order("asha@example.com", [{"name": "Pen", "price": 12.5, "quantity": 4}])
+    job_status(ids["invoice"])      # state PENDING, ready False
+    run_worker(app)                 # … a moment later:
+    job_status(ids["invoice"])
+    # {"id": "…", "state": "SUCCESS", "ready": True, "error": None,
+    #  "result": {"order_id": 1, "date": "2026-01-05", "lines": 1, "total": 50.0}}
+    ```
+
+    An unknown order must make the task **fail**, so don't catch the `LookupError`.
+
+    ## 🏁 Grading
+
+    Hidden tests call your functions, read the waiting messages and run a real worker. Pass mark **70**, scored out of 100.
+  starter: |
+    """Background tasks of the order desk. See the brief for the exact behaviour."""
+
+    from celery import Celery
+
+    from shop import get_order, save_order, send_mail
+
+    app = Celery("shop", broker="memory://", backend="cache+memory://")
+
+
+    # TODO: the tasks send_confirmation and make_invoice
+
+
+    def place_order(email, items):
+        """Save the order, queue both tasks and return the three ids."""
+        raise NotImplementedError
+
+
+    def job_status(job_id):
+        """What became of a job: id, state, ready, result, error."""
+        raise NotImplementedError
+
+
+    if __name__ == "__main__":
+        import time
+
+        from kit import run_worker
+
+        ids = place_order("asha@example.com", [{"name": "Pen", "price": 12.5, "quantity": 4}])
+        print(ids)
+        run_worker(app)
+        time.sleep(1)
+        print(job_status(ids["confirmation"]))
+        print(job_status(ids["invoice"]))
+  starter_files:
+    shop.py: |
+      """The shop's "database" and mail service. Leave this file as it is."""
+
+      from datetime import date
+
+      _orders = {}
+      _mails = []
+
+
+      def save_order(email, items):
+          order_id = len(_orders) + 1
+          _orders[order_id] = {"id": order_id, "email": email, "date": date(2026, 1, 5), "items": items}
+          return order_id
+
+
+      def get_order(order_id):
+          if order_id not in _orders:
+              raise LookupError(f"no order {order_id}")
+          return _orders[order_id]
+
+
+      def send_mail(to, subject):
+          _mails.append((to, subject))
+
+
+      def sent_mails():
+          return list(_mails)
+
+
+      def reset():
+          _orders.clear()
+          _mails.clear()
+    kit.py: |
+      """Helpers for trying the project out. Leave this file as it is: the hidden tests use it too.
+
+      run_worker(app)       start a worker inside this program (normally: celery -A tasks worker)
+      take_messages(app)    remove the waiting messages from a queue and return them
+      """
+
+      from celery.contrib.testing.worker import start_worker
+
+      _workers = []
+
+
+      def run_worker(app, queues=("celery",)):
+          app.conf.broker_transport_options = {"polling_interval": 0.02}
+          worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL",
+                                queues=list(queues))
+          worker.__enter__()
+          _workers.append(worker)
+
+
+      def take_messages(app, queue="celery"):
+          found = []
+          with app.connection_for_write() as connection:
+              channel = connection.default_channel
+              channel.queue_declare(queue)
+              while (message := channel.basic_get(queue, no_ack=True)) is not None:
+                  args, kwargs, _ = message.payload
+                  head = message.headers
+                  found.append({"id": head["id"], "task": head["task"], "args": list(args), "kwargs": dict(kwargs),
+                                "eta": head["eta"], "expires": head["expires"], "priority": message.properties.get("priority")})
+          return found
+  criteria:
+    - id: confirmation
+      title: "send_confirmation sends one email"
+      type: unit
+      category: Tasks
+      points: 20
+      tests: |
+        import shop
+        import tasks
+        ITEMS = [{"name": "Pen", "price": 12.5, "quantity": 4}]
+        def test_confirmation():
+            shop.reset()
+            first, second = shop.save_order("asha@example.com", ITEMS), shop.save_order("ben@example.com", ITEMS)
+            assert tasks.send_confirmation.name == "shop.send_confirmation", f"the task's name is {tasks.send_confirmation.name!r}"
+            r = tasks.send_confirmation.apply(args=[second])
+            assert r.state == "SUCCESS", f"the task ended as {r.state}: {r.result!r}"
+            assert r.result == "sent to ben@example.com"
+            assert shop.sent_mails() == [("ben@example.com", f"Order {second} confirmed")]
+        def test_unknown_order():
+            shop.reset()
+            assert tasks.send_confirmation.apply(args=[99]).state == "FAILURE", "an unknown order should make the task fail"
+            assert shop.sent_mails() == []
+    - id: invoice
+      title: "make_invoice returns data that survives JSON"
+      type: unit
+      category: Tasks
+      points: 20
+      tests: |
+        import json
+        import shop
+        import tasks
+        def test_invoice():
+            shop.reset()
+            i = shop.save_order("a@example.com", [{"name": "Pen", "price": 12.5, "quantity": 4}, {"name": "Ink", "price": 99.99, "quantity": 3}])
+            assert tasks.make_invoice.name == "shop.make_invoice"
+            got = tasks.make_invoice.apply(args=[i]).result
+            assert got == {"order_id": i, "date": "2026-01-05", "lines": 2, "total": 349.97}, f"got {got}"
+            assert json.loads(json.dumps(got)) == got
+        def test_rounding_and_failure():
+            shop.reset()
+            i = shop.save_order("a@example.com", [{"name": "x", "price": 0.1, "quantity": 3}])
+            assert tasks.make_invoice.apply(args=[i]).result["total"] == 0.3, "round the total to 2 decimals"
+            assert tasks.make_invoice.apply(args=[12345]).state == "FAILURE", "an unknown order should make the task fail"
+    - id: place
+      title: "place_order answers at once and queues both jobs"
+      type: unit
+      category: Producer
+      points: 35
+      tests: |
+        import kit
+        import shop
+        import tasks
+        def test_place_order():
+            shop.reset(); kit.take_messages(tasks.app)
+            got = tasks.place_order("asha@example.com", [{"name": "Pen", "price": 12.5, "quantity": 4}])
+            assert set(got) == {"order_id", "confirmation", "invoice"}, f"the keys are {sorted(got)}"
+            order = shop.get_order(got["order_id"])
+            assert order["email"] == "asha@example.com" and order["items"][0]["name"] == "Pen"
+            assert shop.sent_mails() == [], "place_order should queue the email, not send it"
+            waiting = {m["task"]: m for m in kit.take_messages(tasks.app)}
+            assert set(waiting) == {"shop.send_confirmation", "shop.make_invoice"}, f"waiting in the queue: {sorted(waiting)}"
+            for name, key in (("shop.send_confirmation", "confirmation"), ("shop.make_invoice", "invoice")):
+                m = waiting[name]
+                assert list(m["args"]) + list(m["kwargs"].values()) == [got["order_id"]], f"{name} should get only the order's id, got {m['args']} {m['kwargs']}"
+                assert m["id"] == got[key], f"{key} should be the id of the {name} job"
+    - id: status
+      title: "job_status reports waiting, finished and failed jobs"
+      type: unit
+      category: Results
+      points: 25
+      tests: |
+        import time
+        import kit
+        import shop
+        import tasks
+        def _wait(job_id):
+            for _ in range(100):
+                s = tasks.job_status(job_id)
+                if s["ready"]:
+                    return s
+                time.sleep(0.1)
+            raise AssertionError(f"the job didn't finish: {s}")
+        def test_status():
+            shop.reset()
+            ids = tasks.place_order("asha@example.com", [{"name": "Pen", "price": 12.5, "quantity": 4}])
+            bad = tasks.make_invoice.delay(777).id
+            assert tasks.job_status(ids["invoice"]) == {"id": ids["invoice"], "state": "PENDING", "ready": False, "result": None, "error": None}
+            kit.run_worker(tasks.app)
+            assert _wait(ids["confirmation"]) == {"id": ids["confirmation"], "state": "SUCCESS", "ready": True, "result": "sent to asha@example.com", "error": None}
+            assert _wait(ids["invoice"])["result"]["total"] == 50
+            s = _wait(bad)
+            assert s["state"] == "FAILURE" and s["result"] is None and isinstance(s["error"], str) and "777" in s["error"], f"got {s}"

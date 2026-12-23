@@ -1,0 +1,829 @@
+slug: failures
+title: "When Jobs Fail"
+subtitle: "Retry what can heal, give up on what can't"
+icon: bug
+color: "#f97316"
+description: >
+  Mail servers go down, APIs answer slowly, and some data is simply wrong. This module teaches a worker to tell
+  these apart: retry with growing pauses, stop jobs that hang, and keep a record of those that failed for good, so
+  that somebody can fix them.
+outcomes:
+  - "Tell temporary failures from permanent ones"
+  - "Retry with backoff, jitter and a limit"
+  - "Stop hanging jobs with time limits"
+  - "Record failed jobs and run them again"
+
+sections:
+  - slug: retry-basics
+    title: "Trying Again"
+    summary: "Most failures of other services are over in a minute."
+    minutes: 12
+    content: |
+      # Trying Again
+
+      ```python-run
+      from celery import Celery
+      from celery.contrib.testing.worker import start_worker
+
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+      attempts = []
+
+      @app.task(bind=True, max_retries=3)
+      def send_sms(self, number):
+          attempts.append(self.request.retries)
+          try:
+              if len(attempts) < 3:
+                  raise ConnectionError("gateway not reachable")
+              return f"sent to {number}"
+          except ConnectionError as error:
+              raise self.retry(exc=error, countdown=0.2)
+
+      worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL")
+      worker.__enter__()
+      print(send_sms.delay("+91 98").get(timeout=8))
+      print("retries counted by Celery:", attempts)
+      ```
+
+      - **`bind=True`** passes the task itself as `self`. `self.request` knows the job's id and how many retries it had.
+      - **`self.retry(...)`** sends the same job again, to run after `countdown` seconds. It always raises, so nothing after it runs. Writing `raise` in front makes that visible.
+      - **`max_retries=3`** allows 3 retries, so **4 attempts** in all. After that, the original error (`exc`) counts as the result.
+
+      While it waits, the job doesn't block a worker slot.
+
+      ## Two kinds of failure
+
+      | Temporary: retry | Permanent: don't |
+      |---|---|
+      | connection refused, timeout | invalid email address |
+      | "503 Service Unavailable" | "404 Not Found" |
+      | "429 Too Many Requests" | card declined |
+      | database deadlock | a bug, such as `KeyError` |
+
+      Retrying a permanent error only delays the bad news. So catch **specific** exceptions, never `except Exception`.
+
+      ## The short form
+
+      ```python-run
+      from celery import Celery
+      from celery.contrib.testing.worker import start_worker
+
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+      calls = []
+
+      @app.task(autoretry_for=(ConnectionError, TimeoutError), max_retries=5, default_retry_delay=0.1)
+      def fetch_rate(currency):
+          calls.append(currency)
+          if currency not in ("USD", "EUR"):
+              raise ValueError(f"unknown currency {currency}")
+          if len(calls) < 3:
+              raise TimeoutError("too slow")
+          return 83.2
+
+      worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL")
+      worker.__enter__()
+      print("USD:", fetch_rate.delay("USD").get(timeout=8), "after", len(calls), "calls")
+      calls.clear()
+      print("XYZ:", repr(fetch_rate.delay("XYZ").get(timeout=8, propagate=False)), "after", len(calls), "call")
+      ```
+
+      `autoretry_for` does the `try`/`except`/`retry` for you. Exceptions that aren't listed fail at once.
+
+      ```spot-bug
+      import requests
+      @app.task(bind=True, max_retries=5)
+      def notify(self, url):
+          try:
+              requests.post(url, timeout=5)
+          except Exception as error:
+              raise self.retry(exc=error)
+      --- bug 6
+      --- explain
+      `except Exception` also retries bugs and invalid URLs, which will never heal. Catch `requests.ConnectionError` and `requests.Timeout`.
+      ```
+
+      ```check
+      Q: `max_retries=2`, and the service stays down. How often does the task run?
+      - 2 times
+      * 3 times
+      - 1 time
+      - Until the service is back
+      > The first attempt, then two retries.
+      ```
+    quiz:
+      - q: "What does bind=True give the task?"
+        options: ["self, with the request's details and retry()", "A fixed worker", "A database connection", "A longer time limit"]
+        answer: 0
+        explain: "self.request.retries counts the retries."
+      - q: "max_retries=3 means at most…"
+        options: ["4 attempts", "3 attempts", "2 attempts", "9 attempts"]
+        answer: 0
+        explain: "One first try plus three retries."
+      - q: "Which error is worth a retry?"
+        options: ["Connection refused", "Card declined", "Invalid email address", "KeyError in your code"]
+        answer: 0
+        explain: "The others won't heal by waiting."
+      - q: "What does self.retry() do to the code after it?"
+        options: ["It isn't reached, because retry raises", "It runs twice", "It runs in the next attempt only", "It runs in the broker"]
+        answer: 0
+        explain: "\"raise self.retry(...)\" makes this clear to readers."
+      - q: "While a job waits for its next attempt, the worker slot is…"
+        options: ["Free for other jobs", "Blocked", "Shut down", "Used by the broker"]
+        answer: 0
+        explain: "The job was sent again with a later time."
+      - q: "autoretry_for=(TimeoutError,) and a ValueError is raised. The task…"
+        options: ["Fails at once", "Is retried", "Succeeds", "Is ignored"]
+        answer: 0
+        explain: "Only listed exceptions are retried."
+      - q: "Why is \"except Exception: retry\" bad?"
+        options: ["It also retries errors that can never heal", "It's a syntax error", "It retries too fast", "It hides the job id"]
+        answer: 0
+        explain: "And it delays the discovery of bugs."
+      - q: "After all retries, what's the job's result?"
+        options: ["The original exception", "None", "An empty string", "\"RETRY\""]
+        answer: 0
+        explain: "If you passed it as exc."
+      - q: "HTTP 429 means \"too many requests\". You should…"
+        options: ["Retry later", "Retry immediately", "Give up for good", "Ignore it"]
+        answer: 0
+        explain: "Perhaps after the time in the Retry-After header."
+      - q: "self.request.retries in the first attempt is…"
+        options: ["0", "1", "None", "3"]
+        answer: 0
+        explain: "It counts retries, not attempts."
+
+  - slug: backoff-jitter
+    title: "Backoff and Jitter"
+    summary: "Wait longer each time, and not all at the same moment."
+    minutes: 11
+    content: |
+      # Backoff and Jitter
+
+      A service is overloaded. A thousand jobs fail, and all try again exactly 5 seconds later. The service goes down again.
+
+      ## Double the pause
+
+      ```python-run
+      base, cap = 2, 60
+      total = 0
+      for retry in range(7):
+          wait = min(cap, base * 2 ** retry)
+          total += wait
+          print(f"retry {retry + 1}: wait {wait:>2} s   (total {total} s)")
+      ```
+
+      This is **exponential backoff**: a short hiccup costs 2 seconds, and a long outage isn't made worse. The cap keeps the pauses reasonable.
+
+      ## Add some luck
+
+      With backoff alone, all jobs that failed together still return together. **Jitter** spreads them:
+
+      ```python-run
+      import random
+      from collections import Counter
+      random.seed(1)
+
+      def peak(waits):
+          return max(Counter(int(w) for w in waits).values())
+
+      print("busiest second without jitter:", peak([8] * 1000), "requests")
+      print("busiest second with jitter:   ", peak([random.uniform(0, 8) for _ in range(1000)]), "requests")
+      ```
+
+      ## In Celery
+
+      ```python
+      @app.task(
+          autoretry_for=(ConnectionError, TimeoutError),
+          retry_backoff=2,          # 2, 4, 8, … seconds
+          retry_backoff_max=600,    # never more than 10 minutes
+          retry_jitter=True,        # on by default: a random time between 0 and the pause
+          max_retries=8,
+      )
+      def push_to_crm(customer_id): ...
+      ```
+
+      With `self.retry`, you calculate the countdown yourself, and can follow the service's own wish:
+
+      ```python
+      except TooManyRequests as error:
+          raise self.retry(exc=error, countdown=error.retry_after)
+      ```
+
+      ## How long should you try?
+
+      Add up the pauses. Does the total cover a typical outage? And is the job still useful by then?
+
+      ```predict-output
+      waits = [min(100, 10 * 2 ** n) for n in range(5)]
+      print(waits)
+      print(sum(waits))
+      --- output
+      [10, 20, 40, 80, 100]
+      250
+      --- explain
+      The last pause would be 160 s, but the cap limits it to 100. In total the job tries for a bit over 4 minutes.
+      ```
+
+      ```warning
+      Retries multiply. If your task retries 5 times and the HTTP library inside it also tries 5 times, the service gets up to 30 requests per job. Do it in one place.
+      ```
+
+      ```check
+      Q: What does jitter prevent?
+      - Jobs that never end
+      * Many jobs retrying at the same moment
+      - Lost messages
+      - Too small pauses
+      > Backoff makes pauses longer; jitter makes them different.
+      ```
+    quiz:
+      - q: "What is exponential backoff?"
+        options: ["Pauses that double after each failure", "Doubling the workers", "Trying twice at once", "Halving the data"]
+        answer: 0
+        explain: "2, 4, 8, 16 …"
+      - q: "base 3 s, doubling. The wait before the third retry is…"
+        options: ["12 s", "9 s", "6 s", "24 s"]
+        answer: 0
+        explain: "3, 6, 12."
+      - q: "What is the cap for?"
+        options: ["Keeping the pauses from growing without end", "Limiting the number of jobs", "Limiting the message size", "Making the first pause longer"]
+        answer: 0
+        explain: "retry_backoff_max."
+      - q: "What does jitter add?"
+        options: ["Randomness to the pauses", "More retries", "A second queue", "Encryption"]
+        answer: 0
+        explain: "So that jobs don't come back together."
+      - q: "In Celery, retry_jitter is…"
+        options: ["On by default with backoff", "Off by default", "Only for Redis", "A separate package"]
+        answer: 0
+        explain: "The pause is random between 0 and the computed value."
+      - q: "The API says \"try again in 90 s\". Use…"
+        options: ["countdown=90", "countdown=2", "max_retries=90", "expires=90"]
+        answer: 0
+        explain: "Follow the service's own information."
+      - q: "A task with 5 retries uses a library that tries 4 times per call. At most, the service sees…"
+        options: ["24 requests", "9 requests", "20 requests", "5 requests"]
+        answer: 0
+        explain: "6 attempts × 4."
+      - q: "Pauses of 1, 2, 4 and 8 s cover an outage of about…"
+        options: ["15 s", "8 s", "4 s", "60 s"]
+        answer: 0
+        explain: "Add them up."
+      - q: "Why not retry immediately, without a pause?"
+        options: ["The problem is probably still there, and you add load", "Celery forbids it", "It uses more disk space", "The id would change"]
+        answer: 0
+        explain: "Give the service time."
+      - q: "What does retry_backoff=2 set?"
+        options: ["The first pause's length in seconds", "Two retries", "Two workers", "Pauses of always 2 s"]
+        answer: 0
+        explain: "Later pauses grow from it."
+
+  - slug: time-limits
+    title: "Jobs That Hang"
+    summary: "A job that never ends is worse than one that fails."
+    minutes: 11
+    content: |
+      # Jobs That Hang
+
+      A download without a timeout can wait forever. The worker slot is gone, with no error in the log. After four such jobs, a worker with four processes does nothing at all.
+
+      ## First: timeouts in your calls
+
+      ```python
+      requests.get(url, timeout=(3, 20))      # 3 s to connect, 20 s for each read
+      ```
+
+      Many libraries wait without limit unless you say otherwise. This is the most important line in this lesson.
+
+      ## Then: a limit for the whole task
+
+      ```python-run
+      import tempfile, time
+      from celery import Celery
+      from celery.contrib.testing.worker import start_worker
+      from celery.exceptions import SoftTimeLimitExceeded
+
+      app = Celery("shop", broker="memory://", backend="file://" + tempfile.mkdtemp())
+
+      @app.task(soft_time_limit=1, time_limit=5)
+      def convert(video_id):
+          try:
+              time.sleep(30)                                  # hangs
+              return "converted"
+          except SoftTimeLimitExceeded:
+              return f"video {video_id}: too slow, temporary files removed"
+
+      worker = start_worker(app, perform_ping_check=False, pool="prefork", concurrency=1, loglevel="CRITICAL")
+      worker.__enter__()
+      print(convert.delay(7).get(timeout=8))
+      ```
+
+      | Limit | What happens |
+      |---|---|
+      | `soft_time_limit` | raises `SoftTimeLimitExceeded` inside the task, so it can clean up |
+      | `time_limit` | kills the process, with no chance to clean up |
+
+      Set the soft limit a bit lower than the hard one. Give the whole app a default, and long jobs their own:
+
+      ```python
+      app.conf.task_soft_time_limit = 60
+      app.conf.task_time_limit = 90
+      ```
+
+      ```warning
+      Time limits work in the **prefork** pool. With threads they aren't enforced, since Python can't stop a thread from outside. There, timeouts in your calls are the only protection.
+      ```
+
+      ## Long jobs in small pieces
+
+      A job of three hours is hard to restart: after a crash at 2:55 everything is lost. Better: 180 jobs of one minute each.
+      They fit into any time limit, several workers share them, and a failure costs a minute.
+
+      ```predict-output
+      rows, per_job = 2500, 1000
+      print([(start, min(start + per_job, rows)) for start in range(0, rows, per_job)])
+      --- output
+      [(0, 1000), (1000, 2000), (2000, 2500)]
+      --- explain
+      Each pair becomes a job: `import_rows.delay(start, end)`. The last one is shorter.
+      ```
+
+      ```check
+      Q: Why is there a soft limit as well as a hard one?
+      - For slow computers
+      * So that the task can clean up before it's killed
+      - The soft one is for tests
+      - The hard one is only a warning
+      > The soft limit is an exception you can catch.
+      ```
+    quiz:
+      - q: "What's the danger of a hanging job?"
+        options: ["It occupies a worker slot forever, without an error", "It deletes the queue", "It sends too many emails", "It fills the result backend"]
+        answer: 0
+        explain: "With enough of them, the worker stands still."
+      - q: "What's the first protection against hanging?"
+        options: ["A timeout for every network call", "More workers", "More memory", "A higher retry limit"]
+        answer: 0
+        explain: "Many libraries have no timeout by default."
+      - q: "soft_time_limit…"
+        options: ["Raises an exception in the task", "Kills the computer", "Is only a log entry", "Delays the start"]
+        answer: 0
+        explain: "SoftTimeLimitExceeded can be caught."
+      - q: "time_limit…"
+        options: ["Kills the process running the task", "Raises an exception that can be caught", "Pauses the queue", "Retries the task"]
+        answer: 0
+        explain: "No cleanup is possible."
+      - q: "In which pool do time limits work?"
+        options: ["prefork", "threads", "In all pools", "In none"]
+        answer: 0
+        explain: "Threads can't be stopped from outside."
+      - q: "Which pair makes sense?"
+        options: ["soft 60, hard 90", "soft 90, hard 60", "soft 0, hard 0", "soft 60, no unit for hard"]
+        answer: 0
+        explain: "The soft one must come first."
+      - q: "Why split a three-hour job?"
+        options: ["A failure then costs only one small piece", "Celery allows only one hour", "Small jobs need no worker", "To avoid the broker"]
+        answer: 0
+        explain: "And several workers can share the work."
+      - q: "10,500 rows in jobs of 1,000 make…"
+        options: ["11 jobs", "10 jobs", "10.5 jobs", "1,000 jobs"]
+        answer: 0
+        explain: "The last one has 500 rows."
+      - q: "SoftTimeLimitExceeded is a good moment to…"
+        options: ["Remove temporary files", "Start a second hour of work", "Ignore the limit", "Restart the broker"]
+        answer: 0
+        explain: "The hard limit follows soon."
+      - q: "A default limit for all tasks is set with…"
+        options: ["app.conf.task_time_limit", "app.limit()", "the -Q option", "an environment variable only"]
+        answer: 0
+        explain: "Single tasks can override it."
+
+  - slug: dead-letters
+    title: "Failed for Good"
+    summary: "All retries are used up. Who notices?"
+    minutes: 12
+    content: |
+      # Failed for Good
+
+      By default: nobody. The error is in a log file, and after a day the result is gone too. Yet a customer is waiting for an invoice.
+
+      ## Act on failures
+
+      `on_failure` runs once, when the job has finally failed. Put it in a base class, and all your tasks share it:
+
+      ```python-run
+      from celery import Celery
+      from celery.contrib.testing.worker import start_worker
+
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+      from celery import Task
+
+      dead_letters = []                                   # in real life: a database table
+
+      class RecordedTask(Task):
+          def on_failure(self, exc, task_id, args, kwargs, einfo):
+              dead_letters.append({"task": self.name, "args": list(args), "error": str(exc)})
+
+      @app.task(base=RecordedTask, name="invoice.create", bind=True, max_retries=2)
+      def create_invoice(self, order_id):
+          try:
+              raise ConnectionError("PDF service down")
+          except ConnectionError as error:
+              raise self.retry(exc=error, countdown=0.1)
+
+      worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL")
+      worker.__enter__()
+      create_invoice.delay(1001).get(timeout=8, propagate=False)
+      print(dead_letters)
+      ```
+
+      Three attempts, but one record. `on_retry`, `on_success` and `after_return` exist as well.
+
+      ```definition
+      A **dead letter** is a message that couldn't be processed. Such messages are set aside with all the information that is needed to try again.
+      ```
+
+      ## Send it again
+
+      The record holds the task's name and arguments. That's all it takes once the cause is fixed:
+
+      ```python-run
+      from celery import Celery
+
+      app = Celery("shop", broker="memory://")
+      letter = {"task": "invoice.create", "args": [1001], "error": "PDF service down"}
+
+      app.send_task(letter["task"], args=letter["args"])         # by name, without importing the task
+      with app.connection_for_read() as connection:
+          message = connection.default_channel.basic_get("celery")
+          print(message.headers["task"], message.payload[0])
+      ```
+
+      ## Tell someone, but not a thousand times
+
+      One alert per failed job means a thousand emails during an outage. Better is one alert when **many** jobs fail in a short time, plus a page with the list of dead letters. Module 7 returns to this.
+
+      ## Three possible endings
+
+      1. **Success**, perhaps after retries.
+      2. **An expected "no"**, such as a declined card. That's a normal result: return it, don't raise.
+      3. **Failure**: record it, show it, make it repeatable.
+
+      ```fill-blank
+      from celery import Celery, Task
+
+      app = Celery("shop", broker="memory://")
+
+      class Loud(Task):
+          def ___(self, exc, task_id, args, kwargs, einfo):
+              print("failed:", self.name)
+
+      @app.task(___=Loud)
+      def job(): ...
+      --- answers
+      on_failure
+      base
+      --- explain
+      `on_failure` is called once per finally failed job, and `base=` gives the task its class.
+      ```
+
+      ```check
+      Q: A customer's card is declined. How should the task end?
+      - With an exception and five retries
+      * Normally, returning a "declined" result
+      - With a dead letter
+      - With a killed worker
+      > It's an expected answer from the bank, not a malfunction.
+      ```
+    quiz:
+      - q: "When does on_failure run?"
+        options: ["Once, when the job has finally failed", "At each attempt", "Before the task", "Only in tests"]
+        answer: 0
+        explain: "on_retry is called for the attempts between."
+      - q: "What must a dead letter contain?"
+        options: ["The task's name, its arguments and the error", "Only the time", "The worker's password", "The source code"]
+        answer: 0
+        explain: "Enough to understand and repeat it."
+      - q: "How do you attach on_failure to many tasks?"
+        options: ["A Task subclass, passed as base=", "A second worker", "A longer queue name", "expires="]
+        answer: 0
+        explain: "Each task inherits it."
+      - q: "send_task(\"invoice.create\", args=[1])…"
+        options: ["Sends a job by its name", "Runs the function here", "Defines a task", "Deletes a job"]
+        answer: 0
+        explain: "The sender doesn't need the function."
+      - q: "Before repeating dead letters you should…"
+        options: ["Fix the cause", "Delete the logs", "Double the retries", "Restart the browser"]
+        answer: 0
+        explain: "Otherwise they fail again."
+      - q: "A declined card is…"
+        options: ["An expected result to return", "A reason to retry", "A bug", "A dead letter"]
+        answer: 0
+        explain: "Nothing is broken."
+      - q: "A thousand jobs fail in an outage. A good alert is…"
+        options: ["One message about many failures", "A thousand emails", "None", "A phone call per job"]
+        answer: 0
+        explain: "People ignore floods."
+      - q: "Without any preparation, a finally failed job…"
+        options: ["Leaves only a log entry and a result that expires", "Is retried forever", "Emails the author", "Stops the worker"]
+        answer: 0
+        explain: "That's why you record it."
+      - q: "Which method is called for each retry?"
+        options: ["on_retry", "on_failure", "on_success", "on_start"]
+        answer: 0
+        explain: "All live in the Task class."
+      - q: "Where should dead letters be stored?"
+        options: ["In a database table", "In a Python list in the worker", "In the web page", "In the result backend for a day"]
+        answer: 0
+        explain: "They must survive restarts."
+
+project:
+  title: "Payment Collector"
+  summary: "Charge cards through an unreliable bank: retry outages with growing pauses, accept a declined card, and record what failed for good."
+  deliverable: "Submit `collector.py` with the given files from the editor, or upload the folder as a `.zip`."
+  entrypoint: collector.py
+  pass_mark: 70
+  brief: |
+    ## 💳 The mission
+
+    A subscription service charges its customers every month. The bank's service is often unreachable for a while. Today a single hiccup loses the payment, and nobody notices.
+    Write a task that copes with it.
+
+    ## The files
+
+    | File | What it's for |
+    |---|---|
+    | `collector.py` | **your code** |
+    | `bank.py` | given: a pretend bank. `charge(customer, cents)` returns a receipt such as `"R-1"`, or raises |
+    | `kit.py` | given: start a worker, or look at the waiting messages |
+
+    | `bank.charge` raises | Meaning |
+    |---|---|
+    | `bank.Unavailable` | no connection: temporary |
+    | `bank.Busy` | too many requests: temporary. `error.retry_after` says how many seconds to wait |
+    | `bank.Declined` | the card was refused: a normal answer |
+    | anything else | a bug or wrong data: permanent |
+
+    ## What to write
+
+    | Item | Behaviour | Points |
+    |---|---|---|
+    | `backoff(retry, base, cap)` | The pause in seconds before the next attempt: `base` for `retry` 0, doubling each time, never above `cap`. | 10 |
+    | task `collect(customer, cents)` | Named **`pay.collect`**. Returns `{"status": "paid", "receipt": …}`. For a declined card it returns `{"status": "declined", "receipt": None}`, without a retry. | 25 |
+    | … retries | `Unavailable` and `Busy` are retried **at most 4 times**. `Unavailable` waits `backoff(retries so far, BASE, CAP)`, `Busy` waits `retry_after`. Other errors fail at once. | 35 |
+    | `failed_jobs()` | A list with one dictionary per job that failed for good, oldest first: `{"task", "args", "error"}`. `args` is a list and `error` the exception's message. | 20 |
+    | `repeat_failed()` | Send all recorded jobs again with the same arguments, empty the record and return how many there were. | 10 |
+
+    `BASE` (seconds) and `CAP` are given in the starter. Read them **when the task runs**, since the tests make them shorter.
+
+    ## Worked example
+
+    ```python
+    [backoff(n, 2, 20) for n in range(5)]      # [2, 4, 8, 16, 20]
+
+    bank.plan(bank.Unavailable(), bank.Unavailable())      # the next two calls fail
+    collect.delay("asha", 49900).get()         # {"status": "paid", "receipt": "R-1"}, after 2 + 4 seconds
+    ```
+
+    Call the task as `collect.delay(customer, cents)`. You may use a list for the record, since everything runs in one program here.
+
+    ## 🏁 Grading
+
+    Hidden tests run your task on a real worker, against a bank that follows a plan. Pass mark **70**, scored out of 100.
+  starter: |
+    """Collect monthly payments through an unreliable bank. See the brief for the exact behaviour."""
+
+    from celery import Celery, Task
+
+    import bank
+
+    app = Celery("pay", broker="memory://", backend="cache+memory://")
+
+    BASE = 2        # seconds before the first retry
+    CAP = 60        # longest pause
+
+
+    def backoff(retry, base, cap):
+        """Seconds to wait before the next attempt."""
+        raise NotImplementedError
+
+
+    # TODO: the task collect, named "pay.collect"
+
+
+    def failed_jobs():
+        """The jobs that failed for good, oldest first."""
+        raise NotImplementedError
+
+
+    def repeat_failed():
+        """Send the failed jobs again and return how many there were."""
+        raise NotImplementedError
+
+
+    if __name__ == "__main__":
+        from kit import run_worker
+
+        bank.plan(bank.Unavailable(), bank.Unavailable())
+        run_worker(app)
+        print(collect.delay("asha", 49900).get(timeout=20))
+  starter_files:
+    bank.py: |
+      """A pretend bank that follows a plan. Leave this file as it is.
+
+      plan(error, error, …)   the next calls raise these errors, and later calls succeed
+      calls()                 the charges that were attempted
+      pauses()                the pauses in seconds that your task asked for before its retries
+      """
+
+      from celery.signals import task_retry
+
+
+      class Unavailable(Exception):
+          pass
+
+
+      class Busy(Exception):
+          def __init__(self, retry_after):
+              super().__init__(f"try again in {retry_after} s")
+              self.retry_after = retry_after
+
+
+      class Declined(Exception):
+          pass
+
+
+      _plan, _calls, _pauses, _receipts = [], [], [], []
+
+
+      def charge(customer, cents):
+          _calls.append((customer, cents))
+          if _plan:
+              raise _plan.pop(0)
+          _receipts.append(customer)
+          return f"R-{len(_receipts)}"
+
+
+      def plan(*errors):
+          _plan.extend(errors)
+
+
+      def calls():
+          return list(_calls)
+
+
+      def pauses():
+          return list(_pauses)
+
+
+      def reset():
+          _plan.clear()
+          _calls.clear()
+          _pauses.clear()
+          _receipts.clear()
+
+
+      @task_retry.connect
+      def _note_pause(reason=None, **_):
+          _pauses.append(reason.when)
+    kit.py: |
+      """Helpers for trying the project out. Leave this file as it is: the hidden tests use it too.
+
+      run_worker(app)       start a worker inside this program (normally: celery -A tasks worker)
+      take_messages(app)    remove the waiting messages from a queue and return them
+      """
+
+      from celery.contrib.testing.worker import start_worker
+
+      _workers = []
+
+
+      def run_worker(app, queues=("celery",)):
+          app.conf.broker_transport_options = {"polling_interval": 0.02}
+          worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL",
+                                queues=list(queues))
+          worker.__enter__()
+          _workers.append(worker)
+
+
+      def take_messages(app, queue="celery"):
+          found = []
+          with app.connection_for_write() as connection:
+              channel = connection.default_channel
+              channel.queue_declare(queue)
+              while (message := channel.basic_get(queue, no_ack=True)) is not None:
+                  args, kwargs, _ = message.payload
+                  head = message.headers
+                  found.append({"id": head["id"], "task": head["task"], "args": list(args), "kwargs": dict(kwargs),
+                                "eta": head["eta"], "expires": head["expires"], "priority": message.properties.get("priority")})
+          return found
+  criteria:
+    - id: backoff
+      title: "backoff doubles up to the cap"
+      type: unit
+      category: Backoff
+      points: 10
+      tests: |
+        import collector
+        def test_backoff():
+            assert [collector.backoff(n, 2, 20) for n in range(5)] == [2, 4, 8, 16, 20]
+            assert [collector.backoff(n, 0.5, 100) for n in range(3)] == [0.5, 1, 2]
+            assert collector.backoff(0, 50, 30) == 30
+    - id: answers
+      title: "collect pays, and accepts a declined card"
+      type: unit
+      category: Results
+      points: 25
+      tests: |
+        import bank
+        import collector
+        import kit
+        def test_answers():
+            bank.reset()
+            kit.run_worker(collector.app)
+            assert collector.collect.name == "pay.collect"
+            assert collector.collect.delay("asha", 49900).get(timeout=10) == {"status": "paid", "receipt": "R-1"}
+            assert bank.calls() == [("asha", 49900)]
+            bank.reset(); bank.plan(bank.Declined("no funds"))
+            assert collector.collect.delay("ben", 100).get(timeout=10) == {"status": "declined", "receipt": None}
+            assert len(bank.calls()) == 1, "a declined card must not be charged again"
+    - id: retries
+      title: "Outages are retried with the right pauses, bugs aren't"
+      type: unit
+      category: Retries
+      points: 35
+      tests: |
+        import bank
+        import collector
+        import kit
+        def _run(monkeypatch, *plan):
+            monkeypatch.setattr(collector, "BASE", 0.02); monkeypatch.setattr(collector, "CAP", 0.1)
+            bank.reset(); bank.plan(*plan)
+            return collector.collect.delay("asha", 500).get(timeout=15, propagate=False)
+        def setup_module():
+            kit.run_worker(collector.app)
+        def test_recovers(monkeypatch):
+            got = _run(monkeypatch, bank.Unavailable(), bank.Unavailable())
+            assert got == {"status": "paid", "receipt": "R-1"}, f"after two outages: {got!r}"
+            assert len(bank.calls()) == 3
+            assert [round(w, 3) for w in bank.pauses()] == [0.02, 0.04], f"the pauses were {bank.pauses()}"
+        def test_busy_uses_retry_after(monkeypatch):
+            got = _run(monkeypatch, bank.Busy(0.3), bank.Unavailable())
+            assert got == {"status": "paid", "receipt": "R-1"}, f"after Busy: {got!r}"
+            assert [round(w, 3) for w in bank.pauses()] == [0.3, 0.04], f"the pauses were {bank.pauses()}"
+        def test_limit(monkeypatch):
+            _run(monkeypatch, *[bank.Unavailable() for _ in range(9)])
+            assert len(bank.calls()) == 5, f"one attempt and 4 retries make 5 calls, got {len(bank.calls())}"
+            assert [round(w, 3) for w in bank.pauses()] == [0.02, 0.04, 0.08, 0.1], f"the pauses were {bank.pauses()}"
+        def test_other_errors_fail_at_once(monkeypatch):
+            _run(monkeypatch, KeyError("currency"), KeyError("currency"))
+            assert len(bank.calls()) == 1, "a KeyError must not be retried"
+    - id: record
+      title: "failed_jobs records each finally failed job once"
+      type: unit
+      category: Dead letters
+      points: 20
+      tests: |
+        import time
+        import bank
+        import collector
+        import kit
+        def test_record(monkeypatch):
+            monkeypatch.setattr(collector, "BASE", 0.02); monkeypatch.setattr(collector, "CAP", 0.05)
+            bank.reset()
+            assert collector.failed_jobs() == []
+            kit.run_worker(collector.app)
+            bank.plan(ValueError("bad amount"))
+            collector.collect.delay("asha", -5).get(timeout=10, propagate=False)
+            bank.plan(*[bank.Unavailable("no route") for _ in range(5)])
+            collector.collect.delay("ben", 700).get(timeout=15, propagate=False)
+            bank.plan(bank.Declined("no"))
+            collector.collect.delay("chitra", 5).get(timeout=10, propagate=False)
+            time.sleep(0.3)
+            assert collector.failed_jobs() == [{"task": "pay.collect", "args": ["asha", -5], "error": "bad amount"},
+                                               {"task": "pay.collect", "args": ["ben", 700], "error": "no route"}], f"got {collector.failed_jobs()}"
+    - id: repeat
+      title: "repeat_failed sends the jobs again"
+      type: unit
+      category: Dead letters
+      points: 10
+      tests: |
+        import time
+        import bank
+        import collector
+        import kit
+        def test_repeat():
+            bank.reset()
+            kit.run_worker(collector.app)
+            bank.plan(ValueError("bug one"), ValueError("bug two"))
+            for name in ("asha", "ben"):
+                collector.collect.delay(name, 900).get(timeout=10, propagate=False)
+            time.sleep(0.3)
+            bank.reset()
+            assert collector.repeat_failed() == 2
+            for _ in range(80):
+                if len(bank.calls()) == 2:
+                    break
+                time.sleep(0.1)
+            assert sorted(bank.calls()) == [("asha", 900), ("ben", 900)], f"the bank was called with {bank.calls()}"
+            assert collector.failed_jobs() == [] and collector.repeat_failed() == 0

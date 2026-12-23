@@ -1658,6 +1658,25 @@ It's part of the **Data analyst** path, between Matplotlib & Seaborn and SQL. Th
 `backend/content/topics/statistics/data/`. Hidden checks call the learner's functions with other data. The capstone's
 reference solution is in `backend/reference_solutions/statistics/`; those of the notebooks are in the course files.
 
+## 🥬 The Celery & Background Jobs course
+
+8 modules · 32 sections · 320 quiz questions · 8 graded projects · 63 runnable examples (Celery 5.7)
+
+| # | Module | Sections cover | Project |
+|---|---|---|---|
+| 1 | Your First Background Job | why queues, tasks & workers, messages, results & states | Order Desk |
+| 2 | Calling Tasks | countdown/eta/expires, signatures, queues & routing, worker pools | Parcel Notifications |
+| 3 | When Jobs Fail | retries, backoff & jitter, time limits, dead letters | Payment Collector |
+| 4 | Safe to Run Twice | acknowledgements, idempotency, locks, queueing after the commit | Wallet Top-Ups |
+| 5 | Workflows | chains, groups & chords, errors, big batches | Book Statistics |
+| 6 | Scheduled Jobs | Beat, crontab, time zones, missed & doubled runs | Library Reminders |
+| 7 | Into Production | brokers & settings, testing, deploying, monitoring | Worker Monitor |
+| 8 | Capstone | job APIs, progress & cancelling, files & clean-up, checklist | Export Service (FastAPI) |
+
+Examples and projects use Celery's `memory://` broker and start a real worker with `celery.contrib.testing`, so they need
+no Redis or RabbitMQ. Each project gives the learner a `kit.py` with `run_worker` and `take_messages`; the hidden tests use
+the same helpers. Reference solutions are in `backend/reference_solutions/celery/`.
+
 ## 🟥 The Redis course
 
 `backend/content/topics/redis/` teaches Redis from first commands to production: 8 modules, 32 sections, each with a

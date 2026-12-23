@@ -1,0 +1,775 @@
+slug: schedules
+title: "Scheduled Jobs"
+subtitle: "Every night at three, even after a power cut"
+icon: clock
+color: "#14b8a6"
+description: >
+  Nightly reports, reminders and clean-ups need a clock. Celery Beat provides it. This module covers schedules and
+  cron patterns, time zones and daylight saving, and the questions that decide whether a schedule can be trusted:
+  what if a run is missed, takes too long, or happens twice?
+outcomes:
+  - "Define schedules with intervals and crontab"
+  - "Choose the right time zone"
+  - "Handle missed, doubled and overlapping runs"
+  - "Turn \"remind me in 30 days\" into a daily job"
+
+sections:
+  - slug: beat
+    title: "Celery Beat"
+    summary: "A clock that puts messages into the queue."
+    minutes: 11
+    content: |
+      # Celery Beat
+
+      **Beat** is a small separate program. It runs no tasks. When something is due, it sends a message, and a worker does the job.
+
+      ```python-run
+      from celery import Celery
+      from celery.contrib.testing.worker import start_worker
+
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+      from celery.beat import Scheduler
+      import time
+
+      runs = []
+      @app.task(name="stats.refresh")
+      def refresh(what): runs.append(what)
+
+      app.conf.beat_schedule = {
+          "refresh-often": {"task": "stats.refresh", "schedule": 0.5, "args": ["visitors"]},
+      }
+
+      worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL")
+      worker.__enter__()
+      clock = Scheduler(app)                      # normally: celery -A shop beat
+      end = time.time() + 3
+      while time.time() < end:
+          time.sleep(max(0, min(0.1, clock.tick())))
+      print("ran several times:", len(runs) >= 3, "| argument:", runs[0])
+      ```
+
+      An entry has a name, and at least `task` and `schedule`. `schedule` is a number of seconds, a `timedelta` or a `crontab`. `args`, `kwargs` and `options` are optional.
+
+      ## Starting it
+
+      ```bash
+      celery -A shop beat --loglevel=info
+      celery -A shop worker --loglevel=info        # in another terminal
+      ```
+
+      ```warning
+      Run **exactly one** Beat. Two of them send everything twice. Workers can be as many as you like. So don't use `worker --beat` in production, where you'd start several workers.
+      ```
+
+      ## Typical entries
+
+      ```python
+      app.conf.beat_schedule = {
+          "clean-up":   {"task": "files.clean_up", "schedule": timedelta(hours=1)},
+          "queue-size": {"task": "monitor.queues", "schedule": 30, "options": {"expires": 25}},
+      }
+      ```
+
+      `expires` matters for frequent jobs: if the workers are down for an hour, 120 measurements would pile up. This way the old ones are thrown away.
+
+      ```spot-bug
+      app.conf.beat_schedule = {
+          "nightly": {
+              "task": "reports.nightly",
+              "schedule": 24,
+          },
+      }
+      --- bug 4
+      --- explain
+      Numbers are **seconds**, so this runs every 24 seconds. For every day at a fixed time, use `crontab(hour=3, minute=0)`.
+      ```
+
+      ```check
+      Q: What does Beat do when a job is due?
+      - It runs the task itself
+      * It sends a message to the queue
+      - It starts a worker
+      - It writes an email
+      > Without a worker, scheduled jobs pile up in the queue.
+      ```
+    quiz:
+      - q: "What's Beat's job?"
+        options: ["Sending messages when tasks are due", "Running tasks", "Storing results", "Restarting workers"]
+        answer: 0
+        explain: "Workers do the work."
+      - q: "How many Beat processes should run?"
+        options: ["One", "One per worker", "Two, for safety", "One per queue"]
+        answer: 0
+        explain: "Two would send everything twice."
+      - q: "\"schedule\": 60 means…"
+        options: ["Every 60 seconds", "Every 60 minutes", "At minute 60", "60 times a day"]
+        answer: 0
+        explain: "Numbers are seconds."
+      - q: "What does an entry need at least?"
+        options: ["task and schedule", "args and kwargs", "queue and expires", "name and password"]
+        answer: 0
+        explain: "The rest is optional."
+      - q: "Beat runs, but no worker. Then…"
+        options: ["Messages collect in the queue", "Beat runs the tasks", "Nothing is sent", "Beat stops"]
+        answer: 0
+        explain: "They run when a worker starts."
+      - q: "Why give a job that runs every 30 s expires=25?"
+        options: ["Old ones don't pile up when workers are down", "It runs faster", "Beat requires it", "It limits the run time"]
+        answer: 0
+        explain: "Only the newest measurement matters."
+      - q: "\"task\" in an entry is…"
+        options: ["The task's name as text", "The function itself", "A file", "The worker's name"]
+        answer: 0
+        explain: "For example \"stats.refresh\"."
+      - q: "Where do extra options such as the queue go?"
+        options: ["Into \"options\"", "Into \"args\"", "Into the task's name", "Nowhere, it's impossible"]
+        answer: 0
+        explain: "The same ones as for apply_async."
+      - q: "Why avoid \"worker --beat\" in production?"
+        options: ["With several workers you'd have several Beats", "It has no log", "It needs Windows", "It's slower"]
+        answer: 0
+        explain: "It's handy on your own computer."
+      - q: "Which type can \"schedule\" have?"
+        options: ["A number, a timedelta or a crontab", "Only text", "Only a datetime", "Only a crontab"]
+        answer: 0
+        explain: "Numbers are seconds."
+
+  - slug: crontab
+    title: "Cron Patterns"
+    summary: "\"Weekdays at 7:30\" in one line."
+    minutes: 12
+    content: |
+      # Cron Patterns
+
+      | Pattern | When |
+      |---|---|
+      | `crontab(minute=0, hour=3)` | every day at 3:00 |
+      | `crontab(minute=30, hour=7, day_of_week="mon-fri")` | weekdays at 7:30 |
+      | `crontab(minute="*/15")` | every quarter of an hour |
+      | `crontab(minute=0, hour="8-18/2")` | 8:00, 10:00, … 18:00 |
+      | `crontab(minute=0, hour=6, day_of_month=1)` | the first of each month at 6:00 |
+
+      A field you leave out means **every**. That's the trap:
+
+      ```python-run
+      from celery.schedules import crontab
+
+      wrong, right = crontab(hour=3), crontab(hour=3, minute=0)
+      print("crontab(hour=3)          :", len(wrong.hour) * len(wrong.minute), "runs per day")
+      print("crontab(hour=3, minute=0):", len(right.hour) * len(right.minute), "run per day")
+      print("minutes of */15:", sorted(crontab(minute="*/15").minute))
+      print("hours of 8-18/2:", sorted(crontab(hour="8-18/2").hour))
+      print("mon-fri as numbers:", sorted(crontab(day_of_week="mon-fri").day_of_week), "(0 is Sunday)")
+      ```
+
+      ## When is the next run?
+
+      Check a pattern before you trust it:
+
+      ```python-run
+      from datetime import datetime, timezone
+      from celery.schedules import crontab
+
+      def next_run(now, **pattern):
+          schedule = crontab(nowfun=lambda: now, **pattern)
+          return now + schedule.remaining_estimate(now)
+
+      friday = datetime(2026, 1, 2, 9, 0, tzinfo=timezone.utc)
+      print("weekdays 7:30  ", next_run(friday, minute=30, hour=7, day_of_week="mon-fri").strftime("%a %d %b %H:%M"))
+      print("first of month ", next_run(friday, minute=0, hour=6, day_of_month=1).strftime("%a %d %b %H:%M"))
+      ```
+
+      ## Interval or crontab?
+
+      - "Every 10 minutes, whenever that is" → a number or `timedelta`.
+      - "At a certain time" → `crontab`.
+
+      ## Not everything at midnight
+
+      If all reports start at 0:00, the database has its hardest minute of the day then. Spread them: 0:07, 0:22, 1:13. Nobody will mind.
+
+      ```predict-output
+      from celery.schedules import crontab
+      c = crontab(minute="0,30", hour="9-11")
+      print(sorted(c.minute), sorted(c.hour))
+      print(len(c.minute) * len(c.hour))
+      --- output
+      [0, 30] [9, 10, 11]
+      6
+      --- explain
+      9:00, 9:30, 10:00, 10:30, 11:00 and 11:30. The hour range includes its end.
+      ```
+
+      ```check
+      Q: What does `crontab(hour=3)` do?
+      - Runs at 3:00
+      * Runs every minute from 3:00 to 3:59
+      - Runs every 3 hours
+      - Raises an error
+      > The minute was left out, so it means every minute.
+      ```
+    quiz:
+      - q: "Every day at 3:00 is…"
+        options: ["crontab(hour=3, minute=0)", "crontab(hour=3)", "crontab(minute=3)", "crontab(day=3)"]
+        answer: 0
+        explain: "Without the minute it runs 60 times."
+      - q: "minute=\"*/20\" means…"
+        options: ["At minutes 0, 20 and 40", "Every 20 hours", "Once, at minute 20", "20 times per minute"]
+        answer: 0
+        explain: "Every 20th minute of the hour."
+      - q: "A field left out means…"
+        options: ["Every value", "0", "Never", "An error"]
+        answer: 0
+        explain: "The usual cause of too many runs."
+      - q: "Weekdays are written…"
+        options: ["day_of_week=\"mon-fri\"", "weekday=True", "day_of_month=\"1-5\"", "hour=\"mon-fri\""]
+        answer: 0
+        explain: "Numbers work too, with 0 for Sunday."
+      - q: "\"The first of each month at 6:00\" is…"
+        options: ["crontab(minute=0, hour=6, day_of_month=1)", "crontab(minute=0, hour=6, day_of_week=1)", "crontab(month_of_year=1, hour=6)", "crontab(hour=1, minute=6)"]
+        answer: 0
+        explain: "day_of_week=1 would be every Monday."
+      - q: "hour=\"8-12/2\" gives…"
+        options: ["8, 10, 12", "8, 9, 10, 11, 12", "8, 12", "4, 6"]
+        answer: 0
+        explain: "Every second hour in the range."
+      - q: "\"Every 10 minutes, no matter when\" is best written as…"
+        options: ["timedelta(minutes=10)", "crontab(hour=10)", "crontab(minute=10)", "10"]
+        answer: 0
+        explain: "10 alone would mean seconds."
+      - q: "Why not start everything at midnight?"
+        options: ["All jobs would compete at the same moment", "Midnight doesn't exist in cron", "Beat sleeps then", "Results expire at midnight"]
+        answer: 0
+        explain: "Spread them over the night."
+      - q: "crontab(minute=\"0,30\", hour=9) runs…"
+        options: ["Twice a day", "30 times a day", "Once a day", "Every 30 minutes, all day"]
+        answer: 0
+        explain: "9:00 and 9:30."
+      - q: "crontab(minute=5) runs…"
+        options: ["Every hour, at 5 past", "Every 5 minutes", "Once a day", "At 5:00"]
+        answer: 0
+        explain: "The hour was left out: every hour."
+
+  - slug: time-zones
+    title: "Whose Eight O'Clock?"
+    summary: "Time zones, daylight saving and \"today\"."
+    minutes: 11
+    content: |
+      # Whose Eight O'Clock?
+
+      Beat uses UTC by default. `crontab(hour=8, minute=0)` then means 13:30 in Chennai and 9:00 in Berlin in winter.
+
+      ```python-run
+      from datetime import datetime, timezone
+      from zoneinfo import ZoneInfo
+
+      run = datetime(2026, 1, 5, 8, 0, tzinfo=timezone.utc)
+      for city in ("Asia/Kolkata", "Europe/Berlin", "America/New_York"):
+          print(f"{city:<17}", run.astimezone(ZoneInfo(city)).strftime("%H:%M"))
+      ```
+
+      Set your zone once for the app:
+
+      ```python
+      app.conf.timezone = "Asia/Kolkata"
+      ```
+
+      ## "Today" depends on the place
+
+      ```python-run
+      from datetime import datetime, timezone
+      from zoneinfo import ZoneInfo
+
+      now = datetime(2026, 1, 5, 20, 0, tzinfo=timezone.utc)
+      print("UTC:    ", now.date())
+      print("Chennai:", now.astimezone(ZoneInfo("Asia/Kolkata")).date())
+      ```
+
+      A server that calculates `date.today()` in UTC sends birthday greetings on the wrong day for part of the day. Always ask for the date **in a named zone**.
+
+      ## Daylight saving
+
+      India has none. Many countries do, and there one night a year has no 2:30, and another has it twice:
+
+      ```python-run
+      from datetime import datetime, timedelta, timezone
+      from zoneinfo import ZoneInfo
+      berlin = ZoneInfo("Europe/Berlin")
+
+      for name, start in (("spring", datetime(2026, 3, 29, 0, 0, tzinfo=timezone.utc)), ("autumn", datetime(2026, 10, 25, 0, 0, tzinfo=timezone.utc))):
+          print(name, [(start + timedelta(minutes=30 * i)).astimezone(berlin).strftime("%H:%M") for i in range(5)])
+      ```
+
+      In spring, the clock jumps from 1:30 to 3:00. In autumn, 2:00 and 2:30 appear twice. So don't put important jobs between 1:00 and 3:00 in such zones, or keep the schedule in UTC.
+
+      ## Users in many zones
+
+      "At 8 in the morning, wherever you are" isn't one schedule. Run a job **every hour**, or every 15 minutes, which selects the users for whom it's 8:00 now.
+
+      ```fill-blank
+      from datetime import datetime
+      from zoneinfo import ZoneInfo
+      app.conf.___ = "Asia/Kolkata"
+      today = datetime.now(___("Asia/Kolkata")).date()
+      --- answers
+      timezone
+      ZoneInfo
+      --- explain
+      The setting is for Beat's schedule. Your own code has to name the zone itself.
+      ```
+
+      ```check
+      Q: A reminder runs at 1:00 in Chennai. The task uses `datetime.now(timezone.utc).date()`. Which day does it see?
+      - Today
+      * Yesterday
+      - Tomorrow
+      - It raises an error
+      > 1:00 in Chennai is 19:30 UTC on the day before.
+      ```
+    quiz:
+      - q: "Which zone does Beat use by default?"
+        options: ["UTC", "The user's zone", "The server's zone", "India's"]
+        answer: 0
+        explain: "Set app.conf.timezone to change it."
+      - q: "8:00 UTC in India is…"
+        options: ["13:30", "8:00", "2:30", "18:00"]
+        answer: 0
+        explain: "UTC + 5:30."
+      - q: "\"Today\" should be calculated…"
+        options: ["In a named time zone", "With date.today() on any server", "In the browser only", "From the job id"]
+        answer: 0
+        explain: "The date differs between places."
+      - q: "In spring, in countries with daylight saving…"
+        options: ["One hour of the night doesn't exist", "One hour appears twice", "Nothing changes", "The day has 25 hours"]
+        answer: 0
+        explain: "In autumn, one appears twice."
+      - q: "A safe time for a nightly job in Berlin is…"
+        options: ["4:00", "2:30", "2:00", "2:59"]
+        answer: 0
+        explain: "The clock changes between 2:00 and 3:00."
+      - q: "Users in many zones want a mail at 8:00 local time. You…"
+        options: ["Run a job every hour and pick those with 8:00 now", "Create one Beat per user", "Send at 8:00 UTC to all", "Ask them to move"]
+        answer: 0
+        explain: "Every 15 minutes covers zones with odd offsets."
+      - q: "At 20:00 UTC on 5 January, the date in Chennai is…"
+        options: ["6 January", "5 January", "4 January", "Undefined"]
+        answer: 0
+        explain: "It's 1:30 the next day."
+      - q: "Does app.conf.timezone change what date.today() returns?"
+        options: ["No, it only affects Celery", "Yes, always", "Only in Beat", "Only in tests"]
+        answer: 0
+        explain: "Name the zone in your own code."
+      - q: "India's offset from UTC is…"
+        options: ["+5:30, all year", "+5:30 in winter, +6:30 in summer", "−5:30", "+5"]
+        answer: 0
+        explain: "There's no daylight saving time."
+      - q: "Another way to avoid clock changes is…"
+        options: ["Keeping schedules in UTC", "Using seconds as names", "Running Beat twice", "Restarting each night"]
+        answer: 0
+        explain: "UTC never jumps."
+
+  - slug: reliable-schedules
+    title: "Schedules You Can Trust"
+    summary: "Missed, doubled, overlapping."
+    minutes: 12
+    content: |
+      # Schedules You Can Trust
+
+      A schedule has three enemies.
+
+      ## 1. Missed runs
+
+      The server was down at 3:00. When Beat starts again, it sends a job that is overdue **once**, not once for each missed day. So a task that means "yesterday's report" leaves gaps after a longer outage.
+
+      Better: let the task find out what's missing.
+
+      ```python-run
+      from datetime import date, timedelta
+
+      def missing_days(last_done, today):
+          """Every day after last_done, up to yesterday."""
+          days = (today - last_done).days - 1
+          return [last_done + timedelta(days=i + 1) for i in range(days)]
+
+      print([d.isoformat() for d in missing_days(date(2026, 1, 1), date(2026, 1, 5))])
+      print(missing_days(date(2026, 1, 4), date(2026, 1, 5)))
+      ```
+
+      ## 2. Doubled runs
+
+      Somebody starts a second Beat, or runs the job by hand. A key per run makes it harmless, for example `reminder-loan-17-2026-01-05` with a unique constraint (module 4).
+
+      ## 3. Overlaps
+
+      An import every 10 minutes takes 15 minutes today. Soon three run at once, and each slows down the others. A lock lets the second one skip.
+
+      ## Reminders far ahead
+
+      "Remind the member 2 days before the loan ends" isn't a job for `eta`. Loans get extended or returned, and the message would be wrong. Store the date and **ask every day**:
+
+      ```python-run
+      from datetime import date
+
+      loans = [
+          {"id": 1, "due": date(2026, 1, 7), "returned": False},
+          {"id": 2, "due": date(2026, 1, 7), "returned": True},
+          {"id": 3, "due": date(2026, 1, 20), "returned": False},
+      ]
+
+      def due_soon(today, days=2):
+          return [l["id"] for l in loans if not l["returned"] and (l["due"] - today).days == days]
+
+      print(due_soon(date(2026, 1, 5)))
+      ```
+
+      If the loan is extended, tomorrow's question gives the right answer by itself. This one pattern replaces nearly all long delays.
+
+      ## Pass the day along
+
+      ```python
+      @app.task
+      def send_reminders(day=None):                    # "2026-01-05", or today
+          day = date.fromisoformat(day) if day else today_in_chennai()
+      ```
+
+      With the day as an argument you can repeat a missed one, and test the task without waiting for a date.
+
+      ```predict-output
+      from datetime import date
+      due = date(2026, 1, 1)
+      print([d for d in range(1, 23) if (date(2026, 1, d) - due).days > 0 and (date(2026, 1, d) - due).days % 7 == 0])
+      --- output
+      [8, 15, 22]
+      --- explain
+      "Every 7 days after the due date": 7, 14 and 21 days late. The due date itself is 0 days late and doesn't count.
+      ```
+
+      ```check
+      Q: Beat was off for four days. How often does a job with `crontab(hour=3, minute=0)` run after it starts again?
+      - Four times
+      * Once
+      - Not until the next 3:00
+      - 96 times
+      > Let the task work out which days are missing.
+      ```
+    quiz:
+      - q: "After an outage of 5 days, an overdue daily job is sent…"
+        options: ["Once", "5 times", "Never", "24 times"]
+        answer: 0
+        explain: "The task has to catch up on its own."
+      - q: "How does a task find missing days?"
+        options: ["It compares the last finished day with today", "It asks the user", "It reads Beat's log", "It counts the workers"]
+        answer: 0
+        explain: "Store the last finished day."
+      - q: "What makes a doubled reminder harmless?"
+        options: ["A unique key per loan, kind and day", "A slower Beat", "More workers", "A shorter text"]
+        answer: 0
+        explain: "The second insert is refused."
+      - q: "A job every 10 minutes sometimes takes 15. Use…"
+        options: ["A lock, so that the next run skips", "A second Beat", "A shorter interval", "eta"]
+        answer: 0
+        explain: "Otherwise runs pile up."
+      - q: "\"Remind in 60 days\" is best solved by…"
+        options: ["A daily job that looks for due dates", "countdown=5184000", "A sleeping task", "A second worker"]
+        answer: 0
+        explain: "Changes are respected automatically."
+      - q: "Why does send_reminders take a day argument?"
+        options: ["To repeat missed days and to test it", "Beat requires it", "To make it slower", "To avoid time zones"]
+        answer: 0
+        explain: "Without one, it uses today."
+      - q: "The loan was extended after an eta reminder was sent to the queue. The reminder…"
+        options: ["Still goes out on the old date", "Moves by itself", "Is deleted", "Turns into an email"]
+        answer: 0
+        explain: "Asking daily avoids this."
+      - q: "last_done = 1 Jan, today = 5 Jan. Complete days that are missing:"
+        options: ["2, 3 and 4 Jan", "1 to 5 Jan", "5 Jan", "None"]
+        answer: 0
+        explain: "Today isn't over yet."
+      - q: "\"Every 7 days after the due date\" for 14 days late gives…"
+        options: ["A reminder", "No reminder", "Two reminders", "An error"]
+        answer: 0
+        explain: "14 is divisible by 7."
+      - q: "An overlap of runs is a problem because…"
+        options: ["They compete and may do the same work", "Beat crashes", "The queue is deleted", "Cron forbids it"]
+        answer: 0
+        explain: "A lock or a longer interval helps."
+
+project:
+  title: "Library Reminders"
+  summary: "Plan a library's daily jobs, find out who gets a reminder today, and send each one exactly once, even after an outage."
+  deliverable: "Submit `reminders.py` with the given files from the editor, or upload the folder as a `.zip`."
+  entrypoint: reminders.py
+  pass_mark: 70
+  brief: |
+    ## ⏰ The mission
+
+    A library in Chennai reminds its members about borrowed books. The old script ran at the wrong hour, sent some reminders twice, and none at all after a power cut. Build the new version.
+
+    ## The files
+
+    | File | What it's for |
+    |---|---|
+    | `reminders.py` | **your code** |
+    | `loans.py` | given: the loans, the mail service and the clock |
+    | `kit.py` | given: start a worker, or look at the waiting messages |
+
+    | In `loans.py` | |
+    |---|---|
+    | `all_loans()` | list of `{"id", "member", "due": date, "returned": bool}` |
+    | `get(loan_id)` | one loan |
+    | `now()` | the current time, in UTC. Use this instead of `datetime.now()` |
+    | `claim(key)` | `True` the first time for a key, `False` every later time |
+    | `send_mail(member, text)` | sends an email |
+
+    ## What to write
+
+    | Item | Behaviour | Points |
+    |---|---|---|
+    | `configure(app)` | Time zone `Asia/Kolkata`, and the schedule below. | 25 |
+    | `due(loans, day)` | A list of `(loan id, kind)` in order of the id. `"soon"`: the book is due in exactly **2 days**. `"late"`: it's 7, 14, 21, … days late. Returned books never count. | 25 |
+    | task `send_reminder(loan_id, kind, day)` | Named **`library.send_reminder`**. Mails the member `Due soon: loan 1` or `Late: loan 1`. **Once** per loan, kind and day, however often the task runs. | 15 |
+    | task `send_reminders(day=None)` | Named **`library.send_reminders`**. `day` is text such as `"2026-01-05"`. Without it, use **today in Chennai**. Queues one `send_reminder` for each entry of `due`, and returns how many. | 20 |
+    | `days_to_catch_up(last_day, today)` | The days after `last_day` up to and including `today`, as text, oldest first. If there are more than 7, only the **latest 7**. Without a `last_day` (`None`), just today. | 15 |
+
+    | Entry name | Task | When |
+    |---|---|---|
+    | `reminders` | `library.send_reminders` | every day at 8:00 |
+    | `statistics` | `library.statistics` | Mondays at 6:30 |
+    | `backup` | `library.backup` | every 20 minutes from 22:00 to 23:40 |
+    | `heartbeat` | `library.heartbeat` | every 30 seconds. Messages expire after 25 seconds |
+
+    The tasks `statistics`, `backup` and `heartbeat` belong to somebody else. You only schedule them.
+
+    ## Worked example
+
+    ```python
+    due([{"id": 1, "member": "asha", "due": date(2026, 1, 7), "returned": False}], date(2026, 1, 5))   # [(1, "soon")]
+    days_to_catch_up(date(2026, 1, 2), date(2026, 1, 4))      # ["2026-01-03", "2026-01-04"]
+    ```
+
+    ## 🏁 Grading
+
+    Hidden tests read your schedule, set the clock, and run the tasks repeatedly on a real worker. Pass mark **70**, scored out of 100.
+  starter: |
+    """Reminders for a library in Chennai. See the brief for the exact behaviour."""
+
+    from datetime import date, timedelta
+    from zoneinfo import ZoneInfo
+
+    from celery import Celery
+    from celery.schedules import crontab
+
+    import loans
+
+    app = Celery("library", broker="memory://", backend="cache+memory://")
+
+
+    def configure(app):
+        """The time zone and the four scheduled jobs."""
+        raise NotImplementedError
+
+
+    def due(loans, day):
+        """[(loan id, "soon" or "late"), …] for this day."""
+        raise NotImplementedError
+
+
+    # TODO: the tasks send_reminder and send_reminders
+
+
+    def days_to_catch_up(last_day, today):
+        """The days that still need reminders, as text."""
+        raise NotImplementedError
+
+
+    if __name__ == "__main__":
+        loans.add(1, "asha", date(2026, 1, 7))
+        loans.add(2, "ben", date(2025, 12, 29))
+        print(due(loans.all_loans(), date(2026, 1, 5)))
+        print(days_to_catch_up(date(2026, 1, 2), date(2026, 1, 4)))
+  starter_files:
+    loans.py: |
+      """The library's loans, mail service and clock. Leave this file as it is."""
+
+      from datetime import datetime, timezone
+
+      _loans, _mails, _keys, _clock = {}, [], set(), []
+
+
+      def add(loan_id, member, due, returned=False):
+          _loans[loan_id] = {"id": loan_id, "member": member, "due": due, "returned": returned}
+
+
+      def all_loans():
+          return [dict(loan) for loan in _loans.values()]
+
+
+      def get(loan_id):
+          return dict(_loans[loan_id])
+
+
+      def now():
+          """The current time in UTC."""
+          return _clock[-1] if _clock else datetime.now(timezone.utc)
+
+
+      def set_now(moment):
+          """Stop the clock at a moment, for tests."""
+          _clock.append(moment)
+
+
+      def claim(key):
+          """True the first time for a key, False every later time (like a unique key in a database)."""
+          size = len(_keys)
+          _keys.add(key)
+          return len(_keys) > size
+
+
+      def send_mail(member, text):
+          _mails.append((member, text))
+
+
+      def mails():
+          return list(_mails)
+
+
+      def reset():
+          for store in (_loans, _mails, _keys, _clock):
+              store.clear()
+    kit.py: |
+      """Helpers for trying the project out. Leave this file as it is: the hidden tests use it too.
+
+      run_worker(app)       start a worker inside this program (normally: celery -A tasks worker)
+      take_messages(app)    remove the waiting messages from a queue and return them
+      """
+
+      from celery.contrib.testing.worker import start_worker
+
+      _workers = []
+
+
+      def run_worker(app, queues=("celery",)):
+          app.conf.broker_transport_options = {"polling_interval": 0.02}
+          worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL",
+                                queues=list(queues))
+          worker.__enter__()
+          _workers.append(worker)
+
+
+      def take_messages(app, queue="celery"):
+          found = []
+          with app.connection_for_write() as connection:
+              channel = connection.default_channel
+              channel.queue_declare(queue)
+              while (message := channel.basic_get(queue, no_ack=True)) is not None:
+                  args, kwargs, _ = message.payload
+                  head = message.headers
+                  found.append({"id": head["id"], "task": head["task"], "args": list(args), "kwargs": dict(kwargs),
+                                "eta": head["eta"], "expires": head["expires"], "priority": message.properties.get("priority")})
+          return found
+  criteria:
+    - id: schedule
+      title: "configure plans the four jobs"
+      type: unit
+      category: Schedule
+      points: 25
+      tests: |
+        import reminders
+        def _cron(entry):
+            s = entry["schedule"]
+            return sorted(s.minute), sorted(s.hour), sorted(s.day_of_week), len(s.day_of_month), len(s.month_of_year)
+        def test_schedule():
+            reminders.configure(reminders.app)
+            conf = reminders.app.conf
+            assert conf.timezone == "Asia/Kolkata"
+            plan = conf.beat_schedule
+            assert set(plan) == {"reminders", "statistics", "backup", "heartbeat"}, f"the entries are {sorted(plan)}"
+            assert {k: plan[k]["task"] for k in plan} == {"reminders": "library.send_reminders", "statistics": "library.statistics", "backup": "library.backup", "heartbeat": "library.heartbeat"}
+            every = list(range(7))
+            assert _cron(plan["reminders"]) == ([0], [8], every, 31, 12), "reminders: every day at 8:00, once"
+            assert _cron(plan["statistics"]) == ([30], [6], [1], 31, 12), "statistics: Mondays at 6:30"
+            assert _cron(plan["backup"]) == ([0, 20, 40], [22, 23], every, 31, 12), "backup: 22:00, 22:20, … 23:40"
+            beat = plan["heartbeat"]["schedule"]
+            seconds = beat.total_seconds() if hasattr(beat, "total_seconds") else beat
+            assert seconds == 30, "heartbeat: every 30 seconds"
+            assert plan["heartbeat"].get("options", {}).get("expires") == 25, "heartbeat messages should expire after 25 seconds"
+    - id: due
+      title: "due finds the right loans"
+      type: unit
+      category: Dates
+      points: 25
+      tests: |
+        from datetime import date, timedelta
+        import reminders
+        DAY = date(2026, 1, 5)
+        def _loan(i, days, returned=False):
+            return {"id": i, "member": "m", "due": DAY + timedelta(days=days), "returned": returned}
+        def test_due():
+            loans = [_loan(9, 2), _loan(1, -7), _loan(2, 0), _loan(3, 1), _loan(4, 3), _loan(5, -1), _loan(6, -14), _loan(7, 2, True), _loan(8, -7, True), _loan(10, -8), _loan(11, 7), _loan(12, -70)]
+            got = [tuple(x) for x in reminders.due(loans, DAY)]
+            assert got == [(1, "late"), (6, "late"), (9, "soon"), (12, "late")], f"got {got}"
+            assert reminders.due([], DAY) == []
+    - id: once
+      title: "send_reminder mails once per loan, kind and day"
+      type: unit
+      category: Reliability
+      points: 15
+      tests: |
+        from datetime import date
+        import loans
+        import reminders
+        def test_once():
+            loans.reset()
+            loans.add(1, "asha", date(2026, 1, 7)); loans.add(11, "ben", date(2025, 12, 29))
+            assert reminders.send_reminder.name == "library.send_reminder"
+            for _ in range(2):
+                reminders.send_reminder(1, "soon", "2026-01-05")
+                reminders.send_reminder(11, "late", "2026-01-05")
+            assert loans.mails() == [("asha", "Due soon: loan 1"), ("ben", "Late: loan 11")], f"got {loans.mails()}"
+            reminders.send_reminder(11, "late", "2026-01-12")
+            assert loans.mails()[2:] == [("ben", "Late: loan 11")], "another day is another reminder"
+    - id: daily
+      title: "send_reminders uses the day in Chennai and queues one job each"
+      type: unit
+      category: Reliability
+      points: 20
+      tests: |
+        import time
+        from datetime import date, datetime, timezone
+        import kit
+        import loans
+        import reminders
+        def setup_function():
+            loans.reset(); kit.take_messages(reminders.app)
+            loans.add(1, "asha", date(2026, 1, 7)); loans.add(2, "ben", date(2025, 12, 29)); loans.add(3, "chitra", date(2026, 1, 8))
+        def test_day():
+            assert reminders.send_reminders.name == "library.send_reminders"
+            assert reminders.send_reminders("2026-01-05") == 2
+            waiting = kit.take_messages(reminders.app)
+            assert loans.mails() == [], "queue one job per loan instead of sending the mails here"
+            assert [m["task"] for m in waiting] == ["library.send_reminder"] * 2
+        def test_today_in_chennai():
+            loans.set_now(datetime(2026, 1, 5, 20, 0, tzinfo=timezone.utc))
+            assert reminders.send_reminders() == 1, "at 20:00 UTC on 5 January it's already the 6th in Chennai"
+            [m] = kit.take_messages(reminders.app)
+            assert 3 in list(m["args"]) + list(m["kwargs"].values())
+        def test_twice_on_a_worker():
+            kit.run_worker(reminders.app)
+            for _ in range(3):
+                reminders.send_reminders.delay("2026-01-05").get(timeout=10)
+            time.sleep(1)
+            assert sorted(loans.mails()) == [("asha", "Due soon: loan 1"), ("ben", "Late: loan 2")], f"three runs for one day sent {loans.mails()}"
+    - id: catchup
+      title: "days_to_catch_up lists missed days"
+      type: unit
+      category: Reliability
+      points: 15
+      tests: |
+        from datetime import date
+        import reminders
+        def test_catch_up():
+            f = reminders.days_to_catch_up
+            assert f(date(2026, 1, 2), date(2026, 1, 4)) == ["2026-01-03", "2026-01-04"]
+            assert f(date(2026, 1, 4), date(2026, 1, 4)) == []
+            assert f(None, date(2026, 1, 4)) == ["2026-01-04"]
+            assert f(date(2025, 12, 1), date(2026, 1, 3)) == ["2025-12-28", "2025-12-29", "2025-12-30", "2025-12-31", "2026-01-01", "2026-01-02", "2026-01-03"]

@@ -1,0 +1,965 @@
+slug: capstone
+title: "Capstone: An Export Service"
+subtitle: "A web API, a worker, and a user who changes their mind"
+icon: rocket
+color: "#ef4444"
+description: >
+  Large exports are the classic background job. In this last module you design one from end to end: an API that
+  answers at once, a job that reports its progress, can be cancelled and survives outages, and a clean-up for old
+  files. Then you build it as your final project.
+outcomes:
+  - "Design an API for long-running work"
+  - "Report progress from inside a job"
+  - "Cancel jobs safely"
+  - "Clean up, and review a job system with a checklist"
+
+sections:
+  - slug: job-api
+    title: "An API for Slow Work"
+    summary: "\"Accepted. Ask again here.\""
+    minutes: 12
+    content: |
+      # An API for Slow Work
+
+      A request that takes minutes doesn't fit HTTP: proxies give up after 30 to 60 seconds. The usual pattern:
+
+      | Request | Answer |
+      |---|---|
+      | `POST /exports` | **202 Accepted**, with an id and the address to ask at |
+      | `GET /exports/7` | the state: queued, running, done, failed |
+      | `GET /exports/7/file` | the file, or **409 Conflict** if it isn't ready |
+
+      ```python-run
+      from celery import Celery
+      from celery.contrib.testing.worker import start_worker
+
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+      from fastapi import FastAPI, HTTPException
+      from fastapi.testclient import TestClient
+      import time
+
+      EXPORTS = {}                                              # in real life: a database table
+
+      @app.task
+      def run_export(export_id):
+          EXPORTS[export_id]["status"] = "running"
+          EXPORTS[export_id].update(status="done", rows=1200)
+
+      api = FastAPI()
+
+      @api.post("/exports", status_code=202)
+      def start():
+          export_id = len(EXPORTS) + 1
+          EXPORTS[export_id] = {"id": export_id, "status": "queued"}
+          run_export.delay(export_id)
+          return {"id": export_id, "status_url": f"/exports/{export_id}"}
+
+      @api.get("/exports/{export_id}")
+      def status(export_id: int):
+          if export_id not in EXPORTS:
+              raise HTTPException(404, "no such export")
+          return EXPORTS[export_id]
+
+      client = TestClient(api)
+      answer = client.post("/exports")
+      print(answer.status_code, answer.json())
+      url = answer.json()["status_url"]
+      print(client.get(url).json())
+      worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL")
+      worker.__enter__()
+      while client.get(url).json()["status"] != "done":
+          time.sleep(0.2)
+      print(client.get(url).json(), "|", client.get("/exports/99").status_code)
+      ```
+
+      ## Your own table, not Celery's state
+
+      The state is in **your** table, not in the result backend:
+
+      - An unknown id gives a real 404 instead of `PENDING`.
+      - It's still there next week.
+      - You can store who the export belongs to, and check it. Otherwise anyone could try ids and download other people's data.
+
+      ## Two clicks, one job
+
+      Impatient users click again. If the same export is already queued, running or done, return **that** one instead of starting another.
+
+      ## How does the page learn that it's done?
+
+      Asking every 2 seconds (**polling**) is simple and enough for most cases. Server-Sent Events or WebSockets are more elegant, with more to operate. For jobs that take many minutes, send an email.
+
+      ```check
+      Q: Why does `POST /exports` answer 202 and not 200?
+      - 200 is only for GET
+      * The work has been accepted, but isn't done yet
+      - 202 is faster
+      - Because a file was created
+      > The client learns that it has to ask again.
+      ```
+    quiz:
+      - q: "Which status code fits an accepted, unfinished job?"
+        options: ["202", "200", "404", "500"]
+        answer: 0
+        explain: "Accepted."
+      - q: "What should the answer to POST contain?"
+        options: ["An id and where to ask for the state", "The finished file", "The worker's name", "Nothing"]
+        answer: 0
+        explain: "The client then polls."
+      - q: "Why not simply wait in the request?"
+        options: ["Proxies and browsers give up, and the server is blocked", "HTTP has no POST", "Files can't be sent", "FastAPI forbids it"]
+        answer: 0
+        explain: "Many stop after 30 to 60 seconds."
+      - q: "The file isn't ready yet. GET …/file returns…"
+        options: ["409 Conflict", "200 with an empty file", "202 forever", "301"]
+        answer: 0
+        explain: "The state doesn't allow it yet."
+      - q: "Why keep the state in your own table?"
+        options: ["You can tell unknown ids from waiting ones, and keep history", "Celery has no states", "It's smaller", "Workers can't read Celery"]
+        answer: 0
+        explain: "Celery says PENDING to both."
+      - q: "What stops users from reading other people's exports?"
+        options: ["Checking the owner for each request", "Long URLs alone", "The queue's name", "202 codes"]
+        answer: 0
+        explain: "Store the owner with the export."
+      - q: "A user clicks \"Export\" three times. The best answer is…"
+        options: ["The same job each time", "Three jobs", "An error", "A blocked account"]
+        answer: 0
+        explain: "Look for an existing one first."
+      - q: "Polling means…"
+        options: ["Asking for the state again and again", "The server calls the browser", "Voting on a job", "Running two workers"]
+        answer: 0
+        explain: "Every 2 seconds is fine."
+      - q: "An export takes 40 minutes. How do you tell the user?"
+        options: ["With an email", "By keeping the page loading", "With an exception", "Not at all"]
+        answer: 0
+        explain: "Nobody watches a page that long."
+      - q: "Which happens first in POST /exports?"
+        options: ["Saving the export, then queueing the job", "Queueing, then saving", "Creating the file", "Starting a worker"]
+        answer: 0
+        explain: "The worker has to find it."
+
+  - slug: progress-cancel
+    title: "Progress and Cancelling"
+    summary: "\"60%\", and a button that works."
+    minutes: 13
+    content: |
+      # Progress and Cancelling
+
+      Work in portions, and note the progress after each:
+
+      ```python-run
+      from celery import Celery
+      from celery.contrib.testing.worker import start_worker
+
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+      import time
+      export = {"status": "queued", "done": 0, "total": 4}
+
+      @app.task
+      def run_export():
+          export["status"] = "running"
+          for page in range(export["total"]):
+              time.sleep(0.4)
+              export["done"] = page + 1
+          export["status"] = "done"
+
+      worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL")
+      worker.__enter__()
+      job = run_export.delay()
+      seen = []
+      while not job.ready():
+          if export["done"] and export["done"] not in seen:
+              seen.append(export["done"])
+          time.sleep(0.05)
+      print("progress seen:", [f"{n / export['total']:.0%}" for n in seen])
+      ```
+
+      Writing after **each** row would slow the job down. Once per page or per second is enough.
+
+      ## Cancelling
+
+      Celery offers `job.revoke()`, which keeps a **waiting** job from starting. For a running one there's `revoke(terminate=True)`, which kills the process in the middle, possibly between two important steps. A friendlier way is to ask:
+
+      1. The API sets the state to `cancelled`.
+      2. The task looks at the state between two portions, and stops by itself.
+
+      ```python-run
+      from celery import Celery
+      from celery.contrib.testing.worker import start_worker
+
+      app = Celery("shop", broker="memory://", backend="cache+memory://")
+      import time
+      export = {"status": "queued", "done": 0}
+
+      @app.task
+      def run_export():
+          export["status"] = "running"
+          for page in range(10):
+              if export["status"] == "cancelled":
+                  return "stopped, partial file removed"
+              time.sleep(0.2)
+              export["done"] = page + 1
+          export["status"] = "done"
+
+      worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL")
+      worker.__enter__()
+      job = run_export.delay()
+      while export["done"] < 2:
+          time.sleep(0.05)
+      export["status"] = "cancelled"                    # the user clicks
+      print(job.get(timeout=8), "| all 10 pages done:", export["done"] == 10)
+      ```
+
+      ## The gap between looking and writing
+
+      The user cancels exactly between the task's last look and `status = "done"`. The task overwrites the cancellation. So **look and write in one step**, and let the database decide:
+
+      ```python-run
+      import sqlite3
+      db = sqlite3.connect(":memory:")
+      db.execute("CREATE TABLE exports (id INTEGER PRIMARY KEY, status TEXT)")
+      db.execute("INSERT INTO exports VALUES (1, 'running')")
+
+      def change(export_id, allowed, new):
+          marks = ",".join("?" * len(allowed))
+          return db.execute(f"UPDATE exports SET status = ? WHERE id = ? AND status IN ({marks})", (new, export_id, *allowed)).rowcount == 1
+
+      print("user cancels: ", change(1, ["queued", "running"], "cancelled"))
+      print("task finishes:", change(1, ["running"], "done"))
+      print("state:        ", db.execute("SELECT status FROM exports").fetchone()[0])
+      ```
+
+      Each change names the states it's allowed from. This small rule prevents a whole family of bugs: finished jobs that go back to "running", or cancelled ones that end up "done".
+
+      ```predict-output
+      ALLOWED = {"queued": ["running", "cancelled"], "running": ["done", "failed", "cancelled"], "done": [], "failed": [], "cancelled": []}
+      print("cancelled" in ALLOWED["running"], "running" in ALLOWED["done"])
+      print([s for s in ALLOWED if not ALLOWED[s]])
+      --- output
+      True False
+      ['done', 'failed', 'cancelled']
+      --- explain
+      Three states are final: nothing leads out of them.
+      ```
+
+      ```check
+      Q: Why not kill a running job with `revoke(terminate=True)`?
+      - It's not possible in Celery
+      * It may be in the middle of a step and leave a mess
+      - It takes too long
+      - It cancels all jobs
+      > A task that checks its state stops at a clean point.
+      ```
+    quiz:
+      - q: "How does a task report progress?"
+        options: ["It stores a number after each portion", "It prints to the console", "With .get()", "With its return value"]
+        answer: 0
+        explain: "The API reads it from the table."
+      - q: "How often should progress be saved?"
+        options: ["About once per portion or second", "After every row", "Only at the end", "Never"]
+        answer: 0
+        explain: "Each write costs time."
+      - q: "revoke() without terminate…"
+        options: ["Keeps a waiting job from starting", "Kills a running job", "Deletes the result", "Pauses the worker"]
+        answer: 0
+        explain: "Running jobs continue."
+      - q: "Cooperative cancelling means…"
+        options: ["The task checks regularly whether it should stop", "Two workers cancel together", "The user closes the page", "The broker decides"]
+        answer: 0
+        explain: "It stops at a clean point."
+      - q: "What should a cancelled task do before it ends?"
+        options: ["Remove partial files", "Finish everything", "Restart the worker", "Raise ten retries"]
+        answer: 0
+        explain: "Nobody will need them."
+      - q: "\"Look, then write\" in two steps is risky because…"
+        options: ["The state may change in between", "Databases can't read", "It's twice as slow", "Python forbids it"]
+        answer: 0
+        explain: "Combine them in one UPDATE … WHERE."
+      - q: "UPDATE … WHERE status = 'running' changed 0 rows. That means…"
+        options: ["The export wasn't running any more", "The database is broken", "The table is empty for sure", "It worked"]
+        answer: 0
+        explain: "For example, because it was cancelled."
+      - q: "Which states are final?"
+        options: ["done, failed, cancelled", "queued, running", "running, done", "queued, cancelled"]
+        answer: 0
+        explain: "Nothing follows them."
+      - q: "3 of 8 pages are done. The progress is…"
+        options: ["37.5%", "30%", "38 pages", "62.5%"]
+        answer: 0
+        explain: "3 / 8."
+      - q: "The user cancels a finished export. The API should answer…"
+        options: ["409 Conflict", "200, and delete the file silently", "500", "202"]
+        answer: 0
+        explain: "It's too late to cancel."
+
+  - slug: files-cleanup
+    title: "Files and Cleaning Up"
+    summary: "Where the result lives, and when it disappears."
+    minutes: 11
+    content: |
+      # Files and Cleaning Up
+
+      ## Where to put the file
+
+      | Place | When |
+      |---|---|
+      | shared folder | web and worker on one machine |
+      | object storage such as S3 | several machines: the usual choice |
+      | database | only small files |
+
+      The worker's own disk is wrong as soon as there are two machines: the web server doesn't find the file.
+
+      ## Write, then publish
+
+      Write to a temporary name and rename at the end. Then nobody ever downloads half a file, and a repeated run simply replaces it:
+
+      ```python-run
+      import csv, os, tempfile
+      folder = tempfile.mkdtemp()
+
+      def write_export(export_id, rows):
+          path = os.path.join(folder, f"export-{export_id}.csv")
+          with open(path + ".part", "w", newline="", encoding="utf-8") as file:
+              writer = csv.writer(file)
+              writer.writerow(["product", "price"])
+              writer.writerows(rows)
+          os.replace(path + ".part", path)                       # in one step
+          return path
+
+      for _ in range(2):                                         # a repeated run does no harm
+          path = write_export(7, [["Pen, blue", 12.5], ['Ink "Royal"', 99]])
+      print(os.listdir(folder))
+      print(open(path, encoding="utf-8").read())
+      ```
+
+      The `csv` module puts quotes around commas and quotation marks. `",".join(...)` doesn't, and breaks at the first "Pen, blue".
+
+      ## Memory
+
+      Don't collect a million rows in a list. Read a page, write a page:
+
+      ```python-run
+      def pages(total, size):
+          for start in range(0, total, size):
+              yield range(start, min(start + size, total))
+
+      written = most = 0
+      for page in pages(1_000_000, 5_000):
+          written += len(page); most = max(most, len(page))
+      print(f"{written:,} rows written, never more than {most:,} in memory")
+      ```
+
+      ## Clean up
+
+      Exports pile up, and they often contain personal data. A scheduled task deletes old ones:
+
+      ```python
+      @app.task
+      def clean_up(days=7):
+          limit = datetime.now(timezone.utc) - timedelta(days=days)
+          for export in finished_before(limit):      # never those still running
+              delete_file(export)
+              delete_row(export)
+      ```
+
+      Order matters: first the file, then the row. After a crash in between, the row is still there, and the next run tries again. The other way round, a file without a row would stay forever.
+
+      ```spot-bug
+      def clean_up():
+          limit = now() - timedelta(days=7)
+          for export in all_exports():
+              if export["created"] < limit:
+                  delete_file(export)
+                  delete_row(export)
+      --- bug 4
+      --- explain
+      This also deletes exports that are still queued or running. Check that the state is final as well.
+      ```
+
+      ```check
+      Q: Why write to `export-7.csv.part` first?
+      - The name is shorter
+      * So that nobody downloads a half-finished file
+      - CSV needs it
+      - To save space
+      > Renaming happens in one step.
+      ```
+    quiz:
+      - q: "Where should files go with several machines?"
+        options: ["Object storage that all can reach", "The worker's own disk", "The broker", "The browser"]
+        answer: 0
+        explain: "Otherwise the web server can't find them."
+      - q: "What does os.replace do for an export?"
+        options: ["Makes the finished file appear in one step", "Compresses it", "Deletes the row", "Sends it"]
+        answer: 0
+        explain: "Nobody sees half a file."
+      - q: "Why use the csv module instead of \",\".join?"
+        options: ["It handles commas and quotes inside values", "It's shorter", "It makes smaller files", "It sorts the rows"]
+        answer: 0
+        explain: "\"Pen, blue\" would become two columns."
+      - q: "How do you export a million rows without filling memory?"
+        options: ["Read and write page by page", "Load all in one list", "Use more workers", "Raise the time limit"]
+        answer: 0
+        explain: "Only one page is in memory."
+      - q: "Which exports may the clean-up delete?"
+        options: ["Old ones in a final state", "All old ones", "All of them", "Running ones first"]
+        answer: 0
+        explain: "A running one still needs its row."
+      - q: "Delete the file or the row first?"
+        options: ["The file", "The row", "It doesn't matter", "Neither"]
+        answer: 0
+        explain: "After a crash, the row allows a second try."
+      - q: "Why delete old exports at all?"
+        options: ["They take space and often hold personal data", "Databases forbid old rows", "Files expire by themselves", "To hide errors"]
+        answer: 0
+        explain: "Keep only what's needed."
+      - q: "A repeated run writes the same file name again. The result is…"
+        options: ["One correct file", "Two files", "A broken file", "An error"]
+        answer: 0
+        explain: "Idempotent."
+      - q: "How is the clean-up started?"
+        options: ["By Beat, for example every night", "By each user", "By the broker", "By hand each week"]
+        answer: 0
+        explain: "A scheduled task."
+      - q: "Which time should you compare \"created\" with?"
+        options: ["The current time in UTC", "The local time without a zone", "The file's name", "The worker's start time"]
+        answer: 0
+        explain: "Both with a time zone."
+
+  - slug: checklist
+    title: "The Final Checklist"
+    summary: "Fifteen questions for every job you ship."
+    minutes: 10
+    content: |
+      # The Final Checklist
+
+      ## The task
+
+      1. Does it get **ids** instead of objects?
+      2. Can it run **twice** without harm?
+      3. Does every network call have a **timeout**, and the task a **time limit**?
+      4. Are only **temporary** errors retried, with backoff and a limit?
+      5. Is it short enough, or split into portions?
+
+      ## Around it
+
+      6. Is it queued **after the commit**?
+      7. Does it wait in the right **queue**, and does a worker read that queue?
+      8. Does it have an **expiry**, if it's worthless when late?
+      9. Does the user see what's going on?
+
+      ## In operation
+
+      10. What happens when it fails for good? Who hears about it?
+      11. Do you see queue length, failure rate and duration?
+      12. Do old messages work with the new code?
+      13. Does the worker get enough time to stop?
+      14. Is there exactly one Beat?
+      15. Are old results and files deleted?
+
+      ## What goes wrong most often
+
+      | Symptom | First look at |
+      |---|---|
+      | nothing happens | worker running? right queue? task registered? |
+      | "not found" now and then | queued before the commit |
+      | things happen twice | retry, visibility timeout, two Beats |
+      | worker stands still | call without timeout, or `.get()` inside a task |
+      | memory grows | `--max-tasks-per-child`, lists that are too large |
+
+      ## When Celery is too much
+
+      - One small extra after a request: FastAPI's `BackgroundTasks`.
+      - One script per night: cron on the server.
+      - A small project that already has Redis: RQ or ARQ, which are simpler.
+      - Processes over days with many steps and human decisions: a workflow engine such as Temporal.
+
+      ```predict-output
+      symptom = {"nothing happens": "worker", "twice": "idempotency", "not found": "commit"}
+      for word in ("not found", "twice"):
+          print(word, "->", symptom[word])
+      --- output
+      not found -> commit
+      twice -> idempotency
+      --- explain
+      Two of the most frequent bugs, and both have a standard cure.
+      ```
+
+      ```check
+      Q: Your site sends one email after sign-up, and losing one now and then is fine. What's enough?
+      - Celery with three workers and Beat
+      * `BackgroundTasks` in the web app
+      - A workflow engine
+      - A cron job every second
+      > Start simple. Switch when jobs must not get lost.
+      ```
+    quiz:
+      - q: "A task runs, but some orders are \"not found\". Look at…"
+        options: ["Whether it's queued before the commit", "The time zone", "The result backend", "The CPU"]
+        answer: 0
+        explain: "Module 4."
+      - q: "Nothing happens after .delay(). Look first at…"
+        options: ["Whether a worker reads that queue", "The number of retries", "The CSV format", "The clean-up"]
+        answer: 0
+        explain: "Module 2."
+      - q: "Every nightly mail arrives twice. A likely cause is…"
+        options: ["Two Beat processes", "Too few workers", "A short expiry", "JSON"]
+        answer: 0
+        explain: "Module 6."
+      - q: "A worker stands still without errors. A likely cause is…"
+        options: ["A network call without a timeout", "Too much logging", "A default value", "A chord"]
+        answer: 0
+        explain: "Module 3."
+      - q: "What should you pass to a task?"
+        options: ["Ids", "Database objects", "Open files", "Whole tables"]
+        answer: 0
+        explain: "Module 1."
+      - q: "One script has to run once each night on one server. Enough is…"
+        options: ["cron", "Celery with Beat and Redis", "A chord", "RabbitMQ"]
+        answer: 0
+        explain: "Keep it simple."
+      - q: "A job must not be lost if the web server restarts. Then you need…"
+        options: ["A broker and a worker", "BackgroundTasks", "A thread", "A longer timeout"]
+        answer: 0
+        explain: "Memory is gone after a restart."
+      - q: "What do you check before renaming a task?"
+        options: ["Messages with the old name that are still waiting", "The colour of the logs", "The number of users", "The time of day"]
+        answer: 0
+        explain: "Module 7."
+      - q: "A job is worthless after 10 minutes. Give it…"
+        options: ["expires=600", "countdown=600", "max_retries=600", "priority=10"]
+        answer: 0
+        explain: "Module 2."
+      - q: "Which question comes first for a job that charges money?"
+        options: ["Can it run twice without harm?", "Is its name short?", "Is it fast?", "Is it at night?"]
+        answer: 0
+        explain: "At least once means: sometimes twice."
+
+project:
+  title: "Export Service"
+  summary: "Build a complete export service: a FastAPI app that answers at once, and a job with progress, retries, cancelling and clean-up."
+  deliverable: "Submit `tasks.py` and `api.py` with the given files from the editor, or upload the folder as a `.zip`."
+  entrypoint: api.py
+  pass_mark: 70
+  brief: |
+    ## 🚀 The mission
+
+    Business customers download their sales as CSV. For large customers the page breaks off after 30 seconds. Build the service that does it in the background.
+
+    ## The files
+
+    | File | What it's for |
+    |---|---|
+    | `api.py` | **your code**: the FastAPI app `api` |
+    | `tasks.py` | **your code**: the Celery app `app` and two tasks |
+    | `store.py` | given: the table of exports |
+    | `source.py` | given: the sales data, page by page |
+    | `kit.py` | given: start a worker, look at messages, and `call("POST", "/exports", {...})` to try your API |
+
+    An export is a dictionary with `id`, `customer`, `month`, `status`, `done`, `total`, `error`, `file` and `created`. Its `status` is `queued`, `running`, `done`, `failed` or `cancelled`. The last three are final.
+
+    | In `store.py` | |
+    |---|---|
+    | `create(customer, month)` | a new export, `queued`. Returns the dictionary |
+    | `get(id)`, `latest(customer, month)`, `everything()` | read. The first two give `None` if there's nothing |
+    | `change(id, allowed, **fields)` | changes fields **only if** the status is one of `allowed`, in one step. Returns `True` or `False` |
+    | `delete(id)` | removes an export |
+
+    | In `source.py` | |
+    |---|---|
+    | `page_count(customer, month)` | the number of pages |
+    | `fetch(customer, month, page)` | the rows of one page as `[date, product, cents]`. Pages start at 0. Raises `source.Unavailable` during an outage |
+
+    ## The API
+
+    | Request | Answer | Points |
+    |---|---|---|
+    | `POST /exports` with `{"customer": "acme", "month": "2026-01"}` | **202** and `{"id": 1, "status_url": "/exports/1"}`. The export is created and `export.run` queued. **422** if the month isn't `YYYY-MM` with 01–12, or the customer is empty | 20 |
+    | `GET /exports/{id}` | **200** and `{"id", "status", "done", "total", "error"}`, or **404** | (with the above) |
+    | `POST` for the same customer and month | If the latest export is `queued`, `running` or `done`: **200** and that export's answer, without a new job. After `failed` or `cancelled`, a new one | 15 |
+    | `GET /exports/{id}/file` | **200** with the CSV as `text/csv`. **409** unless it's `done`, **404** if unknown | (with the job) |
+    | `DELETE /exports/{id}` | Sets a `queued` or `running` export to `cancelled`: **200**. **409** if it's final, **404** if unknown | 15 |
+
+    ## The tasks
+
+    | Task | Behaviour | Points |
+    |---|---|---|
+    | `run(export_id)`, named **`export.run`** | Sets `running` and `total`. Reads page by page, and sets `done` after each. At the end, `file` holds the CSV text with the header `date,product,cents`, and the status is `done`. Does nothing for an export in a final state. | 25 |
+    | … outages | `source.Unavailable` is retried **at most 3 times**, after `PAUSE` seconds. If it still fails, the status is `failed` and `error` holds the message. | 10 |
+    | … cancelled | Stops **before the next page** once the export is cancelled. It then stays `cancelled`, without a `file`. | (with `DELETE`) |
+    | `clean_up(days=7)`, named **`export.clean_up`** | Deletes exports in a **final** state that were created more than `days` days ago. Returns how many. | 15 |
+
+    ## Worked example
+
+    ```python
+    call("POST", "/exports", {"customer": "acme", "month": "2026-01"})   # status 202, body {"id": 1, "status_url": "/exports/1"}
+    run_worker(app)                                                      # … a moment later:
+    call("GET", "/exports/1")["body"]        # {"id": 1, "status": "done", "done": 3, "total": 3, "error": None}
+    call("GET", "/exports/1/file")["body"]   # 'date,product,cents\r\n2026-01-01,"Pen, blue",100\r\n…'
+    ```
+
+    ## 🏁 Grading
+
+    Hidden tests use your API while a real worker runs, cause outages, and cancel in the middle of a job. Pass mark **70**, scored out of 100.
+  starter: |
+    """The web side of the export service. See the brief for the exact behaviour."""
+
+    from fastapi import FastAPI
+
+    import store
+    from tasks import run
+
+    api = FastAPI()
+
+
+    # TODO: POST /exports, GET /exports/{id}, GET /exports/{id}/file, DELETE /exports/{id}
+
+
+    if __name__ == "__main__":
+        import time
+
+        from kit import call, run_worker
+        from tasks import app
+
+        print(call("POST", "/exports", {"customer": "acme", "month": "2026-01"}))
+        run_worker(app)
+        time.sleep(2)
+        print(call("GET", "/exports/1"))
+        print(call("GET", "/exports/1/file"))
+  starter_files:
+    tasks.py: |
+      """The worker side of the export service. See the brief for the exact behaviour."""
+
+      from celery import Celery
+
+      import source
+      import store
+
+      app = Celery("exports", broker="memory://", backend="cache+memory://")
+
+      PAUSE = 5        # seconds before a retry. Read it when the task runs
+
+
+      @app.task(name="export.run")
+      def run(export_id):
+          """Write the CSV page by page."""
+          raise NotImplementedError
+
+
+      @app.task(name="export.clean_up")
+      def clean_up(days=7):
+          """Delete old exports that are finished."""
+          raise NotImplementedError
+    store.py: |
+      """The table of exports. Leave this file as it is. (A real service would use a database.)"""
+
+      import threading
+      from datetime import datetime, timezone
+
+      _rows, _lock = {}, threading.RLock()
+
+
+      def create(customer, month):
+          with _lock:
+              export_id = max(_rows, default=0) + 1
+              _rows[export_id] = {"id": export_id, "customer": customer, "month": month, "status": "queued", "done": 0, "total": None,
+                                  "error": None, "file": None, "created": datetime.now(timezone.utc)}
+              return dict(_rows[export_id])
+
+
+      def get(export_id):
+          with _lock:
+              return dict(_rows[export_id]) if export_id in _rows else None
+
+
+      def latest(customer, month):
+          found = [row for row in everything() if (row["customer"], row["month"]) == (customer, month)]
+          return found[-1] if found else None
+
+
+      def everything():
+          with _lock:
+              return [dict(_rows[export_id]) for export_id in sorted(_rows)]
+
+
+      def change(export_id, allowed, **fields):
+          """Change fields if the status is one of `allowed` (None allows every status). True if it was changed."""
+          with _lock:
+              row = _rows.get(export_id)
+              if row is None or (allowed is not None and row["status"] not in allowed):
+                  return False
+              row.update(fields)
+              return True
+
+
+      def delete(export_id):
+          with _lock:
+              _rows.pop(export_id, None)
+
+
+      def reset():
+          with _lock:
+              _rows.clear()
+    source.py: |
+      """The sales data, page by page. Leave this file as it is.
+
+      plan(None, "down", …)     what the next calls of fetch do: None works, a text is an outage with this message
+      before_fetch(function)    calls function(page) at the start of each fetch
+      """
+
+
+      class Unavailable(Exception):
+          pass
+
+
+      _plan, _calls, _hooks = [], [], []
+      _PRODUCTS = ["Pen, blue", 'Ink "Royal"', "Paper", "Émile's notebook"]
+
+
+      def page_count(customer, month):
+          return 3
+
+
+      def fetch(customer, month, page):
+          _calls.append((customer, month, page))
+          for hook in _hooks:
+              hook(page)
+          problem = _plan.pop(0) if _plan else None
+          if problem is not None:
+              raise Unavailable(problem)
+          return [[f"{month}-{page * 4 + i + 1:02d}", product, (page * 4 + i + 1) * 100] for i, product in enumerate(_PRODUCTS[: 4 - page])]
+
+
+      def plan(*steps):
+          _plan.extend(steps)
+
+
+      def before_fetch(function):
+          _hooks.append(function)
+
+
+      def calls():
+          return list(_calls)
+
+
+      def reset():
+          for store in (_plan, _calls, _hooks):
+              store.clear()
+    kit.py: |
+      """Helpers for trying the project out. Leave this file as it is: the hidden tests use it too.
+
+      run_worker(app)       start a worker inside this program (normally: celery -A tasks worker)
+      take_messages(app)    remove the waiting messages from a queue and return them
+      call(method, path)    send a request to your API and return its status, type and body
+      """
+
+      import sys
+
+      from celery.contrib.testing.worker import start_worker
+
+      _workers = []
+
+
+      def run_worker(app, queues=("celery",)):
+          app.conf.broker_transport_options = {"polling_interval": 0.02}
+          worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL",
+                                queues=list(queues))
+          worker.__enter__()
+          _workers.append(worker)
+
+
+      def take_messages(app, queue="celery"):
+          found = []
+          with app.connection_for_write() as connection:
+              channel = connection.default_channel
+              channel.queue_declare(queue)
+              while (message := channel.basic_get(queue, no_ack=True)) is not None:
+                  args, kwargs, _ = message.payload
+                  head = message.headers
+                  found.append({"id": head["id"], "task": head["task"], "args": list(args), "kwargs": dict(kwargs),
+                                "eta": head["eta"], "expires": head["expires"], "priority": message.properties.get("priority")})
+          return found
+
+
+      def call(method, path, json=None):
+          from fastapi.testclient import TestClient
+
+          api = sys._getframe(1).f_globals.get("api")          # when api.py itself calls this
+          if api is None:
+              from api import api
+
+          answer = TestClient(api).request(method, path, json=json)
+          kind = answer.headers.get("content-type", "")
+          return {"status": answer.status_code, "type": kind, "body": answer.json() if "json" in kind else answer.text}
+  criteria:
+    - id: start
+      title: "POST starts an export and GET shows it"
+      type: unit
+      category: API
+      points: 20
+      tests: |
+        import kit
+        import store
+        import tasks
+        def test_start():
+            store.reset(); kit.take_messages(tasks.app)
+            a = kit.call("POST", "/exports", {"customer": "acme", "month": "2026-01"})
+            assert a["status"] == 202, f"POST answered {a}"
+            assert a["body"] == {"id": 1, "status_url": "/exports/1"}
+            [m] = kit.take_messages(tasks.app)
+            assert m["task"] == "export.run" and list(m["args"]) + list(m["kwargs"].values()) == [1]
+            got = kit.call("GET", "/exports/1")
+            assert got["status"] == 200 and {k: got["body"].get(k) for k in ("id", "status", "done", "error")} == {"id": 1, "status": "queued", "done": 0, "error": None}, f"got {got}"
+            assert set(got["body"]) == {"id", "status", "done", "total", "error"}
+            assert kit.call("GET", "/exports/9")["status"] == 404
+            assert kit.call("GET", "/exports/9/file")["status"] == 404
+            assert kit.call("GET", "/exports/1/file")["status"] == 409, "the file isn't ready yet"
+        def test_checks():
+            store.reset()
+            for body in ({"customer": "acme", "month": "2026-13"}, {"customer": "acme", "month": "2026-1"}, {"customer": "acme", "month": "2026-00"},
+                         {"customer": "", "month": "2026-01"}, {"customer": "acme"}, {"customer": "acme", "month": "x2026-01"}, {"customer": "acme", "month": "2026-011"}):
+                assert kit.call("POST", "/exports", body)["status"] == 422, f"{body} should be refused"
+            assert store.everything() == []
+    - id: same
+      title: "The same export isn't started twice"
+      type: unit
+      category: API
+      points: 15
+      tests: |
+        import kit
+        import store
+        import tasks
+        def test_same():
+            store.reset(); kit.take_messages(tasks.app)
+            body = {"customer": "acme", "month": "2026-01"}
+            first = kit.call("POST", "/exports", body)
+            for status in ("queued", "running", "done"):
+                store.change(1, None, status=status)
+                again = kit.call("POST", "/exports", body)
+                assert again["status"] == 200 and again["body"] == first["body"], f"while it's {status}: {again}"
+            assert len(kit.take_messages(tasks.app)) == 1, "only the first request should queue a job"
+            assert kit.call("POST", "/exports", {"customer": "acme", "month": "2026-02"})["body"]["id"] == 2
+            assert kit.call("POST", "/exports", {"customer": "bolt", "month": "2026-01"})["body"]["id"] == 3
+            for i, status in ((1, "failed"), (4, "cancelled")):
+                store.change(i, None, status=status)
+                new = kit.call("POST", "/exports", body)
+                assert new["status"] == 202 and new["body"]["id"] == max(4, i + 1), f"after {status}: {new}"
+    - id: run
+      title: "The job writes the CSV and reports progress"
+      type: unit
+      category: Worker
+      points: 25
+      tests: |
+        import csv
+        import io
+        import time
+        import kit
+        import source
+        import store
+        import tasks
+        def test_run():
+            store.reset(); source.reset(); kit.take_messages(tasks.app)
+            seen = []
+            source.before_fetch(lambda page: seen.append((page, store.get(1)["status"], store.get(1)["done"], store.get(1)["total"])))
+            kit.run_worker(tasks.app)
+            kit.call("POST", "/exports", {"customer": "acme", "month": "2026-01"})
+            for _ in range(100):
+                got = kit.call("GET", "/exports/1")["body"]
+                if got["status"] in ("done", "failed"):
+                    break
+                time.sleep(0.1)
+            assert got == {"id": 1, "status": "done", "done": 3, "total": 3, "error": None}, f"got {got}"
+            assert seen == [(0, "running", 0, 3), (1, "running", 1, 3), (2, "running", 2, 3)], f"page, status, done, total before each page: {seen}"
+            answer = kit.call("GET", "/exports/1/file")
+            assert answer["status"] == 200 and answer["type"].startswith("text/csv"), f"{answer['status']} {answer['type']}"
+            rows = list(csv.reader(io.StringIO(answer["body"])))
+            want = [r for p in range(3) for r in source.fetch("acme", "2026-01", p)]
+            assert rows == [["date", "product", "cents"]] + [[str(v) for v in r] for r in want], f"the first rows are {rows[:3]}"
+        def test_run_again():
+            before, calls = store.get(1), len(source.calls())
+            tasks.run.delay(1).get(timeout=10)
+            assert store.get(1) == before and len(source.calls()) == calls, "a finished export must be left alone"
+    - id: outage
+      title: "Outages are retried, then reported"
+      type: unit
+      category: Worker
+      points: 10
+      tests: |
+        import time
+        import kit
+        import source
+        import store
+        import tasks
+        def _final(i):
+            for _ in range(120):
+                e = store.get(i)
+                if e["status"] in ("done", "failed"):
+                    return e
+                time.sleep(0.1)
+            return e
+        def test_outage(monkeypatch):
+            monkeypatch.setattr(tasks, "PAUSE", 0.05)
+            store.reset(); source.reset(); kit.run_worker(tasks.app)
+            source.plan(None, "down", "down", "down")
+            kit.call("POST", "/exports", {"customer": "acme", "month": "2026-01"})
+            e = _final(1)
+            assert (e["status"], e["done"], e["error"]) == ("done", 3, None), f"three outages should be survived: {e['status']} {e['error']}"
+            assert e["file"].count("date,product,cents") == 1 and len(e["file"].splitlines()) == 1 + sum(len(source.fetch("acme", "2026-01", p)) for p in range(3))
+            source.reset(); source.plan(*["no route"] * 9)
+            kit.call("POST", "/exports", {"customer": "bolt", "month": "2026-01"})
+            e = _final(2)
+            assert (e["status"], e["error"], e["file"]) == ("failed", "no route", None), f"got {e['status']} {e['error']}"
+            assert len(source.calls()) == 4, f"one attempt and 3 retries make 4 calls, got {len(source.calls())}"
+    - id: cancel
+      title: "DELETE cancels waiting and running exports"
+      type: unit
+      category: Cancelling
+      points: 15
+      tests: |
+        import time
+        import kit
+        import source
+        import store
+        import tasks
+        def test_waiting():
+            store.reset(); source.reset(); kit.take_messages(tasks.app)
+            kit.call("POST", "/exports", {"customer": "acme", "month": "2026-01"})
+            assert kit.call("DELETE", "/exports/1")["status"] == 200
+            assert store.get(1)["status"] == "cancelled"
+            assert kit.call("DELETE", "/exports/1")["status"] == 409, "it's cancelled already"
+            assert kit.call("DELETE", "/exports/5")["status"] == 404
+            kit.run_worker(tasks.app)
+            time.sleep(1)
+            assert source.calls() == [] and store.get(1)["status"] == "cancelled", "a cancelled export must not start"
+            store.change(1, None, status="done")
+            assert kit.call("DELETE", "/exports/1")["status"] == 409, "a finished export can't be cancelled"
+        def test_running():
+            for page in (1, 2):
+                store.reset(); source.reset()
+                source.before_fetch(lambda p, page=page: kit.call("DELETE", "/exports/1") if p == page else None)
+                i = store.create("acme", "2026-01")["id"]
+                tasks.run.delay(i).get(timeout=15, propagate=False)
+                e = store.get(i)
+                assert len(source.calls()) == page + 1, f"cancelled during page {page}, but {len(source.calls())} pages were read"
+                assert (e["status"], e["file"]) == ("cancelled", None), f"cancelled during page {page}, but the export is {e['status']}"
+    - id: cleanup
+      title: "clean_up deletes only old, finished exports"
+      type: unit
+      category: Cleaning up
+      points: 15
+      tests: |
+        from datetime import datetime, timedelta, timezone
+        import store
+        import tasks
+        def test_clean_up():
+            store.reset()
+            now = datetime.now(timezone.utc)
+            plan = [("done", 8), ("done", 6), ("failed", 30), ("cancelled", 7.1), ("running", 40), ("queued", 9), ("done", 0)]
+            for status, days in plan:
+                i = store.create("acme", "2026-01")["id"]
+                store.change(i, None, status=status, created=now - timedelta(days=days))
+            assert tasks.clean_up.name == "export.clean_up"
+            assert tasks.clean_up() == 3
+            assert [e["id"] for e in store.everything()] == [2, 5, 6, 7], f"left over: {[(e['id'], e['status']) for e in store.everything()]}"
+            assert tasks.clean_up(days=1) == 1
+            assert tasks.clean_up() == 0

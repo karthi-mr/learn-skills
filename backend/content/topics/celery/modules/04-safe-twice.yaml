@@ -1,0 +1,803 @@
+slug: safe-twice
+title: "Safe to Run Twice"
+subtitle: "Queues deliver at least once, so be ready for the second time"
+icon: shield
+color: "#a855f7"
+description: >
+  A worker can crash after charging a card but before saying "done". The broker then hands the job to someone
+  else. This module shows when jobs run twice, and how to write them so that it doesn't matter. You'll also meet
+  locks, and the classic race between a database commit and a fast worker.
+outcomes:
+  - "Explain when a message is delivered again"
+  - "Make tasks idempotent with keys and constraints"
+  - "Keep two copies of a job from running at once"
+  - "Queue jobs only after the data is committed"
+
+sections:
+  - slug: acknowledge
+    title: "Lost or Doubled?"
+    summary: "When does the broker forget a message? The answer decides what a crash does."
+    minutes: 12
+    content: |
+      # Lost or Doubled?
+
+      The broker deletes a message when the worker **acknowledges** it. There are two moments to do that:
+
+      | | Early (default) | Late: `acks_late=True` |
+      |---|---|---|
+      | Acknowledged | just before the task starts | after it has finished |
+      | Worker crashes in the middle | job is **lost** | job is **run again** |
+      | Fits | jobs that mustn't repeat | jobs that may repeat |
+
+      ```python-run
+      def run(late, crash_at):
+          queue, done = ["charge order 1"], []
+          for worker in ("worker A", "worker B"):
+              if not queue:
+                  break
+              job = queue[0]
+              if not late:
+                  queue.pop(0)                     # acknowledged before the work
+              done.append(f"{worker}: {job}")
+              if worker == "worker A" and crash_at == "after the work":
+                  continue                         # power cut: the acknowledgement is never sent
+              if late:
+                  queue.pop(0)
+          return done
+
+      print("early:", run(late=False, crash_at="after the work"))
+      print("late: ", run(late=True, crash_at="after the work"))
+      ```
+
+      The late version charged twice. With the early version, a crash **before** the work would have charged nobody. No setting gives "exactly once".
+
+      ```definition
+      **At most once**: a job may be lost, but never repeated. **At least once**: never lost, but perhaps repeated. Between two machines there's no third choice. What you can do is make the repetition harmless.
+      ```
+
+      ## In Celery
+
+      ```python
+      @app.task(acks_late=True, reject_on_worker_lost=True)
+      def import_file(file_id): ...
+      ```
+
+      If only the child process dies, for example because memory ran out, Celery acknowledges the job even with `acks_late`. `reject_on_worker_lost=True` puts it back into the queue. Careful: a job that always kills its worker would then come back forever.
+
+      ## Other ways to run twice
+
+      - **Redis' visibility timeout:** a job that hasn't been acknowledged after an hour goes to another worker, even if the first is still working. With `acks_late` and long jobs, raise it: `broker_transport_options = {"visibility_timeout": 43200}`.
+      - **A retry** after an error that happened *behind* the important step.
+      - **A user** who clicks twice.
+
+      ```check
+      Q: With `acks_late=True`, the power fails just after the email was sent. What happens?
+      - Nothing, the email was sent
+      * The job runs again and the email is sent twice
+      - The job is lost
+      - The broker notices that the email was sent
+      > The broker only knows that no acknowledgement came.
+      ```
+    quiz:
+      - q: "What does acknowledging a message do?"
+        options: ["Tells the broker to forget it", "Sends the result to the user", "Starts the task", "Copies it"]
+        answer: 0
+        explain: "Until then, the broker may deliver it again."
+      - q: "By default, Celery acknowledges…"
+        options: ["Just before the task runs", "After the task", "Never", "Once a day"]
+        answer: 0
+        explain: "acks_late changes it."
+      - q: "Early acknowledgement plus a crash means…"
+        options: ["The job is lost", "The job runs twice", "The job is saved in the logs", "The broker crashes too"]
+        answer: 0
+        explain: "The message is already gone."
+      - q: "Late acknowledgement plus a crash means…"
+        options: ["The job runs again", "The job is lost", "The queue is deleted", "Nothing special"]
+        answer: 0
+        explain: "That's \"at least once\"."
+      - q: "Which jobs suit acks_late?"
+        options: ["Jobs that can safely be repeated", "Every job without thought", "Only tests", "Jobs that send random gifts"]
+        answer: 0
+        explain: "Repetition must be harmless."
+      - q: "Can a setting guarantee exactly one run?"
+        options: ["No", "Yes, acks_late", "Yes, with Redis", "Yes, with one worker"]
+        answer: 0
+        explain: "Make the second run harmless instead."
+      - q: "reject_on_worker_lost=True…"
+        options: ["Puts the job back if its process dies", "Rejects all jobs", "Deletes slow jobs", "Stops the worker"]
+        answer: 0
+        explain: "Without it, the job counts as failed."
+      - q: "Redis' visibility timeout is 1 hour, and a late-acknowledged job takes 2. The result is…"
+        options: ["Another worker starts it as well", "The job is cut in half", "The job is cancelled", "A faster job"]
+        answer: 0
+        explain: "Raise the timeout or split the job."
+      - q: "\"At most once\" is acceptable for…"
+        options: ["A live position update that is soon replaced", "A payment", "A legal notice", "A backup"]
+        answer: 0
+        explain: "Losing one doesn't matter."
+      - q: "Which of these can also cause a second run?"
+        options: ["The user clicks twice", "The page is printed", "The log is full", "The result expires"]
+        answer: 0
+        explain: "Duplicates come from many sides."
+
+  - slug: idempotency
+    title: "Idempotent Tasks"
+    summary: "Do it twice, and the world looks as if you did it once."
+    minutes: 13
+    content: |
+      # Idempotent Tasks
+
+      ```python-run
+      wallet = {"asha": 100}
+
+      def add_money(user, amount):   wallet[user] += amount       # "add 50"
+      def set_status(order, status): order["status"] = status     # "make it paid"
+
+      order = {"status": "new"}
+      for _ in range(2):                                          # the job runs twice
+          add_money("asha", 50)
+          set_status(order, "paid")
+      print(wallet, order)
+      ```
+
+      Asha has 50 too much, while the order is fine.
+
+      ```definition
+      An operation is **idempotent** if doing it several times has the same effect as doing it once.
+      ```
+
+      | Naturally idempotent | Not idempotent |
+      |---|---|
+      | set a value | add to a value |
+      | write file `invoice-1001.pdf` | append a line to a file |
+      | delete row 7 | insert a row |
+      | resize photo A into B | send an email |
+
+      ## Make it idempotent with a key
+
+      Give each **intention** a key, and let the database refuse the second time:
+
+      ```python-run
+      import sqlite3
+      db = sqlite3.connect(":memory:")
+      db.executescript("""
+          CREATE TABLE payments (id TEXT PRIMARY KEY, user TEXT, cents INTEGER);
+          CREATE TABLE wallets (user TEXT PRIMARY KEY, cents INTEGER);
+          INSERT INTO wallets VALUES ('asha', 100);
+      """)
+
+      def credit(payment_id, user, cents):
+          with db:                                                 # one transaction: both or nothing
+              new = db.execute("INSERT OR IGNORE INTO payments VALUES (?, ?, ?)", (payment_id, user, cents)).rowcount
+              if not new:
+                  return "already done"
+              db.execute("UPDATE wallets SET cents = cents + ? WHERE user = ?", (cents, user))
+              return "credited"
+
+      print(credit("pay-77", "asha", 50))
+      print(credit("pay-77", "asha", 50))
+      print("wallet:", db.execute("SELECT cents FROM wallets").fetchone()[0])
+      ```
+
+      Two things matter:
+
+      1. **The database decides**, through the primary key. "First look, then insert" fails when two workers look at the same moment.
+      2. **Key and change are in one transaction.** Otherwise a crash between them leaves a key without the money.
+
+      ## Choose the key
+
+      The key names the intention: `order-1001-invoice`, or an id the browser creates per click. A new random id inside the task is useless, since the second run would create another one. The job's own id (`self.request.id`) stays the same when a message is delivered again and in retries. A second click, though, creates a new job.
+
+      ## When the effect is outside your database
+
+      An email can't be rolled back. Options: pass the key along (many payment services accept an **idempotency key**), or save "sent" right after sending and accept a rare second email.
+
+      ```spot-bug
+      import uuid
+      @app.task(acks_late=True)
+      def charge(order_id, cents):
+          key = str(uuid.uuid4())
+          bank.charge(order_id, cents, idempotency_key=key)
+      --- bug 4
+      --- explain
+      Each run makes a new key, so the bank sees two different payments. Use something stable, such as `f"order-{order_id}"`.
+      ```
+
+      ```check
+      Q: Which task is idempotent as it stands?
+      - "Add 1 to the visitor count"
+      * "Set the visitor count to the number of rows in the visits table"
+      - "Send a receipt"
+      - "Append today's total to the report"
+      > Counting again gives the same number.
+      ```
+    quiz:
+      - q: "Idempotent means…"
+        options: ["Doing it twice has the same effect as once", "It never fails", "It runs exactly once", "It has no arguments"]
+        answer: 0
+        explain: "So a second delivery does no harm."
+      - q: "Which is naturally idempotent?"
+        options: ["Setting status = 'paid'", "balance = balance + 50", "Sending an SMS", "Inserting a row without a key"]
+        answer: 0
+        explain: "The second time changes nothing."
+      - q: "What stops a duplicate reliably?"
+        options: ["A unique key in the database", "Checking first, then inserting", "A short sleep", "A comment in the code"]
+        answer: 0
+        explain: "Two workers could check at the same moment."
+      - q: "Why are key and change in one transaction?"
+        options: ["A crash can't leave one without the other", "It's faster", "SQLite requires it", "To save memory"]
+        answer: 0
+        explain: "Both or nothing."
+      - q: "A good idempotency key for an order's invoice is…"
+        options: ["order-1001-invoice", "A random number per run", "The current time", "The worker's name"]
+        answer: 0
+        explain: "It names the intention."
+      - q: "self.request.id during a retry is…"
+        options: ["The same as before", "A new id", "None", "The user's id"]
+        answer: 0
+        explain: "A second click makes a new job, though."
+      - q: "An API accepts an idempotency key. It uses the key to…"
+        options: ["Recognise a repeated request", "Encrypt the payment", "Speed up the request", "Find the user"]
+        answer: 0
+        explain: "It returns the first answer again."
+      - q: "Writing to invoice-1001.pdf twice…"
+        options: ["Leaves one correct file", "Makes two files", "Is an error", "Doubles the total"]
+        answer: 0
+        explain: "Overwriting is idempotent."
+      - q: "\"INSERT OR IGNORE\" with rowcount 0 tells you…"
+        options: ["The key was already there", "The table is missing", "The database is full", "The insert succeeded"]
+        answer: 0
+        explain: "So this job was done before."
+      - q: "An email was sent, then the worker crashed. The best you can get is…"
+        options: ["A rare second email", "A guaranteed single email", "An unsent email", "A database rollback of the email"]
+        answer: 0
+        explain: "Unless the mail service accepts a key."
+
+  - slug: locks
+    title: "One at a Time"
+    summary: "Two copies of the same report, running side by side."
+    minutes: 12
+    content: |
+      # One at a Time
+
+      Idempotency makes repetition harmless. Sometimes you also want to prevent **overlap**: the nightly import still runs when the next one starts, or ten users ask for the same report.
+
+      ## A lock in Redis
+
+      ```python-run
+      import fakeredis, uuid
+      redis = fakeredis.FakeRedis(decode_responses=True)          # behaves like a Redis server
+
+      def acquire(name, seconds):
+          token = str(uuid.uuid4())
+          return token if redis.set(f"lock:{name}", token, nx=True, ex=seconds) else None
+
+      first = acquire("import", 600)
+      print("first: ", first is not None)
+      print("second:", acquire("import", 600) is not None)
+      print("expires in", redis.ttl("lock:import"), "s")
+      ```
+
+      - **`nx=True`** sets the key only if it doesn't exist. Redis does this in one step, so only one caller wins.
+      - **`ex=seconds`** removes it if the holder crashes. Without it, the job would be locked out forever.
+      - **The token** shows whose lock it is.
+
+      ## Release only your own
+
+      Suppose job A needs longer than the expiry. The lock runs out and job B takes it. Now A finishes, and mustn't delete B's lock:
+
+      ```python-run
+      import fakeredis
+      redis = fakeredis.FakeRedis(decode_responses=True)
+
+      def release(name, token):
+          with redis.pipeline() as pipe:                      # watch the key, compare, delete
+              pipe.watch(f"lock:{name}")
+              if pipe.get(f"lock:{name}") != token:
+                  return False
+              pipe.multi(); pipe.delete(f"lock:{name}"); pipe.execute()
+              return True
+
+      redis.set("lock:import", "token of B")
+      print("A releases:", release("import", "token of A"), "| still locked:", redis.exists("lock:import") == 1)
+      print("B releases:", release("import", "token of B"), "| still locked:", redis.exists("lock:import") == 1)
+      ```
+
+      Real projects often do this with a short Lua script, which Redis runs in one step. `redis-py` has it built in: `with redis.lock("import", timeout=600, blocking=False): …`
+
+      ## If the lock is taken
+
+      | Case | Do |
+      |---|---|
+      | the other run does the same work | skip: return "already running" |
+      | the work is still needed afterwards | `self.retry(countdown=30)` |
+
+      Don't wait inside the task: that blocks a worker slot.
+
+      ```warning
+      A lock avoids double **work**. It isn't a guarantee: it can expire while its holder is still busy. Money needs idempotency, with or without a lock.
+      ```
+
+      ```predict-output
+      import fakeredis
+      r = fakeredis.FakeRedis(decode_responses=True)
+      print(r.set("lock", "a", nx=True, ex=60))
+      print(r.set("lock", "b", nx=True, ex=60))
+      print(r.get("lock"))
+      --- output
+      True
+      None
+      a
+      --- explain
+      The second `set` changes nothing and returns None, because the key exists.
+      ```
+
+      ```check
+      Q: Why does a lock need an expiry time?
+      - Redis requires one
+      * If its holder crashes, nobody else would remove it
+      - To make the job faster
+      - To count the jobs
+      > Choose it longer than the job normally takes.
+      ```
+    quiz:
+      - q: "What does nx=True do in redis.set?"
+        options: ["Sets the key only if it doesn't exist", "Sets it for nx seconds", "Deletes the key", "Encrypts the value"]
+        answer: 0
+        explain: "Only one caller wins."
+      - q: "What happens to a lock without expiry if its holder crashes?"
+        options: ["It stays locked", "It's released at once", "It moves to another worker", "It becomes read-only"]
+        answer: 0
+        explain: "So set ex=…."
+      - q: "What's the token for?"
+        options: ["Releasing only your own lock", "Signing in to Redis", "Counting jobs", "Encrypting the job"]
+        answer: 0
+        explain: "The lock may belong to someone else by now."
+      - q: "The lock is taken, and the other run does the same work. You should…"
+        options: ["Skip", "Wait in a loop", "Delete the lock", "Raise the priority"]
+        answer: 0
+        explain: "The result will exist soon."
+      - q: "Why not wait for the lock inside the task?"
+        options: ["It blocks a worker slot", "Python can't wait", "The lock would expire", "Redis forbids it"]
+        answer: 0
+        explain: "Retry later instead."
+      - q: "The expiry should be…"
+        options: ["Longer than the job normally takes", "1 second", "Exactly the average", "Unlimited"]
+        answer: 0
+        explain: "Otherwise a second run starts too early."
+      - q: "Is a lock enough to protect payments?"
+        options: ["No, it can expire while the job still runs", "Yes, always", "Yes, with Redis", "Only at night"]
+        answer: 0
+        explain: "Use a unique key in the database as well."
+      - q: "\"Check whether the key exists, then set it\" as two commands is…"
+        options: ["Unsafe, since two jobs can both see \"free\"", "The recommended way", "Faster and safe", "Impossible"]
+        answer: 0
+        explain: "SET with NX does both in one step."
+      - q: "Ten users ask for the same report. A lock…"
+        options: ["Lets one job do the work", "Makes ten reports faster", "Blocks nine users for good", "Deletes nine users"]
+        answer: 0
+        explain: "The others can use the same result."
+      - q: "Which library feature offers all this ready-made?"
+        options: ["redis.lock() in redis-py", "json.lock", "celery.lock_all", "time.lock"]
+        answer: 0
+        explain: "With timeout and blocking=False."
+
+  - slug: after-commit
+    title: "Queue After the Commit"
+    summary: "The worker was faster than the database."
+    minutes: 12
+    content: |
+      # Queue After the Commit
+
+      ```python-run
+      import sqlite3, tempfile, os
+      path = os.path.join(tempfile.mkdtemp(), "shop.db")
+      web = sqlite3.connect(path)
+      web.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, email TEXT)"); web.commit()
+
+      def worker_task(order_id):                              # another process, its own connection
+          row = sqlite3.connect(path).execute("SELECT email FROM orders WHERE id = ?", (order_id,)).fetchone()
+          return f"mail to {row[0]}" if row else "order not found!"
+
+      web.execute("INSERT INTO orders VALUES (1, 'asha@example.com')")      # not committed yet
+      print("queued before the commit:", worker_task(1))
+      web.commit()
+      print("queued after the commit: ", worker_task(1))
+      ```
+
+      Other connections don't see a change until it's committed. An idle worker picks up a job within milliseconds, often before the web request reaches its commit. On your laptop it works; under load it fails now and then.
+
+      There's a second danger: the transaction **fails**, but the job is already on its way, and the customer gets a mail about an order that doesn't exist.
+
+      ## The rule
+
+      > First commit, then queue.
+
+      ```python
+      def create_order(email):
+          with session.begin():                   # commits at the end of the block
+              order = Order(email=email)
+              session.add(order)
+              session.flush()                     # gives order.id
+              order_id = order.id
+          send_confirmation.delay(order_id)       # outside the block
+      ```
+
+      Django has `transaction.on_commit(lambda: send_confirmation.delay(order.id))` for this.
+
+      ## What's left: the outbox
+
+      If the program crashes exactly **between** the commit and `.delay`, the order exists but no job does. For most emails that's an acceptable risk. If not, use an **outbox**: write the job into a table, in the **same transaction** as the order. A small scheduled task sends whatever is in the table.
+
+      ```python-run
+      import sqlite3
+      db = sqlite3.connect(":memory:")
+      db.executescript("CREATE TABLE orders (id INTEGER PRIMARY KEY, email TEXT);"
+                       "CREATE TABLE outbox (id INTEGER PRIMARY KEY, task TEXT, order_id INTEGER);")
+      with db:                                                  # both rows, or none
+          order_id = db.execute("INSERT INTO orders (email) VALUES ('asha@example.com')").lastrowid
+          db.execute("INSERT INTO outbox (task, order_id) VALUES ('mail.confirm', ?)", (order_id,))
+
+      queue = []
+      def send_outbox():                                        # runs every few seconds
+          for row_id, task, order in db.execute("SELECT id, task, order_id FROM outbox ORDER BY id").fetchall():
+              queue.append((task, order))                       # here: app.send_task(task, args=[order])
+              with db:
+                  db.execute("DELETE FROM outbox WHERE id = ?", (row_id,))
+
+      send_outbox(); send_outbox()
+      print(queue)
+      ```
+
+      If it crashes between sending and deleting, the job is sent twice. That's fine: your tasks are idempotent.
+
+      ```fill-blank
+      def pay(order_id):
+          with db:
+              db.execute("UPDATE orders SET status = 'paid' WHERE id = ?", (order_id,))
+          receipt.___(order_id)
+      # The job is queued ___ the commit.
+      --- answers
+      delay
+      after
+      --- explain
+      The `with` block commits at its end. The call stands outside it, so the worker will find the order paid.
+      ```
+
+      ```check
+      Q: Now and then a task reports "order not found", though the order is in the database a second later. Why?
+      - The database is too full
+      * The job was queued before the commit
+      - The id is wrong
+      - The result expired
+      > Move `.delay` behind the commit.
+      ```
+    quiz:
+      - q: "When should you queue a job about a new row?"
+        options: ["After the commit", "Before the insert", "Between insert and commit", "It doesn't matter"]
+        answer: 0
+        explain: "Only then can the worker see it."
+      - q: "What does another connection see before the commit?"
+        options: ["The old data", "The new row", "An error", "An empty database"]
+        answer: 0
+        explain: "Changes become visible with the commit."
+      - q: "The transaction fails after .delay() was called. The result is…"
+        options: ["A job about something that doesn't exist", "No job", "A second transaction", "A faster job"]
+        answer: 0
+        explain: "Queueing isn't part of the transaction."
+      - q: "Why doesn't the bug show on a laptop?"
+        options: ["With little load the commit usually wins the race", "Laptops have no databases", "SQLite has no commits", "The worker is disabled"]
+        answer: 0
+        explain: "It's a matter of milliseconds."
+      - q: "What's an outbox?"
+        options: ["A table of jobs, written in the same transaction as the data", "A second email account", "The broker's folder", "A log file"]
+        answer: 0
+        explain: "A scheduled task sends its rows."
+      - q: "Which risk does the outbox remove?"
+        options: ["A crash between commit and .delay()", "Slow tasks", "Wrong arguments", "Full disks"]
+        answer: 0
+        explain: "Data and job are stored together."
+      - q: "The outbox may send a job twice. That's fine because…"
+        options: ["Tasks are idempotent", "The broker removes duplicates", "It never happens", "Users like emails"]
+        answer: 0
+        explain: "At least once, again."
+      - q: "In Django you use…"
+        options: ["transaction.on_commit(...)", "time.sleep(1)", "transaction.delay()", "a bigger worker"]
+        answer: 0
+        explain: "The function runs after a successful commit."
+      - q: "Is countdown=1 a good fix for the race?"
+        options: ["No, a slow commit can take longer", "Yes, always", "Yes, if the worker is fast", "Only on Mondays"]
+        answer: 0
+        explain: "It hides the bug."
+      - q: "What should you pass to the task?"
+        options: ["The id, read before leaving the block", "The open session", "The uncommitted object", "The whole table"]
+        answer: 0
+        explain: "The worker loads fresh data."
+
+project:
+  title: "Wallet Top-Ups"
+  summary: "Credit money exactly once although messages arrive twice, hold a lock properly, and queue only after the commit."
+  deliverable: "Submit `wallet.py` with the given files from the editor, or upload the folder as a `.zip`."
+  entrypoint: wallet.py
+  pass_mark: 70
+  brief: |
+    ## 👛 The mission
+
+    A payment app has angry customers and a loss: some top-ups were credited twice, others never. Rewrite the code so that repeated messages, crashes and parallel workers can't change the result.
+
+    ## The files
+
+    | File | What it's for |
+    |---|---|
+    | `wallet.py` | **your code** |
+    | `db.py` | given: `connect()` for SQLite, `redis` (a Redis client) and `reset()` |
+    | `kit.py` | given: start a worker, or look at the waiting messages |
+
+    ```sql
+    wallets  (user TEXT PRIMARY KEY, cents INTEGER)
+    payments (id TEXT PRIMARY KEY, user TEXT, cents INTEGER)
+    orders   (id INTEGER PRIMARY KEY, user TEXT, cents INTEGER, status TEXT)     -- 'new' or 'paid'
+    ```
+
+    `connect()` opens a **new** connection. Use one per call, because tasks run in different threads. `with connect() as con:` commits at the end, or rolls back after an exception.
+
+    ## What to write
+
+    | Item | Behaviour | Points |
+    |---|---|---|
+    | task `credit(payment_id, user, cents)` | Named **`wallet.credit`**. The first time it stores the payment, adds the money and returns `"credited"`. For a known `payment_id` it changes nothing and returns `"duplicate"`. | 35 |
+    | … errors | An unknown user makes the task fail with `LookupError`, **without** storing the payment. So it can be repeated once the user exists. | 15 |
+    | … settings | The job isn't lost when a worker or its process dies in the middle. | 10 |
+    | `hold(name, seconds)` | A context manager for a Redis lock with the key `lock:<name>`. It yields `True` if you got the lock and `False` if it's taken. It expires after `seconds`. At the end, **also after an exception**, it's removed, but only if it's still yours. | 20 |
+    | `pay_order(order_id)` | A plain function. Turns a `new` order into `paid`, and **after the commit** queues `credit` with the payment id `order-<id>` and the order's user and amount. Returns the job's id. For an order that is already paid it returns `None` and queues nothing. Unknown order: `LookupError`. | 20 |
+
+    ## Worked example
+
+    ```python
+    credit("p1", "asha", 500)      # "credited"
+    credit("p1", "asha", 500)      # "duplicate": the wallet still has 500 more, not 1000
+
+    with hold("report", 60) as mine:
+        if mine:
+            ...                    # only one program at a time gets here
+    ```
+
+    ## 🏁 Grading
+
+    Hidden tests send duplicates to parallel workers, let locks expire and look at the database at the moment you queue. Pass mark **70**, scored out of 100.
+  starter: |
+    """Credit wallets exactly once. See the brief for the exact behaviour."""
+
+    from contextlib import contextmanager
+
+    from celery import Celery
+
+    from db import connect, redis
+
+    app = Celery("wallet", broker="memory://", backend="cache+memory://")
+
+
+    # TODO: the task credit, named "wallet.credit"
+
+
+    @contextmanager
+    def hold(name, seconds):
+        """Yield True while holding the lock, or False if somebody else has it."""
+        raise NotImplementedError
+        yield
+
+
+    def pay_order(order_id):
+        """Mark a new order as paid, then queue the credit."""
+        raise NotImplementedError
+
+
+    if __name__ == "__main__":
+        with connect() as con:
+            con.execute("INSERT INTO wallets VALUES ('asha', 0)")
+        print(credit("p1", "asha", 500), credit("p1", "asha", 500))
+        print(connect().execute("SELECT * FROM wallets").fetchall())
+  starter_files:
+    db.py: |
+      """The wallet's database and Redis. Leave this file as it is.
+
+      connect()   a new connection. "with connect() as con:" commits at the end, or rolls back after an exception
+      redis       a client for a Redis server that lives in memory
+      """
+
+      import os
+      import sqlite3
+      import tempfile
+
+      import fakeredis
+      from celery.signals import before_task_publish
+
+      _path = os.path.join(tempfile.mkdtemp(), "wallet.db")
+      _seen = []
+      redis = fakeredis.FakeRedis(decode_responses=True)
+
+
+      def connect():
+          return sqlite3.connect(_path, timeout=20)
+
+
+      def reset():
+          con = connect()
+          con.executescript("""
+              DROP TABLE IF EXISTS wallets; DROP TABLE IF EXISTS payments; DROP TABLE IF EXISTS orders;
+              CREATE TABLE wallets (user TEXT PRIMARY KEY, cents INTEGER);
+              CREATE TABLE payments (id TEXT PRIMARY KEY, user TEXT, cents INTEGER);
+              CREATE TABLE orders (id INTEGER PRIMARY KEY, user TEXT, cents INTEGER, status TEXT);
+          """)
+          con.close()
+          redis.flushall()
+          _seen.clear()
+
+
+      def query(sql, *values):
+          con = connect()
+          rows = con.execute(sql, values).fetchall()
+          con.close()
+          return rows
+
+
+      def run(sql, *values):
+          con = connect()
+          with con:
+              con.execute(sql, values)
+          con.close()
+
+
+      @before_task_publish.connect
+      def _look(**_):
+          _seen.append([status for (status,) in query("SELECT status FROM orders ORDER BY id")])
+
+
+      def seen_when_queued():
+          """The orders' states that others could see each time a job was queued."""
+          return list(_seen)
+
+
+      reset()
+    kit.py: |
+      """Helpers for trying the project out. Leave this file as it is: the hidden tests use it too.
+
+      run_worker(app)       start a worker inside this program (normally: celery -A tasks worker)
+      take_messages(app)    remove the waiting messages from a queue and return them
+      """
+
+      from celery.contrib.testing.worker import start_worker
+
+      _workers = []
+
+
+      def run_worker(app, queues=("celery",)):
+          app.conf.broker_transport_options = {"polling_interval": 0.02}
+          worker = start_worker(app, perform_ping_check=False, pool="threads", concurrency=2, loglevel="CRITICAL",
+                                queues=list(queues))
+          worker.__enter__()
+          _workers.append(worker)
+
+
+      def take_messages(app, queue="celery"):
+          found = []
+          with app.connection_for_write() as connection:
+              channel = connection.default_channel
+              channel.queue_declare(queue)
+              while (message := channel.basic_get(queue, no_ack=True)) is not None:
+                  args, kwargs, _ = message.payload
+                  head = message.headers
+                  found.append({"id": head["id"], "task": head["task"], "args": list(args), "kwargs": dict(kwargs),
+                                "eta": head["eta"], "expires": head["expires"], "priority": message.properties.get("priority")})
+          return found
+  criteria:
+    - id: once
+      title: "credit adds the money once per payment"
+      type: unit
+      category: Idempotency
+      points: 35
+      tests: |
+        import db
+        import kit
+        import wallet
+        def _sql(q, *a):
+            return db.query(q, *a)
+        def setup_function():
+            db.reset(); db.run("INSERT INTO wallets VALUES ('asha', 100), ('ben', 0)")
+        def test_once():
+            assert wallet.credit.name == "wallet.credit"
+            assert wallet.credit("p1", "asha", 500) == "credited"
+            assert wallet.credit("p1", "asha", 500) == "duplicate"
+            assert wallet.credit("p2", "asha", 500) == "credited"
+            assert _sql("SELECT user, cents FROM wallets ORDER BY user") == [("asha", 1100), ("ben", 0)]
+            assert _sql("SELECT id, user, cents FROM payments ORDER BY id") == [("p1", "asha", 500), ("p2", "asha", 500)]
+        def test_parallel_duplicates():
+            kit.run_worker(wallet.app); kit.run_worker(wallet.app)
+            jobs = [wallet.credit.delay(f"p{i % 5}", "ben", 10) for i in range(30)]
+            got = [j.get(timeout=15) for j in jobs]
+            assert got.count("credited") == 5 and got.count("duplicate") == 25, f"30 messages for 5 payments gave {got}"
+            assert _sql("SELECT cents FROM wallets WHERE user = 'ben'") == [(50,)]
+    - id: errors
+      title: "A failed credit leaves nothing behind"
+      type: unit
+      category: Idempotency
+      points: 15
+      tests: |
+        import db
+        import pytest
+        import wallet
+        def test_unknown_user():
+            db.reset()
+            with pytest.raises(LookupError):
+                wallet.credit("p1", "chitra", 500)
+            assert db.query("SELECT * FROM payments") == [], "the payment must not be stored if the money wasn't added"
+            db.run("INSERT INTO wallets VALUES ('chitra', 0)")
+            assert wallet.credit("p1", "chitra", 500) == "credited"
+            assert db.query("SELECT cents FROM wallets") == [(500,)]
+    - id: settings
+      title: "credit survives a crash of its worker"
+      type: unit
+      category: Delivery
+      points: 10
+      tests: |
+        import wallet
+        def test_settings():
+            assert wallet.credit.acks_late is True, "a crash in the middle would lose the job: acknowledge it late"
+            assert wallet.credit.reject_on_worker_lost is True, "the job would be lost if only its process dies"
+    - id: lock
+      title: "hold locks, expires and releases only its own lock"
+      type: unit
+      category: Locks
+      points: 20
+      tests: |
+        import db
+        import pytest
+        import wallet
+        def setup_function():
+            db.reset()
+        def test_lock():
+            with wallet.hold("report", 60) as first:
+                assert first is True
+                assert 55 <= db.redis.ttl("lock:report") <= 60, "the lock needs an expiry"
+                with wallet.hold("report", 60) as second:
+                    assert second is False
+                assert db.redis.exists("lock:report") == 1, "whoever didn't get the lock must not remove it"
+                with wallet.hold("other", 60) as other:
+                    assert other is True
+            assert db.redis.exists("lock:report") == 0, "the lock should be removed at the end"
+        def test_exception():
+            with pytest.raises(ValueError):
+                with wallet.hold("report", 60):
+                    raise ValueError("oops")
+            assert db.redis.exists("lock:report") == 0, "the lock should be removed after an exception too"
+        def test_not_mine_any_more():
+            with wallet.hold("report", 60) as mine:
+                assert mine is True
+                db.redis.set("lock:report", "somebody else")
+            assert db.redis.get("lock:report") == "somebody else", "the lock had expired and belongs to someone else now"
+    - id: commit
+      title: "pay_order queues once, after the commit"
+      type: unit
+      category: Transactions
+      points: 20
+      tests: |
+        import db
+        import kit
+        import pytest
+        import wallet
+        def setup_function():
+            db.reset(); kit.take_messages(wallet.app)
+            db.run("INSERT INTO orders VALUES (1, 'asha', 700, 'new'), (2, 'ben', 50, 'new')")
+        def test_pay():
+            job = wallet.pay_order(1)
+            [m] = kit.take_messages(wallet.app)
+            assert m["id"] == job and m["task"] == "wallet.credit"
+            assert list(m["args"]) + list(m["kwargs"].values()) == ["order-1", "asha", 700], f"got {m['args']} {m['kwargs']}"
+            assert db.query("SELECT status FROM orders ORDER BY id") == [("paid",), ("new",)]
+            assert db.seen_when_queued() == [["paid", "new"]], "when the job was queued, the database didn't show the order as paid yet"
+            assert wallet.pay_order(1) is None
+            assert kit.take_messages(wallet.app) == [], "a paid order must not be queued again"
+        def test_unknown():
+            with pytest.raises(LookupError):
+                wallet.pay_order(99)
+            assert kit.take_messages(wallet.app) == []
