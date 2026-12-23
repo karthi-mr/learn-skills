@@ -32,6 +32,7 @@ const ALIASES = {
   sql: 'postgresql', postgres: 'postgresql', postgresql: 'postgresql', psql: 'postgresql', pgsql: 'postgresql', plpgsql: 'postgresql',
   bash: 'bash', sh: 'bash', shell: 'bash', zsh: 'bash', console: 'bash',
   html: 'web', htm: 'web', css: 'web',
+  mongodb: 'mongodb', mongosh: 'mongodb', mongo: 'mongodb',
 }
 
 // Which Playground tab can run this code block (or null). Shell blocks made only of git commands go to the Git tab;

@@ -1,0 +1,1214 @@
+slug: real-apps
+title: "Capstone: Real Apps"
+subtitle: "MongoDB in a web API: async, tested, secure, backed up"
+icon: rocket
+color: "#f97316"
+description: >
+  The last step is everything around the database: connecting it to a web framework, testing against a real
+  server, keeping attackers out, restoring a backup, and moving from SQL. Then you build a complete food delivery
+  API.
+outcomes:
+  - "Use MongoDB in FastAPI with one shared client and clean conversions"
+  - "Work with the async driver and with Beanie models"
+  - "Test against a real server, and prevent injection"
+  - "Plan users, backups, monitoring and a move from SQL"
+
+sections:
+  - slug: with-fastapi
+    title: "MongoDB with FastAPI"
+    summary: "One client for the whole app, models at the border, and ids that can be sent as JSON."
+    minutes: 12
+    content: |
+      # MongoDB with FastAPI
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+      from bson import ObjectId
+      from bson.errors import InvalidId
+      from fastapi import FastAPI, HTTPException
+      from fastapi.testclient import TestClient
+      from pydantic import BaseModel, Field
+
+      app = FastAPI()
+
+      class NoteIn(BaseModel):
+          text: str = Field(min_length=1, max_length=500)
+
+      class NoteOut(NoteIn):
+          id: str
+
+      def to_out(doc):
+          return NoteOut(id=str(doc["_id"]), text=doc["text"])
+
+      @app.post("/notes", status_code=201)
+      def add(note: NoteIn) -> NoteOut:
+          doc = note.model_dump()
+          db.notes.insert_one(doc)              # puts _id into doc
+          return to_out(doc)
+
+      @app.get("/notes/{note_id}")
+      def read(note_id: str) -> NoteOut:
+          try:
+              doc = db.notes.find_one({"_id": ObjectId(note_id)})
+          except InvalidId:
+              doc = None
+          if doc is None:
+              raise HTTPException(404, "No such note")
+          return to_out(doc)
+
+      api = TestClient(app)
+      made = api.post("/notes", json={"text": "Buy milk"}).json()
+      print(api.get(f"/notes/{made['id']}").status_code, api.get("/notes/nonsense").status_code)
+      ```
+
+      ## Three rules
+
+      1. **One `MongoClient` for the whole program.** It holds a pool of up to 100 connections and may be used by many threads. A new client per request means
+         connecting anew each time, and soon the server refuses.
+      2. **Models at the border.** The incoming model says what users may set, the outgoing one what they may see. Never return the raw document: it may
+         contain a password hash, and an `ObjectId` can't be turned into JSON anyway.
+      3. **Wrong ids are a 404.** `ObjectId("nonsense")` raises `InvalidId`. If you don't catch it, the user sees a 500.
+
+      Create indexes when the app starts, in the `lifespan` function:
+
+      ```python
+      @asynccontextmanager
+      async def lifespan(app):
+          db.notes.create_index("owner")
+          yield
+          client.close()
+
+      app = FastAPI(lifespan=lifespan)
+      ```
+
+      ```warning
+      Use normal `def` for endpoints with the normal PyMongo client. FastAPI runs them in threads. With `async def`, a slow query would stop **all** other requests. The next lesson shows the async client.
+      ```
+
+      ```check
+      Q: A request sends `{"text": "Hi", "is_admin": true}` to the endpoint above. What's stored?
+      - Both fields
+      * Only `text`
+      - Nothing, it's an error
+      - Only `is_admin`
+      > `model_dump()` contains only the fields of `NoteIn`. That's why you should never store `await request.json()` directly.
+      ```
+    quiz:
+      - q: "How many `MongoClient` objects should a web app have?"
+        options: ["One for the whole program", "One per request", "One per collection", "One per user"]
+        answer: 0
+        explain: "It keeps a pool of connections and is safe with threads."
+      - q: "Why turn `_id` into text for the answer?"
+        options: ["An `ObjectId` can't be written as JSON", "It's shorter", "It's safer to guess", "MongoDB demands it"]
+        answer: 0
+        explain: "`str(doc[\"_id\"])` is enough."
+      - q: "`/notes/nonsense` is requested. What should come back?"
+        options: ["404", "500", "200 with null", "301"]
+        answer: 0
+        explain: "Catch `InvalidId`."
+      - q: "Why have separate models for input and output?"
+        options: ["Users may set and see different fields", "For speed", "FastAPI requires it", "To save memory"]
+        answer: 0
+        explain: "No password hash goes out, and no `is_admin` comes in."
+      - q: "Where do you create indexes?"
+        options: ["When the app starts", "In every request", "In the browser", "Never in code"]
+        answer: 0
+        explain: "Creating an existing one does nothing."
+      - q: "What does `insert_one(doc)` do to `doc`?"
+        options: ["It adds the `_id`", "It empties it", "It sorts it", "Nothing"]
+        answer: 0
+        explain: "So you can return it right away."
+      - q: "Endpoints with the normal PyMongo client should be…"
+        options: ["`def`", "`async def`", "`lambda`", "classes"]
+        answer: 0
+        explain: "FastAPI then runs them in threads."
+      - q: "What happens with a blocking query inside `async def`?"
+        options: ["All other requests have to wait", "It gets faster", "It's cancelled", "Nothing special"]
+        answer: 0
+        explain: "There's just one event loop."
+      - q: "Why not store the request's JSON directly?"
+        options: ["It may contain fields that users mustn't set", "It's too long", "JSON can't be stored", "It has no `_id`"]
+        answer: 0
+        explain: "A model lets only known fields through."
+      - q: "How many connections does a client open at most by default?"
+        options: ["100", "1", "10,000", "Unlimited"]
+        answer: 0
+        explain: "`maxPoolSize` changes it."
+
+  - slug: async-beanie
+    title: "Async and Beanie"
+    summary: "Many requests at once, and documents as Python classes."
+    minutes: 11
+    content: |
+      # Async and Beanie
+
+      PyMongo has an **async client** with the same methods. Everything that asks the server gets an `await`:
+
+      ```python-run
+      import asyncio, os
+      from pymongo import AsyncMongoClient
+
+      async def main():
+          async with AsyncMongoClient(os.environ["MONGODB_URI"]) as client:
+              db = client.shop
+              await db.items.insert_many([{"_id": n, "price": n * 10} for n in range(1, 5)])
+
+              async for item in db.items.find({"price": {"$gte": 30}}):      # find has no await
+                  print(item)
+
+              cheap, count = await asyncio.gather(
+                  db.items.find_one({"price": 10}),
+                  db.items.count_documents({}),
+              )
+              print(cheap, count)
+              rows = await (await db.items.aggregate([{"$group": {"_id": None, "sum": {"$sum": "$price"}}}])).to_list()
+              print(rows)
+
+      asyncio.run(main())
+      ```
+
+      Remember: `find()` only makes a cursor, so there's **no** `await`. `aggregate()` goes to the server at once, so it **has** one.
+
+      ```tip
+      In older tutorials you'll see the package *Motor*. It's been replaced by `AsyncMongoClient`, which is built into PyMongo.
+      ```
+
+      ## Beanie: documents as classes
+
+      **Beanie** puts Pydantic models on top. Each class is a collection:
+
+      ```python-run
+      import asyncio, os
+      from typing import Annotated
+      from beanie import Document, Indexed, init_beanie
+      from pydantic import Field
+      from pymongo import AsyncMongoClient
+
+      class Product(Document):
+          name: Annotated[str, Indexed(unique=True)]
+          price: int = Field(ge=0)
+          tags: list[str] = []
+
+          class Settings:
+              name = "products"
+
+      async def main():
+          client = AsyncMongoClient(os.environ["MONGODB_URI"])
+          await init_beanie(database=client.shop, document_models=[Product])
+
+          await Product(name="Pen", price=20, tags=["office"]).insert()
+          await Product(name="Mug", price=90).insert()
+
+          print([p.name for p in await Product.find(Product.price < 50).to_list()])
+          pen = await Product.find_one(Product.name == "Pen")
+          await pen.inc({Product.price: 5})
+          print(pen.price, await Product.find(Product.tags == "office").count())
+          await client.close()
+
+      asyncio.run(main())
+      ```
+
+      You get checked types, completion in the editor, and indexes from the class. For complicated reports you can still use pipelines. But the checks only
+      happen **in your program**: other programs can write what they like. A validator in the database (module 4) protects against that.
+
+      ```spot-bug
+      async def cheap(db):
+          items = await db.items.find({"price": {"$lt": 50}})
+          return await items.to_list()
+      --- bug 2
+      --- explain
+      `find` returns a cursor at once and can't be awaited. Write `items = db.items.find(…)`; only `to_list()` needs `await`.
+      ```
+    quiz:
+      - q: "Which class is the async client?"
+        options: ["`AsyncMongoClient`", "`MotorClient` only", "`MongoClient(async=True)`", "`aiomongo`"]
+        answer: 0
+        explain: "It's part of PyMongo."
+      - q: "Does `db.items.find()` need `await`?"
+        options: ["No, it only makes a cursor", "Yes, always", "Only without a filter", "Only in FastAPI"]
+        answer: 0
+        explain: "The query starts when you read from it."
+      - q: "How do you loop over an async cursor?"
+        options: ["`async for`", "`for`", "`while`", "`await for`"]
+        answer: 0
+        explain: "Or `await cursor.to_list()`."
+      - q: "What does `asyncio.gather` do for two queries?"
+        options: ["They run at the same time", "They run in one transaction", "They're sorted", "They're cached"]
+        answer: 0
+        explain: "You wait only for the slower one."
+      - q: "What's a class based on `Document` in Beanie?"
+        options: ["A collection", "One document only", "An index", "A database"]
+        answer: 0
+        explain: "An object of it is a document."
+      - q: "What does `Indexed(unique=True)` do?"
+        options: ["It creates a unique index", "It sorts the class", "It checks only in Python", "It hides the field"]
+        answer: 0
+        explain: "`init_beanie` creates it."
+      - q: "Beanie checks that the price isn't negative. Is the database protected too?"
+        options: ["No, only writes through this class are checked", "Yes, against every program", "Yes, with TLS", "Only at night"]
+        answer: 0
+        explain: "A validator in the database does that."
+      - q: "What must run before you can use a Beanie class?"
+        options: ["`init_beanie`", "`create_collection`", "`mongosh`", "`asyncio.sleep`"]
+        answer: 0
+        explain: "It connects classes and database."
+      - q: "When is async worth it?"
+        options: ["With many requests that mostly wait", "For heavy calculations", "For one single script", "Never"]
+        answer: 0
+        explain: "While one waits, others continue."
+      - q: "Can you use aggregation pipelines with Beanie?"
+        options: ["Yes", "No", "Only `$match`", "Only without `$group`"]
+        answer: 0
+        explain: "For reports, they're still the right tool."
+
+  - slug: testing
+    title: "Testing"
+    summary: "A real server, a clean database for each test, and time under control."
+    minutes: 10
+    content: |
+      # Testing
+
+      What should your tests run against?
+
+      | | Good | Bad |
+      |---|---|---|
+      | **A real MongoDB** | everything behaves as in real life | must be started |
+      | **mongomock** (imitation in memory) | fast, nothing to install | lacks transactions, text search, `explain`, many operators |
+      | **Mocks** (`Mock(return_value=…)`) | very fast | only tests that you call what you call |
+
+      **Take the real server.** It starts in a second with Docker, locally and in your CI:
+
+      ```yaml
+      services:
+        mongo:
+          image: mongo:8
+          ports: ["27017:27017"]
+      ```
+
+      ## A clean start for each test
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+      import pathlib, subprocess, sys
+
+      pathlib.Path("shop.py").write_text('''
+      def reserve(db, sku, qty):
+          done = db.items.update_one({"_id": sku, "stock": {"$gte": qty}}, {"$inc": {"stock": -qty}})
+          return done.matched_count == 1
+      ''')
+      pathlib.Path("test_shop.py").write_text('''
+      import os, uuid
+      import pytest
+      from pymongo import MongoClient
+      from shop import reserve
+
+      @pytest.fixture(scope="session")
+      def client():
+          with MongoClient(os.environ["MONGODB_URI"]) as client:
+              yield client
+
+      @pytest.fixture
+      def db(client):
+          name = f"test_{uuid.uuid4().hex}"        # its own database for each test
+          yield client[name]
+          client.drop_database(name)
+
+      @pytest.mark.parametrize("stock, ok, left", [(5, True, 2), (3, True, 0), (2, False, 2)])
+      def test_reserve(db, stock, ok, left):
+          db.items.insert_one({"_id": "pen", "stock": stock})
+          assert reserve(db, "pen", 3) is ok
+          assert db.items.find_one()["stock"] == left
+      ''')
+      result = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"], capture_output=True, text=True)
+      print(result.stdout.split("\n")[-2][:8])
+      ```
+
+      - **One client for all tests** (`scope="session"`), because connecting takes time.
+      - **One database for each test**, with a random name. Tests can't disturb each other, and can run side by side.
+      - Your functions **get the database as an argument**. Then a test simply passes another one.
+
+      If you test an API, replace the database with `app.dependency_overrides`.
+
+      ## What to test
+
+      - the edges: exactly enough, one too few, nothing there
+      - that nothing changed after an error
+      - two at the same time, with threads
+      - that an important query uses its index: `"COLLSCAN" not in str(cursor.explain()["queryPlanner"]["winningPlan"])`
+
+      ```warning
+      Make sure tests can never touch the real database. For instance, refuse to start if the address isn't `localhost`. A `drop_database` in the wrong place is a very bad day.
+      ```
+    quiz:
+      - q: "What should tests ideally run against?"
+        options: ["A real MongoDB", "The real customer database", "Only mocks", "Nothing"]
+        answer: 0
+        explain: "With Docker it starts in a second."
+      - q: "What does `mongomock` lack?"
+        options: ["Transactions, text search and more", "Inserting", "Finding", "Deleting"]
+        answer: 0
+        explain: "Your test may be green while real life fails."
+      - q: "Why a new database for every test?"
+        options: ["Tests can't disturb each other", "It's required", "To test creating databases", "To save memory"]
+        answer: 0
+        explain: "They can even run side by side."
+      - q: "Why one client for all tests?"
+        options: ["Connecting takes time", "Only one is allowed", "To share data", "For security"]
+        answer: 0
+        explain: "`scope=\"session\"` keeps it."
+      - q: "Why pass `db` to a function as an argument?"
+        options: ["A test can pass its own database", "It's faster", "Python requires it", "To hide it"]
+        answer: 0
+        explain: "No patching needed."
+      - q: "Stock is 3 and 3 are reserved. Why test exactly this?"
+        options: ["Mistakes hide at the edges", "3 is a lucky number", "It's the fastest test", "It's not needed"]
+        answer: 0
+        explain: "`$gt` instead of `$gte` would fail right here."
+      - q: "How do you test for lost updates?"
+        options: ["With several threads at once", "With a longer text", "With `sleep` alone", "By reading the code only"]
+        answer: 0
+        explain: "Then add up what's left."
+      - q: "How can a test check that an index is used?"
+        options: ["Look for `COLLSCAN` in the plan", "Measure one run", "Count the files", "Ask `getIndexes`"]
+        answer: 0
+        explain: "An existing index isn't necessarily a used one."
+      - q: "How do you swap the database in a FastAPI test?"
+        options: ["`app.dependency_overrides`", "By editing the code", "With `$merge`", "With a second app"]
+        answer: 0
+        explain: "If the database comes in through `Depends`."
+      - q: "What's a sensible safeguard for tests?"
+        options: ["Refuse to run if the address isn't local", "A strong password in the test", "Running them only on Mondays", "Fewer tests"]
+        answer: 0
+        explain: "`drop_database` can't hit the wrong server then."
+
+  - slug: security
+    title: "Injection, Users and TLS"
+    summary: "How attackers get in, and four locks on the door."
+    minutes: 12
+    content: |
+      # Injection, Users and TLS
+
+      ## Injection without SQL
+
+      A login gets JSON. Look what happens with an unchecked value:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      db.users.insert_one({"name": "asha", "code": "8431"})
+
+      def login(data):
+          return db.users.find_one({"name": data["name"], "code": data["code"]}) is not None
+
+      print(login({"name": "asha", "code": "0000"}))
+      print(login({"name": "asha", "code": {"$ne": None}}))      # an operator instead of a text
+      ```
+
+      The attacker sent **an operator**, and "code isn't null" is true. This is *NoSQL injection*. The cure is to insist on types:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+      from pydantic import BaseModel, ValidationError
+
+      class Login(BaseModel):
+          name: str
+          code: str
+
+      try:
+          Login.model_validate({"name": "asha", "code": {"$ne": None}})
+      except ValidationError as error:
+          print("refused:", error.errors()[0]["msg"])
+      ```
+
+      Where you can't use a model, `{"code": {"$eq": value}}` helps: inside `$eq`, an operator is just data. Two more rules:
+
+      - Never let users choose **field names** or whole filters. Allow a fixed list: `{"price", "name"}`.
+      - Never use `$where` or `$function`. They run JavaScript on the server.
+
+      (And of course, real passwords are stored as a hash, for instance with Argon2.)
+
+      ## Locks for the server
+
+      Again and again, open MongoDB servers are found on the internet, emptied and held to ransom. Four locks:
+
+      1. **Turn on access control** (`--auth`). It's **off** by default when you install MongoDB yourself.
+      2. **Don't open it to the internet.** `bindIp: 127.0.0.1` or a private network, plus a firewall.
+      3. **TLS**, so nobody can listen in. Atlas always uses it.
+      4. **A user of its own for each program**, with as few rights as possible:
+
+      ```js
+      use admin
+      db.createUser({
+        user: "shop_app",
+        pwd: passwordPrompt(),
+        roles: [{ role: "readWrite", db: "shop" }]
+      })
+      ```
+
+      | Role | May |
+      |---|---|
+      | `read` | read one database |
+      | `readWrite` | read and change data |
+      | `dbAdmin` | indexes and collections |
+      | `root` | everything: never for an app |
+
+      The address with the password belongs in an environment variable, never in your code:
+
+      ```python
+      client = MongoClient(os.environ["MONGODB_URI"])
+      ```
+
+      ```check
+      Q: A search takes `?sort=price`, and the code does `cursor.sort(request.query_params["sort"])`. What's the problem?
+      - None
+      * Users can choose any field, also secret or unindexed ones
+      - Sorting needs a list
+      - `price` is a number
+      > By sorting by `password_hash` and watching the order, one can learn about it. And fields without an index slow the server down.
+      ```
+    quiz:
+      - q: "What's NoSQL injection?"
+        options: ["A user sends an operator where a value is expected", "SQL code in MongoDB", "A virus", "A lost index"]
+        answer: 0
+        explain: "`{\"$ne\": null}` instead of a code."
+      - q: "What stops it best?"
+        options: ["Checking the types of all input", "Longer passwords", "A text index", "HTTPS"]
+        answer: 0
+        explain: "A Pydantic model with `str` refuses a dictionary."
+      - q: "What does `{\"code\": {\"$eq\": value}}` achieve?"
+        options: ["`value` is treated as data, even if it looks like an operator", "It's faster", "It ignores case", "It encrypts"]
+        answer: 0
+        explain: "Useful where no model checks the input."
+      - q: "Is access control on after you install MongoDB yourself?"
+        options: ["No, you have to turn it on", "Yes, always", "Only on Linux", "Only for reading"]
+        answer: 0
+        explain: "And until then the server must not be reachable from outside."
+      - q: "Which role fits a normal web app?"
+        options: ["`readWrite` on its own database", "`root`", "`dbOwner` on all databases", "`backup`"]
+        answer: 0
+        explain: "As few rights as possible."
+      - q: "Where does the password for the database go?"
+        options: ["In an environment variable or a secret store", "In the code", "In the README", "In a collection"]
+        answer: 0
+        explain: "Code gets shared, and keeps its history."
+      - q: "What does TLS protect against?"
+        options: ["Others listening in on the way", "Slow queries", "Deleting by mistake", "Injection"]
+        answer: 0
+        explain: "It encrypts the connection."
+      - q: "Why avoid `$where`?"
+        options: ["It runs JavaScript on the server", "It's too new", "It only finds one document", "It needs an index"]
+        answer: 0
+        explain: "With text from users, that's an open door."
+      - q: "Users may choose the sort field. How do you do that safely?"
+        options: ["Compare with a fixed list of allowed fields", "Take what comes", "Escape it with `re.escape`", "Sort in the browser only"]
+        answer: 0
+        explain: "Then no secret or unindexed field gets in."
+      - q: "A server listens on `0.0.0.0` without a password. What happens?"
+        options: ["Sooner or later someone finds it and takes the data", "Nothing", "MongoDB closes it by itself", "It gets faster"]
+        answer: 0
+        explain: "Such servers are searched for automatically."
+
+  - slug: operations
+    title: "Backups and Monitoring"
+    summary: "What you need before the first bad day. This lesson is mostly for reading."
+    minutes: 10
+    content: |
+      # Backups and Monitoring
+
+      ## Backups
+
+      Copies on other servers don't help against mistakes: a deletion is copied too. The simple tool is `mongodump`:
+
+      ```bash
+      mongodump --uri="$MONGODB_URI" --gzip --archive=shop-2026-01-05.gz
+      mongorestore --uri="$TEST_URI" --gzip --archive=shop-2026-01-05.gz --drop
+      ```
+
+      - `--drop` deletes each collection before restoring it. Look three times at the address.
+      - For a set of servers add `--oplog`, so that the backup shows one exact moment.
+      - From about a hundred gigabytes, use snapshots of the disk instead, or the backups of Atlas, which can go back to any second.
+
+      **Three rules:** keep a copy *somewhere else*. Delete old ones by a plan. And **practise restoring**: a backup that nobody ever restored is only a hope.
+      Write down how long it takes.
+
+      ## What to watch
+
+      ```mongo-run
+      use shop
+      for (let i = 0; i < 50; i++) db.items.insertOne({ n: i, text: "x".repeat(200) })
+
+      const s = db.serverStatus()
+      print("connections:", s.connections.current, "of", s.connections.current + s.connections.available)
+      print("inserts:", s.opcounters.insert >= 50)
+
+      const c = db.items.stats()
+      print(c.count, "documents,", c.avgObjSize, "bytes on average,", c.nindexes, "index")
+      ```
+
+      | Watch | Alarm if |
+      |---|---|
+      | disk space | less than 20 % is free |
+      | delay of the secondaries | more than some seconds |
+      | connections | rising all the time: usually a client per request |
+      | slow queries | new ones after a release |
+      | memory (cache) | the data in daily use no longer fits |
+      | last successful backup | older than a day |
+
+      `mongostat` and `mongotop` show live numbers in a terminal. Atlas has charts and alarms built in. For your own servers, there's an exporter for Prometheus.
+
+      ## Upgrades
+
+      Go from one major version to the next, without skipping any. First the secondaries, one by one, then the primary. Raise the
+      `featureCompatibilityVersion` only after a few good days, because after that it's hard to go back. Here `db1` is the primary, and `upgrade-mongodb`
+      stands for your own script. The backup is tested first, and `db2` comes before `db3`:
+
+      ```order-lines
+      --- lang bash
+      mongodump --uri="$MONGODB_URI" --gzip --archive=before.gz
+      mongorestore --uri="$TEST_URI" --gzip --archive=before.gz --drop
+      ssh db2 upgrade-mongodb
+      ssh db3 upgrade-mongodb
+      mongosh "$MONGODB_URI" --eval 'rs.stepDown()'
+      ssh db1 upgrade-mongodb
+      ```
+    quiz:
+      - q: "Why isn't a replica set a backup?"
+        options: ["Mistakes are copied to all members", "It's too slow", "It only copies indexes", "It is one"]
+        answer: 0
+        explain: "A deletion arrives everywhere within milliseconds."
+      - q: "What does `mongorestore --drop` do?"
+        options: ["It deletes each collection before restoring it", "It deletes the backup", "It skips broken documents", "It drops the connection"]
+        answer: 0
+        explain: "With the wrong address, that's a disaster."
+      - q: "What makes a backup trustworthy?"
+        options: ["You've restored it successfully", "Its size", "Its name", "Its age"]
+        answer: 0
+        explain: "Practise it, and note how long it takes."
+      - q: "Where should a backup be?"
+        options: ["In another place than the server", "On the same disk", "In a collection", "In the code"]
+        answer: 0
+        explain: "A burnt server room takes both otherwise."
+      - q: "The number of connections rises all the time. What's the usual cause?"
+        options: ["A new client for each request", "Too many indexes", "A long document", "A backup"]
+        answer: 0
+        explain: "Use one client for the program."
+      - q: "Which value should trigger an alarm?"
+        options: ["The last backup is three days old", "100 documents were inserted", "An index was used", "The CPU is at 5 %"]
+        answer: 0
+        explain: "Nobody notices a missing backup, until it's needed."
+      - q: "In what order do you upgrade a replica set?"
+        options: ["Secondaries first, the primary last", "The primary first", "All at once", "It doesn't matter"]
+        answer: 0
+        explain: "So there's always one that works."
+      - q: "May you skip a major version when upgrading?"
+        options: ["No, go one by one", "Yes", "Only with a backup", "Only backwards"]
+        answer: 0
+        explain: "Each step prepares the data for the next."
+      - q: "What does `serverStatus` show?"
+        options: ["Connections, operations, memory and more", "All documents", "The weather", "Only errors"]
+        answer: 0
+        explain: "Monitoring tools read it regularly."
+      - q: "What's better than `mongodump` for very large databases?"
+        options: ["Snapshots of the disk or Atlas backups", "Copy and paste", "A CSV file", "`find()` in a loop"]
+        answer: 0
+        explain: "A dump would take hours."
+
+  - slug: from-sql
+    title: "From SQL to MongoDB"
+    summary: "Translate the ideas, not the tables."
+    minutes: 12
+    content: |
+      # From SQL to MongoDB
+
+      | SQL | MongoDB |
+      |---|---|
+      | table, row, column | collection, document, field |
+      | `JOIN` | embedding, or `$lookup` |
+      | `GROUP BY … HAVING` | `$group`, then `$match` |
+      | `UPDATE … SET n = n + 1` | `$inc` |
+      | `INSERT … ON CONFLICT DO UPDATE` | `upsert=True` |
+      | foreign key | none: your program takes care |
+      | `CHECK`, `NOT NULL` | validator with `$jsonSchema` |
+      | migration | a version in the document, convert step by step |
+
+      The most common mistake is one collection per table. You'd get the drawbacks of both worlds. Ask what your pages need, and bring together what's used
+      together:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+      import sqlite3
+      from datetime import datetime
+
+      sql = sqlite3.connect(":memory:")
+      sql.row_factory = sqlite3.Row
+      sql.executescript("""
+          CREATE TABLE orders (id INTEGER PRIMARY KEY, customer TEXT, created TEXT);
+          CREATE TABLE lines (order_id INTEGER, sku TEXT, qty INTEGER);
+          INSERT INTO orders VALUES (1, 'asha', '2026-01-05T10:00:00'), (2, 'ben', '2026-01-06T09:30:00');
+          INSERT INTO lines VALUES (1, 'pen', 3), (1, 'mug', 1), (2, 'cap', 2);
+      """)
+
+      lines = {}
+      for row in sql.execute("SELECT * FROM lines"):
+          lines.setdefault(row["order_id"], []).append({"sku": row["sku"], "qty": row["qty"]})
+
+      docs = [
+          {"_id": row["id"], "customer": row["customer"], "at": datetime.fromisoformat(row["created"]), "lines": lines.get(row["id"], [])}
+          for row in sql.execute("SELECT * FROM orders")
+      ]
+      db.orders.insert_many(docs)
+      print(db.orders.find_one({"lines.sku": "mug"}))
+      print("same number:", db.orders.count_documents({}) == sql.execute("SELECT count(*) FROM orders").fetchone()[0])
+      ```
+
+      Two tables became one collection, text became a real date, and at the end the numbers were compared.
+
+      ## Moving a running app
+
+      1. **Copy** the old data, as above, in pieces.
+      2. **Write to both** for a while. The old database is still the truth.
+      3. **Compare**: numbers, sums, samples.
+      4. **Read** from the new one, first for a few users.
+      5. Switch the old one off, after a last backup.
+
+      ## Is it the right choice at all?
+
+      **MongoDB fits well** when things belong together and have different fields (products, content, profiles, events), when the shape changes often, and when
+      you want to spread over many servers.
+
+      **SQL fits better** when many tables are combined in ever new ways, when strict relationships matter most (accounting), or when everyone in the team
+      writes reports in SQL. PostgreSQL can also store JSON. Many companies simply use both.
+
+      ```check
+      Q: A shop moves 14 SQL tables. What's a good number of collections?
+      - Exactly 14
+      - 1
+      * It depends on what the pages read together, perhaps 5
+      - 28
+      > Orders with lines, products with variants, customers with addresses: a good part moves inside.
+      ```
+
+      You now know everything you need for the last project. Enjoy it!
+    quiz:
+      - q: "What's the most common mistake when moving from SQL?"
+        options: ["One collection per table", "Too few servers", "Too many backups", "Using Python"]
+        answer: 0
+        explain: "You'd need `$lookup` everywhere."
+      - q: "What corresponds to `HAVING`?"
+        options: ["`$match` after `$group`", "`$sort`", "`$project`", "`$having`"]
+        answer: 0
+        explain: "It filters the groups."
+      - q: "What corresponds to `INSERT … ON CONFLICT DO UPDATE`?"
+        options: ["An update with `upsert=True`", "`insert_many`", "A transaction", "`$merge` only"]
+        answer: 0
+        explain: "Best on a unique field."
+      - q: "Who takes care of references between collections?"
+        options: ["Your program", "MongoDB with foreign keys", "The index", "Nobody needs to"]
+        answer: 0
+        explain: "There are no foreign keys."
+      - q: "What should dates from SQL text become?"
+        options: ["Real dates", "Text again", "Numbers of days", "Lists"]
+        answer: 0
+        explain: "Only then do ranges, `$dateTrunc` and TTL work."
+      - q: "You write to both databases for a while. Which one is the truth?"
+        options: ["The old one, until you've compared", "The new one at once", "Neither", "The faster one"]
+        answer: 0
+        explain: "So you can stop at any time."
+      - q: "What do you check after copying?"
+        options: ["Numbers, sums and samples", "Only that no error came", "The file size", "The names of the servers"]
+        answer: 0
+        explain: "Missing rows don't report themselves."
+      - q: "For which task does SQL often fit better?"
+        options: ["Accounting with strict relationships", "Product catalogues with different fields", "Event logs", "User profiles"]
+        answer: 0
+        explain: "Many tables, combined in ever new ways."
+      - q: "For which does MongoDB fit well?"
+        options: ["Things that belong together and have varying fields", "Only for huge data", "Only for games", "Only for text"]
+        answer: 0
+        explain: "Such as products and content."
+      - q: "May one company use both?"
+        options: ["Yes, many do", "No", "Only with three servers", "Only in Atlas"]
+        answer: 0
+        explain: "Each for what it does best."
+
+project:
+  title: "Food Delivery API"
+  summary: "Build the backend of a delivery service with FastAPI and MongoDB: restaurants nearby, orders with copied prices, a safe order process, fast pages and a daily report."
+  deliverable: "Submit `main.py` from the editor, or upload the folder as a `.zip`. Keep `db.py` as it is."
+  entrypoint: main.py
+  pass_mark: 70
+  brief: |
+    ## 🛵 The mission
+
+    A delivery service is starting in your city, and its phone app is finished. What's missing is the **API** behind it. Use what you've learned in all ten
+    modules: a good model, atomic updates, indexes, places, and a pipeline.
+
+    ## The files
+
+    | File | What it's for |
+    |---|---|
+    | `main.py` | **your code:** the FastAPI app `app` |
+    | `db.py` | given. `get_db()` returns the database, and `add_examples()` adds two restaurants if there are none. The starter calls it, so that **Open app** has something to show at `/docs` |
+
+    ## The collections
+
+    ```python
+    # restaurants: filled by others. Prices are in rupees
+    {"_id": "spice", "name": "Spice Corner", "about": "South Indian food", "open": True,
+     "at": {"type": "Point", "coordinates": [73.856, 18.520]},
+     "menu": [{"_id": "dosa", "name": "Dosa", "price": 120}, {"_id": "chai", "name": "Chai", "price": 30}]}
+    ```
+
+    `orders` is yours to design. The app sends the user in the header **`X-User`**. (In real life, a login would check who it is.)
+
+    ## The API
+
+    **`GET /restaurants?lon=73.857&lat=18.521&metres=3000`**: open restaurants within this distance, nearest first. `metres` is optional (3000).
+
+    ```json
+    [{"id": "spice", "name": "Spice Corner", "metres": 153}]
+    ```
+
+    **`POST /orders`** with `X-User: asha`: answers **201** with the order.
+
+    ```json
+    {"restaurant": "spice", "items": [{"dish": "dosa", "qty": 2}, {"dish": "chai", "qty": 1}]}
+    ```
+    ```json
+    {"id": "6b2b…", "restaurant": "spice", "user": "asha", "status": "new", "total": 270, "created_at": "2026-01-05T12:30:00Z",
+     "items": [{"dish": "dosa", "name": "Dosa", "price": 120, "qty": 2}, {"dish": "chai", "name": "Chai", "price": 30, "qty": 1}]}
+    ```
+
+    - Name and price are **copied** from the menu, never taken from the request. If the menu changes later, the order stays the same.
+    - **404** for an unknown restaurant, **409** if it's closed, **422** for a dish that isn't on the menu, an empty list, or a `qty` that isn't 1–20.
+    - The header `Idempotency-Key` is optional. If the same user sends the same key again, they get the **first** order back with **200**, and no second
+      one is made. Not even if both requests arrive together.
+
+    **`GET /orders?limit=20&before=<id>`**: the user's own orders, newest first. `before` is the `id` of the last order they've seen: the answer continues
+    after it. `limit` is 1–50, otherwise **422**. An invalid `before` is a **422** as well.
+
+    **`GET /orders/{id}`**: one own order. **404** for wrong ids and for other people's orders.
+
+    **`POST /orders/{id}/status`** with `{"status": "cooking"}`: the restaurant moves the order on (no `X-User` needed) and gets the changed order.
+
+    ```text
+    new ──> cooking ──> on_the_way ──> delivered
+     └────> cancelled
+    ```
+
+    Any other step is a **409**. If two people press at the same moment, only **one** of them may succeed. Unknown statuses are a **422**, unknown orders a
+    **404**.
+
+    **`GET /restaurants/{id}/report?day=2026-01-05`**: for one day (UTC), without cancelled orders. `dishes` has the most sold first, equal ones by name.
+
+    ```json
+    {"orders": 2, "revenue": 390, "dishes": [{"name": "Dosa", "sold": 3}, {"name": "Chai", "sold": 1}]}
+    ```
+
+    A day without orders gives `{"orders": 0, "revenue": 0, "dishes": []}`.
+
+    ## Points
+
+    | Part | Points |
+    |---|---|
+    | Restaurants nearby | 10 |
+    | Orders with copied prices, and the checks | 25 |
+    | `Idempotency-Key` | 15 |
+    | Own orders, pages and single orders | 15 |
+    | The order process | 15 |
+    | The report | 10 |
+    | Indexes: "own orders" and the report read no order of another user or restaurant. Create them when the app starts | 10 |
+
+    ## 💡 Tips
+
+    - Start with `POST /orders`, then `GET /orders/{id}`: that shows you quickly whether your model works.
+    - For the idempotency key, a **unique partial index** on `user` and `key` does the hard part.
+    - Newest first: `_id` rises with time, so sorting and paging by `_id` is enough.
+    - A missing `X-User` should be a 422. FastAPI does that by itself with `user: str = Header(alias="X-User")`.
+
+    ## 🏁 Grading
+
+    Hidden tests start your app with their own restaurants and send requests. Pass mark **70**, scored out of 100. Good luck! 🎉
+  starter: |
+    """The API of a food delivery service. See the brief for every endpoint."""
+    from contextlib import asynccontextmanager
+
+    from fastapi import FastAPI
+
+    from db import add_examples, get_db
+
+    db = get_db()
+
+
+    @asynccontextmanager
+    async def lifespan(app):
+        # TODO: create your indexes here
+        add_examples()
+        yield
+
+
+    app = FastAPI(title="Food Delivery", lifespan=lifespan)
+
+
+    @app.get("/restaurants")
+    def restaurants(lon: float, lat: float, metres: int = 3000):
+        """Open restaurants nearby. TODO: only the open ones, by distance."""
+        return [{"id": r["_id"], "name": r["name"]} for r in db.restaurants.find()]
+
+
+    # TODO: POST /orders, GET /orders, GET /orders/{id}, POST /orders/{id}/status, GET /restaurants/{id}/report
+  starter_files:
+    db.py: |
+      """Connects to MongoDB. Keep this file as it is: the tests use get_db() too.
+
+      MONGODB_URI is set for you here. On your own computer it's usually mongodb://localhost:27017.
+      """
+      import os
+
+      from pymongo import MongoClient
+
+      _client = MongoClient(os.environ["MONGODB_URI"])
+
+
+      def get_db():
+          return _client.delivery
+
+
+      def add_examples():
+          """Two restaurants, if there are none yet, so that the app has something to show."""
+          db = get_db()
+          if db.restaurants.find_one() is None:
+              db.restaurants.insert_many([
+                  {"_id": "spice", "name": "Spice Corner", "about": "South Indian food", "open": True,
+                   "at": {"type": "Point", "coordinates": [73.856, 18.520]},
+                   "menu": [{"_id": "dosa", "name": "Dosa", "price": 120}, {"_id": "chai", "name": "Chai", "price": 30}]},
+                  {"_id": "pizza", "name": "Pizza Point", "about": "Wood oven", "open": True,
+                   "at": {"type": "Point", "coordinates": [73.860, 18.523]},
+                   "menu": [{"_id": "marg", "name": "Margherita", "price": 300}]},
+              ])
+  criteria:
+    - id: nearby
+      title: "Open restaurants nearby"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Places
+      points: 10
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        from fastapi.testclient import TestClient
+        import main
+        MENU = [{"_id": "dosa", "name": "Dosa", "price": 120}, {"_id": "chai", "name": "Chai", "price": 30}]
+        @pytest.fixture
+        def api(clean):
+            db = get_db()
+            db.restaurants.insert_many([
+                {"_id": "spice", "name": "Spice Corner", "about": "South Indian food", "open": True, "at": {"type": "Point", "coordinates": [73.856, 18.520]}, "menu": MENU},
+                {"_id": "pizza", "name": "Pizza Point", "about": "Wood oven", "open": True, "at": {"type": "Point", "coordinates": [73.860, 18.523]}, "menu": [{"_id": "marg", "name": "Margherita", "price": 300}]},
+                {"_id": "closed", "name": "Night Owl", "about": "Late food", "open": False, "at": {"type": "Point", "coordinates": [73.857, 18.521]}, "menu": MENU},
+                {"_id": "far", "name": "Far Away", "about": "Food", "open": True, "at": {"type": "Point", "coordinates": [73.95, 18.60]}, "menu": MENU}])
+            with TestClient(main.app) as client:
+                yield client
+        def order(api, user="asha", key=None, restaurant="spice", items=None):
+            return api.post("/orders", json={"restaurant": restaurant, "items": items or [{"dish": "dosa", "qty": 2}]}, headers={"X-User": user, **({"Idempotency-Key": key} if key else {})})
+        def test_nearby(api):
+            got = api.get("/restaurants", params={"lon": 73.857, "lat": 18.521}).json()
+            assert [g["id"] for g in got] == ["spice", "pizza"], f"open ones within 3000 m, nearest first: {got}"
+            assert set(got[0]) == {"id", "name", "metres"} and abs(got[0]["metres"] - 153) <= 2 and got[0]["name"] == "Spice Corner"
+            assert [g["id"] for g in api.get("/restaurants", params={"lon": 73.857, "lat": 18.521, "metres": 200}).json()] == ["spice"]
+            assert api.get("/restaurants").status_code == 422
+    - id: orders
+      title: "Orders copy names and prices, and check the request"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Orders
+      points: 25
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        from fastapi.testclient import TestClient
+        import main
+        MENU = [{"_id": "dosa", "name": "Dosa", "price": 120}, {"_id": "chai", "name": "Chai", "price": 30}]
+        @pytest.fixture
+        def api(clean):
+            db = get_db()
+            db.restaurants.insert_many([
+                {"_id": "spice", "name": "Spice Corner", "about": "South Indian food", "open": True, "at": {"type": "Point", "coordinates": [73.856, 18.520]}, "menu": MENU},
+                {"_id": "pizza", "name": "Pizza Point", "about": "Wood oven", "open": True, "at": {"type": "Point", "coordinates": [73.860, 18.523]}, "menu": [{"_id": "marg", "name": "Margherita", "price": 300}]},
+                {"_id": "closed", "name": "Night Owl", "about": "Late food", "open": False, "at": {"type": "Point", "coordinates": [73.857, 18.521]}, "menu": MENU},
+                {"_id": "far", "name": "Far Away", "about": "Food", "open": True, "at": {"type": "Point", "coordinates": [73.95, 18.60]}, "menu": MENU}])
+            with TestClient(main.app) as client:
+                yield client
+        def order(api, user="asha", key=None, restaurant="spice", items=None):
+            return api.post("/orders", json={"restaurant": restaurant, "items": items or [{"dish": "dosa", "qty": 2}]}, headers={"X-User": user, **({"Idempotency-Key": key} if key else {})})
+        def test_order(api):
+            r = order(api, items=[{"dish": "dosa", "qty": 2, "price": 1}, {"dish": "chai", "qty": 1}])
+            assert r.status_code == 201, r.text
+            o = r.json()
+            assert {k: o[k] for k in ("restaurant", "user", "status", "total")} == {"restaurant": "spice", "user": "asha", "status": "new", "total": 270}
+            assert o["items"] == [{"dish": "dosa", "name": "Dosa", "price": 120, "qty": 2}, {"dish": "chai", "name": "Chai", "price": 30, "qty": 1}]
+            assert set(o) == {"id", "restaurant", "user", "status", "total", "created_at", "items"}
+            at = datetime.fromisoformat(o["created_at"])
+            assert at.tzinfo is not None and abs(datetime.now(timezone.utc) - at) < timedelta(minutes=1), "created_at in UTC, with its time zone"
+            get_db().restaurants.update_one({"_id": "spice"}, {"$set": {"menu.0.price": 999}})
+            assert api.get(f"/orders/{o['id']}", headers={"X-User": "asha"}).json() == o, "an old order keeps its prices"
+        def test_checks(api):
+            assert order(api, restaurant="nope").status_code == 404
+            assert order(api, restaurant="closed").status_code == 409
+            for items in ([], [{"dish": "marg", "qty": 1}], [{"dish": "dosa", "qty": 0}], [{"dish": "dosa", "qty": 21}], [{"dish": "dosa", "qty": 1}, {"dish": "ghost", "qty": 1}]):
+                r = api.post("/orders", json={"restaurant": "spice", "items": items}, headers={"X-User": "asha"})
+                assert r.status_code == 422, f"{items} should be a 422, not {r.status_code}"
+            assert api.post("/orders", json={"restaurant": "spice", "items": [{"dish": "dosa", "qty": 1}]}).status_code == 422, "X-User is missing"
+            assert get_db().orders.count_documents({}) == 0
+    - id: idempotent
+      title: "The same Idempotency-Key never orders twice"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Reliability
+      points: 15
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        from fastapi.testclient import TestClient
+        import main
+        MENU = [{"_id": "dosa", "name": "Dosa", "price": 120}, {"_id": "chai", "name": "Chai", "price": 30}]
+        @pytest.fixture
+        def api(clean):
+            db = get_db()
+            db.restaurants.insert_many([
+                {"_id": "spice", "name": "Spice Corner", "about": "South Indian food", "open": True, "at": {"type": "Point", "coordinates": [73.856, 18.520]}, "menu": MENU},
+                {"_id": "pizza", "name": "Pizza Point", "about": "Wood oven", "open": True, "at": {"type": "Point", "coordinates": [73.860, 18.523]}, "menu": [{"_id": "marg", "name": "Margherita", "price": 300}]},
+                {"_id": "closed", "name": "Night Owl", "about": "Late food", "open": False, "at": {"type": "Point", "coordinates": [73.857, 18.521]}, "menu": MENU},
+                {"_id": "far", "name": "Far Away", "about": "Food", "open": True, "at": {"type": "Point", "coordinates": [73.95, 18.60]}, "menu": MENU}])
+            with TestClient(main.app) as client:
+                yield client
+        def order(api, user="asha", key=None, restaurant="spice", items=None):
+            return api.post("/orders", json={"restaurant": restaurant, "items": items or [{"dish": "dosa", "qty": 2}]}, headers={"X-User": user, **({"Idempotency-Key": key} if key else {})})
+        from concurrent.futures import ThreadPoolExecutor
+        def test_again(api):
+            first = order(api, key="k1"); again = order(api, key="k1")
+            assert first.status_code == 201 and again.status_code == 200 and again.json() == first.json()
+            assert order(api, user="ben", key="k1").status_code == 201, "another user may use the same key"
+            assert order(api, key="k2").json()["id"] != first.json()["id"]
+            assert order(api).status_code == 201 and order(api).status_code == 201, "without a key, every request is an order"
+            assert get_db().orders.count_documents({}) == 5
+        def test_together(api, monkeypatch):
+            import time
+            from pymongo.collection import Collection
+            real = Collection.find_one
+            def slow(self, *a, **k):
+                found = real(self, *a, **k)
+                time.sleep(0.03)                     # the other requests arrive in the meantime
+                return found
+            monkeypatch.setattr(Collection, "find_one", slow)
+            with ThreadPoolExecutor(6) as pool: got = list(pool.map(lambda _: order(api, key="tap"), range(12)))
+            assert sorted(r.status_code for r in got) == [200] * 11 + [201] and len({r.json()["id"] for r in got}) == 1
+    - id: own
+      title: "Own orders, page by page"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Reading
+      points: 15
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        from fastapi.testclient import TestClient
+        import main
+        MENU = [{"_id": "dosa", "name": "Dosa", "price": 120}, {"_id": "chai", "name": "Chai", "price": 30}]
+        @pytest.fixture
+        def api(clean):
+            db = get_db()
+            db.restaurants.insert_many([
+                {"_id": "spice", "name": "Spice Corner", "about": "South Indian food", "open": True, "at": {"type": "Point", "coordinates": [73.856, 18.520]}, "menu": MENU},
+                {"_id": "pizza", "name": "Pizza Point", "about": "Wood oven", "open": True, "at": {"type": "Point", "coordinates": [73.860, 18.523]}, "menu": [{"_id": "marg", "name": "Margherita", "price": 300}]},
+                {"_id": "closed", "name": "Night Owl", "about": "Late food", "open": False, "at": {"type": "Point", "coordinates": [73.857, 18.521]}, "menu": MENU},
+                {"_id": "far", "name": "Far Away", "about": "Food", "open": True, "at": {"type": "Point", "coordinates": [73.95, 18.60]}, "menu": MENU}])
+            with TestClient(main.app) as client:
+                yield client
+        def order(api, user="asha", key=None, restaurant="spice", items=None):
+            return api.post("/orders", json={"restaurant": restaurant, "items": items or [{"dish": "dosa", "qty": 2}]}, headers={"X-User": user, **({"Idempotency-Key": key} if key else {})})
+        def test_pages(api):
+            ids = [order(api).json()["id"] for _ in range(5)]; order(api, user="ben")
+            get = lambda user="asha", **p: api.get("/orders", params=p, headers={"X-User": user})
+            assert [o["id"] for o in get().json()] == ids[::-1], "newest first, and only your own"
+            page = get(limit=2).json()
+            assert [o["id"] for o in page] == [ids[4], ids[3]]
+            order(api)
+            assert [o["id"] for o in get(limit=2, before=page[-1]["id"]).json()] == [ids[2], ids[1]], "a new order doesn't move the pages"
+            assert get(limit=0).status_code == 422 and get(limit=51).status_code == 422 and get(before="nonsense").status_code == 422
+            assert get("nobody").json() == []
+        def test_one(api):
+            o = order(api).json()
+            read = lambda i, user: api.get(f"/orders/{i}", headers={"X-User": user})
+            assert read(o["id"], "asha").json() == o
+            assert read(o["id"], "ben").status_code == 404, "other people's orders are none of your business"
+            assert read("nonsense", "asha").status_code == 404 and read("0" * 24, "asha").status_code == 404
+    - id: process
+      title: "Orders move step by step, and only once"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Reliability
+      points: 15
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        from fastapi.testclient import TestClient
+        import main
+        MENU = [{"_id": "dosa", "name": "Dosa", "price": 120}, {"_id": "chai", "name": "Chai", "price": 30}]
+        @pytest.fixture
+        def api(clean):
+            db = get_db()
+            db.restaurants.insert_many([
+                {"_id": "spice", "name": "Spice Corner", "about": "South Indian food", "open": True, "at": {"type": "Point", "coordinates": [73.856, 18.520]}, "menu": MENU},
+                {"_id": "pizza", "name": "Pizza Point", "about": "Wood oven", "open": True, "at": {"type": "Point", "coordinates": [73.860, 18.523]}, "menu": [{"_id": "marg", "name": "Margherita", "price": 300}]},
+                {"_id": "closed", "name": "Night Owl", "about": "Late food", "open": False, "at": {"type": "Point", "coordinates": [73.857, 18.521]}, "menu": MENU},
+                {"_id": "far", "name": "Far Away", "about": "Food", "open": True, "at": {"type": "Point", "coordinates": [73.95, 18.60]}, "menu": MENU}])
+            with TestClient(main.app) as client:
+                yield client
+        def order(api, user="asha", key=None, restaurant="spice", items=None):
+            return api.post("/orders", json={"restaurant": restaurant, "items": items or [{"dish": "dosa", "qty": 2}]}, headers={"X-User": user, **({"Idempotency-Key": key} if key else {})})
+        from concurrent.futures import ThreadPoolExecutor
+        def move(api, i, status):
+            return api.post(f"/orders/{i}/status", json={"status": status})
+        def test_steps(api):
+            i = order(api).json()["id"]
+            assert move(api, i, "delivered").status_code == 409
+            for s in ("cooking", "on_the_way", "delivered"):
+                r = move(api, i, s)
+                assert r.status_code == 200 and r.json()["status"] == s and r.json()["id"] == i
+            for s in ("cancelled", "cooking", "new", "delivered"):
+                assert move(api, i, s).status_code == 409, f"delivered -> {s}"
+            j = order(api).json()["id"]
+            assert move(api, j, "cancelled").status_code == 200 and move(api, j, "cooking").status_code == 409
+            assert move(api, j, "eaten").status_code == 422 and move(api, "0" * 24, "cooking").status_code == 404 and move(api, "x", "cooking").status_code == 404
+        def test_race(api):
+            for _ in range(5):
+                i = order(api).json()["id"]
+                with ThreadPoolExecutor(6) as pool: got = [r.status_code for r in pool.map(lambda n: move(api, i, ("cooking", "cancelled")[n % 2]), range(6))]
+                assert sorted(got) == [200] + [409] * 5, f"only one may succeed: {got}"
+    - id: report
+      title: "The report adds up one day"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Aggregation
+      points: 10
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        from fastapi.testclient import TestClient
+        import main
+        MENU = [{"_id": "dosa", "name": "Dosa", "price": 120}, {"_id": "chai", "name": "Chai", "price": 30}]
+        @pytest.fixture
+        def api(clean):
+            db = get_db()
+            db.restaurants.insert_many([
+                {"_id": "spice", "name": "Spice Corner", "about": "South Indian food", "open": True, "at": {"type": "Point", "coordinates": [73.856, 18.520]}, "menu": MENU},
+                {"_id": "pizza", "name": "Pizza Point", "about": "Wood oven", "open": True, "at": {"type": "Point", "coordinates": [73.860, 18.523]}, "menu": [{"_id": "marg", "name": "Margherita", "price": 300}]},
+                {"_id": "closed", "name": "Night Owl", "about": "Late food", "open": False, "at": {"type": "Point", "coordinates": [73.857, 18.521]}, "menu": MENU},
+                {"_id": "far", "name": "Far Away", "about": "Food", "open": True, "at": {"type": "Point", "coordinates": [73.95, 18.60]}, "menu": MENU}])
+            with TestClient(main.app) as client:
+                yield client
+        def order(api, user="asha", key=None, restaurant="spice", items=None):
+            return api.post("/orders", json={"restaurant": restaurant, "items": items or [{"dish": "dosa", "qty": 2}]}, headers={"X-User": user, **({"Idempotency-Key": key} if key else {})})
+        def test_report(api):
+            order(api, items=[{"dish": "dosa", "qty": 2}, {"dish": "chai", "qty": 1}]); order(api, user="ben", items=[{"dish": "dosa", "qty": 1}])
+            gone = order(api, items=[{"dish": "chai", "qty": 9}]).json()["id"]
+            api.post(f"/orders/{gone}/status", json={"status": "cancelled"}); order(api, restaurant="pizza", items=[{"dish": "marg", "qty": 1}])
+            today = datetime.now(timezone.utc).date()
+            report = lambda r, day: api.get(f"/restaurants/{r}/report", params={"day": str(day)}).json()
+            assert report("spice", today) == {"orders": 2, "revenue": 390, "dishes": [{"name": "Dosa", "sold": 3}, {"name": "Chai", "sold": 1}]}
+            assert report("spice", today - timedelta(days=1)) == {"orders": 0, "revenue": 0, "dishes": []}
+            assert report("pizza", today)["revenue"] == 300
+            order(api, restaurant="pizza", items=[{"dish": "marg", "qty": 1}])
+            assert api.get("/restaurants/spice/report", params={"day": "soon"}).status_code == 422
+    - id: indexes
+      title: "Indexes for own orders and the report"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Speed
+      points: 10
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        from fastapi.testclient import TestClient
+        import main
+        MENU = [{"_id": "dosa", "name": "Dosa", "price": 120}, {"_id": "chai", "name": "Chai", "price": 30}]
+        @pytest.fixture
+        def api(clean):
+            db = get_db()
+            db.restaurants.insert_many([
+                {"_id": "spice", "name": "Spice Corner", "about": "South Indian food", "open": True, "at": {"type": "Point", "coordinates": [73.856, 18.520]}, "menu": MENU},
+                {"_id": "pizza", "name": "Pizza Point", "about": "Wood oven", "open": True, "at": {"type": "Point", "coordinates": [73.860, 18.523]}, "menu": [{"_id": "marg", "name": "Margherita", "price": 300}]},
+                {"_id": "closed", "name": "Night Owl", "about": "Late food", "open": False, "at": {"type": "Point", "coordinates": [73.857, 18.521]}, "menu": MENU},
+                {"_id": "far", "name": "Far Away", "about": "Food", "open": True, "at": {"type": "Point", "coordinates": [73.95, 18.60]}, "menu": MENU}])
+            with TestClient(main.app) as client:
+                yield client
+        def order(api, user="asha", key=None, restaurant="spice", items=None):
+            return api.post("/orders", json={"restaurant": restaurant, "items": items or [{"dish": "dosa", "qty": 2}]}, headers={"X-User": user, **({"Idempotency-Key": key} if key else {})})
+        def read_by(call):
+            db = get_db()
+            db.command("profile", 2)
+            try: assert call().status_code == 200
+            finally: db.command("profile", 0)
+            rows = [p for p in db.system.profile.find({"ns": db.name + ".orders"})]
+            assert rows, "no query on `orders` was seen"
+            return max(p.get("docsExamined", 0) for p in rows), [p.get("planSummary") for p in rows]
+        def fill(api):
+            for n in range(3): order(api); order(api, restaurant="pizza", user="ben", items=[{"dish": "marg", "qty": 1}])
+            rows = []
+            for i in range(400):
+                d = get_db().orders.find_one({"user": "ben"} if i % 2 else {"user": "ben", "restaurant": "pizza"})
+                d.pop("_id"); d["user"] = f"other{i}"; rows.append(d)
+            get_db().orders.insert_many(rows)
+        def test_own(api):
+            fill(api)
+            read, plan = read_by(lambda: api.get("/orders", headers={"X-User": "asha"}))
+            assert read <= 6, f"{read} orders were read for a user with 3: {plan}"
+        def test_report(api):
+            fill(api)
+            today = datetime.now(timezone.utc).date()
+            read, plan = read_by(lambda: api.get("/restaurants/spice/report", params={"day": str(today)}))
+            assert read <= 6, f"{read} orders were read for a restaurant with 3: {plan}"

@@ -29,6 +29,7 @@ import { canFormat, formatCode } from '../lib/format'
 import { makeJsTypeCompletions } from '../lib/jsComplete'
 import { isBuiltinType } from '../lib/codeColors'
 import { areaOf, changeFontSize, effectiveTabSize, useEditorSettings } from '../lib/editorSettings'
+import { mongoComplete } from '../lib/mongoComplete'
 import { javascript, javascriptLanguage, typescriptLanguage, scopeCompletionSource, localCompletionSource as jsLocalCompletion } from '@codemirror/lang-javascript'
 import { api } from '../api'
 import { countProblems, toDiagnostic, treeSyntaxProblems } from '../lib/problems'
@@ -212,6 +213,7 @@ function withOwnDocs(source, il, onlyDocumented = false) {
   }
 }
 // JS / TS: the language's own list of local names stays; this copy (with docs) wins the de-duplication
+const mongoSource = (ctx) => mongoComplete(ctx.state.sliceDoc(0, ctx.pos), ctx.explicit)
 const jsOwnDocs = withOwnDocs(jsLocalCompletion, 'javascript', true)
 // ---- SQL: keywords (upper case), built-in functions (lower case, with their docs) and your tables and columns
 // (built once the SQL pack has loaded — see langPacks.js)
@@ -501,6 +503,8 @@ function languageFor(lang, schema) {
   switch (lang) {
     case 'python': return [python(), builtinTypes('python', ['VariableName'])]
     case 'javascript': case 'js': return [javascript(), javascriptLanguage.data.of({ autocomplete: jsGlobals }), javascriptLanguage.data.of({ autocomplete: jsTypes }), javascriptLanguage.data.of({ autocomplete: jsKeywords }), javascriptLanguage.data.of({ autocomplete: jsOwnDocs }), builtinTypes('javascript', ['VariableName'])]
+    // mongosh: JavaScript's colours, MongoDB's completions, and no syntax check (`use shop` isn't JavaScript)
+    case 'mongodb': return [javascriptLanguage, javascriptLanguage.data.of({ autocomplete: mongoSource })]
     case 'jsx': return [javascript({ jsx: true }), javascriptLanguage.data.of({ autocomplete: jsGlobals }), javascriptLanguage.data.of({ autocomplete: jsTypes }), javascriptLanguage.data.of({ autocomplete: jsKeywords }), javascriptLanguage.data.of({ autocomplete: jsOwnDocs }), builtinTypes('jsx', ['VariableName'])]
     case 'typescript': case 'ts': return [javascript({ typescript: true }), typescriptLanguage.data.of({ autocomplete: jsGlobals }), typescriptLanguage.data.of({ autocomplete: jsTypes }), typescriptLanguage.data.of({ autocomplete: jsKeywords }), typescriptLanguage.data.of({ autocomplete: jsOwnDocs }), builtinTypes('typescript', ['TypeName', 'VariableName'])]
     case 'tsx': return [javascript({ typescript: true, jsx: true }), typescriptLanguage.data.of({ autocomplete: jsGlobals }), typescriptLanguage.data.of({ autocomplete: jsTypes }), typescriptLanguage.data.of({ autocomplete: jsKeywords }), typescriptLanguage.data.of({ autocomplete: jsOwnDocs }), builtinTypes('tsx', ['TypeName', 'VariableName'])]
@@ -635,7 +639,7 @@ const flashField = StateField.define({
 })
 export function flashStatus(view, text, tone = '') { view.dispatch({ effects: flash.of({ text, tone }) }) }
 
-const LANG_LABEL = { python: 'Python', javascript: 'JavaScript', js: 'JavaScript', jsx: 'JavaScript JSX', typescript: 'TypeScript', ts: 'TypeScript', tsx: 'TypeScript JSX', sql: 'SQL', bash: 'Bash', shell: 'Bash', html: 'HTML', css: 'CSS' }
+const LANG_LABEL = { python: 'Python', mongodb: 'MongoDB', javascript: 'JavaScript', js: 'JavaScript', jsx: 'JavaScript JSX', typescript: 'TypeScript', ts: 'TypeScript', tsx: 'TypeScript JSX', sql: 'SQL', bash: 'Bash', shell: 'Bash', html: 'HTML', css: 'CSS' }
 
 /** The bar under the editor. `full` (VS Code's status bar): problems · message · Ln/Col · selection · Spaces · language ·
  * Format. Otherwise (notebook cells, or the status bar turned off) only the problem count, and only while there are

@@ -3,7 +3,7 @@
 // same object keeps its number in every step).
 //
 // Python, JavaScript, TypeScript and Bash are traced on the server (POST /api/playground/trace), Redis command by
-// command (POST /api/playground/redis/trace), SQL statement by statement in the browser's own PostgreSQL (getTrace).
+// command (POST /api/playground/redis/trace) and MongoDB too (POST /api/playground/mongodb/trace), SQL statement by statement in the browser's own PostgreSQL (getTrace).
 // All of them return the same step format, so this one panel shows them all.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronFirst, ChevronLast, ChevronLeft, ChevronRight, Footprints, Loader2, Pause, Play, X } from 'lucide-react'
@@ -46,6 +46,7 @@ const LABELS = {
   typescript: { frames: 'Frames', objects: 'Objects', empty: 'Arrays, objects, Maps and Sets appear here.' },
   bash: { frames: 'Frames', objects: 'Arrays', empty: 'Arrays and associative arrays appear here.' },
   redis: { frames: 'Keys', objects: 'Values', empty: 'Lists, sets, hashes and sorted sets appear here.', loading: 'Running your commands one by one…' },
+  mongodb: { frames: 'Collections', objects: 'Documents', empty: 'Every collection and its documents appear here.', loading: 'Running your commands one by one…' },
   sql: { frames: 'Statement', objects: 'Tables', empty: 'Result rows and the tables a statement uses appear here.', loading: 'Running your statements one by one…', output: false },
 }
 export const VISUAL_LANGS = Object.keys(LABELS)
@@ -115,6 +116,7 @@ export default function Visualizer({ code, stdin = '', files = [], setup = '', s
     try {
       const t = getTrace ? await getTrace(code)
         : language === 'redis' ? await api.traceRedis(code)
+          : language === 'mongodb' ? await api.traceMongo(code)
           : await api.trace({ language, code, stdin, files, setup, sample_data: sampleData, practice })
       ran.current = code
       sources.current = Object.fromEntries([[t.entry || 'main.py', code], ...files.map((f) => [f.name, f.content])])

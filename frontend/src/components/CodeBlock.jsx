@@ -6,7 +6,7 @@ import { OpenInPlayground } from '../playground/HandoffBanner'
 
 installPrismTypeColors(Prism)       // int, list, str, string, number, INTEGER… get the built-in type colour
 
-const ALIASES = { sh: 'bash', shell: 'bash', py: 'python', dockerfile: 'docker', yml: 'yaml', js: 'javascript', ts: 'typescript', mjs: 'javascript', html: 'markup', xml: 'markup', excel: 'excel-formula', formula: 'excel-formula', sheets: 'excel-formula', xlsx: 'excel-formula', postgres: 'sql', postgresql: 'sql', psql: 'sql', plpgsql: 'sql', pgsql: 'sql' }
+const ALIASES = { sh: 'bash', shell: 'bash', py: 'python', dockerfile: 'docker', yml: 'yaml', js: 'javascript', ts: 'typescript', mjs: 'javascript', html: 'markup', xml: 'markup', excel: 'excel-formula', formula: 'excel-formula', sheets: 'excel-formula', xlsx: 'excel-formula', postgres: 'sql', postgresql: 'sql', psql: 'sql', plpgsql: 'sql', pgsql: 'sql', mongodb: 'javascript', mongosh: 'javascript' }
 
 export function highlight(code, lang) {
   const l = ALIASES[lang] || lang

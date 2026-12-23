@@ -1,0 +1,887 @@
+slug: changing-data
+title: "Changing Data"
+subtitle: "Precise updates that stay correct when many people write at once"
+icon: pencil
+color: "#f59e0b"
+description: >
+  Reading a document, changing it in Python and writing it back loses data as soon as two people do it together.
+  MongoDB's update operators change exactly what you name, in one step. You'll use them on fields, lists and
+  single list elements, and delete without regrets.
+outcomes:
+  - "Change fields with `$set`, `$inc` and `$unset`, and explain why that beats replacing"
+  - "Add, remove and change elements inside a list"
+  - "Use upserts and find-and-update for counters, reservations and \"save or create\""
+  - "Send many changes in one trip, and delete safely"
+
+sections:
+  - slug: update-fields
+    title: "Changing Fields"
+    summary: "Name what should change, and leave the rest alone."
+    minutes: 11
+    content: |
+      # Changing Fields
+
+      ```mongo-run
+      use shop
+      db.items.insertMany([{ _id: "pen", price: 2, stock: 40, old_code: "x1" }, { _id: "mug", price: 9, stock: 12 }])
+
+      db.items.updateOne({ _id: "pen" }, { $set: { price: 3, "maker.city": "Pune" }, $inc: { stock: -5 }, $unset: { old_code: "" } })
+      db.items.updateMany({}, { $mul: { price: 2 }, $currentDate: { changed_at: true } })
+      db.items.find()
+      ```
+
+      An update has two parts: **which** documents, and **what** to change.
+
+      | Operator | Does |
+      |---|---|
+      | `$set` | sets a field, and creates it (and the path to it) if needed |
+      | `$unset` | removes a field |
+      | `$inc`, `$mul` | adds to or multiplies a number |
+      | `$min`, `$max` | writes only if the new value is smaller, or larger |
+      | `$rename` | gives a field a new name |
+      | `$currentDate` | sets the server's current time |
+
+      `updateOne` changes the first match, `updateMany` all of them.
+
+      ## What came of it?
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      db.items.insert_one({"_id": "pen", "price": 3})
+      for change in [{"price": 4}, {"price": 4}]:
+          result = db.items.update_one({"_id": "pen"}, {"$set": change})
+          print("found:", result.matched_count, "| changed:", result.modified_count)
+      print("found:", db.items.update_one({"_id": "pencil"}, {"$set": {"price": 1}}).matched_count)
+      ```
+
+      An update that finds nothing is **not an error**. Look at `matched_count` if you need to know.
+
+      ## Why not read, change, write?
+
+      ```spot-bug
+      item = db.items.find_one({"_id": "pen"})
+      item["stock"] = item["stock"] - 1
+      db.items.replace_one({"_id": "pen"}, item)
+      --- bug 2
+      --- explain
+      Two buyers can read the same stock, 40, and both write 39. One sale is lost. `update_one({"_id": "pen"}, {"$inc": {"stock": -1}})` does it in one step on the server, so both sales count.
+      ```
+
+      **Every update of a single document is atomic:** it happens completely or not at all, and others never see half of it. That's MongoDB's most useful
+      promise.
+
+      `replace_one` swaps the whole document (except `_id`). Fields you forgot are gone. Use it when you really mean "this is the new document".
+
+      ```warning
+      `update_one({"_id": "pen"}, {"price": 4})` without `$set` raises an error in PyMongo. In older tools it replaced the whole document. Always start with an operator.
+      ```
+    quiz:
+      - q: "What does `$set` do if the field doesn't exist?"
+        options: ["It creates it", "It raises an error", "Nothing", "It creates a new document"]
+        answer: 0
+        explain: "The path to it is created as well."
+      - q: "How do you take 5 from `stock` safely?"
+        options: ["`{ $inc: { stock: -5 } }`", "`{ $set: { stock: -5 } }`", "`{ $dec: { stock: 5 } }`", "Read, subtract and write back"]
+        answer: 0
+        explain: "There's no `$dec`; `$inc` takes negative numbers."
+      - q: "What does `updateOne` do if the filter matches ten documents?"
+        options: ["It changes the first match", "It changes all ten", "It raises an error", "It changes none"]
+        answer: 0
+        explain: "`updateMany` changes them all."
+      - q: "An update finds no document. What happens?"
+        options: ["Nothing, and `matched_count` is 0", "An error", "A new document is made", "All documents change"]
+        answer: 0
+        explain: "Check the result if it matters."
+      - q: "`matched_count` is 1 and `modified_count` 0. What does that mean?"
+        options: ["The document had these values already", "The update failed", "Two documents matched", "The field is missing"]
+        answer: 0
+        explain: "There was nothing to change."
+      - q: "Two programs read stock 40, subtract 1 and write 39. What's wrong?"
+        options: ["One sale is lost", "Nothing", "The stock is 41", "The document is deleted"]
+        answer: 0
+        explain: "With `$inc` the server does the maths, one after the other."
+      - q: "How do you remove a field?"
+        options: ["`$unset`", "`$delete`", "`$set` to null", "`$pop`"]
+        answer: 0
+        explain: "Setting it to null keeps the field."
+      - q: "`$max: { best: 80 }` and the stored `best` is 95. What's stored afterwards?"
+        options: ["95", "80", "175", "Nothing"]
+        answer: 0
+        explain: "It only writes when the new value is larger."
+      - q: "What does \"atomic\" mean for an update of one document?"
+        options: ["It happens completely or not at all", "It's very small", "It's very fast", "It can be undone"]
+        answer: 0
+        explain: "Others never see a half-changed document."
+      - q: "What happens to fields you don't mention in `replace_one`?"
+        options: ["They're gone", "They stay", "They become null", "They're renamed"]
+        answer: 0
+        explain: "The new document takes the old one's place."
+
+  - slug: update-lists
+    title: "Adding to and Removing from Lists"
+    summary: "Push, pull, no duplicates, and lists that never grow too long."
+    minutes: 10
+    content: |
+      # Adding to and Removing from Lists
+
+      ```mongo-run
+      use blog
+      db.posts.insertOne({ _id: 1, tags: ["db"], comments: [] })
+
+      db.posts.updateOne({ _id: 1 }, { $push: { comments: { by: "Ben", text: "Nice", stars: 5 } } })
+      db.posts.updateOne({ _id: 1 }, { $push: { comments: { $each: [{ by: "Zoe", stars: 2 }, { by: "Ada", stars: 4 }] } } })
+      db.posts.updateOne({ _id: 1 }, { $addToSet: { tags: "db" } })
+      db.posts.updateOne({ _id: 1 }, { $addToSet: { tags: { $each: ["python", "db"] } } })
+      db.posts.findOne()
+
+      db.posts.updateOne({ _id: 1 }, { $pull: { comments: { stars: { $lt: 3 } } } })
+      db.posts.findOne({}, { "comments.by": 1 })
+      ```
+
+      | Operator | Does |
+      |---|---|
+      | `$push` | adds an element at the end |
+      | `$push` with `$each` | adds several |
+      | `$addToSet` | adds only what isn't there yet |
+      | `$pull` | removes every element that matches a condition |
+      | `$pop` | removes the last (`1`) or the first (`-1`) element |
+
+      ```warning
+      `$push: { tags: ["a", "b"] }` adds **one** element, which is a list. You need `$each` to add two.
+      ```
+
+      ## Keep only the newest
+
+      A list that grows forever makes the document bigger and slower with every write, up to the limit of 16 MB. `$slice` cuts it in the same step:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      db.players.insert_one({"_id": "asha", "last": []})
+      for points in [50, 80, 20, 95, 60]:
+          db.players.update_one(
+              {"_id": "asha"},
+              {"$push": {"last": {"$each": [points], "$slice": -3}}, "$inc": {"games": 1}, "$max": {"best": points}},
+          )
+      print(db.players.find_one())
+      ```
+
+      `$slice: -3` keeps the last three. With `$sort` inside `$push` you can keep a top list: `{"$each": [p], "$sort": -1, "$slice": 3}`.
+
+      One update did three things at once: the list, the counter and the record. Nobody can ever see them out of step.
+
+      ```check
+      Q: `$addToSet` with `{ name: "Ben", age: 30 }`, and the list holds `{ name: "Ben", age: 31 }`. What happens?
+      - Nothing, Ben is there already
+      - The age changes to 30
+      * A second element is added
+      - An error
+      > Documents are only equal if all fields are equal.
+      ```
+    quiz:
+      - q: "How do you add one element to a list?"
+        options: ["`$push`", "`$add`", "`$append`", "`$set`"]
+        answer: 0
+        explain: "It goes to the end."
+      - q: "`$push: { tags: [\"a\", \"b\"] }` adds…"
+        options: ["One element, a list", "Two elements", "Nothing", "An error"]
+        answer: 0
+        explain: "Use `$each` for several."
+      - q: "What does `$addToSet` do with a value that's there already?"
+        options: ["Nothing", "It adds it again", "It removes it", "It raises an error"]
+        answer: 0
+        explain: "The list works like a set."
+      - q: "How do you remove all comments with fewer than 3 stars?"
+        options: ["`$pull` with a condition", "`$pop`", "`$unset`", "`$addToSet`"]
+        answer: 0
+        explain: "`$pull: { comments: { stars: { $lt: 3 } } }`"
+      - q: "What does `$pop: { queue: -1 }` do?"
+        options: ["It removes the first element", "It removes the last element", "It removes all elements", "It adds -1"]
+        answer: 0
+        explain: "1 would remove the last one."
+      - q: "What does `$slice: -3` inside `$push` do?"
+        options: ["It keeps only the last three elements", "It removes three elements", "It adds three elements", "It sorts the list"]
+        answer: 0
+        explain: "The list never grows beyond three."
+      - q: "Why is an endlessly growing list bad?"
+        options: ["The document gets slower and may hit 16 MB", "Lists can hold only 100 elements", "MongoDB deletes old elements", "It isn't"]
+        answer: 0
+        explain: "Module 4 shows where such data belongs."
+      - q: "Can one update change a list and a counter together?"
+        options: ["Yes, in one atomic step", "No, you need two", "Only in mongosh", "Only with `replace_one`"]
+        answer: 0
+        explain: "Several operators fit into one update."
+      - q: "How do you keep a sorted top 3?"
+        options: ["`$push` with `$each`, `$sort` and `$slice`", "`$addToSet` with `$limit`", "`$max` three times", "`$pull` with `$sort`"]
+        answer: 0
+        explain: "Everything happens in the same step."
+      - q: "When does `$addToSet` see two documents as equal?"
+        options: ["When all fields are equal", "When the names are equal", "When `_id` is missing", "Never"]
+        answer: 0
+        explain: "A different age makes a different element."
+
+  - slug: list-elements
+    title: "Changing One Element"
+    summary: "Find an element inside a list and change just that one."
+    minutes: 11
+    content: |
+      # Changing One Element
+
+      A basket holds lines, and you want to change the quantity of the mug. Three ways, from simple to powerful:
+
+      ## `$`: the element the filter found
+
+      ```mongo-run
+      use shop
+      db.baskets.insertOne({ _id: "asha", lines: [{ sku: "pen", qty: 1 }, { sku: "mug", qty: 2 }, { sku: "cap", qty: 9 }] })
+
+      db.baskets.updateOne({ _id: "asha", "lines.sku": "mug" }, { $inc: { "lines.$.qty": 1 } })
+      db.baskets.findOne()
+      ```
+
+      `$` stands for the position of the **first element that the filter matched**. The filter must therefore mention the list.
+
+      ## `$[]`: every element
+
+      ```mongo-run
+      use shop
+      db.baskets.insertOne({ _id: "asha", lines: [{ sku: "pen", qty: 1 }, { sku: "cap", qty: 9 }] })
+      db.baskets.updateOne({ _id: "asha" }, { $set: { "lines.$[].gift": false } })
+      db.baskets.findOne()
+      ```
+
+      ## `$[name]`: every element that meets a condition
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      db.baskets.insert_one({"_id": "asha", "lines": [{"sku": "pen", "qty": 1}, {"sku": "mug", "qty": 7}, {"sku": "cap", "qty": 9}]})
+      db.baskets.update_one(
+          {"_id": "asha"},
+          {"$set": {"lines.$[big].qty": 5}},
+          array_filters=[{"big.qty": {"$gt": 5}}],
+      )
+      print([line["qty"] for line in db.baskets.find_one()["lines"]])
+      ```
+
+      You choose the name, here `big`, and explain it in `array_filters`. It may match no, one or many elements.
+
+      ## "Change it, or add it"
+
+      A click on "add to basket" should raise the quantity if the product is in the basket, and add a line otherwise. No single operator does that. Try the
+      first, and if nothing matched, do the second, **with a filter that makes sure it's still missing**:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      def add(user, sku, qty):
+          changed = db.baskets.update_one({"_id": user, "lines.sku": sku}, {"$inc": {"lines.$.qty": qty}})
+          if changed.matched_count == 0:
+              db.baskets.update_one({"_id": user, "lines.sku": {"$ne": sku}}, {"$push": {"lines": {"sku": sku, "qty": qty}}})
+
+      db.baskets.insert_one({"_id": "asha", "lines": []})
+      add("asha", "mug", 1); add("asha", "pen", 3); add("asha", "mug", 1)
+      print(db.baskets.find_one()["lines"])
+      ```
+
+      The `$ne` matters: if two clicks arrive together, only one can add the line.
+
+      ```fill-blank
+      db.tasks.update_one(
+          {"_id": 1, "steps.name": "paint"},
+          {"$set": {"steps.___.done": True}},
+      )
+      --- answers
+      $
+      --- explain
+      The filter found the step by its name, and `$` is its position.
+      ```
+    quiz:
+      - q: "What does `$` stand for in `\"lines.$.qty\"`?"
+        options: ["The first element the filter matched", "The last element", "Every element", "The price"]
+        answer: 0
+        explain: "The filter must mention the list."
+      - q: "Which changes every element?"
+        options: ["`lines.$[].gift`", "`lines.$.gift`", "`lines.*.gift`", "`lines.all.gift`"]
+        answer: 0
+        explain: "Empty brackets mean \"all\"."
+      - q: "What do `array_filters` do?"
+        options: ["They say which elements `$[name]` means", "They remove elements", "They sort the list", "They filter documents"]
+        answer: 0
+        explain: "You choose the name yourself."
+      - q: "The filter is only `{ _id: \"asha\" }` and you use `lines.$.qty`. What happens?"
+        options: ["An error, no element was matched", "The first element changes", "All elements change", "A new line is added"]
+        answer: 0
+        explain: "The filter must include a condition on the list."
+      - q: "How many elements can `$[big]` change?"
+        options: ["None, one or many", "Exactly one", "At most two", "Always all"]
+        answer: 0
+        explain: "All elements that meet the condition."
+      - q: "\"Raise the quantity or add a line\": how do you know that the line was missing?"
+        options: ["`matched_count` is 0", "An exception is raised", "`find_one` returns a list", "`modified_count` is 2"]
+        answer: 0
+        explain: "Then the second update adds it."
+      - q: "Why does the second update contain `{\"lines.sku\": {\"$ne\": sku}}`?"
+        options: ["So two clicks at once can't add the line twice", "To make it faster", "To sort the lines", "Because `$push` requires it"]
+        answer: 0
+        explain: "Between the two updates, someone else may have added it."
+      - q: "Which path sets `done` in the second element, whatever it holds?"
+        options: ["`steps.1.done`", "`steps.2.done`", "`steps.$2.done`", "`steps[2].done`"]
+        answer: 0
+        explain: "Positions start at 0."
+      - q: "How is it called in mongosh, instead of `array_filters`?"
+        options: ["`arrayFilters`", "`array_filters`", "`filters`", "`where`"]
+        answer: 0
+        explain: "It's an option of `updateOne`."
+      - q: "What does `{ $set: { \"lines.$[x].gift\": true } }` need besides?"
+        options: ["A filter that explains `x`", "A field called `x`", "`$each`", "An index on `x`"]
+        answer: 0
+        explain: "Without it, the server answers with an error."
+
+  - slug: upserts-find-update
+    title: "Upserts and Find-and-Update"
+    summary: "Save or create, count without gaps, and take a ticket that nobody else gets."
+    minutes: 12
+    content: |
+      # Upserts and Find-and-Update
+
+      ## Upsert: change it, or create it
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      for page in ["/home", "/shop", "/home"]:
+          db.hits.update_one(
+              {"_id": page},
+              {"$inc": {"views": 1}, "$setOnInsert": {"first_seen": "today"}},
+              upsert=True,
+          )
+      print(list(db.hits.find()))
+      ```
+
+      With `upsert=True`, a filter without a match creates the document, from the filter's values and the changes. `$setOnInsert` counts only then.
+
+      ```warning
+      Make sure the filter's fields are **unique** (use `_id` or a unique index). Otherwise two upserts at the same moment can create two documents.
+      ```
+
+      ## Change and get it back
+
+      `find_one_and_update` changes one document and hands it to you, in **one step**. By default you see it as it was *before*:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+      from pymongo import ReturnDocument
+
+      def next_number(name):
+          counter = db.counters.find_one_and_update(
+              {"_id": name}, {"$inc": {"value": 1}}, upsert=True, return_document=ReturnDocument.AFTER,
+          )
+          return counter["value"]
+
+      print([next_number("invoice") for _ in range(3)])
+      ```
+
+      Two programs can never get the same invoice number.
+
+      ## Take a job that nobody else gets
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      db.jobs.insert_many([{"_id": 1, "state": "new", "rank": 5}, {"_id": 2, "state": "new", "rank": 9}])
+
+      def take(worker):
+          return db.jobs.find_one_and_update(
+              {"state": "new"}, {"$set": {"state": "busy", "worker": worker}}, sort=[("rank", -1)])
+
+      for worker in ["ada", "ben", "chen"]:
+          job = take(worker)
+          print(worker, "->", job and job["_id"])
+      ```
+
+      `sort` decides which match is taken. The third worker gets `None`.
+
+      ## The condition belongs in the filter
+
+      Sell only if enough is in stock:
+
+      ```python
+      sold = db.items.update_one({"_id": "mug", "stock": {"$gte": 2}}, {"$inc": {"stock": -2}}).matched_count == 1
+      ```
+
+      If the stock is too low, nothing matches and nothing changes. **Checking first with `find_one` and then updating** leaves a gap in which someone else
+      can buy the last mug.
+
+      ```check
+      Q: Two buyers want the last mug at the same moment, with the filter above and quantity 1. What happens?
+      - Both get it, stock is -1
+      * One update matches, the other finds nothing
+      - Both fail
+      - The server decides at random and tells no one
+      > Updates of one document happen one after the other.
+      ```
+    quiz:
+      - q: "What does `upsert=True` do?"
+        options: ["It creates the document if nothing matches", "It updates twice", "It sorts before updating", "It undoes the update"]
+        answer: 0
+        explain: "The word comes from update and insert."
+      - q: "When does `$setOnInsert` count?"
+        options: ["Only when the upsert creates a document", "Always", "Only when a document was found", "Never with `$inc`"]
+        answer: 0
+        explain: "It's good for `created_at`."
+      - q: "What does `find_one_and_update` return by default?"
+        options: ["The document before the change", "The document after the change", "The number of changes", "Nothing"]
+        answer: 0
+        explain: "`ReturnDocument.AFTER` gives the new one."
+      - q: "Why should an upsert's filter be on a unique field?"
+        options: ["Two upserts at once could create two documents", "It wouldn't work otherwise", "To sort the results", "To save space"]
+        answer: 0
+        explain: "A unique index makes one of them fail or update."
+      - q: "How do you make sure two workers never take the same job?"
+        options: ["`find_one_and_update` with the state in the filter", "`find_one`, then `update_one`", "Wait a second", "One collection per worker"]
+        answer: 0
+        explain: "Finding and marking is one step."
+      - q: "What does `find_one_and_update` return when nothing matches?"
+        options: ["`None`", "An error", "An empty dictionary", "The last document"]
+        answer: 0
+        explain: "Unless you use an upsert with AFTER."
+      - q: "Where does \"only if enough is in stock\" belong?"
+        options: ["In the filter of the update", "In a `find_one` before it", "In the projection", "After the update"]
+        answer: 0
+        explain: "Then check and change are one step."
+      - q: "What does the `sort` in `find_one_and_update` decide?"
+        options: ["Which of the matches is taken", "The order of the fields", "The order in the collection", "Nothing"]
+        answer: 0
+        explain: "Here it was the job with the highest rank."
+      - q: "An upsert with the filter `{\"_id\": \"/home\"}` creates a document. What's its `_id`?"
+        options: ["\"/home\"", "A new ObjectId", "null", "1"]
+        answer: 0
+        explain: "Equality values from the filter are used."
+      - q: "Why not number invoices with `count_documents() + 1`?"
+        options: ["Two programs could get the same number", "Counting isn't allowed", "It starts at 0", "It's only for text"]
+        answer: 0
+        explain: "They may count at the same moment."
+
+  - slug: bulk-delete
+    title: "Many Changes at Once, and Deleting"
+    summary: "One trip for a thousand changes, and habits that prevent disasters."
+    minutes: 11
+    content: |
+      # Many Changes at Once, and Deleting
+
+      Every call travels to the server and back. A thousand updates in a loop make a thousand trips. `bulk_write` packs them together:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+      from pymongo import DeleteOne, InsertOne, UpdateOne
+
+      db.items.insert_many([{"_id": "pen", "price": 2}, {"_id": "mug", "price": 9}])
+
+      new_prices = {"pen": 3, "mug": 10}
+      result = db.items.bulk_write([
+          *(UpdateOne({"_id": sku}, {"$set": {"price": price}}) for sku, price in new_prices.items()),
+          InsertOne({"_id": "cap", "price": 12}),
+          DeleteOne({"_id": "bag"}),
+      ])
+      print("changed", result.modified_count, "| added", result.inserted_count, "| deleted", result.deleted_count)
+      ```
+
+      ## If one of them fails
+
+      By default, a bulk works in order and **stops at the first error**. What was done before stays done. With `ordered=False` it tries all of them and
+      reports the errors at the end:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+      from pymongo.errors import BulkWriteError
+
+      rows = [{"_id": 1}, {"_id": 1}, {"_id": 2}, {"_id": 3}]
+      for ordered in (True, False):
+          db.t.delete_many({})
+          try:
+              db.t.insert_many(rows, ordered=ordered)
+          except BulkWriteError as error:
+              print("ordered:", ordered, "| stored:", [d["_id"] for d in db.t.find()], "| errors:", len(error.details["writeErrors"]))
+      ```
+
+      For imports, `ordered=False` is usually right: one bad row shouldn't stop the other 9,999.
+
+      ## Deleting
+
+      ```mongo-run
+      use shop
+      db.logs.insertMany([{ day: 1 }, { day: 2 }, { day: 3 }])
+      db.logs.deleteOne({ day: 1 })
+      db.logs.countDocuments({ day: { $lt: 3 } })
+      db.logs.deleteMany({ day: { $lt: 3 } })
+      db.logs.deleteMany({})
+      ```
+
+      There's **no undo and no question** "are you sure?". `deleteMany({})` empties the collection. Three habits help:
+
+      1. Run `countDocuments` with the same filter first, as above.
+      2. Never build a delete filter from values that may be empty. `{"user": None}` matches every document *without* a user.
+      3. Mark things as deleted when they may be needed again: `{"$set": {"deleted_at": now}}`, and filter with `{"deleted_at": None}`. That's called a
+         **soft delete**.
+
+      ```warning
+      Personal data that people want erased must really be deleted, also from backups after some time. A soft delete isn't enough there.
+      ```
+
+      ```tip
+      `deleteMany({})` keeps the collection and its indexes; `drop()` removes everything and is much faster for large collections. Old data that should vanish by itself is a job for a TTL index, in module 7.
+      ```
+    quiz:
+      - q: "Why is `bulk_write` faster than a loop?"
+        options: ["It needs far fewer trips to the server", "It skips the disk", "It uses more memory", "It ignores errors"]
+        answer: 0
+        explain: "The changes travel together."
+      - q: "What does an ordered bulk do at the first error?"
+        options: ["It stops, and earlier changes stay", "It undoes everything", "It continues", "It tries again"]
+        answer: 0
+        explain: "A bulk isn't a transaction."
+      - q: "You import 10,000 rows, and some are duplicates. Which setting fits?"
+        options: ["`ordered=False`", "`ordered=True`", "`upsert=False`", "`limit=1`"]
+        answer: 0
+        explain: "The good rows are stored, and errors are reported."
+      - q: "What does `deleteMany({})` do?"
+        options: ["It deletes all documents of the collection", "Nothing, the filter is empty", "It asks first", "It deletes the database"]
+        answer: 0
+        explain: "An empty filter matches everything."
+      - q: "What's a good check before deleting many?"
+        options: ["Count with the same filter", "Restart the server", "Delete one first and wait", "Sort the collection"]
+        answer: 0
+        explain: "The number shows whether the filter means what you think."
+      - q: "`delete_many({\"user\": user_id})` with `user_id = None` deletes…"
+        options: ["All documents without a user", "Nothing", "One document", "The user"]
+        answer: 0
+        explain: "`None` matches missing fields too."
+      - q: "What's a soft delete?"
+        options: ["Marking a document as deleted", "Deleting slowly", "Deleting only one field", "Moving it to the trash of the computer"]
+        answer: 0
+        explain: "It can be brought back."
+      - q: "When isn't a soft delete enough?"
+        options: ["When people want their personal data erased", "For old logs", "For products", "Never"]
+        answer: 0
+        explain: "Then the data must really go."
+      - q: "What's the difference between `deleteMany({})` and `drop()`?"
+        options: ["`drop()` also removes the indexes, and is faster", "None", "`drop()` keeps the documents", "`deleteMany` removes the database"]
+        answer: 0
+        explain: "After `drop()` the collection doesn't exist."
+      - q: "Where do you find how many documents a delete removed?"
+        options: ["`result.deleted_count`", "`len(result)`", "`result.matched`", "You can't"]
+        answer: 0
+        explain: "In mongosh it's `deletedCount`."
+
+project:
+  title: "Shopping Basket"
+  summary: "Write a shop's basket and checkout with atomic updates, so that two clicks at the same moment never lose a pen or sell the last mug twice."
+  deliverable: "Submit `basket.py` from the editor, or upload the folder as a `.zip`. Keep `db.py` as it is."
+  entrypoint: basket.py
+  pass_mark: 70
+  brief: |
+    ## 🛒 The mission
+
+    A web shop loses sales: two tabs overwrite each other's basket, and the last item is sometimes sold twice. Write the basket so that this can't
+    happen. **Let the server do every change in one update.** Never read a document, change it in Python and write it back.
+
+    ## The files
+
+    | File | What it's for |
+    |---|---|
+    | `basket.py` | **your code:** the functions below |
+    | `db.py` | given. `get_db()` returns the database |
+
+    ## The collections
+
+    ```python
+    # products: filled by the shop
+    {"_id": "mug", "name": "Mug", "price": 900, "stock": 5}          # price in cents
+
+    # baskets: yours. One document per user, created with the first product
+    {"_id": "asha", "lines": [{"sku": "mug", "qty": 2}], "updated_at": datetime(…)}
+
+    # counters: yours, for the order numbers
+    ```
+
+    ## The functions
+
+    | Function | Behaviour | Points |
+    |---|---|---|
+    | `add(user, sku, qty=1)` | Adds to the basket. If the product is in it already, its quantity goes up, and there's **never a second line** for it. Creates the basket if needed, and sets `updated_at` to the current time. | 25 |
+    | `set_qty(user, sku, qty)` | Sets the quantity of a line. `qty` 0 or less removes the line. Returns `True`, or `False` if the product isn't in the basket (then nothing changes). | 20 |
+    | `reserve(sku, qty)` | Takes `qty` from the product's stock if there's enough, and returns `True`. Otherwise it changes nothing and returns `False`. The stock may never go below 0, even with many buyers at once. | 20 |
+    | `next_order_number()` | 1, 2, 3 … Nobody ever gets a number twice. | 10 |
+    | `remember_view(user, sku)` | Keeps the user's **5 most recently viewed** products in `baskets` as the list `viewed`, newest first. A product viewed again moves to the front. Works without a basket too. | 15 |
+    | `change_prices(prices)` | Takes `{"mug": 950, …}` and sets all prices with **one** call to the server. Returns how many products really changed. An empty dictionary gives 0. | 10 |
+
+    ## Worked example
+
+    ```python
+    # products: mug (stock 5), pen (stock 40)
+    add("asha", "mug"); add("asha", "pen", 3); add("asha", "mug", 2)
+    # basket: [{"sku": "mug", "qty": 3}, {"sku": "pen", "qty": 3}]
+    set_qty("asha", "pen", 0)       # True, the line is gone
+    set_qty("asha", "cap", 2)       # False
+    reserve("mug", 3)               # True, stock is 2
+    reserve("mug", 3)               # False, stock is still 2
+    next_order_number(), next_order_number()     # (1, 2)
+    change_prices({"mug": 950, "pen": 200})      # 2
+    ```
+
+    ## 💡 Tips
+
+    - "Raise it or add it" is in the lesson *Changing One Element*.
+    - `remember_view` needs two updates: take the product out of the list, then push it to the front (`$position: 0`) and cut the list.
+
+    ## 🏁 Grading
+
+    Hidden tests call your functions, also from several threads at once. Pass mark **70**, scored out of 100.
+  starter: |
+    """A shop's basket: every change is one atomic update. See the brief for the rules."""
+    from db import get_db
+
+    db = get_db()
+
+
+    def add(user, sku, qty=1):
+        """Put a product into the basket, or raise its quantity."""
+        raise NotImplementedError
+
+
+    def set_qty(user, sku, qty):
+        """Set a line's quantity; 0 or less removes it. False if it isn't in the basket."""
+        raise NotImplementedError
+
+
+    def reserve(sku, qty):
+        """Take from the stock if there's enough. True if it worked."""
+        raise NotImplementedError
+
+
+    def next_order_number():
+        """1, 2, 3 … and never the same number twice."""
+        raise NotImplementedError
+
+
+    def remember_view(user, sku):
+        """Keep the 5 products viewed last, newest first, in the list `viewed`."""
+        raise NotImplementedError
+
+
+    def change_prices(prices):
+        """Set many prices with one call; returns how many products changed."""
+        raise NotImplementedError
+  starter_files:
+    db.py: |
+      """Connects to MongoDB. Keep this file as it is: the tests use get_db() too.
+
+      MONGODB_URI is set for you here. On your own computer it's usually mongodb://localhost:27017.
+      """
+      import os
+
+      from pymongo import MongoClient
+
+      _client = MongoClient(os.environ["MONGODB_URI"])
+
+
+      def get_db():
+          return _client.shop
+  criteria:
+    - id: add
+      title: "add() raises the quantity or adds one line, also with many clicks at once"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Lists
+      points: 25
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        from concurrent.futures import ThreadPoolExecutor
+        import basket
+        def lines(user="asha"):
+            return {l["sku"]: l["qty"] for l in get_db().baskets.find_one({"_id": user})["lines"]}
+        def test_add():
+            basket.add("asha", "mug"); basket.add("asha", "pen", 3); basket.add("asha", "mug", 2); basket.add("ben", "mug", 9)
+            assert lines() == {"mug": 3, "pen": 3} and lines("ben") == {"mug": 9}
+            doc = get_db().baskets.find_one({"_id": "asha"})
+            assert len(doc["lines"]) == 2, "one line per product"
+            assert abs(doc["updated_at"].replace(tzinfo=timezone.utc) - datetime.now(timezone.utc)) < timedelta(minutes=1)
+        def test_basket_that_only_has_views():
+            basket.remember_view("chen", "pen")
+            basket.add("chen", "mug")
+            assert lines("chen") == {"mug": 1}
+        def test_many_at_once():
+            basket.add("asha", "pen")
+            with ThreadPoolExecutor(8) as pool:
+                list(pool.map(lambda i: basket.add("asha", ("pen", "mug")[i % 2]), range(60)))
+            doc = get_db().baskets.find_one({"_id": "asha"})
+            assert len(doc["lines"]) == 2 and lines() == {"pen": 31, "mug": 30}, f"clicks were lost or doubled: {doc['lines']}"
+        def test_first_clicks_together(monkeypatch):
+            import time
+            from pymongo.collection import Collection
+            real = Collection.update_one
+            def slow(self, *a, **k):
+                done = real(self, *a, **k)
+                time.sleep(0.02)                     # other clicks arrive between two updates
+                return done
+            monkeypatch.setattr(Collection, "update_one", slow)
+            with ThreadPoolExecutor(6) as pool:
+                list(pool.map(lambda i: basket.add("asha", "mug"), range(6)))
+            doc = get_db().baskets.find_one({"_id": "asha"})
+            assert doc["lines"] == [{"sku": "mug", "qty": 6}], f"six clicks at the same moment made {doc['lines']}"
+    - id: set-qty
+      title: "set_qty() changes or removes one line"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Lists
+      points: 20
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import basket
+        def test_set():
+            get_db().baskets.insert_one({"_id": "asha", "lines": [{"sku": "pen", "qty": 1}, {"sku": "mug", "qty": 2}, {"sku": "cap", "qty": 3}]})
+            read = lambda: [(l["sku"], l["qty"]) for l in get_db().baskets.find_one()["lines"]]
+            assert basket.set_qty("asha", "mug", 7) is True and read() == [("pen", 1), ("mug", 7), ("cap", 3)]
+            assert basket.set_qty("asha", "mug", 7) is True, "the same quantity again is fine"
+            assert basket.set_qty("asha", "pen", 0) is True and read() == [("mug", 7), ("cap", 3)]
+            assert basket.set_qty("asha", "cap", -2) is True and read() == [("mug", 7)]
+            assert basket.set_qty("asha", "bag", 5) is False and basket.set_qty("asha", "bag", 0) is False and read() == [("mug", 7)]
+            assert basket.set_qty("nobody", "mug", 1) is False and get_db().baskets.count_documents({}) == 1
+    - id: reserve
+      title: "reserve() never sells more than there is"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Atomic updates
+      points: 20
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        from concurrent.futures import ThreadPoolExecutor
+        import basket
+        stock = lambda: get_db().products.find_one({"_id": "mug"})["stock"]
+        def test_reserve():
+            get_db().products.insert_one({"_id": "mug", "price": 900, "stock": 5})
+            assert basket.reserve("mug", 3) is True and stock() == 2
+            assert basket.reserve("mug", 3) is False and stock() == 2
+            assert basket.reserve("mug", 2) is True and stock() == 0
+            assert basket.reserve("ghost", 1) is False
+        def test_crowd():
+            get_db().products.insert_one({"_id": "mug", "price": 900, "stock": 25})
+            with ThreadPoolExecutor(8) as pool:
+                got = list(pool.map(lambda _: basket.reserve("mug", 1), range(80)))
+            assert got.count(True) == 25 and stock() == 0, f"25 in stock, {got.count(True)} sold, {stock()} left"
+    - id: numbers
+      title: "Order numbers have no gaps and no doubles"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Atomic updates
+      points: 10
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        from concurrent.futures import ThreadPoolExecutor
+        import basket
+        def test_numbers():
+            assert [basket.next_order_number() for _ in range(3)] == [1, 2, 3]
+            with ThreadPoolExecutor(8) as pool:
+                got = list(pool.map(lambda _: basket.next_order_number(), range(60)))
+            assert sorted(got) == list(range(4, 64))
+    - id: viewed
+      title: "remember_view() keeps the five newest"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Lists
+      points: 15
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import basket
+        def test_viewed():
+            read = lambda: get_db().baskets.find_one({"_id": "asha"})["viewed"]
+            basket.remember_view("asha", "a")
+            assert read() == ["a"]
+            for sku in "bcdef":
+                basket.remember_view("asha", sku)
+            assert read() == ["f", "e", "d", "c", "b"]
+            basket.remember_view("asha", "d")
+            assert read() == ["d", "f", "e", "c", "b"], "a product seen again moves to the front"
+            basket.add("asha", "mug")
+            basket.remember_view("asha", "g")
+            assert read() == ["g", "d", "f", "e", "c"] and get_db().baskets.find_one()["lines"][0]["sku"] == "mug"
+    - id: prices
+      title: "change_prices() needs one trip to the server"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Bulk
+      points: 10
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        from pymongo.collection import Collection
+        import basket
+        def test_prices(monkeypatch):
+            get_db().products.insert_many([{"_id": f"p{i}", "price": 1, "stock": 4} for i in range(20)])
+            calls = []
+            for name in ("bulk_write", "update_one", "update_many", "find_one_and_update", "replace_one"):
+                real = getattr(Collection, name)
+                monkeypatch.setattr(Collection, name, lambda self, *a, _r=real, _n=name, **k: (calls.append(_n), _r(self, *a, **k))[1])
+            assert basket.change_prices({**{f"p{i}": 10 + i for i in range(10)}, "p11": 1, "ghost": 5}) == 10
+            assert len(calls) == 1, f"one call for all prices, not {len(calls)}"
+            assert basket.change_prices({}) == 0
+            assert get_db().products.find_one({"_id": "p3"}) == {"_id": "p3", "price": 13, "stock": 4}
+            assert get_db().products.count_documents({}) == 20, "don't create products"

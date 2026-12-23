@@ -1,0 +1,708 @@
+slug: text-places-time
+title: "Text, Places & Time"
+subtitle: "Search words, find what's nearby, and store measurements and files"
+icon: map
+color: "#22c55e"
+description: >
+  Some data needs special tools: text that people search, places on a map, millions of measurements, and files
+  that are too big for a document. MongoDB has something for each of them, and you'll learn where its limits are.
+outcomes:
+  - "Build a text search with weights and a score"
+  - "Explain what Atlas Search and vector search add"
+  - "Store places as GeoJSON and find what's near or inside an area"
+  - "Use time series collections and GridFS"
+
+sections:
+  - slug: text-search
+    title: "Text Search"
+    summary: "Find documents by the words in them."
+    minutes: 11
+    content: |
+      # Text Search
+
+      `/lamp/i` reads every document and finds "clamp" too. A **text index** splits texts into words, removes very common ones such as "the", and reduces the
+      rest to their stem, so that "running" finds "run".
+
+      ```mongo-run
+      use shop
+      db.items.insertMany([
+        { _id: 1, title: "Desk lamp", about: "A bright light for reading" },
+        { _id: 2, title: "Reading chair", about: "Soft, with a lamp holder" },
+        { _id: 3, title: "Clamp", about: "Holds two boards together" }
+      ])
+      db.items.createIndex({ title: "text", about: "text" }, { weights: { title: 5, about: 1 } })
+
+      db.items.find({ $text: { $search: "lamps" } }, { title: 1 })
+      db.items.find({ $text: { $search: "reading lamp light" } }, { title: 1, score: { $meta: "textScore" } }).sort({ score: { $meta: "textScore" } })
+      ```
+
+      "lamps" finds "lamp", but not "Clamp". The **score** says how well a document fits. A word in the title counts five times as much here.
+
+      ## The search text
+
+      | You write | It means |
+      |---|---|
+      | `read lamp` | *read* **or** *lamp* |
+      | `"desk lamp"` with quotes | exactly this phrase |
+      | `lamp -chair` | with *lamp*, but without *chair* |
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      db.notes.create_index([("text", "text")])
+      db.notes.insert_many([{"_id": 1, "text": "red apple pie"}, {"_id": 2, "text": "apple juice"}, {"_id": 3, "text": "pie chart"}])
+
+      def search(words):
+          return sorted(n["_id"] for n in db.notes.find({"$text": {"$search": words}}))
+
+      print(search("apple pie"))
+      print(search('"apple pie"'))
+      print(search("apple -juice"))
+      ```
+
+      ## Limits
+
+      - Each collection can have only **one** text index, but it may contain many fields.
+      - It finds whole words, not parts: "lam" finds nothing. So it's no good for suggestions while typing, or for typos.
+      - Stems depend on the language: `{ default_language: "german" }`. With `"none"` nothing is reduced.
+
+      ```check
+      Q: A user types `lamp desk`. How do you find only documents with both words?
+      - `$search: "lamp desk"`
+      * `$search: "\"lamp\" \"desk\""`, each word in quotes
+      - `$search: "lamp + desk"`
+      - It isn't possible
+      > Several words mean "or". Phrases in quotes are all required.
+      ```
+    quiz:
+      - q: "What does a text index do with \"running\"?"
+        options: ["It reduces it to its stem", "It ignores it", "It stores every letter", "It translates it"]
+        answer: 0
+        explain: "So \"run\" and \"runs\" find it as well."
+      - q: "What does `$search: \"read lamp\"` find?"
+        options: ["Documents with one of the words, or both", "Only documents with both", "Only the exact phrase", "Nothing"]
+        answer: 0
+        explain: "Words are joined with \"or\"."
+      - q: "How do you search for an exact phrase?"
+        options: ["Put it in quotes inside the text", "With `$phrase`", "With `$eq`", "With a dot"]
+        answer: 0
+        explain: "`'\"desk lamp\"'`"
+      - q: "What does `-chair` mean?"
+        options: ["Without the word chair", "The word chair first", "Minus one", "Chair is optional"]
+        answer: 0
+        explain: "It excludes documents."
+      - q: "What does `{ $meta: \"textScore\" }` give?"
+        options: ["How well the document fits", "The number of words", "The language", "The length of the text"]
+        answer: 0
+        explain: "Sort by it to get the best first."
+      - q: "What are weights for?"
+        options: ["Words in some fields count more", "To make the index smaller", "To sort by price", "To limit results"]
+        answer: 0
+        explain: "A hit in the title says more than one in the description."
+      - q: "How many text indexes may a collection have?"
+        options: ["One", "Two", "One per field", "Any number"]
+        answer: 0
+        explain: "It can contain several fields, though."
+      - q: "Does \"lam\" find \"lamp\" with a text index?"
+        options: ["No", "Yes", "Only with a score", "Only at the end of a text"]
+        answer: 0
+        explain: "It works with whole words."
+      - q: "What's wrong with `/lamp/i` on a million documents?"
+        options: ["It reads them all, and finds \"clamp\" too", "It's not allowed", "It finds only capitals", "Nothing"]
+        answer: 0
+        explain: "An index can't help if the start is unknown."
+      - q: "What does `default_language: \"none\"` do?"
+        options: ["No stems, and no common words are left out", "It turns off the index", "It allows only numbers", "It finds typos"]
+        answer: 0
+        explain: "Good for names and codes."
+
+  - slug: atlas-search
+    title: "Atlas Search and Vectors"
+    summary: "Typos, suggestions and search by meaning. This lesson is for reading."
+    minutes: 9
+    content: |
+      # Atlas Search and Vectors
+
+      The text index is simple and always there. A shop with a big search box wants more, and that's in **MongoDB Atlas**, the company's cloud service.
+
+      ## `$search`: a real search engine
+
+      Atlas runs a search engine called *Lucene* next to the database. You define a search index, and use it as the first stage of a pipeline:
+
+      ```json
+      [
+        { "$search": {
+            "index": "items",
+            "compound": {
+              "must": [{ "text": { "query": "lapm", "path": ["title", "about"], "fuzzy": { "maxEdits": 1 } } }],
+              "filter": [{ "equals": { "path": "in_stock", "value": true } }]
+            },
+            "highlight": { "path": "about" }
+        } },
+        { "$limit": 10 },
+        { "$project": { "title": 1, "score": { "$meta": "searchScore" } } }
+      ]
+      ```
+
+      - **fuzzy**: "lapm" finds "lamp"
+      - **autocomplete**: suggestions after the first letters
+      - **highlight**: shows where the words were found
+      - **synonyms**, **facets** with counts, and proper support for many languages
+
+      ## `$vectorSearch`: search by meaning
+
+      "Something to read by at night" contains neither *lamp* nor *light*. An AI model turns every text into a **vector**, a list of perhaps 1,024 numbers.
+      Texts with a similar meaning get similar vectors. You store the vector in the document, and search for the nearest ones:
+
+      ```json
+      [
+        { "$vectorSearch": {
+            "index": "meaning",
+            "path": "embedding",
+            "queryVector": [0.12, -0.04, 0.33],
+            "numCandidates": 200,
+            "limit": 10,
+            "filter": { "in_stock": true }
+        } }
+      ]
+      ```
+
+      `numCandidates` says how many are compared closely: more is more exact, but slower. This is how an assistant finds the right passages in your documents
+      before it answers (*RAG*). The **AI & LLM Engineering** course builds one.
+
+      ## What you need when
+
+      | Need | Use |
+      |---|---|
+      | Exact code or name | a normal index |
+      | Words in texts, simple | a text index |
+      | Typos, suggestions, best order | Atlas Search |
+      | Similar meaning | vector search |
+
+      ```warning
+      Neither runs in this course's server, which is the free Community edition on its own. You can try both in Atlas with a free account. Newer versions can also be set up with a separate search program on your own server.
+      ```
+
+      ```check
+      Q: Users often type "labtop". Which feature helps?
+      - A unique index
+      - A text index with weights
+      * Fuzzy search in Atlas Search
+      - `$regex: "^labtop"`
+      > The text index only knows whole, correctly spelled words.
+      ```
+    quiz:
+      - q: "What does \"fuzzy\" mean in a search?"
+        options: ["Small typing errors are forgiven", "Results are random", "Only pictures are found", "The search is slower on purpose"]
+        answer: 0
+        explain: "\"lapm\" finds \"lamp\"."
+      - q: "Where must `$search` be in the pipeline?"
+        options: ["It's the first stage", "It's the last stage", "After `$group`", "Anywhere"]
+        answer: 0
+        explain: "It reads from the search index."
+      - q: "What's a vector here?"
+        options: ["A list of numbers that stands for a meaning", "An arrow on a map", "A sorted list of words", "A kind of index name"]
+        answer: 0
+        explain: "An AI model makes it from the text."
+      - q: "What can vector search do that word search can't?"
+        options: ["Find texts with a similar meaning but other words", "Find exact numbers", "Sort by price", "Count documents"]
+        answer: 0
+        explain: "\"Something to read by at night\" finds a lamp."
+      - q: "What does `numCandidates` control?"
+        options: ["How many are compared closely", "How many users may search", "The length of the vector", "The number of fields"]
+        answer: 0
+        explain: "More of them means more exact and slower."
+      - q: "You look up an order by its number. What's best?"
+        options: ["A normal index", "Vector search", "Fuzzy search", "A text index"]
+        answer: 0
+        explain: "An exact value needs no search engine."
+      - q: "What does \"autocomplete\" need?"
+        options: ["Finding words by their first letters", "Whole words only", "Vectors", "A TTL index"]
+        answer: 0
+        explain: "A plain text index can't do that."
+      - q: "What do facets show in a search?"
+        options: ["Numbers per category", "The faces of users", "Errors", "Synonyms"]
+        answer: 0
+        explain: "\"Lamps (12), chairs (4)\"."
+      - q: "In RAG, what's the search for?"
+        options: ["Finding passages for the assistant's answer", "Deleting old texts", "Checking spelling", "Making pictures"]
+        answer: 0
+        explain: "The model then answers from them."
+      - q: "Is a text index enough for a small blog?"
+        options: ["Usually, yes", "No, never", "Only with vectors", "Only in Atlas"]
+        answer: 0
+        explain: "Start simple, and add more when users miss it."
+
+  - slug: geo
+    title: "Places and Distances"
+    summary: "\"Cafés within 500 metres\", with one query."
+    minutes: 12
+    content: |
+      # Places and Distances
+
+      A place is stored as **GeoJSON**: a type and coordinates, **longitude first**, then latitude:
+
+      ```mongo-run
+      use city
+      db.places.insertMany([
+        { name: "Museum", at: { type: "Point", coordinates: [73.856, 18.520] } },
+        { name: "Park", at: { type: "Point", coordinates: [73.860, 18.523] } },
+        { name: "Airport", at: { type: "Point", coordinates: [73.919, 18.582] } }
+      ])
+      db.places.createIndex({ at: "2dsphere" })
+
+      const me = { type: "Point", coordinates: [73.857, 18.521] }
+      db.places.find({ at: { $near: { $geometry: me, $maxDistance: 1000 } } }, { _id: 0, name: 1 })
+      ```
+
+      `$near` sorts by distance, nearest first. Distances are in **metres**. It needs a `2dsphere` index, which calculates on a globe.
+
+      ```warning
+      Map apps often show latitude first (18.52, 73.86). GeoJSON is the other way round. If your cafés turn up in the sea, you've swapped the two.
+      ```
+
+      ## Showing the distance
+
+      In a pipeline, `$geoNear` adds the distance as a field. It must be the first stage:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      def point(lon, lat):
+          return {"type": "Point", "coordinates": [lon, lat]}
+
+      db.places.create_index([("at", "2dsphere")])
+      db.places.insert_many([
+          {"name": "Museum", "kind": "art", "at": point(73.856, 18.520)},
+          {"name": "Gallery", "kind": "art", "at": point(73.870, 18.530)},
+          {"name": "Park", "kind": "green", "at": point(73.860, 18.523)},
+      ])
+      rows = db.places.aggregate([
+          {"$geoNear": {"near": point(73.857, 18.521), "distanceField": "metres", "query": {"kind": "art"}}},
+      ])
+      for row in rows:
+          print(row["name"], round(row["metres"]), "m")
+      ```
+
+      ## Inside an area
+
+      `$geoWithin` finds everything in a shape. The first and last corner of a polygon must be the same:
+
+      ```mongo-run
+      use city
+      db.places.insertMany([
+        { name: "Museum", at: { type: "Point", coordinates: [73.856, 18.520] } },
+        { name: "Airport", at: { type: "Point", coordinates: [73.919, 18.582] } }
+      ])
+      const center = { type: "Polygon", coordinates: [[[73.84, 18.51], [73.88, 18.51], [73.88, 18.54], [73.84, 18.54], [73.84, 18.51]]] }
+      db.places.find({ at: { $geoWithin: { $geometry: center } } }, { _id: 0, name: 1 })
+      ```
+
+      The other way round works too: store delivery areas as polygons, and ask with `$geoIntersects` which area contains the customer's address.
+
+      ```check
+      Q: Which coordinates are right for Pune, at 18.52° north and 73.86° east?
+      - `[18.52, 73.86]`
+      * `[73.86, 18.52]`
+      - `{ north: 18.52, east: 73.86 }`
+      - `"18.52, 73.86"`
+      > Longitude (east–west) comes first.
+      ```
+    quiz:
+      - q: "What comes first in GeoJSON coordinates?"
+        options: ["Longitude", "Latitude", "Height", "The name"]
+        answer: 0
+        explain: "Most map apps show it the other way round."
+      - q: "Which index do places need?"
+        options: ["`2dsphere`", "`text`", "`hashed`", "`unique`"]
+        answer: 0
+        explain: "It calculates on a globe."
+      - q: "What does `$near` do besides filtering?"
+        options: ["It sorts by distance", "It counts", "It draws a map", "It converts to miles"]
+        answer: 0
+        explain: "The nearest comes first."
+      - q: "In which unit is `$maxDistance` with GeoJSON?"
+        options: ["Metres", "Kilometres", "Miles", "Degrees"]
+        answer: 0
+        explain: "1000 is one kilometre."
+      - q: "How do you get the distance as a field?"
+        options: ["With the `$geoNear` stage", "With `$near` and a projection", "With `$size`", "You can't"]
+        answer: 0
+        explain: "`distanceField` names the field."
+      - q: "Where does `$geoNear` stand in a pipeline?"
+        options: ["At the very start", "At the end", "After `$group`", "Anywhere"]
+        answer: 0
+        explain: "A filter goes into its `query`."
+      - q: "What does `$geoWithin` find?"
+        options: ["Everything inside a shape", "The nearest place", "Places without coordinates", "The largest area"]
+        answer: 0
+        explain: "It doesn't sort."
+      - q: "How must a polygon end?"
+        options: ["With its first corner again", "With `[0, 0]`", "With its centre", "With a null"]
+        answer: 0
+        explain: "The ring must be closed."
+      - q: "You store delivery areas and have a customer's address. What do you ask with?"
+        options: ["`$geoIntersects`", "`$text`", "`$near` with 0", "`$bucket`"]
+        answer: 0
+        explain: "Which polygon contains this point?"
+      - q: "All your places turn up in the wrong country. What's likely?"
+        options: ["Longitude and latitude are swapped", "The index is missing", "The distance is in miles", "The server's time zone"]
+        answer: 0
+        explain: "`[73.86, 18.52]`, not the reverse."
+
+  - slug: timeseries-files
+    title: "Measurements and Files"
+    summary: "Time series collections for millions of values, GridFS for large files."
+    minutes: 11
+    content: |
+      # Measurements and Files
+
+      ## Time series collections
+
+      A sensor sends a value every ten seconds. In module 4 you built *buckets* by hand. A **time series collection** does it for you:
+
+      ```mongo-run
+      use weather
+      db.createCollection("readings", {
+        timeseries: { timeField: "at", metaField: "sensor", granularity: "seconds" },
+        expireAfterSeconds: 60 * 60 * 24 * 90
+      })
+      const start = ISODate("2026-01-05T09:00:00Z")
+      const rows = []
+      for (let i = 0; i < 360; i++) rows.push({ at: new Date(+start + i * 10000), sensor: { id: "roof" }, temp: 20 + (i % 60) / 10 })
+      const saved = db.readings.insertMany(rows)
+
+      db.readings.countDocuments()
+      db.readings.aggregate([
+        { $match: { "sensor.id": "roof", at: { $gte: start } } },
+        { $group: { _id: { $dateTrunc: { date: "$at", unit: "minute", binSize: 20 } }, average: { $avg: "$temp" }, highest: { $max: "$temp" } } },
+        { $sort: { _id: 1 } }
+      ])
+      ```
+
+      - **`timeField`**: the time of the measurement. Required, and a real date.
+      - **`metaField`**: *who* measured. Choose something that hardly ever changes, and never a measured value.
+      - **`expireAfterSeconds`**: old values disappear by themselves.
+
+      You read and write normal documents. Inside, MongoDB packs them together by column, which often needs only a tenth of the space.
+
+      The price: single values are awkward to update, and there are no unique indexes. It's made for data that's added and never changed.
+
+      ## Files: GridFS
+
+      A document may have 16 MB. **GridFS** cuts a file into pieces of 255 KB and stores them in two collections, `fs.files` and `fs.chunks`:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+      import gridfs
+
+      files = gridfs.GridFSBucket(db)
+      file_id = files.upload_from_stream("notes.txt", b"hello " * 100_000, metadata={"owner": "asha"})
+
+      info = db.fs.files.find_one({"metadata.owner": "asha"})
+      print(info["filename"], info["length"], "bytes in", db.fs.chunks.count_documents({}), "pieces")
+
+      with files.open_download_stream(file_id) as stream:
+          stream.seek(6)
+          print(stream.read(5))
+      files.delete(file_id)
+      ```
+
+      `seek` jumps into the middle without loading the rest, which is useful for videos.
+
+      ```tip
+      For most apps, files belong in **object storage** such as Amazon S3, with only their address in the database. That's cheaper, and keeps the database small. GridFS makes sense if files must be backed up together with the data, or if you have no other storage.
+      ```
+
+      ```check
+      Q: What's a good `metaField` for a weather station?
+      - the temperature
+      - the time
+      * the station's id and place
+      - the wind speed
+      > It says who measured, and stays the same from value to value.
+      ```
+    quiz:
+      - q: "What's a time series collection made for?"
+        options: ["Measurements that are added and never changed", "User accounts", "Files", "Shopping baskets"]
+        answer: 0
+        explain: "Sensors, prices, metrics."
+      - q: "What goes into `timeField`?"
+        options: ["The time of the measurement", "The time zone", "The sensor's name", "The duration of the query"]
+        answer: 0
+        explain: "It must be a real date."
+      - q: "What belongs in the `metaField`?"
+        options: ["Who or what measured", "The measured value", "A random number", "The average"]
+        answer: 0
+        explain: "Values with the same meta data are packed together."
+      - q: "What does MongoDB gain by packing values together?"
+        options: ["Much less space", "More types", "Unique indexes", "Longer names"]
+        answer: 0
+        explain: "Similar values next to each other compress well."
+      - q: "What does `expireAfterSeconds` do here?"
+        options: ["Old values disappear by themselves", "The collection is deleted after a time", "Queries stop after a time", "It limits the speed"]
+        answer: 0
+        explain: "It's the same idea as a TTL index."
+      - q: "What's awkward in a time series collection?"
+        options: ["Changing single values", "Adding values", "Grouping by hour", "Filtering by sensor"]
+        answer: 0
+        explain: "It's made for adding."
+      - q: "What does GridFS do with a large file?"
+        options: ["It cuts it into pieces", "It compresses it to 16 MB", "It stores only its name", "It sends it to S3"]
+        answer: 0
+        explain: "Each piece is a document of 255 KB."
+      - q: "Where's the information about a GridFS file?"
+        options: ["In `fs.files`", "In `fs.chunks`", "In the file name", "In `system.files`"]
+        answer: 0
+        explain: "The contents are in `fs.chunks`."
+      - q: "Where do most apps store user pictures?"
+        options: ["In object storage, with the address in the database", "In the document as text", "In the validator", "In an index"]
+        answer: 0
+        explain: "It's cheaper and keeps the database small."
+      - q: "When is GridFS a good choice?"
+        options: ["When files must be backed up together with the data", "For every small icon", "For passwords", "For logs"]
+        answer: 0
+        explain: "Or when there's no other storage."
+
+project:
+  title: "City Guide"
+  summary: "Build the search of a travel app: words with a score, places nearby with distances, districts on the map, visitor counts over time and opinions in one overview."
+  deliverable: "Submit `guide.py` from the editor, or upload the folder as a `.zip`. Keep `db.py` as it is."
+  entrypoint: guide.py
+  pass_mark: 70
+  brief: |
+    ## 🗺️ The mission
+
+    A tourist stands in the middle of the city and asks the app: "Where's a quiet garden near me? Is it open to walk to? How busy is it?" Write the queries
+    that answer it.
+
+    ## The files
+
+    | File | What it's for |
+    |---|---|
+    | `guide.py` | **your code:** the functions below |
+    | `db.py` | given. `get_db()` returns the database |
+
+    ## The collections
+
+    ```python
+    # places
+    {"_id": "museum", "name": "City Museum", "about": "Old paintings and a quiet garden", "kind": "art",
+     "at": {"type": "Point", "coordinates": [73.856, 18.520]}}          # longitude, latitude
+
+    # districts
+    {"_id": "centre", "area": {"type": "Polygon", "coordinates": [[[…], …]]}}
+
+    # visits: a time series collection. The time of each count, the place, and how many people came in
+    {"at": datetime(2026, 1, 5, 9, 10), "place": "museum", "people": 12}
+    ```
+
+    ## The functions
+
+    | Function | Behaviour | Points |
+    |---|---|---|
+    | `setup()` | Creates the indexes on `places` and the time series collection `visits` (time in `at`, `place` as meta data, values disappear after **365 days**). May be called again. | 20 |
+    | `search(words, n=10)` | Ids of places with at least one of the words in `name` or `about`, best first. A word in the **name** counts 10 times as much. Equal scores by `_id`. | 20 |
+    | `nearby(lon, lat, metres, kind=None)` | `{"id", "metres"}` for the places within this distance, nearest first. `metres` is rounded to a whole number. With `kind`, only places of this kind. | 25 |
+    | `in_district(district)` | The ids of all places in the district, sorted. `KeyError` if the district doesn't exist. | 15 |
+    | `busy(place, day)` | `{"hour", "people"}` for each hour of this day (a `datetime` at midnight, UTC) with visits: the total of the hour, in order. `hour` is a number from 0 to 23. | 20 |
+
+    ## Worked example
+
+    ```python
+    setup()
+    # museum: "City Museum", "Old paintings and a quiet garden"; rose: "Rose Garden", "Flowers"
+    search("gardens")                    # ["rose", "museum"]
+    nearby(73.857, 18.521, 1000)         # [{"id": "museum", "metres": 153}, …]
+    # 12 people at 9:10, 8 at 9:40 and 5 at 14:00
+    busy("museum", datetime(2026, 1, 5))    # [{"hour": 9, "people": 20}, {"hour": 14, "people": 5}]
+    ```
+
+    ## 💡 Tips
+
+    - Calling `setup()` twice: creating a collection that exists raises `CollectionInvalid`.
+    - For `nearby`, use the stage `$geoNear` with `maxDistance`.
+
+    ## 🏁 Grading
+
+    Hidden tests call `setup()`, add their own places and visits, and check your answers. Pass mark **70**, scored out of 100.
+  starter: |
+    """The queries of a travel app. See the brief for the exact rules."""
+    from datetime import timedelta
+
+    from db import get_db
+
+    db = get_db()
+
+
+    def setup():
+        """Indexes on `places` and the time series collection `visits`. Safe to call again."""
+        raise NotImplementedError
+
+
+    def search(words, n=10):
+        """Ids of the places that fit the words, best first."""
+        raise NotImplementedError
+
+
+    def nearby(lon, lat, metres, kind=None):
+        """Places within this distance, nearest first."""
+        raise NotImplementedError
+
+
+    def in_district(district):
+        """Ids of the places inside a district. KeyError if there's no such district."""
+        raise NotImplementedError
+
+
+    def busy(place, day):
+        """People per hour on this day."""
+        raise NotImplementedError
+  starter_files:
+    db.py: |
+      """Connects to MongoDB. Keep this file as it is: the tests use get_db() too.
+
+      MONGODB_URI is set for you here. On your own computer it's usually mongodb://localhost:27017.
+      """
+      import os
+
+      from pymongo import MongoClient
+
+      _client = MongoClient(os.environ["MONGODB_URI"])
+
+
+      def get_db():
+          return _client.city
+  criteria:
+    - id: setup
+      title: "setup() makes the time series collection and can run twice"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Time series
+      points: 20
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import guide
+        def test_setup():
+            guide.setup(); guide.setup()
+            [info] = get_db().list_collections(filter={"name": "visits"})
+            options = info["options"]
+            assert info["type"] == "timeseries", "visits should be a time series collection"
+            assert options["timeseries"]["timeField"] == "at" and options["timeseries"]["metaField"] == "place"
+            assert options["expireAfterSeconds"] == 365 * 24 * 3600
+            kinds = [v for i in get_db().places.list_indexes() for v in i["key"].values()]
+            assert "2dsphere" in kinds and "text" in kinds, kinds
+    - id: search
+      title: "search() puts names before descriptions"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Text
+      points: 20
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import guide
+        def place(_id, lon, lat, name="Place", about="", kind="x"):
+            get_db().places.insert_one({"_id": _id, "name": name, "about": about, "kind": kind, "at": {"type": "Point", "coordinates": [lon, lat]}})
+        def test_search():
+            guide.setup()
+            place("museum", 73.856, 18.52, "City Museum", "Old paintings and a quiet garden"); place("rose", 73.86, 18.523, "Rose Garden", "Flowers")
+            place("b", 1, 1, "Bakery", "Bread"); place("a", 1, 1, "Anna", "Bread"); place("garde", 1, 1, "Garderobe", "Coats")
+            assert guide.search("gardens") == ["rose", "museum"], "names count more, and 'gardens' finds 'garden'"
+            assert guide.search("bread") == ["a", "b"], "equal scores by _id"
+            place("kiosk", 1, 1, "Kiosk", "Garden tools, garden seeds, garden lamps")
+            assert guide.search("gardens") == ["rose", "kiosk", "museum"], "one hit in the name beats three in the description"
+            get_db().places.delete_one({"_id": "kiosk"})
+            assert guide.search("garden", 1) == ["rose"] and guide.search("zebra") == []
+            assert set(guide.search("flowers bread")) == {"rose", "a", "b"}
+    - id: nearby
+      title: "nearby() measures and filters"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Places
+      points: 25
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import guide
+        def place(_id, lon, lat, name="Place", about="", kind="x"):
+            get_db().places.insert_one({"_id": _id, "name": name, "about": about, "kind": kind, "at": {"type": "Point", "coordinates": [lon, lat]}})
+        def test_nearby():
+            guide.setup()
+            place("museum", 73.856, 18.52, kind="art"); place("park", 73.86, 18.523, kind="green"); place("airport", 73.919, 18.582, kind="art"); place("hall", 73.857, 18.5212, kind="art")
+            got = guide.nearby(73.857, 18.521, 1000)
+            assert [g["id"] for g in got] == ["hall", "museum", "park"]
+            assert all(set(g) == {"id", "metres"} and type(g["metres"]) is int for g in got), f"whole metres, and only id and metres: {got[0]}"
+            assert [abs(g["metres"] - m) <= 2 for g, m in zip(got, (22, 153, 387))] == [True] * 3, got
+            assert [g["id"] for g in guide.nearby(73.857, 18.521, 100_000, kind="art")] == ["hall", "museum", "airport"]
+            assert guide.nearby(0, 0, 10) == []
+    - id: district
+      title: "in_district() asks the map"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Places
+      points: 15
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import guide
+        def place(_id, lon, lat, name="Place", about="", kind="x"):
+            get_db().places.insert_one({"_id": _id, "name": name, "about": about, "kind": kind, "at": {"type": "Point", "coordinates": [lon, lat]}})
+        def test_district():
+            guide.setup()
+            ring = [[73.84, 18.51], [73.88, 18.51], [73.86, 18.54], [73.84, 18.51]]
+            get_db().districts.insert_many([{"_id": "centre", "area": {"type": "Polygon", "coordinates": [ring]}}, {"_id": "sea", "area": {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 0]]]}}])
+            place("z", 73.86, 18.52); place("a", 73.86, 18.53); place("corner", 73.845, 18.535)
+            assert guide.in_district("centre") == ["a", "z"], "the corner of the box is outside the triangle"
+            assert guide.in_district("sea") == []
+            with pytest.raises(KeyError):
+                guide.in_district("moon")
+    - id: busy
+      title: "busy() adds up each hour"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Time series
+      points: 20
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import guide
+        def place(_id, lon, lat, name="Place", about="", kind="x"):
+            get_db().places.insert_one({"_id": _id, "name": name, "about": about, "kind": kind, "at": {"type": "Point", "coordinates": [lon, lat]}})
+        def test_busy():
+            guide.setup()
+            v = lambda place, people, *t: {"at": datetime(2026, *t), "place": place, "people": people}
+            get_db().visits.insert_many([v("museum", 8, 1, 5, 9, 40), v("museum", 5, 1, 5, 14), v("museum", 12, 1, 5, 9, 10), v("museum", 1, 1, 5, 0, 0), v("museum", 2, 1, 5, 23, 59, 59),
+                                         v("park", 99, 1, 5, 9), v("museum", 50, 1, 4, 23, 59), v("museum", 50, 1, 6, 0, 0)])
+            assert guide.busy("museum", datetime(2026, 1, 5)) == [{"hour": 0, "people": 1}, {"hour": 9, "people": 20}, {"hour": 14, "people": 5}, {"hour": 23, "people": 2}]
+            assert guide.busy("park", datetime(2026, 3, 5)) == []

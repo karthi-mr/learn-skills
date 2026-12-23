@@ -1,0 +1,1024 @@
+slug: indexes-speed
+title: "Indexes & Speed"
+subtitle: "Turn a two-second query into two milliseconds, and prove it"
+icon: gauge
+color: "#14b8a6"
+description: >
+  The most common reason for a slow app is a missing index. You'll see how an index finds things, choose the right
+  fields in the right order, read what `explain()` says, let old data vanish by itself, and find slow queries
+  before your users do.
+outcomes:
+  - "Explain how an index works and what it costs"
+  - "Order the fields of a compound index with the ESR rule"
+  - "Use multikey, unique, partial and TTL indexes"
+  - "Read `explain()`, build covered queries, and find slow ones with the profiler"
+
+sections:
+  - slug: how-indexes-work
+    title: "How an Index Works"
+    summary: "Like the index at the end of a book: look up, then go to the page."
+    minutes: 10
+    content: |
+      # How an Index Works
+
+      Without an index, MongoDB reads **every document** and checks whether it fits: a *collection scan*. An index is a sorted list of values, each with a
+      pointer to its document. In a sorted list, you find something in a few steps.
+
+      ```mongo-run
+      use shop
+      const docs = []
+      for (let i = 0; i < 2000; i++) docs.push({ name: "user" + i, age: i % 80 })
+      const saved = db.users.insertMany(docs)
+
+      const look = () => {
+        const s = db.users.find({ name: "user1234" }).explain("executionStats").executionStats
+        return { found: s.nReturned, read: s.totalDocsExamined }
+      }
+      look()
+      db.users.createIndex({ name: 1 })
+      look()
+      db.users.getIndexes()
+      ```
+
+      From 2,000 documents read to 1. With ten million documents, an index still needs only a handful of steps.
+
+      `{ name: 1 }` sorts upwards, `-1` downwards. For a single field it makes no difference, because an index can be read in both directions. The index on
+      `_id` always exists.
+
+      ## What it helps with
+
+      - equality and ranges: `{ age: { $gte: 18 } }`
+      - sorting: `sort({ age: 1 })` just follows the index
+      - text patterns with a fixed start: `/^Ash/`
+
+      It doesn't help with `$ne`, `$nin` or `/something in the middle/`: too many values fit.
+
+      ## What it costs
+
+      Every insert, delete and change of an indexed field must update the index too. Indexes also need memory, and are fast only while they fit into it. So:
+      **one index for each important question, and none for show.** Three to eight per collection is normal; 30 is a problem.
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      db.users.create_index("email")                     # one field
+      db.users.create_index([("city", 1), ("age", -1)])  # several fields: a list
+      db.users.create_index("email")                     # it exists already: nothing happens
+      print(sorted(db.users.index_information()))
+      ```
+
+      Creating it again does no harm, so call `create_index` when your app starts.
+
+      ```warning
+      On a large, busy collection, building an index takes minutes and slows the server down. Do it in a quiet hour, not as a surprise during a release.
+      ```
+    quiz:
+      - q: "What does MongoDB do without a matching index?"
+        options: ["It reads every document", "It refuses the query", "It creates one", "It returns nothing"]
+        answer: 0
+        explain: "That's a collection scan."
+      - q: "What's an index?"
+        options: ["A sorted list of values with pointers to documents", "A copy of the collection", "A list of slow queries", "A backup"]
+        answer: 0
+        explain: "Sorted lists can be searched in a few steps."
+      - q: "Which index always exists?"
+        options: ["The one on `_id`", "The one on `name`", "None", "One on every field"]
+        answer: 0
+        explain: "It's also unique."
+      - q: "What does an index cost?"
+        options: ["Every write must update it, and it needs memory", "Nothing", "Only disk space", "It slows down reading"]
+        answer: 0
+        explain: "So don't create one for every field."
+      - q: "Which query can't use an index on `name` well?"
+        options: ["`{ name: /sha/ }`", "`{ name: \"Asha\" }`", "`{ name: /^Ash/ }`", "`sort({ name: 1 })`"]
+        answer: 0
+        explain: "The start of the text isn't known."
+      - q: "Does `{ age: 1 }` help `sort({ age: -1 })`?"
+        options: ["Yes, it can be read backwards", "No, you need -1", "Only without a filter", "Only for texts"]
+        answer: 0
+        explain: "For one field, the direction doesn't matter."
+      - q: "You call `create_index(\"email\")` twice. What happens the second time?"
+        options: ["Nothing", "An error", "A second index", "The first is rebuilt"]
+        answer: 0
+        explain: "That's why you can call it at every start."
+      - q: "Why isn't `{ status: { $ne: \"done\" } }` a good use of an index?"
+        options: ["Usually far too many documents fit", "`$ne` isn't allowed with indexes", "Status is text", "It's always fast"]
+        answer: 0
+        explain: "Reading nearly everything through an index is slower than reading it directly."
+      - q: "How many indexes are reasonable for a collection?"
+        options: ["A few, one for each important question", "One for each field", "None", "At least 50"]
+        answer: 0
+        explain: "Each of them slows down writing."
+      - q: "When do you build an index on a large, busy collection?"
+        options: ["In a quiet hour", "At the busiest time", "Never", "Each night again"]
+        answer: 0
+        explain: "Building takes time and power."
+
+  - slug: compound
+    title: "Several Fields: the ESR Rule"
+    summary: "Equality, sort, range: the order of the fields decides."
+    minutes: 12
+    content: |
+      # Several Fields: the ESR Rule
+
+      A **compound index** is sorted by its first field, then by the second within equal firsts, like a phone book: last name, then first name.
+
+      ```mongo-run
+      use shop
+      const docs = []
+      for (let i = 0; i < 3000; i++) docs.push({ city: "c" + (i % 30), status: i % 3 ? "paid" : "open", total: (i * 37) % 1000 })
+      const saved = db.orders.insertMany(docs)
+
+      const read = (query, sort) => {
+        const s = db.orders.find(query).sort(sort).explain("executionStats").executionStats
+        return { found: s.nReturned, keys: s.totalKeysExamined, docs: s.totalDocsExamined }
+      }
+      const q = { city: "c7", status: "paid", total: { $gte: 100 } }
+
+      db.orders.createIndex({ city: 1 })
+      read(q, { total: 1 })
+      const gone = db.orders.dropIndex("city_1")
+      db.orders.createIndex({ city: 1, status: 1, total: 1 })
+      read(q, { total: 1 })
+      ```
+
+      With the second index, every key that's read is a hit, and the results come out sorted.
+
+      ## ESR
+
+      Put the fields in this order:
+
+      1. **E**quality: fields compared with one value (`city`, `status`)
+      2. **S**ort: the fields you sort by
+      3. **R**ange: `$gt`, `$lt`, `$in` with many values
+
+      Why is the range last? After a range, the rest of the index is no longer in one sorted piece. If you look for ages 20–30 in a phone book sorted by age and
+      then name, the names start again from A for each age.
+
+      ## The prefix rule
+
+      `{ city: 1, status: 1, total: 1 }` also serves questions about its beginning:
+
+      | Query on | Helped? |
+      |---|---|
+      | `city` | yes |
+      | `city` and `status` | yes |
+      | `status` alone | no, the first field is missing |
+      | `city` and `total` | partly: only `city` narrows the search well |
+
+      So with this index, a separate one on `city` is unnecessary. Delete it.
+
+      ## Direction
+
+      With two sort fields, the directions matter. `sort({ price: 1, name: -1 })` needs `{ price: 1, name: -1 }`, or exactly the reverse
+      `{ price: -1, name: 1 }`, but not `{ price: 1, name: 1 }`.
+
+      ```order-lines
+      db.orders.create_index([
+          ("city", 1),
+          ("created_at", -1),
+          ("total", 1),
+      ])
+      rows = db.orders.find({"city": "Pune", "total": {"$gt": 100}}).sort("created_at", -1)
+      ```
+
+      ```check
+      Q: Which index fits `find({ user: 5, read: false }).sort({ at: -1 })` best?
+      - `{ at: -1 }`
+      - `{ at: -1, user: 1, read: 1 }`
+      * `{ user: 1, read: 1, at: -1 }`
+      - three separate indexes
+      > Two equalities, then the sort. MongoDB normally uses only one index per query.
+      ```
+    quiz:
+      - q: "What does ESR stand for?"
+        options: ["Equality, sort, range", "Every sort repeats", "Easy, short, right", "Error, status, result"]
+        answer: 0
+        explain: "It's the order of the fields in a compound index."
+      - q: "An index on `{ city: 1, age: 1 }`. Which query does it help?"
+        options: ["`{ city: \"Pune\" }`", "`{ age: 30 }`", "`{ name: \"Asha\" }`", "None of them"]
+        answer: 0
+        explain: "It must start with the first field."
+      - q: "Why does the range field go last?"
+        options: ["After a range, the rest isn't sorted in one piece", "Ranges are rare", "Numbers must be last", "MongoDB demands it"]
+        answer: 0
+        explain: "The sort would have to be done in memory."
+      - q: "You have `{ city: 1 }` and `{ city: 1, status: 1 }`. Which can go?"
+        options: ["`{ city: 1 }`", "`{ city: 1, status: 1 }`", "Neither", "Both"]
+        answer: 0
+        explain: "The longer one serves the same questions."
+      - q: "Which index fits `find({ a: 1 }).sort({ b: 1 })`?"
+        options: ["`{ a: 1, b: 1 }`", "`{ b: 1, a: 1 }`", "`{ b: 1 }`", "`{ a: \"text\" }`"]
+        answer: 0
+        explain: "Equality first, then sort."
+      - q: "`sort({ price: 1, name: -1 })`: which index gives this order?"
+        options: ["`{ price: -1, name: 1 }`", "`{ price: 1, name: 1 }`", "`{ name: -1 }`", "`{ price: -1, name: -1 }`"]
+        answer: 0
+        explain: "It's the exact reverse, and can be read backwards."
+      - q: "How many indexes does a query normally use?"
+        options: ["One", "All", "Two", "One for each field"]
+        answer: 0
+        explain: "That's why compound indexes matter."
+      - q: "How do you create a compound index in PyMongo?"
+        options: ["`create_index([(\"city\", 1), (\"age\", -1)])`", "`create_index(\"city\", \"age\")`", "`create_index(\"city\").create_index(\"age\")`", "`create_index(\"city+age\")`"]
+        answer: 0
+        explain: "A list of pairs keeps the order."
+      - q: "A query filters by `status` alone, and the index is `{ city: 1, status: 1 }`. What happens?"
+        options: ["The index doesn't really help", "It's as fast as with `city`", "An error", "MongoDB turns the index around"]
+        answer: 0
+        explain: "Statuses are scattered across all cities."
+      - q: "What's ideal in the statistics?"
+        options: ["Keys read = documents read = results", "Many keys, few results", "Zero results", "Documents read = whole collection"]
+        answer: 0
+        explain: "Then nothing was read for nothing."
+
+  - slug: multikey
+    title: "Indexes on Lists and Nested Fields"
+    summary: "One entry for each element."
+    minutes: 9
+    content: |
+      # Indexes on Lists and Nested Fields
+
+      You can index a list, just like any other field. MongoDB then makes **one entry per element**, and calls the index *multikey*:
+
+      ```mongo-run
+      use blog
+      const docs = []
+      for (let i = 0; i < 1000; i++) docs.push({ n: i, tags: ["t" + (i % 50), "x" + (i % 7)], author: { id: i % 10 } })
+      const saved = db.posts.insertMany(docs)
+      db.posts.createIndex({ tags: 1 })
+      db.posts.createIndex({ "author.id": 1, n: -1 })
+
+      const s = db.posts.find({ tags: "t5" }).explain("executionStats").executionStats
+      print(s.nReturned, "found,", s.totalDocsExamined, "read")
+      db.posts.find({ "author.id": 3 }, { _id: 0, n: 1 }).sort({ n: -1 }).limit(2)
+      ```
+
+      Fields in embedded documents are indexed with a dot, and so are fields of documents in lists: `{ "items.sku": 1 }`.
+
+      ## Three things to know
+
+      - A list with 500 elements makes 500 entries. Long lists make large indexes and slow writes.
+      - A compound index may contain only **one list field**. Otherwise it would need every combination:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+      from pymongo.errors import OperationFailure, WriteError
+
+      db.t.create_index([("a", 1), ("b", 1)])
+      db.t.insert_one({"a": [1, 2], "b": 3})
+      try:
+          db.t.insert_one({"a": [1, 2], "b": [3, 4]})
+      except (OperationFailure, WriteError) as error:
+          print("refused:", str(error)[:42])
+      ```
+
+      - With `$elemMatch`, an index over two fields of the elements is used well: `{ "attrs.k": 1, "attrs.v": 1 }` for the attribute pattern from module 4.
+        Here both fields belong to the same list, so it's allowed.
+
+      ```tip
+      Do you index a whole embedded document (`{ author: 1 }`)? It only helps if you compare the *whole* document. You almost always want `{ "author.id": 1 }`.
+      ```
+
+      ```check
+      Q: 10,000 orders with 4 items each, and an index on `items.sku`. About how many entries does it have?
+      - 4
+      - 10,000
+      * 40,000
+      - 1
+      > One entry per element.
+      ```
+    quiz:
+      - q: "How many entries does a list of five tags make in an index?"
+        options: ["Five", "One", "None", "25"]
+        answer: 0
+        explain: "One per element."
+      - q: "What's such an index called?"
+        options: ["Multikey", "Multitable", "List index", "Hash"]
+        answer: 0
+        explain: "MongoDB notices by itself that the field holds lists."
+      - q: "How do you index `id` inside `author`?"
+        options: ["`{ \"author.id\": 1 }`", "`{ author: { id: 1 } }`", "`{ author: 1 }`", "`{ id: 1 }`"]
+        answer: 0
+        explain: "With a dot, as in queries."
+      - q: "How many list fields may a compound index contain?"
+        options: ["One", "Two", "Any number", "None"]
+        answer: 0
+        explain: "Two would need an entry for each combination."
+      - q: "What happens when a document would break that rule?"
+        options: ["The insert is refused", "The index is deleted", "One list is ignored", "The server stops"]
+        answer: 0
+        explain: "The first document decided nothing; each one is checked."
+      - q: "What does an index on a whole embedded document help with?"
+        options: ["Only comparing the whole document", "All its fields", "Sorting by one of its fields", "Text search"]
+        answer: 0
+        explain: "Index the fields you ask for instead."
+      - q: "What's a drawback of indexes on long lists?"
+        options: ["Large indexes and slow writes", "They can't be deleted", "They're not sorted", "They need a transaction"]
+        answer: 0
+        explain: "500 elements are 500 entries."
+      - q: "Which index helps `find({ \"items.sku\": \"pen\" })`?"
+        options: ["`{ \"items.sku\": 1 }`", "`{ items: 1 }`", "`{ sku: 1 }`", "`{ \"items.0\": 1 }`"]
+        answer: 0
+        explain: "The path is the same as in the query."
+      - q: "Which index suits the attribute pattern?"
+        options: ["`{ \"attrs.k\": 1, \"attrs.v\": 1 }`", "`{ attrs: 1 }`", "`{ k: 1 }`", "One per attribute"]
+        answer: 0
+        explain: "Both fields sit in the same list, so that's allowed."
+      - q: "Do you have to tell MongoDB that a field holds lists?"
+        options: ["No, it finds out by itself", "Yes, with `multi: true`", "Yes, in the validator", "Only in Python"]
+        answer: 0
+        explain: "The first list makes the index multikey."
+
+  - slug: special-indexes
+    title: "Unique, Partial and TTL"
+    summary: "Indexes that guard rules, stay small, or clean up."
+    minutes: 11
+    content: |
+      # Unique, Partial and TTL
+
+      ## Unique
+
+      ```mongo-run
+      use app
+      db.users.createIndex({ email: 1 }, { unique: true })
+      db.users.insertOne({ email: "asha@example.com" })
+      db.users.insertOne({ email: "asha@example.com" })   // refused
+      db.users.insertOne({ name: "Ben" })
+      db.users.insertOne({ name: "Chen" })                // refused as well!
+      ```
+
+      It's the only safe way to prevent doubles. Checking with `find_one` first leaves a gap in which another request can slip in.
+
+      Why was Chen refused? A **missing field counts as `null`**, and Ben already has that one. The solution:
+
+      ## Partial: only some documents
+
+      ```mongo-run
+      use app
+      db.users.createIndex({ email: 1 }, { unique: true, partialFilterExpression: { email: { $type: "string" } } })
+      db.users.insertMany([{ name: "Ben" }, { name: "Chen" }, { email: "asha@example.com" }])
+      db.users.countDocuments()
+      ```
+
+      A **partial index** contains only documents that meet a condition. It's smaller, and writes are cheaper. For example, only open orders:
+      `partialFilterExpression: { status: "open" }`. MongoDB uses it only if the query contains that condition, too.
+
+      ## Upper and lower case
+
+      `Asha@Example.com` and `asha@example.com` are different texts. The simplest solution: store emails in lower case. Or give the index a *collation* with
+      `strength: 2`, which ignores case, and use the same one in the query.
+
+      ## TTL: old data vanishes
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+      from datetime import datetime, timedelta, timezone
+      import time
+
+      now = datetime.now(timezone.utc)
+      db.sessions.create_index("expires_at", expireAfterSeconds=0)
+      db.sessions.insert_many([
+          {"_id": "old", "expires_at": now - timedelta(minutes=1)},
+          {"_id": "new", "expires_at": now + timedelta(hours=1)},
+      ])
+      while db.sessions.count_documents({}) == 2:
+          time.sleep(0.1)
+      print("left:", [s["_id"] for s in db.sessions.find()])
+      ```
+
+      TTL means *time to live*. A task in the server deletes documents when the date in the field, plus `expireAfterSeconds`, has passed. Two common forms:
+
+      - a field with the exact time of death, and `0`, as above
+      - `created_at`, and for example `60 * 60 * 24 * 30` for 30 days
+
+      ```warning
+      The task normally runs **once a minute** (here in the course, every second), so documents live a little longer. For logins, also check the date in your query. The field must be a real date: with a text or a number, nothing is ever deleted.
+      ```
+
+      ```check
+      Q: Password-reset links are valid for 15 minutes. Is a TTL index enough to refuse late ones?
+      - Yes, it deletes to the second
+      * No, check the time in the query as well
+      - Yes, if the index is unique
+      - No, TTL can't handle minutes
+      > The cleaning may come a minute or more later.
+      ```
+    quiz:
+      - q: "What does a unique index prevent?"
+        options: ["Two documents with the same value", "Missing fields", "Wrong types", "Slow queries"]
+        answer: 0
+        explain: "The second one is refused with a duplicate key error."
+      - q: "Two users have no email, and the index on `email` is unique. What happens?"
+        options: ["The second one is refused", "Both are stored", "The index is deleted", "Both are refused"]
+        answer: 0
+        explain: "Missing counts as null, and null may appear only once."
+      - q: "How do you allow many users without an email?"
+        options: ["With a partial index", "With `$ne`", "With a longer index", "By storing \"none\""]
+        answer: 0
+        explain: "It contains only documents that have an email."
+      - q: "Why isn't `find_one` before the insert enough?"
+        options: ["Another request can insert in between", "It's too slow", "It ignores case", "It's enough"]
+        answer: 0
+        explain: "Only the database can close that gap."
+      - q: "When does MongoDB use a partial index?"
+        options: ["When the query contains its condition", "Always", "Only for inserts", "Only at night"]
+        answer: 0
+        explain: "Otherwise the index might miss results."
+      - q: "What does a TTL index do?"
+        options: ["It deletes documents after a time", "It limits the time of a query", "It counts seconds", "It keeps the newest document"]
+        answer: 0
+        explain: "Good for sessions, codes and logs."
+      - q: "How often does the cleaning task normally run?"
+        options: ["About once a minute", "Every millisecond", "Once a day", "At each insert"]
+        answer: 0
+        explain: "Don't rely on the exact second."
+      - q: "The TTL field contains the text \"2026-01-05\". What happens?"
+        options: ["Nothing is ever deleted", "It's deleted on that day", "It's deleted at once", "An error at insert"]
+        answer: 0
+        explain: "It has to be a real date."
+      - q: "`created_at` with `expireAfterSeconds=3600` means…"
+        options: ["Deleted about an hour after creation", "Deleted after 3600 days", "Only 3600 documents", "Deleted at 3:60"]
+        answer: 0
+        explain: "With 0, the field itself is the time of death."
+      - q: "What's the simplest way to make emails unique regardless of case?"
+        options: ["Store them in lower case", "Two indexes", "A TTL index", "A regular expression in the index"]
+        answer: 0
+        explain: "A collation that ignores case is the other way."
+
+  - slug: explain
+    title: "Reading explain()"
+    summary: "Ask the database how it found the answer."
+    minutes: 12
+    content: |
+      # Reading explain()
+
+      ```mongo-run
+      use shop
+      const docs = []
+      for (let i = 0; i < 2000; i++) docs.push({ sku: i, price: i % 100, brand: "b" + (i % 20) })
+      const saved = db.items.insertMany(docs)
+
+      const plan = (cursor) => {
+        const e = cursor.explain("executionStats"), names = []
+        for (let s = e.queryPlanner.winningPlan; s; s = s.inputStage) names.push(s.stage)
+        const x = e.executionStats
+        return { stages: names.join(" < "), found: x.nReturned, keys: x.totalKeysExamined, docs: x.totalDocsExamined }
+      }
+
+      plan(db.items.find({ brand: "b3" }).sort({ price: 1 }))
+      db.items.createIndex({ brand: 1 })
+      plan(db.items.find({ brand: "b3" }).sort({ price: 1 }))
+      db.items.createIndex({ brand: 1, price: 1 })
+      plan(db.items.find({ brand: "b3" }).sort({ price: 1 }))
+      ```
+
+      Read the stages from right to left: what's on the right happens first.
+
+      | Stage | Means | Good? |
+      |---|---|---|
+      | `COLLSCAN` | read the whole collection | only for tiny ones |
+      | `IXSCAN` | read an index | yes |
+      | `FETCH` | get the documents | normal |
+      | `SORT` | sort in memory | a better index avoids it |
+      | `EXPRESS_IXSCAN`, `IDHACK`, `EXPRESS_CLUSTERED_IXSCAN` | a short cut for one document | the best |
+
+      ## Three numbers
+
+      - **`nReturned`**: results
+      - **`totalKeysExamined`**: index entries read
+      - **`totalDocsExamined`**: documents read
+
+      Good is when all three are about equal. If 5,000 documents are read for 3 results, the index isn't good enough, even if it says `IXSCAN`.
+
+      ## In Python
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      db.items.insert_many([{"sku": i, "price": i % 100} for i in range(500)])
+      plan = db.items.find({"price": 7}).explain()
+      stats = plan["executionStats"]
+      print(plan["queryPlanner"]["winningPlan"]["stage"], stats["nReturned"], stats["totalDocsExamined"])
+      ```
+
+      `executionTimeMillis` is there as well, but it changes from run to run. The numbers of keys and documents are what you can rely on.
+
+      ## Which index is chosen?
+
+      If several fit, MongoDB tries them for a moment, takes the best one and **remembers** that decision for similar queries. `rejectedPlans` shows the losers.
+      With `.hint({ brand: 1 })` you can force an index. Use that for comparing, hardly ever in a finished program.
+
+      ```check
+      Q: `nReturned: 10, totalKeysExamined: 10, totalDocsExamined: 10`, and the stages are `SORT < FETCH < IXSCAN`. Can it be better?
+      - No, it's perfect
+      * Yes, the index could deliver the order as well
+      - Yes, with a COLLSCAN
+      - Yes, by returning fewer results
+      > With 10 documents it hardly matters. With 100,000 matches, the sort in memory gets expensive.
+      ```
+    quiz:
+      - q: "What does `COLLSCAN` mean?"
+        options: ["The whole collection was read", "An index was read", "The documents were sorted", "The query failed"]
+        answer: 0
+        explain: "On a large collection that's a warning sign."
+      - q: "What does `IXSCAN` mean?"
+        options: ["An index was read", "The index is missing", "Everything was read", "The index is broken"]
+        answer: 0
+        explain: "Then look at how many entries were read."
+      - q: "3 results and 5,000 documents read. What does that say?"
+        options: ["The index isn't good enough", "All is well", "There are 5,000 indexes", "The query is wrong"]
+        answer: 0
+        explain: "Nearly all the work was for nothing."
+      - q: "What does `SORT` in the plan tell you?"
+        options: ["It was sorted in memory", "The index has the order", "There's no order", "The sort was skipped"]
+        answer: 0
+        explain: "An index with the right order avoids it."
+      - q: "How do you get the numbers of keys and documents?"
+        options: ["`explain(\"executionStats\")`", "`explain(\"numbers\")`", "`count()`", "`stats()`"]
+        answer: 0
+        explain: "PyMongo's `explain()` contains them anyway."
+      - q: "Why not rely on `executionTimeMillis`?"
+        options: ["It changes from run to run", "It's always 0", "It's in seconds", "It's secret"]
+        answer: 0
+        explain: "What else the server is doing plays a part."
+      - q: "In which direction do you read `FETCH < IXSCAN`?"
+        options: ["First the index, then the documents", "First the documents", "Both at once", "It doesn't matter"]
+        answer: 0
+        explain: "The inner stage delivers to the outer one."
+      - q: "What does `hint` do?"
+        options: ["It forces a certain index", "It gives advice in the log", "It creates an index", "It speeds up everything"]
+        answer: 0
+        explain: "Useful for comparing two indexes."
+      - q: "Several indexes fit. How does MongoDB choose?"
+        options: ["It tries them briefly and remembers the best", "It takes the oldest", "By the alphabet", "It uses all of them"]
+        answer: 0
+        explain: "`rejectedPlans` shows the others."
+      - q: "What's ideal?"
+        options: ["Results, keys and documents are about equal", "Many keys and no documents", "Few results", "Many stages"]
+        answer: 0
+        explain: "Then each step led to a result."
+
+  - slug: covered-profiler
+    title: "Covered Queries and Finding Slow Ones"
+    summary: "Answers straight from the index, and a list of everything that takes too long."
+    minutes: 10
+    content: |
+      # Covered Queries and Finding Slow Ones
+
+      ## Covered queries
+
+      If the index holds **every field** the query needs, MongoDB doesn't look at any document:
+
+      ```mongo-run
+      use shop
+      const docs = []
+      for (let i = 0; i < 1000; i++) docs.push({ sku: "s" + i, price: i % 100, text: "long description" })
+      const saved = db.items.insertMany(docs)
+      db.items.createIndex({ price: 1, sku: 1 })
+
+      const s = (fields) => {
+        const x = db.items.find({ price: 7 }, fields).explain("executionStats").executionStats
+        return { found: x.nReturned, docs: x.totalDocsExamined }
+      }
+      s({ sku: 1 })
+      s({ sku: 1, _id: 0 })
+      ```
+
+      Zero documents read. The `_id: 0` is essential, because `_id` isn't in this index. It pays off for lists that are asked for all the time, such as
+      suggestions while typing. It doesn't work with list fields.
+
+      ## The profiler
+
+      Which queries are slow at all? The profiler writes them down:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      db.items.insert_many([{"sku": i, "brand": f"b{i % 9}"} for i in range(900)])
+      db.command("profile", 2)                       # 2 = note everything, 1 = only slow ones
+      list(db.items.find({"brand": "b3"}))
+      db.items.find_one({"_id": 1})
+      db.command("profile", 0)                       # off again
+
+      for entry in db.system.profile.find({"op": "query"}).sort("docsExamined", -1):
+          print(entry["ns"], entry["command"]["filter"], "read", entry["docsExamined"], "->", entry["nreturned"], entry["planSummary"])
+      ```
+
+      In a real app use level 1 with a limit: `db.command("profile", 1, slowms=100)` notes everything above 100 ms. Even without the profiler, MongoDB writes
+      such queries to its log. Atlas shows them in the *Query Insights*.
+
+      ## Which indexes are useless?
+
+      ```mongo-run
+      use shop
+      db.items.createIndex({ color: 1 })
+      db.items.createIndex({ price: 1 })
+      db.items.find({ price: 3 }).toArray()
+      db.items.aggregate([{ $indexStats: {} }, { $project: { _id: 0, name: 1, used: { $toInt: "$accesses.ops" } } }, { $sort: { name: 1 } }])
+      ```
+
+      An index that nobody used for weeks only slows down writing. Before you delete it, hide it with `db.items.hideIndex("color_1")`: queries no longer see
+      it, and `unhideIndex` brings it back at once.
+
+      ## A plan for slow pages
+
+      1. Find the query: profiler or log.
+      2. `explain("executionStats")`: how much is read for how many results?
+      3. Build an index with ESR, and look again.
+      4. If it's still slow, ask whether the *model* fits the question (module 4), or store the result (module 6).
+
+      ```fill-blank
+      db.items.create_index([("brand", 1), ("name", 1)])
+      names = db.items.find({"brand": "Oak"}, {"name": 1, "_id": ___})
+      --- answers
+      0
+      --- explain
+      Without `_id: 0` the document must be read for its `_id`, and the query isn't covered.
+      ```
+    quiz:
+      - q: "What's a covered query?"
+        options: ["One that's answered from the index alone", "One with a password", "One that reads every document", "One without results"]
+        answer: 0
+        explain: "`totalDocsExamined` is 0."
+      - q: "Why does it need `_id: 0`?"
+        options: ["`_id` isn't in the index, but would be returned", "`_id` is secret", "It's faster to type", "It doesn't"]
+        answer: 0
+        explain: "Otherwise each document has to be read for it."
+      - q: "What does the profiler do?"
+        options: ["It writes down queries and how much they read", "It creates indexes", "It deletes slow queries", "It speeds up the server"]
+        answer: 0
+        explain: "You find them in `system.profile`."
+      - q: "Which level fits a real app?"
+        options: ["1 with a limit such as 100 ms", "2, always", "0 with a limit", "5"]
+        answer: 0
+        explain: "Writing down everything costs time."
+      - q: "What does `$indexStats` show?"
+        options: ["How often each index was used", "The size of documents", "Slow queries", "The best index"]
+        answer: 0
+        explain: "The counters start again when the server restarts."
+      - q: "What's a careful way to get rid of an index?"
+        options: ["Hide it first, and delete it later", "Delete it and hope", "Rename it", "Rebuild it"]
+        answer: 0
+        explain: "It can be shown again at once."
+      - q: "What's wrong with an unused index?"
+        options: ["It slows down every write", "Nothing", "It returns wrong results", "It blocks reading"]
+        answer: 0
+        explain: "And it takes memory."
+      - q: "What's the first step with a slow page?"
+        options: ["Find the slow query", "Buy a bigger server", "Index all fields", "Rewrite it in another language"]
+        answer: 0
+        explain: "Then ask `explain`."
+      - q: "The index is ideal and the report is still slow because it adds up millions. What helps?"
+        options: ["Store the result, for example with `$merge`", "Another index on the same fields", "`hint`", "The profiler"]
+        answer: 0
+        explain: "No index can avoid reading millions of entries."
+      - q: "Can a query on a list field be covered?"
+        options: ["No", "Yes, always", "Only with `_id`", "Only with two lists"]
+        answer: 0
+        explain: "A multikey index can't give back the original list."
+
+project:
+  title: "Slow Shop Rescue"
+  summary: "A shop takes seconds for every click. Find the slow queries, build as few indexes as possible, and prove that nothing is read in vain."
+  deliverable: "Submit `speed.py` from the editor, or upload the folder as a `.zip`. Keep `db.py` and `shop.py` as they are."
+  entrypoint: speed.py
+  pass_mark: 70
+  brief: |
+    ## 🚑 The mission
+
+    A shop was fine with 100 products. Now it has many thousands, and every page takes seconds. You mustn't change the shop's queries, only the indexes. And
+    because the shop also writes a lot, **every index must earn its place**.
+
+    ## The files
+
+    | File | What it's for |
+    |---|---|
+    | `speed.py` | **your code:** the functions below |
+    | `shop.py` | given: the shop's queries. Read them carefully |
+    | `db.py` | given. `get_db()` returns the database |
+
+    ## The queries in `shop.py`
+
+    | Query | What it asks |
+    |---|---|
+    | `my_orders(user)` | the user's 20 newest orders |
+    | `open_orders()` | all orders with status `open`, oldest first. Only about 1 in 100 orders is open |
+    | `category_page(category, max_price)` | products of a category up to a price, by rating, best first |
+    | `by_tag(tag)` | products that have this tag |
+    | `suggest(category)` | `category` and `rating` of its products for a small chart, and nothing else |
+    | `login(email)` | the user with this email |
+
+    ## The functions
+
+    | Function | Behaviour | Points |
+    |---|---|---|
+    | `build()` | Creates all indexes, and may be called again and again. The rules are below. | 65 |
+    | `report(cursor)` | Takes a cursor such as `shop.my_orders("u1")` and returns `{"scan", "sorted_in_memory", "found", "read"}`: `scan` is `True` if the **whole collection** was read, `sorted_in_memory` is `True` if there's a `SORT` stage, `found` is the number of results, and `read` the number of documents read. | 20 |
+    | `useless(collection)` | The names of the indexes that haven't been used since the server started, sorted, without `_id_`. | 15 |
+
+    **Rules for `build()`**
+
+    - `my_orders`, `category_page` and `by_tag` read no document in vain, and nothing is sorted in memory. (For `category_page`, reading index entries in
+      vain is fine.)
+    - `open_orders` uses an index that contains **only the open orders**.
+    - `suggest` reads **no document at all**.
+    - Emails in `users` are unique, but many users have **no** email.
+    - `sessions` disappear when their time in `expires_at` is over.
+    - At most **2** indexes each on `orders` and `products`, besides `_id`.
+
+    ## Worked example
+
+    ```python
+    report(shop.my_orders("u1"))    # {"scan": True, "sorted_in_memory": True, "found": 20, "read": 5000}
+    build()
+    report(shop.my_orders("u1"))    # {"scan": False, "sorted_in_memory": False, "found": 20, "read": 20}
+    ```
+
+    ## 💡 Tips
+
+    - Apply ESR to every query and write the ideal index next to it. Then see which index can serve **two** queries.
+    - A plan is a tree: a stage has `inputStage`, sometimes `inputStages` (a list).
+
+    ## 🏁 Grading
+
+    Hidden tests fill the shop with thousands of documents, call `build()` and measure with `explain`. Pass mark **70**, scored out of 100.
+  starter: |
+    """Makes the shop fast. Only indexes may change, not the queries in shop.py."""
+    from db import get_db
+
+    db = get_db()
+
+
+    def build():
+        """Create all indexes. Safe to call again."""
+        raise NotImplementedError
+
+
+    def report(cursor):
+        """How was this query answered? {"scan", "sorted_in_memory", "found", "read"}"""
+        raise NotImplementedError
+
+
+    def useless(collection):
+        """Names of indexes nobody has used, without _id_."""
+        raise NotImplementedError
+  starter_files:
+    shop.py: |
+      """The shop's queries. Don't change them: make them fast with indexes."""
+      from db import get_db
+
+      db = get_db()
+
+
+      def my_orders(user):
+          """The user's 20 newest orders."""
+          return db.orders.find({"user": user}).sort("created_at", -1).limit(20)
+
+
+      def open_orders():
+          """Everything that still has to be packed, oldest first."""
+          return db.orders.find({"status": "open"}).sort("created_at", 1)
+
+
+      def category_page(category, max_price):
+          """Products of a category up to a price, best rating first."""
+          return db.products.find({"category": category, "price": {"$lte": max_price}}).sort("rating", -1)
+
+
+      def by_tag(tag):
+          """Products that have this tag."""
+          return db.products.find({"tags": tag})
+
+
+      def suggest(category):
+          """Only two fields, for a small chart."""
+          return db.products.find({"category": category}, {"_id": 0, "category": 1, "rating": 1})
+
+
+      def login(email):
+          """The user with this email."""
+          return db.users.find({"email": email})
+    db.py: |
+      """Connects to MongoDB. Keep this file as it is: the tests use get_db() too.
+
+      MONGODB_URI is set for you here. On your own computer it's usually mongodb://localhost:27017.
+      """
+      import os
+
+      from pymongo import MongoClient
+
+      _client = MongoClient(os.environ["MONGODB_URI"])
+
+
+      def get_db():
+          return _client.slow_shop
+  criteria:
+    - id: orders
+      title: "Orders: newest first, and a small index for open ones"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Compound and partial
+      points: 25
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import shop, speed
+        def orders():
+            start = datetime(2026, 1, 1)
+            get_db().orders.insert_many([{"user": f"u{i % 10}", "status": "open" if i % 100 == 0 else "paid", "created_at": start + timedelta(minutes=(i * 7919) % 3001), "total": i} for i in range(3000)])
+        def products():
+            get_db().products.insert_many([{"category": f"c{i % 20}", "price": (i * 37) % 101, "rating": (i * 13) % 51 / 10, "tags": [f"t{i % 50}", "all"], "text": "long"} for i in range(2000)])
+        def walk(stage):
+            yield stage["stage"]
+            for s in [stage.get("inputStage"), *stage.get("inputStages", [])]:
+                if s: yield from walk(s)
+        def stats(cursor):
+            plan = cursor.explain()
+            w = plan["queryPlanner"]["winningPlan"]; x = plan["executionStats"]
+            return {"found": x["nReturned"], "read": x["totalDocsExamined"], "keys": x["totalKeysExamined"], "bad": sorted({"SORT", "COLLSCAN"} & set(walk(w.get("queryPlan", w))))}
+        def test_my_orders():
+            orders(); speed.build()
+            s = stats(shop.my_orders("u3"))
+            assert (s["found"], s["read"], s["keys"]) == (20, 20, 20) and not s["bad"], s
+        def test_open():
+            orders(); speed.build()
+            s = stats(shop.open_orders())
+            assert s["found"] == s["read"] == 30 and not s["bad"], s
+            partial = [i for i in get_db().orders.index_information().values() if "partialFilterExpression" in i]
+            assert partial, "an index that contains only open orders"
+            sizes = {i["name"]: i for i in get_db().orders.list_indexes()}
+            assert len(sizes) <= 3, f"at most 2 besides _id: {list(sizes)}"
+    - id: products
+      title: "Products: category page, tags and a covered chart with two indexes"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: ESR and covered
+      points: 25
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import shop, speed
+        def orders():
+            start = datetime(2026, 1, 1)
+            get_db().orders.insert_many([{"user": f"u{i % 10}", "status": "open" if i % 100 == 0 else "paid", "created_at": start + timedelta(minutes=(i * 7919) % 3001), "total": i} for i in range(3000)])
+        def products():
+            get_db().products.insert_many([{"category": f"c{i % 20}", "price": (i * 37) % 101, "rating": (i * 13) % 51 / 10, "tags": [f"t{i % 50}", "all"], "text": "long"} for i in range(2000)])
+        def walk(stage):
+            yield stage["stage"]
+            for s in [stage.get("inputStage"), *stage.get("inputStages", [])]:
+                if s: yield from walk(s)
+        def stats(cursor):
+            plan = cursor.explain()
+            w = plan["queryPlanner"]["winningPlan"]; x = plan["executionStats"]
+            return {"found": x["nReturned"], "read": x["totalDocsExamined"], "keys": x["totalKeysExamined"], "bad": sorted({"SORT", "COLLSCAN"} & set(walk(w.get("queryPlan", w))))}
+        def test_products():
+            products(); speed.build(); speed.build()
+            s = stats(shop.category_page("c4", 50))
+            assert s["found"] > 20 and s["read"] == s["found"] and not s["bad"], s
+            assert stats(shop.by_tag("t7"))["read"] == stats(shop.by_tag("t7"))["found"] == 40
+            s = stats(shop.suggest("c4"))
+            assert s["found"] == 100 and s["read"] == 0, f"suggest should be answered from the index: {s}"
+            names = [i["name"] for i in get_db().products.list_indexes()]
+            assert len(names) <= 3, f"at most 2 besides _id: {names}"
+    - id: users
+      title: "Unique emails, and sessions that expire"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Rules
+      points: 15
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import shop, speed
+        def orders():
+            start = datetime(2026, 1, 1)
+            get_db().orders.insert_many([{"user": f"u{i % 10}", "status": "open" if i % 100 == 0 else "paid", "created_at": start + timedelta(minutes=(i * 7919) % 3001), "total": i} for i in range(3000)])
+        def products():
+            get_db().products.insert_many([{"category": f"c{i % 20}", "price": (i * 37) % 101, "rating": (i * 13) % 51 / 10, "tags": [f"t{i % 50}", "all"], "text": "long"} for i in range(2000)])
+        def walk(stage):
+            yield stage["stage"]
+            for s in [stage.get("inputStage"), *stage.get("inputStages", [])]:
+                if s: yield from walk(s)
+        def stats(cursor):
+            plan = cursor.explain()
+            w = plan["queryPlanner"]["winningPlan"]; x = plan["executionStats"]
+            return {"found": x["nReturned"], "read": x["totalDocsExamined"], "keys": x["totalKeysExamined"], "bad": sorted({"SORT", "COLLSCAN"} & set(walk(w.get("queryPlan", w))))}
+        import time
+        from pymongo.errors import DuplicateKeyError
+        def test_emails():
+            speed.build()
+            users = get_db().users
+            users.insert_many([{"_id": 1}, {"_id": 2}, {"_id": 3, "email": "a@example.com"}, {"_id": 4, "email": "b@example.com"}])
+            with pytest.raises(DuplicateKeyError):
+                users.insert_one({"email": "a@example.com"})
+        def test_sessions():
+            speed.build()
+            now = datetime.now(timezone.utc)
+            get_db().sessions.insert_many([{"_id": "old", "expires_at": now - timedelta(seconds=5)}, {"_id": "new", "expires_at": now + timedelta(minutes=5)}])
+            for _ in range(80):
+                if get_db().sessions.count_documents({}) == 1: break
+                time.sleep(0.1)
+            assert [s["_id"] for s in get_db().sessions.find()] == ["new"]
+    - id: report
+      title: "report() reads a plan"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Explain
+      points: 20
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import shop, speed
+        def orders():
+            start = datetime(2026, 1, 1)
+            get_db().orders.insert_many([{"user": f"u{i % 10}", "status": "open" if i % 100 == 0 else "paid", "created_at": start + timedelta(minutes=(i * 7919) % 3001), "total": i} for i in range(3000)])
+        def products():
+            get_db().products.insert_many([{"category": f"c{i % 20}", "price": (i * 37) % 101, "rating": (i * 13) % 51 / 10, "tags": [f"t{i % 50}", "all"], "text": "long"} for i in range(2000)])
+        def walk(stage):
+            yield stage["stage"]
+            for s in [stage.get("inputStage"), *stage.get("inputStages", [])]:
+                if s: yield from walk(s)
+        def stats(cursor):
+            plan = cursor.explain()
+            w = plan["queryPlanner"]["winningPlan"]; x = plan["executionStats"]
+            return {"found": x["nReturned"], "read": x["totalDocsExamined"], "keys": x["totalKeysExamined"], "bad": sorted({"SORT", "COLLSCAN"} & set(walk(w.get("queryPlan", w))))}
+        def test_report():
+            orders()
+            assert speed.report(shop.my_orders("u3")) == {"scan": True, "sorted_in_memory": True, "found": 20, "read": 3000}
+            get_db().orders.create_index("user")
+            assert speed.report(shop.my_orders("u3")) == {"scan": False, "sorted_in_memory": True, "found": 20, "read": 300}
+            assert speed.report(get_db().orders.find({"user": "u3"})) == {"scan": False, "sorted_in_memory": False, "found": 300, "read": 300}
+        def test_branches():
+            db = get_db()
+            db.t.insert_many([{"a": i, "b": i} for i in range(50)])
+            db.t.create_index("a"); db.t.create_index("b")
+            got = speed.report(db.t.find({"$or": [{"a": 1}, {"b": 2}]}))
+            assert got == {"scan": False, "sorted_in_memory": False, "found": 2, "read": 2}
+            got = speed.report(db.t.find({"$or": [{"a": 1}, {"b": 2}]}).sort("c", 1))
+            assert got["sorted_in_memory"] is True
+    - id: useless
+      title: "useless() finds indexes nobody uses"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Statistics
+      points: 15
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import shop, speed
+        def orders():
+            start = datetime(2026, 1, 1)
+            get_db().orders.insert_many([{"user": f"u{i % 10}", "status": "open" if i % 100 == 0 else "paid", "created_at": start + timedelta(minutes=(i * 7919) % 3001), "total": i} for i in range(3000)])
+        def products():
+            get_db().products.insert_many([{"category": f"c{i % 20}", "price": (i * 37) % 101, "rating": (i * 13) % 51 / 10, "tags": [f"t{i % 50}", "all"], "text": "long"} for i in range(2000)])
+        def walk(stage):
+            yield stage["stage"]
+            for s in [stage.get("inputStage"), *stage.get("inputStages", [])]:
+                if s: yield from walk(s)
+        def stats(cursor):
+            plan = cursor.explain()
+            w = plan["queryPlanner"]["winningPlan"]; x = plan["executionStats"]
+            return {"found": x["nReturned"], "read": x["totalDocsExamined"], "keys": x["totalKeysExamined"], "bad": sorted({"SORT", "COLLSCAN"} & set(walk(w.get("queryPlan", w))))}
+        def test_useless():
+            t = get_db().things
+            t.insert_many([{"a": i, "b": i, "c": i} for i in range(20)])
+            for f in "cba": t.create_index(f)
+            assert speed.useless("things") == ["a_1", "b_1", "c_1"]
+            list(t.find({"b": 3}))
+            assert speed.useless("things") == ["a_1", "c_1"]

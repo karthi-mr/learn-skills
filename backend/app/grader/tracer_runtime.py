@@ -47,6 +47,9 @@ def short(s):
     return s if len(s) <= MAX_TEXT else s[: MAX_TEXT - 1] + "…"
 
 
+# Library objects whose insides would only be noise: PyMongo's client, database, collection… BSON values show as text.
+OPAQUE = {"pymongo", "bson", "gridfs"}
+BSON = {"ObjectId", "Decimal128", "Int64", "Regex", "Timestamp"}
 PRIMITIVE = (int, float, complex, bool, type(None))
 
 
@@ -68,6 +71,8 @@ def encode(value, heap, seen_order):
         return {"p": f"class {value.__name__}", "f": 1}
     if is_a(value, types.ModuleType):
         return {"p": f"module {value.__name__}", "f": 1}
+    if type(value).__module__.partition(".")[0] in OPAQUE:
+        return {"p": short(repr_safe(value)) if type(value).__name__ in BSON else type(value).__name__}
     if id(value) not in numbers:
         numbers[id(value)] = len(numbers) + 1
         keep.append(value)

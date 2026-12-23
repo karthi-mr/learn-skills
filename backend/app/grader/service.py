@@ -18,6 +18,7 @@ tsc     – strict TypeScript type-check of the submission (`files:` optional li
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -29,6 +30,7 @@ import sys
 import tempfile
 import threading
 import zipfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -145,6 +147,44 @@ def _sandboxed(cmd: list[str], timeout: float, uid: int | None = None) -> list[s
         f"--data={settings.sandbox_max_memory_bytes}", "--core=0", "--",
         "timeout", "--kill-after=2", str(int(timeout)), *cmd,
     ]
+
+
+# Code that uses MongoDB gets a private server for its run (mongo_run.py starts it, inside the sandbox). At most a few
+# run at once: each takes about 200 MB.
+MONGO_RUN = (Path(__file__).parent / "mongo_run.py").read_text(encoding="utf-8")
+MONGO_EXTRA_SECONDS = 20                                 # added to a run's time limit: starting takes under 1 s, longer when busy
+USES_MONGO = re.compile(r"\bMONGODB_URI\b|^\s*(?:from|import)\s+(?:pymongo|beanie|gridfs)\b", re.M)
+_mongo_slots = threading.BoundedSemaphore(4)
+
+
+def uses_mongo(*sources: str) -> bool:
+    return any(USES_MONGO.search(s) for s in sources)
+
+
+def project_uses_mongo(root: Path) -> bool:
+    return any(uses_mongo(p.read_text(encoding="utf-8", errors="replace")) for p in root.rglob("*.py")
+               if p.is_file() and not any(part in IGNORED_DIRS for part in p.parts))
+
+
+def with_mongo(tmp: Path, cmd: list[str]) -> list[str]:
+    """`cmd` with a MongoDB server of its own, whose address it finds in MONGODB_URI."""
+    script = tmp / ".mongo_run.py"
+    if not script.exists():
+        script.write_text(MONGO_RUN, encoding="utf-8")
+    return [sys.executable, "-I", str(script), *cmd]
+
+
+@contextlib.contextmanager
+def mongo_slot(needed: bool = True) -> Iterator[None]:
+    if not needed:
+        yield
+        return
+    if not _mongo_slots.acquire(timeout=30):
+        raise SubmissionError("The server is busy running other learners' code — try again in a moment.")
+    try:
+        yield
+    finally:
+        _mongo_slots.release()
 
 
 SANDBOX_BROKEN: str | None = None  # set by sandbox_self_check() when isolation can't be guaranteed
@@ -565,9 +605,12 @@ def _sealed_pytest(tmp: Path, cwd: Path, root: Path, args: list[str], timeout: f
     script, out = tmp / ".sf_pytest.py", tmp / f".sf_{secrets.token_hex(8)}.json"
     script.write_text(SEALED_PYTEST.replace("#STRICT_HELPER#", strict_eq.HELPER), encoding="utf-8")
     nonce = secrets.token_hex(16)
-    proc = _run([sys.executable, "-I", str(script), str(out), str(root), str(hidden or ""), "-q", "--no-header",
-                 "-p", "no:cacheprovider", *args],
-                cwd=cwd, env={**_sandbox_env(tmp), "PYTHONPATH": str(root)}, input=nonce + "\n", timeout=timeout)
+    cmd = [sys.executable, "-I", str(script), str(out), str(root), str(hidden or ""), "-q", "--no-header",
+           "-p", "no:cacheprovider", *args]
+    mongo = project_uses_mongo(root)
+    with mongo_slot(mongo):
+        proc = _run(with_mongo(tmp, cmd) if mongo else cmd, cwd=cwd, env={**_sandbox_env(tmp), "PYTHONPATH": str(root)},
+                    input=nonce + "\n", timeout=timeout + (MONGO_EXTRA_SECONDS if mongo else 0))
     try:
         sealed = json.loads(out.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -1282,13 +1325,19 @@ def run_python(code: str, stdin: str = "", files: list[dict[str, str]] | None = 
         extra = write_project_files(tmp, files)
         # -I also leaves the script's folder off sys.path; with extra files `import utils` must find utils.py there
         flags = ["-E", "-s"] if extra else ["-I"]
+        cmd = [sys.executable, *flags, "main.py"]
+        mongo = uses_mongo(code, *(f["content"] for f in files or []))
         started = _time.perf_counter()
         try:
-            proc = _run([sys.executable, *flags, "main.py"], cwd=tmp, env=_sandbox_env(tmp), input=stdin, timeout=10)
+            with mongo_slot(mongo):
+                proc = _run(with_mongo(tmp, cmd) if mongo else cmd, cwd=tmp, env=_sandbox_env(tmp), input=stdin,
+                            timeout=10 + (MONGO_EXTRA_SECONDS if mongo else 0))
             out, err, code_ = proc.stdout, proc.stderr, proc.returncode
         except subprocess.TimeoutExpired as exc:
             out = (exc.stdout or b"").decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-            err, code_ = "⏱️ Stopped after 10 seconds (infinite loop?)", -1
+            err, code_ = f"⏱️ Stopped after {30 if mongo else 10} seconds (infinite loop?)", -1
+        if mongo and code_ and "MONGODB_URI" not in code and not extra:
+            err += '\nHere, MongoDB\'s address is in os.environ["MONGODB_URI"]: MongoClient(os.environ["MONGODB_URI"])'
         for prefix in sorted({str(tmp.resolve()), str(tmp)}, key=len, reverse=True):   # File "main.py", not the sandbox path
             err = err.replace(prefix + "/", "")
         return {
@@ -1325,11 +1374,14 @@ def trace_python(code: str, stdin: str = "", files: list[dict[str, str]] | None 
         env["MPLBACKEND"] = "Agg"                         # plots don't open windows
         marker = "\x1e" + secrets.token_hex(12) + "\x1f"
         try:
-            proc = _run([sys.executable, "-I", ".tracer.py", marker, str(TRACE_MAX_STEPS)], cwd=tmp, env=env,
-                        input=stdin, timeout=10)
+            cmd = [sys.executable, "-I", ".tracer.py", marker, str(TRACE_MAX_STEPS)]
+            mongo = uses_mongo(code, setup, *(f["content"] for f in files or []))
+            with mongo_slot(mongo):
+                proc = _run(with_mongo(tmp, cmd) if mongo else cmd, cwd=tmp, env=env, input=stdin,
+                            timeout=10 + (MONGO_EXTRA_SECONDS if mongo else 0))
             text, err = proc.stdout, proc.stderr
         except subprocess.TimeoutExpired:
-            return {"steps": [], "stdout": "", "error": "⏱️ Stopped after 10 seconds (infinite loop?)", "stopped": None, "entry": "main.py"}
+            return {"steps": [], "stdout": "", "error": "⏱️ Stopped: the program took too long (infinite loop?)", "stopped": None, "entry": "main.py"}
         return _trace_result(text, err, marker, "main.py")
     finally:
         _cleanup(tmp)

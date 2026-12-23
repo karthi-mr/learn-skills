@@ -49,7 +49,7 @@ COURSE_TIER = {
     "sql-postgres": "short", "docker-kubernetes": "short", "aws-cloud": "short", "ai-llm-engineering": "short",
     "numpy-pandas": "short", "matplotlib-seaborn": "short", "networking-security": "short", "spreadsheets": "short",
     "python": "standard", "javascript": "standard", "html-css": "standard", "linux": "standard",
-    "git-cicd": "standard", "fastapi": "standard", "flask": "standard", "interview-prep": "standard", "redis": "standard", "celery": "standard", "django": "standard", "math-ai-dsa": "standard",
+    "git-cicd": "standard", "fastapi": "standard", "flask": "standard", "interview-prep": "standard", "redis": "standard", "mongodb": "standard", "celery": "standard", "django": "standard", "math-ai-dsa": "standard",
     "machine-learning": "standard", "statistics": "standard",
     "dsa": "large", "react": "large", "system-design": "large", "typescript": "large",
 }

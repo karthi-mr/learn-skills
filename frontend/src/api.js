@@ -233,6 +233,8 @@ export const api = {
   traceRedis: (code) => request('/playground/redis/trace', { method: 'POST', body: { code } }),
   runTypeScript: (code, stdin = '', files = []) => request('/playground/typescript', { method: 'POST', body: { code, stdin, files } }),
   runJavaScript: (code, stdin = '', html = null, files = []) => request('/playground/javascript', { method: 'POST', body: { code, stdin, files, ...(html == null ? {} : { html }) } }),
+  runMongo: (code) => request('/playground/mongodb', { method: 'POST', body: { code } }),
+  traceMongo: (code) => request('/playground/mongodb/trace', { method: 'POST', body: { code } }),
   runRedis: (code) => request('/playground/redis', { method: 'POST', body: { code } }),
   runShell: (code, stdin = '', practice = false, files = []) => request('/playground/shell', { method: 'POST', body: { code, stdin, practice, files } }),
   explainStatus: () => request('/playground/explain'),

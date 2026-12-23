@@ -1,0 +1,859 @@
+slug: reliability-scale
+title: "Reliability & Scale"
+subtitle: "Copies on several servers, transactions, live changes and data on many machines"
+icon: shield
+color: "#6366f1"
+description: >
+  Servers fail, networks break, and programs stop halfway. This module shows how MongoDB keeps your data safe with
+  copies, how sure you want to be when writing, how several changes become one, and what happens when one server
+  is no longer enough.
+outcomes:
+  - "Explain primary, secondaries and what happens when a server fails"
+  - "Choose write and read concerns on purpose"
+  - "Write transactions and retries that stay correct"
+  - "React to changes as they happen, and choose a shard key"
+
+sections:
+  - slug: replica-sets
+    title: "Replica Sets"
+    summary: "Three servers with the same data, and one of them in charge."
+    minutes: 9
+    content: |
+      # Replica Sets
+
+      A real MongoDB runs as a **replica set**: usually three servers with the same data.
+
+      - One is the **primary**. All writes go there.
+      - The **secondaries** copy each change from its log, the *oplog*, usually within milliseconds.
+      - If the primary fails, the others **elect** a new one, typically within about ten seconds.
+
+      Your program connects to all of them, and finds the primary by itself:
+
+      ```python
+      client = MongoClient("mongodb://db1,db2,db3/?replicaSet=rs0")
+      ```
+
+      This course's server is a replica set too, with a single member. That's enough for transactions and change streams, but of course it doesn't protect
+      against a failure:
+
+      ```mongo-run
+      use admin
+      const status = db.adminCommand({ replSetGetStatus: 1 })
+      status.members.map(m => m.stateStr)
+
+      use shop
+      db.items.insertOne({ _id: "pen", stock: 5 })
+      db.items.updateOne({ _id: "pen" }, { $inc: { stock: -1 } })
+      db.getSiblingDB("local").oplog.rs.find({ ns: "shop.items" }, { _id: 0, op: 1, o: 1 })
+      ```
+
+      Look at the oplog: it doesn't say "minus 1", but the **result** of the change. So a secondary can apply it twice without harm.
+
+      ## Why three?
+
+      To elect a primary, **more than half** of the members must see each other. With three, one may fail. With two, losing one means that nobody has a
+      majority, and nothing can be written. Four are no better than three; five survive two failures.
+
+      ## What your program notices
+
+      During an election there's no primary for a few seconds. The driver waits and **tries a write again, once**, by itself (*retryable writes*, on by
+      default). After 30 seconds without a server it raises `ServerSelectionTimeoutError`.
+
+      ```check
+      Q: Someone deletes a collection by mistake. Do the two secondaries save you?
+      - Yes, they still have it
+      * No, they copy the deletion too
+      - Yes, for a day
+      - Only with three servers
+      > Copies protect against broken machines, not against mistakes. For that you need backups.
+      ```
+    quiz:
+      - q: "What's a replica set?"
+        options: ["Several servers with the same data", "Several collections in one database", "A set of backups", "Data split over servers"]
+        answer: 0
+        explain: "Splitting is called sharding."
+      - q: "Which server accepts writes?"
+        options: ["The primary", "Every one", "The oldest secondary", "The nearest"]
+        answer: 0
+        explain: "The others copy from it."
+      - q: "What happens when the primary fails?"
+        options: ["The others elect a new one", "All data is lost", "You must restart the program", "Writes go to a file"]
+        answer: 0
+        explain: "It takes some seconds."
+      - q: "Why are three members better than two?"
+        options: ["A majority remains if one fails", "Two can't copy", "Three are three times as fast at writing", "Two is not allowed"]
+        answer: 0
+        explain: "With one of two left, there's no majority."
+      - q: "How many failures do five members survive?"
+        options: ["Two", "One", "Four", "None"]
+        answer: 0
+        explain: "Three of five are still a majority."
+      - q: "What's the oplog?"
+        options: ["The log of changes that secondaries copy", "A list of slow queries", "The error log", "A login history"]
+        answer: 0
+        explain: "It holds the results of changes."
+      - q: "Does a replica set replace backups?"
+        options: ["No, mistakes are copied too", "Yes", "Yes, with five members", "Only at night"]
+        answer: 0
+        explain: "A deletion reaches every copy."
+      - q: "What does the driver do when a write fails because of an election?"
+        options: ["It tries again once", "It gives up at once", "It writes to a secondary", "It deletes the data"]
+        answer: 0
+        explain: "That's called retryable writes."
+      - q: "Why can an oplog entry be applied twice without harm?"
+        options: ["It holds the result, not the calculation", "It's never applied twice", "It's encrypted", "It's sorted"]
+        answer: 0
+        explain: "\"Stock is 4\" twice is still 4."
+      - q: "Which servers do you name in the connection string?"
+        options: ["Several members and the set's name", "Only the primary", "Only secondaries", "None"]
+        answer: 0
+        explain: "The primary can change at any time."
+
+  - slug: concerns
+    title: "How Sure Do You Want to Be?"
+    summary: "Write concern, read concern and read preference."
+    minutes: 11
+    content: |
+      # How Sure Do You Want to Be?
+
+      You've written something. On how many servers must it be before MongoDB says "done"? That's the **write concern**:
+
+      | `w` | "Done" means | If the primary dies right after |
+      |---|---|---|
+      | `"majority"` (default) | more than half have it | it's safe |
+      | `1` | the primary has it | it may be lost |
+      | `0` | nothing: not even asked | you won't know |
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+      from pymongo import WriteConcern
+
+      safe = db.get_collection("orders", write_concern=WriteConcern(w="majority", wtimeout=5000))
+      fast = db.get_collection("clicks", write_concern=WriteConcern(w=1))
+
+      print(safe.insert_one({"total": 40}).acknowledged)
+      print(fast.insert_many([{"n": n} for n in range(3)]).acknowledged)
+      ```
+
+      `wtimeout` limits the waiting. If the time runs out you get an error, but the write **isn't undone**: it may still reach the others.
+
+      ## Reading from copies
+
+      By default, you read from the primary and always see your latest write. With a **read preference** you can use the secondaries too:
+
+      ```python
+      reports = client.get_database("shop", read_preference=ReadPreference.SECONDARY_PREFERRED)
+      ```
+
+      They may lag behind a little. Good for reports, bad for "your order has been saved" right after saving.
+
+      ```check
+      Q: A user changes their name. The next page reads from a secondary and shows the old one. What happened?
+      - The write was lost
+      * The secondary hadn't copied it yet
+      - The index was missing
+      - The name was too long
+      > Read your own changes from the primary, or use a session with causal consistency.
+      ```
+
+      ## Read concern
+
+      The **read concern** says how certain the data you read must be:
+
+      - `"local"` (default): the newest that this server has. After a failure it could be rolled back.
+      - `"majority"`: only what's safe on more than half.
+      - `"snapshot"`: everything as of one moment, in transactions.
+
+      ```tip
+      For most apps the defaults are right: `w: "majority"` and reading from the primary. Change them for one collection with a reason, not for everything because it sounds faster.
+      ```
+
+      ```mongo-run
+      use bank
+      db.accounts.insertOne({ _id: "asha", cents: 5000 }, { writeConcern: { w: "majority", j: true } })
+      db.accounts.find({ _id: "asha" }).readConcern("majority")
+      ```
+
+      `j: true` also waits until the change is in the **journal** on the disk. With `"majority"` that's normally the case anyway.
+    quiz:
+      - q: "What does `w: \"majority\"` wait for?"
+        options: ["More than half of the servers have the write", "All servers have it", "The primary has it", "Nothing"]
+        answer: 0
+        explain: "Then it survives a failure of the primary."
+      - q: "What can happen with `w: 1`?"
+        options: ["The write may be lost if the primary fails right after", "Nothing is written", "It's written twice", "It's slower than majority"]
+        answer: 0
+        explain: "The others may not have copied it yet."
+      - q: "For which data is `w: 1` acceptable?"
+        options: ["Click counts", "Payments", "Orders", "Passwords"]
+        answer: 0
+        explain: "Losing a few doesn't matter there."
+      - q: "`wtimeout` runs out. What about the write?"
+        options: ["It may still happen, it isn't undone", "It's undone", "It's done twice", "It goes into a file"]
+        answer: 0
+        explain: "You only know that you don't know."
+      - q: "What's the risk of reading from a secondary?"
+        options: ["The data may be a little old", "It can be damaged", "It's slower", "You can't filter"]
+        answer: 0
+        explain: "It copies with a small delay."
+      - q: "What are secondaries good for when reading?"
+        options: ["Reports that don't need the latest second", "Showing what was just saved", "Writing", "Logins"]
+        answer: 0
+        explain: "They take load off the primary."
+      - q: "What does read concern `\"majority\"` promise?"
+        options: ["What you read won't be rolled back", "The fastest answer", "The newest data of this server", "All documents"]
+        answer: 0
+        explain: "It's on more than half of the servers."
+      - q: "What's the default write concern?"
+        options: ["`\"majority\"`", "`0`", "`1`", "`\"all\"`"]
+        answer: 0
+        explain: "Safe by default, in current versions."
+      - q: "What does `j: true` wait for?"
+        options: ["The journal on the disk", "JavaScript", "A join", "January"]
+        answer: 0
+        explain: "So it survives a power cut."
+      - q: "Should you set `w: 0` for more speed?"
+        options: ["Almost never, errors go unnoticed", "Always", "For payments", "For unique indexes"]
+        answer: 0
+        explain: "Not even a duplicate key would be reported."
+
+  - slug: transactions
+    title: "Transactions and Retries"
+    summary: "Several documents, all or nothing."
+    minutes: 13
+    content: |
+      # Transactions and Retries
+
+      Changing *one* document is always atomic. For **several**, you need a transaction: money leaves one account and arrives in another, or neither happens.
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+      client = db.client
+
+      class NotEnough(Exception):
+          pass
+
+      def transfer(source, target, cents):
+          def work(session):
+              paid = db.accounts.update_one(
+                  {"_id": source, "cents": {"$gte": cents}}, {"$inc": {"cents": -cents}}, session=session)
+              if paid.matched_count == 0:
+                  raise NotEnough(source)
+              db.accounts.update_one({"_id": target}, {"$inc": {"cents": cents}}, session=session)
+              db.log.insert_one({"from": source, "to": target, "cents": cents}, session=session)
+
+          with client.start_session() as session:
+              session.with_transaction(work)
+
+      db.accounts.insert_many([{"_id": "asha", "cents": 100}, {"_id": "ben", "cents": 0}])
+      transfer("asha", "ben", 70)
+      try:
+          transfer("asha", "ben", 70)
+      except NotEnough:
+          print("refused")
+      print(list(db.accounts.find()), db.log.count_documents({}))
+      ```
+
+      - An exception inside `work` undoes everything.
+      - **Every call needs `session=session`.** Without it, the call runs *outside* and stays, even if the rest is undone.
+
+      ```spot-bug
+      def work(session):
+          db.accounts.update_one({"_id": "asha"}, {"$inc": {"cents": -70}}, session=session)
+          db.accounts.update_one({"_id": "ben"}, {"$inc": {"cents": 70}})
+          db.log.insert_one({"cents": 70}, session=session)
+      --- bug 3
+      --- explain
+      `session=session` is missing. Ben's money is booked outside the transaction and stays, even if the rest is undone.
+      ```
+
+      ## `work` may run several times
+
+      If two transactions change the same document, one gets a *write conflict*. `with_transaction` then simply starts `work` again. So `work` mustn't do
+      anything that can't be repeated, such as sending an email or changing a Python list. Do that **afterwards**.
+
+      ## Retries from outside
+
+      The network breaks after the transfer, and the app never sees the "done". Was it booked? If the app just sends it again, it may be booked twice. The
+      solution is a **key that the caller chooses**, stored in the same transaction:
+
+      ```python
+      db.transfers.insert_one({"_id": request_id, …}, session=session)   # DuplicateKeyError: it was done before
+      ```
+
+      ## Do you need one at all?
+
+      A transaction is slower and blocks others. Ask first whether the data could live in **one document** (module 4). An order with its lines embedded needs no
+      transaction. Keep transactions short: after 60 seconds MongoDB cancels them.
+
+      ```check
+      Q: `work` sends a confirmation email, and there's a write conflict. What can happen?
+      - Nothing, emails are undone too
+      * The customer gets the email twice
+      - The email is delayed
+      - The transaction becomes faster
+      > `work` is run again. Send it after `with_transaction` has returned.
+      ```
+    quiz:
+      - q: "When do you need a transaction?"
+        options: ["When several documents must change together or not at all", "For every update", "For reading one document", "To create an index"]
+        answer: 0
+        explain: "One document is atomic by itself."
+      - q: "What does `session=session` do in each call?"
+        options: ["It makes the call part of the transaction", "It speeds up the call", "It logs the user in", "Nothing"]
+        answer: 0
+        explain: "Without it, the call is on its own."
+      - q: "An exception is raised inside `work`. What happens?"
+        options: ["All changes are undone", "The first change stays", "The server stops", "It's ignored"]
+        answer: 0
+        explain: "And the exception reaches you."
+      - q: "Why may `work` run more than once?"
+        options: ["After a conflict with another transaction it's started again", "To be sure", "Python calls it twice", "It never does"]
+        answer: 0
+        explain: "`with_transaction` takes care of it."
+      - q: "What doesn't belong into `work`?"
+        options: ["Sending emails", "Updates", "Inserts with a session", "Checks"]
+        answer: 0
+        explain: "It can't be undone, and may happen twice."
+      - q: "The app didn't get an answer and sends the transfer again. How do you prevent a double booking?"
+        options: ["With a key from the caller, stored in the same transaction", "By waiting", "With `w: 0`", "With a longer timeout"]
+        answer: 0
+        explain: "The second insert with the same key is refused."
+      - q: "What often makes a transaction unnecessary?"
+        options: ["Putting the data into one document", "More indexes", "A faster server", "Text search"]
+        answer: 0
+        explain: "Such as an order with its lines."
+      - q: "How long may a transaction run by default?"
+        options: ["60 seconds", "5 minutes", "1 hour", "No limit"]
+        answer: 0
+        explain: "Keep them much shorter than that."
+      - q: "How is \"enough money\" checked safely?"
+        options: ["In the filter of the update", "With `find_one` before the transaction", "In the browser", "After the transfer"]
+        answer: 0
+        explain: "`{\"cents\": {\"$gte\": cents}}`"
+      - q: "What do transactions need?"
+        options: ["A replica set", "Three collections", "A text index", "Atlas"]
+        answer: 0
+        explain: "A single server can be a set of one."
+
+  - slug: change-streams
+    title: "Watching Changes"
+    summary: "Be told when something changes, instead of asking all the time."
+    minutes: 10
+    content: |
+      # Watching Changes
+
+      A dashboard should show new orders at once. Asking every second is wasteful. With a **change stream**, the database tells you:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      with db.orders.watch(max_await_time_ms=200) as stream:
+          db.orders.insert_one({"_id": 1, "total": 40})
+          db.orders.update_one({"_id": 1}, {"$set": {"paid": True}})
+          db.orders.delete_one({"_id": 1})
+
+          for _ in range(3):
+              change = stream.next()
+              print(change["operationType"], change["documentKey"], change.get("updateDescription", {}).get("updatedFields"))
+      ```
+
+      Every change comes as a document:
+
+      | Field | Content |
+      |---|---|
+      | `operationType` | `insert`, `update`, `replace`, `delete` |
+      | `documentKey` | the `_id` |
+      | `fullDocument` | the document, with an insert |
+      | `updateDescription` | the changed fields, with an update |
+
+      With `full_document="updateLookup"` you also get the whole document with updates.
+
+      ## Only what interests you
+
+      `watch` takes a pipeline:
+
+      ```python
+      pipeline = [{"$match": {"operationType": "insert", "fullDocument.total": {"$gte": 1000}}}]
+      with db.orders.watch(pipeline) as stream:
+          for change in stream:            # waits for the next one, forever
+              notify(change["fullDocument"])
+      ```
+
+      ## Going on after a break
+
+      Your program restarts. What did it miss? Each change has a **resume token** in `_id`. Store it, and continue there:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      with db.orders.watch() as stream:
+          db.orders.insert_one({"_id": 1})
+          token = stream.next()["_id"]
+
+      db.orders.insert_one({"_id": 2})          # nobody is watching now
+
+      with db.orders.watch(resume_after=token) as stream:
+          print("missed:", stream.next()["documentKey"])
+      ```
+
+      The past comes from the oplog, which isn't endless. If your program is away for too long, the token is too old, and you have to read everything afresh.
+
+      ```warning
+      Store the token **after** the work is done. If the program dies in between, a change is handled twice, but never lost. So the handling must be safe to repeat.
+      ```
+
+      Good uses: live pages, keeping a search index or cache up to date, notifying other services. If every task must be done by exactly one of several
+      workers, a queue such as Celery is the better choice: **every** watcher gets every change.
+
+      ```check
+      Q: Three copies of your program watch the same collection. An order comes in. Who sees it?
+      - One of them
+      * All three
+      - The first one
+      - None
+      > A change stream isn't a queue.
+      ```
+    quiz:
+      - q: "What does a change stream do?"
+        options: ["It tells your program about changes", "It undoes changes", "It copies the collection", "It stops changes"]
+        answer: 0
+        explain: "No more asking every second."
+      - q: "Which field says what happened?"
+        options: ["`operationType`", "`documentKey`", "`status`", "`event`"]
+        answer: 0
+        explain: "insert, update, replace or delete."
+      - q: "What's in `updateDescription`?"
+        options: ["The fields that changed", "A text by the user", "The old document", "The time"]
+        answer: 0
+        explain: "Under `updatedFields` and `removedFields`."
+      - q: "How do you get the whole document with updates too?"
+        options: ["`full_document=\"updateLookup\"`", "`fullDocument` always has it", "With `find_all`", "It's impossible"]
+        answer: 0
+        explain: "Otherwise you only get the changed fields."
+      - q: "How do you receive only large orders?"
+        options: ["With a pipeline in `watch`", "With an index", "By deleting small ones", "With `$near`"]
+        answer: 0
+        explain: "The server filters, so less travels."
+      - q: "What's a resume token for?"
+        options: ["Going on at the same place after a break", "Logging in", "Undoing changes", "Counting changes"]
+        answer: 0
+        explain: "It's in the `_id` of the change."
+      - q: "When should you store the token?"
+        options: ["After the change was handled", "Before handling it", "Once a day", "Never"]
+        answer: 0
+        explain: "Then nothing is lost, at worst repeated."
+      - q: "Your program was off for a very long time. What can happen?"
+        options: ["The token is too old to continue", "All changes come twice", "The server waits", "Nothing"]
+        answer: 0
+        explain: "The oplog doesn't reach back forever."
+      - q: "Three programs watch one collection. Who gets a change?"
+        options: ["All three", "Only one", "The fastest", "They take turns"]
+        answer: 0
+        explain: "For sharing out work, use a queue."
+      - q: "What do change streams need?"
+        options: ["A replica set", "A text index", "A TTL index", "Python"]
+        answer: 0
+        explain: "They read from the oplog."
+
+  - slug: sharding
+    title: "Data on Many Servers"
+    summary: "When one machine isn't enough. This lesson is for reading."
+    minutes: 10
+    content: |
+      # Data on Many Servers
+
+      A replica set copies the *same* data. **Sharding** splits it: each **shard** holds a part, and is itself a replica set.
+
+      ```text
+       your program ──> mongos (router) ──> shard A: users a–h
+                             │         └──> shard B: users i–q
+                       config servers  └──> shard C: users r–z
+      ```
+
+      The router `mongos` knows which part is where. For your program, everything looks like one database.
+
+      ## The shard key
+
+      You choose a field that decides where a document goes. It's the most important decision:
+
+      ```js
+      sh.shardCollection("shop.orders", { customer_id: 1, created_at: 1 })
+      sh.shardCollection("shop.events", { user_id: "hashed" })
+      ```
+
+      A good key has three properties:
+
+      1. **Many different values.** With `country`, there are only about 200 pieces, and one of them is huge.
+      2. **Evenly spread writes.** With a rising value such as the date or an ObjectId, all new documents go to the *same* shard: a *hotspot*.
+      3. **It's in your queries.** Then the router asks **one** shard. Without the key, it has to ask all of them (*scatter-gather*).
+
+      A **hashed** key spreads rising values evenly. In return, ranges such as "last week" go to all shards.
+
+      | Key for orders | Verdict |
+      |---|---|
+      | `status` | bad: four values |
+      | `created_at` | bad: all new ones on one shard |
+      | `_id` hashed | writes well spread, but "orders of a customer" asks everyone |
+      | `customer_id, created_at` | good: spread, and a customer's orders are together |
+
+      ## Before you do it
+
+      Sharding means at least two replica sets, config servers and routers, so ten or more machines. Many companies never need it. First:
+
+      1. indexes and data model (modules 4 and 7)
+      2. a bigger server, which today means terabytes of memory
+      3. reports on secondaries
+      4. moving old data to an archive
+
+      Then it's time to think about sharding, usually with hundreds of gigabytes of data that are in constant use, or more writes than one server can take. In
+      Atlas it's a setting; on your own servers it's a project.
+
+      ```check
+      Q: 95 % of the queries of a chat app are "the latest messages of this chat". What's the best shard key?
+      - `sent_at`
+      - `text`
+      * `chat_id, sent_at`
+      - `is_read`
+      > Chats are spread over all shards, and each query asks just one of them.
+      ```
+
+      ```tip
+      A bad key can be changed since MongoDB 5.0 with `reshardCollection`. But the whole collection is rewritten for it. Choosing well is cheaper.
+      ```
+    quiz:
+      - q: "What's the difference between replication and sharding?"
+        options: ["Replication copies the data, sharding splits it", "None", "Sharding copies, replication splits", "Sharding is a backup"]
+        answer: 0
+        explain: "In practice, each shard is a replica set."
+      - q: "What does `mongos` do?"
+        options: ["It sends queries to the right shards", "It stores the data", "It makes backups", "It elects primaries"]
+        answer: 0
+        explain: "Your program only talks to it."
+      - q: "What decides which shard a document goes to?"
+        options: ["The shard key", "Its size", "The time of day", "Chance alone"]
+        answer: 0
+        explain: "You choose it for each collection."
+      - q: "Why is `country` a poor shard key?"
+        options: ["Few values, and some are huge", "Countries change", "It's text", "It's too long"]
+        answer: 0
+        explain: "A single value can't be split any further."
+      - q: "What's a hotspot?"
+        options: ["One shard that gets nearly all writes", "An overheated server room", "A popular query", "A broken index"]
+        answer: 0
+        explain: "A rising key such as the date causes it."
+      - q: "What does a hashed key do?"
+        options: ["It spreads rising values evenly", "It encrypts the data", "It speeds up ranges", "It makes ids shorter"]
+        answer: 0
+        explain: "In return, ranges must ask every shard."
+      - q: "A query doesn't contain the shard key. What does the router do?"
+        options: ["It asks all shards", "It refuses", "It asks the first shard", "It guesses"]
+        answer: 0
+        explain: "That's called scatter-gather."
+      - q: "What should you try before sharding?"
+        options: ["Indexes, the data model and a bigger server", "Nothing", "Deleting users", "Text search"]
+        answer: 0
+        explain: "Sharding brings a lot of work."
+      - q: "Which key fits orders that are mostly shown per customer?"
+        options: ["`customer_id, created_at`", "`status`", "`created_at`", "`total`"]
+        answer: 0
+        explain: "A customer's orders sit together."
+      - q: "Can the shard key be changed later?"
+        options: ["Yes, but the whole collection is rewritten", "No, never", "Yes, at no cost", "Only for empty collections"]
+        answer: 0
+        explain: "`reshardCollection` does it."
+
+project:
+  title: "Money Transfer"
+  summary: "Write the heart of a payment app: transfers that are all or nothing, never booked twice, correct in a crowd, and reported live."
+  deliverable: "Submit `bank.py` from the editor, or upload the folder as a `.zip`. Keep `db.py` as it is."
+  entrypoint: bank.py
+  pass_mark: 70
+  brief: |
+    ## 💸 The mission
+
+    Friends send each other money with an app. The network breaks, people tap twice, and a thousand transfers happen at once. **Not a single cent may be
+    lost or made up.**
+
+    ## The files
+
+    | File | What it's for |
+    |---|---|
+    | `bank.py` | **your code:** the functions below |
+    | `db.py` | given. `get_db()` returns the database. `get_db().client` is the client |
+
+    ## The collections
+
+    ```python
+    # accounts
+    {"_id": "asha", "cents": 5000}
+
+    # transfers: one for every transfer that was booked. The caller's key is the _id
+    {"_id": "req-1", "from": "asha", "to": "ben", "cents": 700, "at": datetime(…)}
+    ```
+
+    ## The functions
+
+    | Function | Behaviour | Points |
+    |---|---|---|
+    | `transfer(key, source, target, cents)` | Moves the money and stores the transfer, **in one transaction**. Returns `True`. If a transfer with this `key` was booked before, nothing happens and it returns `False`. | 40 |
+    | | Raises `ValueError` if `cents` isn't a whole number above 0, or `source` and `target` are the same. Raises `NoAccount` if one of the accounts doesn't exist, and `NotEnough` if there's too little money. After an error, **nothing** has changed, and the same key can be used again. | 20 |
+    | `split(key, source, targets, cents)` | Pays `cents` to **each** of the targets in one transaction: all or none. Books one transfer per target, with the keys `"<key>/1"`, `"<key>/2"` … in the order of the list. The return value and errors are those of `transfer`. | 20 |
+    | `booked_since(token=None, wait_ms=300)` | Returns `(transfers, token)`: the transfers booked since the token, oldest first, and the new token. The first call without a token returns `([], token)`, and starts the watching. Uses a **change stream** on `transfers`. If nothing happened, it returns an empty list and a token that still works. | 20 |
+
+    ## Worked example
+
+    ```python
+    # accounts: asha 5000, ben 0, chen 0
+    _, token = booked_since()
+    transfer("req-1", "asha", "ben", 700)          # True: asha 4300, ben 700
+    transfer("req-1", "asha", "ben", 700)          # False: booked before
+    transfer("req-2", "ben", "chen", 9999)         # NotEnough, and nothing has changed
+    split("lunch", "asha", ["ben", "chen"], 100)   # True: asha 4100, ben 800, chen 100
+    booked, token = booked_since(token)
+    [t["_id"] for t in booked]                     # ["req-1", "lunch/1", "lunch/2"]
+    ```
+
+    ## 💡 Tips
+
+    - `transfer` is `split` with one target and another key. Write one function that does the work for both.
+    - A `DuplicateKeyError` inside a transaction ends it. Catch it **outside** `with_transaction`.
+    - For `booked_since`: `stream.try_next()` returns `None` if nothing comes, and `stream.resume_token` is always up to date.
+
+    ## 🏁 Grading
+
+    Hidden tests also send many transfers at once, and add up all the money afterwards. Pass mark **70**, scored out of 100.
+  starter: |
+    """Money transfers: all or nothing, and never twice. See the brief for the rules."""
+    from datetime import datetime, timezone
+
+    from db import get_db
+
+    db = get_db()
+    client = db.client
+
+
+    class NoAccount(Exception):
+        """One of the accounts doesn't exist."""
+
+
+    class NotEnough(Exception):
+        """There's too little money in the account."""
+
+
+    def transfer(key, source, target, cents):
+        """Move money once. False if this key was booked before."""
+        raise NotImplementedError
+
+
+    def split(key, source, targets, cents):
+        """Pay the same amount to each target: all or none."""
+        raise NotImplementedError
+
+
+    def booked_since(token=None, wait_ms=300):
+        """(new transfers, token), from a change stream."""
+        raise NotImplementedError
+  starter_files:
+    db.py: |
+      """Connects to MongoDB. Keep this file as it is: the tests use get_db() too.
+
+      MONGODB_URI is set for you here. On your own computer it's usually mongodb://localhost:27017.
+      """
+      import os
+
+      from pymongo import MongoClient
+
+      _client = MongoClient(os.environ["MONGODB_URI"])
+
+
+      def get_db():
+          return _client.bank
+  criteria:
+    - id: transfer
+      title: "transfer() moves money exactly once"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Transactions
+      points: 20
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        from pymongo.collection import Collection
+        import bank
+        def accounts(**cents):
+            get_db().accounts.insert_many([{"_id": n, "cents": c} for n, c in cents.items()])
+        def money():
+            return {a["_id"]: a["cents"] for a in get_db().accounts.find()}
+        def test_transfer():
+            accounts(asha=5000, ben=0)
+            assert bank.transfer("r1", "asha", "ben", 700) is True and money() == {"asha": 4300, "ben": 700}
+            assert bank.transfer("r1", "asha", "ben", 700) is False and money() == {"asha": 4300, "ben": 700}
+            assert bank.transfer("r2", "asha", "ben", 4300) is True, "the last cent may be spent"
+            t = get_db().transfers.find_one({"_id": "r1"})
+            assert {k: t[k] for k in ("from", "to", "cents")} == {"from": "asha", "to": "ben", "cents": 700} and isinstance(t["at"], datetime)
+            assert get_db().transfers.count_documents({}) == 2
+        def test_all_or_nothing(monkeypatch):
+            accounts(asha=100, ben=0)
+            real = Collection.insert_one, Collection.insert_many
+            def broken(self, *a, **k): raise RuntimeError("the program stops here")
+            monkeypatch.setattr(Collection, "insert_one", broken); monkeypatch.setattr(Collection, "insert_many", broken)
+            with pytest.raises(RuntimeError): bank.transfer("r1", "asha", "ben", 10)
+            assert money() == {"asha": 100, "ben": 0}, "half a transfer must not stay"
+            monkeypatch.setattr(Collection, "insert_one", real[0]); monkeypatch.setattr(Collection, "insert_many", real[1])
+            updates = []
+            update = Collection.update_one
+            def second_fails(self, *a, **k):
+                updates.append(1)
+                if len(updates) == 2: raise RuntimeError("the program stops here")
+                return update(self, *a, **k)
+            monkeypatch.setattr(Collection, "update_one", second_fails)
+            try: bank.transfer("r1", "asha", "ben", 10)
+            except RuntimeError:
+                assert money() == {"asha": 100, "ben": 0} and get_db().transfers.count_documents({}) == 0, "half a transfer must not stay"
+    - id: crowd
+      title: "Many transfers at once lose no cent"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Transactions
+      points: 20
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        from pymongo.collection import Collection
+        import bank
+        def accounts(**cents):
+            get_db().accounts.insert_many([{"_id": n, "cents": c} for n, c in cents.items()])
+        def money():
+            return {a["_id"]: a["cents"] for a in get_db().accounts.find()}
+        from concurrent.futures import ThreadPoolExecutor
+        def test_crowd():
+            names = ["a", "b", "c", "d"]
+            accounts(**{n: 100 for n in names})
+            def one(i):
+                try: return bank.transfer(f"r{i % 30}", names[i % 4], names[(i + 1 + i % 3) % 4], 30)
+                except bank.NotEnough: return None
+            jobs = [i for i in range(30)] + [i for i in range(30)]
+            with ThreadPoolExecutor(6) as pool: got = list(pool.map(one, jobs))
+            m = money()
+            assert sum(m.values()) == 400 and min(m.values()) >= 0, f"money was lost or made up: {m}"
+            booked = list(get_db().transfers.find())
+            assert got.count(True) == len(booked), "every key is booked at most once"
+            for n in names:
+                assert m[n] == 100 - sum(t["cents"] for t in booked if t["from"] == n) + sum(t["cents"] for t in booked if t["to"] == n)
+        def test_same_key_together():
+            accounts(asha=1000, ben=0)
+            with ThreadPoolExecutor(6) as pool: got = list(pool.map(lambda _: bank.transfer("tap", "asha", "ben", 10), range(12)))
+            assert got.count(True) == 1 and money()["ben"] == 10
+    - id: errors
+      title: "Errors change nothing"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Rules
+      points: 20
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        from pymongo.collection import Collection
+        import bank
+        def accounts(**cents):
+            get_db().accounts.insert_many([{"_id": n, "cents": c} for n, c in cents.items()])
+        def money():
+            return {a["_id"]: a["cents"] for a in get_db().accounts.find()}
+        def test_errors():
+            accounts(asha=100, ben=0)
+            for cents in (0, -5, 1.5, "10", True):
+                with pytest.raises(ValueError): bank.transfer("r1", "asha", "ben", cents)
+            with pytest.raises(ValueError): bank.transfer("r1", "asha", "asha", 5)
+            for pair in (("asha", "ghost"), ("ghost", "asha")):
+                with pytest.raises(bank.NoAccount): bank.transfer("r1", *pair, 5)
+            with pytest.raises(bank.NotEnough): bank.transfer("r1", "asha", "ben", 101)
+            assert money() == {"asha": 100, "ben": 0} and get_db().transfers.count_documents({}) == 0 and get_db().accounts.count_documents({}) == 2
+            assert bank.transfer("r1", "asha", "ben", 100) is True, "a key that failed can be used again"
+    - id: split
+      title: "split() pays everyone or no one"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Transactions
+      points: 20
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        from pymongo.collection import Collection
+        import bank
+        def accounts(**cents):
+            get_db().accounts.insert_many([{"_id": n, "cents": c} for n, c in cents.items()])
+        def money():
+            return {a["_id"]: a["cents"] for a in get_db().accounts.find()}
+        def test_split():
+            accounts(asha=250, ben=0, chen=5)
+            assert bank.split("lunch", "asha", ["chen", "ben"], 100) is True and money() == {"asha": 50, "ben": 100, "chen": 105}
+            assert {t["_id"]: t["to"] for t in get_db().transfers.find()} == {"lunch/1": "chen", "lunch/2": "ben"}
+            assert bank.split("lunch", "asha", ["chen", "ben"], 10) is False
+            with pytest.raises(bank.NotEnough): bank.split("tea", "asha", ["ben", "chen"], 30)
+            with pytest.raises(bank.NoAccount): bank.split("tea", "asha", ["ben", "ghost"], 10)
+            with pytest.raises(ValueError): bank.split("tea", "asha", ["ben", "asha"], 10)
+            assert money() == {"asha": 50, "ben": 100, "chen": 105} and get_db().transfers.count_documents({}) == 2
+    - id: live
+      title: "booked_since() continues where it stopped"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Change streams
+      points: 20
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        from pymongo.collection import Collection
+        import bank
+        def accounts(**cents):
+            get_db().accounts.insert_many([{"_id": n, "cents": c} for n, c in cents.items()])
+        def money():
+            return {a["_id"]: a["cents"] for a in get_db().accounts.find()}
+        def test_live(monkeypatch):
+            accounts(asha=5000, ben=0, chen=0)
+            bank.transfer("before", "asha", "ben", 1)
+            first, token = bank.booked_since()
+            assert first == [] and token is not None
+            bank.transfer("a", "asha", "ben", 1); bank.split("s", "asha", ["ben", "chen"], 2)
+            def no_find(self, *a, **k): raise AssertionError("use the change stream")
+            with monkeypatch.context() as m:
+                m.setattr(Collection, "find", no_find)
+                got, token = bank.booked_since(token)
+            assert [t["_id"] for t in got] == ["a", "s/1", "s/2"] and got[0]["cents"] == 1 and got[0]["to"] == "ben"
+            none, token = bank.booked_since(token)
+            assert none == []
+            bank.transfer("later", "asha", "ben", 1)
+            got, _ = bank.booked_since(token)
+            assert [t["_id"] for t in got] == ["later"]

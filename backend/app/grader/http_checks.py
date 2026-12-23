@@ -145,16 +145,29 @@ class RemoteClient:
 def run(root: Path, module: str, checks: list[dict], tmp: Path, timeout: float) -> dict[str, Any]:
     """Start the learner's app (sandboxed, as the run's own user) and run `checks` against it from here."""
     from .kernel import _kill_group
-    from .service import SANDBOX_BROKEN, SubmissionError, _sandbox_env, _sandboxed, _uid_for
+    from .service import (
+        MONGO_EXTRA_SECONDS,
+        SANDBOX_BROKEN,
+        SubmissionError,
+        _sandbox_env,
+        _sandboxed,
+        _uid_for,
+        project_uses_mongo,
+        with_mongo,
+    )
 
     if SANDBOX_BROKEN:
         raise SubmissionError("Code execution is disabled on this server: " + SANDBOX_BROKEN)
+    mongo = project_uses_mongo(root)
+    if mongo:
+        timeout += MONGO_EXTRA_SECONDS
     script = tmp / ".sf_app.py"
     script.write_text(Path(runner.__file__).read_text(encoding="utf-8"), encoding="utf-8")
     marker = "\x1e" + secrets.token_hex(12) + "\x1f"
     uid = _uid_for(tmp)
+    cmd = [sys.executable, "-I", str(script), "serve", marker, str(root), module, "app"]
     proc = subprocess.Popen(
-        _sandboxed([sys.executable, "-I", str(script), "serve", marker, str(root), module, "app"], timeout + 5, uid),
+        _sandboxed(with_mongo(tmp, cmd) if mongo else cmd, timeout + 5, uid),
         cwd=root, env=_sandbox_env(tmp), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", errors="replace", bufsize=1, start_new_session=True,
     )

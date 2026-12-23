@@ -398,6 +398,7 @@ A scratchpad for trying code outside the lessons (`/playground`, tab in the top 
 | **HTML & CSS** | the learner's browser, in a sandboxed runner page (`GET /api/preview/web-runner`) | HTML and CSS editors with a live preview; Fit / Mobile 375 / Tablet 768 / Laptop 1280 widths; examples (profile card, flexbox navbar, responsive grid, sign-up form, animation); scripts don't run, links and forms report what they'd do; download as one `.html` file; share |
 | **Git** | server sandbox (`POST /api/playground/git`); the repository travels with each request | a real throwaway repository: run git commands in a terminal, watch a live commit-history diagram, edit files, guided scenarios (merge, conflict, rebase, undo) |
 | **Bash** | server sandbox (`POST /api/playground/shell` with `practice: true`) | bash + coreutils, grep, sed, awk, find, jq…, started in a fresh copy of a practice file tree each run; file browser; stdin, 10 s limit |
+| **MongoDB** | server sandbox, on a private MongoDB server per run (`POST /api/playground/mongodb`) | `mongosh` commands with their replies in a transcript, six examples, suggestions, sharing; every run starts with an empty database |
 | **PostgreSQL** | the learner's browser (PGlite) | the former SQL Playground: ShopFlow dataset, schema browser, sample queries, history, reset (`/sql-playground` redirects here) |
 
 Each tab has starter examples, ⌘/Ctrl + Enter to run, and remembers your code in the browser.
@@ -775,6 +776,8 @@ fails if query counts start growing with the number of topics again.
     stack (`FUNCNAME`/`BASH_LINENO`) and `declare -p` of the script's variables, arrays and associative arrays.
   - **Redis** (`redis_cli.trace_commands`, `POST /api/playground/redis/trace`): one step per command, with the reply
     in the transcript and every key's value (strings, lists, sets, hashes, sorted sets, time to live) after it.
+  - **MongoDB** (`mongo_cli.trace_commands`, `POST /api/playground/mongodb/trace`): one step per `mongosh` command, with
+    the reply in the transcript and every collection's documents after it.
   - **SQL** (`sqlEngine.traceScript`, in the browser's PostgreSQL): one step per statement, on a fresh copy of the
     dataset in a database of its own: its result rows or rows changed, and the tables it names as they are now.
   - React, HTML & CSS, spreadsheets and Git have no Visualize: they aren't programs that run line by line (Git's
@@ -1678,6 +1681,34 @@ Lesson examples are complete one-file Django sites with an in-memory SQLite data
 --run-syncdb`), so learners need no migrations folder here. Hidden tests set `DB_NAME=:memory:` and use Django's own test
 client. Reference solutions are in `backend/reference_solutions/django/`.
 
+## 🍃 The MongoDB course
+
+10 modules · 52 sections · 520 quiz questions · 10 graded projects · 108 runnable examples (MongoDB 8, PyMongo 4)
+
+| # | Module | Sections cover | Project |
+|---|---|---|---|
+| 1 | Your First Documents | documents vs. tables, databases & `_id`, insert & find, BSON types, mongosh, Compass & PyMongo | Contact Book |
+| 2 | Asking Questions | comparing & combining, nested documents, lists & `$elemMatch`, projection & paging, patterns & `$expr` | Recipe Finder |
+| 3 | Changing Data | update operators, lists, single elements, upserts & find-and-update, bulk writes & deleting | Shopping Basket |
+| 4 | Data Modelling | embed or reference, one-to-many, many-to-many, patterns, trees & mixed types, validation & versions | Course Platform |
+| 5 | Aggregation Basics | `$group`, calculated fields, `$unwind`, `$lookup`, dates & buckets | Sales Report |
+| 6 | Advanced Aggregation | `$facet`, window functions, `$graphLookup`, `$merge` & views, fast pipelines | Streaming Dashboard |
+| 7 | Indexes & Speed | how indexes work, ESR, multikey, unique/partial/TTL, `explain()`, covered queries & the profiler | Slow Shop Rescue |
+| 8 | Text, Places & Time | text search, Atlas Search & vectors, GeoJSON, time series & GridFS | City Guide |
+| 9 | Reliability & Scale | replica sets, write/read concerns, transactions, change streams, sharding | Money Transfer |
+| 10 | Capstone: Real Apps | FastAPI, async & Beanie, testing, security, operations, moving from SQL | **Food Delivery API** (`main.py`) |
+
+**A real server for every run.** `mongod` and `mongosh` are copied from the official `mongo:8` image into the backend image.
+Code that imports `pymongo`, `beanie` or `gridfs`, or mentions `MONGODB_URI`, is started by `backend/app/grader/mongo_run.py`:
+it starts a private `mongod` as the run's own sandbox user (about 0.8 s and 180 MB of memory), listening only on a Unix socket in the
+run's folder, as a one-node replica set so that transactions and change streams work. Its address is in `MONGODB_URI`, and
+the data goes away with the run. At most 4 of them run at once (`mongo_slot` in `service.py`); others wait. That covers lessons, the Playground,
+Visualize, project checks and **Open app**; the Python notebook has no MongoDB server.
+
+Atlas Search, vector search and sharding are explained, not run. MongoDB 5 and newer needs a processor with AVX on x86, and the
+server is under the SSPL licence (its texts are in the image): read it before you offer MongoDB itself as a service.
+Reference solutions are in `backend/reference_solutions/mongodb/`.
+
 ## 🥬 The Celery & Background Jobs course
 
 8 modules · 32 sections · 320 quiz questions · 8 graded projects · 63 runnable examples (Celery 5.7)
@@ -1747,6 +1778,7 @@ Sections are Markdown with special fenced blocks:
 | ` ```http ` | request/response diagram: request lines, `---`, response lines |
 | ` ```playground ` | **live API runner**: `METHOD /path`, optional `Header: value` lines and JSON body, then `---`, then the Python code defining `app` |
 | ` ```python-run ` | **live Python runner**: plain Python code; output shown below the editor |
+| ` ```mongo-run ` | **live MongoDB runner**: `mongosh` commands on a private server that starts empty (`POST /api/playground/mongodb`) |
 | ` ```bash-run ` | **live bash runner**: runs in an empty scratch directory; output shown below the editor |
 | ` ```js-run ` | **live JavaScript runner** (Node.js): plain code, or `--- html` + `--- js` parts to run against a page (jsdom) and preview the page afterwards (`POST /api/playground/javascript` with `html`) |
 | ` ```ts-run ` | **live TypeScript runner**: `tsc --strict` diagnostics + Node output (`POST /api/playground/typescript`) |

@@ -8,6 +8,17 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.176 — 23 Dec 2026
+- New course: **MongoDB**. 10 modules, 52 lessons, 520 quiz questions, 108 runnable examples and a graded project in
+  every module: a contact book, a recipe finder, a shopping basket, a course platform, a sales report, a streaming
+  dashboard, a slow shop to rescue, a city guide, money transfers, and a food delivery API with FastAPI as the capstone.
+- New **MongoDB Playground**: type `mongosh` commands and see the answers, with six examples, suggestions while typing,
+  sharing, and **Visualize**, which shows every collection after each command.
+- It's a **real MongoDB server**, not an imitation: every run gets its own private one, which disappears afterwards.
+  Transactions, change streams, text and map search, `explain()` and time series all work. Nothing has to be installed.
+- The backend image is about 480 MB larger (before compression), because the MongoDB server is in it. On Intel and AMD
+  computers, MongoDB needs a processor with AVX (nearly all since 2013); everything else works without it.
+
 ## 1.0.175 — 23 Dec 2026
 - New course: **Django**. 8 modules, 46 lessons, 460 quiz questions, 81 runnable examples and a graded
   project in every module: study rooms, a recipe book, a community library, event sign-up, a private journal, a task

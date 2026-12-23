@@ -1,0 +1,910 @@
+slug: aggregation-basics
+title: "Aggregation Basics"
+subtitle: "Reports, totals and joins with a pipeline of small steps"
+icon: workflow
+color: "#ef4444"
+description: >
+  `find` gives back documents as they are. The aggregation pipeline builds something new from them: totals per
+  city, best sellers, monthly figures. You'll put small stages in a row, look at the result after each one, and
+  join collections.
+outcomes:
+  - "Build a pipeline stage by stage and explain what flows between the stages"
+  - "Group, count, sum and average"
+  - "Calculate fields, handle missing values and unwind lists"
+  - "Join collections with `$lookup`, and group by month or price band"
+
+sections:
+  - slug: match-group
+    title: "Match and Group"
+    summary: "A pipeline is a list of steps, and each one works on the result of the last."
+    minutes: 12
+    content: |
+      # Match and Group
+
+      ```mongo-run
+      use shop
+      db.orders.insertMany([
+        { city: "Pune", total: 40, paid: true }, { city: "Pune", total: 25, paid: true },
+        { city: "Delhi", total: 90, paid: true }, { city: "Delhi", total: 10, paid: false }
+      ])
+
+      db.orders.aggregate([
+        { $match: { paid: true } },
+        { $group: { _id: "$city", orders: { $sum: 1 }, revenue: { $sum: "$total" }, average: { $avg: "$total" } } },
+        { $sort: { revenue: -1 } }
+      ])
+      ```
+
+      Read it from top to bottom: keep the paid orders, make one group per city, sort the groups. What comes out of one stage goes into the next.
+
+      - **`$match`** is a filter, the same as in `find`.
+      - **`$group`** makes one document per group. **`_id` says what to group by**, and every other field needs an *accumulator*: `$sum`, `$avg`, `$min`,
+        `$max`, `$first`, `$last`, `$push` (a list), `$addToSet` (a list without doubles).
+      - `"$city"` with a dollar sign means *the value of the field*. `{ $sum: 1 }` adds 1 for every document, so it counts.
+
+      ```tip
+      Build pipelines one stage at a time and look at the result after each one. **Visualize** and Compass help with that.
+      ```
+
+      ## In Python
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      db.orders.insert_many([{"city": "Pune", "total": 40}, {"city": "Delhi", "total": 90}, {"city": "Pune", "total": 25}])
+      pipeline = [
+          {"$group": {"_id": "$city", "revenue": {"$sum": "$total"}}},
+          {"$sort": {"_id": 1}},
+      ]
+      print({row["_id"]: row["revenue"] for row in db.orders.aggregate(pipeline)})
+      ```
+
+      ## Everything, or several fields
+
+      - One total for all: `_id: null` (`None` in Python). If no document arrives, there's **no result at all**, not a zero.
+      - Two fields: `_id: { city: "$city", paid: "$paid" }`.
+
+      `$match` after `$group` filters the groups, like `HAVING` in SQL.
+
+      ```check
+      Q: You only want cities with a revenue above 1000. Where does that `$match` go?
+      - Before `$group`
+      * After `$group`
+      - Into `$sort`
+      - Into the `_id`
+      > The revenue only exists after grouping. A `$match` in front filters single orders.
+      ```
+    quiz:
+      - q: "What does a pipeline stage receive?"
+        options: ["The result of the stage before it", "Always the whole collection", "Only one document", "The filter"]
+        answer: 0
+        explain: "The first stage gets the collection."
+      - q: "What does `_id` in `$group` say?"
+        options: ["What to group by", "The ObjectId of the first document", "The name of the collection", "The order"]
+        answer: 0
+        explain: "Each different value makes one group."
+      - q: "What does `{ $sum: 1 }` do in a group?"
+        options: ["It counts the documents", "It adds the field `1`", "It returns 1", "It sums all fields"]
+        answer: 0
+        explain: "It adds 1 for each."
+      - q: "What's the difference between `\"city\"` and `\"$city\"`?"
+        options: ["With the dollar sign it's the field's value", "None", "The dollar sign means money", "`\"$city\"` is an operator"]
+        answer: 0
+        explain: "Without it, all would land in one group called \"city\"."
+      - q: "How do you get one total over everything?"
+        options: ["`_id: null`", "Leave out `_id`", "`_id: \"all\"` only", "`_id: 0` only"]
+        answer: 0
+        explain: "All documents share the same group. (Any constant works, null is the custom.)"
+      - q: "No document reaches `$group` with `_id: null`. What comes out?"
+        options: ["Nothing", "A total of 0", "null", "An error"]
+        answer: 0
+        explain: "Your program should treat that as 0."
+      - q: "You want only groups with more than 10 orders. How?"
+        options: ["`$match` after `$group`", "`$match` before `$group`", "`$limit: 10`", "`$sum: 10`"]
+        answer: 0
+        explain: "It's the HAVING of MongoDB."
+      - q: "What does `$addToSet` give in a group?"
+        options: ["A list without doubles", "A number", "The first value", "A sorted list"]
+        answer: 0
+        explain: "`$push` keeps the doubles."
+      - q: "How do you group by city and year?"
+        options: ["`_id: { city: \"$city\", year: \"$year\" }`", "Two `_id` fields", "`_id: \"$city, $year\"`", "Two pipelines"]
+        answer: 0
+        explain: "The combination is the group's key."
+      - q: "Why put `$match` first when you can?"
+        options: ["Later stages have less to do, and an index can help", "It must be first", "It looks nicer", "`$group` needs it"]
+        answer: 0
+        explain: "Module 6 has more about speed."
+
+  - slug: calculated
+    title: "Calculated Fields"
+    summary: "Add, reshape and repair fields inside a pipeline."
+    minutes: 12
+    content: |
+      # Calculated Fields
+
+      ```mongo-run
+      use shop
+      db.lines.insertMany([
+        { sku: "pen", qty: 3, price: 2.5, name: "asha" },
+        { sku: "mug", qty: 1, price: 9, discount: 0.1, name: "ben" }
+      ])
+
+      db.lines.aggregate([
+        { $set: { gross: { $multiply: ["$qty", "$price"] } } },
+        { $set: { net: { $round: [{ $multiply: ["$gross", { $subtract: [1, { $ifNull: ["$discount", 0] }] }] }, 2] } } },
+        { $project: { _id: 0, sku: 1, net: 1, size: { $cond: [{ $gte: ["$net", 8] }, "big", "small"] }, buyer: { $toUpper: "$name" } } }
+      ])
+      ```
+
+      - **`$set`** adds or changes fields and keeps the rest. `$addFields` is the same under an older name.
+      - **`$project`** decides what's left: `1` keeps a field, and an expression makes a new one.
+      - The second `$set` uses `gross` from the first. Within *one* `$set` you can't use a field that it's just making.
+
+      ## Expressions
+
+      An expression is an operator with its arguments in a list, and they can be nested:
+
+      | For | Expressions |
+      |---|---|
+      | maths | `$add`, `$subtract`, `$multiply`, `$divide`, `$round`, `$abs` |
+      | text | `$concat`, `$toUpper`, `$toLower`, `$substrCP`, `$split` |
+      | choices | `$cond`, `$switch`, `$ifNull` |
+      | lists | `$size`, `$first`, `$filter`, `$map`, `$sum`, `$in` |
+      | types | `$toString`, `$toInt`, `$toDate`, `$type` |
+
+      ```warning
+      Calculating with a **missing field gives `null`**: `{ $multiply: ["$price", "$discount"] }` is `null` without a discount. Put `$ifNull` around fields that may be missing.
+      ```
+
+      ## Working on lists without taking them apart
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      db.orders.insert_one({"_id": 1, "items": [{"sku": "pen", "qty": 3, "price": 2}, {"sku": "mug", "qty": 1, "price": 9}]})
+      total = {"$sum": {"$map": {"input": "$items", "as": "i", "in": {"$multiply": ["$$i.qty", "$$i.price"]}}}}
+      cheap = {"$filter": {"input": "$items", "as": "i", "cond": {"$lt": ["$$i.price", 5]}}}
+      print(next(db.orders.aggregate([{"$project": {"total": total, "cheap": cheap}}])))
+      ```
+
+      `$map` calculates something for each element and `$filter` keeps some of them. The element's name gets **two** dollar signs: `$$i`.
+
+      ## In updates too
+
+      An update can be a pipeline. Then it may use other fields of the document:
+
+      ```mongo-run
+      use shop
+      db.items.insertMany([{ _id: "pen", price: 10, vat: 2 }, { _id: "mug", price: 20, vat: 4 }])
+      db.items.updateMany({}, [{ $set: { total: { $add: ["$price", "$vat"] } } }])
+      db.items.find()
+      ```
+
+      Note the **square brackets** around the update.
+    quiz:
+      - q: "What does `$set` in a pipeline do with other fields?"
+        options: ["It keeps them", "It removes them", "It sets them to null", "It sorts them"]
+        answer: 0
+        explain: "`$project` is the one that decides what stays."
+      - q: "`{ $multiply: [\"$price\", \"$discount\"] }` with a missing discount gives…"
+        options: ["null", "0", "The price", "An error"]
+        answer: 0
+        explain: "`$ifNull` supplies a replacement."
+      - q: "What does `{ $ifNull: [\"$discount\", 0] }` mean?"
+        options: ["The discount, or 0 if it's missing or null", "Always 0", "True or false", "Discount without zeros"]
+        answer: 0
+        explain: "It's the most useful guard."
+      - q: "What does `$cond: [test, a, b]` give?"
+        options: ["`a` if the test is true, otherwise `b`", "A list", "`b` if the test is true", "The number of tests"]
+        answer: 0
+        explain: "It's the pipeline's if-else."
+      - q: "What's `$addFields`?"
+        options: ["Another name for `$set` in a pipeline", "A way to create indexes", "A kind of `$group`", "An update operator for lists"]
+        answer: 0
+        explain: "Both do the same."
+      - q: "How do you refer to the element inside `$map` with `as: \"i\"`?"
+        options: ["`$$i`", "`$i`", "`i`", "`$items.i`"]
+        answer: 0
+        explain: "One dollar sign is for the document's fields."
+      - q: "What does `$filter` return?"
+        options: ["A list with the elements that meet the condition", "The documents that match", "True or false", "The first element"]
+        answer: 0
+        explain: "It works inside one document."
+      - q: "A field is made in a `$set`. Where can you first use it?"
+        options: ["In the next stage", "In the same `$set`", "Nowhere", "In the stage before"]
+        answer: 0
+        explain: "That's why the example has two `$set` stages."
+      - q: "An update should set `total` to `price + vat`. How?"
+        options: ["With a pipeline as the update, in square brackets", "`{ $set: { total: \"$price + $vat\" } }`", "It's impossible", "`{ $inc: { total: \"$price\" } }`"]
+        answer: 0
+        explain: "A normal `$set` would store the text."
+      - q: "Which gives upper-case text?"
+        options: ["`{ $toUpper: \"$name\" }`", "`{ $upper: \"name\" }`", "`\"$name\".toUpperCase()`", "`{ $concat: \"$name\" }`"]
+        answer: 0
+        explain: "Expressions run on the server."
+
+  - slug: unwind
+    title: "Unwinding Lists"
+    summary: "One document per list element, so you can group by what's inside."
+    minutes: 10
+    content: |
+      # Unwinding Lists
+
+      Which product sells best? The answer is hidden in lists inside the orders. **`$unwind`** makes one document for each element:
+
+      ```mongo-run
+      use shop
+      db.orders.insertMany([
+        { _id: 1, items: [{ sku: "pen", qty: 3 }, { sku: "mug", qty: 1 }] },
+        { _id: 2, items: [{ sku: "pen", qty: 2 }] },
+        { _id: 3, items: [] }
+      ])
+
+      db.orders.aggregate([{ $unwind: "$items" }])
+
+      db.orders.aggregate([
+        { $unwind: "$items" },
+        { $group: { _id: "$items.sku", sold: { $sum: "$items.qty" }, orders: { $sum: 1 } } },
+        { $sort: { sold: -1 } },
+        { $limit: 3 }
+      ])
+      ```
+
+      After `$unwind`, `items` is a single element, no longer a list, and everything else is copied.
+
+      ## Two traps
+
+      **Empty lists disappear.** Order 3 isn't in the result. To keep such documents, use the long form:
+      `{ $unwind: { path: "$items", preserveNullAndEmptyArrays: true } }`.
+
+      **Values of the whole document are counted several times.** If an order has `shipping: 5` and three items, the 5 appears three times after `$unwind`,
+      and a sum gives 15.
+
+      ```predict-output
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      db.orders.insert_one({"shipping": 5, "items": ["pen", "mug", "cap"]})
+      rows = db.orders.aggregate([
+          {"$unwind": "$items"},
+          {"$group": {"_id": None, "items": {"$sum": 1}, "shipping": {"$sum": "$shipping"}}},
+      ])
+      print(next(rows)["shipping"])
+      --- output
+      15
+      --- explain
+      Unwinding made three documents, each with `shipping: 5`. Sum up order values *before* you unwind.
+      ```
+
+      ## Counting tags
+
+      `$sortByCount` groups, counts and sorts in one go:
+
+      ```mongo-run
+      use blog
+      db.posts.insertMany([{ tags: ["db", "python"] }, { tags: ["db"] }, { tags: ["web", "db"] }])
+      db.posts.aggregate([{ $unwind: "$tags" }, { $sortByCount: "$tags" }])
+      ```
+
+      ```tip
+      If you only need the length of a list or a sum over it, `{ $size: "$items" }` or `$sum` with `$map` is quicker than unwinding and grouping again.
+      ```
+
+      ```order-lines
+      {"$match": {"paid": True}},
+      {"$unwind": "$items"},
+      {"$group": {"_id": "$items.sku", "sold": {"$sum": "$items.qty"}}},
+      {"$sort": {"sold": -1}},
+      {"$limit": 3},
+      ```
+    quiz:
+      - q: "What does `$unwind: \"$items\"` do with an order of three items?"
+        options: ["It makes three documents", "It makes one longer document", "It sorts the items", "It deletes the items"]
+        answer: 0
+        explain: "One for each element."
+      - q: "What happens to documents with an empty list?"
+        options: ["They disappear", "They stay with `items: null`", "An error", "They come first"]
+        answer: 0
+        explain: "`preserveNullAndEmptyArrays: true` keeps them."
+      - q: "What's `items` after `$unwind`?"
+        options: ["One element", "Still a list", "A number", "Gone"]
+        answer: 0
+        explain: "So `items.sku` is a single value."
+      - q: "Shipping is 5 and there are three items. The sum after `$unwind` is…"
+        options: ["15", "5", "3", "0"]
+        answer: 0
+        explain: "The value is copied to each of the three."
+      - q: "What does `$sortByCount` do?"
+        options: ["It groups, counts and sorts", "It sorts by a field called count", "It counts the stages", "It unwinds"]
+        answer: 0
+        explain: "It's a short form of `$group` and `$sort`."
+      - q: "How do you find best-selling products in lists of orders?"
+        options: ["`$unwind`, then `$group` by product", "`$group` by order", "`$sort` by items", "`$match` with `$size`"]
+        answer: 0
+        explain: "The lists must be taken apart first."
+      - q: "You only need the number of items for each order. What's best?"
+        options: ["`{ $size: \"$items\" }`", "`$unwind` and `$group`", "`$sortByCount`", "`$lookup`"]
+        answer: 0
+        explain: "No need to take them apart."
+      - q: "In what order do you sum up shipping costs correctly?"
+        options: ["Before unwinding", "After unwinding", "It doesn't matter", "Never"]
+        answer: 0
+        explain: "Each order counts once then."
+      - q: "After unwinding, how do you name the quantity?"
+        options: ["`\"$items.qty\"`", "`\"$qty\"`", "`\"$items[0].qty\"`", "`\"$$items.qty\"`"]
+        answer: 0
+        explain: "`items` now holds the element."
+      - q: "What does `$limit: 3` after `$sort` give?"
+        options: ["The top three", "Three random documents", "The last three", "Three pages"]
+        answer: 0
+        explain: "Without `$sort` it would be any three."
+
+  - slug: lookup
+    title: "Joining with $lookup"
+    summary: "Bring in documents from another collection."
+    minutes: 12
+    content: |
+      # Joining with $lookup
+
+      ```mongo-run
+      use shop
+      db.products.insertMany([{ _id: "pen", name: "Blue pen" }, { _id: "mug", name: "Big mug" }, { _id: "cap", name: "Red cap" }])
+      db.sales.insertMany([{ sku: "pen", qty: 3 }, { sku: "mug", qty: 1 }, { sku: "gone", qty: 2 }])
+
+      db.sales.aggregate([
+        { $lookup: { from: "products", localField: "sku", foreignField: "_id", as: "product" } },
+        { $project: { _id: 0, qty: 1, product: 1 } }
+      ])
+      ```
+
+      `$lookup` adds a field, here `product`. It's **always a list**, because several documents could match. For "gone" it's empty. That's a *left join*: no
+      sale is lost.
+
+      To get a single value out of the list:
+
+      - `{ $set: { product: { $first: "$product" } } }` keeps sales without a product.
+      - `{ $unwind: "$product" }` drops them, like an inner join.
+
+      ## What was never sold?
+
+      An empty list is an answer, too:
+
+      ```mongo-run
+      use shop
+      db.products.insertMany([{ _id: "pen" }, { _id: "mug" }, { _id: "cap" }])
+      db.sales.insertMany([{ sku: "pen" }, { sku: "pen" }])
+      db.products.aggregate([
+        { $lookup: { from: "sales", localField: "_id", foreignField: "sku", as: "sales" } },
+        { $match: { sales: [] } },
+        { $project: { _id: 1 } }
+      ])
+      ```
+
+      ## With a pipeline of its own
+
+      Often you don't want *all* matching documents. Give `$lookup` a pipeline, for example for each customer's latest order:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      db.customers.insert_many([{"_id": 1, "name": "Asha"}, {"_id": 2, "name": "Ben"}])
+      db.orders.insert_many([{"customer": 1, "day": 3, "total": 40}, {"customer": 1, "day": 8, "total": 15}])
+
+      rows = db.customers.aggregate([
+          {"$lookup": {
+              "from": "orders", "localField": "_id", "foreignField": "customer", "as": "last",
+              "pipeline": [{"$sort": {"day": -1}}, {"$limit": 1}, {"$project": {"_id": 0, "total": 1}}],
+          }},
+          {"$set": {"last": {"$first": "$last.total"}}},
+      ])
+      for row in rows:
+          print(row)
+      ```
+
+      Ben has no `last` at all: `$first` of an empty list is "missing".
+
+      ```warning
+      For every document that arrives, `$lookup` searches the other collection. The `foreignField` **needs an index**, or it reads the whole collection each time. And if you need `$lookup` for every page, think about module 4: maybe the data belongs together.
+      ```
+
+      ```check
+      Q: After `$lookup`, `product` is `[{ name: "Pen" }]`. What does `"$product.name"` give?
+      - "Pen"
+      * ["Pen"], a list
+      - null
+      - An error
+      > A path through a list collects the values. Use `$first` or `$unwind` for a single one.
+      ```
+    quiz:
+      - q: "What does `$lookup` always add?"
+        options: ["A list", "One document", "A number", "An index"]
+        answer: 0
+        explain: "It may be empty or hold several."
+      - q: "What does `from` name?"
+        options: ["The other collection", "The field in this collection", "The database server", "The result"]
+        answer: 0
+        explain: "`as` names the new field."
+      - q: "Where's `foreignField`?"
+        options: ["In the other collection", "In this collection", "In the index", "In the result"]
+        answer: 0
+        explain: "`localField` is in the documents that flow through."
+      - q: "No document matches. What happens to the original document?"
+        options: ["It stays, with an empty list", "It disappears", "An error", "It's doubled"]
+        answer: 0
+        explain: "It's a left join."
+      - q: "How do you turn it into an inner join?"
+        options: ["`$unwind` the new field", "`$first`", "`$sort`", "`$limit: 1`"]
+        answer: 0
+        explain: "Empty lists disappear with it."
+      - q: "How do you find products that were never sold?"
+        options: ["`$lookup` the sales, then `$match` empty lists", "`$match: { sales: null }` in products", "Impossible with one query", "`$group` by sales"]
+        answer: 0
+        explain: "`{ $match: { sales: [] } }`"
+      - q: "What's the `pipeline` inside `$lookup` good for?"
+        options: ["Sorting, limiting and shaping the joined documents", "Making it asynchronous", "Joining two databases", "Creating an index"]
+        answer: 0
+        explain: "Such as only the latest order."
+      - q: "What does `$lookup` need to be fast?"
+        options: ["An index on the foreign field", "Two servers", "A `$sort` in front", "Short names"]
+        answer: 0
+        explain: "Otherwise it reads the whole collection for every document."
+      - q: "You need `$lookup` for almost every page. What should you consider?"
+        options: ["Storing the data together", "More `$lookup` stages", "Dropping the pages", "A second database"]
+        answer: 0
+        explain: "Embedding or an extended reference may fit better."
+      - q: "`product` is a list with one document. How do you get that document?"
+        options: ["`{ $first: \"$product\" }`", "`\"$product\"`", "`{ $size: \"$product\" }`", "`\"$$product\"`"]
+        answer: 0
+        explain: "Or unwind the list."
+
+  - slug: dates-buckets
+    title: "Months and Price Bands"
+    summary: "Group by time and by ranges."
+    minutes: 11
+    content: |
+      # Months and Price Bands
+
+      ```mongo-run
+      use shop
+      db.orders.insertMany([
+        { at: ISODate("2026-01-05T10:00:00Z"), total: 40 },
+        { at: ISODate("2026-01-31T23:30:00Z"), total: 25 },
+        { at: ISODate("2026-03-02T08:00:00Z"), total: 90 }
+      ])
+
+      db.orders.aggregate([
+        { $group: { _id: { $dateTrunc: { date: "$at", unit: "month" } }, revenue: { $sum: "$total" } } },
+        { $sort: { _id: 1 } }
+      ])
+
+      db.orders.aggregate([
+        { $group: { _id: { $dateToString: { date: "$at", format: "%Y-%m", timezone: "Asia/Kolkata" } }, revenue: { $sum: "$total" } } },
+        { $sort: { _id: 1 } }
+      ])
+      ```
+
+      - **`$dateTrunc`** rounds down to the start of the month (or `day`, `week`, `hour`), and the result is still a date.
+      - **`$dateToString`** makes text. `%Y-%m` sorts correctly, `%m/%Y` doesn't.
+      - `$year`, `$month`, `$dayOfWeek` (1 = Sunday) and `$hour` pick out one part.
+
+      Look at the second order: in UTC it belongs to January, in India to **February**. Always think about the `timezone` in daily and monthly reports.
+
+      February is missing in the first result, because nothing was sold. If a chart needs it, fill the gap in your program, or with the `$densify` stage.
+
+      ## Only a period
+
+      For "January", compare with the **start of the next month**:
+
+      ```python
+      {"$match": {"at": {"$gte": datetime(2026, 1, 1), "$lt": datetime(2026, 2, 1)}}}
+      ```
+
+      This can use an index on `at`. `{"$expr": {"$eq": [{"$month": "$at"}, 1]}}` can't, and it would also match January of every year.
+
+      ## Price bands
+
+      ```mongo-run
+      use shop
+      db.items.insertMany([{ price: 5 }, { price: 9 }, { price: 10 }, { price: 45 }, { price: 300 }])
+      db.items.aggregate([
+        { $bucket: { groupBy: "$price", boundaries: [0, 10, 50, 100], default: "more", output: { count: { $sum: 1 }, highest: { $max: "$price" } } } }
+      ])
+      ```
+
+      Each band includes its lower boundary and excludes the upper one, so 10 is in the second band. Empty bands don't appear. Without `default`, a price of
+      300 would be an **error**. `$bucketAuto: { groupBy: "$price", buckets: 4 }` picks the boundaries for you.
+
+      ```fill-blank
+      pipeline = [
+          {"$group": {
+              "_id": {"$dateTrunc": {"date": "$at", "unit": "___"}},
+              "visits": {"$sum": ___},
+          }},
+          {"$sort": {"_id": 1}},
+      ]
+      --- answers
+      day
+      1
+      --- explain
+      One group per day, and 1 is added for each visit.
+      ```
+    quiz:
+      - q: "What does `$dateTrunc` with `unit: \"month\"` give?"
+        options: ["The start of the month, as a date", "The number of the month", "The last day of the month", "Text such as \"January\""]
+        answer: 0
+        explain: "All orders of a month get the same value."
+      - q: "Which text format sorts correctly?"
+        options: ["`%Y-%m`", "`%m/%Y`", "`%d.%m.%Y`", "`%m-%y`"]
+        answer: 0
+        explain: "The largest unit must come first."
+      - q: "Why does the time zone matter for monthly reports?"
+        options: ["Late evening in UTC may be the next month elsewhere", "MongoDB stores local time", "Months have different names", "It doesn't"]
+        answer: 0
+        explain: "23:30 on 31 January in UTC is February in India."
+      - q: "No orders in February. What does the grouped result show?"
+        options: ["No row for February", "February with 0", "An error", "January twice"]
+        answer: 0
+        explain: "Groups come from existing documents."
+      - q: "What's the best filter for January 2026?"
+        options: ["`$gte` 1 January and `$lt` 1 February", "`$lte` 31 January", "`$month` equals 1", "Text that starts with \"01\""]
+        answer: 0
+        explain: "`$lte` 31 January would stop at midnight and lose most of that day."
+      - q: "Why is `$month` in the filter a bad idea?"
+        options: ["It can't use an index, and matches every year", "It doesn't exist", "Months start at 0", "It changes the date"]
+        answer: 0
+        explain: "A range on the date does both jobs."
+      - q: "`boundaries: [0, 10, 50]`: where does 10 go?"
+        options: ["Into the band from 10", "Into the band from 0", "Into both", "Nowhere"]
+        answer: 0
+        explain: "The lower end is included, the upper isn't."
+      - q: "A value lies outside the boundaries, and there's no `default`. What happens?"
+        options: ["An error", "It's ignored", "It goes into the last band", "A new band"]
+        answer: 0
+        explain: "`default` catches the rest."
+      - q: "What does `$bucketAuto` do?"
+        options: ["It chooses the boundaries itself", "It fills empty bands", "It runs every night", "It sorts by date"]
+        answer: 0
+        explain: "You only say how many bands you want."
+      - q: "What does `$dayOfWeek` give for a Sunday?"
+        options: ["1", "0", "7", "\"Sunday\""]
+        answer: 0
+        explain: "Saturday is 7."
+
+project:
+  title: "Sales Report"
+  summary: "Answer the questions of a shop's boss with aggregation pipelines: best sellers, revenue per city and month, loyal customers and products nobody buys."
+  deliverable: "Submit `report.py` from the editor, or upload the folder as a `.zip`. Keep `db.py` as it is."
+  entrypoint: report.py
+  pass_mark: 70
+  brief: |
+    ## 📊 The mission
+
+    Every Monday the boss of an online shop wants figures. So far someone exports everything and adds it up in Python, and that takes an hour. Let the
+    **database** do the work, with one pipeline per question.
+
+    ## The files
+
+    | File | What it's for |
+    |---|---|
+    | `report.py` | **your code:** the functions below |
+    | `db.py` | given. `get_db()` returns the database, and `add_examples()` fills it with a few orders |
+
+    ## The collections
+
+    ```python
+    # products
+    {"_id": "pen", "name": "Blue pen", "group": "office"}
+
+    # orders
+    {"_id": 1, "customer": "asha", "city": "Pune", "status": "paid", "at": datetime(2026, 1, 5, 10, 0), "shipping": 50,
+     "items": [{"sku": "pen", "qty": 3, "price": 20}, {"sku": "mug", "qty": 1, "price": 90}]}
+    ```
+
+    `status` is `paid`, `open` or `cancelled`. **Only paid orders count**, in every function. An order's **value** is the sum of `qty × price` over its
+    items, without `shipping`. Times are in UTC.
+
+    ## The functions
+
+    Each returns a list of plain dictionaries with exactly these keys.
+
+    | Function | Behaviour | Points |
+    |---|---|---|
+    | `by_city()` | `{"city", "orders", "revenue", "shipping"}`: number of orders, sum of their values, and shipping costs. Highest revenue first. | 20 |
+    | `best_sellers(n=3)` | `{"sku", "name", "sold"}`: the `n` products with the most pieces sold, equal ones by `sku`. A product that's no longer in `products` has the name `"?"`. | 20 |
+    | `by_month(year)` | `{"month", "revenue"}` for the months of this year with sales, such as `"2026-01"`, in order. | 20 |
+    | `loyal(min_orders=2)` | `{"customer", "orders", "last"}`: customers with at least this many orders, and the time of the last one. Most orders first, then by name. | 15 |
+    | `never_sold()` | The `_id`s of products without a paid order, sorted. This one returns a list of ids. | 15 |
+    | `order_sizes()` | `{"from", "orders"}`: how many orders have a value from 0, from 100 and from 500, in this order. 100 belongs to the second band. Leave out empty bands. | 10 |
+
+    ## Worked example
+
+    With the orders of `add_examples()`:
+
+    ```python
+    by_city()
+    # [{'city': 'Pune', 'orders': 2, 'revenue': 750, 'shipping': 100}, {'city': 'Delhi', 'orders': 1, 'revenue': 60, 'shipping': 50}]
+    best_sellers(2)     # [{'sku': 'pen', 'name': 'Blue pen', 'sold': 6}, {'sku': 'bag', 'name': 'Bag', 'sold': 1}]
+    by_month(2026)      # [{'month': '2026-01', 'revenue': 210}, {'month': '2026-02', 'revenue': 600}]
+    loyal()             # [{'customer': 'asha', 'orders': 2, 'last': datetime(2026, 2, 7, 9, 0)}]
+    never_sold()        # ['cap']
+    order_sizes()       # [{'from': 0, 'orders': 1}, {'from': 100, 'orders': 1}, {'from': 500, 'orders': 1}]
+    ```
+
+    ## 💡 Tips
+
+    - `by_city` is the trap from *Unwinding Lists*: calculate each order's value **without** `$unwind`, or shipping is counted once per item.
+    - Look at the result after every stage.
+
+    ## 🏁 Grading
+
+    Hidden tests use their own orders. Loading all orders into Python is refused: the functions must use `aggregate`. Pass mark **70**, scored out of 100.
+  starter: |
+    """The Monday report. See the brief for every function's result."""
+    from datetime import datetime
+
+    from db import get_db
+
+    db = get_db()
+
+    PAID = {"$match": {"status": "paid"}}
+
+
+    def by_city():
+        """Orders, revenue and shipping per city, highest revenue first."""
+        raise NotImplementedError
+
+
+    def best_sellers(n=3):
+        """The products with the most pieces sold."""
+        raise NotImplementedError
+
+
+    def by_month(year):
+        """Revenue for every month with sales."""
+        raise NotImplementedError
+
+
+    def loyal(min_orders=2):
+        """Customers with several orders."""
+        raise NotImplementedError
+
+
+    def never_sold():
+        """Ids of products without a paid order."""
+        raise NotImplementedError
+
+
+    def order_sizes():
+        """Orders per value band: from 0, 100 and 500."""
+        raise NotImplementedError
+  starter_files:
+    db.py: |
+      """Connects to MongoDB. Keep this file as it is: the tests use get_db() too.
+
+      MONGODB_URI is set for you here. On your own computer it's usually mongodb://localhost:27017.
+      """
+      import os
+
+      from pymongo import MongoClient
+
+      _client = MongoClient(os.environ["MONGODB_URI"])
+
+
+      def get_db():
+          return _client.shop
+
+
+      def add_examples():
+          """A few orders for trying things out."""
+          from datetime import datetime
+
+          def order(_id, customer, city, status, at, *items):
+              return {"_id": _id, "customer": customer, "city": city, "status": status, "at": at, "shipping": 50,
+                      "items": [{"sku": sku, "qty": qty, "price": price} for sku, qty, price in items]}
+          db = get_db()
+          db.products.delete_many({})
+          db.orders.delete_many({})
+          db.products.insert_many([
+              {"_id": "pen", "name": "Blue pen", "group": "office"}, {"_id": "mug", "name": "Big mug", "group": "kitchen"},
+              {"_id": "bag", "name": "Bag", "group": "travel"}, {"_id": "cap", "name": "Red cap", "group": "travel"},
+          ])
+          db.orders.insert_many([
+              order(1, "asha", "Pune", "paid", datetime(2026, 1, 5, 10, 0), ("pen", 3, 20), ("mug", 1, 90)),
+              order(2, "ben", "Delhi", "paid", datetime(2026, 1, 20, 18, 30), ("pen", 3, 20)),
+              order(3, "asha", "Pune", "paid", datetime(2026, 2, 7, 9, 0), ("bag", 1, 600)),
+              order(4, "chen", "Delhi", "cancelled", datetime(2026, 2, 8, 9, 0), ("cap", 2, 150)),
+          ])
+  criteria:
+    - id: city
+      title: "by_city() adds up orders without counting shipping twice"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Grouping
+      points: 20
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import itertools
+        from pymongo.collection import Collection
+        import report
+        ids = itertools.count(1)
+        @pytest.fixture(autouse=True)
+        def no_find(monkeypatch):
+            def refuse(self, *a, **k):
+                raise AssertionError("let the database calculate: use aggregate")
+            monkeypatch.setattr(Collection, "find", refuse)
+        def order(city, items, status="paid", customer="asha", shipping=0, at=datetime(2026, 1, 5)):
+            get_db().orders.insert_one({"_id": next(ids), "city": city, "status": status, "customer": customer, "shipping": shipping, "at": at,
+                                        "items": [{"sku": s, "qty": q, "price": p} for s, q, p in items]})
+        def test_city():
+            order("Pune", [("a", 2, 10), ("b", 1, 5), ("c", 1, 1)], shipping=7); order("Pune", [("a", 1, 10)], shipping=3)
+            order("Oslo", [("a", 9, 10)], shipping=1); order("Oslo", [("a", 9, 100)], status="open"); order("Rome", [("a", 1, 1)], status="cancelled")
+            assert report.by_city() == [{"city": "Oslo", "orders": 1, "revenue": 90, "shipping": 1}, {"city": "Pune", "orders": 2, "revenue": 36, "shipping": 10}]
+    - id: best
+      title: "best_sellers() joins the product names"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Joining
+      points: 20
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import itertools
+        from pymongo.collection import Collection
+        import report
+        ids = itertools.count(1)
+        @pytest.fixture(autouse=True)
+        def no_find(monkeypatch):
+            def refuse(self, *a, **k):
+                raise AssertionError("let the database calculate: use aggregate")
+            monkeypatch.setattr(Collection, "find", refuse)
+        def order(city, items, status="paid", customer="asha", shipping=0, at=datetime(2026, 1, 5)):
+            get_db().orders.insert_one({"_id": next(ids), "city": city, "status": status, "customer": customer, "shipping": shipping, "at": at,
+                                        "items": [{"sku": s, "qty": q, "price": p} for s, q, p in items]})
+        def test_best():
+            get_db().products.insert_many([{"_id": "a", "name": "Apple"}, {"_id": "b", "name": "Bread"}, {"_id": "d", "name": "Date"}])
+            order("x", [("a", 2, 1), ("b", 5, 1)]); order("x", [("a", 3, 1), ("gone", 7, 1), ("d", 1, 1)]); order("x", [("d", 99, 1)], status="open")
+            assert report.best_sellers() == [{"sku": "gone", "name": "?", "sold": 7}, {"sku": "a", "name": "Apple", "sold": 5}, {"sku": "b", "name": "Bread", "sold": 5}]
+            assert len(report.best_sellers(1)) == 1 and len(report.best_sellers(9)) == 4
+    - id: month
+      title: "by_month() groups one year by month"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Dates
+      points: 20
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import itertools
+        from pymongo.collection import Collection
+        import report
+        ids = itertools.count(1)
+        @pytest.fixture(autouse=True)
+        def no_find(monkeypatch):
+            def refuse(self, *a, **k):
+                raise AssertionError("let the database calculate: use aggregate")
+            monkeypatch.setattr(Collection, "find", refuse)
+        def order(city, items, status="paid", customer="asha", shipping=0, at=datetime(2026, 1, 5)):
+            get_db().orders.insert_one({"_id": next(ids), "city": city, "status": status, "customer": customer, "shipping": shipping, "at": at,
+                                        "items": [{"sku": s, "qty": q, "price": p} for s, q, p in items]})
+        def test_month():
+            for y, m, d, h, price in ((2025, 12, 31, 23, 1), (2026, 1, 1, 0, 10), (2026, 1, 31, 23, 20), (2026, 3, 1, 0, 40), (2026, 12, 31, 23, 80), (2027, 1, 1, 0, 160)):
+                order("x", [("a", 2, price)], at=datetime(y, m, d, h, 30 if h else 0))
+            assert report.by_month(2026) == [{"month": "2026-01", "revenue": 60}, {"month": "2026-03", "revenue": 80}, {"month": "2026-12", "revenue": 160}]
+            assert report.by_month(2020) == []
+    - id: loyal
+      title: "loyal() filters the groups"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Grouping
+      points: 15
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import itertools
+        from pymongo.collection import Collection
+        import report
+        ids = itertools.count(1)
+        @pytest.fixture(autouse=True)
+        def no_find(monkeypatch):
+            def refuse(self, *a, **k):
+                raise AssertionError("let the database calculate: use aggregate")
+            monkeypatch.setattr(Collection, "find", refuse)
+        def order(city, items, status="paid", customer="asha", shipping=0, at=datetime(2026, 1, 5)):
+            get_db().orders.insert_one({"_id": next(ids), "city": city, "status": status, "customer": customer, "shipping": shipping, "at": at,
+                                        "items": [{"sku": s, "qty": q, "price": p} for s, q, p in items]})
+        def test_loyal():
+            for who, day in (("zoe", 5), ("asha", 9), ("zoe", 2), ("ben", 3), ("asha", 4), ("asha", 6), ("bob", 1), ("bob", 2)):
+                order("x", [("a", 1, 1)], customer=who, at=datetime(2026, 1, day))
+            order("x", [("a", 1, 1)], customer="ben", at=datetime(2026, 1, 20), status="cancelled")
+            assert report.loyal() == [{"customer": "asha", "orders": 3, "last": datetime(2026, 1, 9)}, {"customer": "bob", "orders": 2, "last": datetime(2026, 1, 2)}, {"customer": "zoe", "orders": 2, "last": datetime(2026, 1, 5)}]
+            assert [r["customer"] for r in report.loyal(3)] == ["asha"]
+    - id: never
+      title: "never_sold() finds products without a paid order"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Joining
+      points: 15
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import itertools
+        from pymongo.collection import Collection
+        import report
+        ids = itertools.count(1)
+        @pytest.fixture(autouse=True)
+        def no_find(monkeypatch):
+            def refuse(self, *a, **k):
+                raise AssertionError("let the database calculate: use aggregate")
+            monkeypatch.setattr(Collection, "find", refuse)
+        def order(city, items, status="paid", customer="asha", shipping=0, at=datetime(2026, 1, 5)):
+            get_db().orders.insert_one({"_id": next(ids), "city": city, "status": status, "customer": customer, "shipping": shipping, "at": at,
+                                        "items": [{"sku": s, "qty": q, "price": p} for s, q, p in items]})
+        def test_never():
+            get_db().products.insert_many([{"_id": i, "name": i} for i in "dcba"])
+            order("x", [("a", 1, 1), ("c", 1, 1)]); order("x", [("b", 1, 1)], status="cancelled")
+            assert report.never_sold() == ["b", "d"], "a cancelled order isn't a sale"
+    - id: sizes
+      title: "order_sizes() sorts orders into bands"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Bands
+      points: 10
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import itertools
+        from pymongo.collection import Collection
+        import report
+        ids = itertools.count(1)
+        @pytest.fixture(autouse=True)
+        def no_find(monkeypatch):
+            def refuse(self, *a, **k):
+                raise AssertionError("let the database calculate: use aggregate")
+            monkeypatch.setattr(Collection, "find", refuse)
+        def order(city, items, status="paid", customer="asha", shipping=0, at=datetime(2026, 1, 5)):
+            get_db().orders.insert_one({"_id": next(ids), "city": city, "status": status, "customer": customer, "shipping": shipping, "at": at,
+                                        "items": [{"sku": s, "qty": q, "price": p} for s, q, p in items]})
+        def test_sizes():
+            for price in (0, 99, 100, 499, 500, 90000):
+                order("x", [("a", 1, price)])
+            assert report.order_sizes() == [{"from": 0, "orders": 2}, {"from": 100, "orders": 2}, {"from": 500, "orders": 2}]
+        def test_empty_band():
+            order("x", [("a", 2, 300)])
+            assert report.order_sizes() == [{"from": 500, "orders": 1}]

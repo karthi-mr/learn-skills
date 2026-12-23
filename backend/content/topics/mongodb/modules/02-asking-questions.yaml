@@ -1,0 +1,869 @@
+slug: asking-questions
+title: "Asking Questions"
+subtitle: "Filters for numbers, text, lists and nested documents, and pages of results"
+icon: search
+color: "#0ea5e9"
+description: >
+  Real questions are rarely "find the one with this name". Here you'll compare, combine conditions, look inside
+  lists and embedded documents, choose which fields come back, and split results into pages that stay fast.
+outcomes:
+  - "Compare values and combine conditions with and, or and not"
+  - "Query nested documents and lists, and know when `$elemMatch` is needed"
+  - "Choose fields, sort, and page through results"
+  - "Search text with patterns, safely, and compare two fields of one document"
+
+sections:
+  - slug: comparing
+    title: "Comparing and Combining"
+    summary: "Bigger, smaller, one of these, and how to join conditions."
+    minutes: 11
+    content: |
+      # Comparing and Combining
+
+      Operators start with a dollar sign and sit **inside** the field they check.
+
+      ```mongo-run
+      use shop
+      db.items.insertMany([
+        { _id: "pen", price: 2, stock: 40, color: "blue" },
+        { _id: "mug", price: 9, stock: 0, color: "red" },
+        { _id: "bag", price: 25, stock: 7, color: "blue" },
+        { _id: "cap", price: 12, stock: 3 }
+      ])
+
+      db.items.find({ price: { $gte: 5, $lt: 20 } })
+      db.items.find({ color: { $in: ["red", "green"] } })
+      db.items.find({ $or: [{ stock: 0 }, { price: { $gt: 20 } }] })
+      db.items.find({ color: { $ne: "blue" } })
+      ```
+
+      | Operator | Meaning |
+      |---|---|
+      | `$eq`, `$ne` | equal, not equal |
+      | `$gt`, `$gte`, `$lt`, `$lte` | greater, greater or equal, less, less or equal |
+      | `$in`, `$nin` | one of these, none of these |
+      | `$or`, `$and`, `$nor` | join whole conditions |
+      | `$not` | the opposite of one operator |
+      | `$exists` | the field is there or not |
+
+      Look at the last result: the cap is in it, although it has **no colour at all**. `$ne` and `$nin` also match documents without the field. If you want
+      "has a colour, and it isn't blue", write `{ color: { $exists: true, $ne: "blue" } }`.
+
+      ## "And" comes free
+
+      Fields in one filter are joined with "and", and so are several operators in one field. You need `$and` only if the same key appears twice, such as two
+      `$or` conditions:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      db.items.insert_many([
+          {"_id": "pen", "price": 2, "color": "blue", "size": "S"},
+          {"_id": "bag", "price": 25, "color": "red", "size": "L"},
+          {"_id": "cap", "price": 12, "color": "blue", "size": "L"},
+      ])
+      wanted = {"$and": [
+          {"$or": [{"color": "red"}, {"price": {"$lt": 15}}]},
+          {"$or": [{"size": "L"}, {"size": "XL"}]},
+      ]}
+      print([item["_id"] for item in db.items.find(wanted)])
+      ```
+
+      ```warning
+      In Python, a dictionary can hold a key only once. `{"price": {"$gt": 5}, "price": {"$lt": 20}}` silently keeps just the second one. Write both operators in one: `{"price": {"$gt": 5, "$lt": 20}}`.
+      ```
+
+      ## Building a filter step by step
+
+      Search pages have optional fields. Start with an empty dictionary, and add what the user filled in:
+
+      ```fill-blank
+      query = {}
+      if max_price is not None:
+          query["price"] = {"___": max_price}
+      if colors:
+          query["color"] = {"___": colors}
+      items = db.items.find(query)
+      --- answers
+      $lte
+      $in
+      --- explain
+      `$lte` includes the highest price itself, and `$in` takes the list of allowed colours. With nothing filled in, `{}` finds everything.
+      ```
+    quiz:
+      - q: "Which filter finds prices from 5 up to and including 20?"
+        options: ["`{ price: { $gte: 5, $lte: 20 } }`", "`{ price: { $gt: 5, $lt: 20 } }`", "`{ price: \"5-20\" }`", "`{ price: [5, 20] }`"]
+        answer: 0
+        explain: "`e` stands for \"or equal\"."
+      - q: "Where does `$gt` go?"
+        options: ["Inside the field it checks", "In front of the whole filter", "After the filter", "Into the field's name"]
+        answer: 0
+        explain: "`{ price: { $gt: 5 } }`"
+      - q: "`{ color: { $ne: \"blue\" } }` also finds documents…"
+        options: ["Without a color", "With the color blue", "With two prices", "From other collections"]
+        answer: 0
+        explain: "Add `$exists: true` if the field must be there."
+      - q: "What does `$in` need?"
+        options: ["A list of allowed values", "One number", "Another collection", "A sort order"]
+        answer: 0
+        explain: "The field must equal one of them."
+      - q: "How do two fields in one filter combine?"
+        options: ["With \"and\"", "With \"or\"", "Only the first counts", "Only the last counts"]
+        answer: 0
+        explain: "Both must match."
+      - q: "When do you need `$and`?"
+        options: ["When the same key would appear twice", "Always with two fields", "Never", "For sorting"]
+        answer: 0
+        explain: "Such as two `$or` conditions."
+      - q: "Python: `{\"price\": {\"$gt\": 5}, \"price\": {\"$lt\": 20}}` does what?"
+        options: ["It keeps only `$lt: 20`", "It checks both", "It raises an error", "It keeps only `$gt: 5`"]
+        answer: 0
+        explain: "A dictionary has every key once."
+      - q: "Which filter means \"out of stock, or more than 20\"?"
+        options: ["`{ $or: [{ stock: 0 }, { price: { $gt: 20 } }] }`", "`{ stock: 0, price: { $gt: 20 } }`", "`{ $or: { stock: 0, price: 20 } }`", "`{ stock: { $or: 0 } }`"]
+        answer: 0
+        explain: "`$or` takes a list of filters."
+      - q: "What's a good start for a search with optional fields?"
+        options: ["An empty filter that you add to", "One filter for every combination", "A filter with `None` in all fields", "`find()` and then filtering in Python"]
+        answer: 0
+        explain: "`{}` finds everything until you narrow it."
+      - q: "What does `$nin` mean?"
+        options: ["None of these values", "Nine values", "One of these values", "Not a number"]
+        answer: 0
+        explain: "It's the opposite of `$in`."
+
+  - slug: nested
+    title: "Looking Inside Documents"
+    summary: "Reach embedded fields with a dot, and avoid the exact-match trap."
+    minutes: 9
+    content: |
+      # Looking Inside Documents
+
+      ```mongo-run
+      use hr
+      db.people.insertMany([
+        { name: "Asha", address: { city: "Pune", zip: "411001" }, job: { title: "Engineer", boss: { name: "Meera" } } },
+        { name: "Ben", address: { zip: "110001", city: "Delhi" }, job: { title: "Designer", boss: { name: "Tom" } } }
+      ])
+
+      db.people.find({ "address.city": "Pune" }, { name: 1, _id: 0 })
+      db.people.find({ "job.boss.name": "Tom" }, { name: 1, _id: 0 })
+      ```
+
+      A dot goes one level down, as deep as you like. The path must be **in quotes**, also in mongosh.
+
+      ## The trap: comparing a whole document
+
+      ```mongo-run
+      use hr
+      db.people.insertOne({ name: "Asha", address: { city: "Pune", zip: "411001" } })
+      db.people.countDocuments({ address: { city: "Pune", zip: "411001" } })
+      db.people.countDocuments({ address: { zip: "411001", city: "Pune" } })
+      db.people.countDocuments({ address: { city: "Pune" } })
+      ```
+
+      Only the first finds Asha. If you give a whole document, it must be **exactly** the same: all fields, and even **in the same order**. That's almost
+      never what you want. Use dots, one per field.
+
+      ```tip
+      Combine dots with every operator: `{ "address.zip": { $in: ["411001", "411002"] } }`.
+      ```
+
+      ## Missing levels don't hurt
+
+      `{ "job.boss.name": "Tom" }` simply skips people without a `job`. There's no error, as there would be with `person["job"]["boss"]` in Python. After the
+      query, be careful with the documents you get:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      db.people.insert_many([{"name": "Asha", "job": {"title": "Engineer"}}, {"name": "Chen"}])
+      for person in db.people.find().sort("name"):
+          print(person["name"], "|", person.get("job", {}).get("title", "no job yet"))
+      ```
+
+      ```check
+      Q: Which filter finds everyone in Pune, whatever else is in their address?
+      - `{ address: { city: "Pune" } }`
+      - `{ address: "Pune" }`
+      * `{ "address.city": "Pune" }`
+      - `{ city: "Pune" }`
+      > The first one only finds addresses that hold nothing but this city.
+      ```
+    quiz:
+      - q: "How do you reach `city` inside `address`?"
+        options: ["`\"address.city\"`", "`address->city`", "`address/city`", "`city` alone"]
+        answer: 0
+        explain: "The dot goes one level down."
+      - q: "Must the path be in quotes in mongosh?"
+        options: ["Yes", "No", "Only for three levels", "Only for numbers"]
+        answer: 0
+        explain: "A dot isn't allowed in a JavaScript key without quotes."
+      - q: "`{ address: { city: \"Pune\" } }` finds…"
+        options: ["Addresses that hold exactly this and nothing else", "Everyone in Pune", "Nobody, ever", "All addresses"]
+        answer: 0
+        explain: "A whole document must match exactly."
+      - q: "Does the order of fields matter when you compare a whole embedded document?"
+        options: ["Yes", "No", "Only in Python", "Only for text"]
+        answer: 0
+        explain: "That's another reason to use dots."
+      - q: "A document has no `job`. What does `{ \"job.title\": \"Engineer\" }` do with it?"
+        options: ["It skips it", "It raises an error", "It returns it", "It adds the field"]
+        answer: 0
+        explain: "A missing level just doesn't match."
+      - q: "How deep can a dotted path go?"
+        options: ["As deep as the document", "One level", "Two levels", "Three levels"]
+        answer: 0
+        explain: "`job.boss.name` is fine."
+      - q: "How do you read a field in Python that may be missing?"
+        options: ["`person.get(\"job\", {})`", "`person[\"job\"]`", "`person.job`", "`person->job`"]
+        answer: 0
+        explain: "Square brackets raise a KeyError."
+      - q: "Can you use `$gt` with a dotted path?"
+        options: ["Yes, with every operator", "No", "Only `$eq`", "Only in the shell"]
+        answer: 0
+        explain: "`{ \"size.height\": { $gt: 10 } }`"
+      - q: "You want zip 411001 and city Pune. Which is safest?"
+        options: ["`{ \"address.zip\": \"411001\", \"address.city\": \"Pune\" }`", "`{ address: { zip: \"411001\", city: \"Pune\" } }`", "`{ address: [\"411001\", \"Pune\"] }`", "`{ address: \"411001 Pune\" }`"]
+        answer: 0
+        explain: "It works in any order and with extra fields."
+      - q: "What does `{ \"address.city\": { $exists: false } }` find?"
+        options: ["People without a city, or without an address", "Only people without an address", "Everyone", "Nobody"]
+        answer: 0
+        explain: "The path is missing in both cases."
+
+  - slug: arrays
+    title: "Lists and $elemMatch"
+    summary: "Find by what's in a list, and why two conditions may match two different elements."
+    minutes: 12
+    content: |
+      # Lists and $elemMatch
+
+      If a field holds a list, a simple filter asks: **is this value in the list?**
+
+      ```mongo-run
+      use films
+      db.films.insertMany([
+        { _id: "Up", tags: ["family", "comedy"] },
+        { _id: "Alien", tags: ["horror", "space"] },
+        { _id: "Wall-E", tags: ["family", "space", "robots"] }
+      ])
+
+      db.films.find({ tags: "space" })
+      db.films.find({ tags: { $all: ["space", "family"] } })
+      db.films.find({ tags: { $in: ["comedy", "horror"] } })
+      db.films.find({ tags: { $size: 2 } })
+      db.films.find({ "tags.0": "family" })
+      ```
+
+      - `tags: "space"`: the list contains it.
+      - `$all`: contains all of these, in any order. `$in`: at least one of these.
+      - `$size`: exactly this many elements. For "at least 3" ask whether a third one exists: `{ "tags.2": { $exists: true } }`.
+      - `tags.0`: the first element.
+
+      ## Lists of documents, and the classic mistake
+
+      Who has 90 or more points **in maths**?
+
+      ```mongo-run
+      use school
+      db.students.insertMany([
+        { name: "Asha", results: [{ subject: "maths", points: 95 }, { subject: "art", points: 60 }] },
+        { name: "Ben", results: [{ subject: "maths", points: 50 }, { subject: "art", points: 99 }] }
+      ])
+
+      // Wrong: Ben is found too
+      db.students.find({ "results.subject": "maths", "results.points": { $gte: 90 } }, { name: 1, _id: 0 })
+
+      // Right: one element must meet both conditions
+      db.students.find({ results: { $elemMatch: { subject: "maths", points: { $gte: 90 } } } }, { name: 1, _id: 0 })
+      ```
+
+      The first filter asks two separate questions: is there *some* result in maths, and is there *some* result of 90 or more? For Ben, two different
+      elements answer them. **`$elemMatch` wants one element that meets everything.**
+
+      ```tip
+      With only one condition you don't need `$elemMatch`: `{ "results.subject": "maths" }` is enough.
+      ```
+
+      The same trap exists with plain numbers. `{ scores: { $gt: 80, $lt: 90 } }` matches the list `[70, 95]`: 95 is above 80, and 70 is below 90.
+      `{ scores: { $elemMatch: { $gt: 80, $lt: 90 } } }` asks for one number in between.
+
+      ```predict-output
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      db.t.insert_many([{"_id": "a", "n": [70, 95]}, {"_id": "b", "n": [85]}])
+      print(db.t.count_documents({"n": {"$gt": 80, "$lt": 90}}))
+      print(db.t.count_documents({"n": {"$elemMatch": {"$gt": 80, "$lt": 90}}}))
+      --- output
+      2
+      1
+      --- explain
+      Without `$elemMatch`, different elements of `a` meet the two conditions. Only `b` has a single number between 80 and 90.
+      ```
+    quiz:
+      - q: "`tags` is a list. What does `{ tags: \"space\" }` find?"
+        options: ["Documents whose list contains \"space\"", "Documents whose list is exactly [\"space\"]", "Documents with a text field \"space\"", "Nothing"]
+        answer: 0
+        explain: "MongoDB looks into the list for you."
+      - q: "Which operator means \"contains all of these\"?"
+        options: ["`$all`", "`$in`", "`$every`", "`$and`"]
+        answer: 0
+        explain: "The order doesn't matter."
+      - q: "What does `$size: 2` match?"
+        options: ["Lists with exactly two elements", "Lists with two or more", "Lists with values above 2", "Documents of 2 KB"]
+        answer: 0
+        explain: "It can't express \"at least\"."
+      - q: "How do you ask for at least 3 tags?"
+        options: ["`{ \"tags.2\": { $exists: true } }`", "`{ tags: { $size: \">3\" } }`", "`{ tags: 3 }`", "`{ tags: { $gte: 3 } }`"]
+        answer: 0
+        explain: "Counting starts at 0, so position 2 is the third."
+      - q: "When do you need `$elemMatch`?"
+        options: ["When one element must meet several conditions", "For every list", "For lists of text", "To sort a list"]
+        answer: 0
+        explain: "Otherwise different elements may answer different conditions."
+      - q: "Why was Ben found by the wrong filter?"
+        options: ["His maths result and his 99 points are different elements", "His name is short", "He has two subjects", "The filter had no `_id`"]
+        answer: 0
+        explain: "Maths came from one, 99 from the other."
+      - q: "`{ scores: { $gt: 80, $lt: 90 } }` and the list `[70, 95]`: a match?"
+        options: ["Yes", "No", "An error", "Only in mongosh"]
+        answer: 0
+        explain: "95 meets the first, 70 the second condition."
+      - q: "What does `\"tags.0\"` mean?"
+        options: ["The first element", "An empty list", "The number of tags", "The last element"]
+        answer: 0
+        explain: "Positions start at 0."
+      - q: "Which finds films with comedy or horror?"
+        options: ["`{ tags: { $in: [\"comedy\", \"horror\"] } }`", "`{ tags: { $all: [\"comedy\", \"horror\"] } }`", "`{ tags: [\"comedy\", \"horror\"] }`", "`{ tags: \"comedy, horror\" }`"]
+        answer: 0
+        explain: "`$in` needs just one hit."
+      - q: "What does `{ tags: [\"family\", \"comedy\"] }` match?"
+        options: ["Only lists that are exactly this, in this order", "Lists that contain both", "Lists that contain one", "All lists"]
+        answer: 0
+        explain: "A whole list is compared exactly, like a whole document."
+
+  - slug: projection-paging
+    title: "Fields, Sorting and Pages"
+    summary: "Fetch only what you show, in the right order, page by page."
+    minutes: 11
+    content: |
+      # Fields, Sorting and Pages
+
+      ```mongo-run
+      use shop
+      for (let i = 1; i <= 7; i++) db.items.insertOne({ _id: i, name: "item " + i, price: (i * 7) % 5, text: "a long description" })
+
+      db.items.find({}, { name: 1, price: 1, _id: 0 }).sort({ price: -1, name: 1 }).limit(3)
+      db.items.find({}, { text: 0 }).sort({ _id: 1 }).limit(2)
+      ```
+
+      The second argument is the **projection**. `1` keeps a field, `0` drops it. Don't mix both, except for `_id`, which always comes unless you say
+      `_id: 0`. Less data travels, and big fields stay on the disk.
+
+      `sort({ price: -1, name: 1 })` sorts by price from high to low, and equal prices by name. In Python the order of several fields is a list:
+
+      ```python
+      db.items.find({}, {"name": 1, "_id": 0}).sort([("price", -1), ("name", 1)]).limit(3)
+      ```
+
+      You can write `sort`, `skip` and `limit` in any order. MongoDB always sorts first, then skips, then limits.
+
+      ```warning
+      Without `sort`, the order isn't promised. It often looks like insertion order, until one day it doesn't.
+      ```
+
+      ## Pages with skip and limit
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      db.items.insert_many([{"_id": n, "name": f"item {n}"} for n in range(1, 8)])
+
+      def page(number, size=3):
+          rows = db.items.find().sort("_id", 1).skip((number - 1) * size).limit(size)
+          return [row["_id"] for row in rows]
+
+      for n in (1, 2, 3, 4):
+          print("page", n, page(n))
+      ```
+
+      That's fine for the first pages. But `skip(100000)` makes the server walk past 100,000 entries and throw them away, so late pages get slow.
+
+      ## Pages that stay fast
+
+      Remember where the last page ended, and ask for what comes after it:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      db.items.insert_many([{"_id": n} for n in range(1, 8)])
+
+      def after(last_id=None, size=3):
+          query = {} if last_id is None else {"_id": {"$gt": last_id}}
+          return [row["_id"] for row in db.items.find(query).sort("_id", 1).limit(size)]
+
+      first = after()
+      print(first, after(first[-1]))
+      ```
+
+      This also stays correct if someone adds an item while the user reads. The price: you can only go to the *next* page, not jump to page 57. It's ideal
+      for "load more" buttons.
+
+      ```check
+      Q: Many items cost the same. You page with `sort({ price: 1 })` and `skip`, and one item appears on two pages. Why?
+      - skip is broken
+      * The order among equal prices isn't fixed
+      - The limit is too high
+      - Prices must be unique
+      > Add a unique field at the end: `sort({ price: 1, _id: 1 })`.
+      ```
+    quiz:
+      - q: "What does the projection `{ name: 1 }` return?"
+        options: ["`name` and `_id`", "Only `name`", "Everything except `name`", "The first document"]
+        answer: 0
+        explain: "`_id` comes along unless you write `_id: 0`."
+      - q: "What does `{ text: 0 }` do?"
+        options: ["It returns everything except `text`", "It returns only `text`", "It sets text to 0", "It deletes text"]
+        answer: 0
+        explain: "The stored document doesn't change."
+      - q: "Can you mix 1 and 0 in a projection?"
+        options: ["No, except for `_id`", "Yes, always", "Only with three fields", "Only in Python"]
+        answer: 0
+        explain: "Either say what to keep or what to drop."
+      - q: "What does `sort({ price: -1 })` do?"
+        options: ["It sorts from high to low", "It sorts from low to high", "It removes one price", "It subtracts 1"]
+        answer: 0
+        explain: "1 is ascending, -1 descending."
+      - q: "In which order does MongoDB work?"
+        options: ["Sort, skip, limit", "Limit, sort, skip", "As you wrote it", "Skip, limit, sort"]
+        answer: 0
+        explain: "So `limit(3).sort(…)` still gives the real top 3."
+      - q: "What's the order without `sort`?"
+        options: ["Not promised", "Always by `_id`", "Alphabetical", "Newest first"]
+        answer: 0
+        explain: "If the order matters, say so."
+      - q: "Why are late pages with `skip` slow?"
+        options: ["The server walks past all skipped entries", "They hold more data", "The network is slower", "They aren't"]
+        answer: 0
+        explain: "100,000 skipped entries are read and thrown away."
+      - q: "How does paging by the last `_id` work?"
+        options: ["It asks for entries after the last one shown", "It numbers all pages", "It stores each page", "It skips backwards"]
+        answer: 0
+        explain: "`{ _id: { $gt: last } }` with a limit."
+      - q: "How do you sort by two fields in PyMongo?"
+        options: ["`.sort([(\"price\", -1), (\"name\", 1)])`", "`.sort(\"price\", \"name\")`", "`.sort(\"price\").sort(\"name\")`", "`.sort({\"price\", \"name\"})`"]
+        answer: 0
+        explain: "A list of pairs keeps the order."
+      - q: "How do you get a stable order with equal prices?"
+        options: ["Add a unique field such as `_id` to the sort", "Sort twice", "Use `limit(1)`", "Use `skip(0)`"]
+        answer: 0
+        explain: "Then no two entries are equal."
+
+  - slug: patterns-expr
+    title: "Patterns and $expr"
+    summary: "Search parts of text, and compare fields with each other."
+    minutes: 10
+    content: |
+      # Patterns and $expr
+
+      ```mongo-run
+      use shop
+      db.books.insertMany([{ title: "Dune" }, { title: "Dune Messiah" }, { title: "The dunes" }, { title: "Emma" }])
+
+      db.books.find({ title: /dune/i }, { _id: 0 })
+      db.books.find({ title: { $regex: "^Dune" } }, { _id: 0 })
+      ```
+
+      `/dune/i` is a **regular expression**: text that contains "dune", and `i` ignores upper and lower case. `^` means "at the start", `$` "at the end".
+
+      Only a pattern that starts with `^` and respects case can use an index well. `/dune/i` must look at every title. That's fine for a thousand books, but
+      not for millions; module 8 shows real text search.
+
+      ## Text from users: escape it
+
+      In a pattern, `.`, `*`, `(` and others have a meaning. If a user types `c++`, it's a broken pattern, and the query fails. `re.escape` makes it plain
+      text:
+
+      ```python-run
+      import re
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      db.skills.insert_many([{"name": "C++ basics"}, {"name": "C basics"}, {"name": "Cooking"}])
+
+      def search(text):
+          return [s["name"] for s in db.skills.find({"name": {"$regex": re.escape(text), "$options": "i"}})]
+
+      print(search("c++"))
+      print(search("BASICS"))
+      ```
+
+      ```warning
+      Never put user text into `$regex` without `re.escape`. Besides errors, a nasty pattern can keep your server busy for a long time.
+      ```
+
+      ## Comparing two fields
+
+      A normal filter compares a field with a fixed value. To compare fields **with each other**, use `$expr`. There, a field is written as `"$name"`:
+
+      ```mongo-run
+      use bank
+      db.projects.insertMany([
+        { _id: "web", budget: 100, spent: 120 },
+        { _id: "app", budget: 300, spent: 80 },
+        { _id: "ads", budget: 50, spent: 48 }
+      ])
+
+      db.projects.find({ $expr: { $gt: ["$spent", "$budget"] } })
+      db.projects.find({ $expr: { $gte: ["$spent", { $multiply: ["$budget", 0.9] }] } })
+      ```
+
+      The second asks: who has used 90 % or more of the budget? Inside `$expr` you can calculate, with the same expressions as in the aggregation pipeline of
+      module 5.
+
+      ```check
+      Q: What does the dollar sign in `"$spent"` mean?
+      - An amount of money
+      * The value of the field `spent`
+      - An operator named spent
+      - A variable of the shell
+      > Without it, `"spent"` would be just the word.
+      ```
+
+      ```spot-bug
+      def find_books(text):
+          pattern = {"$regex": text, "$options": "i"}
+          return list(db.books.find({"title": pattern}))
+      --- bug 2
+      --- explain
+      The user's text goes into the pattern unchecked, so `c++` or `(` breaks the query. It should be `re.escape(text)`.
+      ```
+    quiz:
+      - q: "What does `/dune/i` match?"
+        options: ["Text that contains dune, in upper or lower case", "Only \"dune\"", "Text that starts with dune", "Text without dune"]
+        answer: 0
+        explain: "`i` stands for \"ignore case\"."
+      - q: "What does `^` mean at the start of a pattern?"
+        options: ["The text begins here", "Not", "Any character", "The end"]
+        answer: 0
+        explain: "`^Dune` doesn't match \"The Dune\"."
+      - q: "Why use `re.escape`?"
+        options: ["So special characters from users count as plain text", "To make the search faster", "To ignore case", "To hide passwords"]
+        answer: 0
+        explain: "`c++` would otherwise be a broken pattern."
+      - q: "Which pattern can use an index well?"
+        options: ["`^Dune`", "`/dune/i`", "`une$`", "`.*une`"]
+        answer: 0
+        explain: "The start of the text must be known."
+      - q: "What's `$expr` for?"
+        options: ["Comparing fields of a document with each other", "Exporting data", "Regular expressions", "Sorting"]
+        answer: 0
+        explain: "It also lets you calculate."
+      - q: "How do you write \"the value of the field spent\" in `$expr`?"
+        options: ["`\"$spent\"`", "`\"spent\"`", "`spent`", "`{ spent }`"]
+        answer: 0
+        explain: "Without the dollar sign it's just a word."
+      - q: "Which finds projects over budget?"
+        options: ["`{ $expr: { $gt: [\"$spent\", \"$budget\"] } }`", "`{ spent: { $gt: \"budget\" } }`", "`{ spent: { $gt: \"$budget\" } }`", "`{ $gt: { spent: budget } }`"]
+        answer: 0
+        explain: "A normal filter would compare with the word \"$budget\"."
+      - q: "`$options: \"i\"` does what?"
+        options: ["It ignores upper and lower case", "It inverts the result", "It uses an index", "It searches in all fields"]
+        answer: 0
+        explain: "It's the same `i` as in `/dune/i`."
+      - q: "You search millions of texts for words inside them. What's better than `/word/i`?"
+        options: ["A text index", "`$size`", "A longer pattern", "`skip`"]
+        answer: 0
+        explain: "Module 8 shows it."
+      - q: "What does `$multiply` inside `$expr` do?"
+        options: ["It calculates with field values", "It copies documents", "It repeats the query", "It changes the stored value"]
+        answer: 0
+        explain: "Here it gave 90 % of the budget."
+
+project:
+  title: "Recipe Finder"
+  summary: "Write the search behind a recipe site: optional filters, ingredients, steps in one element, sorted pages and fast \"load more\"."
+  deliverable: "Submit `finder.py` from the editor, or upload the folder as a `.zip`. Keep `db.py` as it is."
+  entrypoint: finder.py
+  pass_mark: 70
+  brief: |
+    ## 🍲 The mission
+
+    A cooking site has thousands of recipes, and its visitors want to filter them: under 30 minutes, vegetarian, with tomatoes but without nuts. Write
+    the queries behind the search page.
+
+    ## The files
+
+    | File | What it's for |
+    |---|---|
+    | `finder.py` | **your code:** the functions below |
+    | `db.py` | given. `get_db()` returns the database, and `add_examples()` fills it with five recipes for trying things out |
+
+    ## The documents, in `recipes`
+
+    ```python
+    {"_id": 7, "title": "Tomato Soup", "minutes": 25, "tags": ["vegetarian", "soup"],
+     "ingredients": [{"name": "tomato", "grams": 500}, {"name": "cream", "grams": 100}],
+     "author": {"name": "Asha", "country": "IN"}, "stars": 4.5, "calories": 310, "max_calories": 400}
+    ```
+
+    Some recipes have no `stars` or no `author`.
+
+    ## The functions
+
+    Every list holds the recipes' **`_id`s**, unless stated otherwise.
+
+    | Function | Behaviour | Points |
+    |---|---|---|
+    | `search(text=None, max_minutes=None, tags=None, without=None, country=None)` | All filters are optional and combine with "and". `text`: the title contains it, in any case; characters such as `(` or `+` are plain text. `max_minutes`: at most this long. `tags`: has **all** of them. `without`: a list of ingredient names, **none** of which may be in the recipe. `country`: of the author. Sorted by title. | 35 |
+    | `rich_in(ingredient, grams)` | Recipes that have **at least** this many grams of **this** ingredient, sorted by `_id`. | 15 |
+    | `best(n=3)` | The `n` best recipes as `{"title", "stars"}` and nothing else: most stars first, equal ones by title. Recipes without stars don't appear. | 15 |
+    | `too_heavy()` | Recipes whose `calories` are above their own `max_calories`, sorted by `_id`. | 10 |
+    | `page(number, size=10)` | Page `number` (starting at 1), sorted by `minutes`, equal ones by `_id`. | 10 |
+    | `load_more(last_id=None, size=10)` | The next `size` recipes by `_id`, after `last_id`. **Don't use `skip`.** | 15 |
+
+    ## Worked example
+
+    With the five recipes of `add_examples()`:
+
+    ```python
+    search(max_minutes=30, tags=["vegetarian"])       # [2, 1]    Pancakes, Tomato Soup
+    search(text="soup", without=["cream"])            # [4]       Lentil Soup
+    rich_in("tomato", 400)                            # [1]
+    best(2)      # [{'title': 'Lentil Soup', 'stars': 4.8}, {'title': 'Tomato Soup', 'stars': 4.5}]
+    too_heavy()                                       # [3]
+    page(2, size=2)                                   # [4, 3]
+    load_more(2, size=2)                              # [3, 4]
+    ```
+
+    ## 🏁 Grading
+
+    Hidden tests fill the collection with their own recipes and call your functions. Pass mark **70**, scored out of 100.
+  starter: |
+    """The searches of a recipe site. See the brief for the exact rules."""
+    import re
+
+    from db import get_db
+
+    recipes = get_db().recipes
+
+
+    def search(text=None, max_minutes=None, tags=None, without=None, country=None):
+        """Ids of the recipes that match all given filters, sorted by title."""
+        query = {}
+        # TODO: add a condition for every filter that was given
+        return [r["_id"] for r in recipes.find(query)]
+
+
+    def rich_in(ingredient, grams):
+        """Ids of the recipes with at least this much of this ingredient."""
+        raise NotImplementedError
+
+
+    def best(n=3):
+        """The n best recipes as {"title", "stars"}."""
+        raise NotImplementedError
+
+
+    def too_heavy():
+        """Ids of the recipes with more calories than their own limit."""
+        raise NotImplementedError
+
+
+    def page(number, size=10):
+        """The ids on this page (1 = first), quickest recipes first."""
+        raise NotImplementedError
+
+
+    def load_more(last_id=None, size=10):
+        """The next ids after last_id, without skip."""
+        raise NotImplementedError
+  starter_files:
+    db.py: |
+      """Connects to MongoDB. Keep this file as it is: the tests use get_db() too.
+
+      MONGODB_URI is set for you here. On your own computer it's usually mongodb://localhost:27017.
+      """
+      import os
+
+      from pymongo import MongoClient
+
+      _client = MongoClient(os.environ["MONGODB_URI"])
+
+
+      def get_db():
+          return _client.kitchen
+
+
+      def add_examples():
+          """Five recipes for trying things out: python -c "import db; db.add_examples()" or call it in your own code."""
+          def recipe(_id, title, minutes, tags, ingredients, stars, calories, country):
+              return {"_id": _id, "title": title, "minutes": minutes, "tags": tags, "stars": stars, "calories": calories, "max_calories": 400,
+                      "ingredients": [{"name": n, "grams": g} for n, g in ingredients.items()], "author": {"name": "Asha", "country": country}}
+          get_db().recipes.delete_many({})
+          get_db().recipes.insert_many([
+              recipe(1, "Tomato Soup", 25, ["vegetarian", "soup"], {"tomato": 500, "cream": 100}, 4.5, 310, "IN"),
+              recipe(2, "Pancakes", 20, ["vegetarian", "sweet"], {"flour": 250, "milk": 400}, 4.1, 390, "US"),
+              recipe(3, "Beef Burger", 40, ["meat"], {"beef": 200, "tomato": 50, "rice": 450}, 4.3, 780, "US"),
+              recipe(4, "Lentil Soup", 35, ["vegan", "soup"], {"lentils": 300, "carrot": 100}, 4.8, 290, "IN"),
+              recipe(5, "Fish Curry", 50, ["fish"], {"fish": 400, "coconut milk": 200}, 4.4, 400, "IN"),
+          ])
+  criteria:
+    - id: search
+      title: "search() combines all filters"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Filters
+      points: 35
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import finder
+        @pytest.fixture(autouse=True)
+        def data(clean):
+            def r(i, title, minutes, tags, ingredients, country=None):
+                d = {"_id": i, "title": title, "minutes": minutes, "tags": tags, "ingredients": [{"name": n, "grams": 10} for n in ingredients]}
+                if country: d["author"] = {"name": "x", "country": country}
+                return d
+            get_db().recipes.insert_many([
+                r(1, "Nut Bread (quick)", 30, ["vegetarian", "bread"], ["flour", "nuts"], "DE"),
+                r(2, "Beef Stew", 120, ["meat"], ["beef", "carrot"], "IE"),
+                r(3, "apple Bread", 45, ["vegetarian", "bread", "sweet"], ["flour", "apple"], "IN"),
+                r(4, "Salad", 10, ["vegetarian"], ["tomato"])])
+        def test_no_filter_sorted_by_title():
+            assert set(finder.search()) == {1, 2, 3, 4}
+            assert [i for i in finder.search() if i != 3] == [2, 1, 4], "sort by title"
+        def test_text():
+            assert set(finder.search(text="BREAD")) == {1, 3}, "ignore upper and lower case"
+            assert finder.search(text="(quick") == [1], "special characters are plain text"
+            assert finder.search(text=".") == [], "a dot is a dot"
+        def test_minutes_and_country():
+            assert finder.search(max_minutes=30) == [1, 4], "30 minutes is included"
+            assert finder.search(max_minutes=0) == [], "0 is a filter too"
+            assert finder.search(country="IN") == [3]
+        def test_tags():
+            assert set(finder.search(tags=["bread", "vegetarian"])) == {1, 3}
+            assert finder.search(tags=["sweet", "vegetarian"]) == [3], "all tags must be there"
+        def test_without():
+            assert set(finder.search(without=["nuts", "beef"])) == {3, 4}, "none of these ingredients"
+            assert finder.search(tags=["vegetarian"], without=["nuts"], max_minutes=45, text="bread") == [3]
+    - id: rich
+      title: "rich_in() looks at one ingredient at a time"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Lists
+      points: 15
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import finder
+        def test_rich():
+            get_db().recipes.insert_many([
+                {"_id": 2, "ingredients": [{"name": "tomato", "grams": 100}, {"name": "rice", "grams": 900}]},
+                {"_id": 9, "ingredients": [{"name": "salt", "grams": 1}, {"name": "tomato", "grams": 400}]},
+                {"_id": 5, "ingredients": [{"name": "tomato", "grams": 700}]}])
+            assert finder.rich_in("tomato", 400) == [5, 9], "the grams must belong to the tomato"
+            assert finder.rich_in("rice", 901) == []
+    - id: best
+      title: "best() returns the top recipes with two fields"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Sorting
+      points: 15
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import finder
+        def test_best():
+            get_db().recipes.insert_many([{"title": "C", "stars": 4.0, "minutes": 1}, {"title": "None"}, {"title": "B", "stars": 5}, {"title": "A", "stars": 4.0}, {"title": "D", "stars": 1}, {"title": "Null", "stars": None}])
+            assert finder.best() == [{"title": "B", "stars": 5}, {"title": "A", "stars": 4.0}, {"title": "C", "stars": 4.0}]
+            assert len(finder.best(10)) == 4, "leave out recipes without stars"
+    - id: heavy
+      title: "too_heavy() compares two fields"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Comparing fields
+      points: 10
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import finder
+        def test_heavy():
+            get_db().recipes.insert_many([{"_id": 3, "calories": 500, "max_calories": 400}, {"_id": 1, "calories": 900, "max_calories": 899}, {"_id": 2, "calories": 400, "max_calories": 400}])
+            assert finder.too_heavy() == [1, 3]
+    - id: page
+      title: "page() splits a stable order into pages"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Pages
+      points: 10
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import finder
+        def test_page():
+            get_db().recipes.insert_many([{"_id": i, "minutes": 10 if i > 3 else 20} for i in (6, 2, 5, 1, 4, 3, 7)])
+            assert finder.page(1, 3) == [4, 5, 6] and finder.page(2, 3) == [7, 1, 2] and finder.page(3, 3) == [3] and finder.page(4, 3) == []
+            assert len(finder.page(1)) == 7
+    - id: more
+      title: "load_more() continues after the last id, without skip"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Pages
+      points: 15
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        from pymongo.cursor import Cursor
+        import finder
+        def test_more(monkeypatch):
+            get_db().recipes.insert_many([{"_id": i} for i in (30, 10, 50, 20, 40)])
+            def no_skip(self, n):
+                raise AssertionError("load_more must not use skip")
+            monkeypatch.setattr(Cursor, "skip", no_skip)
+            assert finder.load_more(size=2) == [10, 20]
+            assert finder.load_more(20, 2) == [30, 40]
+            assert finder.load_more(50, 2) == []
+            assert finder.load_more(25) == [30, 40, 50]

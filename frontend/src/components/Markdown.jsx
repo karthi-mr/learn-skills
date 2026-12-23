@@ -59,7 +59,7 @@ function Pre({ node }) {
   )
 }
 
-const BLOCK_LABELS = { 'git-lab': 'Git lab', 'sheet-challenge': 'spreadsheet challenge', math: 'formula', 'sql-run': 'SQL', 'sql-challenge': 'SQL challenge', 'python-run': 'Python', 'js-run': 'JavaScript', 'ts-run': 'TypeScript', 'jsx-run': 'React', explore: 'interactive', 'web-run': 'HTML & CSS', 'web-challenge': 'HTML & CSS challenge', 'python-visualize': 'step-through', 'predict-output': 'exercise', 'fill-blank': 'exercise', 'order-lines': 'exercise', 'spot-bug': 'exercise', 'algo-animate': 'animation' }
+const BLOCK_LABELS = { 'git-lab': 'Git lab', 'sheet-challenge': 'spreadsheet challenge', math: 'formula', 'sql-run': 'SQL', 'sql-challenge': 'SQL challenge', 'python-run': 'Python', 'mongo-run': 'MongoDB', 'js-run': 'JavaScript', 'ts-run': 'TypeScript', 'jsx-run': 'React', explore: 'interactive', 'web-run': 'HTML & CSS', 'web-challenge': 'HTML & CSS challenge', 'python-visualize': 'step-through', 'predict-output': 'exercise', 'fill-blank': 'exercise', 'order-lines': 'exercise', 'spot-bug': 'exercise', 'algo-animate': 'animation' }
 
 function langOf(node) {
   const code = node?.children?.[0]
@@ -85,6 +85,7 @@ function Block({ node, lang }) {
   if (lang === 'spot-bug') return <SpotBug source={text} />
   if (lang === 'algo-animate') return <AlgoAnimator source={text} />
   if (lang === 'bash-run') return <PythonRunner source={text} lang="bash" />
+  if (lang === 'mongo-run') return <PythonRunner source={text} lang="mongodb" />
   if (lang === 'ts-run') return <PythonRunner source={text} lang="typescript" />
   if (lang === 'js-run') return <PythonRunner source={text} lang="javascript" />
   if (lang === 'jsx-run') return <ReactRunner source={text} />

@@ -7,7 +7,7 @@ from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
 from .. import explain as explainer
-from .. import metrics, react_preview, redis_cli, saved_notebooks, snippets, web_runner
+from .. import metrics, mongo_cli, react_preview, redis_cli, saved_notebooks, snippets, web_runner
 from .. import shares as playground_shares
 from ..config import get_settings
 from ..grader import gitbox
@@ -100,6 +100,24 @@ def redis_trace(body: RedisRunIn, user: CurrentUser) -> dict[str, Any]:
     """The Redis step-through: one step per command, with its reply and every key's value after it."""
     limiter.hit(f"run:{user.id}", RUNS_PER_MINUTE, 60, RUN_LIMIT_MESSAGE)
     return redis_cli.trace_commands(body.code)
+
+
+class MongoRunIn(BaseModel):
+    code: str = Field(max_length=20_000)
+
+
+@router.post("/playground/mongodb")
+def mongodb_playground(body: MongoRunIn, user: CurrentUser) -> dict[str, Any]:
+    """The MongoDB Playground and ```mongo-run lesson blocks: mongosh commands on a fresh, real MongoDB server."""
+    limiter.hit(f"run:{user.id}", RUNS_PER_MINUTE, 60, RUN_LIMIT_MESSAGE)
+    return mongo_cli.run_commands(body.code)
+
+
+@router.post("/playground/mongodb/trace")
+def mongodb_trace(body: MongoRunIn, user: CurrentUser) -> dict[str, Any]:
+    """The MongoDB step-through: one step per command, with its reply and every collection's documents after it."""
+    limiter.hit(f"run:{user.id}", RUNS_PER_MINUTE, 60, RUN_LIMIT_MESSAGE)
+    return mongo_cli.trace_commands(body.code)
 
 
 @router.post("/playground/python")

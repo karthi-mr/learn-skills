@@ -26,6 +26,12 @@ def pytest_collection_modifyitems(config, items):
 
 
 def pytest_configure(config):
+    # Parallel test workers are separate processes: give each its own part of the sandbox users, or two runs could
+    # share one user and its process limit (a MongoDB server alone needs about 100 threads). The app is one process.
+    worker = os.environ.get("PYTEST_XDIST_WORKER", "gw0").removeprefix("gw")
+    if worker.isdigit():
+        from app.grader import service
+        service._uid_next = int(worker) * 100 % 900
     config.addinivalue_line("markers", "enrollment: run with the real course-enrollment check")
     config.addinivalue_line("markers", "pricing: run with the real paywall (module 1 free, the rest needs an unlock)")
     config.addinivalue_line("markers", "paid_switch: leave the admin's Paid courses switch as the database has it")

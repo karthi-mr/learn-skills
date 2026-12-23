@@ -32,7 +32,7 @@ from typing import Any
 from ..config import get_settings
 from . import service as _service
 from .kernel import _kill_group
-from .service import SubmissionError, _cleanup, _new_tmp, _sandbox_env, _sandboxed, _uid_for
+from .service import SubmissionError, _cleanup, _new_tmp, _sandbox_env, _sandboxed, _uid_for, uses_mongo, with_mongo
 
 settings = get_settings()
 
@@ -64,8 +64,9 @@ class LiveApp:
         for d in [p for p in self.tmp.rglob("*") if p.is_dir()]:
             os.chmod(d, 0o777)                 # the app may write next to its code (a SQLite file, uploads…)
         (self.tmp / ".live_app.py").write_text(RUNTIME, encoding="utf-8")
+        cmd = [sys.executable, "-I", ".live_app.py", self.marker, module_name(entrypoint), "app", self.prefix]
         self.proc = subprocess.Popen(
-            _sandboxed([sys.executable, "-I", ".live_app.py", self.marker, module_name(entrypoint), "app", self.prefix],
+            _sandboxed(with_mongo(self.tmp, cmd) if uses_mongo(*files.values()) else cmd,
                        settings.live_app_lifetime_seconds, _uid_for(self.tmp)),
             cwd=self.tmp, env=_sandbox_env(self.tmp), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True, encoding="utf-8", bufsize=1, start_new_session=True,

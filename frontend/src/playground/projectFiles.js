@@ -192,6 +192,7 @@ export function fileLang(tabLang, name) {
   if (/\.css$/.test(name)) return 'css'
   if (/\.html?$/.test(name)) return 'html'
   if (/\.sh$/.test(name)) return 'bash'
+  if (/\.mongodb$/.test(name)) return 'mongodb'
   return name.includes('.') || tabLang === 'git' || tabLang === 'notebook' ? 'text' : tabLang
 }
 

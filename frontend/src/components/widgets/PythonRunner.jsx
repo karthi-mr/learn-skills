@@ -1,4 +1,4 @@
-// Runnable lesson code: ```python-run, ```bash-run, ```ts-run and ```js-run blocks.
+// Runnable lesson code: ```python-run, ```bash-run, ```ts-run, ```js-run and ```mongo-run (mongosh) blocks.
 //
 // A ```js-run block can carry a page for DOM lessons — the script then runs against it (document, events,
 // localStorage) and the page as it looks afterwards is shown under the output:
@@ -21,8 +21,8 @@ import { OpenInPlayground } from '../../playground/HandoffBanner'
 
 const Visualizer = lazy(() => import('./Visualizer'))
 
-const LABEL = { bash: 'Run in bash', typescript: 'Run TypeScript', javascript: 'Run JavaScript', python: 'Run Python' }
-const EMPTY = { bash: '(no output — try echo)', typescript: '(no output — try console.log())', javascript: '(no output — try console.log())', python: '(no output — try print())' }
+const LABEL = { bash: 'Run in bash', typescript: 'Run TypeScript', javascript: 'Run JavaScript', python: 'Run Python', mongodb: 'Run in mongosh' }
+const EMPTY = { bash: '(no output — try echo)', typescript: '(no output — try console.log())', javascript: '(no output — try console.log())', python: '(no output — try print())', mongodb: '(no output)' }
 
 /** Split a ```js-run block into its page and script (`--- html` / `--- js`); plain blocks are all script. */
 export function splitDomBlock(source) {
@@ -34,6 +34,7 @@ export default function PythonRunner({ source, lang = 'python' }) {
   const isShell = lang === 'bash'
   const isTs = lang === 'typescript'
   const isJs = lang === 'javascript'
+  const isMongo = lang === 'mongodb'
   const initial = useMemo(() => (isJs ? splitDomBlock(source) : { html: null, code: source }), [isJs, source])
   const [code, setCode] = useState(initial.code)
   const [html, setHtml] = useState(initial.html)
@@ -47,7 +48,7 @@ export default function PythonRunner({ source, lang = 'python' }) {
   const run = async () => {
     setRunning(true)
     try {
-      setResult(await (isShell ? api.runShell(code) : isTs ? api.runTypeScript(code)
+      setResult(await (isShell ? api.runShell(code) : isMongo ? api.runMongo(code) : isTs ? api.runTypeScript(code)
         : isJs ? api.runJavaScript(code, '', hasPage ? html : null) : api.runPython(code)))
     } catch (e) {
       setResult({ stdout: '', stderr: e.message, exit_code: -1, duration_ms: 0 })
@@ -75,7 +76,7 @@ export default function PythonRunner({ source, lang = 'python' }) {
       <div className="pg-editor">
         {hasPage && tab === 'html'
           ? <CodeEditor key="html" value={html} onChange={setHtml} lang="html" tabSize={2} onRun={run} label="Page HTML" />
-          : <CodeEditor key="code" value={code} onChange={setCode} lang={lang} tabSize={isShell || isTs || isJs ? 2 : 4} onRun={run} problems={problems} />}
+          : <CodeEditor key="code" value={code} onChange={setCode} lang={lang} tabSize={isShell || isTs || isJs || isMongo ? 2 : 4} onRun={run} problems={problems} />}
       </div>
       <div className="pyrun-bar">
         <button className="btn btn-run" onClick={run} disabled={running}>
@@ -83,7 +84,7 @@ export default function PythonRunner({ source, lang = 'python' }) {
         </button>
         {!hasPage && (                                 /* a script that runs against a page (jsdom) isn't stepped */
           <button type="button" className="btn btn-ghost" onClick={() => setVisualizing((v) => !v)} aria-pressed={visualizing}
-            title="Run the code one line at a time and see the variables and objects">
+            title={isMongo ? 'Run the commands one at a time and see every document after each' : 'Run the code one line at a time and see the variables and objects'}>
             <Footprints size={16} /> {visualizing ? 'Hide steps' : 'Visualize'}
           </button>
         )}

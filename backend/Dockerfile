@@ -1,3 +1,6 @@
+# The MongoDB course and playground run real MongoDB: every run starts a private server for a moment (grader/mongo_run.py)
+FROM mongo:8 AS mongo
+
 FROM python:3.13-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -26,6 +29,11 @@ RUN pip install --upgrade pip setuptools wheel && pip install -r requirements.lo
 # Pre-build matplotlib's font cache once (read-only); notebook runs copy it so plotting starts instantly.
 RUN MPLCONFIGDIR=/opt/mplconfig MPLBACKEND=Agg python -c "import matplotlib.pyplot as plt, seaborn; plt.figure(); print('matplotlib ok')" \
  && chmod -R a+rX /opt/mplconfig
+
+COPY --from=mongo --chown=root:root --chmod=0755 /usr/bin/mongod /usr/bin/mongosh /usr/local/bin/
+COPY --from=mongo /usr/share/doc/mongodb-org-server /usr/share/doc/mongodb-org-server
+COPY --from=mongo /usr/share/doc/mongodb-mongosh /usr/share/doc/mongodb-mongosh
+RUN ! ldd /usr/local/bin/mongod | grep "not found"
 
 # React toolkit: compiles lesson snippets (esbuild) and grades React projects (Vitest + Testing Library).
 # Owned by root, so it's read-only for the server and the sandbox user.

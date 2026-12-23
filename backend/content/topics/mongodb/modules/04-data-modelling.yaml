@@ -1,0 +1,988 @@
+slug: data-modelling
+title: "Data Modelling"
+subtitle: "What belongs in one document, what gets its own collection, and how to keep it in order"
+icon: boxes
+color: "#8b5cf6"
+description: >
+  In SQL you split data until nothing is stored twice. In MongoDB you start from the other end: what does each
+  page of my app need? This module gives you clear rules for embedding and referencing, a handful of patterns that
+  solve most problems, and validation so that broken documents never get in.
+outcomes:
+  - "Decide between embedding and referencing with a few questions"
+  - "Model one-to-few, one-to-many, one-to-millions and many-to-many"
+  - "Use the extended reference, subset, computed and bucket patterns"
+  - "Validate documents and change their shape over time without stopping the app"
+
+sections:
+  - slug: embed-or-reference
+    title: "Embed or Reference?"
+    summary: "The most important decision in MongoDB, as five questions."
+    minutes: 11
+    content: |
+      # Embed or Reference?
+
+      You can put related data **inside** a document (embed) or into its own collection and store its `_id` (reference).
+
+      ```mongo-run
+      use shop
+      // embedded: the address lives in the customer
+      db.customers.insertOne({ _id: 1, name: "Asha", address: { street: "MG Road 5", city: "Pune" } })
+
+      // referenced: the order knows only the customer's _id
+      db.orders.insertOne({ _id: 77, customer_id: 1, total: 1200 })
+
+      db.customers.findOne({ _id: 1 })
+      const order = db.orders.findOne({ _id: 77 })
+      db.customers.findOne({ _id: order.customer_id }).name
+      ```
+
+      The embedded address came with one read. The customer of an order takes a second one.
+
+      ## Start from the app
+
+      Write down what your pages show and what your program changes. Then ask:
+
+      1. **Is it read together?** Then embed.
+      2. **How many can there be?** A few, up to some hundreds: embedding is fine. Thousands or no limit: reference.
+      3. **Is it also needed alone,** or from several places? Reference.
+      4. **Does it change often,** while many documents would hold a copy? Reference.
+      5. **Must both change in one step?** Embedding gives you that for free, because one document is atomic.
+
+      > **Rule of thumb:** data that's used together should be stored together. Lists that can grow without limit should not.
+
+      ## Copies aren't a sin
+
+      In SQL, storing a value twice is a mistake. Here it's a tool. An order *should* hold a copy of the product's name and price: if the price rises next
+      week, the old invoice must not change.
+
+      ```check
+      Q: A blog post has comments, usually 5, sometimes 40,000 under a viral post. Embed them all?
+      - Yes, they're read together
+      * No, the number has no limit
+      - Yes, but only as text
+      - No, comments are never read
+      > The "subset" pattern, later in this module, embeds the newest few, and keeps the rest in their own collection.
+      ```
+
+      ```tip
+      There's no foreign key in MongoDB. If you delete customer 1, order 77 still points at them. Your program has to care about that.
+      ```
+    quiz:
+      - q: "What does \"embed\" mean?"
+        options: ["Storing related data inside the document", "Storing its `_id`", "Making an index", "Copying the collection"]
+        answer: 0
+        explain: "The address inside the customer is an example."
+      - q: "What does a reference store?"
+        options: ["The `_id` of the other document", "The whole other document", "A file name", "A password"]
+        answer: 0
+        explain: "You need a second read or `$lookup` to follow it."
+      - q: "Where should you start when modelling for MongoDB?"
+        options: ["With what the app reads and changes", "With tables that hold nothing twice", "With the alphabet", "With the indexes"]
+        answer: 0
+        explain: "The shape follows the use."
+      - q: "Data is always read together and there are only a few pieces. What fits?"
+        options: ["Embedding", "Referencing", "Two databases", "A text file"]
+        answer: 0
+        explain: "One read brings everything."
+      - q: "A list can grow without limit. What fits?"
+        options: ["Its own collection", "Embedding", "A longer document", "One field per element"]
+        answer: 0
+        explain: "A document has a limit of 16 MB and gets slow long before."
+      - q: "Why does an order hold a copy of the price?"
+        options: ["The old invoice must not change with the price list", "MongoDB can't look it up", "To save space", "By mistake"]
+        answer: 0
+        explain: "It's the price at the time of the sale."
+      - q: "What do you get for free with embedded data?"
+        options: ["Changing everything in one atomic step", "Automatic backups", "Foreign keys", "Smaller documents"]
+        answer: 0
+        explain: "Updates of a single document are atomic."
+      - q: "You delete a customer. What happens to orders that refer to them?"
+        options: ["Nothing, they point to nobody", "They're deleted too", "The delete is refused", "They get a new customer"]
+        answer: 0
+        explain: "MongoDB has no foreign keys."
+      - q: "An author's biography changes often and appears on 5,000 books. Better…"
+        options: ["Reference the author", "Embed the biography in every book", "Store it in the title", "Not store it"]
+        answer: 0
+        explain: "Otherwise each change touches 5,000 documents."
+      - q: "The product must also be shown on its own page. What does that speak for?"
+        options: ["Its own collection", "Embedding it in orders only", "Deleting it", "A list inside the shop"]
+        answer: 0
+        explain: "Things needed alone deserve their own document."
+
+  - slug: relationships
+    title: "Few, Many, Millions"
+    summary: "How the number decides which side holds the link."
+    minutes: 10
+    content: |
+      # Few, Many, Millions
+
+      | How many? | Example | Model |
+      |---|---|---|
+      | one to one | user and settings | embed |
+      | one to **few** | person and phone numbers | embed a list |
+      | one to **many** (up to some hundreds) | product and spare parts | a list of ids, or a reference on the "many" side |
+      | one to **millions** | server and log lines | a reference on the "many" side, always |
+
+      For the last two, the link sits on different sides:
+
+      ```mongo-run
+      use demo
+      // the "one" side holds a list of ids: fine for a limited number
+      db.playlists.insertOne({ _id: "run", song_ids: [3, 1] })
+      db.songs.insertMany([{ _id: 1, title: "Go" }, { _id: 2, title: "Rain" }, { _id: 3, title: "Up" }])
+      const list = db.playlists.findOne({ _id: "run" })
+      db.songs.find({ _id: { $in: list.song_ids } })
+
+      // the "many" side holds one id: works for any number
+      db.logs.insertMany([{ server: "web1", line: "started" }, { server: "web1", line: "ready" }])
+      db.logs.countDocuments({ server: "web1" })
+      ```
+
+      Look at the songs: `$in` returns them in the **collection's** order, not in the order of the list. If the order matters, sort them in your program:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      db.songs.insert_many([{"_id": 1, "title": "Go"}, {"_id": 2, "title": "Rain"}, {"_id": 3, "title": "Up"}])
+      wanted = [3, 1]
+      by_id = {song["_id"]: song for song in db.songs.find({"_id": {"$in": wanted}})}
+      print([by_id[i]["title"] for i in wanted])
+      ```
+
+      One query for all songs, not one per song. A `find_one` in a loop is the same "N+1" mistake as in SQL.
+
+      ```check
+      Q: A city has 3 million inhabitants. Where does the link go?
+      - The city holds a list of 3 million ids
+      * Every person holds the city's id
+      - Both sides hold everything
+      - There's no way
+      > Three million ids don't fit into a 16 MB document.
+      ```
+    quiz:
+      - q: "One person has two phone numbers. How do you model it?"
+        options: ["A list inside the person", "A collection for phones", "Two persons", "A field for every digit"]
+        answer: 0
+        explain: "One-to-few is embedded."
+      - q: "One server writes millions of log lines. Where's the link?"
+        options: ["Each line holds the server's id", "The server holds a list of lines", "Both hold a copy", "In the file name"]
+        answer: 0
+        explain: "The many side works for any number."
+      - q: "In what order does `{ _id: { $in: [3, 1] } }` return documents?"
+        options: ["Not in the order of your list", "3, then 1, guaranteed", "Newest first", "Random with every call"]
+        answer: 0
+        explain: "Sort them yourself if it matters."
+      - q: "You need 50 songs by their ids. How?"
+        options: ["One query with `$in`", "50 calls of `find_one`", "Read all songs", "A transaction"]
+        answer: 0
+        explain: "A loop makes 50 trips."
+      - q: "When is a list of ids on the \"one\" side fine?"
+        options: ["When the number stays limited", "Always", "Only for texts", "Never"]
+        answer: 0
+        explain: "A playlist holds some dozens or hundreds of songs."
+      - q: "A product has 40 spare parts that are also sold alone. What fits?"
+        options: ["The parts have their own collection, linked by id", "Embed each part fully", "One collection per part", "Store them as text"]
+        answer: 0
+        explain: "They're needed alone, so they deserve their own documents."
+      - q: "How do you count the log lines of `web1`?"
+        options: ["`countDocuments({ server: \"web1\" })`", "Read the server and count its list", "`findOne` in a loop", "`$size: \"web1\"`"]
+        answer: 0
+        explain: "With an index on `server` that's quick."
+      - q: "User and settings, always one each. How?"
+        options: ["Embed the settings", "Two collections with references both ways", "A list of settings", "One collection per user"]
+        answer: 0
+        explain: "They belong together."
+      - q: "What's an \"N+1\" mistake?"
+        options: ["One query for a list, then one more per element", "One index too many", "A counter that starts at 1", "An extra field"]
+        answer: 0
+        explain: "Fetch them together with `$in` or `$lookup`."
+      - q: "Why not hold 3 million ids in the city?"
+        options: ["The document would be far too big and slow", "Ids can't be in lists", "Cities have no `_id`", "It's fine"]
+        answer: 0
+        explain: "The limit is 16 MB."
+
+  - slug: many-to-many
+    title: "Many to Many"
+    summary: "Students and courses, songs and playlists: where does the link live?"
+    minutes: 10
+    content: |
+      # Many to Many
+
+      Students attend several courses, and courses have many students. There are three ways to store that.
+
+      ## 1. A list of ids on one side
+
+      Put it on the side where the list stays **shorter**. A student takes 5 courses, but a course may have 5,000 students:
+
+      ```mongo-run
+      use school
+      db.courses.insertMany([{ _id: "db", title: "Databases" }, { _id: "py", title: "Python" }])
+      db.students.insertMany([{ name: "Asha", courses: ["db", "py"] }, { name: "Ben", courses: ["py"] }])
+
+      // all students of a course
+      db.students.find({ courses: "py" }, { _id: 0, name: 1 })
+      // all courses of a student
+      const asha = db.students.findOne({ name: "Asha" })
+      db.courses.find({ _id: { $in: asha.courses } })
+      ```
+
+      An index on `courses` makes both directions fast. Signing up is `$addToSet`, leaving is `$pull`: one atomic update each.
+
+      ## 2. A list on both sides
+
+      Reading is a little faster in both directions, but every change now touches **two documents**. If the program stops in between, they disagree. Avoid it
+      unless you have a good reason.
+
+      ## 3. A collection for the link
+
+      If the link has its **own data**, such as a grade or a date, or both sides are huge, give it a collection, like a link table in SQL:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+      from pymongo.errors import DuplicateKeyError
+
+      db.enrolments.create_index([("student", 1), ("course", 1)], unique=True)
+      db.enrolments.insert_many([
+          {"student": "asha", "course": "db", "grade": 1},
+          {"student": "asha", "course": "py", "grade": 2},
+          {"student": "ben", "course": "py", "grade": 3},
+      ])
+      try:
+          db.enrolments.insert_one({"student": "ben", "course": "py", "grade": 1})
+      except DuplicateKeyError:
+          print("Ben is in that course already")
+      print([e["student"] for e in db.enrolments.find({"course": "py"}).sort("grade", 1)])
+      ```
+
+      The unique index over both fields allows each pair once.
+
+      ```check
+      Q: Users follow each other, and a star has 8 million followers. How do you store it?
+      - A list of followers in the star's document
+      - Lists on both sides
+      * A collection `follows` with one document per pair
+      - A field for every follower
+      > No list may grow to millions, and here either side can.
+      ```
+    quiz:
+      - q: "On which side do you put the list of ids?"
+        options: ["Where it stays shorter", "Always on both sides", "Where the name is shorter", "On the older collection"]
+        answer: 0
+        explain: "5 courses per student instead of 5,000 students per course."
+      - q: "Students hold `courses: [\"db\", \"py\"]`. How do you find all students of \"py\"?"
+        options: ["`find({ courses: \"py\" })`", "`find({ \"py\": true })`", "You must read all courses", "`find({ courses: { $size: 1 } })`"]
+        answer: 0
+        explain: "A list field matches if it contains the value."
+      - q: "How does a student sign up for a course, without doubles?"
+        options: ["`$addToSet`", "`$push`", "`$set`", "`$inc`"]
+        answer: 0
+        explain: "`$pull` takes the course out again."
+      - q: "What's the drawback of lists on both sides?"
+        options: ["Each change touches two documents, which can disagree", "Reading is impossible", "Lists can't hold ids", "There's none"]
+        answer: 0
+        explain: "A program may stop between the two updates."
+      - q: "When does the link get its own collection?"
+        options: ["When it has its own data, such as a grade", "Always", "Never in MongoDB", "When there are exactly two students"]
+        answer: 0
+        explain: "Also when both sides are huge."
+      - q: "How do you allow every pair only once?"
+        options: ["A unique index over both fields", "A validator with `required`", "`$size: 1`", "Two separate unique indexes"]
+        answer: 0
+        explain: "Separate ones would allow each student only one course."
+      - q: "A star has 8 million followers. Why not a list?"
+        options: ["The document would be too big", "Ids can't be stored in lists", "Followers have no `_id`", "It's fine"]
+        answer: 0
+        explain: "The limit is 16 MB, and every new follower would rewrite the list."
+      - q: "Which index helps `find({ courses: \"py\" })`?"
+        options: ["One on `courses`", "One on `name`", "None can", "One on `py`"]
+        answer: 0
+        explain: "An index on a list holds an entry per element."
+      - q: "You have Asha's list of course ids. How do you get the courses?"
+        options: ["One query with `$in`", "One query per course", "Read all courses and compare", "`$pull`"]
+        answer: 0
+        explain: "One trip, whatever the length of the list."
+      - q: "What does the link collection correspond to in SQL?"
+        options: ["A link table", "A view", "A trigger", "A sequence"]
+        answer: 0
+        explain: "With one row per pair."
+
+  - slug: patterns
+    title: "Four Patterns You'll Use Often"
+    summary: "Extended reference, subset, computed and bucket."
+    minutes: 13
+    content: |
+      # Four Patterns You'll Use Often
+
+      Most models are a mix of embedding and referencing. These four mixes have names.
+
+      ## 1. Extended reference: the id plus what you show
+
+      An order list shows the customer's name. Instead of a second read for each order, store the id **and** the name:
+
+      ```mongo-run
+      use shop
+      db.orders.insertMany([
+        { _id: 1, customer: { id: 7, name: "Asha" }, total: 40 },
+        { _id: 2, customer: { id: 7, name: "Asha" }, total: 15 }
+      ])
+      // Asha changes her name: update the copies
+      db.orders.updateMany({ "customer.id": 7 }, { $set: { "customer.name": "Asha Rao" } })
+      db.orders.find()
+      ```
+
+      Copy only fields that are shown often and change rarely.
+
+      ## 2. Subset: the newest few inside, all of them outside
+
+      A product page shows three reviews; most visitors never see more. Keep every review in `reviews`, and the newest three also in the product:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      def review(product, user, stars):
+          db.reviews.insert_one({"product": product, "user": user, "stars": stars})
+          db.products.update_one(
+              {"_id": product},
+              {"$push": {"recent": {"$each": [{"user": user, "stars": stars}], "$position": 0, "$slice": 3}},
+               "$inc": {"rating.count": 1, "rating.sum": stars}},
+              upsert=True,
+          )
+
+      for user, stars in [("asha", 5), ("ben", 2), ("chen", 4), ("dev", 5)]:
+          review("mug", user, stars)
+
+      product = db.products.find_one()
+      print([r["user"] for r in product["recent"]], "| all:", db.reviews.count_documents({}))
+      print("average:", product["rating"]["sum"] / product["rating"]["count"])
+      ```
+
+      ## 3. Computed: work out once, read often
+
+      `rating.count` and `rating.sum` above are **computed** fields. The page needs no counting over thousands of reviews. Store sum and count, not the
+      average: they can be updated with `$inc`.
+
+      ## 4. Bucket: many small values in one document
+
+      A sensor that measures every minute makes 525,600 documents a year. Put one hour into one document:
+
+      ```mongo-run
+      use weather
+      for (const [minute, value] of [[0, 21.5], [1, 21.7], [2, 21.6]]) {
+        db.hours.updateOne(
+          { sensor: "roof", hour: ISODate("2026-01-05T09:00:00Z") },
+          { $push: { values: { minute, value } }, $inc: { count: 1 }, $max: { highest: value } },
+          { upsert: true })
+      }
+      db.hours.findOne({}, { _id: 0 })
+      ```
+
+      Fewer documents, smaller indexes, and the hour's maximum is ready. For measurements, MongoDB can do this by itself with *time series collections*,
+      in module 8.
+
+      ```warning
+      Every copy and every computed value can get out of step. For each one, know **which place is the truth** and how to rebuild the rest. Here, `reviews` is the truth.
+      ```
+    quiz:
+      - q: "What's an extended reference?"
+        options: ["The id plus a few fields that are often shown", "A very long id", "A link to another server", "Two ids"]
+        answer: 0
+        explain: "The order list needs no second read."
+      - q: "Which fields suit a copy?"
+        options: ["Those shown often and changed rarely", "Those that change every second", "All fields", "Passwords"]
+        answer: 0
+        explain: "Every change must reach all copies."
+      - q: "What does the subset pattern embed?"
+        options: ["Only the few elements that are usually shown", "Everything", "Nothing", "Half of the fields"]
+        answer: 0
+        explain: "The rest waits in its own collection."
+      - q: "Why store sum and count instead of the average?"
+        options: ["Both can be updated with `$inc`", "Averages aren't allowed", "They're smaller", "They're more exact as text"]
+        answer: 0
+        explain: "The new average follows from both."
+      - q: "What does the computed pattern save?"
+        options: ["Repeating the same calculation at every read", "Disk space", "Writing", "Indexes"]
+        answer: 0
+        explain: "It fits data that's read far more often than written."
+      - q: "What does a bucket hold?"
+        options: ["Many small values that belong together, such as an hour", "One value", "Deleted documents", "Backups"]
+        answer: 0
+        explain: "One document per hour instead of 60."
+      - q: "Asha changes her name. What about 500 orders with her name in them?"
+        options: ["An `updateMany` changes the copies", "They update themselves", "They must be deleted", "Nothing can be done"]
+        answer: 0
+        explain: "That's the price of the extended reference. For old invoices you may even want to keep the old name."
+      - q: "What should you know about every copied value?"
+        options: ["Which place holds the truth", "Its size in bytes", "Who invented it", "Its colour"]
+        answer: 0
+        explain: "Then you can repair the copies."
+      - q: "How do you keep only the three newest reviews in the product?"
+        options: ["`$push` with `$each`, `$position: 0` and `$slice: 3`", "`$addToSet`", "`$pop` three times", "`$limit`"]
+        answer: 0
+        explain: "It all happens in one update."
+      - q: "What does MongoDB offer for measurements over time?"
+        options: ["Time series collections", "Nothing", "Sound files", "Spreadsheet export"]
+        answer: 0
+        explain: "They make buckets for you."
+
+  - slug: trees-mixed
+    title: "Trees and Mixed Types"
+    summary: "Categories in categories, and different kinds of things in one collection."
+    minutes: 10
+    content: |
+      # Trees and Mixed Types
+
+      ## Trees
+
+      "Electronics → Computers → Laptops". The simplest model stores the **parent**. But "everything below Electronics" then needs one query per level. Store
+      the **whole path of ancestors** too:
+
+      ```mongo-run
+      use shop
+      db.categories.insertMany([
+        { _id: "electronics", parent: null, ancestors: [] },
+        { _id: "computers", parent: "electronics", ancestors: ["electronics"] },
+        { _id: "laptops", parent: "computers", ancestors: ["electronics", "computers"] },
+        { _id: "phones", parent: "electronics", ancestors: ["electronics"] }
+      ])
+
+      db.categories.distinct("_id", { ancestors: "electronics" })     // everything below
+      db.categories.findOne({ _id: "laptops" }).ancestors              // the path to the top
+      db.categories.distinct("_id", { parent: "electronics" })        // one level below
+      ```
+
+      One query each, however deep the tree is. The price: moving a branch means updating everything below it. Categories are rarely moved, so that's a good
+      deal.
+
+      ## Different things in one collection
+
+      A shop sells books and shirts. In SQL you'd think about several tables. Here they can live together, with a field that says what they are:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      db.products.insert_many([
+          {"type": "book", "name": "Dune", "price": 12, "pages": 600},
+          {"type": "shirt", "name": "Basic", "price": 15, "sizes": ["S", "M"]},
+          {"type": "book", "name": "Emma", "price": 8, "pages": 450},
+      ])
+      print([p["name"] for p in db.products.find({"price": {"$lt": 13}})])
+      print([p["name"] for p in db.products.find({"type": "book", "pages": {"$gt": 500}})])
+      ```
+
+      Shared fields (`name`, `price`) have the **same name and type** everywhere, so questions across all products are easy. The rest differs.
+
+      ## Free attributes
+
+      If customers filter by dozens of different properties, an index for each isn't possible. Store them as a list of pairs:
+
+      ```mongo-run
+      use shop
+      db.lamps.insertOne({ name: "Glow", attrs: [{ k: "color", v: "red" }, { k: "watts", v: 9 }] })
+      db.lamps.find({ attrs: { $elemMatch: { k: "watts", v: { $lte: 10 } } } }, { _id: 0, name: 1 })
+      ```
+
+      One index on `attrs.k` and `attrs.v` then serves every property. That's the **attribute pattern**.
+
+      ```check
+      Q: Which question is hard if every category stores only its parent?
+      - Who's my parent?
+      * What's everywhere below me, at any depth?
+      - How many categories are there?
+      - Does this category exist?
+      > You'd ask level by level. The list of ancestors answers it at once.
+      ```
+    quiz:
+      - q: "What does the list `ancestors` hold?"
+        options: ["All categories above this one", "All categories below", "Only the parent", "The products"]
+        answer: 0
+        explain: "From the top down to the parent."
+      - q: "How do you find everything below \"electronics\"?"
+        options: ["`find({ ancestors: \"electronics\" })`", "One query for every level", "`find({ parent: \"electronics\" })`", "`find({ _id: \"electronics\" })`"]
+        answer: 0
+        explain: "`parent` gives just one level."
+      - q: "What's the drawback of storing ancestors?"
+        options: ["Moving a branch changes everything below it", "Reading is slow", "It allows only three levels", "It needs a transaction for reading"]
+        answer: 0
+        explain: "That's rare for categories."
+      - q: "May books and shirts live in one collection?"
+        options: ["Yes", "No", "Only without prices", "Only with the same fields"]
+        answer: 0
+        explain: "A `type` field tells them apart."
+      - q: "What should shared fields have in common?"
+        options: ["The same name and type everywhere", "The same value", "Capital letters", "An index each"]
+        answer: 0
+        explain: "Otherwise questions across all products get hard."
+      - q: "What does the attribute pattern look like?"
+        options: ["A list of pairs with key and value", "One field for each property", "One collection for each property", "A long text"]
+        answer: 0
+        explain: "`[{ k: \"color\", v: \"red\" }]`"
+      - q: "What's the gain of the attribute pattern?"
+        options: ["One index serves all properties", "Fewer documents", "No types", "Shorter names"]
+        answer: 0
+        explain: "Collections can have at most 64 indexes, and each slows down writing."
+      - q: "Why is `$elemMatch` needed with attributes?"
+        options: ["Key and value must belong to the same element", "Lists can't be searched otherwise", "To sort", "For speed only"]
+        answer: 0
+        explain: "\"watts\" from one and 9 from another would be a false match."
+      - q: "When does it make sense to split books and shirts into two collections?"
+        options: ["When they're never listed or searched together", "Always", "When a book has more pages", "When there are three of them"]
+        answer: 0
+        explain: "The app's questions decide."
+      - q: "What does `distinct(\"_id\", filter)` return?"
+        options: ["A list of the different values", "A cursor of documents", "The number of values", "Documents without `_id`"]
+        answer: 0
+        explain: "It's handy for short lists."
+
+  - slug: validation
+    title: "Validation and Changing Shapes"
+    summary: "Let the database refuse broken documents, and move to a new shape without a break."
+    minutes: 12
+    content: |
+      # Validation and Changing Shapes
+
+      A collection can have rules. MongoDB checks them at every insert and update:
+
+      ```mongo-run
+      use shop
+      db.createCollection("products", { validator: { $jsonSchema: {
+        bsonType: "object",
+        required: ["name", "price"],
+        properties: {
+          name: { bsonType: "string", minLength: 1 },
+          price: { bsonType: "int", minimum: 0, description: "cents, not negative" },
+          size: { enum: ["S", "M", "L"] },
+          tags: { bsonType: "array", maxItems: 20, items: { bsonType: "string" } }
+        }
+      } } })
+
+      db.products.insertOne({ name: "Shirt", price: 1500, size: "M" })
+      db.products.insertOne({ name: "Shirt", price: -5 })      // refused
+      db.products.insertOne({ name: "Shirt", price: "15" })    // refused
+      db.products.countDocuments()
+      ```
+
+      Fields you don't mention are still allowed. To forbid them, add `additionalProperties: false`, and list `_id` in the properties as well.
+
+      In Python, a refused document raises `WriteError` with code **121**:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+      from pymongo.errors import CollectionInvalid, WriteError
+
+      RULES = {"$jsonSchema": {"required": ["email"], "properties": {"email": {"bsonType": "string", "pattern": "@"}}}}
+
+      def setup():
+          try:
+              db.create_collection("users", validator=RULES)
+          except CollectionInvalid:                      # it exists already: change its rules
+              db.command("collMod", "users", validator=RULES)
+
+      setup(); setup()                                   # safe to run at every start
+      try:
+          db.users.insert_one({"email": "asha"})
+      except WriteError as error:
+          print("refused, code", error.code)
+      ```
+
+      ```warning
+      In Python, whole numbers are stored as `int`, and `2.0` as `double`. A rule `bsonType: "int"` refuses `2.0`. Use `"number"` if both are fine. Very large numbers become `long`.
+      ```
+
+      Existing documents aren't checked when you add rules, only when they're next changed. With `validationAction: "warn"` the server just writes to its log,
+      which is good for a trial.
+
+      ## Changing the shape later
+
+      Your app stored `name: "Asha Rao"`, and now needs `first` and `last`. With millions of documents you can't stop for an hour. Give each document a
+      **version** and let the program understand both:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      def upgrade(user):
+          if user.get("v", 1) < 2:
+              first, _, last = user.pop("name").partition(" ")
+              user |= {"first": first, "last": last, "v": 2}
+          return user
+
+      db.users.insert_many([{"_id": 1, "name": "Asha Rao"}, {"_id": 2, "first": "Ben", "last": "Kim", "v": 2}])
+      for user in db.users.find():
+          print(upgrade(user))
+      ```
+
+      Then convert old documents in the background, or whenever they're saved. When `countDocuments({ v: { $ne: 2 } })` is 0, delete the old code.
+
+      ```check
+      Q: You add a validator to a collection with a million old documents, and 200 of them break the rule. What happens?
+      - They're deleted
+      - The rule is refused
+      * Nothing, until someone changes one of them
+      - They're repaired
+      > Find them first with `find({ $nor: [{ $jsonSchema: … }] })`.
+      ```
+    quiz:
+      - q: "When does MongoDB check the rules of a validator?"
+        options: ["At every insert and update", "Once a day", "Only at reading", "Only when you ask"]
+        answer: 0
+        explain: "Old documents are checked when they're next changed."
+      - q: "What does `required` list?"
+        options: ["Fields that must be there", "Fields that must be unique", "Fields that are hidden", "The allowed users"]
+        answer: 0
+        explain: "Uniqueness needs an index."
+      - q: "A field isn't mentioned in the schema. Is it allowed?"
+        options: ["Yes, unless `additionalProperties` is false", "No, never", "Only numbers", "Only once"]
+        answer: 0
+        explain: "Then you also have to list `_id`."
+      - q: "Which code has the error of a refused document?"
+        options: ["121", "11000", "404", "500"]
+        answer: 0
+        explain: "11000 is the duplicate key."
+      - q: "A rule says `bsonType: \"int\"`. Python stores `2.0`. What happens?"
+        options: ["It's refused", "It becomes 2", "It's stored as text", "It's allowed"]
+        answer: 0
+        explain: "`2.0` is a double; `\"number\"` allows both."
+      - q: "How do you change the rules of an existing collection?"
+        options: ["With the command `collMod`", "Delete the collection", "With `$set`", "You can't"]
+        answer: 0
+        explain: "`db.command(\"collMod\", \"users\", validator=…)`"
+      - q: "What does `validationAction: \"warn\"` do?"
+        options: ["It lets documents in and writes to the log", "It sends an email", "It refuses documents twice", "It deletes documents"]
+        answer: 0
+        explain: "Good for a trial period."
+      - q: "What's a version field in a document good for?"
+        options: ["The program can tell old shapes from new ones", "MongoDB needs it", "It speeds up queries", "It counts changes of prices"]
+        answer: 0
+        explain: "Both can live side by side while you convert."
+      - q: "When may you delete the code for the old shape?"
+        options: ["When no old documents are left", "Right away", "After a week", "Never"]
+        answer: 0
+        explain: "Count them to be sure."
+      - q: "Can a validator make sure that emails are unique?"
+        options: ["No, that takes a unique index", "Yes, with `pattern`", "Yes, with `enum`", "Yes, with `required`"]
+        answer: 0
+        explain: "A validator sees only one document at a time."
+
+project:
+  title: "Course Platform"
+  summary: "Design the documents of a learning site: embedded lessons, copied teacher names, a rating that's always ready, rules in the database, and an upgrade for old documents."
+  deliverable: "Submit `platform_db.py` from the editor, or upload the folder as a `.zip`. Keep `db.py` as it is."
+  entrypoint: platform_db.py
+  pass_mark: 70
+  brief: |
+    ## 🎓 The mission
+
+    A learning site shows its course page 50,000 times a day, but courses rarely change. Model the data so that the page needs **one single read**, and
+    so that nothing broken gets into the database.
+
+    ## The files
+
+    | File | What it's for |
+    |---|---|
+    | `platform_db.py` | **your code:** the functions below |
+    | `db.py` | given. `get_db()` returns the database |
+
+    ## The collections
+
+    ```python
+    # teachers: filled by the site
+    {"_id": 7, "name": "Meera"}
+
+    # courses
+    {"_id": "python-basics", "title": "Python Basics", "level": "beginner",
+     "teacher": {"id": 7, "name": "Meera"},                       # extended reference
+     "lessons": [{"title": "Variables", "minutes": 12}],          # embedded
+     "total_minutes": 12,                                         # computed
+     "rating": {"count": 2, "sum": 9},                            # computed
+     "recent_reviews": [{"user": "ben", "stars": 4, "text": "…"}],  # subset: the newest 3, newest first
+     "v": 2}
+
+    # reviews: all of them
+    {"course": "python-basics", "user": "ben", "stars": 4, "text": "…"}
+    ```
+
+    ## The functions
+
+    | Function | Behaviour | Points |
+    |---|---|---|
+    | `setup()` | Prepares the database, and may be called at every start. **Courses:** `title`, `level` and `teacher` are required; `title` is text and not empty; `level` is `beginner`, `intermediate` or `advanced`; `total_minutes` is a number of at least 0. The database itself refuses anything else. **Reviews:** only one per user and course (unique index on `course` and `user`). | 25 |
+    | `create_course(slug, title, level, teacher_id)` | Stores a course without lessons and reviews. Raises `KeyError` if the teacher doesn't exist. | 15 |
+    | `add_lesson(slug, title, minutes)` | Adds the lesson at the end and raises `total_minutes`, in one update. `True`, or `False` if there's no such course. | 10 |
+    | `add_review(slug, user, stars, text="")` | Stores the review and updates `rating` and `recent_reviews`. A second review by the same user returns `False` and changes nothing, otherwise `True`. | 20 |
+    | `rename_teacher(teacher_id, name)` | Changes the name in `teachers` and in all their courses. | 10 |
+    | `course_page(slug)` | A dictionary with `title`, `teacher` (just the name), `lessons`, `total_minutes`, `average` (stars, rounded to one decimal, `None` without reviews) and `reviews` (the recent ones), using **one** read. `None` if there's no such course. | 10 |
+    | `upgrade_old()` | Old courses have no `v`, and store `teacher_id: 7` instead of `teacher`, and neither `total_minutes`, `rating` nor `recent_reviews`. Bring them all to version 2 and return how many there were. Their reviews are in `reviews` already; to keep it simple, set `rating` from them and leave `recent_reviews` empty. | 10 |
+
+    ## Worked example
+
+    ```python
+    setup()
+    create_course("py", "Python Basics", "beginner", 7)
+    add_lesson("py", "Variables", 12); add_lesson("py", "Loops", 20)
+    add_review("py", "asha", 5); add_review("py", "ben", 4, "Good pace")    # True, True
+    add_review("py", "ben", 1)                                              # False
+    course_page("py")
+    # {"title": "Python Basics", "teacher": "Meera", "lessons": [{…}, {…}], "total_minutes": 32, "average": 4.5,
+    #  "reviews": [{"user": "ben", "stars": 4, "text": "Good pace"}, {"user": "asha", "stars": 5, "text": ""}]}
+    ```
+
+    ## 🏁 Grading
+
+    Hidden tests call your functions and look into the collections. Pass mark **70**, scored out of 100.
+  starter: |
+    """The database of a learning site. See the brief for the shape of the documents."""
+    from db import get_db
+
+    db = get_db()
+
+    LEVELS = ["beginner", "intermediate", "advanced"]
+
+
+    def setup():
+        """Rules for courses and the unique index on reviews. Safe to call again and again."""
+        raise NotImplementedError
+
+
+    def create_course(slug, title, level, teacher_id):
+        """Store a new course. KeyError if the teacher doesn't exist."""
+        raise NotImplementedError
+
+
+    def add_lesson(slug, title, minutes):
+        """Add a lesson at the end. False if there's no such course."""
+        raise NotImplementedError
+
+
+    def add_review(slug, user, stars, text=""):
+        """Store a review and update the course. False if this user has reviewed it before."""
+        raise NotImplementedError
+
+
+    def rename_teacher(teacher_id, name):
+        """Change the name everywhere."""
+        raise NotImplementedError
+
+
+    def course_page(slug):
+        """Everything the course page shows, with one read. None if there's no such course."""
+        raise NotImplementedError
+
+
+    def upgrade_old():
+        """Bring courses without `v` to version 2 and return how many there were."""
+        raise NotImplementedError
+  starter_files:
+    db.py: |
+      """Connects to MongoDB. Keep this file as it is: the tests use get_db() too.
+
+      MONGODB_URI is set for you here. On your own computer it's usually mongodb://localhost:27017.
+      """
+      import os
+
+      from pymongo import MongoClient
+
+      _client = MongoClient(os.environ["MONGODB_URI"])
+
+
+      def get_db():
+          return _client.learning
+  criteria:
+    - id: setup
+      title: "setup() makes the database refuse broken courses and double reviews"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Validation
+      points: 25
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        from pymongo.errors import DuplicateKeyError, WriteError
+        import platform_db as p
+        GOOD = {"title": "A", "level": "beginner", "teacher": {"id": 1, "name": "M"}, "total_minutes": 0}
+        def test_rules():
+            p.setup(); p.setup()
+            courses = get_db().courses
+            courses.insert_one(dict(GOOD)); courses.insert_one({**GOOD, "total_minutes": 7.5})
+            for bad in ({"title": ""}, {"title": 5}, {"level": "expert"}, {"total_minutes": -1}, {"total_minutes": "9"}):
+                with pytest.raises(WriteError):
+                    courses.insert_one({**GOOD, **bad})
+            for missing in ("title", "level", "teacher"):
+                with pytest.raises(WriteError):
+                    courses.insert_one({k: v for k, v in GOOD.items() if k != missing})
+        def test_existing_collection():
+            get_db().courses.insert_one({"title": 1})
+            p.setup()
+            with pytest.raises(WriteError):
+                get_db().courses.insert_one({"title": 1})
+        def test_unique():
+            p.setup()
+            r = get_db().reviews
+            r.insert_many([{"course": "a", "user": "x"}, {"course": "a", "user": "y"}, {"course": "b", "user": "x"}])
+            with pytest.raises(DuplicateKeyError):
+                r.insert_one({"course": "a", "user": "x"})
+    - id: create
+      title: "create_course() stores the agreed shape"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Documents
+      points: 15
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import platform_db as p
+        def test_create():
+            p.setup(); get_db().teachers.insert_one({"_id": 7, "name": "Meera", "salary": 5})
+            p.create_course("py", "Python", "beginner", 7)
+            assert get_db().courses.find_one() == {"_id": "py", "title": "Python", "level": "beginner", "teacher": {"id": 7, "name": "Meera"},
+                "lessons": [], "total_minutes": 0, "rating": {"count": 0, "sum": 0}, "recent_reviews": [], "v": 2}
+            with pytest.raises(KeyError):
+                p.create_course("x", "X", "beginner", 99)
+            assert get_db().courses.count_documents({}) == 1
+    - id: lessons
+      title: "add_lesson() changes the list and the total together"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Computed fields
+      points: 10
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import platform_db as p
+        def test_lessons():
+            p.setup(); get_db().teachers.insert_one({"_id": 7, "name": "Meera"}); p.create_course("py", "Python", "beginner", 7)
+            assert p.add_lesson("py", "A", 12) is True and p.add_lesson("py", "B", 20) is True and p.add_lesson("no", "B", 20) is False
+            c = get_db().courses.find_one()
+            assert c["lessons"] == [{"title": "A", "minutes": 12}, {"title": "B", "minutes": 20}] and c["total_minutes"] == 32
+            assert get_db().courses.count_documents({}) == 1
+    - id: reviews
+      title: "add_review() keeps rating and newest reviews in step"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Subset pattern
+      points: 20
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import platform_db as p
+        def test_reviews():
+            p.setup(); get_db().teachers.insert_one({"_id": 7, "name": "Meera"})
+            for slug in ("py", "js"):
+                p.create_course(slug, slug, "beginner", 7)
+            for user, stars in (("a", 5), ("b", 2), ("c", 4), ("d", 3)):
+                assert p.add_review("py", user, stars, "hi " + user) is True
+            assert p.add_review("py", "a", 1) is False and p.add_review("js", "a", 1) is True
+            c = get_db().courses.find_one({"_id": "py"})
+            assert c["rating"] == {"count": 4, "sum": 14}, c["rating"]
+            assert c["recent_reviews"] == [{"user": u, "stars": s, "text": "hi " + u} for u, s in (("d", 3), ("c", 4), ("b", 2))], "the newest three, newest first"
+            assert get_db().reviews.count_documents({"course": "py"}) == 4, "every review is kept"
+            one = get_db().reviews.find_one({"user": "b"}, {"_id": 0})
+            assert {k: one[k] for k in ("course", "user", "stars", "text")} == {"course": "py", "user": "b", "stars": 2, "text": "hi b"}
+    - id: rename
+      title: "rename_teacher() reaches all copies"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Extended reference
+      points: 10
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import platform_db as p
+        def test_rename():
+            p.setup(); get_db().teachers.insert_many([{"_id": 7, "name": "Meera"}, {"_id": 8, "name": "Tom"}])
+            for slug, t in (("a", 7), ("b", 8), ("c", 7)):
+                p.create_course(slug, slug, "advanced", t)
+            p.rename_teacher(7, "Meera Rao")
+            assert get_db().teachers.find_one({"_id": 7})["name"] == "Meera Rao"
+            assert [c["teacher"] for c in get_db().courses.find().sort("_id")] == [{"id": 7, "name": "Meera Rao"}, {"id": 8, "name": "Tom"}, {"id": 7, "name": "Meera Rao"}]
+    - id: page
+      title: "course_page() needs one read"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Reading
+      points: 10
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        from pymongo.collection import Collection
+        import platform_db as p
+        def test_page(monkeypatch):
+            p.setup(); get_db().teachers.insert_one({"_id": 7, "name": "Meera"}); p.create_course("py", "Python", "beginner", 7); p.create_course("js", "JS", "beginner", 7)
+            p.add_lesson("py", "A", 12)
+            for user, stars in (("a", 5), ("b", 5), ("c", 4)):
+                p.add_review("py", user, stars)
+            reads = []
+            for name in ("find", "aggregate", "count_documents", "distinct"):
+                real = getattr(Collection, name)
+                monkeypatch.setattr(Collection, name, lambda self, *a, _r=real, _n=name, **k: (reads.append(_n), _r(self, *a, **k))[1])
+            got = p.course_page("py")
+            assert len(reads) == 1, f"one read, not {len(reads)}"
+            assert got == {"title": "Python", "teacher": "Meera", "lessons": [{"title": "A", "minutes": 12}], "total_minutes": 12, "average": 4.7,
+                           "reviews": [{"user": u, "stars": s, "text": ""} for u, s in (("c", 4), ("b", 5), ("a", 5))]}
+            assert p.course_page("js")["average"] is None and p.course_page("no") is None
+    - id: upgrade
+      title: "upgrade_old() converts old courses once"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Changing shapes
+      points: 10
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        import platform_db as p
+        def test_upgrade():
+            db = get_db()
+            db.teachers.insert_many([{"_id": 7, "name": "Meera"}, {"_id": 8, "name": "Tom"}])
+            db.courses.insert_many([
+                {"_id": "old", "title": "Old", "level": "beginner", "teacher_id": 8, "lessons": [{"title": "A", "minutes": 10}, {"title": "B", "minutes": 5}]},
+                {"_id": "bare", "title": "Bare", "level": "advanced", "teacher_id": 7, "lessons": []}])
+            db.reviews.insert_many([{"course": "old", "user": "a", "stars": 5, "text": ""}, {"course": "old", "user": "b", "stars": 3, "text": ""}])
+            p.setup(); p.create_course("new", "New", "beginner", 7); p.add_lesson("new", "X", 3)
+            assert p.upgrade_old() == 2 and p.upgrade_old() == 0
+            assert db.courses.find_one({"_id": "old"}) == {"_id": "old", "title": "Old", "level": "beginner", "teacher": {"id": 8, "name": "Tom"},
+                "lessons": [{"title": "A", "minutes": 10}, {"title": "B", "minutes": 5}], "total_minutes": 15, "rating": {"count": 2, "sum": 8}, "recent_reviews": [], "v": 2}
+            assert db.courses.find_one({"_id": "bare"})["rating"] == {"count": 0, "sum": 0} and db.courses.find_one({"_id": "new"})["total_minutes"] == 3

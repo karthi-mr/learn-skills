@@ -1,0 +1,842 @@
+slug: advanced-aggregation
+title: "Advanced Aggregation"
+subtitle: "Dashboards, running totals, networks and results that are stored for later"
+icon: layers
+color: "#ec4899"
+description: >
+  Some reports need more than groups: several answers at once, a comparison with the row before, everyone below a
+  manager. You'll learn the stages for that, store finished results, and keep long pipelines fast.
+outcomes:
+  - "Answer several questions with one pipeline using `$facet`"
+  - "Calculate running totals, ranks and changes with window functions"
+  - "Follow chains and trees with `$graphLookup`"
+  - "Store results with `$merge`, and order stages so that pipelines stay fast"
+
+sections:
+  - slug: facet
+    title: "Several Answers at Once"
+    summary: "One page of results, the total number, and counts for the filters: $facet."
+    minutes: 10
+    content: |
+      # Several Answers at Once
+
+      A search page shows ten products, "137 found", and how many there are per brand. That's three questions about the **same** documents:
+
+      ```mongo-run
+      use shop
+      db.items.insertMany([
+        { name: "Lamp", brand: "Glow", price: 20 }, { name: "Desk", brand: "Oak", price: 90 },
+        { name: "Bulb", brand: "Glow", price: 4 }, { name: "Chair", brand: "Oak", price: 45 }, { name: "Rug", brand: "Soft", price: 60 }
+      ])
+
+      db.items.aggregate([
+        { $match: { price: { $gte: 10 } } },
+        { $facet: {
+            page: [{ $sort: { price: 1 } }, { $limit: 2 }, { $project: { _id: 0, name: 1, price: 1 } }],
+            total: [{ $count: "n" }],
+            brands: [{ $sortByCount: "$brand" }]
+        } }
+      ])
+      ```
+
+      `$facet` gets the documents once and gives them to each of the named pipelines. The result is **one document** with one list per name.
+
+      - `total` is `[{ n: 4 }]`. If nothing is found, it's an **empty list**, not 0.
+      - `$match` stands in front of `$facet`, so it can use an index. Stages *inside* `$facet` can't.
+      - The result is one document, so it must stay below 16 MB. Always limit the lists.
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      def search(query, page=1, size=2):
+          [result] = db.items.aggregate([
+              {"$match": query},
+              {"$facet": {
+                  "rows": [{"$sort": {"_id": 1}}, {"$skip": (page - 1) * size}, {"$limit": size}],
+                  "total": [{"$count": "n"}],
+              }},
+          ])
+          total = result["total"][0]["n"] if result["total"] else 0
+          return [r["_id"] for r in result["rows"]], total
+
+      db.items.insert_many([{"_id": n, "even": n % 2 == 0} for n in range(1, 8)])
+      print(search({}, page=2))
+      print(search({"even": True}))
+      print(search({"_id": 99}))
+      ```
+
+      ```tip
+      Counting every match of a huge collection for each page view is expensive. Many sites show "more than 1000" instead: put `{"$limit": 1000}` in front of `$count`.
+      ```
+    quiz:
+      - q: "What does `$facet` do?"
+        options: ["It runs several pipelines on the same documents", "It joins collections", "It splits the collection", "It makes an index"]
+        answer: 0
+        explain: "Each named pipeline gives one list."
+      - q: "What comes out of `$facet`?"
+        options: ["One document with a list per name", "One document per match", "A number", "Several cursors"]
+        answer: 0
+        explain: "So it must stay below 16 MB."
+      - q: "Nothing matches. What does `total: [{ $count: \"n\" }]` give?"
+        options: ["An empty list", "`[{ n: 0 }]`", "0", "An error"]
+        answer: 0
+        explain: "Your program turns it into 0."
+      - q: "Why does `$match` stand before `$facet`?"
+        options: ["It can use an index there", "It isn't allowed inside", "For the colours", "`$facet` needs exactly one stage in front"]
+        answer: 0
+        explain: "Inside, all documents have been read already."
+      - q: "What does `$count: \"n\"` do?"
+        options: ["It returns one document with the number in `n`", "It counts the fields called n", "It adds `n` to each document", "It limits to n"]
+        answer: 0
+        explain: "It's a short form of `$group` with `$sum: 1`."
+      - q: "What must you limit inside `$facet`?"
+        options: ["Lists that could get long", "The number of names", "The `$match`", "Nothing"]
+        answer: 0
+        explain: "The whole result is one document."
+      - q: "Which page part fits `$sortByCount: \"$brand\"`?"
+        options: ["The filter list with a number per brand", "The product pictures", "The page number", "The price"]
+        answer: 0
+        explain: "Such as \"Oak (2)\"."
+      - q: "How do you make counting cheaper on a huge collection?"
+        options: ["Limit before counting and show \"more than 1000\"", "Count twice", "Sort first", "Use a longer name"]
+        answer: 0
+        explain: "Counting stops at the limit."
+      - q: "Can one of the pipelines in `$facet` see the result of another?"
+        options: ["No, they're independent", "Yes, always", "Only the last", "Only with `$$ROOT`"]
+        answer: 0
+        explain: "All get the same input."
+      - q: "Which is the alternative to `$facet` for a page and its total?"
+        options: ["Two separate queries", "A transaction", "Two databases", "There's none"]
+        answer: 0
+        explain: "Two simple queries with good indexes are often just as fast."
+
+  - slug: windows
+    title: "Running Totals and Ranks"
+    summary: "Look at neighbouring rows without losing any: $setWindowFields."
+    minutes: 13
+    content: |
+      # Running Totals and Ranks
+
+      `$group` melts many documents into one. A **window function** keeps every document and adds something calculated from its neighbours:
+
+      ```mongo-run
+      use shop
+      db.days.insertMany([
+        { shop: "A", day: 1, sales: 10 }, { shop: "A", day: 2, sales: 30 }, { shop: "A", day: 3, sales: 20 },
+        { shop: "B", day: 1, sales: 5 }, { shop: "B", day: 2, sales: 8 }
+      ])
+
+      db.days.aggregate([
+        { $setWindowFields: {
+            partitionBy: "$shop",
+            sortBy: { day: 1 },
+            output: {
+              total: { $sum: "$sales", window: { documents: ["unbounded", "current"] } },
+              before: { $shift: { output: "$sales", by: -1, default: null } }
+            }
+        } },
+        { $project: { _id: 0 } }
+      ])
+      ```
+
+      - **`partitionBy`**: every shop is calculated by itself, like a group.
+      - **`sortBy`**: the order within the shop.
+      - **`window`**: which neighbours count. `["unbounded", "current"]` means from the first to this one: a running total.
+      - **`$shift`** fetches a value from another row, here the one before.
+
+      ## A moving average
+
+      `documents: [-2, 0]` is this row and the two before it. That smooths jumpy figures:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      db.days.insert_many([{"day": d, "sales": s} for d, s in enumerate([10, 40, 10, 70, 10], start=1)])
+      rows = db.days.aggregate([
+          {"$setWindowFields": {"sortBy": {"day": 1}, "output": {"smooth": {"$avg": "$sales", "window": {"documents": [-2, 0]}}}}},
+      ])
+      print([round(r["smooth"], 1) for r in rows])
+      ```
+
+      If days can be missing, use `range: [-6, 0], unit: "day"` with a date in `sortBy`: the last seven *days*, not the last seven rows.
+
+      ## Ranks
+
+      ```mongo-run
+      use games
+      db.scores.insertMany([{ who: "Asha", p: 90 }, { who: "Ben", p: 80 }, { who: "Chen", p: 90 }, { who: "Dev", p: 70 }])
+      db.scores.aggregate([
+        { $setWindowFields: { sortBy: { p: -1 }, output: { rank: { $rank: {} }, dense: { $denseRank: {} } } } },
+        { $project: { _id: 0, who: 1, rank: 1, dense: 1 } }
+      ])
+      ```
+
+      Two people share first place. `$rank` then continues with 3, `$denseRank` with 2. `$documentNumber` counts 1, 2, 3, 4 without looking at ties.
+
+      The best of **each** group is a rank with `partitionBy`, followed by `{ $match: { rank: 1 } }`.
+
+      ```check
+      Q: What's the difference between `$group` and `$setWindowFields`?
+      - None
+      - `$group` is newer
+      * `$group` returns one document per group, the other keeps them all
+      - `$setWindowFields` can't calculate sums
+      > That's why running totals need a window.
+      ```
+    quiz:
+      - q: "What does `$setWindowFields` do with the documents?"
+        options: ["It keeps them all and adds fields", "It melts them into groups", "It deletes the old ones", "It sorts the collection on disk"]
+        answer: 0
+        explain: "The added values come from neighbouring rows."
+      - q: "What does `partitionBy: \"$shop\"` mean?"
+        options: ["Every shop is calculated by itself", "The collection is split into files", "Only one shop is shown", "Shops are sorted"]
+        answer: 0
+        explain: "A running total starts again for each shop."
+      - q: "Which window gives a running total?"
+        options: ["`[\"unbounded\", \"current\"]`", "`[\"current\", \"unbounded\"]`", "`[0, 0]`", "`[-1, 1]`"]
+        answer: 0
+        explain: "From the first row to this one."
+      - q: "What does `documents: [-2, 0]` cover?"
+        options: ["This row and the two before it", "The two rows after it", "Two days", "The first two rows"]
+        answer: 0
+        explain: "With `$avg` it's a moving average of three rows."
+      - q: "What does `$shift` with `by: -1` give?"
+        options: ["A value from the row before", "The value minus one", "The next row", "The last row"]
+        answer: 0
+        explain: "`default` is used where there's no row before."
+      - q: "Scores 90, 90, 80. Which `$rank` has the 80?"
+        options: ["3", "2", "1", "80"]
+        answer: 0
+        explain: "Two share first place, so 2 is skipped."
+      - q: "And with `$denseRank`?"
+        options: ["2", "3", "1", "0"]
+        answer: 0
+        explain: "It leaves no gaps."
+      - q: "Some days are missing, and you want the average of the last seven days. What do you use?"
+        options: ["`range` with `unit: \"day\"`", "`documents: [-6, 0]`", "`$limit: 7`", "`$rank`"]
+        answer: 0
+        explain: "`documents` counts rows, not days."
+      - q: "How do you get the best game of each player?"
+        options: ["Rank within `partitionBy`, then match rank 1", "`$limit: 1`", "`$sort` only", "`$facet`"]
+        answer: 0
+        explain: "Everyone's first place is kept."
+      - q: "What does `sortBy` need for a running total?"
+        options: ["The order in which it adds up", "The shop's name", "Nothing", "An index, always"]
+        answer: 0
+        explain: "Without an order, \"up to here\" has no meaning."
+
+  - slug: graph
+    title: "Chains and Trees with $graphLookup"
+    summary: "Follow links from document to document, as far as they go."
+    minutes: 10
+    content: |
+      # Chains and Trees with $graphLookup
+
+      Who works below Meera, directly or not? Each person stores only their boss. `$lookup` goes one level, **`$graphLookup`** keeps going:
+
+      ```mongo-run
+      use hr
+      db.staff.insertMany([
+        { _id: "Meera", boss: null }, { _id: "Tom", boss: "Meera" }, { _id: "Asha", boss: "Meera" },
+        { _id: "Ben", boss: "Tom" }, { _id: "Zoe", boss: "Ben" }
+      ])
+
+      db.staff.aggregate([
+        { $match: { _id: "Meera" } },
+        { $graphLookup: {
+            from: "staff",
+            startWith: "$_id",
+            connectFromField: "_id",
+            connectToField: "boss",
+            depthField: "level",
+            as: "team"
+        } },
+        { $project: { "team._id": 1, "team.level": 1 } }
+      ])
+      ```
+
+      Read it like this: **start with** Meera's `_id`. Find documents whose `boss` (`connectToField`) is that value. Take **their** `_id`
+      (`connectFromField`), and search again, until nothing new turns up.
+
+      - `depthField` notes how many steps it took, starting at 0. (The shell writes it as `Long('0')`, a whole number of 64 bits.)
+      - `maxDepth: 1` stops early: 0 is the first level, 1 the second.
+      - The result has **no fixed order**. Sort it yourself.
+      - Circles aren't a problem: each document is visited once.
+
+      ## The other way
+
+      For the chain of bosses above Zoe, swap the direction:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      db.staff.insert_many([{"_id": "Meera", "boss": None}, {"_id": "Tom", "boss": "Meera"}, {"_id": "Ben", "boss": "Tom"}, {"_id": "Zoe", "boss": "Ben"}])
+      [zoe] = db.staff.aggregate([
+          {"$match": {"_id": "Zoe"}},
+          {"$graphLookup": {
+              "from": "staff", "startWith": "$boss", "connectFromField": "boss", "connectToField": "_id",
+              "depthField": "level", "as": "above",
+          }},
+      ])
+      print([p["_id"] for p in sorted(zoe["above"], key=lambda p: p["level"])])
+      ```
+
+      ```warning
+      `connectToField` needs an index, because every step searches by it. And `$graphLookup` is limited to 100 MB of memory. For really large networks, such as "friends of friends of friends" among millions, a graph database is the better tool.
+      ```
+
+      ```check
+      Q: You often need "everything below this category", and categories hardly ever change. What's faster than `$graphLookup`?
+      * Storing all ancestors in each category
+      - `$facet`
+      - A longer `maxDepth`
+      - One collection per level
+      > That's the tree model from module 4: a single, simple query.
+      ```
+    quiz:
+      - q: "What can `$graphLookup` do that `$lookup` can't?"
+        options: ["Follow links over any number of levels", "Join two collections", "Use an index", "Return a list"]
+        answer: 0
+        explain: "It repeats the search with what it found."
+      - q: "What does `startWith` give?"
+        options: ["The first value to search for", "The first document of the result", "The start of the index", "The date"]
+        answer: 0
+        explain: "Often `\"$_id\"` or `\"$boss\"`."
+      - q: "Which field is searched in every step?"
+        options: ["`connectToField`", "`connectFromField`", "`depthField`", "`as`"]
+        answer: 0
+        explain: "So that's the one that needs an index."
+      - q: "What's in `depthField`?"
+        options: ["The number of steps, starting at 0", "The size in bytes", "The number of children", "The parent"]
+        answer: 0
+        explain: "Direct reports have 0."
+      - q: "What does `maxDepth: 0` return?"
+        options: ["Only the first level", "Nothing", "Everything", "An error"]
+        answer: 0
+        explain: "It's then like a plain `$lookup`."
+      - q: "In what order are the results?"
+        options: ["Not in a fixed one", "By level", "By `_id`", "Newest first"]
+        answer: 0
+        explain: "Sort by the depth if you need to."
+      - q: "A follows B, B follows A. Does the search end?"
+        options: ["Yes, each document is visited once", "No, it runs forever", "Only with `maxDepth`", "It raises an error"]
+        answer: 0
+        explain: "Circles do no harm."
+      - q: "For the chain of bosses above someone, `connectToField` is…"
+        options: ["`_id`", "`boss`", "`level`", "`above`"]
+        answer: 0
+        explain: "You take a `boss` value and look for the person with that `_id`."
+      - q: "Which tree model avoids `$graphLookup` for reading?"
+        options: ["A list of ancestors in every document", "Only the parent", "Only the name", "A deeper document"]
+        answer: 0
+        explain: "One query finds everything below."
+      - q: "What's better suited for deep searches in networks of millions?"
+        options: ["A graph database", "A spreadsheet", "`$facet`", "Longer pipelines"]
+        answer: 0
+        explain: "MongoDB's stage is limited to 100 MB of memory."
+
+  - slug: merge
+    title: "Storing Results"
+    summary: "Work it out at night, read it in a millisecond all day."
+    minutes: 10
+    content: |
+      # Storing Results
+
+      A report over ten million orders takes seconds. If 500 people open it every day, calculate it **once** and store the result. **`$merge`** writes it into
+      a collection:
+
+      ```mongo-run
+      use shop
+      db.orders.insertMany([{ day: "05", total: 40 }, { day: "05", total: 25 }, { day: "06", total: 90 }])
+
+      const daily = [
+        { $group: { _id: "$day", revenue: { $sum: "$total" }, orders: { $sum: 1 } } },
+        { $merge: { into: "daily", on: "_id", whenMatched: "replace", whenNotMatched: "insert" } }
+      ]
+      db.orders.aggregate(daily)
+      db.daily.find().sort({ _id: 1 })
+
+      db.orders.insertOne({ day: "06", total: 10 })
+      db.orders.aggregate(daily)
+      db.daily.findOne({ _id: "06" })
+      ```
+
+      It must be the **last** stage, and the pipeline returns nothing. Running it again brings the results up to date instead of doubling them, because the
+      group's `_id` stays the same.
+
+      | `whenMatched` | What happens to an existing document |
+      |---|---|
+      | `"replace"` | it's swapped for the new one |
+      | `"merge"` (default) | new fields are put over the old ones, others stay |
+      | `"keepExisting"` | it stays as it is |
+      | `"fail"` | an error |
+
+      The older **`$out`** replaces the *whole* collection. That's right if things may also vanish from the result.
+
+      ## Only what's new
+
+      You don't have to calculate three years every night. Take only the days that may still change:
+
+      ```python
+      def refresh(since):
+          db.orders.aggregate([
+              {"$match": {"at": {"$gte": since}}},          # since = start of yesterday
+              {"$group": {"_id": {"$dateTrunc": {"date": "$at", "unit": "day"}}, "revenue": {"$sum": "$total"}}},
+              {"$merge": {"into": "daily"}},
+          ])
+      ```
+
+      ```spot-bug
+      def refresh(now):
+          db.orders.aggregate([
+              {"$match": {"at": {"$gte": now - timedelta(hours=6)}}},
+              {"$group": {"_id": {"$dateTrunc": {"date": "$at", "unit": "day"}}, "revenue": {"$sum": "$total"}}},
+              {"$merge": {"into": "daily", "whenMatched": "replace"}},
+          ])
+      --- bug 3
+      --- explain
+      The filter starts in the middle of a day, so today's stored total is replaced by the sum of the last six hours. Start at the beginning of a day.
+      ```
+
+      ## Views: stored questions
+
+      A **view** stores the pipeline, not the result. It looks like a collection, and is calculated freshly at every read:
+
+      ```mongo-run
+      use shop
+      db.users.insertMany([{ name: "Asha", password: "x1", active: true }, { name: "Ben", password: "x2", active: false }])
+      db.createView("public_users", "users", [{ $match: { active: true } }, { $project: { password: 0 } }])
+      db.public_users.find({}, { _id: 0 })
+      ```
+
+      Always current, never faster. Good for hiding fields.
+    quiz:
+      - q: "What does `$merge` do?"
+        options: ["It writes the pipeline's result into a collection", "It joins two collections", "It merges two pipelines", "It combines indexes"]
+        answer: 0
+        explain: "It must be the last stage."
+      - q: "You run the same `$merge` twice. Why aren't there doubles?"
+        options: ["Results with the same `_id` meet the stored ones", "The second run is refused", "The collection is locked", "MongoDB compares the texts"]
+        answer: 0
+        explain: "`whenMatched` decides what happens then."
+      - q: "What does `whenMatched: \"replace\"` do?"
+        options: ["It swaps the stored document for the new one", "It adds the numbers", "It keeps the old one", "It raises an error"]
+        answer: 0
+        explain: "\"merge\" would keep fields that the new one doesn't have."
+      - q: "What's the difference with `$out`?"
+        options: ["`$out` replaces the whole collection", "`$out` prints the result", "`$out` is faster at reading", "None"]
+        answer: 0
+        explain: "Results that no longer exist vanish with it."
+      - q: "What does an aggregation with `$merge` return?"
+        options: ["Nothing", "All documents", "The number of documents", "The new collection's name"]
+        answer: 0
+        explain: "Read the target collection afterwards."
+      - q: "When is storing results worth it?"
+        options: ["When they're slow to calculate and often read", "Always", "When they change every second", "When nobody reads them"]
+        answer: 0
+        explain: "A nightly run serves the whole day."
+      - q: "You refresh daily totals. Where should the filter start?"
+        options: ["At the beginning of a day", "Six hours ago", "At the last order", "Now"]
+        answer: 0
+        explain: "Otherwise a part of the day replaces the full total."
+      - q: "What does a view store?"
+        options: ["The pipeline", "The result", "An index", "The passwords"]
+        answer: 0
+        explain: "It's calculated at every read."
+      - q: "What's a view good for?"
+        options: ["Hiding fields such as passwords", "Making slow reports fast", "Backups", "Storing files"]
+        answer: 0
+        explain: "The result is always current, but not faster."
+      - q: "Does a stored report know about an order that arrived a second ago?"
+        options: ["No, only after the next run", "Yes, always", "Yes, if it has an index", "Only in mongosh"]
+        answer: 0
+        explain: "Show the time of the last run next to it."
+
+  - slug: fast-pipelines
+    title: "Fast Pipelines"
+    summary: "The order of the stages decides how much work there is."
+    minutes: 10
+    content: |
+      # Fast Pipelines
+
+      A pipeline is a conveyor belt. Every document you take off early is one less for all later stages.
+
+      1. **`$match` first.** At the beginning it can use an index; after `$group` or `$unwind` it can't.
+      2. **`$sort` + `$limit` together.** Then only the best n are kept in memory, not all.
+      3. **`$limit` before `$lookup`.** Look up the names of the top 10, not of all 100,000.
+      4. **Group before `$lookup`.** One lookup per product, not one per sale.
+      5. **`$project` only at the end.** MongoDB finds out by itself which fields it needs.
+
+      ```mongo-run
+      use shop
+      db.sales.insertMany([{ sku: "pen", qty: 3 }, { sku: "mug", qty: 9 }, { sku: "pen", qty: 4 }, { sku: "cap", qty: 1 }])
+      db.products.insertMany([{ _id: "pen", name: "Pen" }, { _id: "mug", name: "Mug" }, { _id: "cap", name: "Cap" }])
+
+      db.sales.aggregate([
+        { $group: { _id: "$sku", sold: { $sum: "$qty" } } },
+        { $sort: { sold: -1 } },
+        { $limit: 2 },
+        { $lookup: { from: "products", localField: "_id", foreignField: "_id", as: "p" } },
+        { $project: { _id: 0, name: { $first: "$p.name" }, sold: 1 } }
+      ])
+      ```
+
+      Two lookups instead of four. With millions of sales, that's the difference between milliseconds and minutes.
+
+      ## Memory
+
+      `$group` and `$sort` may use 100 MB of memory each. If they need more, MongoDB writes temporary files to the disk, which works but is slow. A `$sort` on
+      an indexed field *at the start* needs no memory at all: the index is sorted already.
+
+      ## Look inside
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+
+      db.sales.insert_many([{"sku": f"p{n % 50}", "qty": n} for n in range(1000)])
+      db.sales.create_index("sku")
+
+      def examined(pipeline):
+          plan = db.command("explain", {"aggregate": "sales", "pipeline": pipeline, "cursor": {}}, verbosity="executionStats")
+          stats = plan.get("executionStats") or plan["stages"][0]["$cursor"]["executionStats"]
+          return stats["totalDocsExamined"]
+
+      group = {"$group": {"_id": "$sku", "sold": {"$sum": "$qty"}}}
+      early = [{"$match": {"sku": "p7"}}, group]
+      late = [group, {"$match": {"sold": {"$gt": 9000}}}]
+      print("filter first:", examined(early), "documents read")
+      print("filter last: ", examined(late), "documents read")
+      ```
+
+      The next module explains `explain` in full.
+
+      ```check
+      Q: `[{$lookup…}, {$sort: {sold: -1}}, {$limit: 10}]`: what would you change?
+      - Put `$limit` first
+      * Move `$lookup` to the end
+      - Remove `$sort`
+      - Nothing
+      > Only ten documents need the lookup. `$limit` in front of `$sort` would give the wrong ten.
+      ```
+
+      ```tip
+      MongoDB improves some orders by itself, for example it moves a `$match` ahead of a `$project`. But it can't guess everything. Write it well in the first place.
+      ```
+    quiz:
+      - q: "Where does `$match` belong, if possible?"
+        options: ["At the very start", "At the end", "After `$group`", "Anywhere"]
+        answer: 0
+        explain: "It can use an index there, and all later stages have less to do."
+      - q: "Why does `$limit` right after `$sort` help?"
+        options: ["Only the best n are kept in memory", "It makes the sort unnecessary", "It creates an index", "It doesn't"]
+        answer: 0
+        explain: "The rest is thrown away while sorting."
+      - q: "You need names for the top 10. Where does `$lookup` go?"
+        options: ["After `$limit`", "At the start", "Before `$group`", "Before `$sort`"]
+        answer: 0
+        explain: "Ten lookups are enough."
+      - q: "How much memory may `$group` use before it goes to disk?"
+        options: ["100 MB", "1 MB", "16 MB", "No limit"]
+        answer: 0
+        explain: "Temporary files on the disk are slow."
+      - q: "Which `$sort` needs no memory?"
+        options: ["One at the start on an indexed field", "One after `$group`", "One after `$unwind`", "Any"]
+        answer: 0
+        explain: "The index has the order already."
+      - q: "Do you need an early `$project` to remove unused fields?"
+        options: ["No, MongoDB finds out which fields it needs", "Yes, always", "Only with `$match`", "Only in Python"]
+        answer: 0
+        explain: "Put it at the end, for the shape of the result."
+      - q: "What does `totalDocsExamined` tell you?"
+        options: ["How many documents were read", "How many were returned", "How long it took", "How many indexes there are"]
+        answer: 0
+        explain: "The closer to the number returned, the better."
+      - q: "Is `[$limit, $sort]` the same as `[$sort, $limit]`?"
+        options: ["No, the first sorts only some documents", "Yes", "Only with an index", "Only for numbers"]
+        answer: 0
+        explain: "In a pipeline, the order is what you write. In `find` it's not."
+      - q: "Can a `$match` after `$group` use an index?"
+        options: ["No", "Yes, always", "Only on `_id`", "Only with `$sort`"]
+        answer: 0
+        explain: "The grouped documents exist only in the pipeline."
+      - q: "A sale's product name is needed in a total per product. What's cheaper?"
+        options: ["Group first, then look up", "Look up first, then group", "Both are equal", "Look up twice"]
+        answer: 0
+        explain: "One lookup per product instead of one per sale."
+
+project:
+  title: "Streaming Dashboard"
+  summary: "Build the dashboard of a music service: one search with page, total and filters, running totals, a chart with ranks, referral chains and a nightly summary."
+  deliverable: "Submit `dashboard.py` from the editor, or upload the folder as a `.zip`. Keep `db.py` as it is."
+  entrypoint: dashboard.py
+  pass_mark: 70
+  brief: |
+    ## 🎧 The mission
+
+    A music service has a slow dashboard: every tile runs its own query over all plays. Rebuild it with a few strong pipelines, and store what's asked for
+    again and again.
+
+    ## The files
+
+    | File | What it's for |
+    |---|---|
+    | `dashboard.py` | **your code:** the functions below |
+    | `db.py` | given. `get_db()` returns the database |
+
+    ## The collections
+
+    ```python
+    # songs
+    {"_id": 1, "title": "Rain", "artist": "Asha", "genre": "pop", "seconds": 200}
+
+    # plays: one document each time a song is played. Times are in UTC
+    {"song": 1, "user": "ben", "at": datetime(2026, 1, 5, 20, 15)}
+
+    # users: `invited_by` is another user's _id, or None
+    {"_id": "ben", "invited_by": "asha"}
+    ```
+
+    ## The functions
+
+    | Function | Behaviour | Points |
+    |---|---|---|
+    | `search(genre=None, page=1, size=10)` | With **one** aggregation: `{"songs", "total", "artists"}`. `songs`: titles on this page, sorted by title. `total`: how many match in all (0 if none). `artists`: `{"artist", "songs"}` for the matches, most songs first, then by name. | 25 |
+    | `daily(user)` | `{"day", "plays", "so_far"}` for each day on which the user played something, in order. `day` is text such as `"2026-01-05"`, and `so_far` the running total. | 20 |
+    | `charts(n=3)` | For each genre, the songs with rank 1 to `n`: `{"genre", "rank", "title", "plays"}`. Songs with equal plays share a rank, and the next rank is **skipped** (1, 1, 3). Only played songs. Sorted by genre, rank, title. | 20 |
+    | `invited(user)` | Everyone who joined through this user, directly or through others: `{"user", "steps"}`, where 1 is a direct invitation. Sorted by steps, then name. | 15 |
+    | `nightly(day)` | Counts the plays of this day (a `datetime` at midnight) per song and stores them in `song_days` as `{"_id": {"song": 1, "day": day}, "plays": 3}`. May run again for the same day, and then stores the new counts. Other days stay as they are. | 20 |
+
+    ## Worked example
+
+    ```python
+    # songs: 1 Rain (Asha, pop), 2 Sun (Ben, pop), 3 Night (Asha, jazz)
+    search(genre="pop", size=1)
+    # {"songs": ["Rain"], "total": 2, "artists": [{"artist": "Asha", "songs": 1}, {"artist": "Ben", "songs": 1}]}
+
+    # ben played 2 songs on 5 January and 1 on 9 January
+    daily("ben")     # [{"day": "2026-01-05", "plays": 2, "so_far": 2}, {"day": "2026-01-09", "plays": 1, "so_far": 3}]
+
+    # asha invited ben, and ben invited zoe
+    invited("asha")  # [{"user": "ben", "steps": 1}, {"user": "zoe", "steps": 2}]
+    ```
+
+    ## 🏁 Grading
+
+    Hidden tests use their own songs and plays. `find` is refused: use `aggregate`. Pass mark **70**, scored out of 100.
+  starter: |
+    """The dashboard of a music service. See the brief for every result."""
+    from datetime import timedelta
+
+    from db import get_db
+
+    db = get_db()
+
+
+    def search(genre=None, page=1, size=10):
+        """One page of songs, the total, and the artists, with one aggregation."""
+        raise NotImplementedError
+
+
+    def daily(user):
+        """Plays per day with a running total."""
+        raise NotImplementedError
+
+
+    def charts(n=3):
+        """The best songs of every genre, with ranks."""
+        raise NotImplementedError
+
+
+    def invited(user):
+        """Everyone who joined through this user."""
+        raise NotImplementedError
+
+
+    def nightly(day):
+        """Store the day's plays per song in `song_days`."""
+        raise NotImplementedError
+  starter_files:
+    db.py: |
+      """Connects to MongoDB. Keep this file as it is: the tests use get_db() too.
+
+      MONGODB_URI is set for you here. On your own computer it's usually mongodb://localhost:27017.
+      """
+      import os
+
+      from pymongo import MongoClient
+
+      _client = MongoClient(os.environ["MONGODB_URI"])
+
+
+      def get_db():
+          return _client.music
+  criteria:
+    - id: search
+      title: "search() answers three questions with one aggregation"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Facets
+      points: 25
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        from pymongo.collection import Collection
+        import dashboard
+        @pytest.fixture(autouse=True)
+        def no_find(monkeypatch):
+            def refuse(self, *a, **k):
+                raise AssertionError("use aggregate")
+            monkeypatch.setattr(Collection, "find", refuse)
+        def songs(*rows):
+            get_db().songs.insert_many([{"_id": i, "title": t, "artist": a, "genre": g, "seconds": 200} for i, t, a, g in rows])
+        def play(user, song, at=datetime(2026, 1, 5, 12), times=1):
+            get_db().plays.insert_many([{"song": song, "user": user, "at": at} for _ in range(times)])
+        def test_search(monkeypatch):
+            songs((1, "Rain", "Asha", "pop"), (2, "Air", "Ben", "pop"), (3, "Night", "Asha", "jazz"), (4, "Moon", "Asha", "pop"), (5, "Bee", "Al", "pop"))
+            calls = []
+            real = Collection.aggregate
+            monkeypatch.setattr(Collection, "aggregate", lambda self, *a, **k: (calls.append(1), real(self, *a, **k))[1])
+            got = dashboard.search("pop", page=2, size=3)
+            assert len(calls) == 1, "one aggregation, please"
+            assert got == {"songs": ["Rain"], "total": 4, "artists": [{"artist": "Asha", "songs": 2}, {"artist": "Al", "songs": 1}, {"artist": "Ben", "songs": 1}]}
+            assert dashboard.search()["songs"] == ["Air", "Bee", "Moon", "Night", "Rain"]
+            assert dashboard.search("metal") == {"songs": [], "total": 0, "artists": []}
+    - id: daily
+      title: "daily() has a running total"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Windows
+      points: 20
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        from pymongo.collection import Collection
+        import dashboard
+        @pytest.fixture(autouse=True)
+        def no_find(monkeypatch):
+            def refuse(self, *a, **k):
+                raise AssertionError("use aggregate")
+            monkeypatch.setattr(Collection, "find", refuse)
+        def songs(*rows):
+            get_db().songs.insert_many([{"_id": i, "title": t, "artist": a, "genre": g, "seconds": 200} for i, t, a, g in rows])
+        def play(user, song, at=datetime(2026, 1, 5, 12), times=1):
+            get_db().plays.insert_many([{"song": song, "user": user, "at": at} for _ in range(times)])
+        def test_daily():
+            play("ben", 1, datetime(2026, 1, 9, 23, 59)); play("ben", 1, datetime(2026, 1, 5, 0, 0)); play("ben", 2, datetime(2026, 1, 5, 20)); play("ben", 2, datetime(2026, 2, 1, 1), times=3)
+            play("zoe", 2, datetime(2026, 1, 6, 1), times=5)
+            assert dashboard.daily("ben") == [{"day": "2026-01-05", "plays": 2, "so_far": 2}, {"day": "2026-01-09", "plays": 1, "so_far": 3}, {"day": "2026-02-01", "plays": 3, "so_far": 6}]
+            assert dashboard.daily("nobody") == []
+    - id: charts
+      title: "charts() ranks within every genre"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Windows
+      points: 20
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        from pymongo.collection import Collection
+        import dashboard
+        @pytest.fixture(autouse=True)
+        def no_find(monkeypatch):
+            def refuse(self, *a, **k):
+                raise AssertionError("use aggregate")
+            monkeypatch.setattr(Collection, "find", refuse)
+        def songs(*rows):
+            get_db().songs.insert_many([{"_id": i, "title": t, "artist": a, "genre": g, "seconds": 200} for i, t, a, g in rows])
+        def play(user, song, at=datetime(2026, 1, 5, 12), times=1):
+            get_db().plays.insert_many([{"song": song, "user": user, "at": at} for _ in range(times)])
+        def test_charts():
+            songs((1, "Rain", "A", "pop"), (2, "Air", "B", "pop"), (3, "Night", "A", "jazz"), (4, "Moon", "A", "pop"), (5, "Low", "A", "pop"), (6, "Never", "A", "folk"))
+            for song, times in ((1, 4), (2, 4), (4, 2), (5, 1), (3, 1)):
+                play("ben", song, times=times)
+            row = lambda g, r, t, p: {"genre": g, "rank": r, "title": t, "plays": p}
+            assert dashboard.charts() == [row("jazz", 1, "Night", 1), row("pop", 1, "Air", 4), row("pop", 1, "Rain", 4), row("pop", 3, "Moon", 2)]
+            assert len(dashboard.charts(1)) == 3 and len(dashboard.charts(9)) == 5
+    - id: invited
+      title: "invited() follows the whole chain"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Graphs
+      points: 15
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        from pymongo.collection import Collection
+        import dashboard
+        @pytest.fixture(autouse=True)
+        def no_find(monkeypatch):
+            def refuse(self, *a, **k):
+                raise AssertionError("use aggregate")
+            monkeypatch.setattr(Collection, "find", refuse)
+        def songs(*rows):
+            get_db().songs.insert_many([{"_id": i, "title": t, "artist": a, "genre": g, "seconds": 200} for i, t, a, g in rows])
+        def play(user, song, at=datetime(2026, 1, 5, 12), times=1):
+            get_db().plays.insert_many([{"song": song, "user": user, "at": at} for _ in range(times)])
+        def test_invited():
+            get_db().users.insert_many([{"_id": a, "invited_by": b} for a, b in (("asha", None), ("zed", "asha"), ("ben", "asha"), ("cid", "zed"), ("dee", "cid"), ("eve", None), ("fay", "eve"))])
+            assert dashboard.invited("asha") == [{"user": "ben", "steps": 1}, {"user": "zed", "steps": 1}, {"user": "cid", "steps": 2}, {"user": "dee", "steps": 3}]
+            assert dashboard.invited("ben") == [] and dashboard.invited("eve") == [{"user": "fay", "steps": 1}]
+    - id: nightly
+      title: "nightly() stores a day and can run again"
+      type: unit
+      isolation: in-process      # the tests and the learner's code share this run's own MongoDB server
+      category: Stored results
+      points: 20
+      tests: |
+        import pytest
+        from datetime import datetime, timedelta, timezone
+        from db import get_db
+        @pytest.fixture(autouse=True)
+        def clean():
+            get_db().client.drop_database(get_db().name)
+        from pymongo.collection import Collection
+        import dashboard
+        @pytest.fixture(autouse=True)
+        def no_find(monkeypatch):
+            def refuse(self, *a, **k):
+                raise AssertionError("use aggregate")
+            monkeypatch.setattr(Collection, "find", refuse)
+        def songs(*rows):
+            get_db().songs.insert_many([{"_id": i, "title": t, "artist": a, "genre": g, "seconds": 200} for i, t, a, g in rows])
+        def play(user, song, at=datetime(2026, 1, 5, 12), times=1):
+            get_db().plays.insert_many([{"song": song, "user": user, "at": at} for _ in range(times)])
+        def stored():
+            return {(r["_id"]["song"], r["_id"]["day"].day): r["plays"] for r in get_db().song_days.aggregate([])}
+        def test_nightly():
+            day = datetime(2026, 1, 5)
+            play("ben", 1, day, times=2); play("zoe", 1, datetime(2026, 1, 5, 23, 59, 59)); play("ben", 2, datetime(2026, 1, 5, 12)); play("ben", 1, datetime(2026, 1, 6)); play("ben", 1, datetime(2026, 1, 4, 23, 59))
+            dashboard.nightly(day)
+            assert stored() == {(1, 5): 3, (2, 5): 1}
+            dashboard.nightly(datetime(2026, 1, 6))
+            play("zoe", 2, datetime(2026, 1, 5, 13)); dashboard.nightly(day)
+            assert stored() == {(1, 5): 3, (2, 5): 2, (1, 6): 1}, "run again for one day, and keep the others"
+            assert get_db().song_days.aggregate([{"$match": {"_id.song": 2}}]).next() == {"_id": {"song": 2, "day": day}, "plays": 2}

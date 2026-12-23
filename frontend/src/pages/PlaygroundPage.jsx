@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import CodeEditor from '../components/CodeEditor'
-import { Globe, Atom, Clock, Columns2, FileSpreadsheet, FolderOpen, FolderTree, GitBranch, ChevronDown, ChevronRight, Code2, Database, DatabaseZap, FileCode2, Footprints, Keyboard, Loader2, NotebookPen, Play, RotateCcw, Rows2, SquareTerminal, Terminal } from 'lucide-react'
+import { Globe, Atom, Clock, Columns2, FileSpreadsheet, FolderOpen, FolderTree, GitBranch, ChevronDown, ChevronRight, Code2, Database, DatabaseZap, FileCode2, Footprints, Keyboard, Leaf, Loader2, NotebookPen, Play, RotateCcw, Rows2, SquareTerminal, Terminal } from 'lucide-react'
 import { api } from '../api'
 import { Page } from '../components/ui'
 import PracticeFiles from '../playground/PracticeFiles'
@@ -223,6 +223,106 @@ print("top 2:", r.zrevrange("leaderboard", 0, 1, withscores=True))
       ['Loops & functions', `#!/usr/bin/env bash\nset -euo pipefail\n\n# A function with a local variable and a return value via echo\ncount_lines() {\n  local file=$1\n  wc -l < "$file" | tr -d ' '\n}\n\nfor f in logs/*.log notes/*; do\n  n=$(count_lines "$f")\n  if (( n > 100 )); then size="big"; else size="small"; fi\n  printf "%-20s %5s lines  (%s)\\n" "$f" "$n" "$size"\ndone\n`],
       ['sed, find & jq', `# Edit a copy of the config in place (the next run starts fresh again)\nsed -i 's/debug = false/debug = true/; s/port = 8080/port = 9000/' project/config.ini\ngrep -E 'debug|port' project/config.ini\n\necho\necho "TODOs left in the project:"\ngrep -rn TODO project notes\n\necho\necho "Busy servers (CPU > 70%):"\njq -r '.[] | select(.cpu > 70) | "\\(.name)\\t\\(.cpu)%"' data/servers.json\n\necho\necho "Python files and their sizes:"\nfind . -name '*.py' -exec wc -c {} +\n`],
       ['Run a script', `cat scripts/backup.sh\necho "-----"\n./scripts/backup.sh\nls -R backup\n`],
+    ],
+  },
+  // mongosh commands on a real MongoDB server (backend/app/mongo_cli.py). Each Run starts an empty server of its own.
+  mongodb: {
+    label: 'MongoDB', icon: Leaf, prism: 'javascript', tab: 2, file: 'commands.mongodb', plain: true,
+    note: 'mongosh commands on a real MongoDB server · each Run starts from an empty one · // starts a comment',
+    run: (code) => api.runMongo(code),
+    examples: [
+      ['Insert & find', `use shop
+
+// Collections appear when you add the first document
+db.books.insertMany([
+  { title: "Dune", author: "Frank Herbert", year: 1965, price: 12.5, tags: ["sci-fi", "classic"] },
+  { title: "Emma", author: "Jane Austen", year: 1815, price: 8, tags: ["classic"] },
+  { title: "Circe", author: "Madeline Miller", year: 2018, price: 11, tags: ["myth"] }
+])
+
+// A filter, the fields to show, a sort order
+db.books.find({ year: { $gt: 1900 } }, { _id: 0, title: 1, year: 1 })
+  .sort({ year: -1 })
+
+db.books.find({ tags: "classic" }, { _id: 0, title: 1 })
+db.books.findOne({ title: "Emma" })
+db.books.countDocuments({ price: { $lt: 12 } })
+show collections
+`],
+      ['Update & delete', `use shop
+db.items.insertMany([
+  { _id: "pen", stock: 40, price: 2 },
+  { _id: "mug", stock: 3, price: 9 },
+  { _id: "bag", stock: 0, price: 25 }
+])
+
+db.items.updateOne({ _id: "pen" }, { $inc: { stock: -5 }, $set: { sale: true } })
+db.items.updateMany({ stock: { $lt: 5 } }, { $set: { reorder: true } })
+db.items.updateOne({ _id: "pen" }, { $push: { reviews: { stars: 5, by: "Asha" } } })
+
+// Upsert: change it, or add it if it isn't there
+db.items.updateOne({ _id: "cap" }, { $inc: { stock: 10 } }, { upsert: true })
+
+db.items.deleteOne({ stock: 0 })
+db.items.find()
+`],
+      ['Aggregation', `use shop
+db.orders.insertMany([
+  { city: "Pune", customer: "asha", items: [{ sku: "pen", qty: 3, price: 2 }, { sku: "mug", qty: 1, price: 9 }] },
+  { city: "Pune", customer: "ben", items: [{ sku: "bag", qty: 1, price: 25 }] },
+  { city: "Delhi", customer: "chen", items: [{ sku: "mug", qty: 2, price: 9 }] }
+])
+
+// Revenue per city: one row per item, then add up
+db.orders.aggregate([
+  { $unwind: "$items" },
+  { $group: {
+      _id: "$city",
+      revenue: { $sum: { $multiply: ["$items.qty", "$items.price"] } },
+      customers: { $addToSet: "$customer" }
+  } },
+  { $project: { _id: 0, city: "$_id", revenue: 1, customers: { $size: "$customers" } } },
+  { $sort: { revenue: -1 } }
+])
+`],
+      ['Joins', `use school
+db.courses.insertMany([
+  { _id: "py", name: "Python", teacher: 1 },
+  { _id: "db", name: "Databases", teacher: 2 }
+])
+db.teachers.insertMany([{ _id: 1, name: "Meera" }, { _id: 2, name: "Tom" }])
+
+db.courses.aggregate([
+  { $lookup: { from: "teachers", localField: "teacher", foreignField: "_id", as: "teacher" } },
+  { $set: { teacher: { $first: "$teacher.name" } } }
+])
+`],
+      ['Indexes & explain', `use shop
+db.users.insertMany(Array.from({ length: 5000 }, (_, i) => ({ email: "user" + i + "@example.com", age: i % 80 }))).acknowledged
+
+// Without an index MongoDB reads every document
+const before = db.users.find({ email: "user42@example.com" }).explain("executionStats").executionStats
+print("documents read:", before.totalDocsExamined)
+
+db.users.createIndex({ email: 1 }, { unique: true })
+const after = db.users.find({ email: "user42@example.com" }).explain("executionStats").executionStats
+print("documents read:", after.totalDocsExamined)
+
+// The unique index also refuses a second one
+db.users.insertOne({ email: "user42@example.com" })
+`],
+      ['Transactions', `use bank
+db.accounts.insertMany([{ _id: "asha", balance: 100 }, { _id: "ben", balance: 20 }])
+
+const session = db.getMongo().startSession()
+const accounts = session.getDatabase("bank").accounts
+session.startTransaction()
+accounts.updateOne({ _id: "asha" }, { $inc: { balance: -30 } })
+accounts.updateOne({ _id: "ben" }, { $inc: { balance: 30 } })
+db.accounts.find()              // outside the transaction nothing has changed yet
+session.commitTransaction()
+db.accounts.find()
+`],
     ],
   },
   // Redis commands, one per line, as you'd type them in redis-cli — replies printed the same way. Each Run starts
@@ -544,10 +644,10 @@ function CodePlayground({ lang, onShareData }) {
     </>
   )
   const runButton = webApp ? null : <button className="btn btn-run" onClick={run} disabled={running}>{running ? <Loader2 size={16} className="spin" /> : <Play size={16} />} Run</button>
-  const canViz = ['python', 'javascript', 'typescript', 'bash', 'redis'].includes(lang) && !webApp
+  const canViz = ['python', 'javascript', 'typescript', 'bash', 'redis', 'mongodb'].includes(lang) && !webApp
   const vizButton = canViz && (
     <button type="button" className="btn btn-ghost" onClick={() => setViz((n) => n + 1)}
-      title={lang === 'redis' ? 'Run the commands one at a time and see every key after each' : 'Run the code one line at a time and see the variables and objects'}>
+      title={lang === 'redis' ? 'Run the commands one at a time and see every key after each' : lang === 'mongodb' ? 'Run the commands one at a time and see every document after each' : 'Run the code one line at a time and see the variables and objects'}>
       <Footprints size={16} /> Visualize
     </button>
   )
@@ -771,7 +871,7 @@ export default function PlaygroundPage() {
 const TAB_GROUPS = [
   ['Code', ['python', 'javascript', 'typescript', 'bash']],
   ['Web', ['web', 'react']],
-  ['Data', ['notebook', 'spreadsheet', 'postgresql', 'redis']],
+  ['Data', ['notebook', 'spreadsheet', 'postgresql', 'mongodb', 'redis']],
   ['Tools', ['git']],
 ]
 const TAB_ORDER = TAB_GROUPS.flatMap(([, ids]) => ids).filter((id) => LANGS[id])
