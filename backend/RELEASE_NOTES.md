@@ -8,6 +8,10 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.181 — 23 Dec 2026
+- MongoDB stays on version 8, which the course and playground are written for: automatic update requests skip new major
+  versions. Nothing changes in the app itself.
+
 ## 1.0.180 — 23 Dec 2026
 - Fixed: on computers with an **Intel or AMD** processor, the MongoDB course, projects and playground didn't work. Every run said
   "The MongoDB server didn't start in time". Copies on ARM computers, such as Macs with Apple silicon, weren't affected.
