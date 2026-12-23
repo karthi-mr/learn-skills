@@ -7,7 +7,7 @@ test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })   
 const SIGNED_IN = [
   '/', '/topics', '/learn/python', '/learn/python/basics', '/learn/python/basics/getting-started',
   '/learn/python/basics/getting-started/quiz', '/learn/python/basics/project', '/playground?lang=python',
-  '/account', '/insights', '/planner',
+  '/account', '/account#security', '/insights', '/summary', '/planner',
 ]
 
 async function problems(page) {

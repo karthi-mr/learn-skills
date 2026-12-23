@@ -4,6 +4,7 @@ import { Award, Check, Copy, Crown, Download, Fingerprint, Gift, Mail, Receipt, 
 import { confirmDialog } from '../components/Dialog'
 import { api } from '../api'
 import { useAuth } from '../auth'
+import { SectionTabs } from '../components/PageTabs'
 import { Page } from '../components/ui'
 import { PATHS, chosenPath } from '../lib/paths'
 import { openCertificate } from '../components/CertificateModal'
@@ -556,29 +557,32 @@ function InviteFriends() {
   )
 }
 
+// The tabs, and the sections each one holds. Links from the menu, emails and nudges use a section's id
+// (/account#two-step): that opens the tab it's on and scrolls to it.
+const TABS = [
+  { id: 'profile', title: 'Profile', icon: UserRound, holds: ['invite'], sections: [Profile, InviteFriends, ExportData, DeleteAccount] },
+  { id: 'security', title: 'Security', icon: ShieldCheck, holds: ['two-step', 'passkeys', 'devices'], sections: [Password, TwoFactor, Passkeys, Devices] },
+  { id: 'emails', title: 'Emails', icon: Mail, holds: [], sections: [Emails] },
+  { id: 'certificates', title: 'Certificates & purchases', icon: Award, holds: ['purchases'], sections: [Certificates, Purchases] },
+]
+
 export default function AccountPage() {
   const { hash } = useLocation()
-  useEffect(() => {                                 // /account#certificates (from the avatar menu) → that section
-    if (!hash) return undefined
-    const t = setTimeout(() => document.getElementById(hash.slice(1))?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 350)
+  const navigate = useNavigate()
+  const target = hash.slice(1)
+  const tab = TABS.find((t) => t.id === target || t.holds.includes(target)) || TABS[0]
+  useEffect(() => {
+    if (!target || target === tab.id) return undefined
+    const t = setTimeout(() => document.getElementById(target)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 350)
     return () => clearTimeout(t)
-  }, [hash])
+  }, [target, tab.id])
   return (
     <Page>
       <p className="eyebrow">Account</p>
       <h1 className="page-title">Your account</h1>
-      <div className="account-grid">
-        <Profile />
-        <Password />
-        <Emails />
-        <TwoFactor />
-        <Passkeys />
-        <Devices />
-        <Certificates />
-        <Purchases />
-        <InviteFriends />
-        <ExportData />
-        <DeleteAccount />
+      <SectionTabs label="Account settings" tabs={TABS} active={tab.id} onChange={(id) => navigate(`#${id}`, { replace: true })} />
+      <div className="account-grid" role="tabpanel" id="tab-panel" aria-labelledby={`tab-${tab.id}`}>
+        {tab.sections.map((Section, i) => <Section key={`${tab.id}-${i}`} />)}
       </div>
     </Page>
   )

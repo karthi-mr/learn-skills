@@ -21,7 +21,7 @@ from .models import FocusSession, ProblemProgress, ProjectSubmission, QuizAttemp
 from .progress import TEST_SLUG, all_progress, quiz_passed, test_passed
 
 settings = get_settings()
-HEATMAP_DAYS = 84          # 12 weeks
+HEATMAP_DAYS = 364         # 52 weeks
 TREND_WEEKS = 12
 GOAL_HISTORY_WEEKS = 8
 

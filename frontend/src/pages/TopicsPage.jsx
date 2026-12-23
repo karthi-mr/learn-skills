@@ -51,7 +51,9 @@ export default function TopicsPage() {
   if (!topics) return <Loader />
 
   const pinned = visible.filter((t) => t.pinned)
-  const others = visible.filter((t) => !t.pinned)
+  // the courses you're taking come first, then the rest in catalogue order
+  const taking = (t) => Number(t.enrolled && !t.completed)
+  const others = visible.filter((t) => !t.pinned).sort((a, b) => taking(b) - taking(a))
   const totalPinned = topics.filter((t) => t.pinned).length
   const kind = { enrolled: 'enrolled ', 'not-enrolled': 'not-enrolled ' }[show] || ''
 
@@ -62,13 +64,12 @@ export default function TopicsPage() {
           <p className="eyebrow">Catalogue</p>
           <h1 className="page-title">All topics</h1>
           <p className="muted lead">
-            {topics.length} learning tracks · {totalPinned} pinned. Pin the ones you're working on to keep them at the top.
+            {topics.length} courses. Pin the ones you're working on to keep them at the top.
           </p>
         </div>
       </section>
 
-      {!query && <LearningPaths topics={topics} />}
-
+      <div className="topics-bar">
       <label className="topic-search card">
         <Search size={18} className="muted" />
         <input
@@ -91,24 +92,19 @@ export default function TopicsPage() {
           <button key={v} type="button" role="tab" aria-selected={show === v} className={show === v ? 'on' : ''} onClick={() => setShow(v)}>{label}</button>
         ))}
       </div>
+      </div>
+      {!query && show === 'all' && <LearningPaths topics={topics} />}
       {(pinError || viewError) && <p className="pin-error small">{pinError || viewError}</p>}
 
-      <section className="topics-section" aria-labelledby="pinned-heading">
-        <div className="tracks-head">
-          <h2 className="section-title" id="pinned-heading"><Pin size={18} /> Pinned</h2>
-          <span className="muted small">{pinned.length}{query ? ` of ${totalPinned}` : ''}</span>
-        </div>
-        {pinned.length > 0 ? (
-          <TopicGrid key={show} items={pinned} onTogglePin={togglePin} onToggleView={toggleView} />
-        ) : (
-          <div className="card topics-empty">
-            <Pin size={20} className="muted" />
-            <span className="muted">
-              {query && totalPinned ? `No pinned topics match “${query}”.` : kind && totalPinned ? `None of these ${kind}courses is pinned.` : 'Nothing pinned yet — use the pin button on any topic below to keep it here.'}
-            </span>
+      {pinned.length > 0 && (
+        <section className="topics-section" aria-labelledby="pinned-heading">
+          <div className="tracks-head">
+            <h2 className="section-title" id="pinned-heading"><Pin size={18} /> Pinned</h2>
+            <span className="muted small">{pinned.length}{query ? ` of ${totalPinned}` : ''}</span>
           </div>
-        )}
-      </section>
+          <TopicGrid key={show} items={pinned} onTogglePin={togglePin} onToggleView={toggleView} />
+        </section>
+      )}
 
       <section className="topics-section" aria-labelledby="topics-heading">
         <div className="tracks-head">

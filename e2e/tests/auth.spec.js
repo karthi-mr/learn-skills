@@ -108,7 +108,7 @@ test('two-step sign-in is set up on the Account page and then asked for at login
     await page.locator('form').getByRole('button', { name: 'Log in' }).click()
     await expect(page.getByRole('button', { name: 'Your account menu' })).toBeVisible()
 
-    await page.goto('/account')
+    await page.goto('/account#security')
     const devices = page.locator('#devices')
     await expect(devices.getByText('this device')).toBeVisible()
     await expect(devices.locator('.device-row')).toHaveCount(2)              // the sign-up's API login too

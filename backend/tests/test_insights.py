@@ -49,7 +49,7 @@ def test_empty_user(db):
     u = _user(db)
     data = insights(db, u, 0, NOW)
     assert data["totals"]["quiz_attempts"] == 0 and data["totals"]["quiz_accuracy"] is None
-    assert len(data["heatmap"]) == 84 and data["heatmap"][-1]["date"] == "2026-03-18"
+    assert len(data["heatmap"]) == 364 and data["heatmap"][-1]["date"] == "2026-03-18"
     assert len(data["weekly"]) == 12 and data["weekly"][-1]["week"] == "2026-03-16"
     assert data["weak_spots"] == [] and data["next_steps"] == []
     s = summary(db, u, 0, NOW)

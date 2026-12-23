@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react'
+import { Children, lazy, Suspense } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
@@ -113,7 +113,15 @@ function Block({ node, lang }) {
   return <CodeBlock code={text} lang={lang} playground />
 }
 
+// Symbols that are drawn nearly black (➗ ➕ ✔️ 🔌), so they'd vanish on the dark theme: .ink-emoji inverts them there.
+const INK_EMOJI = /([\u2795-\u2797\u2714\u2716\u267e]\ufe0f?|\u{1f50c}|\u{1f578}\ufe0f?)/u
+const inkEmoji = (children) => Children.map(children, (c) => (typeof c === 'string' && INK_EMOJI.test(c)
+  ? c.split(INK_EMOJI).map((part, i) => (i % 2 ? <span key={i} className="ink-emoji">{part}</span> : part))
+  : c))
+const heading = (Tag) => function Heading({ node, children, ...props }) { return <Tag {...props}>{inkEmoji(children)}</Tag> }
+
 const components = {
+  h1: heading('h1'), h2: heading('h2'), h3: heading('h3'), h4: heading('h4'),
   pre: Pre,
   code: ({ node, className, children, ...props }) => (String(className || '').includes('math-inline')
     ? <Formula tex={textOf(node)} />

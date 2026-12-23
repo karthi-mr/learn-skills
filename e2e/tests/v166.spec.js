@@ -68,6 +68,7 @@ test('Account → Emails turns the weekly email off and shows an example', async
 
 test('learning paths show how far the path certificate is', async ({ page }) => {
   await page.goto('/topics')
+  await page.getByRole('button', { name: /Learning paths/ }).click()
   const first = page.locator('.path').first()
   await expect(first.locator('.path-cert')).toContainText(/Path certificate: 0 of \d+ course certificates earned/)
 })

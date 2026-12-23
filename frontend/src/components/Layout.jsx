@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, NavLink, useLocation } from 'react-router'
-import { BarChart3, CalendarDays, ClipboardList, Flame, LayoutDashboard, Search, Sparkles, Library, NotebookPen, SquareTerminal } from 'lucide-react'
+import { BarChart3, CalendarDays, Flame, LayoutDashboard, Search, Sparkles, Library, NotebookPen, SquareTerminal } from 'lucide-react'
 import { useAuth } from '../auth'
 import { api } from '../api'
 import UserMenu from './UserMenu'
@@ -34,6 +34,7 @@ export default function Layout({ children }) {
   const [stats, setStats] = useState(null)
   const location = useLocation()
   const topbar = useRef(null)
+  const insightsOn = ({ isActive }) => (isActive || location.pathname === '/summary' ? 'active' : '')     // its second tab
 
   useEffect(() => (user ? prefetchWhenIdle() : undefined), [user])
 
@@ -73,8 +74,7 @@ export default function Layout({ children }) {
           <NavLink to="/planner" title="Planner" aria-label="Planner"><CalendarDays size={15} /><span className="nav-label">Planner</span></NavLink>
           <NavLink to="/notebook" title="Notebook" aria-label="Notebook"><NotebookPen size={15} /><span className="nav-label">Notebook</span></NavLink>
           <NavLink to="/playground" title="Playground" aria-label="Playground"><SquareTerminal size={15} /><span className="nav-label">Playground</span></NavLink>
-          <NavLink to="/insights" title="Insights" aria-label="Insights"><BarChart3 size={15} /><span className="nav-label">Insights</span></NavLink>
-          <NavLink to="/summary" title="Summary" aria-label="Summary"><ClipboardList size={15} /><span className="nav-label">Summary</span></NavLink>
+          <NavLink to="/insights" title="Insights" aria-label="Insights" className={insightsOn}><BarChart3 size={15} /><span className="nav-label">Insights</span></NavLink>
         </nav>
         <SearchBox />
         <Link to="/search" className="icon-btn search-mobile" title="Search lessons" aria-label="Search lessons"><Search size={18} /></Link>
@@ -98,8 +98,7 @@ export default function Layout({ children }) {
         <NavLink to="/planner"><CalendarDays size={15} /> Planner</NavLink>
         <NavLink to="/notebook"><NotebookPen size={15} /> Notebook</NavLink>
         <NavLink to="/playground"><SquareTerminal size={15} /> Playground</NavLink>
-        <NavLink to="/insights"><BarChart3 size={15} /> Insights</NavLink>
-        <NavLink to="/summary"><ClipboardList size={15} /> Summary</NavLink>
+        <NavLink to="/insights" className={insightsOn}><BarChart3 size={15} /> Insights</NavLink>
       </nav>
       <VerifyBanner user={user} />
       <UpdateBanner user={user} />

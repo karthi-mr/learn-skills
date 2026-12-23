@@ -2,7 +2,7 @@
 // a big "Continue" card for the next thing to do.
 import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
-import { ArrowRight, BookOpen, CheckCircle2, Clock, History, Loader2, PlayCircle, X } from 'lucide-react'
+import { ArrowRight, BookOpen, CheckCircle2, Clock, History, Library, Loader2, PlayCircle, X } from 'lucide-react'
 import { ago, readResume } from '../lib/resume'
 import { PATHS, choosePath, pathProgress } from '../lib/paths'
 import { api } from '../api'
@@ -138,6 +138,21 @@ export function ContinueCard({ step, link }) {
         <span className="ch-bar" aria-label={`${step.percent}% of ${step.topic.title} done`}><span style={{ width: `${step.percent}%` }} /></span>
       </span>
       <span className="btn btn-primary ch-go">Continue <ArrowRight size={16} /></span>
+    </Link>
+  )
+}
+
+/** A new learner who closed the welcome: one clear way to begin. */
+export function StartCard() {
+  return (
+    <Link to="/topics" className="card continue-hero">
+      <span className="ch-icon"><Library size={28} /></span>
+      <span className="grow">
+        <span className="eyebrow">Start here</span>
+        <strong className="ch-title">Choose your first course</strong>
+        <span className="ch-meta muted small">Open a course, press Enroll, and take the first lesson.</span>
+      </span>
+      <span className="btn btn-primary ch-go">Browse courses <ArrowRight size={16} /></span>
     </Link>
   )
 }

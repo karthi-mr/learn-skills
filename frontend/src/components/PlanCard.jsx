@@ -106,11 +106,11 @@ export function PlanProgress({ plan }) {
 }
 
 // Dashboard card: every plan's pace and today's checklist.
-export default function PlanCard() {
+export default function PlanCard({ hideEmpty = false }) {
   const [plans, setPlans] = useState(null)
   const startFocus = useStartFocus()
   useEffect(() => { api.plans().then((r) => setPlans(r.plans)).catch(() => setPlans([])) }, [])
-  if (plans === null) return null
+  if (plans === null || (hideEmpty && !plans.length)) return null
 
   const next = plans.map((p) => ({ p, item: p.today?.items.find((i) => !i.done && i.unlocked && i.kind === 'lesson') })).find((x) => x.item)
   return (

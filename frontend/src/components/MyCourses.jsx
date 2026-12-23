@@ -7,7 +7,7 @@ import { api } from '../api'
 import { Bar, Icon } from './ui'
 import { fmtDuration } from '../lib/studyTime'
 
-export default function MyCourses() {
+export default function MyCourses({ hideEmpty = false }) {
   const [topics, setTopics] = useState(null)
   useEffect(() => {
     const load = () => api.topics().then(setTopics).catch(() => setTopics([]))
@@ -18,6 +18,7 @@ export default function MyCourses() {
   if (!topics) return null
   const mine = topics.filter((t) => t.enrolled)
     .sort((a, b) => Number(a.completed) - Number(b.completed) || b.percent - a.percent || (b.enrolled_at || '').localeCompare(a.enrolled_at || ''))
+  if (hideEmpty && !mine.length) return null
   return (
     <section className="card dash-card my-courses" aria-labelledby="my-courses-title">
       <div className="dash-card-head">
@@ -35,9 +36,9 @@ export default function MyCourses() {
                 <strong>{t.title}</strong>
                 <span className="muted small">
                   {t.completed ? <><Award size={12} /> Completed</> : t.percent === 0 ? <><BookOpen size={12} /> Not started yet{t.time ? ` · ~${fmtDuration(t.time.total_minutes)}` : ''}</>
-                    : <>{t.modules_completed}/{t.modules_total} modules · {t.percent}%{t.time ? ` · ${fmtDuration(t.time.remaining_minutes)} left` : ''}</>}
+                    : <>{t.modules_completed}/{t.modules_total} modules{t.time ? ` · ${fmtDuration(t.time.remaining_minutes)} left` : ''}</>}
                 </span>
-                <Bar percent={t.percent} color={t.gradient[0]} />
+                <span className="my-course-bar"><Bar percent={t.percent} color={t.gradient[0]} /><span className="small">{t.percent}%</span></span>
               </span>
               <span className="my-course-cta small">{t.completed ? 'Review' : t.percent === 0 ? 'Start' : 'Continue'} <ArrowRight size={13} /></span>
             </Link>

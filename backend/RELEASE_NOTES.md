@@ -8,6 +8,15 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.185 — 23 Dec 2026
+
+- **Topics:** courses come first. Search and filters share one row, the courses you're taking lead the list, learning paths fold away (the one you follow stays visible), and Pinned only appears when you've pinned something.
+- **Modules:** the next lesson is marked **Up next** and has the only bright button; Retake is quieter. A locked project has a **Go to the next quiz** button.
+- **Dashboard:** new learners see one clear way to start; the other cards appear after the first quiz. Cards in My courses have more room.
+- **Account** is split into tabs: Profile, Security, Emails, and Certificates & purchases. Old links still open the right place.
+- **Insights and Summary** are one menu item with two tabs, and the activity calendar now shows a full year.
+- **Fixes:** the playground's languages fit in one row, **Open in Playground** is the right size again, and dark symbols in lesson titles (➗ ➕ ✔️) can be seen in the dark theme.
+
 ## 1.0.184 — 23 Dec 2026
 - Fixed: on the Topics page, switching from **Not enrolled** to **Enrolled** took over a second to show your courses. The
   filters and the search now show them right away.

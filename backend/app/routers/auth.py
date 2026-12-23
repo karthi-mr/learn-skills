@@ -263,7 +263,7 @@ def _note_device(user: User, request: Request, background: BackgroundTasks) -> N
     text = (f"Hi {user.name},\n\nYour SkillForge account was just signed in from a new device:\n\n"
             f"    {device_name(ua)}\n    IP address {client_ip(request)}\n    {when}\n\n"
             "If this was you, there's nothing to do. If it wasn't, change your password now (Account settings), sign out "
-            f"the devices you don't recognise there, and turn on two-step sign-in: {settings.public_url.rstrip('/')}/account\n")
+            f"the devices you don't recognise there, and turn on two-step sign-in: {settings.public_url.rstrip('/')}/account#security\n")
     background.add_task(mailer.send, user.email, "New sign-in to your SkillForge account", text, user.id)
 
 
@@ -296,7 +296,7 @@ def _recovery_code_used(user: User, request: Request, background: BackgroundTask
             "If this was you and you've lost your authenticator app, set it up again: Account settings → Two-step "
             "sign-in → turn it off with a recovery code, then on again. New recovery codes come with it.\n"
             "If it wasn't you, change your password now and sign out the devices you don't recognise: "
-            f"{settings.public_url.rstrip('/')}/account\n")
+            f"{settings.public_url.rstrip('/')}/account#security\n")
     background.add_task(mailer.send, user.email, "A recovery code was used on your SkillForge account", text, user.id)
 
 

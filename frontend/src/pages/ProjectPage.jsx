@@ -249,6 +249,7 @@ export default function ProjectPage() {
 
   const byCat = data.criteria.reduce((acc, c) => { (acc[c.category] ||= []).push(c); return acc }, {})
 
+  const nextSection = data.sections.find((s) => !s.passed)
   const lockedCard = (
       <div className="card empty-state">
         <div className="empty-icon locked"><Lock size={34} /></div>
@@ -261,6 +262,12 @@ export default function ProjectPage() {
         <div className="mini-steps-row">
           {data.sections.map((s) => <span key={s.slug} className={`mini-step ${s.passed ? 'done' : ''}`}>{s.passed ? <CheckCircle2 size={13} /> : <Lock size={12} />} {s.title}</span>)}
         </div>
+        {!data.module_locked && nextSection && (
+          <div className="row gap-sm locked-next">
+            <Link className="btn btn-ghost" to={`${base}/${nextSection.slug}`}><BookOpen size={16} /> Read the lesson</Link>
+            <Link className="btn btn-primary" to={`${base}/${nextSection.slug}/quiz`}>Go to the next quiz <ArrowRight size={16} /></Link>
+          </div>
+        )}
       </div>
   )
   const work = (

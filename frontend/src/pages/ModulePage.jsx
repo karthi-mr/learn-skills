@@ -18,6 +18,7 @@ export default function ModulePage() {
 
   const totalMin = data.sections.reduce((a, s) => a + s.minutes, 0)
   const p = data.project
+  const next = data.view_mode ? null : data.sections.find((s) => s.unlocked && !s.passed)      // the one lesson to do now
 
   return (
     <Page>
@@ -74,10 +75,10 @@ export default function ModulePage() {
           <div className="section-list">
             {data.sections.map((s, i) => (
               <motion.div key={s.slug} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.05 }}
-                className={`section-item card ${s.passed ? 'passed' : s.unlocked ? 'open' : 'locked'}`}>
+                className={`section-item card ${s.passed ? 'passed' : s.unlocked ? 'open' : 'locked'} ${s === next ? 'next' : ''}`}>
                 <div className="section-num">{s.passed ? <CheckCircle2 size={22} /> : s.unlocked ? i + 1 : <Lock size={18} />}</div>
                 <div className="grow">
-                  <h3>{s.title}</h3>
+                  <h3>{s.title}{s === next && <span className="next-badge">Up next</span>}</h3>
                   <p className="muted small">{s.summary}</p>
                   <div className="section-meta">
                     <span><Clock size={13} /> {s.minutes} min</span>
@@ -94,8 +95,9 @@ export default function ModulePage() {
                   </div>
                 ) : s.unlocked ? (
                   <div className="section-actions">
-                    <Link className="btn btn-ghost btn-sm" to={`/learn/${topic}/${module}/${s.slug}`}><BookOpen size={14} /> {s.passed ? 'Review' : 'Learn'}</Link>
-                    <Link className="btn btn-primary btn-sm" to={`/learn/${topic}/${module}/${s.slug}/quiz`}>
+                    {/* one bright button per page: start the next lesson, or its quiz once you've tried it */}
+                    <Link className={`btn btn-sm ${s === next && !s.attempts ? 'btn-primary' : 'btn-ghost'}`} to={`/learn/${topic}/${module}/${s.slug}`}><BookOpen size={14} /> {s.passed ? 'Review' : 'Learn'}</Link>
+                    <Link className={`btn btn-sm ${s === next && s.attempts ? 'btn-primary' : 'btn-ghost'}`} to={`/learn/${topic}/${module}/${s.slug}/quiz`}>
                       {s.passed ? <><RotateCcw size={14} /> Retake</> : <>Quiz <ArrowRight size={14} /></>}
                     </Link>
                   </div>

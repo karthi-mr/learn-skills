@@ -3,6 +3,7 @@ import { Link } from 'react-router'
 import { motion } from 'framer-motion'
 import { AlertTriangle, ArrowRight, BookOpen, CalendarDays, Clock, Crosshair, Flame, FlaskConical, HelpCircle, Lightbulb, Target, TrendingUp } from 'lucide-react'
 import { api } from '../api'
+import { InsightsTabs } from '../components/PageTabs'
 import { Chart } from '../components/widgets/Visuals'
 import { Bar, Crumbs, ErrorState, Loader, Page } from '../components/ui'
 
@@ -43,11 +44,11 @@ function Heatmap({ days }) {
   })
   return (
     <div className="heatmap-wrap">
-      <div className="heatmap-months" style={{ gridTemplateColumns: `30px repeat(${columns}, 14px)` }}>
+      <div className="heatmap-months" style={{ '--weeks': columns }}>
         <span />
         {months.map((m, i) => <span key={i}>{m}</span>)}
       </div>
-      <div className="heatmap" style={{ gridTemplateColumns: `30px repeat(${columns}, 14px)` }}>
+      <div className="heatmap" style={{ '--weeks': columns }}>
         <div className="heatmap-days">{DAY_LABELS.map((d, i) => <span key={i}>{d}</span>)}</div>
         {Array.from({ length: columns }, (_, c) => (
           <div key={c} className="heatmap-col">
@@ -99,6 +100,7 @@ export default function InsightsPage() {
         <h1 className="page-title">Insights</h1>
         <p className="lead">How, when and how well you're learning — and where to focus next.</p>
       </header>
+      <InsightsTabs />
 
       {empty ? (
         <div className="card empty-state">
@@ -118,7 +120,7 @@ export default function InsightsPage() {
 
           <section className="card insights-card">
             <div className="row between center-v wrap">
-              <h2 className="section-title">Activity — last 12 weeks</h2>
+              <h2 className="section-title">Activity — last 12 months</h2>
               <span className="muted small">{(() => { const n = data.heatmap.filter((d) => d.total).length; return `${n} active day${n === 1 ? '' : 's'}` })()}</span>
             </div>
             <Heatmap days={data.heatmap} />

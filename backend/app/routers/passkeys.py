@@ -161,7 +161,7 @@ def register(body: RegisterIn, request: Request, background: BackgroundTasks, us
     text = (f"Hi {user.name},\n\nA passkey (\"{p.name}\") was added to your SkillForge account, from "
             f"{device_name(request.headers.get('user-agent', ''))}, IP address {client_ip(request)}. It can sign in "
             "without your password.\n\nIf this wasn't you, remove it now in Account settings → Passkeys and change your "
-            f"password: {settings.public_url.rstrip('/')}/account\n")
+            f"password: {settings.public_url.rstrip('/')}/account#security\n")
     background.add_task(mailer.send, user.email, "A passkey was added to your SkillForge account", text, user.id)
     return _out(p)
 

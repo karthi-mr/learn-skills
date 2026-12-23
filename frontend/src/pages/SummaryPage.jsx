@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
 import { Award, BookCheck, CheckCircle2, Clock, FlaskConical, Flame, Layers, Lock, Printer, Sparkles, Target, Trophy } from 'lucide-react'
 import { api } from '../api'
+import { InsightsTabs } from '../components/PageTabs'
 import { Bar, Crumbs, ErrorState, Icon, Loader, Page, ProgressRing } from '../components/ui'
 
 const STATUS = { completed: 'Completed', in_progress: 'In progress', not_started: 'Not started' }
@@ -33,12 +34,18 @@ export default function SummaryPage() {
 
   return (
     <Page className="summary-page">
-      <Crumbs items={[{ label: 'Dashboard', to: '/' }, { label: 'Summary' }]} />
+      <Crumbs items={[{ label: 'Dashboard', to: '/' }, { label: 'Insights', to: '/insights' }, { label: 'Progress summary' }]} />
+      <header className="insights-head no-print">
+        <p className="eyebrow">Your learning analytics</p>
+        <h1 className="page-title">Insights</h1>
+        <p className="lead">Everything you've finished so far, ready to print or save.</p>
+      </header>
+      <InsightsTabs />
       <header className="summary-head card">
         <ProgressRing percent={sectionPct} size={118} stroke={10} color="var(--accent)" sub="sections" />
         <div className="grow">
           <p className="eyebrow">Learning summary</p>
-          <h1 className="page-title">{data.learner.name}</h1>
+          <h2 className="page-title">{data.learner.name}</h2>
           <p className="muted">
             Member since {fmtDay(data.learner.member_since)} · Level {o.level} · {o.xp.toLocaleString()} XP · report generated {fmtDay(data.generated_at)}
           </p>

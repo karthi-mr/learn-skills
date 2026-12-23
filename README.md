@@ -703,7 +703,7 @@ that grades projects (separate user, no capabilities, process/file limits, timeo
 
 - **Learning paths** (`frontend/src/lib/paths.js`): suggested orders through the topics for a goal — Web developer,
   Backend developer, Data analyst, AI / ML engineer, Coding interviews, Cloud & DevOps. The getting-started card offers
-  them first ("By goal", or "All topics"); the Topics page lists every path with ✓ for finished topics and the next one
+  them first ("By goal", or "All topics"); the Topics page has them under "Learning paths" (folded; the path you follow always shows), with ✓ for finished topics and the next one
   highlighted, your chosen path first ("Your path"; "Follow this path" switches).
 - **Top bar:** the avatar opens a menu with Account settings, Certificates, the colour theme and Log out; the level
   badge carries a thin progress bar (its tooltip says how much XP the next level needs).
@@ -953,7 +953,7 @@ The top bar lines up with the page column (1240 px). Its section tabs are icons 
 | Tab | What it shows | API |
 |---|---|---|
 | **Dashboard** | topics (pin/search), XP, recent activity | `GET /api/topics`, `/api/me/stats` |
-| **Insights** | streaks, 12-week activity heatmap, weekly attempts and average score, when you study best, accuracy and first-try pass rate per topic, weak spots (retake links), most-missed quiz questions, project attempts, "pick up where you left off" | `GET /api/me/insights?tz_offset=<minutes>` |
+| **Insights** | streaks, a one-year activity heatmap, weekly attempts and average score, when you study best, accuracy and first-try pass rate per topic, weak spots (retake links), most-missed quiz questions, project attempts, "pick up where you left off" | `GET /api/me/insights?tz_offset=<minutes>` |
 | **Summary** | printable progress report: totals, per-topic progress table, completed modules with dates, 12 achievements | `GET /api/me/summary?tz_offset=<minutes>` |
 
 Everything is computed from the learner's own quiz attempts, submissions and solved problems

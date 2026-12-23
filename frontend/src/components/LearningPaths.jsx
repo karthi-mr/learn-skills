@@ -2,12 +2,17 @@
 // topic highlighted). The path you chose (getting-started card, or "Follow this path" here) comes first.
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
-import { ArrowRight, Award, Check, Loader2, Route } from 'lucide-react'
+import { ArrowRight, Award, Check, ChevronDown, Loader2, Route } from 'lucide-react'
 import { api } from '../api'
 import { PATHS, choosePath, chosenPath, pathProgress } from '../lib/paths'
 
+const OPEN_KEY = 'skillforge.paths.open'
+
+// Folded by default, so the courses are what you see first; the path you follow always shows.
 export default function LearningPaths({ topics }) {
   const [mine, setMine] = useState(chosenPath)
+  const [open, setOpen] = useState(() => { try { return localStorage.getItem(OPEN_KEY) === '1' } catch { return false } })
+  const toggle = () => setOpen((o) => { try { localStorage.setItem(OPEN_KEY, o ? '0' : '1') } catch { /* private mode */ } return !o })
   const [certs, setCerts] = useState({})          // path id → { done, total, ready, certificate }
   const [claiming, setClaiming] = useState('')
   const [error, setError] = useState('')
@@ -22,15 +27,17 @@ export default function LearningPaths({ topics }) {
   const paths = PATHS.map((p) => pathProgress(p, topics)).filter((p) => p.total >= 2)
   const ordered = [...paths.filter((p) => p.id === mine), ...paths.filter((p) => p.id !== mine)]
   if (!ordered.length) return null
+  const shown = open ? ordered : ordered.filter((p) => p.id === mine)
   return (
     <section className="paths" aria-label="Learning paths">
-      <div className="paths-head">
-        <h2 className="section-title"><Route size={18} /> Learning paths</h2>
-        <span className="muted small">a suggested order for a goal — any topic can still be taken on its own</span>
-      </div>
+      <button type="button" className="paths-toggle" aria-expanded={open} onClick={toggle}>
+        <Route size={18} /> Learning paths
+        <span className="muted small grow">{ordered.length} suggested orders for a goal — any course can still be taken on its own</span>
+        <span className="muted small">{open ? 'Hide' : 'Show all'}</span><ChevronDown size={17} className="chev" />
+      </button>
       {error && <p className="error">{error}</p>}
-      <div className="paths-list">
-        {ordered.map((p) => (
+      {shown.length > 0 && <div className="paths-list">
+        {shown.map((p) => (
           <div key={p.id} className={`path card ${p.id === mine ? 'mine' : ''}`}>
             <div className="path-head">
               <strong>{p.title}</strong>
@@ -64,7 +71,7 @@ export default function LearningPaths({ topics }) {
             )}
           </div>
         ))}
-      </div>
+      </div>}
     </section>
   )
 }

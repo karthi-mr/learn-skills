@@ -10,7 +10,7 @@ import { useAuth } from '../auth'
 import { ErrorState, Icon, Loader, Page, ProgressRing } from '../components/ui'
 import FocusCard from '../components/FocusCard'
 import PlanCard from '../components/PlanCard'
-import { ContinueCard, ResumeStrip, Welcome, shouldWelcome } from '../components/DashboardStart'
+import { ContinueCard, ResumeStrip, StartCard, Welcome, shouldWelcome } from '../components/DashboardStart'
 import MyCourses from '../components/MyCourses'
 import CertificateNudges from '../components/CertificateNudges'
 import XpUnlockCard from '../components/XpUnlockCard'
@@ -132,14 +132,14 @@ export default function Dashboard() {
 
       {(welcomeOpen ?? shouldWelcome(summary))
         ? <Welcome goal={goals.daily} onGoal={changeGoal} onDone={() => setWelcomeOpen(false)} />
-        : <>{steps[0] && <ContinueCard step={steps[0]} link={stepLink(steps[0])} />}<ResumeStrip /></>}
+        : <>{steps[0] ? <ContinueCard step={steps[0]} link={stepLink(steps[0])} /> : fresh && <StartCard />}<ResumeStrip /></>}
 
-      <MyCourses />
+      <MyCourses hideEmpty={fresh} />
       <CertificateNudges nudges={data?.nudges} />
       <XpUnlockCard />
 
       {fresh ? (
-        <p className="muted small fresh-note"><Sparkles size={14} /> Your XP, streak and mastered sections show up here after your first lesson.</p>
+        <p className="muted small fresh-note"><Sparkles size={14} /> Your progress, daily goal, flashcards and achievements show up here after your first quiz.</p>
       ) : (
         <section className="tiles">
           {tiles.map((t, i) => (
@@ -152,7 +152,7 @@ export default function Dashboard() {
         </section>
       )}
 
-      <div className="dash-grid">
+      {fresh ? <PlanCard hideEmpty /> : <div className="dash-grid">
         <div className="dash-col">
           <section className="card dash-card">
             <div className="dash-card-head">
@@ -257,85 +257,81 @@ export default function Dashboard() {
             </div>
           </section>
 
-          {!fresh && (
-            <>
-            <section className="card dash-card weekly-goal">
-              <div className="dash-card-head">
-                <h2 className="section-title"><CalendarCheck size={18} /> This week</h2>
-                <span className="muted small" title="Weeks in a row you hit your weekly goal">
-                  <Target size={13} /> {g.goal_streak}-week goal streak{g.best_goal_streak > g.goal_streak ? ` · best ${g.best_goal_streak}` : ''}
-                </span>
-              </div>
-              <div className="goal-row">
-                <ProgressRing percent={weekPct} size={92} stroke={9} color={weekPct >= 100 ? 'var(--ok)' : '#7c5cff'} label={`${weekLessons}/${goals.weekly}`} sub="lessons" />
-                <div className="grow">
-                  <strong>{g.week.met ? 'Weekly goal reached! 🎉' : `${goals.weekly - weekLessons} more lesson${goals.weekly - weekLessons === 1 ? '' : 's'} · ${g.week.days_left === 0 ? 'last day' : `${g.week.days_left} day${g.week.days_left === 1 ? '' : 's'} left`}`}</strong>
-                  <div className="muted small">A lesson counts the first time you pass its quiz. {g.week.active_days} active day{g.week.active_days === 1 ? '' : 's'} so far.</div>
-                  <div className="goal-picker" role="group" aria-label="Weekly goal">
-                    <span className="muted small">Weekly goal:</span>
-                    {WEEKLY_GOALS.map((v) => (
-                      <button key={v} type="button" className={`chip-btn ${v === goals.weekly ? 'on' : ''}`} onClick={() => changeWeekly(v)} aria-pressed={v === goals.weekly}>{v}</button>
-                    ))}
-                  </div>
+          <section className="card dash-card weekly-goal">
+            <div className="dash-card-head">
+              <h2 className="section-title"><CalendarCheck size={18} /> This week</h2>
+              <span className="muted small" title="Weeks in a row you hit your weekly goal">
+                <Target size={13} /> {g.goal_streak}-week goal streak{g.best_goal_streak > g.goal_streak ? ` · best ${g.best_goal_streak}` : ''}
+              </span>
+            </div>
+            <div className="goal-row">
+              <ProgressRing percent={weekPct} size={92} stroke={9} color={weekPct >= 100 ? 'var(--ok)' : '#7c5cff'} label={`${weekLessons}/${goals.weekly}`} sub="lessons" />
+              <div className="grow">
+                <strong>{g.week.met ? 'Weekly goal reached! 🎉' : `${goals.weekly - weekLessons} more lesson${goals.weekly - weekLessons === 1 ? '' : 's'} · ${g.week.days_left === 0 ? 'last day' : `${g.week.days_left} day${g.week.days_left === 1 ? '' : 's'} left`}`}</strong>
+                <div className="muted small">A lesson counts the first time you pass its quiz. {g.week.active_days} active day{g.week.active_days === 1 ? '' : 's'} so far.</div>
+                <div className="goal-picker" role="group" aria-label="Weekly goal">
+                  <span className="muted small">Weekly goal:</span>
+                  {WEEKLY_GOALS.map((v) => (
+                    <button key={v} type="button" className={`chip-btn ${v === goals.weekly ? 'on' : ''}`} onClick={() => changeWeekly(v)} aria-pressed={v === goals.weekly}>{v}</button>
+                  ))}
                 </div>
               </div>
-              <div className="goal-history" aria-label="Lessons per week, last 8 weeks">
-                {g.history.map((h, i) => (
-                  <div key={h.week} className={`goal-week ${h.lessons >= goals.weekly ? 'met' : ''} ${i === g.history.length - 1 ? 'now' : ''}`}
-                    title={`Week of ${new Date(`${h.week}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}: ${h.lessons} lesson${h.lessons === 1 ? '' : 's'}`}>
-                    <span className="goal-bar">
-                      <span className="goal-fill" style={{ height: `${Math.round((100 * h.lessons) / weekMax)}%` }} />
-                      <i className="goal-mark" style={{ bottom: `${Math.min(96, Math.round((100 * goals.weekly) / weekMax))}%` }} />
-                    </span>
-                    <span className="muted small">{i === g.history.length - 1 ? 'now' : `-${g.history.length - 1 - i}w`}</span>
+            </div>
+            <div className="goal-history" aria-label="Lessons per week, last 8 weeks">
+              {g.history.map((h, i) => (
+                <div key={h.week} className={`goal-week ${h.lessons >= goals.weekly ? 'met' : ''} ${i === g.history.length - 1 ? 'now' : ''}`}
+                  title={`Week of ${new Date(`${h.week}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}: ${h.lessons} lesson${h.lessons === 1 ? '' : 's'}`}>
+                  <span className="goal-bar">
+                    <span className="goal-fill" style={{ height: `${Math.round((100 * h.lessons) / weekMax)}%` }} />
+                    <i className="goal-mark" style={{ bottom: `${Math.min(96, Math.round((100 * goals.weekly) / weekMax))}%` }} />
+                  </span>
+                  <span className="muted small">{i === g.history.length - 1 ? 'now' : `-${g.history.length - 1 - i}w`}</span>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="card dash-card">
+            <div className="dash-card-head">
+              <h2 className="section-title"><Award size={18} /> Achievements</h2>
+              <Link className="muted small" to="/summary">{earned.length}/{summary.achievements.length} earned →</Link>
+            </div>
+            <div className="achievements one-col">
+              {recentEarned.map((a) => (
+                <div key={a.id} className="achievement on" title={a.description}>
+                  <span className="achievement-icon"><Icon name={a.icon} size={18} /></span>
+                  <span className="grow"><strong>{a.title}</strong><span className="muted small">{a.description}</span></span>
+                </div>
+              ))}
+              {nextUp.map((a) => (
+                <div key={a.id} className="achievement" title={a.description}>
+                  <span className="achievement-icon"><Lock size={15} /></span>
+                  <span className="grow"><strong>Next: {a.title}</strong><span className="muted small">{a.description}</span></span>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="card dash-card">
+            <div className="dash-card-head">
+              <h2 className="section-title"><Clock size={18} /> Recent activity</h2>
+            </div>
+            <div className="activity">
+              {stats.activity.length === 0 && <p className="muted center pad">No activity yet — your first quiz is waiting! 🎯</p>}
+              {stats.activity.slice(0, 6).map((a, i) => (
+                <div key={i} className="activity-row">
+                  <div className={`activity-icon ${a.passed ? 'ok' : 'bad'}`}>
+                    {a.kind === 'project' ? <FlaskConical size={16} /> : a.passed ? <CheckCircle2 size={16} /> : <XCircle size={16} />}
                   </div>
-                ))}
-              </div>
-            </section>
-  
-            <section className="card dash-card">
-              <div className="dash-card-head">
-                <h2 className="section-title"><Award size={18} /> Achievements</h2>
-                <Link className="muted small" to="/summary">{earned.length}/{summary.achievements.length} earned →</Link>
-              </div>
-              <div className="achievements one-col">
-                {recentEarned.map((a) => (
-                  <div key={a.id} className="achievement on" title={a.description}>
-                    <span className="achievement-icon"><Icon name={a.icon} size={18} /></span>
-                    <span className="grow"><strong>{a.title}</strong><span className="muted small">{a.description}</span></span>
+                  <div className="grow">
+                    <div className="activity-label">{a.label}</div>
+                    <div className="muted small">{timeAgo(a.at)}</div>
                   </div>
-                ))}
-                {nextUp.map((a) => (
-                  <div key={a.id} className="achievement" title={a.description}>
-                    <span className="achievement-icon"><Lock size={15} /></span>
-                    <span className="grow"><strong>Next: {a.title}</strong><span className="muted small">{a.description}</span></span>
-                  </div>
-                ))}
-              </div>
-            </section>
-  
-            <section className="card dash-card">
-              <div className="dash-card-head">
-                <h2 className="section-title"><Clock size={18} /> Recent activity</h2>
-              </div>
-              <div className="activity">
-                {stats.activity.length === 0 && <p className="muted center pad">No activity yet — your first quiz is waiting! 🎯</p>}
-                {stats.activity.slice(0, 6).map((a, i) => (
-                  <div key={i} className="activity-row">
-                    <div className={`activity-icon ${a.passed ? 'ok' : 'bad'}`}>
-                      {a.kind === 'project' ? <FlaskConical size={16} /> : a.passed ? <CheckCircle2 size={16} /> : <XCircle size={16} />}
-                    </div>
-                    <div className="grow">
-                      <div className="activity-label">{a.label}</div>
-                      <div className="muted small">{timeAgo(a.at)}</div>
-                    </div>
-                    <div className={`score-pill ${a.passed ? 'ok' : 'bad'}`}>{a.score}</div>
-                  </div>
-                ))}
-              </div>
-            </section>
-            </>
-          )}
+                  <div className={`score-pill ${a.passed ? 'ok' : 'bad'}`}>{a.score}</div>
+                </div>
+              ))}
+            </div>
+          </section>
 
           <Link to="/topics" className="card dash-card browse-card">
             <Library size={22} />
@@ -343,7 +339,7 @@ export default function Dashboard() {
             <ArrowRight size={18} />
           </Link>
         </div>
-      </div>
+      </div>}
     </Page>
   )
 }
