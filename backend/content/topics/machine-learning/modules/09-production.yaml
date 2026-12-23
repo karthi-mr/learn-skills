@@ -1,0 +1,1312 @@
+slug: production
+title: "From Notebook to Production"
+subtitle: "Save the model, check what comes in, explain what goes out, and notice when the world changes"
+icon: rocket
+color: "#6366f1"
+description: >
+  A model in a notebook helps nobody. This module turns one into code that other people can rely on: saving and
+  loading it safely, refusing bad input with a clear message, explaining single predictions, checking that it's
+  fair to every group, and watching for drift after it goes live.
+outcomes:
+  - "Save a pipeline with its metadata and load it safely"
+  - "Check inputs and return errors a person can act on"
+  - "Explain one prediction and compare results between groups"
+  - "Detect drift and decide when to retrain"
+
+sections:
+  - slug: saving-models
+    title: "Saving and Loading Models"
+    summary: "Train once, save one file, use it anywhere."
+    minutes: 12
+    content: |
+      Training may take minutes. A prediction must take milliseconds. So you train in one program, save the result, and load
+      it in another.
+
+      ```python-run
+      import joblib
+      import numpy as np
+      from sklearn.linear_model import Ridge
+      from sklearn.pipeline import make_pipeline
+      from sklearn.preprocessing import StandardScaler
+
+      X, y = np.array([[1.0], [2.0], [3.0], [4.0]]), np.array([10, 20, 30, 40])
+      model = make_pipeline(StandardScaler(), Ridge(alpha=0.1)).fit(X, y)
+
+      joblib.dump(model, "model.joblib")                 # program 1: train and save
+      loaded = joblib.load("model.joblib")               # program 2: load and use
+      print(model.predict([[5.0]]), loaded.predict([[5.0]]))
+      ```
+
+      Save the **whole pipeline**. If you save only the model, whoever loads it has to rebuild the scaler and encoder exactly
+      as you did.
+
+      ## Save what you'll need later
+
+      Six months on, someone asks how good the model is and which columns it expects. Store the answers with it:
+
+      ```python-run
+      import joblib
+      import sklearn
+      from sklearn.dummy import DummyRegressor
+
+      model = DummyRegressor().fit([[0], [0]], [10, 20])
+      bundle = {
+          "model": model,
+          "columns": ["area_sqft"],
+          "mae": 1495.8,
+          "trained_rows": 240,
+          "sklearn_version": sklearn.__version__,
+      }
+      joblib.dump(bundle, "bundle.joblib")
+      again = joblib.load("bundle.joblib")
+      print({k: v for k, v in again.items() if k != "model"})
+      ```
+
+      ## Two warnings
+
+      ```warning
+      **Never load a model file from someone you don't trust.** A joblib or pickle file can run any code when it's opened. For
+      sharing with strangers, use a format that holds only data, such as ONNX or `skops`.
+      ```
+
+      ```warning
+      **Use the same scikit-learn version** for saving and loading. Another version may give a warning, fail, or quietly give
+      other answers. Pin the version in `requirements.txt` and store it with the model.
+      ```
+
+      ## Splitting the notebook into files
+
+      | File | Job | Runs |
+      |---|---|---|
+      | `train.py` | read data, train, measure, save | now and then |
+      | `validation.py` | check one input | at every request |
+      | `predictor.py` | load once, answer many times | at every request |
+
+      Load the model **once** when the program starts, not for each prediction. The FastAPI course shows how to put such a
+      predictor behind a web address, in "Serving ML & Data APIs".
+
+      ```check
+      Q: Which is the best thing to save?
+      - The coefficients in a text file
+      - The model without its scaler
+      * The fitted pipeline together with its columns and score
+      - The training notebook
+      > Everything needed to predict, and to judge the predictions, in one file.
+      ```
+    quiz:
+      - q: "Why save a trained model?"
+        options: ["To use it later without training again", "To make it more accurate", "To shrink the training data", "To hide its settings"]
+        answer: 0
+        explain: "Training is slow and prediction must be fast."
+      - q: "What should you save?"
+        options: ["The whole fitted pipeline", "Only the last step", "Only the scaler", "The test set"]
+        answer: 0
+        explain: "The preparation has to match the model exactly."
+      - q: "Which function writes a model to a file?"
+        options: ["joblib.dump", "joblib.load", "model.save", "print"]
+        answer: 0
+        explain: "joblib.load reads it back."
+      - q: "Why is loading an unknown joblib file dangerous?"
+        options: ["It can run any code on your computer", "It may be large", "It changes your data types", "It needs the internet"]
+        answer: 0
+        explain: "Treat it like a program from a stranger."
+      - q: "What can go wrong with a different scikit-learn version?"
+        options: ["Errors, or answers that differ without notice", "Nothing at all", "The file gets longer", "Only the plots change"]
+        answer: 0
+        explain: "Pin the version."
+      - q: "What belongs next to the model in the saved bundle?"
+        options: ["Column names, score and version", "The user's password", "All the training rows", "The notebook's output"]
+        answer: 0
+        explain: "They answer the questions people ask later."
+      - q: "How often should a web service load the model?"
+        options: ["Once, when it starts", "For every request", "Once per user", "Never"]
+        answer: 0
+        explain: "Loading for each request wastes time."
+      - q: "Which file should hold the check for a single input?"
+        options: ["validation.py", "train.py", "requirements.txt", "model.joblib"]
+        answer: 0
+        explain: "Each file has one job."
+      - q: "What does joblib.load return for a saved dictionary?"
+        options: ["The same dictionary, with the model inside", "Only the model", "A list of keys", "A text"]
+        answer: 0
+        explain: "You get back the object you saved."
+      - q: "Where do you pin the library version?"
+        options: ["requirements.txt", "validation.py", "The model's name", "The test set"]
+        answer: 0
+        explain: "Everybody then installs the same version."
+
+  - slug: checking-inputs
+    title: "Checking Inputs"
+    summary: "A model answers any question, even a nonsensical one. Don't let it."
+    minutes: 12
+    content: |
+      ```python-run
+      import pandas as pd
+      from sklearn.linear_model import LinearRegression
+
+      cars = pd.DataFrame({"age_years": [1, 3, 5, 8], "km": [10000, 40000, 60000, 90000]})
+      model = LinearRegression().fit(cars, [9.0, 7.0, 5.2, 3.0])
+      print(model.predict(pd.DataFrame({"age_years": [-40], "km": [10]})).round(1))      # built in the future?
+      ```
+
+      No error, just a confident wrong answer. A person would have laughed. The model can't.
+
+      ## Check at the door
+
+      ```python-run
+      FUELS = {"petrol", "diesel", "electric"}
+
+      def check_car(car):
+          problems = []
+          age = car.get("age_years")
+          if isinstance(age, bool) or not isinstance(age, (int, float)):
+              problems.append("age_years: must be a number")
+          elif not 0 <= age <= 30:
+              problems.append("age_years: must be between 0 and 30")
+          fuel = str(car.get("fuel", "")).strip().lower()
+          if fuel not in FUELS:
+              problems.append(f"fuel: must be one of {sorted(FUELS)}")
+          if problems:
+              raise ValueError("; ".join(problems))
+          return {"age_years": float(age), "fuel": fuel}
+
+      print(check_car({"age_years": 4, "fuel": " Diesel "}))
+      try:
+          check_car({"age_years": "four", "fuel": "steam"})
+      except ValueError as e:
+          print("refused:", e)
+      ```
+
+      Three habits are at work here:
+
+      1. **Report every problem at once.** Nobody enjoys fixing one field only to hear about the next.
+      2. **Name the field and the rule.** "age_years: must be between 0 and 30" can be acted on. "Invalid input" can't.
+      3. **Tidy what's harmless.** `" Diesel "` is clearly diesel.
+
+      ```tip
+      `isinstance(True, int)` is `True` in Python, because booleans are a kind of integer. That's why the check looks for
+      `bool` first.
+      ```
+
+      ## Refuse, or answer with a warning?
+
+      | Input | Do |
+      |---|---|
+      | Impossible: a negative age, text for a number | refuse |
+      | Possible, but outside the training range | answer and warn, or refuse |
+      | Missing, and the pipeline fills it | answer, and say it was assumed |
+      | A new category | answer if the encoder ignores unknowns, and record it |
+
+      Libraries such as **Pydantic** let you state these rules as a class, and FastAPI uses them automatically. Writing one
+      check by hand shows what they do for you.
+
+      ## One bad row shouldn't stop the rest
+
+      ```python-run
+      def price(car):
+          if car["age_years"] < 0:
+              raise ValueError("age_years: must not be negative")
+          return 9 - car["age_years"]
+
+      results = []
+      for car in [{"age_years": 2}, {"age_years": -1}, {"age_years": 5}]:
+          try:
+              results.append({"price": price(car)})
+          except ValueError as e:
+              results.append({"error": str(e)})
+      print(results)
+      ```
+
+      Results come back in the order of the inputs, one for each, so the caller can match them up.
+
+      ```check
+      Q: Which error message is the most useful?
+      - "Error 42"
+      - "Bad request"
+      * "km_driven: must be between 0 and 500000"
+      - "Something went wrong"
+      > It names the field and the rule.
+      ```
+    quiz:
+      - q: "What does a linear model do with an age of −40?"
+        options: ["It returns a number without complaint", "It raises an error", "It returns zero", "It asks for another value"]
+        answer: 0
+        explain: "A model has no idea what an age is."
+      - q: "Why collect all the problems before raising an error?"
+        options: ["The user can fix everything in one go", "It runs faster", "Python requires it", "It hides the details"]
+        answer: 0
+        explain: "One at a time is tiresome."
+      - q: "What should an error message contain?"
+        options: ["The field and the rule it broke", "The stack trace", "The model's coefficients", "Only a code"]
+        answer: 0
+        explain: "The reader can then act on it."
+      - q: "isinstance(True, int) is…"
+        options: ["True", "False", "An error", "None"]
+        answer: 0
+        explain: "bool is a kind of int in Python, so check for it separately."
+      - q: "\" Diesel \" should be…"
+        options: ["Tidied to \"diesel\" and accepted", "Refused", "Passed to the model as it is", "Replaced by \"petrol\""]
+        answer: 0
+        explain: "Spaces and capitals are harmless."
+      - q: "One of 100 cars in a batch is invalid. Best to…"
+        options: ["Price 99 and return an error for the one", "Refuse all 100", "Skip it silently", "Give it the average price"]
+        answer: 0
+        explain: "The caller sees exactly which one failed."
+      - q: "A value is possible but far outside the training range. You should…"
+        options: ["Answer with a warning, or refuse", "Answer as usual", "Change it to the average silently", "Retrain at once"]
+        answer: 0
+        explain: "The model is extrapolating."
+      - q: "Where should inputs be checked?"
+        options: ["Before the model sees them", "After the prediction", "Only during training", "In the notebook"]
+        answer: 0
+        explain: "Stop the problem at the door."
+      - q: "What does Pydantic offer?"
+        options: ["Input rules stated as a class", "Faster training", "Model storage", "Clustering"]
+        answer: 0
+        explain: "FastAPI uses it for requests."
+      - q: "In which order should batch results be returned?"
+        options: ["The order of the inputs", "Errors first", "Sorted by price", "Any order"]
+        answer: 0
+        explain: "So each result can be matched to its input."
+
+  - slug: explaining-predictions
+    title: "Explaining Predictions"
+    summary: "Why did the model say that, and is it fair to everyone?"
+    minutes: 12
+    content: |
+      Someone whose loan was refused will ask why, and in many countries has a right to an answer. "The computer said so"
+      isn't one.
+
+      ## A linear model explains itself
+
+      Each feature contributes its coefficient times its distance from the average:
+
+      ```python-run
+      import numpy as np
+      import pandas as pd
+      from sklearn.linear_model import LinearRegression
+
+      rng = np.random.default_rng(0)
+      flats = pd.DataFrame({"area": rng.integers(400, 1800, 200), "distance": rng.uniform(1, 20, 200)})
+      rent = 4000 + 16 * flats.area - 500 * flats.distance + rng.normal(0, 500, 200)
+      model = LinearRegression().fit(flats, rent)
+
+      flat = pd.Series({"area": 1500, "distance": 15})
+      effect = model.coef_ * (flat - flats.mean())
+      print("average flat:", round(model.predict(flats).mean()))
+      for name, value in effect.items():
+          print(f"  {name:<9}{value:+8.0f}")
+      print("this flat:   ", round(model.predict(flats).mean() + effect.sum()))
+      ```
+
+      The parts add up exactly to the prediction. That's a real explanation: "larger than average, which adds ₹6,000 or so,
+      but far out, which takes some off".
+
+      ## Any model: change one thing
+
+      For a forest there are no coefficients. Ask instead: what would the prediction be if this one value were typical?
+
+      ```python-run
+      import numpy as np
+      import pandas as pd
+      from sklearn.ensemble import RandomForestRegressor
+
+      rng = np.random.default_rng(0)
+      flats = pd.DataFrame({"area": rng.integers(400, 1800, 300), "distance": rng.uniform(1, 20, 300)})
+      rent = 4000 + 16 * flats.area - 500 * flats.distance
+      model = RandomForestRegressor(100, random_state=0).fit(flats, rent)
+
+      flat = pd.DataFrame({"area": [1500], "distance": [15.0]})
+      base = model.predict(flat)[0]
+      print("prediction:", round(base))
+      for column in flats:
+          typical = flat.copy()
+          typical[column] = flats[column].median()
+          print(f"with a typical {column}: {model.predict(typical)[0] - base:+.0f}")
+      ```
+
+      These effects need not add up, because features interact. **SHAP** is a library that shares out the prediction among
+      the features so that the parts do add up.
+
+      ```warning
+      An explanation describes the **model**, not the world. "A lower distance would raise the rent" is what the model has
+      learned, and not a promise that moving the flat would help.
+      ```
+
+      ## Is it equally good for everybody?
+
+      A model learns the habits in its data, unfair ones included. Compare groups:
+
+      ```python-run
+      import pandas as pd
+
+      loans = pd.DataFrame({
+          "group":    ["A"] * 6 + ["B"] * 6,
+          "repaid":   [1, 1, 1, 1, 0, 0,   1, 1, 1, 1, 0, 0],
+          "approved": [1, 1, 1, 1, 1, 0,   1, 1, 0, 0, 0, 0],
+      })
+      print(loans.groupby("group")["approved"].mean().rename("approved overall").round(2))
+      good = loans[loans["repaid"] == 1]
+      print(good.groupby("group")["approved"].mean().rename("approved, among those who repay").round(2))
+      ```
+
+      The groups repay equally often, but reliable people in group B are approved only half the time.
+
+      ```tip
+      Leaving the sensitive column out doesn't solve it. A pin code or a school can stand in for it. You can only find the
+      problem by measuring results for each group, so keep the column for **checking** even if the model never sees it.
+      ```
+
+      ```check
+      Q: You remove "gender" from the features. Can the model still treat genders differently?
+      - No, it can't know
+      * Yes, through other features that go along with it
+      - Only with a random forest
+      - Only if accuracy is low
+      > Such stand-ins are called proxies. Measure the results for each group.
+      ```
+    quiz:
+      - q: "In a linear model, one feature's contribution to a prediction is…"
+        options: ["Its coefficient times its distance from the average", "Its rank", "Always positive", "The intercept"]
+        answer: 0
+        explain: "The contributions add up to the difference from the average prediction."
+      - q: "How can you explain a single prediction of any model?"
+        options: ["Change one value and see how the prediction moves", "Read its coefficients", "Print the training data", "Retrain it"]
+        answer: 0
+        explain: "It needs only predict."
+      - q: "What does an explanation describe?"
+        options: ["How the model behaves", "What causes things in the world", "The training time", "The test score"]
+        answer: 0
+        explain: "Don't read it as a promise about reality."
+      - q: "What does SHAP do?"
+        options: ["Shares out a prediction among the features so that the parts add up", "Trains a faster model", "Removes unfair rows", "Saves models"]
+        answer: 0
+        explain: "It works for many kinds of model."
+      - q: "Two groups repay equally often, but one is approved far less. This suggests…"
+        options: ["The model treats the groups unfairly", "The model is perfect", "The data is too large", "The threshold is 0"]
+        answer: 0
+        explain: "Reliable people in one group are being refused."
+      - q: "Does removing the sensitive column guarantee fairness?"
+        options: ["No, other features can stand in for it", "Yes, always", "Yes, for linear models", "Only with more data"]
+        answer: 0
+        explain: "Pin code is a classic example."
+      - q: "Why keep the sensitive column at all?"
+        options: ["To measure results for each group", "To improve accuracy", "To show it to customers", "It should never be kept"]
+        answer: 0
+        explain: "You can't check what you can't see."
+      - q: "Where does unfairness in a model usually come from?"
+        options: ["Patterns in the data it learned from", "The random seed", "The scaler", "The programming language"]
+        answer: 0
+        explain: "Models repeat past habits."
+      - q: "Why don't \"change one thing\" effects always add up?"
+        options: ["Features interact", "They're random", "The model isn't trained", "They're rounded"]
+        answer: 0
+        explain: "The effect of one feature can depend on another."
+      - q: "A good answer to \"why was I refused?\" is…"
+        options: ["\"Four late payments in two years counted most against you\"", "\"The model said so\"", "\"Your score was 0.31\"", "\"We can't know\""]
+        answer: 0
+        explain: "It names the reason in terms the person understands."
+
+  - slug: drift-monitoring
+    title: "Drift and Monitoring"
+    summary: "The model stays the same. The world doesn't."
+    minutes: 12
+    content: |
+      A price model trained in 2024 knows nothing about 2026. Nothing crashes and no error appears. The answers just get
+      worse, week by week.
+
+      | Kind | What changed | Example |
+      |---|---|---|
+      | **Data drift** | the inputs | more electric cars than before |
+      | **Concept drift** | the link between inputs and answer | the same car now sells for more |
+      | **Broken input** | the plumbing | an app update sends km as metres |
+
+      ## Watch the inputs
+
+      You see inputs at once, while the true answers may take months. Compare recent inputs with the training data:
+
+      ```python-run
+      import numpy as np
+      import pandas as pd
+
+      rng = np.random.default_rng(0)
+      training = pd.DataFrame({"km": rng.normal(60_000, 20_000, 1000), "age": rng.normal(5, 2, 1000)})
+      this_week = pd.DataFrame({"km": rng.normal(85_000, 20_000, 200), "age": rng.normal(5.1, 2, 200)})
+
+      for column in training:
+          shift = abs(this_week[column].mean() - training[column].mean()) / training[column].std()
+          print(f"{column:<4} moved by {shift:.2f} standard deviations", "← look into this" if shift > 0.3 else "")
+      ```
+
+      Dividing by the standard deviation puts every column on the same scale. For categories, compare the shares, or count
+      values never seen in training:
+
+      ```python-run
+      import pandas as pd
+
+      training = pd.Series(["petrol", "diesel", "petrol", "electric"])
+      this_week = pd.Series(["petrol", "hydrogen", "electric", "hydrogen", "petrol"])
+      print("never seen in training:", (~this_week.isin(training)).mean())
+      ```
+
+      ## Watch the results
+
+      - **Predictions:** has the average, or the share of "yes", jumped?
+      - **True answers,** when they arrive: is the error still what you measured at the start?
+      - **The plumbing:** missing values, refused inputs, response time.
+
+      ```tip
+      Save each prediction with its input, the time and the model version. Without that record you can't measure the error
+      later, and you can't explain an old decision.
+      ```
+
+      ## Retraining
+
+      ```steps
+      ## Collect recent data with true answers
+      ## Train a new model with the same code
+      ## Compare old and new on the most recent data
+      Neither model may have trained on it.
+      ## Replace the old one only if the new one is better
+      ## Keep the old file, so that you can go back
+      ```
+
+      | Retrain… | Suits |
+      |---|---|
+      | on a schedule, for example monthly | steady, gradual change |
+      | when drift or the error passes a limit | sudden change |
+
+      ```warning
+      Don't retrain automatically on whatever comes in. If the drift comes from a broken input, you'd teach the new model the
+      mistake. Find the cause first.
+      ```
+
+      ```check
+      Q: Overnight, the average `km_driven` becomes 1,000 times larger. What's most likely?
+      - People drive more
+      * An input is now sent in another unit
+      - Concept drift
+      - The model has overfitted
+      > A sudden, enormous jump is nearly always a technical fault.
+      ```
+    quiz:
+      - q: "What is data drift?"
+        options: ["The inputs differ from the training data", "The model file is damaged", "The code has changed", "The predictions are rounded"]
+        answer: 0
+        explain: "The model then answers questions it wasn't prepared for."
+      - q: "What is concept drift?"
+        options: ["The link between inputs and answer has changed", "The inputs have changed", "A new library version", "A slow server"]
+        answer: 0
+        explain: "The same car now has another price."
+      - q: "Why watch inputs as well as errors?"
+        options: ["True answers may arrive much later", "Errors can't be measured", "Inputs are more accurate", "It's required by law"]
+        answer: 0
+        explain: "Inputs give the earliest warning."
+      - q: "The training mean is 50 and the standard deviation 10. This week's mean is 56. The shift is…"
+        options: ["0.6", "6", "1.12", "0.06"]
+        answer: 0
+        explain: "6 / 10."
+      - q: "What happens to a model affected by drift?"
+        options: ["Its answers get worse without any error message", "It crashes", "It retrains itself", "It refuses to answer"]
+        answer: 0
+        explain: "That's why monitoring is needed."
+      - q: "What should be stored with each prediction?"
+        options: ["The input, the time and the model version", "Only the answer", "The user's password", "The whole training set"]
+        answer: 0
+        explain: "You can then measure and explain it later."
+      - q: "The new model should replace the old one…"
+        options: ["If it's better on recent data that neither has trained on", "Always", "If it trained faster", "If its training score is higher"]
+        answer: 0
+        explain: "Compare them fairly."
+      - q: "Why keep the old model file?"
+        options: ["To go back if the new one causes trouble", "To average the two", "To train faster", "To save space"]
+        answer: 0
+        explain: "A quick way back is worth a few megabytes."
+      - q: "A column jumps by a factor of 1,000 overnight. First, check…"
+        options: ["Whether its unit or source has changed", "Whether the model needs more trees", "The learning rate", "The threshold"]
+        answer: 0
+        explain: "Faults are more likely than sudden changes in the world."
+      - q: "Why not retrain automatically after any drift?"
+        options: ["A broken input would be learned as normal", "Retraining is impossible", "It always lowers accuracy", "Models may be trained only once"]
+        answer: 0
+        explain: "Find the cause first."
+
+project:
+  title: "Prediction Package"
+  summary: "Turn a used-car price model into a small Python package that trains, saves, checks input, predicts and spots drift."
+  deliverable: "Submit the project folder (`solution.py`, its 4 modules and `data/cars.csv`) from the editor, or upload it as a `.zip`."
+  entrypoint: solution.py
+  pass_mark: 70
+  brief: |
+    ## 🚗 The mission
+
+    A used-car website wants price estimates on every advert. A colleague will put your code behind a web page, so it has
+    to be a proper package: no notebook, no global variables, and clear errors for bad input.
+
+    ## The data: `data/cars.csv` (400 cars)
+
+    | Column | Meaning |
+    |---|---|
+    | `brand` | Maruti, Hyundai, Tata or Honda |
+    | `fuel` | petrol, diesel or electric |
+    | `age_years` | 0 to 12 |
+    | `km_driven` | kilometres on the clock |
+    | `price_lakh` | **the target**: price in lakh rupees |
+
+    ## The files
+
+    | File | You write |
+    |---|---|
+    | `solution.py` | nothing: it brings the pieces together for the grader |
+    | `train.py` | `load_cars`, `train_model`, `save_bundle` |
+    | `validation.py` | `check_car` |
+    | `predictor.py` | the class `CarPricer` |
+    | `monitor.py` | `drift_report`, `drifted` |
+
+    ## `train.py`
+
+    | Function | Behaviour |
+    |---|---|
+    | `load_cars(path)` | Read the CSV into a DataFrame and remove exact duplicate rows. |
+    | `train_model(cars)` | Hold back 20% to measure the mean absolute error, then fit on **all** rows. Return `(model, mae)`: a fitted pipeline that accepts the four raw columns, and a `float`. |
+    | `save_bundle(path, model, mae, cars)` | Save a dictionary with joblib. Its keys are `"model"`, `"mae"`, `"columns"` (the four feature names, a list) and `"trained_rows"` (an `int`). |
+
+    **Target score:** on new cars the average error must be **below 0.36 lakh**. A brand that wasn't in training must not
+    cause an error.
+
+    ## `validation.py`
+
+    `check_car(car)` takes a dictionary and returns a **new** one with exactly the four features, tidied.
+
+    | Field | Rule | Tidying |
+    |---|---|---|
+    | `brand` | text, not empty | remove spaces at both ends, then `.title()` |
+    | `fuel` | petrol, diesel or electric | remove spaces at both ends, lower case |
+    | `age_years` | a number from 0 to 30 | none |
+    | `km_driven` | a number from 0 to 500000 | none |
+
+    If anything is wrong or missing, raise **one** `ValueError` that names **every** field with a problem. `True` and
+    `False` aren't numbers. Ignore extra keys, and don't change the caller's dictionary.
+
+    ## `predictor.py`
+
+    | Method | Behaviour |
+    |---|---|
+    | `CarPricer(path)` | Load the bundle once. |
+    | `.price(car)` | Check the car and return `{"price_lakh": p, "low": p - mae, "high": p + mae}`, as floats rounded to 2 decimals. `low` is never below 0. |
+    | `.price_many(cars)` | Return a list with one result per car, in the same order. For an invalid car the result is `{"error": "<message>"}`. |
+
+    ## `monitor.py`
+
+    | Function | Behaviour |
+    |---|---|
+    | `drift_report(reference, current)` | Return a dictionary with a number for each column of `reference`, rounded to 2 decimals. Number column: how far the mean has moved, in standard deviations of `reference` (`.std()`), never negative. Text column: the share of `current` rows whose value never occurs in `reference`. |
+    | `drifted(report, limit=0.3)` | Return the names of the columns whose number is **above** the limit, sorted alphabetically. |
+
+    ## Worked example
+
+    ```python
+    pricer = CarPricer("cars.joblib")
+    pricer.price({"brand": " honda ", "fuel": "Petrol", "age_years": 3, "km_driven": 40000})
+    # {'price_lakh': 6.08, 'low': 5.85, 'high': 6.31}      your numbers will differ a little
+
+    pricer.price_many([{"brand": "Tata", "fuel": "steam", "age_years": -1, "km_driven": 10}])
+    # [{'error': 'fuel: must be one of diesel, electric, petrol; age_years: must be a number from 0 to 30'}]
+    ```
+
+    ## 🏁 Grading
+
+    Hidden tests call your functions with data you haven't seen. Pass mark **70**.
+  starter: |
+    """Prediction Package: the entry point the grader imports. Leave this file as it is.
+
+    Write your code in these files:
+      train.py         read the data, train the model, save it
+      validation.py    check one car
+      predictor.py     load the saved model and answer questions
+      monitor.py       notice when new data differs from the training data
+
+    Try it out with:  python train.py
+    """
+
+    from monitor import drift_report, drifted
+    from predictor import CarPricer
+    from train import load_cars, save_bundle, train_model
+    from validation import check_car
+
+    __all__ = ["CarPricer", "check_car", "drift_report", "drifted", "load_cars", "save_bundle", "train_model"]
+  starter_files:
+    train.py: |
+      """Read the data, train the model and save it."""
+
+      import joblib
+      import pandas as pd
+
+      FEATURES = ["brand", "fuel", "age_years", "km_driven"]
+      TARGET = "price_lakh"
+
+
+      def load_cars(path):
+          """Read the CSV and remove exact duplicate rows."""
+          raise NotImplementedError
+
+
+      def train_model(cars):
+          """Return (model, mae): a pipeline fitted on all the rows, and its error measured on a held-back 20%."""
+          raise NotImplementedError
+
+
+      def save_bundle(path, model, mae, cars):
+          """Save the model with "mae", "columns" and "trained_rows" in one joblib file."""
+          raise NotImplementedError
+
+
+      if __name__ == "__main__":
+          cars = load_cars("data/cars.csv")
+          model, mae = train_model(cars)
+          save_bundle("cars.joblib", model, mae, cars)
+          print(f"Trained on {len(cars)} cars, average error {mae:.2f} lakh")
+    validation.py: |
+      """Check one car before the model sees it."""
+
+      FUELS = ("diesel", "electric", "petrol")
+
+
+      def check_car(car):
+          """Return a tidied copy with the four features, or raise one ValueError that names every bad field."""
+          raise NotImplementedError
+    predictor.py: |
+      """Load the saved model once and answer many questions."""
+
+      import joblib
+      import pandas as pd
+
+      from validation import check_car
+
+
+      class CarPricer:
+          def __init__(self, path):
+              raise NotImplementedError
+
+          def price(self, car):
+              """{"price_lakh": …, "low": …, "high": …} for one car."""
+              raise NotImplementedError
+
+          def price_many(self, cars):
+              """One result per car, in order; {"error": message} for a car that fails the check."""
+              raise NotImplementedError
+    monitor.py: |
+      """Notice when new data no longer looks like the training data."""
+
+      import pandas as pd
+
+
+      def drift_report(reference, current):
+          """A number for each column: how far it has moved (see the brief)."""
+          raise NotImplementedError
+
+
+      def drifted(report, limit=0.3):
+          """The columns above the limit, sorted by name."""
+          raise NotImplementedError
+    data/cars.csv: |
+      brand,fuel,age_years,km_driven,price_lakh
+      Maruti,petrol,2,72000,4.29
+      Hyundai,petrol,10,112000,1.31
+      Hyundai,petrol,1,36000,6.37
+      Maruti,petrol,9,15000,2.23
+      Maruti,petrol,6,95000,2.4
+      Tata,diesel,10,98000,1.56
+      Honda,petrol,11,21000,2.93
+      Maruti,diesel,5,81000,3.05
+      Tata,petrol,3,68000,4.76
+      Maruti,diesel,2,99000,4.89
+      Honda,petrol,9,12000,3.38
+      Honda,diesel,5,23000,6.6
+      Hyundai,electric,10,16000,4.09
+      Tata,diesel,9,135000,1.97
+      Hyundai,petrol,12,96000,1.17
+      Tata,petrol,11,23000,2.15
+      Hyundai,diesel,11,2000,2.75
+      Maruti,petrol,11,115000,0.75
+      Maruti,petrol,11,68000,1.19
+      Maruti,petrol,12,3000,1.62
+      Hyundai,petrol,4,93000,4.07
+      Hyundai,petrol,4,101000,3.7
+      Tata,diesel,7,58000,3.44
+      Maruti,diesel,10,44000,2.25
+      Hyundai,petrol,2,23000,6.22
+      Maruti,petrol,12,54000,1.31
+      Maruti,petrol,3,107000,3.36
+      Hyundai,petrol,3,123000,4.35
+      Hyundai,electric,5,31000,6.7
+      Maruti,diesel,0,56000,7.49
+      Maruti,diesel,5,65000,3.42
+      Honda,petrol,1,75000,8.58
+      Tata,petrol,10,56000,1.74
+      Hyundai,electric,10,87000,3.04
+      Maruti,petrol,8,91000,1.76
+      Honda,petrol,10,3000,3.58
+      Hyundai,diesel,2,4000,7.38
+      Hyundai,petrol,3,97000,4.71
+      Honda,petrol,11,113000,2.11
+      Maruti,petrol,12,132000,1.23
+      Tata,diesel,3,75000,5.53
+      Maruti,petrol,3,57000,4.21
+      Maruti,diesel,1,27000,6.56
+      Tata,petrol,9,118000,1.88
+      Maruti,petrol,8,18000,2.54
+      Hyundai,petrol,2,33000,6.19
+      Hyundai,diesel,8,67000,2.88
+      Maruti,petrol,9,77000,0.92
+      Tata,diesel,3,80000,5.93
+      Hyundai,diesel,0,35000,9.03
+      Hyundai,electric,2,35000,9.51
+      Maruti,petrol,7,30000,2.5
+      Hyundai,petrol,6,44000,3.3
+      Hyundai,diesel,4,89000,4.89
+      Hyundai,petrol,7,31000,3.47
+      Tata,petrol,8,5000,3.33
+      Hyundai,diesel,12,91000,1.49
+      Hyundai,diesel,11,138000,1.53
+      Maruti,petrol,8,104000,1.62
+      Tata,petrol,4,98000,3.81
+      Hyundai,diesel,5,57000,5.02
+      Maruti,petrol,12,39000,1.19
+      Hyundai,electric,4,92000,6.85
+      Maruti,petrol,5,85000,2.67
+      Honda,petrol,12,106000,1.37
+      Honda,petrol,5,9000,6.16
+      Maruti,petrol,10,34000,2.11
+      Maruti,diesel,2,93000,5.24
+      Tata,petrol,5,127000,3.21
+      Maruti,petrol,0,118000,5.16
+      Hyundai,petrol,10,104000,1.86
+      Hyundai,diesel,0,113000,7.62
+      Tata,petrol,10,131000,0.99
+      Honda,diesel,11,19000,3.37
+      Honda,petrol,2,110000,6.52
+      Hyundai,diesel,0,22000,8.76
+      Maruti,diesel,12,63000,1.1
+      Honda,diesel,8,92000,3.87
+      Maruti,petrol,7,49000,2.39
+      Maruti,diesel,7,41000,3.24
+      Maruti,petrol,9,34000,2.23
+      Tata,petrol,7,130000,1.97
+      Hyundai,petrol,9,6000,3.02
+      Maruti,petrol,5,80000,2.9
+      Maruti,petrol,0,18000,6.38
+      Hyundai,electric,0,79000,11.37
+      Hyundai,petrol,9,103000,1.58
+      Hyundai,petrol,2,106000,5.22
+      Hyundai,diesel,1,28000,7.64
+      Honda,petrol,9,123000,2.74
+      Honda,petrol,2,47000,7.07
+      Maruti,petrol,11,65000,1.29
+      Honda,diesel,4,127000,5.71
+      Tata,diesel,6,79000,3.52
+      Hyundai,diesel,5,118000,4.18
+      Tata,diesel,5,12000,5.11
+      Hyundai,petrol,8,118000,1.78
+      Honda,petrol,10,129000,2.04
+      Maruti,petrol,3,20000,4.56
+      Hyundai,petrol,0,125000,6.3
+      Tata,diesel,9,78000,2.06
+      Maruti,petrol,7,9000,3.18
+      Hyundai,diesel,5,102000,4.37
+      Hyundai,petrol,12,50000,1.77
+      Tata,petrol,4,34000,4.37
+      Maruti,petrol,5,125000,2.62
+      Hyundai,petrol,11,41000,2.85
+      Honda,petrol,3,82000,6.33
+      Hyundai,petrol,12,44000,1.85
+      Maruti,diesel,4,46000,4.28
+      Tata,petrol,9,78000,1.76
+      Maruti,petrol,7,50000,2.93
+      Tata,electric,10,73000,3.68
+      Maruti,petrol,11,93000,0.85
+      Maruti,petrol,2,74000,4.2
+      Maruti,electric,9,97000,2.66
+      Maruti,petrol,5,114000,2.3
+      Hyundai,petrol,4,22000,4.98
+      Maruti,petrol,9,17000,1.99
+      Hyundai,petrol,4,63000,4.3
+      Tata,diesel,2,100000,6.06
+      Honda,electric,8,117000,4.56
+      Maruti,electric,12,64000,1.98
+      Maruti,petrol,8,117000,1.08
+      Maruti,petrol,4,28000,4.17
+      Maruti,diesel,1,98000,5.47
+      Tata,electric,3,96000,7.18
+      Tata,electric,7,113000,4.37
+      Hyundai,petrol,3,3000,5.91
+      Hyundai,electric,9,96000,3.55
+      Honda,diesel,4,75000,6.5
+      Tata,diesel,1,117000,6.17
+      Tata,petrol,8,117000,1.62
+      Honda,electric,10,51000,4.13
+      Maruti,diesel,11,79000,0.73
+      Tata,petrol,1,11000,6.49
+      Tata,petrol,10,16000,2.38
+      Tata,petrol,1,15000,6.53
+      Maruti,diesel,12,90000,1.04
+      Tata,petrol,7,83000,2.62
+      Hyundai,petrol,2,128000,4.99
+      Hyundai,diesel,10,3000,3.56
+      Maruti,diesel,10,118000,1.29
+      Maruti,petrol,8,118000,1.57
+      Honda,diesel,5,23000,6.17
+      Maruti,petrol,7,28000,2.83
+      Maruti,petrol,9,115000,1.19
+      Maruti,petrol,1,114000,4.41
+      Maruti,petrol,0,115000,4.68
+      Maruti,diesel,7,51000,2.72
+      Honda,diesel,10,113000,2.64
+      Maruti,petrol,6,16000,3.23
+      Hyundai,petrol,0,139000,6.25
+      Maruti,diesel,0,53000,6.88
+      Tata,diesel,7,25000,3.87
+      Maruti,diesel,9,3000,3.07
+      Tata,petrol,6,105000,3.17
+      Hyundai,petrol,2,29000,6.11
+      Maruti,petrol,3,3000,4.64
+      Tata,petrol,6,22000,3.77
+      Hyundai,diesel,1,62000,7.81
+      Hyundai,petrol,5,136000,3.65
+      Maruti,petrol,2,83000,4.39
+      Tata,diesel,8,61000,2.64
+      Maruti,petrol,9,76000,1.6
+      Maruti,petrol,11,77000,0.82
+      Honda,electric,2,24000,10.8
+      Maruti,diesel,10,9000,3.02
+      Maruti,diesel,10,23000,2.31
+      Hyundai,electric,2,10000,9.41
+      Maruti,diesel,11,102000,1.52
+      Maruti,electric,2,85000,7.49
+      Hyundai,diesel,3,103000,5.18
+      Honda,petrol,5,48000,5.33
+      Honda,petrol,10,72000,2.27
+      Maruti,petrol,4,42000,3.54
+      Honda,petrol,10,88000,2.47
+      Maruti,petrol,9,24000,1.59
+      Tata,petrol,7,11000,3.63
+      Maruti,diesel,7,106000,2.47
+      Tata,diesel,6,30000,4.47
+      Tata,petrol,5,132000,2.74
+      Honda,petrol,3,41000,6.9
+      Honda,diesel,7,52000,4.48
+      Maruti,petrol,0,107000,4.98
+      Hyundai,petrol,4,53000,4.63
+      Tata,petrol,5,30000,4.07
+      Maruti,diesel,11,42000,1.9
+      Tata,petrol,11,109000,1.38
+      Maruti,petrol,9,26000,2.13
+      Maruti,petrol,2,65000,4.59
+      Hyundai,petrol,10,45000,2.33
+      Hyundai,electric,10,57000,3.53
+      Hyundai,petrol,12,115000,0.98
+      Hyundai,petrol,7,89000,2.32
+      Hyundai,petrol,8,13000,3.14
+      Honda,diesel,4,98000,6.44
+      Maruti,petrol,8,115000,1.34
+      Maruti,electric,6,91000,4.66
+      Maruti,petrol,9,9000,2.52
+      Tata,petrol,0,72000,5.87
+      Tata,diesel,8,76000,2.5
+      Maruti,petrol,7,6000,2.87
+      Tata,petrol,12,107000,0.66
+      Tata,diesel,12,22000,2.08
+      Tata,petrol,5,48000,3.74
+      Maruti,electric,6,46000,4.82
+      Maruti,petrol,4,122000,2.63
+      Honda,petrol,0,132000,7.92
+      Honda,diesel,1,107000,9.28
+      Maruti,electric,1,51000,9.18
+      Hyundai,petrol,12,90000,1.39
+      Maruti,diesel,5,91000,3.43
+      Hyundai,diesel,1,51000,7.43
+      Maruti,diesel,3,37000,5.77
+      Maruti,diesel,11,20000,1.93
+      Maruti,petrol,9,64000,2.1
+      Honda,diesel,4,84000,6.41
+      Hyundai,petrol,4,101000,3.8
+      Maruti,petrol,12,30000,1.27
+      Hyundai,diesel,5,90000,4.24
+      Hyundai,diesel,1,123000,6.64
+      Hyundai,diesel,8,108000,2.3
+      Hyundai,petrol,3,123000,4.46
+      Hyundai,diesel,8,111000,2.39
+      Maruti,diesel,10,70000,2.03
+      Hyundai,petrol,7,139000,2.11
+      Honda,diesel,5,97000,5.48
+      Hyundai,electric,7,65000,4.98
+      Honda,petrol,5,102000,4.58
+      Maruti,petrol,7,131000,1.51
+      Maruti,petrol,2,49000,4.71
+      Honda,diesel,9,3000,4.87
+      Hyundai,diesel,2,23000,6.85
+      Hyundai,electric,3,102000,7.34
+      Maruti,electric,11,61000,2.46
+      Maruti,diesel,6,6000,3.7
+      Tata,diesel,7,71000,2.97
+      Maruti,petrol,8,126000,0.89
+      Hyundai,petrol,10,97000,1.6
+      Tata,diesel,1,131000,6.11
+      Honda,petrol,4,96000,5.44
+      Honda,petrol,9,10000,3.38
+      Hyundai,petrol,6,9000,3.91
+      Maruti,petrol,5,111000,2.72
+      Maruti,petrol,11,129000,0.77
+      Hyundai,electric,12,75000,2.09
+      Maruti,petrol,11,30000,1.87
+      Maruti,diesel,0,118000,6.13
+      Maruti,petrol,7,34000,2.41
+      Honda,diesel,1,110000,8.93
+      Maruti,electric,8,14000,4.56
+      Maruti,petrol,3,63000,3.34
+      Honda,petrol,0,70000,9.36
+      Hyundai,electric,8,80000,4.06
+      Tata,petrol,4,129000,3.22
+      Maruti,electric,12,88000,1.8
+      Honda,electric,7,93000,5.83
+      Honda,electric,1,115000,11.51
+      Hyundai,diesel,5,69000,4.66
+      Honda,petrol,10,101000,2.44
+      Hyundai,diesel,3,120000,5.77
+      Hyundai,petrol,8,5000,3.35
+      Tata,petrol,9,133000,1.03
+      Hyundai,electric,3,121000,7.4
+      Maruti,petrol,3,79000,3.94
+      Hyundai,petrol,9,90000,1.95
+      Maruti,electric,11,111000,1.89
+      Honda,electric,5,87000,7.73
+      Hyundai,petrol,2,137000,4.75
+      Maruti,electric,6,91000,4.24
+      Honda,diesel,9,6000,3.57
+      Honda,diesel,7,41000,5.04
+      Tata,petrol,6,82000,3.29
+      Hyundai,petrol,2,89000,5.09
+      Hyundai,petrol,9,97000,2.06
+      Maruti,petrol,7,103000,1.76
+      Maruti,petrol,5,77000,2.91
+      Maruti,petrol,8,15000,2.45
+      Hyundai,petrol,4,43000,4.71
+      Tata,petrol,2,77000,5.34
+      Maruti,petrol,8,38000,2.19
+      Maruti,diesel,3,68000,4.61
+      Tata,petrol,12,124000,0.5
+      Honda,petrol,4,38000,6.36
+      Honda,diesel,8,123000,3.12
+      Tata,diesel,2,136000,5.55
+      Honda,petrol,0,20000,9.43
+      Hyundai,diesel,12,127000,0.52
+      Tata,electric,0,104000,10.09
+      Hyundai,petrol,0,55000,7.38
+      Maruti,diesel,2,98000,5.31
+      Honda,diesel,1,18000,10.04
+      Hyundai,petrol,4,65000,4.53
+      Tata,diesel,9,53000,2.09
+      Hyundai,diesel,2,56000,6.88
+      Maruti,diesel,12,114000,0.5
+      Maruti,petrol,12,46000,1.09
+      Hyundai,diesel,5,81000,4.89
+      Tata,diesel,3,100000,5.37
+      Tata,petrol,1,110000,5.14
+      Maruti,petrol,5,64000,2.96
+      Maruti,electric,7,109000,3.89
+      Hyundai,petrol,1,95000,6.0
+      Maruti,petrol,12,26000,1.45
+      Maruti,petrol,3,98000,3.26
+      Hyundai,petrol,7,51000,3.33
+      Maruti,petrol,7,137000,1.61
+      Hyundai,petrol,8,113000,1.87
+      Maruti,petrol,5,96000,2.16
+      Maruti,petrol,11,98000,1.3
+      Tata,electric,1,12000,10.01
+      Hyundai,petrol,8,115000,2.15
+      Honda,electric,9,32000,4.81
+      Honda,petrol,10,106000,2.01
+      Maruti,petrol,12,83000,1.06
+      Maruti,diesel,11,138000,0.66
+      Hyundai,diesel,3,5000,6.82
+      Maruti,diesel,4,93000,4.12
+      Maruti,petrol,2,64000,4.35
+      Tata,diesel,1,79000,6.94
+      Tata,diesel,9,44000,3.02
+      Maruti,electric,11,95000,2.45
+      Tata,electric,5,26000,6.4
+      Hyundai,diesel,11,21000,2.62
+      Tata,diesel,0,8000,8.35
+      Maruti,electric,9,15000,4.07
+      Hyundai,diesel,0,4000,9.16
+      Honda,diesel,8,49000,3.89
+      Tata,petrol,12,25000,1.72
+      Maruti,petrol,5,96000,2.64
+      Honda,diesel,9,131000,2.61
+      Maruti,diesel,10,137000,0.85
+      Tata,petrol,6,47000,3.0
+      Tata,petrol,5,123000,2.96
+      Hyundai,petrol,2,131000,4.79
+      Tata,petrol,9,83000,2.13
+      Hyundai,diesel,11,15000,2.67
+      Honda,electric,4,10000,9.26
+      Honda,petrol,4,85000,5.23
+      Honda,diesel,2,86000,8.12
+      Honda,petrol,4,75000,5.83
+      Maruti,diesel,8,82000,2.5
+      Hyundai,petrol,10,89000,1.64
+      Tata,diesel,12,52000,1.6
+      Hyundai,petrol,10,118000,1.78
+      Hyundai,diesel,6,102000,3.61
+      Maruti,petrol,0,55000,5.53
+      Maruti,petrol,2,101000,3.99
+      Tata,diesel,7,93000,3.12
+      Maruti,diesel,8,42000,2.62
+      Tata,petrol,4,31000,4.64
+      Maruti,diesel,7,42000,3.39
+      Hyundai,petrol,12,110000,0.92
+      Maruti,petrol,9,23000,2.49
+      Tata,petrol,4,75000,3.98
+      Maruti,diesel,12,134000,0.5
+      Hyundai,diesel,3,13000,6.94
+      Maruti,diesel,1,77000,6.16
+      Hyundai,diesel,8,42000,3.48
+      Tata,diesel,9,117000,1.51
+      Maruti,electric,11,20000,2.71
+      Tata,petrol,1,84000,5.32
+      Tata,diesel,8,104000,2.48
+      Honda,electric,12,19000,3.71
+      Maruti,petrol,7,57000,2.52
+      Honda,petrol,11,21000,3.14
+      Maruti,electric,1,74000,8.18
+      Honda,petrol,0,2000,9.63
+      Maruti,petrol,3,86000,3.47
+      Maruti,electric,11,43000,2.89
+      Maruti,diesel,10,53000,2.11
+      Tata,diesel,9,110000,1.79
+      Hyundai,petrol,1,138000,5.36
+      Honda,petrol,12,69000,2.08
+      Maruti,petrol,12,105000,0.61
+      Honda,diesel,4,55000,6.93
+      Maruti,petrol,12,91000,0.54
+      Maruti,diesel,3,55000,4.91
+      Tata,electric,8,22000,4.43
+      Maruti,diesel,6,121000,2.92
+      Hyundai,diesel,3,53000,6.32
+      Hyundai,diesel,2,51000,6.95
+      Maruti,petrol,12,54000,1.42
+      Hyundai,petrol,10,113000,1.77
+      Maruti,diesel,10,99000,1.85
+      Maruti,diesel,4,26000,5.16
+      Honda,electric,9,13000,5.09
+      Hyundai,petrol,12,87000,1.01
+      Maruti,petrol,1,21000,5.92
+      Tata,petrol,10,24000,2.22
+      Maruti,petrol,7,111000,1.34
+      Hyundai,petrol,6,102000,2.91
+      Maruti,petrol,10,54000,1.87
+      Hyundai,electric,7,102000,4.4
+      Tata,diesel,3,43000,6.02
+      Maruti,petrol,8,66000,2.08
+      Tata,diesel,3,16000,5.81
+      Hyundai,petrol,4,115000,3.98
+      Hyundai,petrol,5,13000,4.57
+  criteria:
+    - id: load
+      title: "load_cars reads the file and drops duplicates"
+      type: unit
+      category: Training
+      points: 10
+      tests: |
+        from solution import load_cars
+        def test_load(tmp_path):
+            p = tmp_path / "cars.csv"
+            p.write_text("brand,fuel,age_years,km_driven,price_lakh\nTata,petrol,3,40000,5.1\nTata,petrol,3,40000,5.1\nHonda,diesel,1,9000,9.8\n", encoding="utf-8")
+            cars = load_cars(str(p))
+            assert list(cars.columns) == ["brand", "fuel", "age_years", "km_driven", "price_lakh"]
+            assert len(cars) == 2, "the repeated row should appear once"
+            assert sorted(cars["price_lakh"].tolist()) == [5.1, 9.8]
+    - id: train
+      title: "train_model reaches an average error below 0.36 lakh on new cars"
+      type: unit
+      category: Training
+      points: 20
+      hint: "One-hot encode brand and fuel with handle_unknown='ignore'. A straight line isn't enough: try gradient boosting, or train on the logarithm of the price."
+      tests: |
+        import numpy as np
+        import pandas as pd
+        from solution import train_model
+        def _make(seed, n):
+            r = np.random.default_rng(seed)
+            d = pd.DataFrame({"brand": r.choice(["Maruti", "Hyundai", "Tata", "Honda"], n, p=[.4, .25, .2, .15]),
+                              "fuel": r.choice(["petrol", "diesel", "electric"], n, p=[.6, .3, .1]),
+                              "age_years": r.integers(0, 13, n), "km_driven": r.integers(2, 140, n) * 1000})
+            base = d.brand.map({"Maruti": 6.5, "Hyundai": 8.0, "Tata": 7.5, "Honda": 10.0}) + d.fuel.map({"petrol": 0, "diesel": 1.2, "electric": 4.0})
+            d["_true"] = (base * 0.9 ** d.age_years - 0.012 * d.km_driven / 1000).clip(0.6)
+            d["price_lakh"] = (d["_true"] + r.normal(0, 0.25, n)).clip(0.5).round(2)
+            return d
+        COLS = ["brand", "fuel", "age_years", "km_driven"]
+        def test_accuracy():
+            model, mae = train_model(_make(2026, 400).drop(columns="_true"))
+            new = _make(8642, 1500)
+            error = float(np.abs(np.asarray(model.predict(new[COLS]), dtype=float) - new["price_lakh"]).mean())
+            assert error < 0.36, f"the average error on 1,500 new cars is {error:.3f} lakh; it must be below 0.36"
+            assert isinstance(mae, float), "mae should be a float"
+            assert 0.12 < mae < 0.6, f"mae should be measured on the held-back 20%, got {mae:.3f}"
+        def test_new_brand():
+            model, _ = train_model(_make(5, 300).drop(columns="_true"))
+            row = pd.DataFrame([["Skoda", "petrol", 4, 50000]], columns=COLS)
+            assert 0 < float(np.asarray(model.predict(row))[0]) < 15, "a brand that wasn't in training must still get a price"
+    - id: bundle
+      title: "save_bundle stores the model with its facts"
+      type: unit
+      category: Training
+      points: 10
+      tests: |
+        import joblib
+        import numpy as np
+        import pandas as pd
+        from sklearn.dummy import DummyRegressor
+        from solution import load_cars, save_bundle
+        def test_bundle(tmp_path):
+            src = tmp_path / "c.csv"
+            src.write_text("brand,fuel,age_years,km_driven,price_lakh\nTata,petrol,3,40000,4.0\nHonda,diesel,1,9000,8.0\nTata,diesel,2,9500,6.0\n", encoding="utf-8")
+            cars = load_cars(str(src))
+            p = tmp_path / "b.joblib"
+            save_bundle(str(p), {"stand-in": 1}, 0.25, cars)
+            b = joblib.load(p)
+            assert sorted(b) == ["columns", "mae", "model", "trained_rows"], f"the keys are {sorted(b)}"
+            assert b["model"] == {"stand-in": 1} and b["mae"] == 0.25
+            assert list(b["columns"]) == ["brand", "fuel", "age_years", "km_driven"]
+            assert b["trained_rows"] == 3
+    - id: check-good
+      title: "check_car accepts and tidies good input"
+      type: unit
+      category: Validation
+      points: 10
+      tests: |
+        from solution import check_car
+        def test_tidy():
+            car = {"brand": "  honda ", "fuel": " PETROL", "age_years": 3, "km_driven": 40000, "colour": "red"}
+            before = dict(car)
+            assert check_car(car) == {"brand": "Honda", "fuel": "petrol", "age_years": 3, "km_driven": 40000}
+            assert car == before, "don't change the caller's dictionary"
+        def test_limits():
+            for age, km in [(0, 0), (30, 500000), (2.5, 1200.5)]:
+                out = check_car({"brand": "Tata", "fuel": "electric", "age_years": age, "km_driven": km})
+                assert out["age_years"] == age and out["km_driven"] == km
+            assert check_car({"brand": "Skoda", "fuel": "diesel", "age_years": 1, "km_driven": 1})["brand"] == "Skoda", "new brands are allowed"
+    - id: check-bad
+      title: "check_car names every bad field in one error"
+      type: unit
+      category: Validation
+      points: 15
+      tests: |
+        import pytest
+        from solution import check_car
+        GOOD = {"brand": "Tata", "fuel": "petrol", "age_years": 3, "km_driven": 40000}
+        def message(car):
+            with pytest.raises(ValueError) as e:
+                check_car(car)
+            return str(e.value)
+        def test_single_problems():
+            for field, bad in [("brand", ""), ("brand", "   "), ("brand", 7), ("fuel", "steam"), ("fuel", None), ("age_years", -1), ("age_years", 31),
+                               ("age_years", "3"), ("age_years", True), ("km_driven", 500001), ("km_driven", None), ("km_driven", False), ("age_years", float("nan"))]:
+                m = message({**GOOD, field: bad})
+                assert field in m, f"{field}={bad!r}: the message should name the field, got {m!r}"
+                assert not [f for f in GOOD if f != field and f in m], f"{field}={bad!r}: only the bad field should be named, got {m!r}"
+        def test_missing():
+            for field in GOOD:
+                assert field in message({k: v for k, v in GOOD.items() if k != field})
+        def test_all_at_once():
+            m = message({"fuel": "steam", "age_years": -4})
+            assert all(f in m for f in GOOD), f"every bad field should be named, got {m!r}"
+    - id: price
+      title: "CarPricer.price returns a price with a range"
+      type: unit
+      category: Prediction
+      points: 10
+      tests: |
+        import numpy as np
+        import pytest
+        from solution import CarPricer, save_bundle, train_model
+        def _make(seed, n):
+            r = np.random.default_rng(seed)
+            d = pd.DataFrame({"brand": r.choice(["Maruti", "Hyundai", "Tata", "Honda"], n, p=[.4, .25, .2, .15]),
+                              "fuel": r.choice(["petrol", "diesel", "electric"], n, p=[.6, .3, .1]),
+                              "age_years": r.integers(0, 13, n), "km_driven": r.integers(2, 140, n) * 1000})
+            base = d.brand.map({"Maruti": 6.5, "Hyundai": 8.0, "Tata": 7.5, "Honda": 10.0}) + d.fuel.map({"petrol": 0, "diesel": 1.2, "electric": 4.0})
+            d["_true"] = (base * 0.9 ** d.age_years - 0.012 * d.km_driven / 1000).clip(0.6)
+            d["price_lakh"] = (d["_true"] + r.normal(0, 0.25, n)).clip(0.5).round(2)
+            return d
+        import pandas as pd
+        COLS = ["brand", "fuel", "age_years", "km_driven"]
+        def test_price(tmp_path):
+            cars = _make(11, 300).drop(columns="_true")
+            model, mae = train_model(cars)
+            p = str(tmp_path / "m.joblib")
+            save_bundle(p, model, 0.5, cars)
+            pricer = CarPricer(p)
+            got = pricer.price({"brand": " honda", "fuel": "PETROL", "age_years": 3, "km_driven": 40000})
+            want = float(np.asarray(model.predict(pd.DataFrame([["Honda", "petrol", 3, 40000]], columns=COLS)))[0])
+            assert sorted(got) == ["high", "low", "price_lakh"]
+            assert abs(got["price_lakh"] - want) < 0.011
+            assert abs(got["low"] - (want - 0.5)) < 0.011 and abs(got["high"] - (want + 0.5)) < 0.011, "low and high use the mae in the bundle"
+            assert all(round(v, 2) == v for v in got.values()), "round to 2 decimals"
+            with pytest.raises(ValueError):
+                pricer.price({"brand": "Honda"})
+            save_bundle(p, model, 50.0, cars)
+            assert CarPricer(p).price({"brand": "Tata", "fuel": "petrol", "age_years": 9, "km_driven": 90000})["low"] == 0, "low is never below 0"
+    - id: many
+      title: "price_many keeps the order and reports bad cars"
+      type: unit
+      category: Prediction
+      points: 10
+      tests: |
+        from solution import CarPricer, save_bundle, train_model
+        import numpy as np
+        import pandas as pd
+        def _make(seed, n):
+            r = np.random.default_rng(seed)
+            d = pd.DataFrame({"brand": r.choice(["Maruti", "Hyundai", "Tata", "Honda"], n, p=[.4, .25, .2, .15]),
+                              "fuel": r.choice(["petrol", "diesel", "electric"], n, p=[.6, .3, .1]),
+                              "age_years": r.integers(0, 13, n), "km_driven": r.integers(2, 140, n) * 1000})
+            base = d.brand.map({"Maruti": 6.5, "Hyundai": 8.0, "Tata": 7.5, "Honda": 10.0}) + d.fuel.map({"petrol": 0, "diesel": 1.2, "electric": 4.0})
+            d["_true"] = (base * 0.9 ** d.age_years - 0.012 * d.km_driven / 1000).clip(0.6)
+            d["price_lakh"] = (d["_true"] + r.normal(0, 0.25, n)).clip(0.5).round(2)
+            return d
+        def test_many(tmp_path):
+            cars = _make(12, 300).drop(columns="_true")
+            model, mae = train_model(cars)
+            p = str(tmp_path / "m.joblib")
+            save_bundle(p, model, mae, cars)
+            pricer = CarPricer(p)
+            a = {"brand": "Tata", "fuel": "petrol", "age_years": 8, "km_driven": 90000}
+            b = {"brand": "Tata", "fuel": "steam", "age_years": 2, "km_driven": 100}
+            c = {"brand": "Honda", "fuel": "electric", "age_years": 0, "km_driven": 5000}
+            out = pricer.price_many([a, b, c])
+            assert len(out) == 3 and out[0] == pricer.price(a) and out[2] == pricer.price(c)
+            assert list(out[1]) == ["error"] and "fuel" in out[1]["error"]
+            assert out[2]["price_lakh"] > out[0]["price_lakh"]
+            assert pricer.price_many([]) == []
+    - id: drift
+      title: "drift_report and drifted find the columns that moved"
+      type: unit
+      category: Monitoring
+      points: 15
+      tests: |
+        import pandas as pd
+        from solution import drift_report, drifted
+        REF = pd.DataFrame({"km_driven": [10, 20, 30, 40, 50], "age_years": [1, 2, 3, 4, 5], "fuel": ["petrol", "diesel", "petrol", "petrol", "diesel"]})
+        def test_report():
+            cur = pd.DataFrame({"km_driven": [20, 10], "age_years": [3, 3], "fuel": ["petrol", "hydrogen"]})
+            r = drift_report(REF, cur)
+            assert sorted(r) == ["age_years", "fuel", "km_driven"]
+            assert abs(r["km_driven"] - 0.95) < 0.006, f"the mean moves from 30 to 15 and the standard deviation is 15.81, so 0.95; got {r['km_driven']}"
+            assert r["age_years"] == 0 and r["fuel"] == 0.5
+        def test_same_data():
+            assert set(drift_report(REF, REF).values()) == {0}
+        def test_drifted():
+            report = {"km": 0.95, "fuel": 0.5, "age": 0.3, "brand": 0.0}
+            assert drifted(report) == ["fuel", "km"], "0.3 is not above the limit of 0.3"
+            assert drifted(report, limit=0.6) == ["km"] and drifted(report, limit=2) == []

@@ -1,0 +1,704 @@
+slug: text
+title: "Working with Text"
+subtitle: "Turn messages into numbers, sort them into categories, and learn from the mistakes"
+icon: book
+color: "#06b6d4"
+description: >
+  Emails, reviews and support tickets hold a lot of information and no columns. This module turns text into
+  numbers by counting words, weighs the words that matter with TF-IDF, and trains the classic text classifier,
+  Naive Bayes. It ends with the habit that improves text models most: reading what they got wrong.
+outcomes:
+  - "Turn text into a table of word counts"
+  - "Weigh words with TF-IDF and use word pairs"
+  - "Train and compare text classifiers in a pipeline"
+  - "Analyse mistakes and pass uncertain cases to a person"
+
+sections:
+  - slug: bag-of-words
+    title: "Bag of Words"
+    summary: "Count the words, ignore the order, and get a surprisingly good table."
+    minutes: 12
+    content: |
+      A model needs a table of numbers. The simplest way to get one from text: one column per word, holding how often it
+      occurs.
+
+      ```python-run
+      import pandas as pd
+      from sklearn.feature_extraction.text import CountVectorizer
+
+      messages = ["The app crashes", "the app is great, great work", "Refund my payment"]
+      vectorizer = CountVectorizer()
+      counts = vectorizer.fit_transform(messages)
+
+      print(pd.DataFrame(counts.toarray(), columns=vectorizer.get_feature_names_out()).to_string())
+      ```
+
+      `CountVectorizer` lower-cases the text, splits it into words, drops punctuation and single letters, and learns the list
+      of words: the **vocabulary**.
+
+      ```definition
+      A **bag of words** keeps which words occur and how often, but not their order. "Dog bites man" and "man bites dog" become
+      identical.
+      ```
+
+      ## Sparse tables
+
+      A real collection has thousands of words, and each message uses a few. Nearly every cell is 0, so scikit-learn stores
+      only the others, in a **sparse matrix**:
+
+      ```python-run
+      from sklearn.feature_extraction.text import CountVectorizer
+
+      messages = [f"order number {n} has not arrived" for n in range(1000, 2000)]
+      counts = CountVectorizer().fit_transform(messages)
+      cells = counts.shape[0] * counts.shape[1]
+      print(counts.shape, f"{cells:,} cells, {counts.nnz:,} stored")
+      ```
+
+      It also shows a problem: 1,000 order numbers became 1,000 columns that never repeat. `min_df=2` keeps only words found in
+      at least 2 messages.
+
+      ```warning
+      Don't call `.toarray()` on a large collection. 100,000 messages with 50,000 words are 5 billion cells, far more than
+      your memory holds. Most models accept the sparse matrix as it is.
+      ```
+
+      ## Unknown words
+
+      ```python-run
+      from sklearn.feature_extraction.text import CountVectorizer
+
+      vectorizer = CountVectorizer().fit(["parcel late", "parcel lost"])
+      print(vectorizer.get_feature_names_out().tolist())
+      print(vectorizer.transform(["parcel stolen"]).toarray().tolist())
+      ```
+
+      "stolen" wasn't seen in training, so it's ignored. As with every preparation step, fit on training text only.
+
+      | Setting | Effect |
+      |---|---|
+      | `min_df=2` | drop words found in only one text: typos, IDs |
+      | `max_df=0.8` | drop words found in over 80% of the texts |
+      | `stop_words="english"` | drop common words such as "the" and "is" |
+
+      ```check
+      Q: Stop words are removed from "I am not happy". Why might that hurt?
+      - The text becomes too long
+      * "not" is on the list, so the meaning is reversed
+      - "happy" is removed
+      - The vectorizer fails
+      > Check the list before you use it. For opinions, "not" matters.
+      ```
+    quiz:
+      - q: "What does CountVectorizer produce?"
+        options: ["A table with one column per word", "A translation", "One number per text", "A list of sentences"]
+        answer: 0
+        explain: "Each cell counts how often the word occurs."
+      - q: "What does a bag of words lose?"
+        options: ["The order of the words", "The words", "The counts", "The number of texts"]
+        answer: 0
+        explain: "\"Dog bites man\" equals \"man bites dog\"."
+      - q: "Why are the tables stored as sparse matrices?"
+        options: ["Nearly all the cells are zero", "They contain text", "They're sorted", "They must be secret"]
+        answer: 0
+        explain: "Storing only the non-zero cells saves a lot of memory."
+      - q: "What happens to a word that wasn't in training?"
+        options: ["It's ignored", "It gets a new column", "It raises an error", "It counts as the first word"]
+        answer: 0
+        explain: "The columns are fixed by fit."
+      - q: "What does min_df=2 do?"
+        options: ["Drops words found in only one text", "Keeps two words", "Drops two-letter words", "Counts each word twice"]
+        answer: 0
+        explain: "It removes typos and one-off numbers."
+      - q: "By default, \"Great\" and \"great\" are…"
+        options: ["The same word", "Different words", "Both dropped", "Joined into one longer word"]
+        answer: 0
+        explain: "The text is lower-cased first."
+      - q: "What is the vocabulary?"
+        options: ["The words learned from the training texts", "All English words", "The categories to predict", "The longest text"]
+        answer: 0
+        explain: "Each becomes a column."
+      - q: "\"good good bad\" gives the column \"good\" a value of…"
+        options: ["2", "1", "3", "0"]
+        answer: 0
+        explain: "It counts occurrences."
+      - q: "What's the risk of calling toarray() on a large result?"
+        options: ["Running out of memory", "Losing words", "Changing the counts", "Sorting the rows"]
+        answer: 0
+        explain: "All the zeros are then stored too."
+      - q: "Which text is most affected by removing \"not\"?"
+        options: ["A product opinion", "A list of cities", "An order number", "A date"]
+        answer: 0
+        explain: "It can turn a complaint into praise."
+
+  - slug: tf-idf
+    title: "TF-IDF and Word Pairs"
+    summary: "Give rare, telling words more weight than common ones."
+    minutes: 12
+    content: |
+      In support messages, "please" occurs everywhere and says nothing. "refund" occurs in a few and says nearly everything.
+      Plain counts treat them alike.
+
+      ```definition
+      **TF-IDF** multiplies how often a word occurs in this text (term frequency) by how rare it is across all texts (inverse
+      document frequency). Common everywhere: a low weight. Frequent here and rare elsewhere: a high weight.
+      ```
+
+      ```python-run
+      import pandas as pd
+      from sklearn.feature_extraction.text import TfidfVectorizer
+
+      messages = ["please refund my order", "please track my order", "please reset my password", "please update my address"]
+      vectorizer = TfidfVectorizer()
+      weights = vectorizer.fit_transform(messages)
+      first = pd.Series(weights.toarray()[0], index=vectorizer.get_feature_names_out())
+      print(first[first > 0].sort_values(ascending=False).round(2))
+      ```
+
+      "refund" is rarest and weighs most. "please" and "my" are in every message and weigh least.
+
+      Each row is also scaled to length 1, so that a long message doesn't outweigh a short one.
+
+      ## Comparing texts
+
+      With rows of length 1, multiplying two of them gives their **cosine similarity**: 1 for the same words in the same
+      proportions, 0 for no words in common. That's enough for a simple search:
+
+      ```python-run
+      from sklearn.feature_extraction.text import TfidfVectorizer
+      from sklearn.metrics.pairwise import cosine_similarity
+
+      help_pages = ["How to reset your password", "Track a parcel or change the delivery address", "Get a refund for an order"]
+      vectorizer = TfidfVectorizer(stop_words="english")
+      pages = vectorizer.fit_transform(help_pages)
+
+      question = vectorizer.transform(["I forgot my password, how can I reset it?"])
+      scores = cosine_similarity(question, pages)[0]
+      print(scores.round(2), "→", help_pages[scores.argmax()])
+      ```
+
+      ## Word pairs
+
+      `ngram_range=(1, 2)` adds pairs of neighbouring words, which brings a little of the order back:
+
+      ```python-run
+      from sklearn.feature_extraction.text import CountVectorizer
+
+      for n in ((1, 1), (1, 2)):
+          v = CountVectorizer(ngram_range=n).fit(["not good", "very good"])
+          print(n, v.get_feature_names_out().tolist())
+      ```
+
+      Now "not good" and "very good" have columns of their own. The price is many more columns, so combine it with `min_df`.
+
+      ```tip
+      `TfidfVectorizer(ngram_range=(1, 2), min_df=2, sublinear_tf=True)` is a strong starting point for classifying text.
+      `sublinear_tf` stops a word repeated 20 times from counting 20 times as much.
+      ```
+
+      ```check
+      Q: A word appears in every single document. Its inverse document frequency is…
+      - The highest possible
+      * The lowest possible
+      - Zero, so the word is deleted
+      - Negative
+      > It doesn't help to tell the texts apart. In scikit-learn the lowest value is 1, so the word stays, with little weight.
+      ```
+    quiz:
+      - q: "Which word gets the highest TF-IDF weight in a text?"
+        options: ["One that's frequent here and rare elsewhere", "One that's in every text", "The longest word", "The first word"]
+        answer: 0
+        explain: "Such words say most about this text."
+      - q: "What does IDF measure?"
+        options: ["How rare a word is across all texts", "How long a text is", "How often a word occurs in one text", "The order of the words"]
+        answer: 0
+        explain: "Rare words get a higher value."
+      - q: "What does ngram_range=(1, 2) add?"
+        options: ["Pairs of neighbouring words", "Words of 2 letters", "Two copies of each word", "Only the first two words"]
+        answer: 0
+        explain: "\"not good\" becomes a feature of its own."
+      - q: "Why combine word pairs with min_df?"
+        options: ["Pairs create very many columns", "Pairs are always wrong", "min_df creates the pairs", "To keep the word order"]
+        answer: 0
+        explain: "Most pairs occur only once."
+      - q: "A cosine similarity of 0 between two texts means…"
+        options: ["They have no weighted words in common", "They're identical", "One is empty", "They have the same length"]
+        answer: 0
+        explain: "1 would mean the same words in the same proportions."
+      - q: "Why are TF-IDF rows scaled to length 1?"
+        options: ["So long texts don't outweigh short ones", "To save memory", "To remove stop words", "To sort them"]
+        answer: 0
+        explain: "Only the mix of words then matters."
+      - q: "\"please\" is in every message. Its weight is…"
+        options: ["Low", "High", "Negative", "The same as \"refund\""]
+        answer: 0
+        explain: "It doesn't tell messages apart."
+      - q: "What do you call on a new question before comparing it with the pages?"
+        options: ["vectorizer.transform", "vectorizer.fit_transform", "vectorizer.fit", "Nothing"]
+        answer: 0
+        explain: "It must use the vocabulary and weights already learned."
+      - q: "What does sublinear_tf=True do?"
+        options: ["Reduces the effect of a word repeated many times", "Drops repeated words", "Counts only pairs", "Lower-cases the text"]
+        answer: 0
+        explain: "The 20th mention adds less than the first."
+      - q: "Which vectorizer would you try first for classifying short texts?"
+        options: ["TfidfVectorizer", "StandardScaler", "OneHotEncoder on the whole text", "PCA"]
+        answer: 0
+        explain: "One-hot encoding a full message gives a column per message."
+
+  - slug: naive-bayes
+    title: "Classifying Text with Naive Bayes"
+    summary: "A fast model that multiplies the evidence of each word."
+    minutes: 13
+    content: |
+      Suppose 30% of your mail is spam. The word "winner" is in 20% of spam and 1% of other mail. A message with "winner" is
+      then probably spam, and Bayes' rule says how probably:
+
+      ```python-run
+      p_spam = 0.3
+      p_word_if_spam, p_word_if_ok = 0.20, 0.01
+
+      spam_and_word = p_spam * p_word_if_spam
+      ok_and_word = (1 - p_spam) * p_word_if_ok
+      print("probability of spam:", round(spam_and_word / (spam_and_word + ok_and_word), 3))
+      ```
+
+      **Naive Bayes** does this for every word and multiplies the results. It's called *naive* because it treats words as
+      independent, though "credit" and "card" clearly go together. It still sorts texts well.
+
+      ```python-run
+      from sklearn.feature_extraction.text import CountVectorizer
+      from sklearn.naive_bayes import MultinomialNB
+      from sklearn.pipeline import make_pipeline
+
+      texts = ["win a free prize now", "free money win", "claim your free prize",
+               "meeting moved to monday", "lunch on monday", "see the meeting notes"]
+      labels = ["spam", "spam", "spam", "ok", "ok", "ok"]
+
+      model = make_pipeline(CountVectorizer(), MultinomialNB()).fit(texts, labels)
+      for text in ["free lunch on monday", "win a prize", "quarterly report"]:
+          print(f"{text:<22}", model.predict([text])[0], dict(zip(model.classes_.tolist(), model.predict_proba([text])[0].round(2).tolist())))
+      ```
+
+      The pipeline takes raw text. Pass a **list** of texts, even for a single one. "quarterly report" has no known words, so
+      only the overall share of each class is left: 50/50.
+
+      ## Smoothing
+
+      If "lunch" never appeared in spam, its probability there would be 0, and multiplying by 0 would wipe out all the other
+      evidence. `alpha=1` adds one imaginary occurrence of every word, so nothing is ever impossible.
+
+      ## Compared with logistic regression
+
+      ```python-run
+      import numpy as np
+      from sklearn.feature_extraction.text import TfidfVectorizer
+      from sklearn.linear_model import LogisticRegression
+      from sklearn.model_selection import cross_val_score
+      from sklearn.naive_bayes import MultinomialNB
+      from sklearn.pipeline import make_pipeline
+
+      rng = np.random.default_rng(0)
+      good = ["great", "love", "excellent", "fast", "perfect"]
+      bad = ["broken", "slow", "awful", "refund", "worst"]
+      other = ["the", "phone", "it", "is", "delivery", "screen", "battery", "very", "and", "box"]
+      texts, labels = [], []
+      for i in range(400):
+          label = int(rng.integers(0, 2))
+          main, off = (good, bad) if label else (bad, good)
+          words = list(rng.choice(other, 6)) + list(rng.choice(main, 2)) + list(rng.choice(off, 1))
+          texts.append(" ".join(rng.permutation(words))); labels.append(label)
+
+      for clf in (MultinomialNB(), LogisticRegression()):
+          print(type(clf).__name__, cross_val_score(make_pipeline(TfidfVectorizer(), clf), texts, labels).mean().round(3))
+      ```
+
+      | | Naive Bayes | Logistic regression |
+      |---|---|---|
+      | Few examples | often better | needs more |
+      | Many examples | good | usually better |
+      | Speed | extremely fast | fast |
+      | Probabilities | too extreme | more realistic |
+
+      ```tip
+      For meaning rather than words ("my parcel never came" and "delivery is missing"), use **embeddings** from a language
+      model. The AI & LLM Engineering course covers them. Start with TF-IDF anyway: it's the baseline to beat.
+      ```
+
+      ```check
+      Q: Why is it called "naive"?
+      - It's meant for beginners
+      * It assumes the words are independent of each other
+      - It uses no probabilities
+      - It ignores the training data
+      > The assumption is false for real language, and the method still works well.
+      ```
+    quiz:
+      - q: "What does Naive Bayes assume about words?"
+        options: ["That they're independent, given the class", "That their order matters", "That each occurs once", "That all are equally likely"]
+        answer: 0
+        explain: "This is the \"naive\" part."
+      - q: "What does smoothing with alpha=1 prevent?"
+        options: ["One unseen word making a class impossible", "Long texts", "Too many classes", "Spelling mistakes"]
+        answer: 0
+        explain: "A zero would wipe out all the other evidence."
+      - q: "How do you classify one message with a text pipeline?"
+        options: ["model.predict([\"the message\"])", "model.predict(\"the message\")", "model.fit(\"the message\")", "model.predict(message.split())"]
+        answer: 0
+        explain: "It expects a list of texts."
+      - q: "40% of mail is spam. A word is in 10% of spam and 10% of other mail. Seeing it…"
+        options: ["Changes nothing: spam stays at 40%", "Makes spam certain", "Makes spam impossible", "Raises spam to 50%"]
+        answer: 0
+        explain: "The word is equally common in both."
+      - q: "A message contains no known words. Naive Bayes falls back on…"
+        options: ["The overall share of each class", "An error", "The first class", "The longest word"]
+        answer: 0
+        explain: "That's all the evidence left."
+      - q: "What is a typical weakness of Naive Bayes?"
+        options: ["Its probabilities are too extreme", "It's very slow", "It can't handle text", "It needs scaled features"]
+        answer: 0
+        explain: "Counting related words as separate evidence makes it overconfident."
+      - q: "With very many labelled texts, which usually does better?"
+        options: ["Logistic regression", "Naive Bayes", "DummyClassifier", "k-means"]
+        answer: 0
+        explain: "With few examples it's often the other way round."
+      - q: "What goes first in a text pipeline?"
+        options: ["The vectorizer", "The classifier", "PCA", "The scaler"]
+        answer: 0
+        explain: "The classifier needs numbers."
+      - q: "Which class of scikit-learn suits word counts?"
+        options: ["MultinomialNB", "GaussianNB", "LinearRegression", "KMeans"]
+        answer: 0
+        explain: "GaussianNB is for continuous measurements."
+      - q: "\"Parcel never came\" and \"delivery missing\" share no words. What can link them?"
+        options: ["Embeddings from a language model", "A larger min_df", "Removing stop words", "Lower-casing"]
+        answer: 0
+        explain: "Word counting sees nothing in common."
+
+  - slug: reading-mistakes
+    title: "Reading a Model's Mistakes"
+    summary: "The quickest way to improve a text model is to read what it got wrong."
+    minutes: 12
+    content: |
+      A score says how often a model is wrong. Only the mistakes themselves say **why**.
+
+      ```python-run
+      import pandas as pd
+      from sklearn.feature_extraction.text import TfidfVectorizer
+      from sklearn.linear_model import LogisticRegression
+      from sklearn.model_selection import cross_val_predict
+      from sklearn.pipeline import make_pipeline
+
+      data = pd.DataFrame([
+          ("charged twice this month", "billing"), ("refund the payment", "billing"), ("invoice is wrong", "billing"),
+          ("payment page shows an error", "technical"), ("app shows an error", "technical"), ("login error again", "technical"),
+          ("app crashes on login", "technical"), ("refund not received", "billing"), ("card payment failed", "billing"),
+          ("error in my invoice", "billing"), ("screen is blank", "technical"), ("price on invoice changed", "billing"),
+      ], columns=["text", "team"])
+
+      model = make_pipeline(TfidfVectorizer(), LogisticRegression())
+      proba = cross_val_predict(model, data["text"], data["team"], cv=4, method="predict_proba")
+      data["said"] = [sorted(data["team"].unique())[i] for i in proba.argmax(axis=1)]
+      data["sure"] = proba.max(axis=1).round(2)
+      print(data[data["said"] != data["team"]].sort_values("sure", ascending=False).to_string(index=False))
+      ```
+
+      `cross_val_predict` gives every row a prediction from a model that didn't train on it, so you can study mistakes across
+      the whole dataset. Start with the ones where the model was **most sure**.
+
+      ## What to look for
+
+      | Cause | Sign | Fix |
+      |---|---|---|
+      | Wrong label | you agree with the model | correct the data |
+      | Unclear categories | you can't decide either | define them better, or merge them |
+      | Unknown words | few words known to the model | more examples like it |
+      | A misleading word | "error" pulls everything to technical | word pairs, more varied examples |
+      | Two topics in one | "refund me, the app crashes" | allow several labels |
+
+      ```tip
+      Sort 50 mistakes into such a table by hand. It takes half an hour and usually points to one cause that explains a third
+      of them. Fix that one first.
+      ```
+
+      ## Which words decide?
+
+      ```python-run
+      import numpy as np
+      from sklearn.feature_extraction.text import TfidfVectorizer
+      from sklearn.linear_model import LogisticRegression
+      from sklearn.pipeline import make_pipeline
+
+      texts = ["refund my payment", "wrong invoice", "charged twice", "app crashes", "login error", "blank screen", "app error"]
+      teams = ["billing", "billing", "billing", "technical", "technical", "technical", "technical"]
+      model = make_pipeline(TfidfVectorizer(), LogisticRegression()).fit(texts, teams)
+
+      words = model[0].get_feature_names_out()
+      weights = model[-1].coef_[0]                      # positive → classes_[1], negative → classes_[0]
+      order = np.argsort(weights)
+      print(model.classes_[0], "←", words[order[:3]].tolist())
+      print(model.classes_[1], "←", words[order[-3:]].tolist())
+      ```
+
+      With three or more classes, `coef_` has one row per class, in the order of `classes_`.
+
+      If a customer's name or a date appears at the top, the model has learned an accident of the data.
+
+      ## Know when not to answer
+
+      ```python-run
+      import numpy as np
+
+      classes = np.array(["billing", "delivery", "technical"])
+      probabilities = np.array([[0.91, 0.05, 0.04], [0.40, 0.35, 0.25], [0.10, 0.20, 0.70]])
+      for row in probabilities:
+          print(classes[row.argmax()] if row.max() >= 0.6 else "send to a person", row.max())
+      ```
+
+      Sending unsure cases to a person raises the quality of what's automated, and gives you exactly the labelled examples
+      the model needs most.
+
+      ```check
+      Q: The model says "technical" with 0.97, the label says "billing", and reading the text you agree with the model. You should…
+      - Retrain with a larger alpha
+      * Correct the label
+      - Delete the model
+      - Lower the threshold
+      > Wrong labels are common, and confident "mistakes" are the quickest way to find them.
+      ```
+    quiz:
+      - q: "Which mistakes should you read first?"
+        options: ["Those where the model was most sure", "The shortest texts", "Those from the training score", "The first ten rows"]
+        answer: 0
+        explain: "They reveal wrong labels and misleading words."
+      - q: "What does cross_val_predict return?"
+        options: ["A prediction for each row from a model that didn't train on it", "The average score", "The best model", "The training predictions"]
+        answer: 0
+        explain: "So you can study mistakes on all your data."
+      - q: "You can't decide on the right category yourself. The likely problem is…"
+        options: ["Unclear categories", "Too few features", "A slow model", "Sparse data"]
+        answer: 0
+        explain: "If people disagree, a model can't do better."
+      - q: "For three or more classes, coef_ of a logistic regression has…"
+        options: ["One row per class", "One row in all", "One row per text", "No values"]
+        answer: 0
+        explain: "The rows follow the order of classes_."
+      - q: "A customer's name is the strongest word for \"billing\". This shows…"
+        options: ["The model has learned an accident of the data", "The name is important", "The model is perfect", "A stop word"]
+        answer: 0
+        explain: "It won't hold for other customers."
+      - q: "Why send unsure cases to a person?"
+        options: ["Automated answers become more reliable, and you gain useful labels", "To slow the process down", "Because the model can't output them", "To avoid measuring accuracy"]
+        answer: 0
+        explain: "These are the examples that teach the model most."
+      - q: "The highest probability is 0.42 with a cut-off of 0.6. The system should…"
+        options: ["Send the case to a person", "Pick the first class", "Pick the highest class anyway", "Delete the case"]
+        answer: 0
+        explain: "It isn't sure enough."
+      - q: "\"Refund me, the app crashes\" is hard because it…"
+        options: ["Belongs to two categories", "Is too short", "Has no known words", "Contains a comma"]
+        answer: 0
+        explain: "One label can't describe it."
+      - q: "What's the best fix for many wrong labels?"
+        options: ["Correct the data", "A deeper model", "More word pairs", "A higher threshold"]
+        answer: 0
+        explain: "A model learns the errors in its labels."
+      - q: "What does sorting 50 mistakes by cause give you?"
+        options: ["The one fix that helps most", "A new test set", "A higher training score", "The vocabulary"]
+        answer: 0
+        explain: "Usually a few causes explain most mistakes."
+
+project:
+  title: "Support Tickets"
+  summary: "Send each customer message to the right team, show which words decide, and pass unclear ones to a person."
+  pass_mark: 70
+  brief: |
+    ## 🎫 The mission
+
+    A shop receives hundreds of messages a day. Each should go to **billing**, **delivery** or **technical**. Build a
+    model that sends them to the right team and admits when it isn't sure.
+
+    ## The data: `data/tickets.csv` (260 tickets)
+
+    | Column | Meaning |
+    |---|---|
+    | `message` | what the customer wrote |
+    | `team` | **the target**: billing, delivery or technical |
+
+    ## The tasks
+
+    | Task | You create | Points |
+    |---|---|---|
+    | 1 | `X_train, X_test, y_train, y_test` | 10 |
+    | 2 | `vectorizer` and `n_words` | 20 |
+    | 3 | `model` | 30 |
+    | 4 | `top_words` | 20 |
+    | 5 | `route(message)` | 20 |
+
+    **Target score:** at least **90%** correct on new tickets, and at least 7 of 9 messages written in a customer's own
+    words.
+
+    ## Worked example
+
+    `route("I was charged twice, please refund me")` returns `"billing"`. `route("hello there")` returns `"person"`.
+  notebook:
+    data: [tickets.csv]
+    intro: |
+      `X` is a single column of text here, so use single brackets: vectorizers expect a list or Series of texts, not a
+      DataFrame.
+    cells:
+      - code: |
+          import numpy as np
+          import pandas as pd
+          from sklearn.feature_extraction.text import CountVectorizer, TfidfVectorizer
+          from sklearn.linear_model import LogisticRegression
+          from sklearn.model_selection import train_test_split
+          from sklearn.naive_bayes import MultinomialNB
+          from sklearn.pipeline import make_pipeline
+
+          tickets = pd.read_csv("data/tickets.csv")
+          print(tickets["team"].value_counts())
+          tickets.head()
+      - task: split
+        title: "Split the tickets"
+        points: 10
+        prompt: |
+          Create `X_train, X_test, y_train, y_test` from `message` and `team`: 25% for testing, `random_state=0`,
+          stratified by team.
+        starter: |
+          X_train, X_test, y_train, y_test = ..., ..., ..., ...
+        hint: "Pass tickets['message'], tickets['team'] and stratify=tickets['team']."
+        check: |
+          import pandas as pd
+          assert isinstance(X_train, pd.Series), "X_train should be a Series of messages: use single brackets"
+          assert len(X_train) == 195 and len(X_test) == 65, f"expected 195 and 65 tickets, got {len(X_train)} and {len(X_test)}"
+          assert list(tickets.loc[X_train.index, "message"]) == list(X_train), "X should hold the messages"
+          assert list(tickets.loc[y_train.index, "team"]) == list(y_train) and list(X_train.index) == list(y_train.index), "the rows of X and y don't match: check the order of the names"
+          assert max(abs(float((y_train == t).mean()) - float((y_test == t).mean())) for t in ("billing", "delivery", "technical")) < 0.02, "stratify by team"
+        solution: |
+          X_train, X_test, y_train, y_test = train_test_split(
+              tickets["message"], tickets["team"], test_size=0.25, random_state=0, stratify=tickets["team"])
+      - task: words
+        title: "Count the words"
+        points: 20
+        prompt: |
+          Order numbers such as "4821" are useless as words. Fit a `CountVectorizer` called `vectorizer` on the
+          **training** messages so that it keeps only words found in **at least 2** messages. Store the size of its
+          vocabulary in `n_words`.
+        starter: |
+          vectorizer = ...
+          n_words = ...
+          n_words
+        hint: "CountVectorizer(min_df=2).fit(X_train), then len(vectorizer.vocabulary_)."
+        check: |
+          from sklearn.feature_extraction.text import CountVectorizer as _CV
+          _w = set(_CV(min_df=2).fit(list(X_train)).vocabulary_)
+          _g = set(str(w) for w in vectorizer.get_feature_names_out())
+          assert _g == _w, f"expected the {len(_w)} words found in at least 2 training messages, got {len(_g)}: check min_df and that you fit on X_train"
+          assert int(n_words) == len(_w), f"n_words should be {len(_w)}"
+        solution: |
+          vectorizer = CountVectorizer(min_df=2).fit(X_train)
+          n_words = len(vectorizer.vocabulary_)
+          n_words
+      - task: model
+        title: "Train the classifier"
+        points: 30
+        prompt: |
+          Train a pipeline called `model` that takes raw messages and predicts the team. On new tickets it must be right at
+          least **90%** of the time.
+        starter: |
+          model = ...
+        hint: "make_pipeline(TfidfVectorizer(min_df=2), LogisticRegression(C=10)).fit(X_train, y_train)"
+        check: |
+          import numpy as np
+          import pandas as pd
+          def _make(seed, n):
+              r = np.random.default_rng(seed)
+              T = {
+               "billing": (["I was charged twice for", "Please refund", "My invoice is wrong for", "The payment failed for", "Why did the price go up on", "I need a receipt for"],
+                           ["my subscription", "order {k}", "last month", "the annual plan", "my card", "the extra seats"]),
+               "delivery": (["My parcel has not arrived for", "The courier lost", "Tracking shows no update on", "Please change the address of", "The box was damaged for", "When will you ship"],
+                            ["order {k}", "my package", "the shoes", "the gift", "last week's order", "the replacement"]),
+               "technical": (["The app crashes when I open", "I get an error on", "I cannot log in to", "The page is blank after I click", "The password reset link fails for", "The latest update broke"],
+                             ["my account", "the settings screen", "the dashboard", "the export button", "the mobile app", "the search page"]),
+              }
+              END = ["", " please help", " this is urgent", " thanks", " since yesterday", " for the second time", " can someone look at it"]
+              rows = []
+              for t in r.choice(list(T), n):
+                  a, b = T[t]
+                  rows.append((f"{r.choice(a)} {r.choice(b)}{r.choice(END)}".replace("{k}", str(r.integers(1000, 9999))), str(t)))
+              return pd.DataFrame(rows, columns=["message", "team"])
+          _new = _make(731, 400)
+          _a = float((np.asarray(model.predict(list(_new["message"]))) == np.asarray(_new["team"])).mean())
+          assert _a >= 0.90, f"on 400 new tickets {_a:.0%} are right; it must be at least 90%"
+          _own = [("Two payments were taken for my subscription", "billing"), ("Can I get a refund on my annual plan", "billing"),
+                  ("There is a mistake on my invoice", "billing"), ("Where is my parcel, it has not arrived", "delivery"),
+                  ("The courier damaged the box", "delivery"), ("Please ship the replacement to another address", "delivery"),
+                  ("The app crashes on the search page", "technical"), ("I get an error when I log in", "technical"),
+                  ("The dashboard is blank after the update", "technical")]
+          _ok = sum(str(p) == t for p, (_, t) in zip(model.predict([m for m, _ in _own]), _own))
+          assert _ok >= 7, f"only {_ok} of 9 messages in customers' own words went to the right team"
+        solution: |
+          model = make_pipeline(TfidfVectorizer(min_df=2), LogisticRegression(C=10)).fit(X_train, y_train)
+          model.score(X_test, y_test)
+      - task: topwords
+        title: "Which words decide?"
+        points: 20
+        prompt: |
+          Create `top_words`, a dictionary with a list for each team: the **5 words** that push most strongly towards it,
+          the strongest first. Use a model whose weights you can read, such as logistic regression. It may be `model` or
+          another one trained on the same data.
+        starter: |
+          top_words = {}
+          top_words
+        hint: "For each i, team in enumerate(classes_): sort coef_[i] and take the 5 largest; look the words up in get_feature_names_out()."
+        check: |
+          assert sorted(top_words) == ["billing", "delivery", "technical"], "top_words should have the three teams as keys"
+          _typical = {"billing": "charged refund invoice payment price receipt subscription plan annual card seats twice wrong for my month extra up go need failed did why was on".split(),
+                      "delivery": "parcel courier tracking address box ship arrived lost damaged package shoes gift replacement update shows change delivery order last week has not when no of will you".split(),
+                      "technical": "app crashes error log login blank page password reset link latest update broke account settings screen dashboard export button mobile search open click cannot fails get in to after the".split()}
+          _strong = {"billing": {"charged", "refund", "invoice", "payment", "price", "receipt"}, "delivery": {"parcel", "courier", "tracking", "address", "damaged", "ship", "box"},
+                     "technical": {"crashes", "error", "log", "blank", "password", "broke", "app", "page", "open"}}
+          for _t in top_words:
+              _w = [str(x) for x in top_words[_t]]
+              assert len(_w) == 5 and len(set(_w)) == 5, f"list 5 different words for {_t}"
+              assert sum(x in _typical[_t] for x in _w) >= 4, f"these don't look like typical {_t} words: {_w}"
+              assert any(x in _strong[_t] for x in _w), f"a telling word is missing for {_t}: {_w}. Did you take the largest weights?"
+        solution: |
+          words = model[0].get_feature_names_out()
+          weights = model[-1].coef_
+          top_words = {}
+          for i, team in enumerate(model.classes_):
+              strongest = np.argsort(-weights[i])[:5]
+              top_words[str(team)] = [str(words[j]) for j in strongest]
+          top_words
+      - task: route
+        title: "Send it to a team, or to a person"
+        points: 20
+        prompt: |
+          Write `route(message)`. If the highest probability from `model` is at least **0.6**, return the team as a string.
+          Otherwise return `"person"`.
+        starter: |
+          def route(message):
+              ...
+
+          route("I was charged twice, please refund me")
+        hint: "Put the message in a list, take row 0 of predict_proba, and use argmax to find the team in model.classes_."
+        check: |
+          import numpy as np
+          _tests = ["I was charged twice, please refund me", "The courier lost my package", "I get an error on the dashboard",
+                    "hello there", "zzz qqq", "the app and the parcel", "wrong price on order 4410"]
+          _cls = [str(c) for c in np.asarray(model.classes_)]
+          for _m in _tests:
+              _p = np.asarray(model.predict_proba([_m]), dtype=float)[0]
+              _want = _cls[int(_p.argmax())] if _p.max() >= 0.6 else "person"
+              _g = route(_m)
+              assert isinstance(_g, str), f"return a string, got {type(_g).__name__}"
+              assert _g == _want, f"route({_m!r}) should be {_want!r} (highest probability {_p.max():.2f}), got {_g!r}"
+          assert route("hello there") == "person", "a message without known words should go to a person"
+        solution: |
+          def route(message):
+              p = model.predict_proba([message])[0]
+              return str(model.classes_[p.argmax()]) if p.max() >= 0.6 else "person"
+
+          route("I was charged twice, please refund me")

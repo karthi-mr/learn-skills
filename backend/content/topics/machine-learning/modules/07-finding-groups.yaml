@@ -1,0 +1,706 @@
+slug: finding-groups
+title: "Finding Groups"
+subtitle: "Clustering and dimension reduction, for data that has no answers"
+icon: users
+color: "#ec4899"
+description: >
+  So far every example came with its answer. Often there are none: just customers, songs or sensors, and the
+  question "what kinds are there?". This module groups similar rows with k-means and DBSCAN, helps you decide how
+  many groups to use, and squeezes many columns into a few with PCA so you can see the result.
+outcomes:
+  - "Group rows with k-means and describe each group"
+  - "Choose a number of groups with inertia and silhouette scores"
+  - "Use DBSCAN for odd shapes and outliers"
+  - "Reduce many columns to a few with PCA"
+
+sections:
+  - slug: k-means
+    title: "k-means Clustering"
+    summary: "Divide rows into k groups around k centres."
+    minutes: 13
+    content: |
+      ```steps
+      ## Place k centres
+      ## Assign every row to its nearest centre
+      ## Move each centre to the average of its rows
+      ## Repeat the last two steps until nothing changes
+      ```
+
+      ```python-run
+      import numpy as np
+
+      points = np.array([1.0, 2.0, 3.0, 10.0, 11.0, 12.0])
+      centres = np.array([1.0, 3.0])                         # a poor start
+      for step in range(1, 5):
+          nearest = np.abs(points[:, None] - centres).argmin(axis=1)
+          centres = np.array([points[nearest == k].mean() for k in range(2)])
+          print(step, "groups", nearest.tolist(), "centres", centres.round(2).tolist())
+      ```
+
+      After a few rounds it finds the two obvious groups. In scikit-learn:
+
+      ```python-run
+      import pandas as pd
+      from sklearn.cluster import KMeans
+      from sklearn.pipeline import make_pipeline
+      from sklearn.preprocessing import StandardScaler
+
+      shoppers = pd.DataFrame({
+          "visits": [2, 3, 2, 14, 15, 13, 3, 2, 4],
+          "basket": [400, 450, 380, 350, 420, 390, 4100, 4300, 3900],
+      })
+      model = make_pipeline(StandardScaler(), KMeans(n_clusters=3, n_init=10, random_state=0))
+      shoppers["group"] = model.fit_predict(shoppers[["visits", "basket"]])
+      print(shoppers.groupby("group").agg(visits=("visits", "mean"), basket=("basket", "mean"), size=("visits", "size")).round(1))
+      print("new shopper:", model.predict(pd.DataFrame({"visits": [12], "basket": [500]})))
+      ```
+
+      - There's no `y`: `fit` takes only the features.
+      - `n_init=10` tries ten different starts and keeps the best, because a bad start can end in a bad result.
+      - Scaling matters, since k-means measures distance.
+
+      ## Numbers aren't names
+
+      ```warning
+      Group 0 isn't "better" than group 2, and another seed may number the same groups differently. Look at each group's
+      averages and give it a name people understand: "rare big baskets", "frequent small baskets".
+      ```
+
+      ## What k-means assumes
+
+      It expects round groups of similar size, and it puts **every** row in a group, even one that fits nowhere. The DBSCAN
+      lesson covers data where that goes wrong.
+
+      ```check
+      Q: How does k-means decide which group a new shopper belongs to?
+      - By a vote of the 5 nearest shoppers
+      * By the nearest centre
+      - By a decision tree
+      - It can't: it must be trained again
+      > `predict` measures the distance to each centre.
+      ```
+    quiz:
+      - q: "What does the k in k-means stand for?"
+        options: ["The number of groups", "The number of features", "The number of rows", "The number of repeats"]
+        answer: 0
+        explain: "You choose it before training."
+      - q: "Where is a centre placed after each assignment?"
+        options: ["At the average of its rows", "On the farthest row", "At a random row", "At zero"]
+        answer: 0
+        explain: "Hence the word \"means\"."
+      - q: "What does KMeans.fit need?"
+        options: ["Only the features", "Features and a target", "Only a target", "The group names"]
+        answer: 0
+        explain: "Clustering is unsupervised."
+      - q: "Why use n_init=10?"
+        options: ["A bad start can lead to a bad result, so several are tried", "To make 10 groups", "To run 10 rounds", "To use 10 rows"]
+        answer: 0
+        explain: "The best of the ten is kept."
+      - q: "Why scale before k-means?"
+        options: ["It measures distances, which depend on the units", "It accepts only values below 1", "To choose k", "To remove outliers"]
+        answer: 0
+        explain: "Otherwise the column with the largest numbers decides everything."
+      - q: "Group numbers such as 0, 1 and 2 are…"
+        options: ["Arbitrary labels", "Ranked from worst to best", "The group sizes", "Distances"]
+        answer: 0
+        explain: "Another seed may swap them."
+      - q: "How do you describe a group?"
+        options: ["Look at the averages of its rows", "Look at its number", "Look at the first row", "Count the columns"]
+        answer: 0
+        explain: "Then give it a meaningful name."
+      - q: "What does k-means do with an outlier?"
+        options: ["Puts it in the nearest group anyway", "Labels it as noise", "Deletes it", "Raises an error"]
+        answer: 0
+        explain: "And it can pull that group's centre towards it."
+      - q: "k-means works best with groups that are…"
+        options: ["Round and of similar size", "Long and curved", "Nested rings", "Very different in density"]
+        answer: 0
+        explain: "Nearest-centre borders are straight lines."
+      - q: "Points 1, 2, 3 have a centre of 2. A new point, 9, joins the group. The new centre is…"
+        options: ["3.75", "2", "5", "9"]
+        answer: 0
+        explain: "(1 + 2 + 3 + 9) / 4."
+
+  - slug: choosing-k
+    title: "How Many Groups?"
+    summary: "Two measurements, and a question no measurement can answer."
+    minutes: 12
+    content: |
+      With more groups, every row is closer to its centre, so "closer" alone can't decide. With as many groups as rows, the
+      distance is zero and you've learned nothing.
+
+      ## Inertia and the elbow
+
+      **Inertia** is the sum of the squared distances to the nearest centre. It always falls as k grows. Look for the
+      **elbow**, where it stops falling quickly.
+
+      ## The silhouette score
+
+      For each row, compare the average distance to its **own** group with the distance to the **next nearest** group.
+
+      | Score | Meaning |
+      |---|---|
+      | near 1 | well inside its group |
+      | near 0 | on the border |
+      | below 0 | probably in the wrong group |
+
+      ```python-run
+      from sklearn.cluster import KMeans
+      from sklearn.datasets import make_blobs
+      from sklearn.metrics import silhouette_score
+
+      X, _ = make_blobs(300, centers=4, cluster_std=1.1, random_state=8)
+      print(" k   inertia  silhouette")
+      for k in range(2, 8):
+          model = KMeans(k, n_init=10, random_state=0).fit(X)
+          print(f"{k:>2} {model.inertia_:>9.0f} {silhouette_score(X, model.labels_):>11.3f}")
+      ```
+
+      Look for the highest silhouette, and check whether inertia agrees by levelling off from there.
+
+      ```warning
+      Compute the silhouette on the **same scaled data** that k-means used. On the raw columns, the largest unit takes over
+      the distances again.
+      ```
+
+      ## Then ask whether it's useful
+
+      ```tip
+      Numbers can't tell you how many campaigns the marketing team can run. If the silhouette is nearly the same for 4 and 9
+      groups, 4 that people can remember and act on are worth more.
+      ```
+
+      A few checks for any grouping:
+
+      - Is every group large enough to matter?
+      - Can you describe each in one sentence, and would you treat them differently?
+      - Do you find roughly the same groups with another seed or another month of data?
+
+      And there may be no groups at all. k-means divides even a shapeless cloud, without complaint:
+
+      ```python-run
+      import numpy as np
+      from sklearn.cluster import KMeans
+      from sklearn.metrics import silhouette_score
+
+      X = np.random.default_rng(0).uniform(size=(300, 2))          # no groups here
+      for k in (2, 3, 4, 5):
+          labels = KMeans(k, n_init=10, random_state=0).fit_predict(X)
+          print(k, round(silhouette_score(X, labels), 2))
+      ```
+
+      Low scores with no clear peak are the sign.
+
+      ```check
+      Q: Inertia falls from 5,000 (k=3) to 1,200 (k=4) and then to 1,050 (k=5). Where's the elbow?
+      - 3
+      * 4
+      - 5
+      - There isn't one
+      > The big gain is from 3 to 4. After that it hardly improves.
+      ```
+    quiz:
+      - q: "What happens to inertia as k grows?"
+        options: ["It always falls", "It always rises", "It stays the same", "It peaks at the best k"]
+        answer: 0
+        explain: "So the lowest inertia can't be the goal."
+      - q: "What is the \"elbow\"?"
+        options: ["The point where inertia stops falling quickly", "The largest group", "The first centre", "A row on the border"]
+        answer: 0
+        explain: "Extra groups beyond it add little."
+      - q: "A silhouette score near 1 means the row…"
+        options: ["Sits well inside its own group", "Is on a border", "Is in the wrong group", "Is an outlier"]
+        answer: 0
+        explain: "It's much closer to its own group than to any other."
+      - q: "A negative silhouette suggests the row is…"
+        options: ["Probably in the wrong group", "In the centre", "Missing values", "Unscaled"]
+        answer: 0
+        explain: "Another group is closer on average."
+      - q: "Which k does the silhouette method pick?"
+        options: ["The one with the highest score", "The one with the lowest score", "Always 3", "The largest k"]
+        answer: 0
+        explain: "Higher means better separated groups."
+      - q: "The silhouette should be computed on…"
+        options: ["The same scaled data the model used", "The raw columns", "The group numbers", "The target"]
+        answer: 0
+        explain: "Distances must be measured in the same way."
+      - q: "k equal to the number of rows gives an inertia of…"
+        options: ["0", "1", "The number of rows", "Infinity"]
+        answer: 0
+        explain: "Every row is its own centre. It's useless."
+      - q: "k-means on data without real groups will…"
+        options: ["Still return k groups", "Raise an error", "Return one group", "Return noise labels"]
+        answer: 0
+        explain: "You have to judge whether they mean anything."
+      - q: "4 and 9 groups score about the same. What's a good reason to choose 4?"
+        options: ["People can understand and act on four groups", "4 is even", "9 is too slow", "4 has a lower inertia"]
+        answer: 0
+        explain: "Usefulness settles what the score can't."
+      - q: "How can you test whether groups are stable?"
+        options: ["Repeat with another seed or a newer sample", "Raise k", "Remove the scaling", "Rename the groups"]
+        answer: 0
+        explain: "Real groups turn up again."
+
+  - slug: dbscan
+    title: "DBSCAN: Odd Shapes and Outliers"
+    summary: "Groups as crowded areas, with everything else marked as noise."
+    minutes: 12
+    content: |
+      k-means draws straight borders between centres. Give it two interlocking curves and it cuts them in half:
+
+      ```python-run
+      from sklearn.cluster import DBSCAN, KMeans
+      from sklearn.datasets import make_moons
+      from sklearn.metrics import adjusted_rand_score
+
+      X, truth = make_moons(300, noise=0.06, random_state=0)
+      print("k-means:", round(adjusted_rand_score(truth, KMeans(2, n_init=10, random_state=0).fit_predict(X)), 2))
+      print("DBSCAN: ", round(adjusted_rand_score(truth, DBSCAN(eps=0.2, min_samples=5).fit_predict(X)), 2))
+      ```
+
+      The adjusted Rand score compares a grouping with a known truth: 1 is a perfect match and 0 is chance. You can use it
+      only when a truth is known, as here.
+
+      ```definition
+      **DBSCAN** says a group is a crowded area. A row is a **core point** if at least `min_samples` rows, itself included, lie
+      within a distance of `eps`. Core points within reach of each other form a group. Rows that no core point reaches are
+      **noise**, labelled `-1`.
+      ```
+
+      You don't choose the number of groups. It follows from the two settings.
+
+      ## Finding outliers
+
+      ```python-run
+      import numpy as np
+      from sklearn.cluster import DBSCAN
+
+      rng = np.random.default_rng(0)
+      X = np.vstack([rng.normal([0, 0], 0.3, (50, 2)), rng.normal([5, 5], 0.3, (50, 2)), [[2.5, 2.5], [9, 0]]])
+      labels = DBSCAN(eps=0.6, min_samples=5).fit_predict(X)
+      print("groups:", sorted(set(labels.tolist()) - {-1}))
+      print("noise rows:", np.where(labels == -1)[0].tolist())
+      ```
+
+      The two lonely points, rows 100 and 101, don't get forced into a group.
+
+      ## Setting eps
+
+      | eps | Result |
+      |---|---|
+      | too small | nearly everything is noise |
+      | too large | everything becomes one group |
+
+      A practical way to start: for each row, measure the distance to its 5th nearest neighbour and sort these distances.
+      Most are small and then they shoot up. Choose `eps` just before the jump.
+
+      ```python-run
+      import numpy as np
+      from sklearn.cluster import DBSCAN
+      from sklearn.datasets import make_moons
+      from sklearn.neighbors import NearestNeighbors
+
+      X, _ = make_moons(300, noise=0.06, random_state=0)
+      distance = np.sort(NearestNeighbors(n_neighbors=5).fit(X).kneighbors(X)[0][:, -1])
+      print("5th neighbour at 50%, 90%, 99%:", np.quantile(distance, [0.5, 0.9, 0.99]).round(3))
+      for eps in (0.05, 0.2, 1.0):
+          labels = DBSCAN(eps=eps, min_samples=5).fit_predict(X)
+          print(f"eps={eps}: {len(set(labels.tolist()) - {-1})} groups, {(labels == -1).sum()} noise")
+      ```
+
+      | | k-means | DBSCAN |
+      |---|---|---|
+      | You choose | the number of groups | a distance and a minimum count |
+      | Shapes | round | any |
+      | Outliers | forced into a group | marked as noise |
+      | New rows | `predict` | no `predict`: run it again |
+      | Groups of different density | copes fairly well | struggles (`HDBSCAN` is better) |
+
+      ```check
+      Q: DBSCAN returns labels [0, 0, 1, −1, 1]. How many groups did it find?
+      - 3
+      * 2
+      - 5
+      - 1
+      > Groups 0 and 1. The label −1 means noise, not a group.
+      ```
+    quiz:
+      - q: "What does the label −1 mean in DBSCAN?"
+        options: ["Noise: the row belongs to no group", "The first group", "An error", "The largest group"]
+        answer: 0
+        explain: "Lonely rows are left out."
+      - q: "Which setting do you NOT give DBSCAN?"
+        options: ["The number of groups", "eps", "min_samples", "The data"]
+        answer: 0
+        explain: "The number follows from the density."
+      - q: "What is eps?"
+        options: ["The distance within which rows count as neighbours", "The number of groups", "The learning rate", "The share of noise"]
+        answer: 0
+        explain: "It defines what \"close\" means."
+      - q: "eps is far too small. You get…"
+        options: ["Mostly noise", "One large group", "An error", "Perfect groups"]
+        answer: 0
+        explain: "Hardly any row has enough neighbours."
+      - q: "eps is far too large. You get…"
+        options: ["One large group", "Mostly noise", "As many groups as rows", "No labels"]
+        answer: 0
+        explain: "Everything is within reach of everything."
+      - q: "Which data suits DBSCAN better than k-means?"
+        options: ["Two interlocking curves", "Three round, equal groups", "A single column of categories", "Data with a target"]
+        answer: 0
+        explain: "It follows crowded areas of any shape."
+      - q: "What is a core point?"
+        options: ["A row with at least min_samples rows within eps", "The average of a group", "The first row", "An outlier"]
+        answer: 0
+        explain: "Groups grow from core points."
+      - q: "How does DBSCAN handle new rows?"
+        options: ["It has no predict, so you run it again", "With predict", "By the nearest centre", "It ignores them"]
+        answer: 0
+        explain: "k-means is handier for that."
+      - q: "The adjusted Rand score needs…"
+        options: ["A known, true grouping to compare with", "A regression target", "Scaled labels", "At least 10 groups"]
+        answer: 0
+        explain: "1 is a perfect match and about 0 is chance."
+      - q: "Should features be scaled for DBSCAN?"
+        options: ["Yes, eps is a distance", "No, never", "Only the first column", "Only if there's noise"]
+        answer: 0
+        explain: "One eps must fit every direction."
+
+  - slug: pca
+    title: "PCA: Fewer Columns"
+    summary: "Squeezing many columns into a few, for pictures and for speed."
+    minutes: 13
+    content: |
+      Thirty columns can't be drawn. But columns often move together: a large tumour has a large radius, area and
+      perimeter. **Principal component analysis** (PCA) replaces them by a few new columns that keep as much of the variation
+      as possible.
+
+      ```python-run
+      import numpy as np
+      from sklearn.datasets import load_breast_cancer
+      from sklearn.decomposition import PCA
+      from sklearn.preprocessing import StandardScaler
+
+      X, y = load_breast_cancer(return_X_y=True)
+      X_scaled = StandardScaler().fit_transform(X)
+      pca = PCA(n_components=5).fit(X_scaled)
+      print("kept by each:", pca.explained_variance_ratio_.round(2))
+      print("together:    ", pca.explained_variance_ratio_.cumsum().round(2))
+      ```
+
+      The first new column alone keeps over 40% of the variation in all 30. Each component is a weighted mix of the original
+      columns. The first points in the direction where the data varies most, the second is at right angles to it, and so on.
+      The mathematics is in **Maths for AI & DSA**, under eigenvectors.
+
+      ## Draw it
+
+      ```python-run
+      import matplotlib.pyplot as plt
+      from sklearn.datasets import load_breast_cancer
+      from sklearn.decomposition import PCA
+      from sklearn.linear_model import LogisticRegression
+      from sklearn.model_selection import cross_val_score
+      from sklearn.pipeline import make_pipeline
+      from sklearn.preprocessing import StandardScaler
+
+      X, y = load_breast_cancer(return_X_y=True)
+      flat = make_pipeline(StandardScaler(), PCA(2)).fit_transform(X)
+      print("from", X.shape, "to", flat.shape)
+      for name, value in [("malignant", 0), ("benign", 1)]:
+          print(name, "average position", flat[y == value].mean(axis=0).round(1))
+      fig, ax = plt.subplots()
+      ax.scatter(flat[:, 0], flat[:, 1], c=y, s=10)
+      ax.set_xlabel("component 1"); ax.set_ylabel("component 2")
+
+      two = make_pipeline(StandardScaler(), PCA(2), LogisticRegression())
+      print("accuracy with 2 columns instead of 30:", cross_val_score(two, X, y).mean().round(3))
+      ```
+
+      ```tip
+      Paste that code into the [Python notebook](/playground) to see the scatter plot. The two kinds of tumour form two clouds
+      that barely overlap, although PCA was never told which was which.
+      ```
+
+      ## How many components?
+
+      Give a share instead of a number, and PCA keeps as many as it needs:
+
+      ```python-run
+      from sklearn.datasets import load_digits
+      from sklearn.decomposition import PCA
+
+      X, _ = load_digits(return_X_y=True)
+      for share in (0.5, 0.8, 0.95):
+          print(f"{share:.0%} of the variation: {PCA(n_components=share).fit(X).n_components_} of {X.shape[1]} columns")
+      ```
+
+      ## When to use it
+
+      | Good reason | Poor reason |
+      |---|---|
+      | draw or explore data with many columns | "it always improves the model" |
+      | many columns that repeat each other | you need to explain each feature |
+      | speed up k-NN or k-means | a tree model, which doesn't need it |
+
+      ```warning
+      Scale first, or the column with the largest numbers becomes the first component by itself. And remember what you give
+      up: "component 1" has no plain meaning for a customer.
+      ```
+
+      ```check
+      Q: The ratios are 0.6, 0.25, 0.1 and 0.05. How many components keep at least 90%?
+      - 1
+      - 2
+      * 3
+      - 4
+      > 0.6 + 0.25 = 0.85 isn't enough. Adding 0.1 gives 0.95.
+      ```
+    quiz:
+      - q: "What does PCA produce?"
+        options: ["New columns that are mixes of the old ones", "A selection of the original columns", "Groups of rows", "A target column"]
+        answer: 0
+        explain: "Each component is a weighted sum."
+      - q: "The first component points…"
+        options: ["Where the data varies most", "At the target", "Along the first column", "Towards the outliers only"]
+        answer: 0
+        explain: "Later components keep less and less."
+      - q: "What does explained_variance_ratio_ tell you?"
+        options: ["The share of the variation each component keeps", "The accuracy of the model", "The number of rows", "The error of the scaler"]
+        answer: 0
+        explain: "Add them up to see what you keep in total."
+      - q: "PCA(n_components=0.95) keeps…"
+        options: ["Enough components for 95% of the variation", "95 components", "95% of the rows", "0.95 of a component"]
+        answer: 0
+        explain: "The number is worked out for you."
+      - q: "Why scale before PCA?"
+        options: ["Otherwise the column with the largest numbers dominates", "PCA needs values from 0 to 1", "To remove blanks", "To make it supervised"]
+        answer: 0
+        explain: "Variation depends on the unit."
+      - q: "Does PCA use the target?"
+        options: ["No", "Yes, always", "Only for classification", "Only with 2 components"]
+        answer: 0
+        explain: "It's unsupervised."
+      - q: "What's a drawback of PCA?"
+        options: ["The new columns are hard to explain", "It adds columns", "It works only on images", "It needs labels"]
+        answer: 0
+        explain: "A mix of 30 measurements has no simple name."
+      - q: "When does PCA compress best?"
+        options: ["When many columns move together", "When all columns are unrelated", "When there's one column", "When there are few rows"]
+        answer: 0
+        explain: "Repeated information needs storing only once."
+      - q: "The ratios are 0.5, 0.3, 0.1 and 0.1. Two components keep…"
+        options: ["80%", "50%", "30%", "100%"]
+        answer: 0
+        explain: "0.5 + 0.3."
+      - q: "A common use of PCA with 2 components is…"
+        options: ["Drawing data that has many columns", "Filling blanks", "Encoding text", "Choosing a threshold"]
+        answer: 0
+        explain: "A screen has two dimensions."
+
+project:
+  title: "Customer Groups"
+  summary: "Find the natural groups among a shop's customers, describe each one, and place new shoppers in a group."
+  pass_mark: 70
+  brief: |
+    ## 🛒 The mission
+
+    A shop sends the same offer to everybody and wants to do better. Nobody has labelled the customers. Find out how many
+    kinds there are, describe them, and write a function that says which kind a new shopper is.
+
+    ## The data: `data/shoppers.csv` (320 shoppers)
+
+    | Column | Meaning |
+    |---|---|
+    | `visits_per_month` | how often they come |
+    | `avg_basket` | average spend per visit, in rupees |
+    | `online_share` | percentage of orders placed online |
+
+    ## The tasks
+
+    | Task | You create | Points |
+    |---|---|---|
+    | 1 | `X_scaled` | 15 |
+    | 2 | `scores` and `best_k` | 25 |
+    | 3 | `model` | 20 |
+    | 4 | `profile` | 20 |
+    | 5 | `segment_name(...)` | 20 |
+
+    **Target score:** on new shoppers your groups must agree with the real ones at an adjusted Rand score of at least
+    **0.90**.
+
+    ## The names marketing uses
+
+    | Name | Who |
+    |---|---|
+    | `"occasional"` | few visits, small baskets |
+    | `"regular"` | many visits, small baskets |
+    | `"stock-up"` | few visits, large baskets |
+    | `"online"` | orders mostly online |
+
+    ## Worked example
+
+    `segment_name(13, 400, 12)` returns `"regular"`.
+  notebook:
+    data: [shoppers.csv]
+    intro: |
+      There's no target here, so there's no train/test split either. The hidden checks use new shoppers from the same
+      shop.
+    cells:
+      - code: |
+          import numpy as np
+          import pandas as pd
+          from sklearn.cluster import KMeans
+          from sklearn.metrics import silhouette_score
+          from sklearn.pipeline import make_pipeline
+          from sklearn.preprocessing import StandardScaler
+
+          shoppers = pd.read_csv("data/shoppers.csv")
+          shoppers.describe().round(1)
+      - task: scale
+        title: "Put the columns on one scale"
+        points: 15
+        prompt: |
+          Create `X_scaled`: the three columns with mean 0 and standard deviation 1.
+        starter: |
+          X_scaled = ...
+          X_scaled[:3]
+        hint: "StandardScaler().fit_transform(shoppers)"
+        check: |
+          import numpy as np
+          _x = np.asarray(X_scaled, dtype=float)
+          assert _x.shape == (320, 3), f"X_scaled should have 320 rows and 3 columns, got {_x.shape}"
+          assert np.abs(_x.mean(axis=0)).max() < 1e-6 and np.abs(_x.std(axis=0) - 1).max() < 0.01, "each column should have mean 0 and standard deviation 1"
+          assert abs(float(np.corrcoef(_x[:, 0], np.asarray(shoppers["visits_per_month"], dtype=float))[0, 1]) - 1) < 1e-6, "keep the rows and columns in their original order"
+        solution: |
+          X_scaled = StandardScaler().fit_transform(shoppers)
+          X_scaled[:3]
+      - task: choose
+        title: "How many groups?"
+        points: 25
+        prompt: |
+          For each k from 2 to 8, fit `KMeans(k, n_init=10, random_state=0)` on `X_scaled`. Build a dictionary `scores` with
+          the silhouette score of each k. Store the k with the highest score in `best_k`.
+        starter: |
+          scores = {}
+          best_k = ...
+          scores, best_k
+        hint: "silhouette_score(X_scaled, labels), then max(scores, key=scores.get)."
+        check: |
+          import numpy as np
+          assert sorted(int(k) for k in scores) == [2, 3, 4, 5, 6, 7, 8], "scores should have the keys 2 to 8"
+          from sklearn.cluster import KMeans as _KM
+          from sklearn.metrics import silhouette_score as _sil
+          _x = np.asarray(X_scaled, dtype=float)
+          for _k in (3, 4):
+              _w = float(_sil(_x, _KM(_k, n_init=10, random_state=0).fit_predict(_x)))
+              assert abs(float(scores[_k]) - _w) < 0.01, f"scores[{_k}] should be about {_w:.3f}, measured on X_scaled"
+          assert int(best_k) == max(scores, key=lambda k: float(scores[k])), "best_k should be the k with the highest score"
+        solution: |
+          scores = {}
+          for k in range(2, 9):
+              labels = KMeans(k, n_init=10, random_state=0).fit_predict(X_scaled)
+              scores[k] = float(silhouette_score(X_scaled, labels))
+          best_k = max(scores, key=scores.get)
+          scores, best_k
+      - task: model
+        title: "Group the shoppers"
+        points: 20
+        prompt: |
+          Build a pipeline `model` that scales **and** clusters into `best_k` groups. Fit it on the raw `shoppers` table, so
+          that `model.predict` accepts raw rows.
+        starter: |
+          model = ...
+        hint: "make_pipeline(StandardScaler(), KMeans(best_k, n_init=10, random_state=0)).fit(shoppers)"
+        check: |
+          import numpy as np
+          import pandas as pd
+          from sklearn.metrics import adjusted_rand_score as _ari
+          def _make(seed, n):
+              r = np.random.default_rng(seed)
+              g = r.integers(0, 4, n)
+              c = np.array([[2, 450, 10], [14, 380, 15], [3, 4200, 20], [11, 2600, 85]])[g]
+              s = np.array([[.8, 110, 5], [2, 90, 6], [1, 450, 7], [1.8, 350, 6]])[g]
+              v = r.normal(c, s)
+              return pd.DataFrame({"visits_per_month": v[:, 0].clip(0.2).round(1), "avg_basket": v[:, 1].clip(50).round(0).astype(int),
+                                   "online_share": v[:, 2].clip(0, 100).round(0).astype(int), "_true": g})
+          _new = _make(909, 600)
+          _g = np.asarray(model.predict(_new[["visits_per_month", "avg_basket", "online_share"]]))
+          _a = float(_ari(_new["_true"], _g))
+          assert _a >= 0.90, f"on 600 new shoppers the agreement with the real groups is {_a:.2f}; it must be at least 0.90. Is the scaler in the pipeline?"
+        solution: |
+          model = make_pipeline(StandardScaler(), KMeans(best_k, n_init=10, random_state=0)).fit(shoppers)
+      - task: profile
+        title: "Describe each group"
+        points: 20
+        prompt: |
+          Create `profile`, a DataFrame with one row per group (the group number as the index). It has the **mean** of each
+          of the three columns, rounded to 1 decimal, and a column `size` with the number of shoppers. Don't add columns to
+          `shoppers`.
+        starter: |
+          profile = ...
+          profile
+        hint: "Group by the labels: shoppers.groupby(model.predict(shoppers)).mean().round(1). Then add the size."
+        check: |
+          import numpy as np
+          import pandas as pd
+          assert list(shoppers.columns) == ["visits_per_month", "avg_basket", "online_share"], "leave the shoppers table as it was"
+          assert isinstance(profile, pd.DataFrame), "profile should be a DataFrame"
+          assert set(profile.columns) == {"visits_per_month", "avg_basket", "online_share", "size"}, f"profile should have the three columns and size, got {list(profile.columns)}"
+          _l = np.asarray(model.predict(shoppers))
+          _w = shoppers.groupby(_l).mean().round(1)
+          assert sorted(int(i) for i in profile.index) == sorted(int(i) for i in _w.index), "use the group numbers as the index"
+          for _i in _w.index:
+              assert int(profile.loc[_i, "size"]) == int((_l == _i).sum()), f"the size of group {_i} is wrong"
+              for _c in _w.columns:
+                  assert abs(float(profile.loc[_i, _c]) - float(_w.loc[_i, _c])) < 0.06, f"the mean of {_c} in group {_i} should be {_w.loc[_i, _c]}"
+        solution: |
+          groups = shoppers.groupby(model.predict(shoppers))
+          profile = groups.mean().round(1)
+          profile["size"] = groups.size()
+          profile
+      - task: name
+        title: "Name a new shopper"
+        points: 20
+        prompt: |
+          Write `segment_name(visits_per_month, avg_basket, online_share)`. Use `model` to find the group and return one of
+          the four names from the brief. Work out which group number has which name from `profile`, **in code**, so that it
+          still works if the numbers change.
+        starter: |
+          def segment_name(visits_per_month, avg_basket, online_share):
+              ...
+
+          segment_name(13, 400, 12)
+        hint: "The 'online' group has the highest online_share. Of the others, 'stock-up' has the largest basket. Of the last two, 'regular' has more visits."
+        check: |
+          import numpy as np
+          def _make(seed, n):
+              r = np.random.default_rng(seed)
+              g = r.integers(0, 4, n)
+              c = np.array([[2, 450, 10], [14, 380, 15], [3, 4200, 20], [11, 2600, 85]])[g]
+              s = np.array([[.8, 110, 5], [2, 90, 6], [1, 450, 7], [1.8, 350, 6]])[g]
+              v = r.normal(c, s)
+              return pd.DataFrame({"visits_per_month": v[:, 0].clip(0.2).round(1), "avg_basket": v[:, 1].clip(50).round(0).astype(int),
+                                   "online_share": v[:, 2].clip(0, 100).round(0).astype(int), "_true": g})
+          _names = ["occasional", "regular", "stock-up", "online"]
+          assert segment_name(13, 400, 12) == "regular", f"segment_name(13, 400, 12) should be 'regular', got {segment_name(13, 400, 12)!r}"
+          _new = _make(321, 60)
+          _ok = 0
+          for _r in _new.itertuples(index=False):
+              _g = segment_name(float(_r[0]), float(_r[1]), float(_r[2]))
+              assert _g in _names, f"return one of {_names}, got {_g!r}"
+              _ok += _g == _names[int(_r[3])]
+          assert _ok >= 55, f"only {_ok} of 60 new shoppers got the right name"
+        solution: |
+          names = {}
+          left = profile.copy()
+          for name, column in [("online", "online_share"), ("stock-up", "avg_basket"), ("regular", "visits_per_month")]:
+              group = left[column].idxmax()
+              names[group] = name
+              left = left.drop(index=group)
+          names[left.index[0]] = "occasional"
+
+          def segment_name(visits_per_month, avg_basket, online_share):
+              row = pd.DataFrame([[visits_per_month, avg_basket, online_share]], columns=shoppers.columns)
+              return names[model.predict(row)[0]]
+
+          segment_name(13, 400, 12)

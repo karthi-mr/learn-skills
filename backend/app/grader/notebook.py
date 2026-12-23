@@ -177,14 +177,18 @@ def _separate(tmp: Path, cells: list[dict[str, Any]], env: dict[str, str]) -> tu
     return results, stopped == unit_rpc.TIMEOUT, tail if stopped == unit_rpc.EXITED else ""
 
 
-def execute(cells: list[dict[str, Any]], sample_data: bool = False, isolation: str = "separate") -> dict[str, Any]:
+def execute(cells: list[dict[str, Any]], sample_data: bool = False, isolation: str = "separate",
+            files: dict[str, str] | None = None) -> dict[str, Any]:
     """Run cells [{id, code, check?}] in order in one sandboxed process (their checks in a process of their own
     unless `isolation` is "in-process"). Returns {cells: [...], timed_out, ms}.
-    With sample_data, the Playground's CSVs are available as data/*.csv."""
+    With sample_data, the Playground's CSVs are available as data/*.csv; `files` are a project's own (name → text)."""
     tmp = _new_tmp("nb_")
     try:
         if sample_data:
             copy_tree(SAMPLE_DATA, tmp / "data")
+        for name, text in (files or {}).items():
+            (tmp / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp / name).write_text(text, encoding="utf-8")
         env = _sandbox_env(tmp)
         env["MPLBACKEND"] = "Agg"
         if MPL_CACHE.is_dir():            # in Docker: a private copy of the prebuilt cache (no slow font scan)
@@ -242,13 +246,14 @@ def _program(notebook: dict[str, Any], answers: dict[str, str], upto: str | None
 
 def run_upto(notebook: dict[str, Any], answers: dict[str, str], upto: str | None) -> dict[str, Any]:
     """Interactive run (practice): every code cell up to `upto`, with task checks so the learner sees feedback."""
-    return execute(_program(notebook, answers, upto, with_checks=True), isolation=notebook.get("isolation", "separate"))
+    return execute(_program(notebook, answers, upto, with_checks=True), isolation=notebook.get("isolation", "separate"),
+                   files=notebook.get("files"))
 
 
 def grade_notebook(project, answers: dict[str, str]) -> dict[str, Any]:
     """Run the whole notebook and score it like a project: each task's points if its check passes."""
     run = execute(_program(project.notebook, answers, None, with_checks=True),
-                  isolation=project.notebook.get("isolation", "separate"))
+                  isolation=project.notebook.get("isolation", "separate"), files=project.notebook.get("files"))
     by_id = {r["id"]: r for r in run["cells"]}
     results, score = [], 0
     for c in project.criteria:

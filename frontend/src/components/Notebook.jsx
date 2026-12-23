@@ -13,6 +13,7 @@ import { plainCell, setupFrom } from '../lib/notebookTrace'
 const Visualizer = lazy(() => import('./widgets/Visualizer'))
 
 const storeKey = (t, m) => `skillforge.notebook.${t}.${m}`
+const NO_FILES = []
 const load = (k) => { try { return JSON.parse(localStorage.getItem(k) || 'null') } catch { return null } }
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)) } catch { /* private mode */ } }
 
@@ -155,7 +156,7 @@ export default function Notebook({ data, topic, module, onSubmitted }) {
             {viz?.id === c.id && (
               <Suspense fallback={<div className="viz-loading muted"><Loader2 size={16} className="spin" /> Loading…</div>}>
                 <Visualizer key={viz.n} code={plainCell(answers[c.id] ?? '')} mainName={`task ${taskNo}`} onClose={() => setViz(null)}
-                  setup={setupFrom(earlierCode(c.id))} />
+                  setup={setupFrom(earlierCode(c.id))} files={data.notebook.files || NO_FILES} />
               </Suspense>
             )}
             <Output out={out} running={isRunning} />

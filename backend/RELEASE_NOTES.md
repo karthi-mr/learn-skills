@@ -8,6 +8,15 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.172 — 23 Dec 2026
+- New course: **Machine Learning** with scikit-learn. 10 modules, 44 lessons, 440 quiz questions, 99 runnable
+  examples and a graded project in every module: rents, house prices, loans, messy sign-ups, customer churn, fraud,
+  customer groups, support tickets, a prediction package and a delivery-times capstone.
+- Models are graded on **new data the learner never sees**, so memorised or constant answers don't pass.
+- The course joins the **AI / ML engineer** path between NumPy & pandas and AI & LLM Engineering. A new certificate for
+  that path now needs it too; certificates already earned stay.
+- Notebook projects can read their own data files (`data/…csv`), also in **Visualize**.
+
 ## 1.0.171 — 23 Dec 2026
 - Security audit: skips one Pillow advisory (CVE-2026-137940) that has no fix yet and is in a feature the app doesn't
   use. Every other advisory still fails the audit. Nothing changes in the app itself.

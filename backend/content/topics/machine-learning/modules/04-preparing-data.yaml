@@ -1,0 +1,834 @@
+slug: preparing-data
+title: "Preparing Data"
+subtitle: "Blanks, text columns and different scales, handled in one pipeline that can't leak"
+icon: filter
+color: "#f59e0b"
+description: >
+  Real tables have gaps, words and columns on wildly different scales, and most models accept none of that. This
+  module covers each repair, then joins them into a single pipeline that is trained once and used everywhere. It
+  ends with data leakage, the mistake that makes a model look excellent right up to the day it's used.
+outcomes:
+  - "Fill missing values and record that they were missing"
+  - "Turn categories into numbers without inventing an order"
+  - "Scale features for the models that need it"
+  - "Combine every step with ColumnTransformer and Pipeline"
+  - "Find and prevent data leakage"
+
+sections:
+  - slug: missing-values
+    title: "Missing Values"
+    summary: "Why values go missing, and how to fill them without fooling the model."
+    minutes: 12
+    content: |
+      Most scikit-learn models refuse to train on blanks:
+
+      ```python-run
+      import numpy as np
+      import pandas as pd
+      from sklearn.linear_model import LinearRegression
+
+      X = pd.DataFrame({"age": [25, np.nan, 40, 31], "visits": [2, 5, 1, np.nan]})
+      try:
+          LinearRegression().fit(X, [1, 2, 3, 4])
+      except ValueError as e:
+          print(str(e).splitlines()[0])
+
+      print(X.isna().mean())            # the share of blanks in each column
+      ```
+
+      ## First ask why
+
+      | Reason | Example | What to do |
+      |---|---|---|
+      | Lost by accident | a sensor dropped a reading | fill it in |
+      | Means something | "end date" blank because the person still works there | keep the fact as its own feature |
+      | Column mostly empty | 95% blank | usually drop the column |
+
+      Dropping every row with a blank is tempting. But you can't drop a customer who's waiting for an answer, so the model
+      must cope with blanks anyway.
+
+      ## Fill with SimpleImputer
+
+      ```python-run
+      import numpy as np
+      import pandas as pd
+      from sklearn.impute import SimpleImputer
+
+      train = pd.DataFrame({"age": [20, 30, np.nan, 40, 90], "city": ["Pune", "Delhi", "Pune", np.nan, "Pune"]})
+      new   = pd.DataFrame({"age": [np.nan], "city": pd.Series([np.nan], dtype="str")})
+
+      numbers = SimpleImputer(strategy="median").fit(train[["age"]])
+      words = SimpleImputer(strategy="most_frequent").fit(train[["city"]])
+      print("learned:", numbers.statistics_, words.statistics_)
+      print("new row:", numbers.transform(new[["age"]]), words.transform(new[["city"]]))
+      ```
+
+      `fit` learns the filling value from the **training** data. `transform` uses it on any data, including one new row whose
+      own average couldn't be worked out.
+
+      | Strategy | For | Note |
+      |---|---|---|
+      | `median` | numbers | not pulled about by extreme values |
+      | `mean` | numbers without extremes | one huge value shifts it |
+      | `most_frequent` | categories | makes the biggest group bigger |
+      | `constant` | categories | an honest `"unknown"` group |
+
+      ## Remember what was missing
+
+      ```python-run
+      import numpy as np
+      from sklearn.impute import SimpleImputer
+
+      X = np.array([[50.0], [np.nan], [70.0], [np.nan]])
+      print(SimpleImputer(strategy="median", add_indicator=True).fit_transform(X))
+      ```
+
+      The second column is 1 where the value was blank. A customer who refuses to state their income may differ from one who
+      does, and now the model can learn that.
+
+      ```check
+      Q: Which data should the median be computed from?
+      - All the data, for a better estimate
+      * The training data only
+      - The test data
+      - Each new row
+      > The test set must stay unseen, and that includes its median.
+      ```
+    quiz:
+      - q: "What do most scikit-learn models do with blanks?"
+        options: ["Raise an error", "Treat them as zero", "Skip those rows", "Fill them with the mean"]
+        answer: 0
+        explain: "You have to deal with them first."
+      - q: "Which strategy suits a number column with a few extreme values?"
+        options: ["median", "mean", "most_frequent", "Dropping the column"]
+        answer: 0
+        explain: "Extreme values barely move the median."
+      - q: "What does SimpleImputer learn during fit?"
+        options: ["The value to fill in", "The rows to delete", "The target", "The best model"]
+        answer: 0
+        explain: "It's stored in statistics_."
+      - q: "Why can't you simply drop rows with blanks?"
+        options: ["New cases with blanks still need a prediction", "Dropping rows is an error in pandas", "Blanks always mean fraud", "It makes the data too large"]
+        answer: 0
+        explain: "And you may lose a lot of data as well."
+      - q: "What does add_indicator=True add?"
+        options: ["A column showing which values were missing", "The mean of the column", "A warning message", "A new target"]
+        answer: 0
+        explain: "The fact that a value is missing can carry information."
+      - q: "A column is 95% blank. What's usually sensible?"
+        options: ["Drop the column", "Drop every row with a blank", "Fill it with random numbers", "Use it as the target"]
+        answer: 0
+        explain: "Almost everything in it would be invented."
+      - q: "`end_date` is blank for people who still work there. The blank…"
+        options: ["Means something and should be kept as a feature", "Is a mistake to delete", "Should be filled with the median date", "Makes the row useless"]
+        answer: 0
+        explain: "\"Still employed\" is real information."
+      - q: "The training median is 30. A new row has a blank age. It's filled with…"
+        options: ["30", "The new row's own median", "0", "The latest age seen"]
+        answer: 0
+        explain: "transform uses what was learned in fit."
+      - q: "What does df.isna().mean() show?"
+        options: ["The share of blanks in each column", "The mean of each column", "The number of rows", "The rows without blanks"]
+        answer: 0
+        explain: "The average of True/False values is a share."
+      - q: "Which strategy keeps \"we don't know\" as its own category?"
+        options: ["constant, with a value such as \"unknown\"", "most_frequent", "median", "mean"]
+        answer: 0
+        explain: "The model can then treat it separately."
+
+  - slug: encoding-categories
+    title: "Encoding Categories"
+    summary: "Turning words into numbers without inventing an order."
+    minutes: 12
+    content: |
+      A model multiplies and compares numbers, so `"Pune"` means nothing to it. Numbering the cities is the wrong fix:
+
+      | City | Number |
+      |---|---|
+      | Chennai | 0 |
+      | Delhi | 1 |
+      | Pune | 2 |
+
+      It claims that Pune is twice Delhi and that Delhi lies between the other two. **One-hot encoding** makes one yes/no
+      column per category instead:
+
+      ```python-run
+      import pandas as pd
+      from sklearn.preprocessing import OneHotEncoder
+
+      train = pd.DataFrame({"city": ["Pune", "Delhi", "Pune", "Chennai"]})
+      encoder = OneHotEncoder(handle_unknown="ignore", sparse_output=False).set_output(transform="pandas")
+      print(encoder.fit_transform(train))
+
+      new = pd.DataFrame({"city": ["Delhi", "Kolkata"]})
+      print(encoder.transform(new))
+      ```
+
+      Kolkata wasn't in the training data. With `handle_unknown="ignore"` its row is all zeros. Without that setting,
+      prediction stops with an error on the first customer from a new city.
+
+      ```warning
+      `pd.get_dummies` looks similar but remembers nothing. On new data with other cities it makes other columns, and the
+      model no longer matches. Use it for exploring and `OneHotEncoder` for models.
+      ```
+
+      ## When the order is real
+
+      Sizes and ratings do have an order. Say what it is:
+
+      ```python-run
+      import pandas as pd
+      from sklearn.preprocessing import OrdinalEncoder
+
+      df = pd.DataFrame({"size": ["medium", "small", "large", "small"]})
+      encoder = OrdinalEncoder(categories=[["small", "medium", "large"]])
+      print(encoder.fit_transform(df).ravel())
+      ```
+
+      Leave out `categories` and the order is alphabetical: large, medium, small.
+
+      ## Columns with hundreds of categories
+
+      One-hot encoding a pin code could add thousands of columns, most of them nearly empty. Options:
+
+      - group rare values: `OneHotEncoder(min_frequency=20)` puts them in one "infrequent" column;
+      - replace the category by something meaningful, such as the city's population;
+      - `TargetEncoder`, which replaces each category with the average target seen for it, using safeguards against leakage.
+
+      ```spot-bug
+      from sklearn.preprocessing import OneHotEncoder
+      encoder = OneHotEncoder(sparse_output=False)
+      X_train_enc = encoder.fit_transform(X_train[["city"]])
+      X_test_enc = encoder.fit_transform(X_test[["city"]])
+      --- bug 4
+      --- explain
+      The test data must only be **transformed**. Calling `fit_transform` learns the categories again, so column 0 may be a
+      different city in training and in testing.
+      ```
+
+      ```check
+      Q: Which column suits an ordinal encoding?
+      - City
+      - Colour
+      * Education level: school, degree, master's
+      - Payment method
+      > Its values have a natural order. The others don't.
+      ```
+    quiz:
+      - q: "What's wrong with numbering cities 0, 1, 2?"
+        options: ["It invents an order and distances that don't exist", "Numbers take more memory", "Models accept only text", "Cities can't be sorted"]
+        answer: 0
+        explain: "A linear model would treat city 2 as twice city 1."
+      - q: "One-hot encoding a column with 4 categories gives…"
+        options: ["4 yes/no columns", "1 column", "2 columns", "16 columns"]
+        answer: 0
+        explain: "One for each category."
+      - q: "handle_unknown=\"ignore\" encodes a new category as…"
+        options: ["All zeros", "An error", "A new column", "The first category"]
+        answer: 0
+        explain: "The prediction then relies on the other features."
+      - q: "Why prefer OneHotEncoder to pd.get_dummies in a model?"
+        options: ["It remembers the training categories", "It's shorter to type", "It works on numbers only", "It keeps the text"]
+        answer: 0
+        explain: "New data then gets exactly the same columns."
+      - q: "Which column has a real order?"
+        options: ["T-shirt size", "Country", "Blood group", "Brand"]
+        answer: 0
+        explain: "Small, medium and large can be ranked."
+      - q: "OrdinalEncoder without `categories` uses which order?"
+        options: ["Alphabetical", "Order of appearance", "Most frequent first", "Random"]
+        answer: 0
+        explain: "So \"large\" would come before \"small\"."
+      - q: "What do you call on the test data?"
+        options: ["transform", "fit", "fit_transform", "get_dummies"]
+        answer: 0
+        explain: "The categories were learned from the training data."
+      - q: "A pin code column has 9,000 values. One-hot encoding would…"
+        options: ["Add thousands of nearly empty columns", "Fail with an error", "Work better than for cities", "Give one column"]
+        answer: 0
+        explain: "Group rare values or use a more meaningful feature."
+      - q: "What does min_frequency=20 do in OneHotEncoder?"
+        options: ["Puts categories seen fewer than 20 times into one shared column", "Keeps 20 categories", "Drops 20 rows", "Trains 20 times"]
+        answer: 0
+        explain: "It keeps the number of columns under control."
+      - q: "A row from training has city = \"Delhi\". How many of its city columns equal 1?"
+        options: ["Exactly one", "None", "All of them", "Two"]
+        answer: 0
+        explain: "That's where \"one-hot\" gets its name."
+
+  - slug: scaling
+    title: "Scaling Features"
+    summary: "Putting columns on an equal footing, and knowing when it isn't needed."
+    minutes: 11
+    content: |
+      Income runs to 200,000 and age to 70. To a model that measures distance or charges for coefficients, income looks
+      thousands of times more important.
+
+      | Scaler | Result | Use when |
+      |---|---|---|
+      | `StandardScaler` | mean 0, standard deviation 1 | the usual choice |
+      | `MinMaxScaler` | between 0 and 1 | a fixed range is needed |
+      | `RobustScaler` | centred on the median, scaled by the middle half | there are extreme values |
+
+      ```python-run
+      import numpy as np
+      from sklearn.preprocessing import MinMaxScaler, RobustScaler, StandardScaler
+
+      income = np.array([[20], [30], [40], [50], [1000]])       # one extreme value
+      for scaler in (StandardScaler(), MinMaxScaler(), RobustScaler()):
+          print(f"{type(scaler).__name__:<15}", scaler.fit_transform(income).ravel().round(2).tolist())
+      ```
+
+      The extreme value squashes the other four together in the first two. `RobustScaler` keeps them apart.
+
+      ## Which models need it?
+
+      | Needs scaling | Doesn't |
+      |---|---|
+      | k-nearest neighbours, k-means, PCA | decision trees |
+      | Ridge, Lasso, logistic regression | random forests |
+      | support vector machines, neural networks | gradient-boosted trees |
+
+      Trees only ask "is income above 45,000?". Stretching the column moves the cut and changes nothing else.
+
+      ## Skewed columns
+
+      Prices and incomes often have many small values and a few huge ones. A logarithm evens them out:
+
+      ```python-run
+      import numpy as np
+
+      amounts = np.array([100, 200, 400, 1_000, 5_000, 100_000])
+      print(np.log1p(amounts).round(1).tolist())          # log(1 + x), which also accepts 0
+      ```
+
+      For the target, `TransformedTargetRegressor` trains on the logarithm and converts predictions back for you.
+
+      ```predict-output
+      import numpy as np
+      from sklearn.preprocessing import StandardScaler
+
+      scaler = StandardScaler().fit(np.array([[10.0], [20.0], [30.0]]))
+      print(scaler.mean_[0])
+      print(scaler.transform([[20.0]])[0][0])
+      print(scaler.transform([[40.0]])[0][0] > 2)
+      --- output
+      20.0
+      0.0
+      True
+      --- explain
+      The mean is 20, so 20 becomes 0. The standard deviation is about 8.16, so 40 becomes 20 / 8.16 ≈ 2.45. New values may
+      fall outside the training range, and that's fine.
+      ```
+
+      ```check
+      Q: You scale the features of a random forest. What changes?
+      - Accuracy improves a lot
+      * Practically nothing
+      - It can no longer train
+      - The trees become linear
+      > Trees compare one feature with a cut-off, so units don't matter.
+      ```
+    quiz:
+      - q: "StandardScaler produces columns with…"
+        options: ["Mean 0 and standard deviation 1", "Values from 0 to 1", "Whole numbers", "Median 1"]
+        answer: 0
+        explain: "Measured on the training data."
+      - q: "Which model does NOT need scaled features?"
+        options: ["A random forest", "k-nearest neighbours", "Ridge", "k-means"]
+        answer: 0
+        explain: "Trees split one feature at a time."
+      - q: "Which scaler copes best with extreme values?"
+        options: ["RobustScaler", "MinMaxScaler", "StandardScaler", "None of them"]
+        answer: 0
+        explain: "It uses the median and the middle half of the data."
+      - q: "Why does k-NN need scaling?"
+        options: ["Its distances would be ruled by the largest unit", "It requires values below 1", "It multiplies the features", "It can't store large numbers"]
+        answer: 0
+        explain: "Equal scales give every feature a say."
+      - q: "The scaler was fitted on ages 20 to 60. What does MinMaxScaler give for age 80?"
+        options: ["1.5", "1.0", "An error", "0.8"]
+        answer: 0
+        explain: "(80 − 20) / (60 − 20) = 1.5."
+      - q: "Where should fit be called on a scaler?"
+        options: ["On the training data", "On the test data", "On all the data", "On the predictions"]
+        answer: 0
+        explain: "Learning from test data is a leak."
+      - q: "What helps with a column that has a few huge values?"
+        options: ["Taking its logarithm", "Multiplying it by 100", "One-hot encoding it", "Sorting it"]
+        answer: 0
+        explain: "The logarithm pulls the large values in."
+      - q: "Why log1p rather than log?"
+        options: ["It accepts zero", "It's always larger", "It returns whole numbers", "It scales to 0 and 1"]
+        answer: 0
+        explain: "log(0) is minus infinity, and log1p(0) is 0."
+      - q: "The mean is 50 and the standard deviation 10. StandardScaler turns 70 into…"
+        options: ["2", "20", "0.7", "1.4"]
+        answer: 0
+        explain: "(70 − 50) / 10."
+      - q: "What does TransformedTargetRegressor do?"
+        options: ["Trains on a transformed target and converts predictions back", "Scales the features", "Chooses the best model", "Fills blanks in the target"]
+        answer: 0
+        explain: "You get answers in the original unit."
+
+  - slug: pipelines
+    title: "Pipelines and ColumnTransformer"
+    summary: "One object that prepares the data and predicts, from raw row to answer."
+    minutes: 14
+    content: |
+      Numbers need a median and a scaler. Categories need a filler and an encoder. `ColumnTransformer` sends each group of
+      columns through its own steps, and a `Pipeline` puts the model at the end.
+
+      ```python-run
+      import numpy as np
+      import pandas as pd
+      from sklearn.compose import ColumnTransformer
+      from sklearn.impute import SimpleImputer
+      from sklearn.linear_model import LogisticRegression
+      from sklearn.pipeline import Pipeline, make_pipeline
+      from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
+      df = pd.DataFrame({
+          "age":    [22, 35, np.nan, 51, 46, 28, 39, 60],
+          "income": [30, 52, 41, np.nan, 88, 35, 60, 95],
+          "city":   ["Pune", "Delhi", "Pune", "Delhi", np.nan, "Chennai", "Delhi", "Pune"],
+          "bought": [0, 1, 0, 1, 1, 0, 1, 1],
+      })
+      numeric, categorical = ["age", "income"], ["city"]
+
+      prepare = ColumnTransformer([
+          ("num", make_pipeline(SimpleImputer(strategy="median"), StandardScaler()), numeric),
+          ("cat", make_pipeline(SimpleImputer(strategy="constant", fill_value="unknown"),
+                                OneHotEncoder(handle_unknown="ignore")), categorical),
+      ])
+      model = Pipeline([("prepare", prepare), ("classify", LogisticRegression())])
+      model.fit(df[numeric + categorical], df["bought"])
+
+      new = pd.DataFrame({"age": [np.nan], "income": [70], "city": ["Kolkata"]})     # a blank and a new city
+      print(model.predict(new), model.predict_proba(new).round(2))
+      print(model["prepare"].get_feature_names_out().tolist())
+      ```
+
+      The new row goes in raw. Every repair learned in training is applied inside `predict`.
+
+      ```steps
+      ## fit
+      Each step runs `fit_transform` on the training data and passes the result on. The last step, the model, is fitted.
+      ## predict
+      Each step runs `transform` only, with what it learned before. The model predicts.
+      ```
+
+      ## Why it's worth it
+
+      | Without a pipeline | With a pipeline |
+      |---|---|
+      | repeat every step by hand for new data | one `predict` call |
+      | easy to call `fit` on test data by mistake | impossible |
+      | several objects to save | one file |
+      | tuning covers only the model | tuning can cover the preparation too |
+
+      ## Looking inside
+
+      `make_pipeline` names the steps for you, in lower case. `Pipeline` lets you choose the names. Reach a step with
+      `named_steps` or by position:
+
+      ```python-run
+      from sklearn.linear_model import Ridge
+      from sklearn.pipeline import make_pipeline
+      from sklearn.preprocessing import StandardScaler
+
+      model = make_pipeline(StandardScaler(), Ridge(alpha=2)).fit([[1], [2], [3]], [2, 4, 6])
+      print(list(model.named_steps))
+      print(model.named_steps["ridge"].coef_, model[0].mean_)
+      model.set_params(ridge__alpha=5)            # step name, two underscores, setting
+      print(model[-1].alpha)
+      ```
+
+      ```tip
+      Columns you don't list in a `ColumnTransformer` are **dropped**. Set `remainder="passthrough"` to keep them.
+      `make_column_selector(dtype_include="number")` can pick columns by type.
+      ```
+
+      ```fill-blank
+      prepare = ColumnTransformer([
+          ("num", StandardScaler(), ["age", "income"]),
+          ("cat", ___(handle_unknown="ignore"), ["city"]),
+      ], remainder="___")
+      --- answers
+      OneHotEncoder
+      passthrough
+      --- explain
+      Categories go to the encoder. `remainder="passthrough"` keeps the columns that aren't listed.
+      ```
+
+      ```check
+      Q: When you call `model.predict(X_new)` on a pipeline, the scaler inside…
+      - Is fitted again on X_new
+      * Uses the mean and spread learned in training
+      - Is skipped
+      - Raises an error
+      > During prediction, steps are only applied, never fitted.
+      ```
+    quiz:
+      - q: "What does ColumnTransformer do?"
+        options: ["Applies different steps to different columns", "Renames columns", "Joins two tables", "Chooses the best features"]
+        answer: 0
+        explain: "Numbers and categories need different treatment."
+      - q: "By default, a column not listed in ColumnTransformer is…"
+        options: ["Dropped", "Kept unchanged", "Scaled", "An error"]
+        answer: 0
+        explain: "Use remainder=\"passthrough\" to keep it."
+      - q: "During predict, each preparation step runs…"
+        options: ["transform only", "fit_transform", "fit only", "Nothing"]
+        answer: 0
+        explain: "It reuses what it learned in training."
+      - q: "What is `ridge__alpha`?"
+        options: ["The alpha setting of the step named ridge", "A private variable", "A typing mistake", "The name of a column"]
+        answer: 0
+        explain: "Two underscores separate the step from its setting."
+      - q: "What is the main safety benefit of a pipeline?"
+        options: ["Test data can't be used to fit the preparation by accident", "It encrypts the data", "It makes every model accurate", "It checks the target for errors"]
+        answer: 0
+        explain: "That closes the most common leak."
+      - q: "How do you predict for a raw new row?"
+        options: ["Pass it to pipeline.predict", "Scale it by hand first", "Fit the pipeline on it", "Convert it to text"]
+        answer: 0
+        explain: "The pipeline prepares it."
+      - q: "make_pipeline(StandardScaler(), Ridge()) names its steps…"
+        options: ["standardscaler and ridge", "step1 and step2", "scaler and model", "They have no names"]
+        answer: 0
+        explain: "The class name in lower case."
+      - q: "How many objects do you save to reuse a full pipeline?"
+        options: ["One", "One per column", "Two", "One per step"]
+        answer: 0
+        explain: "Preparation and model travel together."
+      - q: "In which order should these come?"
+        options: ["Impute, then scale, then the model", "Scale, then the model, then impute", "The model, then impute, then scale", "Any order"]
+        answer: 0
+        explain: "Fill the blanks before the later steps see them."
+      - q: "What must the last step of a predicting pipeline be?"
+        options: ["A model", "A scaler", "An encoder", "A DataFrame"]
+        answer: 0
+        explain: "predict is passed to the last step."
+
+  - slug: data-leakage
+    title: "Data Leakage"
+    summary: "When information slips in from the future or from the test set."
+    minutes: 13
+    content: |
+      ```definition
+      **Data leakage** is when training uses information that won't be available when the model is really used. Scores look
+      wonderful in testing and collapse in practice.
+      ```
+
+      ## Leak 1: a feature from the future
+
+      The most damaging kind, and no tool can catch it for you. Ask of every column: *when was this value written?*
+
+      | Predicting | Leaky feature | Why |
+      |---|---|---|
+      | Will the loan default? | number of reminder letters | sent after payments were missed |
+      | Will the patient be admitted? | ward number | assigned on admission |
+      | Will the customer leave? | closing balance | recorded when they left |
+
+      ## Leak 2: preparing before splitting
+
+      Here the target is pure noise, so no honest model can beat 50%:
+
+      ```python-run
+      import numpy as np
+      from sklearn.feature_selection import SelectKBest
+      from sklearn.linear_model import LogisticRegression
+      from sklearn.model_selection import cross_val_score
+      from sklearn.pipeline import make_pipeline
+
+      rng = np.random.default_rng(0)
+      X = rng.normal(size=(100, 5000))
+      y = rng.integers(0, 2, 100)                         # coin tosses: nothing to learn
+
+      X_best = SelectKBest(k=20).fit_transform(X, y)      # WRONG: chooses features using every row
+      print("leaky :", cross_val_score(LogisticRegression(), X_best, y).mean().round(2))
+
+      honest = make_pipeline(SelectKBest(k=20), LogisticRegression())
+      print("honest:", cross_val_score(honest, X, y).mean().round(2))
+      ```
+
+      Choosing the 20 "best" of 5,000 random columns using all the rows builds the test answers into the features. Inside
+      the pipeline, the choice is made from the training part only.
+
+      ## Leak 3: the same thing on both sides
+
+      - **Duplicates.** The same row in training and testing is a remembered answer. Remove duplicates before splitting.
+      - **Groups.** Ten scans of one patient must stay together. Use `GroupShuffleSplit` or `GroupKFold`.
+      - **Time.** Shuffling dates lets the model learn from next week to predict last week. Train on the past and test on the
+        future, for example with `TimeSeriesSplit`.
+
+      ```python-run
+      import numpy as np
+      from sklearn.model_selection import GroupKFold, TimeSeriesSplit
+
+      patients = np.array(["A", "A", "B", "B", "C", "C"])
+      X = np.arange(6).reshape(-1, 1)
+      for train, test in GroupKFold(3).split(X, groups=patients):
+          print("train", patients[train], "test", patients[test])
+      for train, test in TimeSeriesSplit(3, test_size=1).split(X):
+          print("train days", train, "test day", test)
+      ```
+
+      ## Warning signs
+
+      ```tip
+      Be suspicious when a score is far better than expected, when one feature does nearly all the work, or when real results
+      are much worse than the test results. "Too good to be true" usually is.
+      ```
+
+      ```check
+      Q: You fill blanks with the median of the **whole** dataset, then split. This is…
+      - Correct, since it uses more data
+      * A leak: the test rows influenced the filling value
+      - Fine, because medians are safe
+      - Only wrong for categories
+      > Often a small effect, but a real one. Split first, or use a pipeline.
+      ```
+    quiz:
+      - q: "What is data leakage?"
+        options: ["Training with information you won't have in real use", "Losing rows while loading a file", "A model using too much memory", "Publishing data by mistake"]
+        answer: 0
+        explain: "It makes test scores misleading."
+      - q: "Predicting loan default, which feature leaks?"
+        options: ["Number of overdue reminders sent", "Income when applying", "Loan size", "Age when applying"]
+        answer: 0
+        explain: "Reminders are sent only after payments are missed."
+      - q: "What comes first?"
+        options: ["Splitting the data", "Scaling", "Choosing features", "Filling blanks"]
+        answer: 0
+        explain: "Everything that learns from data must see only the training part."
+      - q: "How does a pipeline prevent leaks in cross-validation?"
+        options: ["The preparation is fitted again on each training part", "It removes the target", "It shuffles the columns", "It uses all rows for scaling"]
+        answer: 0
+        explain: "The held-out part never affects the preparation."
+      - q: "Several scans of one patient should be split…"
+        options: ["So that each patient is on one side only", "At random", "Half on each side", "By file size"]
+        answer: 0
+        explain: "Otherwise the model can recognise the patient."
+      - q: "For sales by date, the test set should be…"
+        options: ["The latest period", "A random sample of days", "The earliest period", "Weekends only"]
+        answer: 0
+        explain: "Real use always predicts forward in time."
+      - q: "A model scores 99.9% on a hard problem. What should you do first?"
+        options: ["Look for a leak", "Ship it", "Add more features", "Increase the threshold"]
+        answer: 0
+        explain: "Surprisingly good results deserve suspicion."
+      - q: "The same row appears in both training and test data. The effect is…"
+        options: ["The test score is too high", "The test score is too low", "Training fails", "Nothing"]
+        answer: 0
+        explain: "The model has already seen that answer."
+      - q: "Can scikit-learn detect a feature that comes from the future?"
+        options: ["No, you need to know when each value was recorded", "Yes, always", "Only in a pipeline", "Only for dates"]
+        answer: 0
+        explain: "This takes knowledge of how the data was collected."
+      - q: "Which split suits data ordered in time?"
+        options: ["TimeSeriesSplit", "A shuffled train_test_split", "GroupKFold on the target", "No split at all"]
+        answer: 0
+        explain: "It always trains on the past and tests on what follows."
+
+project:
+  title: "Messy Sign-ups"
+  summary: "Predict which gym members will renew, with one pipeline that copes with blanks and with cities it has never seen."
+  pass_mark: 70
+  brief: |
+    ## 🏋️ The mission
+
+    A gym wants to know which members will renew. The sign-up form lets people skip questions, so the table is full of
+    gaps, and the gym is about to open in new cities. Build **one pipeline** that takes a raw row and returns a
+    probability, whatever is missing.
+
+    ## The data: `data/members.csv` (500 members)
+
+    | Column | Type | Blanks? |
+    |---|---|---|
+    | `age`, `visits_per_week` | number | yes |
+    | `monthly_fee` | number | no |
+    | `city` | category | yes |
+    | `plan` | category: basic, plus, family | no |
+    | `renewed` | **the target**: 1 = renewed | no |
+
+    ## The tasks
+
+    | Task | You create | Points |
+    |---|---|---|
+    | 1 | `missing` | 10 |
+    | 2 | `X_train, X_test, y_train, y_test`, `numeric`, `categorical` | 15 |
+    | 3 | `prepare`, a ColumnTransformer | 25 |
+    | 4 | `model`, the whole pipeline | 25 |
+    | 5 | `renewal_chance(member)` | 25 |
+
+    **Target score:** a ROC AUC of at least **0.85** on members the model has never seen, some of them from new cities.
+
+    ## Worked example
+
+    `renewal_chance({"visits_per_week": 4, "plan": "family"})` must work although three answers are missing. It returns a
+    whole percentage such as `95`.
+  notebook:
+    data: [members.csv]
+    intro: |
+      Everything that learns from data belongs **inside** the pipeline. Fit it on the training part only.
+    cells:
+      - code: |
+          import numpy as np
+          import pandas as pd
+          from sklearn.compose import ColumnTransformer
+          from sklearn.impute import SimpleImputer
+          from sklearn.linear_model import LogisticRegression
+          from sklearn.metrics import roc_auc_score
+          from sklearn.model_selection import train_test_split
+          from sklearn.pipeline import Pipeline, make_pipeline
+          from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
+          members = pd.read_csv("data/members.csv")
+          members.head(8)
+      - task: missing
+        title: "Measure the gaps"
+        points: 10
+        prompt: |
+          Create `missing`: a Series with the **percentage** of blanks in each column that has any, rounded to 1 decimal
+          and sorted from most to least.
+        starter: |
+          missing = ...
+          missing
+        hint: "members.isna().mean() * 100 gives percentages. Then keep those above 0, round, and sort."
+        check: |
+          import pandas as pd
+          assert isinstance(missing, pd.Series), "missing should be a pandas Series"
+          _m = (members.isna().mean() * 100).round(1)
+          _m = _m[_m > 0].sort_values(ascending=False)
+          assert set(missing.index) == set(_m.index), f"missing should cover exactly these columns: {sorted(_m.index)}"
+          assert all(abs(float(missing[c]) - float(_m[c])) < 0.06 for c in _m.index), "use percentages (0 to 100), rounded to 1 decimal"
+          assert list(missing) == sorted(missing, reverse=True), "sort from most to least"
+        solution: |
+          missing = (members.isna().mean() * 100).round(1)
+          missing = missing[missing > 0].sort_values(ascending=False)
+          missing
+      - task: split
+        title: "Split, and sort the columns by type"
+        points: 15
+        prompt: |
+          Split into `X_train, X_test, y_train, y_test`: 25% for testing, `random_state=0`, stratified by the target.
+          Then list the feature names in `numeric` and `categorical`.
+        starter: |
+          X_train, X_test, y_train, y_test = ..., ..., ..., ...
+          numeric = ...
+          categorical = ...
+        hint: "There are three numeric columns and two categorical ones. The target belongs in neither list."
+        check: |
+          import pandas as pd
+          assert isinstance(X_train, pd.DataFrame) and "renewed" not in X_train.columns, "X_train should be a DataFrame without the target"
+          assert len(X_train) == 375 and len(X_test) == 125, f"expected 375 and 125 rows, got {len(X_train)} and {len(X_test)}"
+          assert list(X_train.index) == list(y_train.index), "the rows of X and y don't match: check the order of the names"
+          assert abs(float(y_train.mean()) - float(y_test.mean())) < 0.006, "stratify by the target"
+          assert set(numeric) == {"age", "monthly_fee", "visits_per_week"}, f"numeric should list the three number columns, got {numeric}"
+          assert set(categorical) == {"city", "plan"}, f"categorical should list the two text columns, got {categorical}"
+          assert int(X_train.isna().sum().sum()) > 0, "leave the blanks in place: the pipeline will fill them"
+        solution: |
+          X_train, X_test, y_train, y_test = train_test_split(
+              members.drop(columns="renewed"), members["renewed"], test_size=0.25, random_state=0, stratify=members["renewed"])
+          numeric = ["age", "monthly_fee", "visits_per_week"]
+          categorical = ["city", "plan"]
+      - task: prepare
+        title: "Prepare both kinds of column"
+        points: 25
+        prompt: |
+          Build a `ColumnTransformer` called `prepare` and **fit it on `X_train`**:
+
+          - numbers: fill blanks with the median, then scale with `StandardScaler`;
+          - categories: fill blanks, then one-hot encode. A city that wasn't in training must not cause an error.
+        starter: |
+          prepare = ...
+        hint: "Use make_pipeline(SimpleImputer(...), ...) for each group, OneHotEncoder(handle_unknown='ignore'), and finish with .fit(X_train)."
+        check: |
+          import numpy as np
+          import pandas as pd
+          def _out(frame):
+              o = prepare.transform(frame)
+              o = o.toarray() if hasattr(o, "toarray") else o
+              return np.asarray(o, dtype=float)
+          _tr = _out(X_train)
+          assert _tr.shape[0] == 375 and _tr.shape[1] >= 9, f"expected at least 9 columns (3 numbers plus the encoded cities and plans), got {_tr.shape}"
+          assert not np.isnan(_tr).any() and not np.isnan(_out(X_test)).any(), "there are still blanks after preparing"
+          _means, _stds = _tr.mean(axis=0), _tr.std(axis=0)
+          assert int(((np.abs(_means) < 1e-6) & (np.abs(_stds - 1) < 1e-6)).sum()) >= 3, "the three number columns should be scaled to mean 0 and spread 1, learned from X_train"
+          _new = pd.DataFrame([{"age": np.nan, "monthly_fee": 799.0, "visits_per_week": np.nan, "city": "Kolkata", "plan": "plus"}])[list(X_train.columns)]
+          assert not np.isnan(_out(_new)).any(), "a member with blanks and a new city should come out without blanks"
+        solution: |
+          prepare = ColumnTransformer([
+              ("num", make_pipeline(SimpleImputer(strategy="median"), StandardScaler()), numeric),
+              ("cat", make_pipeline(SimpleImputer(strategy="constant", fill_value="unknown"),
+                                    OneHotEncoder(handle_unknown="ignore", sparse_output=False)), categorical),
+          ])
+          prepare.fit(X_train)
+      - task: model
+        title: "The whole pipeline"
+        points: 25
+        prompt: |
+          Join `prepare` and a classifier into one pipeline called `model` and fit it on the raw `X_train`. On unseen
+          members, including some from new cities, its ROC AUC must be at least **0.85**.
+        starter: |
+          model = ...
+        hint: "make_pipeline(prepare, LogisticRegression()).fit(X_train, y_train)"
+        check: |
+          import numpy as np
+          import pandas as pd
+          from sklearn.metrics import roc_auc_score as _auc
+          def _make(seed, n):
+              r = np.random.default_rng(seed)
+              d = pd.DataFrame({"age": r.integers(18, 66, n).astype(float), "monthly_fee": r.choice([499.0, 799.0, 1299.0], n),
+                                "visits_per_week": r.gamma(3, 0.9, n).round(1),
+                                "city": r.choice(["Pune", "Delhi", "Mumbai", "Chennai"], n, p=[.35, .3, .2, .15]),
+                                "plan": r.choice(["basic", "plus", "family"], n, p=[.5, .3, .2])})
+              z = -1.6 + 1.0 * (d.visits_per_week - 1.3) - 0.0012 * (d.monthly_fee - 800) + d.plan.map({"basic": -0.9, "plus": 0.4, "family": 2.0}) + d.city.map({"Pune": 0.8, "Delhi": -0.6, "Mumbai": 0.2, "Chennai": -0.4})
+              d["_true"] = 1 / (1 + np.exp(-1.6 * z))
+              d["renewed"] = (r.uniform(size=n) < d["_true"]).astype(int)
+              for c, p in (("age", .12), ("visits_per_week", .1), ("city", .08)):
+                  d.loc[r.uniform(size=n) < p, c] = np.nan
+              return d
+          _new = _make(303, 2000)
+          _new.loc[_new.index[:100], "city"] = "Kolkata"
+          _p = np.asarray(model.predict_proba(_new[list(X_train.columns)]), dtype=float)[:, 1]
+          _a = float(_auc(_new["renewed"], _p))
+          assert _a >= 0.85, f"on 2,000 new members the ROC AUC is {_a:.3f}; it must be at least 0.85"
+        solution: |
+          model = make_pipeline(prepare, LogisticRegression()).fit(X_train, y_train)
+          roc_auc_score(y_test, model.predict_proba(X_test)[:, 1])
+      - task: chance
+        title: "Answer for one member"
+        points: 25
+        prompt: |
+          Write `renewal_chance(member)`. `member` is a dictionary that may leave out **any** of the five features. Return
+          the probability of renewing as a whole percentage (`int`, 0 to 100).
+        starter: |
+          def renewal_chance(member):
+              ...
+
+          renewal_chance({"visits_per_week": 4, "plan": "family"})
+        hint: "pd.DataFrame([member]).reindex(columns=X_train.columns) adds the missing columns as blanks."
+        check: |
+          import numpy as np
+          import pandas as pd
+          for _m in [{"visits_per_week": 4, "plan": "family"}, {"age": 30, "monthly_fee": 1299, "visits_per_week": 0.4, "city": "Delhi", "plan": "basic"},
+                     {"city": "Jaipur", "plan": "plus", "age": 44}]:
+              _g = renewal_chance(dict(_m))
+              assert isinstance(_g, int), f"return a whole number (int), got {type(_g).__name__}"
+              _row = pd.DataFrame([_m]).reindex(columns=list(X_train.columns))
+              for _c in ("age", "monthly_fee", "visits_per_week"):
+                  _row[_c] = _row[_c].astype(float)
+              for _c in ("city", "plan"):
+                  _row[_c] = _row[_c].astype(object)
+              _p = float(np.asarray(model.predict_proba(_row))[0][1]) * 100
+              assert abs(_g - _p) <= 1, f"renewal_chance({_m}) should be about {_p:.0f}, got {_g}"
+          assert renewal_chance({"visits_per_week": 5, "plan": "family"}) > renewal_chance({"visits_per_week": 0.3, "plan": "basic"}), "a frequent visitor on a family plan should have the higher chance"
+        solution: |
+          def renewal_chance(member):
+              row = pd.DataFrame([member]).reindex(columns=X_train.columns)
+              return int(round(float(model.predict_proba(row)[0][1]) * 100))
+
+          renewal_chance({"visits_per_week": 4, "plan": "family"})

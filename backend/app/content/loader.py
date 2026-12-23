@@ -218,6 +218,7 @@ def _module(raw: dict[str, Any],sections: list[Section], test: ModuleTest | None
 def _notebook(nb: dict[str, Any], path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Normalise notebook cells and derive the rubric (one criterion per task cell).
 
+    data: [homes.csv]           # files in the topic's data/ folder; the cells read them as data/homes.csv
     cells:
       - markdown: "text"
       - code: "setup code (runnable, read-only)"
@@ -252,7 +253,13 @@ def _notebook(nb: dict[str, Any], path: Path) -> tuple[dict[str, Any], list[dict
     isolation = str(nb.get("isolation", "separate"))
     if isolation not in ("separate", "in-process"):
         raise ContentError(f"{path.name}: notebook isolation must be 'separate' or 'in-process'")
-    return {"intro": str(nb.get("intro", "")), "cells": cells, "isolation": isolation}, criteria
+    files = {}
+    for name in nb.get("data") or []:
+        source = path.parent.parent / "data" / str(name)
+        if not re.fullmatch(r"[\w-]+\.csv", str(name)) or not source.is_file():
+            raise ContentError(f"{path.name}: notebook data file {name!r} isn't in the topic's data folder")
+        files[f"data/{name}"] = source.read_text(encoding="utf-8")
+    return {"intro": str(nb.get("intro", "")), "cells": cells, "isolation": isolation, "files": files}, criteria
 
 
 CHECK_RE = re.compile(r"^(?:@(\d{3,4})\s+)?(.+?)\s+::\s+(.+)$")

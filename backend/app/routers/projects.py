@@ -156,7 +156,8 @@ def _public_notebook(notebook: dict[str, Any], subs: list[ProjectSubmission]) ->
             cells.append(c)
     latest = subs[0].results.get("answers", {}) if subs else {}
     solutions = {c["id"]: c["solution"] for c in notebook["cells"] if c["type"] == "task" and c["solution"]} if subs else {}
-    return {"intro": notebook["intro"], "cells": cells, "answers": latest, "solutions": solutions}
+    files = [{"name": name, "content": text} for name, text in notebook.get("files", {}).items()]     # for Visualize
+    return {"intro": notebook["intro"], "cells": cells, "answers": latest, "solutions": solutions, "files": files}
 
 
 def _public_web(web: dict[str, Any], subs: list[ProjectSubmission]) -> dict[str, Any]:

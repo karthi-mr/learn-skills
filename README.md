@@ -1444,11 +1444,15 @@ reference solutions appear after the first submission. Endpoints: `POST …/proj
 limited) and `…/project/notebook/submit`. `tests/test_notebooks.py` checks every notebook: all reference solutions
 pass and untouched starter code scores 0.
 
+A project can bring its own CSVs: put them in the topic's `data/` folder and list them under `data:`. The cells read them
+as `data/<name>.csv`.
+
 ```yaml
 project:
   title: "Notebook: …"
   pass_mark: 70
   notebook:
+    data: [homes.csv]           # optional: files from backend/content/topics/<topic>/data/
     cells:
       - markdown: "### Setup"
       - code: |
@@ -1612,6 +1616,28 @@ HTTP checks, playgrounds and **Run / Open app** work the same way as for FastAPI
 | 7 | Offers & Negotiation | 15-question scenario test |
 
 Reference solutions live in `backend/reference_solutions/interview-prep/`. It's priced in the standard tier.
+
+## 🤖 The Machine Learning course
+
+10 modules · 44 sections · 440 quiz questions · 10 graded projects · 99 runnable examples (scikit-learn 1.10)
+
+| # | Module | Sections cover | Project |
+|---|---|---|---|
+| 1 | Your First Model | what ML is, features & targets, fit & predict, train/test split | Flat Rents (notebook) |
+| 2 | Regression | straight lines, MAE/RMSE/R², curves, overfitting, Ridge & Lasso | House Prices (notebook) |
+| 3 | Classification | logistic regression, k-NN, confusion matrix, precision & recall, thresholds | Loan Defaults (notebook) |
+| 4 | Preparing Data | missing values, encoding, scaling, pipelines, leakage | Messy Sign-ups (notebook) |
+| 5 | Trees & Ensembles | decision trees, random forests, boosting, feature importance | Customer Churn (notebook) |
+| 6 | Testing & Tuning Models | cross-validation, grid & random search, learning curves, imbalanced data, comparing models | Fraud Detection (notebook) |
+| 7 | Finding Groups | k-means, choosing k, DBSCAN, PCA | Customer Groups (notebook) |
+| 8 | Working with Text | bag of words, TF-IDF, Naive Bayes, reading mistakes | Support Tickets (notebook) |
+| 9 | From Notebook to Production | saving models, checking inputs, explaining predictions, drift | Prediction Package (files) |
+| 10 | Capstone | framing, planning, choosing a model, reporting | Delivery Times (files) |
+
+The datasets are made up and live in `backend/content/topics/machine-learning/data/`. Hidden checks draw **new rows from
+the same rules with another seed** and require a score on them, so any model that's good enough passes and memorised or
+constant answers don't. Reference solutions of modules 9 and 10 are in `backend/reference_solutions/machine-learning/`;
+those of the notebooks are in the course files.
 
 ## 🟥 The Redis course
 

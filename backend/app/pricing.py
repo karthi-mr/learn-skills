@@ -50,6 +50,7 @@ COURSE_TIER = {
     "numpy-pandas": "short", "matplotlib-seaborn": "short", "networking-security": "short", "spreadsheets": "short",
     "python": "standard", "javascript": "standard", "html-css": "standard", "linux": "standard",
     "git-cicd": "standard", "fastapi": "standard", "flask": "standard", "interview-prep": "standard", "redis": "standard", "math-ai-dsa": "standard",
+    "machine-learning": "standard",
     "dsa": "large", "react": "large", "system-design": "large", "typescript": "large",
 }
 METHOD_LABEL = {"paid": "Paid", "xp": "Unlocked with XP", "coupon": "Free with a coupon", "admin": "Given by an admin",

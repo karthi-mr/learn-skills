@@ -1,0 +1,836 @@
+slug: testing-tuning
+title: "Testing and Tuning Models"
+subtitle: "Scores you can trust, settings found by search, and honest comparisons"
+icon: gauge
+color: "#a855f7"
+description: >
+  One split gives one number, and that number depends partly on luck. Cross-validation gives a steadier score,
+  grid and random search use it to choose settings, and learning curves say whether more data would help. The
+  module then takes on rare events such as fraud and ends with how to tell a real improvement from noise.
+outcomes:
+  - "Score a model with cross-validation and report its spread"
+  - "Search for good settings with GridSearchCV and RandomizedSearchCV"
+  - "Read a learning curve to decide between more data and a better model"
+  - "Handle rare classes with the right metric, weights and thresholds"
+  - "Compare two models fairly"
+
+sections:
+  - slug: cross-validation
+    title: "Cross-validation"
+    summary: "Test on every row once, and see how much the score moves."
+    minutes: 13
+    content: |
+      Split the same data with different random seeds and the score changes, though the model is the same:
+
+      ```python-run
+      from sklearn.datasets import load_breast_cancer
+      from sklearn.linear_model import LogisticRegression
+      from sklearn.model_selection import train_test_split
+      from sklearn.pipeline import make_pipeline
+      from sklearn.preprocessing import StandardScaler
+
+      X, y = load_breast_cancer(return_X_y=True)
+      model = make_pipeline(StandardScaler(), LogisticRegression())
+      for seed in range(5):
+          X_tr, X_te, y_tr, y_te = train_test_split(X, y, test_size=0.1, random_state=seed)
+          print(seed, round(model.fit(X_tr, y_tr).score(X_te, y_te), 3))
+      ```
+
+      Which one would you report? **Cross-validation** uses them all.
+
+      ```steps
+      ## Cut the data into 5 parts, called folds
+      ## Train on 4 of them and test on the fifth
+      ## Repeat until every fold has been the test once
+      ## Report the average of the 5 scores, and their spread
+      ```
+
+      ```python-run
+      from sklearn.datasets import load_breast_cancer
+      from sklearn.linear_model import LogisticRegression
+      from sklearn.model_selection import cross_val_score
+      from sklearn.pipeline import make_pipeline
+      from sklearn.preprocessing import StandardScaler
+
+      X, y = load_breast_cancer(return_X_y=True)
+      model = make_pipeline(StandardScaler(), LogisticRegression())
+      scores = cross_val_score(model, X, y, cv=5)
+      print(scores.round(3))
+      print(f"{scores.mean():.3f} ± {scores.std():.3f}")
+      ```
+
+      Pass the **whole pipeline**, so the scaler is fitted again inside each round and nothing leaks.
+
+      ## Choosing a metric
+
+      `scoring` accepts a name: `"accuracy"`, `"roc_auc"`, `"f1"`, `"average_precision"`, `"r2"`,
+      `"neg_mean_absolute_error"`, `"neg_root_mean_squared_error"`.
+
+      ```warning
+      Error metrics are **negative** here because scikit-learn always treats higher as better. −3.2 means an MAE of 3.2. Put a
+      minus sign in front before showing it to anyone.
+      ```
+
+      ## Choosing the folds
+
+      | Data | Use |
+      |---|---|
+      | classification | `StratifiedKFold` (the default when `cv` is a number) |
+      | regression | `KFold(5, shuffle=True, random_state=0)` |
+      | several rows per person | `GroupKFold` |
+      | ordered in time | `TimeSeriesSplit` |
+
+      ```tip
+      For regression, `cv=5` cuts the rows in their existing order. If the file is sorted by price, each fold is a different
+      price range and the scores are terrible. Pass a shuffled `KFold`.
+      ```
+
+      Cross-validation gives a score, not a model. When you're satisfied, call `fit` once on all the training data.
+
+      ```check
+      Q: With 5-fold cross-validation, how many models are trained?
+      - 1
+      * 5
+      - 25
+      - 4
+      > One for each fold that takes a turn as the test.
+      ```
+    quiz:
+      - q: "What does cross-validation reduce?"
+        options: ["The effect of one lucky or unlucky split", "The number of features", "The training time", "The need for a target"]
+        answer: 0
+        explain: "Every row is tested once, and the scores are averaged."
+      - q: "In 5-fold cross-validation, each model trains on…"
+        options: ["80% of the data", "20% of the data", "All of it", "50% of it"]
+        answer: 0
+        explain: "Four of the five folds."
+      - q: "How often is each row used for testing?"
+        options: ["Once", "Never", "Five times", "It's random"]
+        answer: 0
+        explain: "The folds don't overlap."
+      - q: "Why pass a whole pipeline to cross_val_score?"
+        options: ["So the preparation is fitted on each training part only", "To make it run faster", "Because models alone aren't accepted", "To skip the scaling"]
+        answer: 0
+        explain: "Preparing everything beforehand would leak."
+      - q: "cross_val_score with \"neg_mean_absolute_error\" returns −4. The MAE is…"
+        options: ["4", "−4", "0.25", "16"]
+        answer: 0
+        explain: "The sign is flipped so that higher is better."
+      - q: "What should you report with the average score?"
+        options: ["The spread between the folds", "The random seed only", "The best fold only", "The number of columns"]
+        answer: 0
+        explain: "The spread shows how steady the score is."
+      - q: "Which splitter suits data with several rows per patient?"
+        options: ["GroupKFold", "KFold", "TimeSeriesSplit", "StratifiedKFold"]
+        answer: 0
+        explain: "It keeps each patient on one side."
+      - q: "What does StratifiedKFold keep the same in every fold?"
+        options: ["The share of each class", "The number of features", "The order of the rows", "The average prediction"]
+        answer: 0
+        explain: "That's important when a class is rare."
+      - q: "What do you do after choosing a model with cross-validation?"
+        options: ["Fit it on all the training data", "Use the model from the first fold", "Average the five models' coefficients", "Nothing: cross_val_score returns the model"]
+        answer: 0
+        explain: "The fold models are thrown away."
+      - q: "A file is sorted by price. What's the danger of cv=5 for regression?"
+        options: ["Each fold covers a different price range", "The model trains five times", "The target is lost", "There are too few folds"]
+        answer: 0
+        explain: "Use KFold with shuffle=True."
+
+  - slug: grid-random-search
+    title: "Grid and Random Search"
+    summary: "Let the computer try the settings, scored by cross-validation."
+    minutes: 13
+    content: |
+      ```definition
+      A **hyperparameter** is a setting you choose before training, such as `max_depth` or `alpha`. A **parameter** is what
+      `fit` learns, such as a coefficient.
+      ```
+
+      `GridSearchCV` tries every combination you list:
+
+      ```python-run
+      from sklearn.datasets import load_wine
+      from sklearn.model_selection import GridSearchCV, train_test_split
+      from sklearn.neighbors import KNeighborsClassifier
+      from sklearn.pipeline import Pipeline
+      from sklearn.preprocessing import StandardScaler
+
+      X, y = load_wine(return_X_y=True)
+      X_train, X_test, y_train, y_test = train_test_split(X, y, random_state=0, stratify=y)
+
+      pipe = Pipeline([("scale", StandardScaler()), ("knn", KNeighborsClassifier())])
+      grid = {"knn__n_neighbors": [1, 5, 15, 30], "knn__weights": ["uniform", "distance"]}
+      search = GridSearchCV(pipe, grid, cv=5).fit(X_train, y_train)
+
+      print("best settings:", search.best_params_)
+      print("cross-validation score:", round(search.best_score_, 3))
+      print("test score:            ", round(search.score(X_test, y_test), 3))
+      ```
+
+      Afterwards, `search` behaves like the best model, already refitted on all of `X_train`. You can call `predict` on it
+      directly, or take the pipeline out with `search.best_estimator_`.
+
+      ## The cost adds up
+
+      4 values × 2 values × 5 folds = 40 models. A third setting with 5 values makes it 200. `RandomizedSearchCV` tries a
+      fixed number of random combinations instead:
+
+      ```python-run
+      from scipy.stats import loguniform, randint
+      from sklearn.datasets import make_classification
+      from sklearn.ensemble import HistGradientBoostingClassifier
+      from sklearn.model_selection import RandomizedSearchCV
+
+      X, y = make_classification(600, n_features=10, n_informative=5, random_state=0)
+      settings = {"learning_rate": loguniform(0.02, 0.3), "max_leaf_nodes": randint(4, 32)}
+      search = RandomizedSearchCV(HistGradientBoostingClassifier(max_iter=40), settings, n_iter=6, cv=3,
+                                  scoring="roc_auc", random_state=0).fit(X, y)
+      print({k: round(float(v), 3) for k, v in search.best_params_.items()}, round(search.best_score_, 3))
+      ```
+
+      | | Grid | Random |
+      |---|---|---|
+      | Tries | every combination | as many as you ask for |
+      | Good for | 1 or 2 settings | 3 or more |
+      | Values | a list | a list or a range |
+
+      `loguniform` suits settings such as `alpha`, where 0.01 against 0.1 matters as much as 10 against 100.
+
+      ## Look at more than the winner
+
+      ```python-run
+      import pandas as pd
+      from sklearn.datasets import load_wine
+      from sklearn.model_selection import GridSearchCV
+      from sklearn.tree import DecisionTreeClassifier
+
+      X, y = load_wine(return_X_y=True)
+      search = GridSearchCV(DecisionTreeClassifier(random_state=0), {"max_depth": [1, 2, 3, 5, 10]}, cv=5).fit(X, y)
+      table = pd.DataFrame(search.cv_results_)[["param_max_depth", "mean_test_score", "std_test_score"]]
+      print(table.round(3).to_string(index=False))
+      ```
+
+      If several settings are practically equal, take the simplest one. If the best value is at the edge of your list, extend
+      the list.
+
+      ```warning
+      `best_score_` is slightly flattering, because it's the best of many tries. The number to report comes from a test set
+      that the search never saw.
+      ```
+
+      ```check
+      Q: The grid has 3 values of `alpha` and 4 of `degree`, with cv=5. How many models are trained during the search?
+      - 12
+      - 35
+      * 60
+      - 7
+      > 3 × 4 × 5. One more is trained at the end on all the data.
+      ```
+    quiz:
+      - q: "What is a hyperparameter?"
+        options: ["A setting chosen before training", "A coefficient learned by fit", "A column of the data", "A very large number"]
+        answer: 0
+        explain: "max_depth and alpha are examples."
+      - q: "Which attribute holds the winning settings?"
+        options: ["best_params_", "coef_", "settings_", "cv"]
+        answer: 0
+        explain: "best_score_ holds their cross-validation score."
+      - q: "How do you name the setting C of a pipeline step called clf?"
+        options: ["clf__C", "clf.C", "C_clf", "clf-C"]
+        answer: 0
+        explain: "Two underscores join the step and the setting."
+      - q: "5 values × 4 values with 5 folds trains how many models in the search?"
+        options: ["100", "20", "25", "14"]
+        answer: 0
+        explain: "5 × 4 × 5."
+      - q: "When is random search the better choice?"
+        options: ["With three or more settings to tune", "With one setting and three values", "When you need every combination", "When there is no target"]
+        answer: 0
+        explain: "A grid grows too quickly."
+      - q: "What does n_iter control in RandomizedSearchCV?"
+        options: ["How many combinations are tried", "The number of folds", "The number of trees", "The random seed"]
+        answer: 0
+        explain: "You decide the budget."
+      - q: "The best alpha is the largest in your list. What next?"
+        options: ["Extend the list with larger values", "Stop: it's found", "Remove alpha", "Use fewer folds"]
+        answer: 0
+        explain: "The true best may lie beyond the edge."
+      - q: "What can you do with a fitted GridSearchCV?"
+        options: ["Call predict on it directly", "Nothing until you refit by hand", "Only read its scores", "Use it once"]
+        answer: 0
+        explain: "It's refitted on all the training data with the best settings."
+      - q: "Why not report best_score_ as the final result?"
+        options: ["It's the best of many tries, so it's a little too good", "It's always zero", "It's measured on the training rows", "It's negative"]
+        answer: 0
+        explain: "Use an untouched test set."
+      - q: "Depths 3, 5 and 10 score almost the same. Choose…"
+        options: ["3", "10", "5", "At random"]
+        answer: 0
+        explain: "The simplest model is easier to trust and less likely to overfit."
+
+  - slug: learning-curves
+    title: "Learning Curves"
+    summary: "Would more data help, or do you need a better model?"
+    minutes: 12
+    content: |
+      Collecting data is expensive. A **learning curve** shows how the score changes with the number of training rows, so you
+      can estimate whether more would help.
+
+      ```python-run
+      from sklearn.datasets import load_digits
+      from sklearn.model_selection import learning_curve
+      from sklearn.naive_bayes import GaussianNB
+      from sklearn.neighbors import KNeighborsClassifier
+
+      X, y = load_digits(return_X_y=True)                      # 1,797 small images of digits
+      for model in (GaussianNB(), KNeighborsClassifier(3)):
+          sizes, train, val = learning_curve(model, X, y, cv=5, train_sizes=[0.05, 0.2, 0.5, 1.0],
+                                             shuffle=True, random_state=0)
+          print(type(model).__name__)
+          for n, t, v in zip(sizes, train.mean(axis=1), val.mean(axis=1)):
+              print(f"  {n:>5} rows  training {t:.2f}  validation {v:.2f}")
+      ```
+
+      | Shape | Meaning | Do |
+      |---|---|---|
+      | Validation still rising, gap to training | overfitting that data can cure | collect more data |
+      | Both flat and close, but too low | the model is too simple | better features or a more flexible model |
+      | Both flat, close and high | it's as good as it gets | stop |
+
+      ## The same idea for one setting
+
+      A **validation curve** varies a setting instead of the number of rows. You've already read several in this course as
+      tables: degree in module 2, k in module 3, depth in module 5.
+
+      ```python-run
+      from sklearn.datasets import load_digits
+      from sklearn.model_selection import validation_curve
+      from sklearn.tree import DecisionTreeClassifier
+
+      X, y = load_digits(return_X_y=True)
+      depths = [2, 5, 10, 20]
+      train, val = validation_curve(DecisionTreeClassifier(random_state=0), X, y, param_name="max_depth", param_range=depths, cv=5)
+      for d, t, v in zip(depths, train.mean(axis=1), val.mean(axis=1)):
+          print(f"depth {d:>2}  training {t:.2f}  validation {v:.2f}")
+      ```
+
+      ## There's a ceiling
+
+      Some error can't be removed. Two identical flats rent for different amounts because of a negotiation nobody recorded.
+      No model can predict that from these columns. If experts make the same mistakes as your model with the same information,
+      look for new information, not for a new model.
+
+      ```tip
+      Before asking for more rows, look at 50 of the model's worst mistakes. They often share a cause you can fix in an
+      afternoon: a mislabelled group, a missing feature, a broken unit.
+      ```
+
+      ```check
+      Q: Training score 0.71, validation score 0.70, both flat from 5,000 rows onwards. The target is 0.90. What helps most?
+      - Another 50,000 rows
+      * Better features or a more flexible model
+      - Stronger regularisation
+      - A smaller test set
+      > The curves have met. More of the same data won't move them.
+      ```
+    quiz:
+      - q: "What does a learning curve show?"
+        options: ["The score for different numbers of training rows", "The score for different depths", "The time taken to learn", "The number of features"]
+        answer: 0
+        explain: "It tells you whether more data is likely to help."
+      - q: "The validation score is still rising at the right-hand edge. You should…"
+        options: ["Consider collecting more data", "Remove data", "Simplify the target", "Stop"]
+        answer: 0
+        explain: "The curve suggests there's more to gain."
+      - q: "Both curves are flat, close together and low. This is…"
+        options: ["Underfitting", "Overfitting", "A perfect model", "A leak"]
+        answer: 0
+        explain: "The model is too simple for the pattern."
+      - q: "A large gap between the training and validation curves indicates…"
+        options: ["Overfitting", "Underfitting", "Too much data", "A missing target"]
+        answer: 0
+        explain: "The model does much better on rows it has seen."
+      - q: "What does a validation curve vary?"
+        options: ["One setting of the model", "The number of rows", "The random seed", "The target"]
+        answer: 0
+        explain: "For example max_depth."
+      - q: "As rows are added, the training score usually…"
+        options: ["Falls or stays level", "Always rises", "Becomes zero", "Doubles"]
+        answer: 0
+        explain: "A larger set is harder to memorise."
+      - q: "What is irreducible error?"
+        options: ["Error caused by information missing from the data", "A bug in scikit-learn", "Error on the training set", "Error from a wrong seed"]
+        answer: 0
+        explain: "No model can remove it with the same features."
+      - q: "Both curves are high, close and flat. What should you do?"
+        options: ["Stop: there's little left to gain", "Collect ten times the data", "Add random features", "Increase the depth"]
+        answer: 0
+        explain: "Further effort is better spent elsewhere."
+      - q: "A cheap first step before buying more data is…"
+        options: ["Studying the worst mistakes", "Buying a faster computer", "Raising the threshold", "Deleting the test set"]
+        answer: 0
+        explain: "Mistakes often share a cause you can fix."
+      - q: "Which model is most likely to profit from more data?"
+        options: ["A flexible model that overfits", "A model that always predicts the average", "A model with no features", "A linear model that underfits"]
+        answer: 0
+        explain: "More rows calm a flexible model."
+
+  - slug: imbalanced-data
+    title: "Imbalanced Data"
+    summary: "When the thing you're looking for is rare."
+    minutes: 13
+    content: |
+      Fraud, faults and rare illnesses may be 1 case in 50 or in 5,000. Three things change: the metric, the training and the
+      decision.
+
+      ## 1. The metric
+
+      Accuracy is useless here, as module 3 showed. ROC AUC can also look comfortable, because it's easy to rank most of the
+      many ordinary cases correctly. **Average precision** concentrates on the rare class: it averages precision over all
+      levels of recall.
+
+      ```python-run
+      import numpy as np
+      from sklearn.datasets import make_classification
+      from sklearn.linear_model import LogisticRegression
+      from sklearn.metrics import accuracy_score, average_precision_score, roc_auc_score
+      from sklearn.model_selection import train_test_split
+
+      X, y = make_classification(8000, n_features=8, weights=[0.98], class_sep=0.8, flip_y=0.01, random_state=2)
+      X_train, X_val, y_train, y_val = train_test_split(X, y, stratify=y, random_state=0)
+      model = LogisticRegression().fit(X_train, y_train)
+      p = model.predict_proba(X_val)[:, 1]
+
+      print("share of rare class:", y_val.mean().round(3))
+      print("accuracy:           ", round(accuracy_score(y_val, p > 0.5), 3))
+      print("ROC AUC:            ", round(roc_auc_score(y_val, p), 3))
+      print("average precision:  ", round(average_precision_score(y_val, p), 3))
+      ```
+
+      The baseline for average precision is the **share of the rare class**, here about 0.02 to 0.03, not 0.5. Compare the
+      score with that.
+
+      ## 2. The training
+
+      `class_weight="balanced"` makes each rare example count for more:
+
+      ```python-run
+      import numpy as np
+      from sklearn.datasets import make_classification
+      from sklearn.linear_model import LogisticRegression
+      from sklearn.metrics import confusion_matrix
+      from sklearn.model_selection import train_test_split
+
+      X, y = make_classification(8000, n_features=8, weights=[0.98], class_sep=0.8, flip_y=0.01, random_state=2)
+      X_train, X_val, y_train, y_val = train_test_split(X, y, stratify=y, random_state=0)
+      for weight in (None, "balanced"):
+          model = LogisticRegression(class_weight=weight).fit(X_train, y_train)
+          tn, fp, fn, tp = confusion_matrix(y_val, model.predict(X_val)).ravel()
+          print(f"{str(weight):<9} caught {tp:>2} of {tp + fn}, false alarms {fp}")
+      ```
+
+      It catches more, at the price of false alarms. The effect is much like lowering the threshold. It also distorts the
+      probabilities: 0.5 no longer means "one in two".
+
+      ```warning
+      If you copy rare rows to balance the classes (**oversampling**), do it on the training part only. If you copy before
+      splitting, the same row lands on both sides, which is a leak.
+      ```
+
+      ## 3. The decision
+
+      Often there's a limit on capacity: a team can check 50 payments a day. Then no threshold is needed. Rank by probability
+      and take the top 50. The useful measure becomes: *of the 50 we checked, how many were fraud?*
+
+      ```python-run
+      import numpy as np
+
+      probability = np.array([0.02, 0.40, 0.07, 0.91, 0.15, 0.33, 0.05, 0.62])
+      is_fraud    = np.array([0,    1,    0,    1,    0,    0,    0,    1])
+
+      top = np.argsort(-probability)[:4]                 # positions of the 4 highest
+      print("check these rows:", top.tolist())
+      print("fraud among them:", is_fraud[top].sum(), "of", len(top))
+      print("share of all fraud found:", is_fraud[top].sum() / is_fraud.sum())
+      ```
+
+      ```check
+      Q: 1% of cases are positive. A model has an average precision of 0.30. That is…
+      - Worse than guessing
+      * About 30 times better than random ranking
+      - 30% accurate
+      - Proof of a leak
+      > A random ranking scores about the share of positives, 0.01.
+      ```
+    quiz:
+      - q: "Which metric concentrates on the rare class?"
+        options: ["Average precision", "Accuracy", "R²", "Training time"]
+        answer: 0
+        explain: "It averages precision over the levels of recall."
+      - q: "2% of rows are positive. A random ranking has an average precision of about…"
+        options: ["0.02", "0.5", "0.98", "0"]
+        answer: 0
+        explain: "The baseline is the share of positives."
+      - q: "What does class_weight=\"balanced\" do?"
+        options: ["Makes rare examples count for more in training", "Deletes common rows", "Splits the data 50/50", "Raises the threshold"]
+        answer: 0
+        explain: "Mistakes on the rare class cost the model more."
+      - q: "A side effect of balanced weights is that the probabilities…"
+        options: ["Are no longer true to life", "Become negative", "Disappear", "Always equal 0.5"]
+        answer: 0
+        explain: "The model behaves as if the classes were equally common."
+      - q: "When may you copy rare rows?"
+        options: ["After splitting, in the training part only", "Before splitting", "In the test part only", "In both parts"]
+        answer: 0
+        explain: "Otherwise a copy of a training row ends up in the test."
+      - q: "A team can check 50 cases a day. The best policy is to…"
+        options: ["Check the 50 with the highest probability", "Check all those above 0.5", "Check 50 random cases", "Check the first 50 of the day"]
+        answer: 0
+        explain: "Ranking uses the limited capacity best."
+      - q: "Why can ROC AUC look too comfortable with rare events?"
+        options: ["Ranking the many ordinary cases correctly is easy", "It ignores the probabilities", "It's always 1", "It needs balanced classes to run"]
+        answer: 0
+        explain: "The large class dominates it."
+      - q: "Of 40 cases checked, 10 were fraud, and there were 20 frauds in all. The recall is…"
+        options: ["0.5", "0.25", "0.1", "0.8"]
+        answer: 0
+        explain: "10 of the 20 frauds were found."
+      - q: "In that example, the precision is…"
+        options: ["0.25", "0.5", "0.75", "0.1"]
+        answer: 0
+        explain: "10 of the 40 checked."
+      - q: "How should you split data with a rare class?"
+        options: ["Stratified, so each part has its share", "At random without stratifying", "With all rare rows in the test", "With all rare rows in training"]
+        answer: 0
+        explain: "Otherwise a part may contain almost none."
+
+  - slug: comparing-models
+    title: "Comparing Models Fairly"
+    summary: "Is the new model better, or just luckier?"
+    minutes: 12
+    content: |
+      Model A scores 0.861 and model B 0.868. Should you switch? First check that the comparison is fair, then that the
+      difference is larger than the noise.
+
+      ## Same folds, same metric
+
+      ```python-run
+      import numpy as np
+      from sklearn.datasets import make_classification
+      from sklearn.dummy import DummyClassifier
+      from sklearn.ensemble import RandomForestClassifier
+      from sklearn.linear_model import LogisticRegression
+      from sklearn.model_selection import StratifiedKFold, cross_val_score
+
+      X, y = make_classification(700, n_features=10, n_informative=4, flip_y=0.1, random_state=3)
+      folds = StratifiedKFold(5, shuffle=True, random_state=0)            # the same folds for everyone
+      models = {
+          "baseline": DummyClassifier(),
+          "logistic": LogisticRegression(),
+          "forest": RandomForestClassifier(60, random_state=0),
+      }
+      scores = {name: cross_val_score(m, X, y, cv=folds, scoring="roc_auc") for name, m in models.items()}
+      for name, s in scores.items():
+          print(f"{name:<9} {s.mean():.3f} ± {s.std():.3f}")
+
+      difference = scores["forest"] - scores["logistic"]
+      print("forest − logistic, fold by fold:", difference.round(3))
+      ```
+
+      Compare **fold by fold**. A hard fold is hard for both, so the differences are steadier than the scores. If B wins in
+      every fold, that's convincing. If it wins in 3 of 5, it may be luck.
+
+      ## More than one number
+
+      | Question | Why it matters |
+      |---|---|
+      | How long does a prediction take? | a web page can't wait two seconds |
+      | Can you explain it? | a refused loan may need a reason |
+      | How hard is it to keep running? | someone must retrain and watch it |
+      | Is it equally good for every group? | a good average can hide a bad result for some people |
+
+      ```tip
+      Prefer the simpler model unless the complex one is clearly better **and** the difference matters in practice. Half a
+      percent may be worth crores in card payments and nothing at all in a monthly report.
+      ```
+
+      ## Check the groups
+
+      ```python-run
+      import pandas as pd
+
+      results = pd.DataFrame({
+          "region":  ["north"] * 6 + ["south"] * 4,
+          "correct": [1, 1, 1, 1, 1, 1, 1, 0, 0, 1],
+      })
+      print("overall:", results["correct"].mean())
+      print(results.groupby("region")["correct"].agg(["mean", "size"]))
+      ```
+
+      ## The final step
+
+      ```order-lines
+      --- lang text
+      Split off a test set and put it away
+      Compare the candidates with cross-validation
+      Choose one and tune its settings
+      Fit it on all the training data
+      Score it once on the test set
+      --- explain
+      The test set is touched exactly once, at the very end. If you go back and change something afterwards, its score is no
+      longer an honest estimate.
+      ```
+
+      ```check
+      Q: B beats A by 0.002 on average, and the folds vary by ±0.03. What's the sensible conclusion?
+      - B is better
+      * There's no clear difference; prefer the simpler one
+      - A is broken
+      - Use more decimal places
+      > The difference is far smaller than the noise.
+      ```
+    quiz:
+      - q: "What must be the same when comparing two models?"
+        options: ["The folds and the metric", "The number of settings", "The training time", "The type of model"]
+        answer: 0
+        explain: "Otherwise you compare the splits, not the models."
+      - q: "Why compare fold by fold?"
+        options: ["A hard fold is hard for both models, so differences are steadier", "It's faster", "It avoids a metric", "It uses the test set"]
+        answer: 0
+        explain: "Pairing removes part of the noise."
+      - q: "The gap is 0.001 and the spread between folds 0.02. The gap is…"
+        options: ["Probably noise", "Certainly real", "A leak", "A reason to switch at once"]
+        answer: 0
+        explain: "It's far smaller than the normal variation."
+      - q: "Two models score about the same. Prefer…"
+        options: ["The simpler one", "The newer one", "The one with more settings", "The slower one"]
+        answer: 0
+        explain: "It's easier to explain and to keep running."
+      - q: "What should every comparison include?"
+        options: ["A simple baseline", "A neural network", "At least ten models", "The training accuracy"]
+        answer: 0
+        explain: "It shows whether any of the models is worth having."
+      - q: "A model is 90% accurate overall and 60% for one region. You should…"
+        options: ["Investigate before using it there", "Report only the 90%", "Delete that region", "Raise the threshold"]
+        answer: 0
+        explain: "An average can hide a group that is served badly."
+      - q: "How often may the test set be used?"
+        options: ["Once, for the chosen model", "For each candidate", "After each tuning step", "Every day"]
+        answer: 0
+        explain: "After that its score is no longer independent."
+      - q: "Besides the score, what may decide between models?"
+        options: ["Speed and how easily decisions can be explained", "The length of the class name", "The number of imports", "The colour of the plot"]
+        answer: 0
+        explain: "Practical needs count as much as a small gain."
+      - q: "B wins in all 5 folds by about 0.03. This is…"
+        options: ["Good evidence that B is better", "Certainly luck", "Meaningless without a new dataset", "A sign of underfitting"]
+        answer: 0
+        explain: "A steady advantage is unlikely to be chance."
+      - q: "After seeing the test score, you change the model and test again. The new score is…"
+        options: ["Slightly too good, because the test set influenced a decision", "More honest than before", "Not allowed by scikit-learn", "Always lower"]
+        answer: 0
+        explain: "The test set has become part of the tuning."
+
+project:
+  title: "Fraud Detection"
+  summary: "Tune a model when only about 2.5% of payments are fraud, and choose which payments a small team should check."
+  pass_mark: 70
+  brief: |
+    ## 🕵️ The mission
+
+    A payments company wants to stop fraud. Only about **1 payment in 40** is fraudulent, and a small team can check a
+    limited number a day. Rank the payments so the team finds as much fraud as possible.
+
+    ## The data: `data/payments.csv` (1,250 payments)
+
+    | Column | Meaning |
+    |---|---|
+    | `amount` | in rupees |
+    | `hour` | 0 to 23 |
+    | `foreign` | 1 = card from another country |
+    | `new_device` | 1 = first time on this device |
+    | `tx_today` | payments with this card today |
+    | `fraud` | **the target**: 1 = fraud |
+
+    ## The tasks
+
+    | Task | You create | Points |
+    |---|---|---|
+    | 1 | `X_train, X_test, y_train, y_test` | 10 |
+    | 2 | `lazy_accuracy` and `baseline_ap` | 15 |
+    | 3 | `cv_scores` | 20 |
+    | 4 | `search` | 35 |
+    | 5 | `pick_alerts(payments, n)` | 20 |
+
+    **Target score:** average precision of at least **0.25** on new payments, about ten times better than random.
+
+    ## Worked example
+
+    If the riskiest of 1,000 payments have the index labels 17, 402 and 88, in that order, then `pick_alerts(payments, 3)`
+    returns `[17, 402, 88]`.
+  notebook:
+    data: [payments.csv]
+    intro: |
+      With so few frauds, every score is noisy. Use stratified splits and cross-validation, and never judge by accuracy.
+    cells:
+      - code: |
+          import numpy as np
+          import pandas as pd
+          from sklearn.dummy import DummyClassifier
+          from sklearn.linear_model import LogisticRegression
+          from sklearn.metrics import accuracy_score, average_precision_score
+          from sklearn.model_selection import GridSearchCV, StratifiedKFold, cross_val_score, train_test_split
+          from sklearn.pipeline import make_pipeline
+          from sklearn.preprocessing import StandardScaler
+
+          payments = pd.read_csv("data/payments.csv")
+          print("frauds:", payments["fraud"].sum(), "of", len(payments))
+          payments.head()
+      - task: split
+        title: "Put a test set away"
+        points: 10
+        prompt: |
+          Create `X_train, X_test, y_train, y_test`: 20% for testing, `random_state=0`, stratified by the target.
+        starter: |
+          X_train, X_test, y_train, y_test = ..., ..., ..., ...
+        hint: "Use stratify=payments['fraud']."
+        check: |
+          import pandas as pd
+          assert isinstance(X_train, pd.DataFrame) and "fraud" not in X_train.columns, "X_train should be a DataFrame without the target"
+          assert X_train.shape == (1000, 5) and X_test.shape == (250, 5), f"expected (1000, 5) and (250, 5), got {X_train.shape} and {X_test.shape}"
+          assert list(X_train.index) == list(y_train.index), "the rows of X and y don't match: check the order of the names"
+          assert abs(float(y_train.mean()) - float(y_test.mean())) < 0.003, "stratify by the target"
+        solution: |
+          X_train, X_test, y_train, y_test = train_test_split(
+              payments.drop(columns="fraud"), payments["fraud"], test_size=0.2, random_state=0, stratify=payments["fraud"])
+      - task: lazy
+        title: "Why accuracy won't do"
+        points: 15
+        prompt: |
+          On the **test** set, compute:
+
+          - `lazy_accuracy`: the accuracy of always answering "not fraud";
+          - `baseline_ap`: the average precision of a random ranking, which equals the share of frauds.
+        starter: |
+          lazy_accuracy = ...
+          baseline_ap = ...
+          lazy_accuracy, baseline_ap
+        hint: "baseline_ap is y_test.mean(). lazy_accuracy is the share of payments that aren't fraud."
+        check: |
+          _s = float(y_test.mean())
+          assert abs(float(lazy_accuracy) - (1 - _s)) < 1e-9, f"lazy_accuracy should be {1 - _s:.3f}"
+          assert abs(float(baseline_ap) - _s) < 1e-9, f"baseline_ap should be the share of frauds in y_test, {_s:.3f}"
+        solution: |
+          lazy = DummyClassifier(strategy="most_frequent").fit(X_train, y_train)
+          lazy_accuracy = accuracy_score(y_test, lazy.predict(X_test))
+          baseline_ap = y_test.mean()
+          lazy_accuracy, baseline_ap
+      - task: cv
+        title: "A steady score"
+        points: 20
+        prompt: |
+          Score `make_pipeline(StandardScaler(), LogisticRegression())` on the **training** data with cross-validation. Use
+          `StratifiedKFold(5, shuffle=True, random_state=0)` and `scoring="average_precision"`. Store the five scores in
+          `cv_scores`.
+        starter: |
+          folds = ...
+          cv_scores = ...
+          cv_scores
+        hint: "cross_val_score(pipeline, X_train, y_train, cv=folds, scoring='average_precision')"
+        check: |
+          import numpy as np
+          from sklearn.linear_model import LogisticRegression as _LR
+          from sklearn.model_selection import StratifiedKFold as _SK, cross_val_score as _cvs
+          from sklearn.pipeline import make_pipeline as _mp
+          from sklearn.preprocessing import StandardScaler as _SS
+          _g = np.asarray(cv_scores, dtype=float)
+          assert _g.shape == (5,), f"cv_scores should hold 5 scores, got shape {_g.shape}"
+          _w = _cvs(_mp(_SS(), _LR()), X_train, y_train, cv=_SK(5, shuffle=True, random_state=0), scoring="average_precision")
+          assert np.allclose(_g, _w, atol=1e-3), f"expected about {_w.round(3)}, got {_g.round(3)}: check the folds, the metric and that you use the training data"
+        solution: |
+          folds = StratifiedKFold(5, shuffle=True, random_state=0)
+          cv_scores = cross_val_score(make_pipeline(StandardScaler(), LogisticRegression()), X_train, y_train,
+                                      cv=folds, scoring="average_precision")
+          cv_scores
+      - task: search
+        title: "Tune it"
+        points: 35
+        prompt: |
+          Run a `GridSearchCV` called `search` over a pipeline, on the training data, with `scoring="average_precision"`.
+          Try **at least 6 combinations** of settings. On new payments the tuned model must reach an average precision of at
+          least **0.25**.
+        starter: |
+          search = ...
+        hint: "Tune logisticregression__C over [0.01, 0.1, 1, 10] and logisticregression__class_weight over [None, 'balanced']."
+        check: |
+          import numpy as np
+          import pandas as pd
+          from sklearn.metrics import average_precision_score as _ap
+          assert hasattr(search, "best_params_"), "search should be a fitted GridSearchCV"
+          assert str(search.scoring) == "average_precision", "use scoring='average_precision'"
+          _n = len(np.asarray(search.cv_results_["mean_test_score"]))
+          assert _n >= 6, f"try at least 6 combinations, got {_n}"
+          def _make(seed, n):
+              r = np.random.default_rng(seed)
+              d = pd.DataFrame({"amount": r.gamma(1.6, 900, n).round(0).astype(int) + 10, "hour": r.integers(0, 24, n),
+                                "foreign": (r.uniform(size=n) < .12).astype(int), "new_device": (r.uniform(size=n) < .2).astype(int),
+                                "tx_today": r.poisson(2, n) + 1})
+              z = -8.7 + 0.0009 * d.amount + 2.6 * d.foreign + 2.4 * d.new_device + 0.45 * d.tx_today + 1.6 * (d.hour < 6)
+              d["_true"] = 1 / (1 + np.exp(-1.25 * z))
+              d["fraud"] = (r.uniform(size=n) < d["_true"]).astype(int)
+              return d
+          _new = _make(2468, 12000)
+          _p = np.asarray(search.predict_proba(_new[list(X_train.columns)]), dtype=float)[:, 1]
+          _a = float(_ap(_new["fraud"], _p))
+          assert _a >= 0.25, f"on 12,000 new payments the average precision is {_a:.3f}; it must be at least 0.25"
+        solution: |
+          grid = {"logisticregression__C": [0.01, 0.1, 1, 10], "logisticregression__class_weight": [None, "balanced"]}
+          search = GridSearchCV(make_pipeline(StandardScaler(), LogisticRegression()), grid, cv=folds,
+                                scoring="average_precision").fit(X_train, y_train)
+          search.best_params_, round(search.best_score_, 3)
+      - task: alerts
+        title: "Choose what the team checks"
+        points: 20
+        prompt: |
+          Write `pick_alerts(payments, n)`. Return a **list** with the index labels of the `n` riskiest payments, the
+          riskiest first. `payments` is a DataFrame that may contain extra columns, such as an ID.
+        starter: |
+          def pick_alerts(payments, n):
+              ...
+
+          pick_alerts(X_test, 5)
+        hint: "Select X_train.columns first, then rank search.predict_proba(...)[:, 1] in a Series with payments.index."
+        check: |
+          import numpy as np
+          import pandas as pd
+          def _make(seed, n):
+              r = np.random.default_rng(seed)
+              d = pd.DataFrame({"amount": r.gamma(1.6, 900, n).round(0).astype(int) + 10, "hour": r.integers(0, 24, n),
+                                "foreign": (r.uniform(size=n) < .12).astype(int), "new_device": (r.uniform(size=n) < .2).astype(int),
+                                "tx_today": r.poisson(2, n) + 1})
+              z = -8.7 + 0.0009 * d.amount + 2.6 * d.foreign + 2.4 * d.new_device + 0.45 * d.tx_today + 1.6 * (d.hour < 6)
+              d["_true"] = 1 / (1 + np.exp(-1.25 * z))
+              d["fraud"] = (r.uniform(size=n) < d["_true"]).astype(int)
+              return d
+          _all = _make(1357, 4000)
+          _new = _all[list(X_train.columns)].copy()
+          _new.index = range(9000, 13000)
+          _p = pd.Series(np.asarray(search.predict_proba(_new), dtype=float)[:, 1], index=_new.index)
+          _with_id = _new.copy()
+          _with_id.insert(0, "payment_id", range(4000))
+          _g = pick_alerts(_with_id, 200)
+          assert isinstance(_g, list) and len(_g) == 200 and len(set(_g)) == 200, "return a list with n different labels"
+          assert all(int(i) in _p.index for i in _g), "return index labels, not positions"
+          _r = [float(_p[int(i)]) for i in _g]
+          assert all(a >= b - 1e-9 for a, b in zip(_r, _r[1:])), "put the riskiest payment first"
+          assert _r[-1] >= float(_p.sort_values(ascending=False).iloc[199]) - 1e-9, "some riskier payments are missing"
+          _fraud = pd.Series(_all["fraud"].to_numpy(), index=_new.index)
+          _found = int(sum(int(_fraud[int(i)]) for i in _g)) / int(_fraud.sum())
+          assert _found >= 0.45, f"checking the top 5% of new payments finds only {_found:.0%} of the frauds; improve the model"
+        solution: |
+          def pick_alerts(payments, n):
+              risk = pd.Series(search.predict_proba(payments[X_train.columns])[:, 1], index=payments.index)
+              return risk.nlargest(n).index.tolist()
+
+          pick_alerts(X_test, 5)
