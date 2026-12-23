@@ -18,6 +18,8 @@ cp .env.example .env        # then set POSTGRES_PASSWORD (required) and JWT_SECR
 docker compose up -d --build
 ```
 
+Port 8080 already in use? Set `APP_PORT` in `.env`.
+
 Open **http://localhost:8080**, create an account and start learning.
 Interactive API docs: **http://localhost:8080/api/docs**.
 
@@ -38,6 +40,44 @@ DATABASE_URL=postgresql+psycopg://skillforge:skillforge@localhost:5432/skillforg
 # expose the db port first: add `ports: ["5432:5432"]` to the db service
 cd ../frontend && npm install && npm run dev    # http://localhost:5173
 ```
+
+## 📚 The courses
+
+27 courses, 1,126 lessons, each with a 10-question quiz. A module ends with a graded project or, where marked, a module test.
+Every course has a final exam and a certificate.
+
+| Area | Course | Modules | Lessons | Each module ends with |
+|---|---|---|---|---|
+| **Programming** | Python | 11 | 47 | project |
+| | JavaScript | 12 | 48 | project |
+| | TypeScript | 12 | 62 | project |
+| **Web** | HTML & CSS | 12 | 48 | hands-on skills test |
+| | React | 11 | 68 | project |
+| | FastAPI | 11 | 54 | project |
+| | Flask | 11 | 47 | project |
+| | Django | 8 | 46 | project |
+| **Databases & queues** | SQL & PostgreSQL | 6 | 24 | module test |
+| | MongoDB | 10 | 52 | project |
+| | Redis | 8 | 32 | project |
+| | Celery & Background Jobs | 8 | 32 | project |
+| **Data & AI** | Excel & Google Sheets | 6 | 25 | module test |
+| | NumPy & pandas | 6 | 24 | notebook project |
+| | Matplotlib & Seaborn | 6 | 24 | notebook project |
+| | Statistics for Data Analysis | 8 | 32 | project |
+| | Maths for AI/ML & DSA | 8 | 40 | module test |
+| | Machine Learning | 10 | 44 | project |
+| | AI & LLM Engineering | 6 | 24 | module test |
+| **Cloud & DevOps** | Linux & Shell Scripting | 10 | 56 | project |
+| | Git, Version Control & CI/CD | 12 | 60 | project |
+| | Docker & Kubernetes | 6 | 25 | module test |
+| | Networking & Security | 6 | 25 | module test |
+| | AWS Cloud Fundamentals | 6 | 24 | module test |
+| **Interviews** | Data Structures & Algorithms | 9 | 63 | project |
+| | System Design | 12 | 72 | project |
+| | Interview Prep | 7 | 28 | 4 projects, 3 module tests |
+
+**Learning paths** (each with its own certificate): Web developer, Backend developer, Data analyst, AI / ML engineer, Coding
+interviews, and Cloud & DevOps. Admins can also [build new courses in the app](#admin--courses-build-a-new-course-in-the-app).
 
 ## 🔒 Security notes
 
@@ -399,6 +439,7 @@ A scratchpad for trying code outside the lessons (`/playground`, tab in the top 
 | **Git** | server sandbox (`POST /api/playground/git`); the repository travels with each request | a real throwaway repository: run git commands in a terminal, watch a live commit-history diagram, edit files, guided scenarios (merge, conflict, rebase, undo) |
 | **Bash** | server sandbox (`POST /api/playground/shell` with `practice: true`) | bash + coreutils, grep, sed, awk, find, jq…, started in a fresh copy of a practice file tree each run; file browser; stdin, 10 s limit |
 | **MongoDB** | server sandbox, on a private MongoDB server per run (`POST /api/playground/mongodb`) | `mongosh` commands with their replies in a transcript, six examples, suggestions, sharing; every run starts with an empty database |
+| **Redis** | server sandbox, on **fakeredis** (`POST /api/playground/redis`) | commands with replies like `redis-cli`, examples, suggestions, **Visualize**; every run starts empty |
 | **PostgreSQL** | the learner's browser (PGlite) | the former SQL Playground: ShopFlow dataset, schema browser, sample queries, history, reset (`/sql-playground` redirects here) |
 
 Each tab has starter examples, ⌘/Ctrl + Enter to run, and remembers your code in the browser.
@@ -1081,7 +1122,7 @@ projects, final exam and certificate — opens once the learner **unlocks** it, 
 
 - Short: SQL & PostgreSQL, Docker & Kubernetes, AWS, AI & LLM Engineering, NumPy & pandas, Matplotlib & Seaborn,
   Networking & Security, Excel & Google Sheets. Standard: Python, JavaScript, HTML & CSS, Linux, Git & CI/CD, FastAPI,
-  Maths for AI/ML & DSA. Large: DSA, React, System Design, TypeScript. Admins can change any price (₹0 = free).
+  Flask, Django, Redis, MongoDB, Celery, Machine Learning, Statistics, Interview Prep, Maths for AI/ML & DSA. Large: DSA, React, System Design, TypeScript. Admins can change any price (₹0 = free).
 - **XP** comes from best scores (quiz best × 10, module test or project, final exam), so finishing a standard course
   well (~5,500 XP) earns most of the next one. Spending XP lowers the *balance*, never the level. XP added by
   *Import a data file* counts for the level but can't be spent.
@@ -2028,10 +2069,10 @@ cd frontend && npm test                  # the frontend unit tests and the SQL c
 
 ## 🏷️ Versioning
 
-The app version is shown at the top right of every page (`v1.0.0`). It lives in
+The app version is shown in the footer of every page and links to **What's new**. It lives in
 `frontend/package.json` (`"version"`), and `backend/app/main.py` (FastAPI `version=`) is kept in sync.
 Every change bumps the **patch** number (1.0.0 → 1.0.1 → 1.0.2 …); minor/major bumps are decided
-explicitly.
+explicitly. Each version also gets an entry at the top of `backend/RELEASE_NOTES.md`; a test fails if it's missing.
 
 ## 🗄️ Database migrations (Alembic)
 
@@ -2058,10 +2099,14 @@ Review the generated file in `backend/migrations/versions/`. CI runs `alembic ch
 
 | Job | What it checks |
 |---|---|
-| Backend tests + migrations | Migrations apply to a real Postgres and match the models (`alembic check`); all unit and API tests |
-| Docker image + full suite | Builds the backend image and runs **every** test inside it: graders, the code sandbox and every reference solution scoring 100 (~10 min) |
-| Frontend | Formula-engine tests and the production build |
+| Backend tests + migrations | Ruff; migrations apply to a real Postgres and match the models (`alembic check`); the migration tests |
+| Docker image + full suite (3 parts) | Builds the backend image and runs **every** test inside it: API, graders, the code sandbox and every reference solution scoring 100 |
+| Frontend | ESLint, unit tests, every SQL course query, and the production build |
 | Frontend Docker image | The nginx image builds |
+| Browser tests | Playwright against the whole app in Docker (`e2e/`) |
+
+`.github/workflows/audit.yml` checks the backend, frontend and browser-test packages for known security problems. Failed
+tests show as annotations on the run, readable without signing in to GitHub.
 
 A red ❌ on the commit (or the badge at the top) means: don't run `./scripts/publish.sh` yet. Open the
 failing job on GitHub's **Actions** tab to see which test broke.
@@ -2070,7 +2115,8 @@ failing job on GitHub's **Actions** tab to see which test broke.
 
 **Full step-by-step guide (your side and theirs, plus disk/memory numbers): [SHARING.md](SHARING.md).**
 
-Both images go into **one** Docker Hub repository, `karthi222/skillforge` (currently **public**), as tags
+Both images go into **one** Docker Hub repository, `karthi222/skillforge` (currently **private**: people need
+access and `docker login`), as tags
 `backend-<version>`, `frontend-<version>` and `backend-latest`, `frontend-latest`.
 
 ```bash
@@ -2090,7 +2136,7 @@ database automatically.
 ## 🛡️ Security model
 
 - **Learner code is sandboxed.** In the Docker image the API server runs as user `skillforge`, and every
-  submission, quiz runner and lesson snippet runs as a separate user `sandbox` with no Linux capabilities.
+  run gets its own unprivileged user (uids 2001–2999) with no Linux capabilities.
   It cannot read the server's environment (JWT secret, database password), cannot modify the app (owned
   by root) and cannot signal the server. `prlimit` caps processes (256), file size (100 MB) and heap
   memory (1 GB per process), `timeout` kills the whole process group, and the compose files cap the backend

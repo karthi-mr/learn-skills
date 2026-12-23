@@ -16,8 +16,7 @@ YOU (Mac, source code)               DOCKER HUB  karthi222/skillforge         TH
 
 ### ⚠️ Before sharing: publish the current version
 
-Docker Hub currently has version **1.0.4** as `latest`; everything since then (new courses, accounts, exams and
-certificates, View mode, …) only exists on your Mac. Publish it once:
+Other people only get what's on Docker Hub. After a new version, publish it:
 
 ```bash
 cd /Users/karthi/dev/projects/learn-skills
@@ -34,22 +33,21 @@ cd /Users/karthi/dev/projects/learn-skills
 - It refuses to overwrite a version that's already published — every change gets a new version number.
 - Preview without doing anything: `./scripts/publish.sh --dry-run`.
 
-**Check:** <https://hub.docker.com/r/karthi222/skillforge/tags> shows `backend-1.0.23` / `frontend-1.0.23`
-(or newer) and `*-latest` with today's date.
+**Check:** <https://hub.docker.com/r/karthi222/skillforge/tags> (signed in) shows
+`backend-<version>` / `frontend-<version>` and `*-latest` with today's date.
 
 ### Decide: public or private images?
 
-Your Docker Hub repository `karthi222/skillforge` is currently **public**.
+Your Docker Hub repository `karthi222/skillforge` is currently **private**.
 
-| | Public (current) | Private |
+| | Public | Private (current) |
 |---|---|---|
 | What they need | nothing — just Docker | a Docker Hub account you add as a collaborator (or a read-only token from you), then `docker login` |
 | Who can download it | anyone who knows the name | only people you allow |
 | What's visible inside the image | the app, all course content **and the hidden project-grading tests** (reference solutions are **not** included) | same, but only to allowed people |
 
-Public is the simplest for sharing. If you'd rather keep the course content and grading tests private, switch it
-on Docker Hub (*Repository → Settings → Visibility → Private*) and tell people to run `docker login` before
-`docker compose up -d`.
+While it's private, add each person on Docker Hub (*Repository → Collaborators*); they run `docker login` before
+`docker compose up -d`. You can change it under *Repository → Settings → Visibility*.
 
 ### Send them the kit
 
@@ -65,7 +63,7 @@ It contains no secrets — each person creates their own passwords in their `.en
 
 ### When you release a new version
 
-1. Changes are made and the version goes up (shown top right in the app).
+1. Changes are made and the version goes up (shown in the app's footer).
 2. Run `./scripts/publish.sh`.
 3. Tell people: *"Version 1.0.x is out — in your SkillForge folder run `docker compose pull` then
    `docker compose up -d`."* Their accounts and progress are kept; database changes apply automatically on start.
@@ -76,11 +74,12 @@ It contains no secrets — each person creates their own passwords in their `.en
 
 ### Alternative: share the source code (for developers)
 
-Your GitHub repository is **private**. To give a developer the source, add them on GitHub (*Settings → Collaborators*).
-They then run:
+Your GitHub repository is currently **public**: anyone can read the source, including the hidden tests and the reference
+solutions. To limit it, make it private on GitHub (*Settings → General → Danger Zone*) and add developers under
+*Settings → Collaborators*. They then run:
 
 ```bash
-git clone git@github.com:karthi-mr/learn-skills.git
+git clone https://github.com/karthi-mr/learn-skills.git
 ```
 
 ```bash
@@ -104,7 +103,7 @@ The source includes the reference solutions to every project — only share it w
 2. Unzip `skillforge-share.zip` into a permanent folder.
 3. Copy `.env.example` to `.env` and set two long random secrets (`POSTGRES_PASSWORD`, `JWT_SECRET`) — the README
    shows a one-line command to generate them.
-4. In a terminal in that folder: `docker compose up -d`
+4. In a terminal in that folder: `docker login`, then `docker compose up -d`
 5. Open <http://localhost:8080> → **Create account**.
 
 | They want to… | Command |
@@ -116,14 +115,14 @@ The source includes the reference solutions to every project — only share it w
 
 ---
 
-## What it needs (measured on version 1.0.23)
+## What it needs (measured on version 1.0.178)
 
 | | Amount |
 |---|---|
-| Download on first start | ≈ 0.5 GB (backend ≈ 370 MB, database ≈ 115 MB, frontend ≈ 16 MB) |
-| Disk | ≈ 2.4 GB (backend ≈ 1.9 GB, database ≈ 0.4 GB, frontend ≈ 60 MB) + a few MB of data per learner |
-| Memory | ≈ 200 MB idle (backend ≈ 125 MB, database ≈ 60 MB, frontend ≈ 10 MB); up to ≈ 500 MB while grading a project |
-| Computer | 4 GB RAM works, 8 GB comfortable; Windows 10/11 (WSL 2), macOS (Intel or Apple silicon) or Linux (x86-64 or ARM64) |
+| Download on first start | ≈ 1.1 GB (backend ≈ 0.9 GB, database ≈ 115 MB, frontend ≈ 41 MB) |
+| Disk | ≈ 3.3 GB (backend ≈ 2.7 GB, database ≈ 0.4 GB, frontend ≈ 100 MB) + a few MB of data per learner |
+| Memory | ≈ 0.6 GB in use (backend ≈ 550 MB, database ≈ 50 MB, frontend ≈ 10 MB); the backend is capped at 2 GB |
+| Computer | 4 GB RAM works, 8 GB comfortable; Windows 10/11 (WSL 2), macOS (Intel or Apple silicon) or Linux (x86-64 or ARM64); the MongoDB parts need AVX on Intel and AMD |
 | Each update | usually tens of MB (only changed layers); `docker image prune` removes old versions |
 
 The SQL lessons and SQL Playground run a real PostgreSQL inside the **browser** (≈ 5 MB, downloaded the first time
@@ -138,10 +137,10 @@ On **your** Mac, publishing keeps a build cache for both architectures: plan for
 
 | | Shared? |
 |---|---|
-| App code and course content (incl. hidden project tests) | ✅ inside the images (public while the repo is public) |
+| App code and course content (incl. hidden project tests) | ✅ inside the images, for people with Docker Hub access; also in the GitHub repository, which is public |
 | Your database: accounts, passwords, progress, notes | ❌ never — it lives in your local Docker volume |
 | Your `.env` secrets | ❌ |
-| Reference solutions and the test suite | ❌ excluded from the images (only in the private GitHub repo) |
+| Reference solutions and the test suite | ⚠️ not in the images, but readable in the GitHub repository while it's public |
 
 - Each person's install is reachable only from their own computer unless they set `APP_BIND=0.0.0.0`.
 - Learner code runs in a sandbox inside the backend container (separate user, no capabilities, process and file

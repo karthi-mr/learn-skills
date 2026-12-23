@@ -1,8 +1,8 @@
 # SkillForge — how to run it
 
-SkillForge is an interactive learning platform: courses on Python, FastAPI, DSA, React, TypeScript, Linux,
-Git & CI/CD, Excel, Docker & Kubernetes, Networking & Security, SQL & PostgreSQL, AWS, AI & LLM engineering and
-system design — with quizzes, auto-graded projects, module tests, final exams and certificates.
+SkillForge is an interactive learning platform: 27 courses on programming (Python, JavaScript,
+TypeScript), web development (HTML & CSS, React, FastAPI, Flask, Django), databases (PostgreSQL, MongoDB, Redis), data and
+AI (pandas, statistics, machine learning, LLMs), cloud and DevOps, and interviews — with quizzes, auto-graded projects, module tests, final exams and certificates.
 
 It runs entirely on **your own computer** with Docker. Your account and progress stay on your machine; nothing is
 sent to the person who shared it with you.
@@ -12,9 +12,10 @@ sent to the person who shared it with you.
 | | |
 |---|---|
 | Software | **Docker Desktop** (Windows 10/11 or macOS) or Docker Engine + the compose plugin (Linux) — <https://docs.docker.com/get-docker/> |
-| Download (first start) | ≈ 0.5 GB |
-| Disk space | ≈ 2.5 GB |
-| Memory | ≈ 200 MB idle, up to ≈ 500 MB while a project is graded — any computer with 4 GB RAM works (8 GB is comfortable) |
+| Download (first start) | ≈ 1.1 GB |
+| Disk space | ≈ 3.5 GB |
+| Memory | ≈ 0.6 GB in normal use, at most 2 GB for running code — 4 GB RAM works, 8 GB is comfortable |
+| Processor | any 64-bit Intel, AMD or ARM. The MongoDB course and playground need AVX on Intel and AMD (nearly all since 2013) |
 | Browser | any current Chrome, Edge, Firefox or Safari |
 | Docker Hub account | **needed** — the images are in a private Docker Hub repository; ask the person who sent you SkillForge to give your Docker Hub account access |
 
@@ -52,8 +53,8 @@ sent to the person who shared it with you.
    If it says *pull access denied* or *repository does not exist*, the account you signed in with hasn't been given
    access yet.
 
-5. Open **<http://localhost:8080>**, click **Create account**, and start learning. The version is shown at the top
-   right of every page.
+5. Open **<http://localhost:8080>**, click **Create account**, and start learning. The version is shown at the
+   bottom of every page; click it to see what's new.
 
 ## Everyday use
 
@@ -68,6 +69,12 @@ sent to the person who shared it with you.
 
 Your accounts and progress live in a Docker volume, so stopping, restarting, rebooting and updating never lose
 them — only `docker compose down -v` does.
+
+All courses are free unless an admin on your copy turns on **Paid courses**. To begin one course again, open it and click
+**Start over**.
+
+**After a big update**, ask for the newest `docker-compose.yml` too and replace yours (keep your `.env`): new settings only work
+with it.
 
 ## Backups
 

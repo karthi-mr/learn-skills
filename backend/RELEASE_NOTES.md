@@ -8,6 +8,10 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.179 — 23 Dec 2026
+- **README and sharing guides brought up to date:** a table of all 27 courses, the Redis playground, which price group each
+  course is in, what CI checks, and current download, disk and memory sizes. Nothing changes in the app itself.
+
 ## 1.0.178 — 23 Dec 2026
 - **Start a course over.** A course page you have progress in now has **Start over**, next to *Leave course*. After you
   confirm, it clears your quiz, test and exam results, projects, saved code, flashcards and study plan in that course,
