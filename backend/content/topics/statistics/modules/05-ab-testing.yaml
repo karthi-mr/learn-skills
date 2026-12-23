@@ -1,0 +1,703 @@
+slug: ab-testing
+title: "A/B Testing"
+subtitle: "Change one thing for half the visitors, and find out whether it helped"
+icon: target
+color: "#ef4444"
+description: >
+  An A/B test is the most reliable way to learn whether a change works, and one of the easiest to get wrong. This
+  module covers the plan, the analysis of conversion rates, the traps that produce false winners, and how to turn
+  the numbers into a decision.
+outcomes:
+  - "Plan a test with one main measure and a sample size"
+  - "Compare two conversion rates with an interval and a p-value"
+  - "Recognise peeking, uneven splits and novelty effects"
+  - "Turn a result into launch, stop or keep testing"
+
+sections:
+  - slug: planning-a-test
+    title: "Planning a Test"
+    summary: "Why random groups matter, and what to write down before the first visitor."
+    minutes: 12
+    content: |
+      # Planning a Test
+
+      Sales rose 8% after the new checkout went live. Was it the checkout, the festival, or the new advert? Before-and-after
+      comparisons can't separate them. An A/B test can: both versions run **at the same time**, and chance decides who sees
+      which.
+
+      ```definition
+      **Randomisation** means that chance alone decides who gets which version. The groups are then alike on average in
+      everything, including things you never measured. A difference in results must come from the version, or from chance.
+      ```
+
+      ```python-run
+      import numpy as np
+
+      rng = np.random.default_rng(0)
+      age = rng.normal(38, 12, 20_000)                    # nobody used age to form the groups
+      group = rng.choice(["A", "B"], 20_000)
+      print("average age in A:", age[group == "A"].mean().round(1))
+      print("average age in B:", age[group == "B"].mean().round(1))
+      ```
+
+      ## The plan
+
+      ```steps
+      ## The question
+      "Does the one-page checkout increase the share of visitors who order?"
+      ## One main measure
+      Here, orders per visitor. Everything else is secondary.
+      ## Guardrails
+      Things that mustn't get worse, such as page speed, returns or complaints.
+      ## The smallest effect worth having
+      If less than half a point more isn't worth the work, say so now.
+      ## Sample size and duration
+      Calculate it, then run whole weeks, because weekends differ from weekdays.
+      ```
+
+      ## How many visitors?
+
+      For two shares p₁ and p₂, each group needs about
+
+      > n = (1.96 + 0.84)² × (p₁(1 − p₁) + p₂(1 − p₂)) / (p₂ − p₁)²
+
+      ```python-run
+      import math
+      from scipy.stats import norm
+
+      def visitors_needed(base, lift, power=0.8):
+          new = base + lift
+          z = norm.ppf(0.975) + norm.ppf(power)
+          return math.ceil(z ** 2 * (base * (1 - base) + new * (1 - new)) / lift ** 2)
+
+      for lift in (0.02, 0.01, 0.005):
+          n = visitors_needed(0.08, lift)
+          print(f"from 8% to {0.08 + lift:.1%}: {n:>6,} per group, {math.ceil(2 * n / 5000):>2} days with 5,000 visitors a day")
+      ```
+
+      Small lifts on low rates need a surprising number of visitors. If the answer is "14 months", test something bolder.
+
+      ## Who is assigned?
+
+      Assign **people**, not page views. Someone who sees A today and B tomorrow is confused, and their visits aren't
+      independent. A common way is to hash the user id, so that each person always gets the same version.
+
+      ```check
+      Q: You show version B to everyone in Chennai and A to everyone in Delhi. What's wrong?
+      - Nothing, both groups are large
+      * The cities may differ in ways that have nothing to do with the version
+      - Two cities are too few versions
+      - You need a third version
+      > Without randomisation, the city and the version can't be told apart.
+      ```
+    quiz:
+      - q: "What does randomisation achieve?"
+        options: ["Groups that are alike on average, apart from the version", "A larger effect", "Equal results in both groups", "Fewer visitors"]
+        answer: 0
+        explain: "It balances even what you didn't measure."
+      - q: "Why run A and B at the same time?"
+        options: ["So season, adverts and news affect both equally", "To save time only", "Because the test requires it to be normal", "To make B look better"]
+        answer: 0
+        explain: "Before-and-after comparisons mix in everything else that changed."
+      - q: "How many main measures should a test have?"
+        options: ["One", "Five", "As many as possible", "None"]
+        answer: 0
+        explain: "Several give chance more opportunities."
+      - q: "What is a guardrail measure?"
+        options: ["Something that mustn't get worse", "The main goal", "The sample size", "The p-value limit"]
+        answer: 0
+        explain: "For example page speed or returns."
+      - q: "The smallest lift you care about is halved. The visitors needed…"
+        options: ["Are about four times as many", "Double", "Stay the same", "Halve"]
+        answer: 0
+        explain: "The lift is squared in the formula."
+      - q: "Why run a test for whole weeks?"
+        options: ["Weekdays and weekends behave differently", "Because of the p-value", "To save visitors", "Computers restart weekly"]
+        answer: 0
+        explain: "Otherwise some days count too much."
+      - q: "What should be assigned to a version?"
+        options: ["The person", "Each click", "Each page view", "Each hour"]
+        answer: 0
+        explain: "Everyone should see one consistent version."
+      - q: "Hashing the user id for assignment ensures that…"
+        options: ["The same person always gets the same version", "B wins", "The groups differ", "The test is shorter"]
+        answer: 0
+        explain: "No list of assignments is needed."
+      - q: "B goes to app users and A to website users. This is…"
+        options: ["Not a fair test, because the audiences differ", "A good A/B test", "A paired test", "Fine with more data"]
+        answer: 0
+        explain: "The version is mixed up with the audience."
+      - q: "When do you fix the sample size?"
+        options: ["Before the test starts", "When p is below 0.05", "When you run out of patience", "After the first day"]
+        answer: 0
+        explain: "Deciding later invites false alarms."
+
+  - slug: comparing-rates
+    title: "Comparing Two Rates"
+    summary: "From raw counts to \"B is 0.2 to 2.4 points better\"."
+    minutes: 13
+    content: |
+      # Comparing Two Rates
+
+      A: 400 orders from 5,000 visitors. B: 465 from 5,000. Start with the difference and its standard error:
+
+      ```python-run
+      import numpy as np
+      from scipy.stats import norm
+
+      orders = np.array([400, 465]); visitors = np.array([5000, 5000])
+      rate = orders / visitors
+      diff = rate[1] - rate[0]
+
+      se = np.sqrt((rate * (1 - rate) / visitors).sum())            # each group's error, combined
+      low, high = diff - 1.96 * se, diff + 1.96 * se
+
+      pooled = orders.sum() / visitors.sum()                        # one common rate, if nothing is going on
+      se0 = np.sqrt(pooled * (1 - pooled) * (1 / visitors).sum())
+      p = 2 * norm.sf(abs(diff) / se0)
+      print(f"A {rate[0]:.1%}, B {rate[1]:.1%}")
+      print(f"difference {diff:.2%}, 95% interval {low:.2%} to {high:.2%}, p = {p:.3f}")
+      ```
+
+      Two standard errors, for two questions:
+
+      | For | Assumes | Uses |
+      |---|---|---|
+      | the **interval** | the rates may differ | each group's own rate |
+      | the **p-value** | the rates are equal | one pooled rate |
+
+      Their values are usually nearly the same.
+
+      ## Points or percent?
+
+      From 8% to 9.3% is **1.3 percentage points**, and it's **16% more** orders. Both are right. Always say which one you mean:
+
+      ```predict-output
+      a, b = 0.08, 0.10
+      print(f"{(b - a) * 100:.0f} points")
+      print(f"{(b / a - 1) * 100:.0f} percent")
+      --- output
+      2 points
+      25 percent
+      --- explain
+      The difference is 2 percentage points. Relative to the starting 8%, it's a rise of 25%.
+      ```
+
+      ## Read the interval, not just the p-value
+
+      | 95% interval for B − A | Meaning |
+      |---|---|
+      | +0.4 to +2.2 points | B is better, by at least a little |
+      | −0.1 to +1.9 | probably better, not yet certain |
+      | −0.2 to +0.2 | practically no difference |
+      | −3 to +3 | the test was far too small |
+
+      The last two both have large p-values, and mean completely different things.
+
+      ```fill-blank
+      import numpy as np
+      orders = np.array([50, 70]); visitors = np.array([1000, 1000])
+      rate = orders / ___
+      diff = rate[1] - rate[___]
+      se = np.sqrt((rate * (1 - ___) / visitors).sum())
+      --- answers
+      visitors
+      0
+      rate
+      --- explain
+      A rate is orders per visitor, the difference is B minus A, and the variance of a share is p(1 − p)/n.
+      ```
+
+      ```check
+      Q: The interval for B − A is −0.2 to +0.2 points, and only a rise of 1 point would matter. What now?
+      - Run the test longer until it's significant
+      * Stop: a lift worth having has been ruled out
+      - Launch B, since it isn't worse
+      - The test was too small
+      > Even the best plausible value, 0.2, is far below the 1 point you need.
+      ```
+    quiz:
+      - q: "A: 50 of 1,000. B: 65 of 1,000. The difference is…"
+        options: ["1.5 percentage points", "1.5 percent", "15 percentage points", "0.15 percentage points"]
+        answer: 0
+        explain: "6.5% − 5.0%."
+      - q: "From 4% to 5% is a relative rise of…"
+        options: ["25%", "1%", "20%", "5%"]
+        answer: 0
+        explain: "0.05 / 0.04 − 1."
+      - q: "The pooled rate is used for…"
+        options: ["The p-value, which assumes equal rates", "The interval", "The sample size only", "The relative lift"]
+        answer: 0
+        explain: "If nothing is going on, both groups share one rate."
+      - q: "An interval of −3 to +3 points means…"
+        options: ["The test was too small to say much", "There's no difference", "B is better", "A is better"]
+        answer: 0
+        explain: "Large effects in both directions are still possible."
+      - q: "An interval of +0.4 to +2.2 points means…"
+        options: ["B is better, by at least a little", "B is 2.2 points better for certain", "Nothing", "A is better"]
+        answer: 0
+        explain: "Zero is outside."
+      - q: "The standard error of a difference between two groups…"
+        options: ["Combines the errors of both groups", "Is the smaller of the two", "Is the difference of the two", "Is zero for equal groups"]
+        answer: 0
+        explain: "The variances add up."
+      - q: "Two tests both have p = 0.6. They…"
+        options: ["Can mean very different things, depending on the interval", "Mean the same", "Prove there's no effect", "Were both too small"]
+        answer: 0
+        explain: "One may rule out relevant effects and the other not."
+      - q: "A share's variance is…"
+        options: ["p(1 − p) / n", "p / n²", "n × p", "1 − p"]
+        answer: 0
+        explain: "Its root is the standard error."
+      - q: "\"Conversion rose by 10%\" is unclear because…"
+        options: ["It could mean points or a relative rise", "10% is impossible", "It has no decimals", "Conversion can't rise"]
+        answer: 0
+        explain: "From 5%, that's 15% or 5.5%."
+      - q: "Which result says \"practically no difference\"?"
+        options: ["A narrow interval around zero", "A wide interval around zero", "A large p-value alone", "A small sample"]
+        answer: 0
+        explain: "Only a narrow interval rules out large effects."
+
+  - slug: ab-traps
+    title: "Traps That Create False Winners"
+    summary: "Peeking, broken splits and other ways to fool yourself."
+    minutes: 13
+    content: |
+      # Traps That Create False Winners
+
+      ## Peeking
+
+      You look every day and stop as soon as p < 0.05. Harmless? Simulate tests where A and B are **identical**:
+
+      ```python-run
+      import numpy as np
+      from scipy.stats import norm
+
+      rng = np.random.default_rng(0)
+      tests, days, daily = 2_000, 20, 500
+      a = rng.binomial(daily, 0.1, (tests, days)).cumsum(axis=1)
+      b = rng.binomial(daily, 0.1, (tests, days)).cumsum(axis=1)
+      n = daily * np.arange(1, days + 1)
+      pool = (a + b) / (2 * n)
+      z = (b - a) / n / np.sqrt(pool * (1 - pool) * 2 / n)
+      p = 2 * norm.sf(np.abs(z))
+      print("look once, at the end:       ", f"{(p[:, -1] < 0.05).mean():.0%} false winners")
+      print("look daily, stop at p < 0.05:", f"{(p < 0.05).any(axis=1).mean():.0%} false winners")
+      ```
+
+      Looking isn't forbidden. **Deciding** because of a look is. Stop early only if something is broken, or use a method built
+      for repeated looks (a *sequential test*), which has a stricter limit.
+
+      ## A broken split
+
+      You planned 50/50 and got 10,000 and 10,500. Bad luck? Test it:
+
+      ```python-run
+      from scipy.stats import chisquare
+
+      for a, b in [(10_000, 10_120), (10_000, 10_500)]:
+          print(a, b, " p =", round(chisquare([a, b]).pvalue, 5))
+      ```
+
+      The second split is too uneven for chance. This is a **sample ratio mismatch**. Something is losing visitors, for example a
+      redirect that fails on old phones, and those who are missing aren't random. **Don't interpret the result.** Find the fault
+      and start again.
+
+      ```warning
+      Check the split first, before you look at who won. Use a strict limit such as p < 0.001, because you'll do it for every test.
+      ```
+
+      ## Others
+
+      | Trap | What happens | Remedy |
+      |---|---|---|
+      | **Novelty** | regulars click the new thing because it's new | run longer, look at new visitors |
+      | **Many measures** | one of 15 is "significant" | one main measure, fixed in advance |
+      | **Digging in subgroups** | "it works for left-handed people in Pune" | test it again on new data |
+      | **Interference** | sellers or friends in A react to B | assign whole cities or groups |
+      | **Ratio of the wrong thing** | clicks per page view instead of per person | one value per assigned person |
+
+      ```tip
+      Run an **A/A test** once: both groups get the same version. If your system often finds a "winner", the fault is in the
+      system.
+      ```
+
+      ```check
+      Q: On day 3 of 14, p = 0.03 and your manager wants to launch. What do you say?
+      - Launch: it's significant
+      * Wait for the planned end, because early stops produce many false winners
+      - Stop the test and declare no effect
+      - Change the limit to 0.01 and launch
+      > The 5% rate of false alarms holds for one look at the planned end.
+      ```
+    quiz:
+      - q: "What is peeking?"
+        options: ["Checking repeatedly and stopping at the first p < 0.05", "Looking at the data after the test", "Showing the test to a colleague", "Counting visitors"]
+        answer: 0
+        explain: "It multiplies false alarms."
+      - q: "What is a sample ratio mismatch?"
+        options: ["The split differs from the plan more than chance allows", "A and B have different conversion", "The sample is too small", "Unequal effects"]
+        answer: 0
+        explain: "It points to a technical fault."
+      - q: "You find a sample ratio mismatch. You should…"
+        options: ["Look for the fault and not trust the result", "Correct the p-value", "Delete rows until it's 50/50", "Ignore it"]
+        answer: 0
+        explain: "The missing visitors are rarely random."
+      - q: "Which test checks a 50/50 split?"
+        options: ["Chi-square goodness of fit", "Paired t-test", "Correlation", "Bootstrap of the median"]
+        answer: 0
+        explain: "chisquare([n_a, n_b])."
+      - q: "What is an A/A test for?"
+        options: ["Checking the test system itself", "Finding the best version", "Doubling the traffic", "Saving time"]
+        answer: 0
+        explain: "Both groups get the same version, so winners should be rare."
+      - q: "Regular visitors click a new button just because it's new. This is…"
+        options: ["A novelty effect", "A sample ratio mismatch", "Peeking", "Power"]
+        answer: 0
+        explain: "It fades, so run longer."
+      - q: "When may you stop a test early without a special method?"
+        options: ["When something is clearly broken", "When p < 0.05", "When B leads", "When it's Friday"]
+        answer: 0
+        explain: "Harm or a fault is a good reason. A nice p-value isn't."
+      - q: "15 measures are checked and one has p = 0.04. This is…"
+        options: ["Likely a false alarm", "Proof of an effect", "A mismatch", "A novelty effect"]
+        answer: 0
+        explain: "Nearly one in 20 is expected by chance."
+      - q: "Drivers in group A compete with drivers in group B. The problem is…"
+        options: ["Interference between the groups", "Too much power", "Peeking", "Too few measures"]
+        answer: 0
+        explain: "Assign whole cities instead."
+      - q: "What should you check first when a test ends?"
+        options: ["Whether the split is as planned", "Who won", "The subgroups", "The chart colours"]
+        answer: 0
+        explain: "A broken split makes the rest meaningless."
+
+  - slug: deciding
+    title: "From Result to Decision"
+    summary: "Money per visitor, guardrails, and a rule you set beforehand."
+    minutes: 12
+    content: |
+      # From Result to Decision
+
+      More orders aren't always more money. If B sells more by giving discounts, the average order may fall. So look at **revenue per
+      visitor**, including the many zeros:
+
+      ```python-run
+      import numpy as np
+      from scipy import stats
+
+      rng = np.random.default_rng(5)
+      def revenue(n, rate, basket):
+          return rng.binomial(1, rate, n) * rng.lognormal(np.log(basket), 0.6, n)
+
+      a, b = revenue(8000, 0.080, 700), revenue(8000, 0.095, 560)
+      for name, x in [("A", a), ("B", b)]:
+          print(f"{name}: orders {np.mean(x > 0):.1%}, average order {x[x > 0].mean():.0f}, revenue per visitor {x.mean():.1f}")
+      ci = stats.ttest_ind(b, a, equal_var=False).confidence_interval(0.95)
+      print(f"difference in revenue per visitor: {ci.low:.1f} to {ci.high:.1f}")
+      ```
+
+      B wins on orders. On money, the test can't tell. Welch's test is fine here in spite of the extreme skew, because the groups are large.
+      For small groups, use the bootstrap.
+
+      ## A decision rule
+
+      Let **m** be the smallest lift worth having. Compare it with the interval:
+
+      | Interval for B − A | Decision |
+      |---|---|
+      | wholly above 0, and the estimate is at least m | **launch** |
+      | wholly below m | **stop**: a useful lift is ruled out |
+      | anything else | **keep testing**, if it's worth the time |
+
+      ```python-run
+      def decide(diff, low, high, m):
+          if low > 0 and diff >= m:
+              return "launch"
+          if high < m:
+              return "stop"
+          return "keep testing"
+
+      print(decide(0.013, 0.004, 0.022, m=0.005))
+      print(decide(0.001, -0.002, 0.004, m=0.005))
+      print(decide(0.006, -0.004, 0.016, m=0.005))
+      ```
+
+      Writing the rule down **before** the test saves long discussions afterwards.
+
+      ## What it's worth
+
+      Turn the interval into money, with both ends:
+
+      ```python-run
+      visitors_a_year, value = 1_200_000, 650
+      for name, lift in [("cautious", 0.005), ("estimate", 0.013), ("optimistic", 0.021)]:
+          print(f"{name:<10} {lift * 100:.1f} points -> about ₹{lift * visitors_a_year * value / 1e5:,.0f} lakh a year")
+      ```
+
+      Expect less than the estimate. Winners are partly chosen because they were lucky, so real gains usually turn out smaller.
+
+      ## Reporting
+
+      > We tested the one-page checkout for 14 days with 17,000 visitors. Orders rose from 8.0% to 9.3%, a difference of 1.3
+      > points (95% interval 0.5 to 2.1). Page speed and returns didn't change. We recommend launching it.
+
+      One result, one range, the guardrails and a recommendation.
+
+      ```check
+      Q: B raises orders by 1 point, but returns rise from 5% to 9%. What fits best?
+      - Launch, because the main measure improved
+      * Don't launch yet: a guardrail failed, so work out the total effect
+      - Hide the returns in an appendix
+      - Repeat the test until returns fall
+      > Extra orders that come back may cost more than they earn.
+      ```
+    quiz:
+      - q: "Why look at revenue per visitor besides conversion?"
+        options: ["More orders can come with smaller orders", "It's easier to calculate", "It has no zeros", "It needs fewer visitors"]
+        answer: 0
+        explain: "A discount can raise orders and lower money."
+      - q: "The interval is wholly above 0 and the estimate exceeds the smallest useful lift. You…"
+        options: ["Launch", "Stop", "Keep testing", "Repeat the A/A test"]
+        answer: 0
+        explain: "Both conditions of the rule are met."
+      - q: "The whole interval lies below the smallest useful lift. You…"
+        options: ["Stop", "Launch", "Keep testing until it moves", "Lower the limit"]
+        answer: 0
+        explain: "A useful effect is ruled out."
+      - q: "When should the decision rule be written?"
+        options: ["Before the test", "After seeing the result", "When the manager asks", "Never"]
+        answer: 0
+        explain: "Then nobody can adapt it to the result."
+      - q: "Real gains after launch are usually…"
+        options: ["Smaller than the estimate", "Larger than the estimate", "Exactly the estimate", "Zero"]
+        answer: 0
+        explain: "Winners are partly lucky."
+      - q: "Visitors who don't buy count in revenue per visitor as…"
+        options: ["0", "Missing", "The average order", "1"]
+        answer: 0
+        explain: "Leaving them out would compare only buyers."
+      - q: "Revenue is extremely skewed, with 40 visitors per group. Prefer…"
+        options: ["The bootstrap", "A t-test without checking", "Only the mean", "A chi-square test"]
+        answer: 0
+        explain: "With thousands per group, Welch's test is fine."
+      - q: "A guardrail got clearly worse. You should…"
+        options: ["Weigh its cost before launching", "Ignore it", "Remove it from the report", "Launch faster"]
+        answer: 0
+        explain: "That's what it was measured for."
+      - q: "What belongs in a short test report?"
+        options: ["The effect, its interval, the guardrails and a recommendation", "Only the p-value", "Only the winner's name", "All raw data"]
+        answer: 0
+        explain: "Everything needed to decide."
+      - q: "The benefit in money should be shown…"
+        options: ["For the lower and upper end of the interval", "Only for the upper end", "Without the interval", "Only as a percentage"]
+        answer: 0
+        explain: "It shows how uncertain the gain is."
+
+project:
+  title: "Did the New Checkout Work?"
+  summary: "Analyse two weeks of a real-looking A/B test, from checking the split to a decision."
+  pass_mark: 70
+  brief: |
+    ## 🛒 The mission
+
+    A shop tested a one-page checkout (B) against the old one (A) for 14 days. The team agreed beforehand that a lift of
+    **half a percentage point** (0.005) is the smallest worth having. Check the test, measure the effect and recommend what
+    to do.
+
+    ## The data: `data/checkout.csv` (28 rows, one per day and version)
+
+    | Column | Meaning |
+    |---|---|
+    | `day` | 1 to 14 |
+    | `variant` | A (old) or B (new) |
+    | `visitors` | people who reached the checkout |
+    | `orders` | how many of them ordered |
+
+    ## The tasks
+
+    | Task | You create | Points |
+    |---|---|---|
+    | 1 | `totals` | 15 |
+    | 2 | `split_p(n_a, n_b)` | 15 |
+    | 3 | `ab_test(orders_a, n_a, orders_b, n_b)` | 30 |
+    | 4 | `visitors_needed(base, lift, power)` | 20 |
+    | 5 | `decide(result, minimum)` and `decision` | 20 |
+
+    ## Worked example
+
+    With 80 orders from 1,000 visitors in A and 100 from 1,000 in B:
+
+    - `ab_test(80, 1000, 100, 1000)` returns `{"diff": 0.02, "low": -0.0051, "high": 0.0451, "p": 0.1181}`
+    - `decide(...)` of that result with a minimum of 0.005 returns `"keep testing"`
+    - `split_p(1000, 1100)` is about `0.0291`
+  notebook:
+    data: [checkout.csv]
+    intro: |
+      Work in the right order: first the split, then the effect, then the decision.
+    cells:
+      - code: |
+          import math
+
+          import numpy as np
+          import pandas as pd
+          from scipy.stats import chisquare, norm
+
+          checkout = pd.read_csv("data/checkout.csv")
+          checkout.head()
+      - task: totals
+        title: "Add up the two weeks"
+        points: 15
+        prompt: |
+          Create `totals`, a DataFrame with the index `A` and `B` and the columns `visitors`, `orders` and `rate`. The rate is
+          **total orders divided by total visitors**, not the average of the daily rates.
+        starter: |
+          totals = ...
+          totals
+        hint: "Group by variant, sum the two columns, then add the rate."
+        check: |
+          import pandas as pd
+          assert isinstance(totals, pd.DataFrame) and list(totals.index) == ["A", "B"], "totals should have the index A, B"
+          assert {"visitors", "orders", "rate"} <= set(totals.columns), "totals needs the columns visitors, orders and rate"
+          _s = checkout.groupby("variant")[["visitors", "orders"]].sum()
+          for _v in ("A", "B"):
+              assert int(totals.loc[_v, "visitors"]) == int(_s.loc[_v, "visitors"]) and int(totals.loc[_v, "orders"]) == int(_s.loc[_v, "orders"]), f"the sums for {_v} are wrong"
+              assert abs(float(totals.loc[_v, "rate"]) - float(_s.loc[_v, "orders"] / _s.loc[_v, "visitors"])) < 1e-7, f"rate for {_v} should be total orders / total visitors"
+        solution: |
+          totals = checkout.groupby("variant")[["visitors", "orders"]].sum()
+          totals["rate"] = totals["orders"] / totals["visitors"]
+          totals
+      - task: split
+        title: "Was the split fair?"
+        points: 15
+        prompt: |
+          Write `split_p(n_a, n_b)`: the p-value of a chi-square test that visitors were split **50/50**. Then try it on the
+          totals.
+        starter: |
+          def split_p(n_a, n_b):
+              ...
+
+          split_p(*totals["visitors"])
+        hint: "chisquare([n_a, n_b]) expects equal numbers by default."
+        check: |
+          from scipy.stats import chisquare as _cs
+          for _a, _b in ((1000, 1100), (10000, 10500), (500, 500), (8600, 8700)):
+              _w = float(_cs([_a, _b]).pvalue)
+              assert abs(float(split_p(_a, _b)) - _w) < 1e-6, f"split_p({_a}, {_b}) should be {_w:.4f}, got {float(split_p(_a, _b)):.4f}"
+        solution: |
+          def split_p(n_a, n_b):
+              return float(chisquare([n_a, n_b]).pvalue)
+
+          split_p(*totals["visitors"])
+      - task: abtest
+        title: "Measure the effect"
+        points: 30
+        prompt: |
+          Write `ab_test(orders_a, n_a, orders_b, n_b)`. Return a dictionary with four values, each rounded to 4 decimals:
+
+          - `diff`: rate of B minus rate of A
+          - `low`, `high`: the 95% interval, `diff ± 1.96 × SE`, where the SE uses **each group's own rate**
+          - `p`: two-sided p-value from z = diff / SE₀, where SE₀ uses the **pooled** rate
+
+          Store the shop's result in `result`.
+        starter: |
+          def ab_test(orders_a, n_a, orders_b, n_b):
+              ...
+
+          result = ...
+          result
+        hint: "The lesson 'Comparing Two Rates' has both standard errors. p = 2 * norm.sf(abs(z))."
+        check: |
+          from scipy.stats import norm as _n
+          def _want(x, n, y, m):
+              a, b = x / n, y / m
+              se = (a * (1 - a) / n + b * (1 - b) / m) ** 0.5
+              q = (x + y) / (n + m)
+              return {"diff": b - a, "low": b - a - 1.96 * se, "high": b - a + 1.96 * se, "p": 2 * float(_n.sf(abs(b - a) / (q * (1 - q) * (1 / n + 1 / m)) ** 0.5))}
+          def _same(got, want, what):
+              assert isinstance(got, dict) and set(got) == {"diff", "low", "high", "p"}, "return a dictionary with the keys diff, low, high and p"
+              for k in want:
+                  assert abs(float(got[k]) - want[k]) < 0.00011, f"{what}: {k} should be {want[k]:.4f}, got {got[k]}"
+          for _a in ((80, 1000, 100, 1000), (30, 200, 90, 900), (500, 4000, 430, 4100)):
+              _same(ab_test(*_a), _want(*_a), f"ab_test{_a}")
+          _s = checkout.groupby("variant")[["visitors", "orders"]].sum()
+          _same(result, _want(*[int(v) for v in (_s.loc["A", "orders"], _s.loc["A", "visitors"], _s.loc["B", "orders"], _s.loc["B", "visitors"])]), "result")
+        solution: |
+          def ab_test(orders_a, n_a, orders_b, n_b):
+              a, b = orders_a / n_a, orders_b / n_b
+              diff = b - a
+              se = math.sqrt(a * (1 - a) / n_a + b * (1 - b) / n_b)
+              pooled = (orders_a + orders_b) / (n_a + n_b)
+              se0 = math.sqrt(pooled * (1 - pooled) * (1 / n_a + 1 / n_b))
+              return {"diff": round(float(diff), 4), "low": round(float(diff - 1.96 * se), 4),
+                      "high": round(float(diff + 1.96 * se), 4), "p": round(float(2 * norm.sf(abs(diff) / se0)), 4)}
+
+          result = ab_test(totals.loc["A", "orders"], totals.loc["A", "visitors"], totals.loc["B", "orders"], totals.loc["B", "visitors"])
+          result
+      - task: size
+        title: "Was the test large enough?"
+        points: 20
+        prompt: |
+          Write `visitors_needed(base, lift, power)`: the visitors **per group** needed to find a rise from `base` to
+          `base + lift` at a limit of 0.05. Use the formula from "Planning a Test", rounded up to an `int`.
+        starter: |
+          def visitors_needed(base, lift, power):
+              ...
+
+          visitors_needed(0.08, 0.005, 0.8)
+        hint: "z = norm.ppf(0.975) + norm.ppf(power)"
+        check: |
+          import math
+          from scipy.stats import norm as _n
+          for _b, _l, _p in ((0.08, 0.005, 0.8), (0.08, 0.02, 0.8), (0.3, 0.03, 0.9), (0.02, 0.004, 0.5)):
+              _c = _b + _l
+              _w = math.ceil((_n.ppf(0.975) + _n.ppf(_p)) ** 2 * (_b * (1 - _b) + _c * (1 - _c)) / _l ** 2)
+              _g = visitors_needed(_b, _l, _p)
+              assert isinstance(_g, int), f"return an int, got {type(_g).__name__}"
+              assert abs(_g - _w) <= 1, f"visitors_needed({_b}, {_l}, {_p}) should be {_w}, got {_g}"
+        solution: |
+          def visitors_needed(base, lift, power):
+              new = base + lift
+              z = norm.ppf(0.975) + norm.ppf(power)
+              return math.ceil(z ** 2 * (base * (1 - base) + new * (1 - new)) / lift ** 2)
+
+          visitors_needed(0.08, 0.005, 0.8)
+      - task: decide
+        title: "Recommend a decision"
+        points: 20
+        prompt: |
+          Write `decide(result, minimum)`, where `result` comes from `ab_test`:
+
+          - `"launch"` if `low` is above 0 **and** `diff` is at least `minimum`
+          - `"stop"` if `high` is below `minimum`
+          - `"keep testing"` otherwise
+
+          Store the recommendation for the shop, with a minimum of 0.005, in `decision`.
+        starter: |
+          def decide(result, minimum):
+              ...
+
+          decision = ...
+          decision
+        hint: "Test the cases in the order given."
+        check: |
+          _c = [((0.013, 0.004, 0.022), 0.005, "launch"), ((0.003, 0.001, 0.0049), 0.005, "stop"), ((0.006, -0.004, 0.016), 0.005, "keep testing"),
+                ((0.004, 0.001, 0.007), 0.005, "keep testing"), ((-0.02, -0.03, -0.01), 0.005, "stop"), ((0.013, 0.004, 0.022), 0.02, "keep testing")]
+          for (_d, _l, _h), _m, _w in _c:
+              _g = decide({"diff": _d, "low": _l, "high": _h, "p": 0.5}, _m)
+              assert _g == _w, f"diff {_d}, interval {_l} to {_h}, minimum {_m}: expected {_w!r}, got {_g!r}"
+          _s = checkout.groupby("variant")[["visitors", "orders"]].sum()
+          _a, _b = _s.loc["A", "orders"] / _s.loc["A", "visitors"], _s.loc["B", "orders"] / _s.loc["B", "visitors"]
+          _e = (_a * (1 - _a) / _s.loc["A", "visitors"] + _b * (1 - _b) / _s.loc["B", "visitors"]) ** 0.5
+          _w = "launch" if _b - _a - 1.96 * _e > 0 and _b - _a >= 0.005 else "stop" if _b - _a + 1.96 * _e < 0.005 else "keep testing"
+          assert decision == _w, "decision should be decide(result, 0.005) for the shop's data"
+        solution: |
+          def decide(result, minimum):
+              if result["low"] > 0 and result["diff"] >= minimum:
+                  return "launch"
+              if result["high"] < minimum:
+                  return "stop"
+              return "keep testing"
+
+          decision = decide(result, 0.005)
+          decision

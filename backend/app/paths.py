@@ -21,7 +21,7 @@ PATHS: list[dict[str, Any]] = [
     {"id": "backend", "title": "Backend developer", "blurb": "APIs, databases and deployment",
      "topics": ["python", "sql-postgres", "fastapi", "docker-kubernetes", "system-design"]},
     {"id": "data", "title": "Data analyst", "blurb": "Clean, analyse and chart data",
-     "topics": ["python", "spreadsheets", "numpy-pandas", "matplotlib-seaborn", "sql-postgres"]},
+     "topics": ["python", "spreadsheets", "numpy-pandas", "matplotlib-seaborn", "statistics", "sql-postgres"]},
     {"id": "ai", "title": "AI / ML engineer", "blurb": "The maths, the data and LLM apps",
      "topics": ["python", "math-ai-dsa", "numpy-pandas", "machine-learning", "ai-llm-engineering"]},
     {"id": "interviews", "title": "Coding interviews", "blurb": "Algorithms and system design rounds",

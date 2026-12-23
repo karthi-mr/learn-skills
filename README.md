@@ -1639,6 +1639,25 @@ the same rules with another seed** and require a score on them, so any model tha
 constant answers don't. Reference solutions of modules 9 and 10 are in `backend/reference_solutions/machine-learning/`;
 those of the notebooks are in the course files.
 
+## 📐 The Statistics for Data Analysis course
+
+8 modules · 32 sections · 320 quiz questions · 8 graded projects · 73 runnable examples (SciPy 1.18)
+
+| # | Module | Sections cover | Project |
+|---|---|---|---|
+| 1 | Describing Data | kinds of data, averages, spread, shape & outliers | Salary Survey (notebook) |
+| 2 | Chance and Distributions | probability from data, normal, binomial/Poisson/log-normal, simulation | Call Centre Planning (notebook) |
+| 3 | From Sample to Population | bias & weighting, standard error, confidence intervals, bootstrap | Customer Survey (notebook) |
+| 4 | Testing Ideas | p-values, t-tests, power & sample size, multiple testing | Did the Training Work? (notebook) |
+| 5 | A/B Testing | planning, comparing rates, peeking & broken splits, deciding | Did the New Checkout Work? (notebook) |
+| 6 | Comparing Groups and Categories | ANOVA & pairs, chi-square, rank tests, effect sizes | Three Shops Compared (notebook) |
+| 7 | Relationships and Causes | correlation, regression, confounding & Simpson's paradox, causation | What Really Drives Sales? (notebook) |
+| 8 | Capstone | question & plan, honest cleaning, choosing a method, reporting | The Discount Trial (files) |
+
+It's part of the **Data analyst** path, between Matplotlib & Seaborn and SQL. The datasets are made up and live in
+`backend/content/topics/statistics/data/`. Hidden checks call the learner's functions with other data. The capstone's
+reference solution is in `backend/reference_solutions/statistics/`; those of the notebooks are in the course files.
+
 ## 🟥 The Redis course
 
 `backend/content/topics/redis/` teaches Redis from first commands to production: 8 modules, 32 sections, each with a

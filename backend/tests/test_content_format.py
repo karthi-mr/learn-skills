@@ -25,6 +25,17 @@ def test_outcomes_and_tags_are_plain_strings():
     assert not bad, "quote these list items (they contain ': '):\n" + "\n".join(bad)
 
 
+def test_every_lesson_starts_with_its_title():
+    """The lesson page takes its big title from the text, so a lesson without a "# " heading opens without one."""
+    bad = []
+    for path in sorted(TOPICS.glob("*/modules/*.yaml")):
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        for section in data.get("sections") or []:
+            if not section["content"].lstrip().startswith("# "):
+                bad.append(f"{path.relative_to(TOPICS)} {section['slug']}")
+    assert not bad, "start these lessons with a '# Title' line:\n" + "\n".join(bad)
+
+
 def test_loader_turns_a_mapping_outcome_back_into_text():
     from app.content.loader import _as_text
 

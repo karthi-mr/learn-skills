@@ -3,8 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { PATHS, pathProgress } from './paths.js'
 
-const ALL = ['ai-llm-engineering', 'aws-cloud', 'docker-kubernetes', 'dsa', 'fastapi', 'git-cicd', 'html-css', 'javascript', 'linux', 'machine-learning', 'math-ai-dsa',
-  'matplotlib-seaborn', 'networking-security', 'numpy-pandas', 'python', 'react', 'spreadsheets', 'sql-postgres', 'system-design', 'typescript']
+const ALL = ['ai-llm-engineering', 'aws-cloud', 'docker-kubernetes', 'dsa', 'fastapi', 'git-cicd', 'html-css', 'javascript', 'linux', 'machine-learning', 'math-ai-dsa', 'matplotlib-seaborn', 'networking-security', 'numpy-pandas', 'python', 'react', 'spreadsheets', 'sql-postgres', 'statistics', 'system-design', 'typescript']
 
 test('every path uses real topics, once each', () => {
   for (const p of PATHS) {

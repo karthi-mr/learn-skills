@@ -8,6 +8,15 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.173 — 23 Dec 2026
+- New course: **Statistics for Data Analysis**. 8 modules, 32 lessons, 320 quiz questions, 73 runnable examples and a
+  graded project in every module: a salary survey, call centre planning, a customer survey, a training study, an A/B
+  test, a comparison of three shops, what drives sales, and a discount trial as the capstone.
+- Ideas are shown by **simulation** first (p-values, confidence intervals, peeking at A/B tests) and by formula second.
+- The course joins the **Data analyst** path between Matplotlib & Seaborn and SQL. A new certificate for that path now
+  needs it too; certificates already earned stay.
+- Machine Learning lessons now show their title at the top of the page, as in every other course.
+
 ## 1.0.172 — 23 Dec 2026
 - New course: **Machine Learning** with scikit-learn. 10 modules, 44 lessons, 440 quiz questions, 99 runnable
   examples and a graded project in every module: rents, house prices, loans, messy sign-ups, customer churn, fraud,

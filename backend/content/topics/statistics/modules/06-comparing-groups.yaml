@@ -1,0 +1,684 @@
+slug: comparing-groups
+title: "Comparing Groups and Categories"
+subtitle: "More than two groups, names instead of numbers, and data that isn't normal"
+icon: table
+color: "#ec4899"
+description: >
+  Real questions rarely stop at two groups and an average. This module compares several groups at once, tests
+  whether two categorical columns are related, handles ratings and skewed data with ranks, and measures how large
+  an effect is, which a p-value never tells you.
+outcomes:
+  - "Compare several groups without piling up false alarms"
+  - "Test a table of counts with chi-square"
+  - "Use rank tests for ratings and skewed data"
+  - "Report effect sizes with plain meanings"
+
+sections:
+  - slug: several-groups
+    title: "More Than Two Groups"
+    summary: "One question first, then the pairs."
+    minutes: 12
+    content: |
+      # More Than Two Groups
+
+      Three shops, three average baskets. Testing every pair at once gives three chances of a false alarm. So ask one overall
+      question first: **do they differ at all?** That's **analysis of variance** (ANOVA).
+
+      ```python-run
+      import numpy as np
+      from scipy import stats
+
+      rng = np.random.default_rng(0)
+      shops = {"Andheri": rng.normal(640, 200, 60), "Bandra": rng.normal(760, 200, 60), "Colaba": rng.normal(650, 200, 60)}
+      for name, x in shops.items():
+          print(f"{name:<8} mean {x.mean():.0f}")
+      result = stats.f_oneway(*shops.values(), equal_var=False)
+      print(f"F = {result.statistic:.2f}, p = {result.pvalue:.4f}")
+      ```
+
+      ```definition
+      The **F statistic** compares how far the group averages lie apart with how much you'd expect from the scatter inside the
+      groups. About 1 means "nothing going on". Large values mean that the groups differ.
+      ```
+
+      As with t-tests, `equal_var=False` (Welch's version) is the safe choice.
+
+      ## Which ones differ?
+
+      ANOVA says "not all equal", not who. Compare the pairs afterwards and adjust for the number of comparisons:
+
+      ```python-run
+      from itertools import combinations
+      import numpy as np
+      from scipy import stats
+
+      rng = np.random.default_rng(0)
+      shops = {"Andheri": rng.normal(640, 200, 60), "Bandra": rng.normal(760, 200, 60), "Colaba": rng.normal(650, 200, 60)}
+      pairs = list(combinations(shops, 2))
+      p = [stats.ttest_ind(shops[a], shops[b], equal_var=False).pvalue for a, b in pairs]
+      for (a, b), raw in zip(pairs, p):
+          print(f"{a:<8} vs {b:<8} difference {shops[b].mean() - shops[a].mean():6.0f}   p {raw:.4f}   adjusted {min(1, raw * len(p)):.4f}")
+      ```
+
+      This uses Bonferroni. Holm, from the last module, finds a little more. If the spreads are similar, `stats.tukey_hsd` does all pairs in one call.
+
+      | Groups | Pairs |
+      |---|---|
+      | 3 | 3 |
+      | 5 | 10 |
+      | 10 | 45 |
+
+      ```tip
+      If you only care about one comparison, for example "new shop against the rest", plan that one and test only that. You then
+      need no correction.
+      ```
+
+      ```check
+      Q: ANOVA over five regions gives p = 0.002. What do you know?
+      - All five regions differ from each other
+      * At least one region differs from another
+      - The first region is the best
+      - The differences are large
+      > Which ones, and by how much, needs the comparisons of pairs.
+      ```
+    quiz:
+      - q: "What question does ANOVA answer?"
+        options: ["Do the group averages differ at all?", "Which group is best?", "How large is the difference?", "Are the groups normal?"]
+        answer: 0
+        explain: "It's one overall test."
+      - q: "An F statistic of about 1 suggests…"
+        options: ["No difference beyond chance", "A large difference", "A mistake", "Exactly one group differs"]
+        answer: 0
+        explain: "The averages scatter as expected."
+      - q: "How many pairs do 4 groups have?"
+        options: ["6", "4", "8", "12"]
+        answer: 0
+        explain: "4 × 3 / 2."
+      - q: "Why not simply run a t-test for every pair?"
+        options: ["Each one adds a chance of a false alarm", "t-tests can't be repeated", "It's too slow", "Pairs have no averages"]
+        answer: 0
+        explain: "Adjust the p-values if you do."
+      - q: "ANOVA gives p = 0.6 for three groups. You should…"
+        options: ["Not search the pairs for a winner", "Test all pairs without adjusting", "Choose the largest group", "Declare them identical"]
+        answer: 0
+        explain: "There's no sign of a difference, though that isn't proof of equality."
+      - q: "What does equal_var=False do in f_oneway?"
+        options: ["Allows different spreads per group", "Compares medians", "Skips the largest group", "Makes it paired"]
+        answer: 0
+        explain: "Welch's ANOVA."
+      - q: "ANOVA with two groups is the same as…"
+        options: ["A t-test", "A chi-square test", "A correlation", "A bootstrap"]
+        answer: 0
+        explain: "F is then t squared."
+      - q: "What does tukey_hsd do?"
+        options: ["Compares all pairs with a built-in correction", "Tests normality", "Removes outliers", "Compares variances"]
+        answer: 0
+        explain: "Handy when spreads are similar."
+      - q: "Three raw p-values: 0.01, 0.04, 0.3. After Bonferroni the second is…"
+        options: ["0.12", "0.04", "0.013", "0.08"]
+        answer: 0
+        explain: "0.04 × 3."
+      - q: "You planned a single comparison in advance. You need…"
+        options: ["No correction for multiple tests", "Bonferroni for all pairs", "ANOVA with 10 groups", "A larger p-value"]
+        answer: 0
+        explain: "There's only one chance of a false alarm."
+
+  - slug: categories
+    title: "Tables of Counts"
+    summary: "Do customers in Bandra pay differently? The chi-square test."
+    minutes: 13
+    content: |
+      # Tables of Counts
+
+      Both columns hold names, so there's nothing to average. You count. Start with the table and its **row shares**:
+
+      ```python-run
+      import pandas as pd
+      from scipy import stats
+
+      counts = pd.DataFrame({"card": [40, 54], "upi": [88, 54], "cash": [32, 12]}, index=["Andheri", "Bandra"])
+      print(counts)
+      print(counts.div(counts.sum(axis=1), axis=0).round(2))
+
+      result = stats.chi2_contingency(counts)
+      print(f"chi-square {result.statistic:.1f}, p = {result.pvalue:.4f}")
+      ```
+
+      ## How it works
+
+      If the shop made no difference, both would have the same shares. That gives the **expected** count of each cell:
+
+      > expected = row total × column total / grand total
+
+      ```python-run
+      import numpy as np
+
+      observed = np.array([[40, 88, 32], [54, 54, 12]])
+      expected = observed.sum(axis=1, keepdims=True) * observed.sum(axis=0) / observed.sum()
+      print(expected.round(1))
+      print("chi-square:", ((observed - expected) ** 2 / expected).sum().round(1))
+      print("standardised:")
+      print(((observed - expected) / np.sqrt(expected)).round(1))
+      ```
+
+      The last table shows **where** the difference is. Values beyond about ±2 stand out: Bandra uses cards more often than expected.
+
+      ```warning
+      Pass **counts**, never percentages. 30% of 10 people and 30% of 10,000 are very different evidence, and percentages hide
+      that.
+      ```
+
+      ## Conditions
+
+      - Each person is counted once.
+      - The expected counts are at least about 5. For small 2 × 2 tables, use `stats.fisher_exact`.
+
+      For 2 × 2 tables SciPy applies a cautious correction by default. `correction=False` turns it off, and the result then equals
+      the test of two rates from the last module.
+
+      ## How strong?
+
+      **Cramér's V** runs from 0 (no relation) to 1 (one column determines the other):
+
+      > V = √(chi-square / (n × (smaller number of rows or columns − 1)))
+
+      ```python-run
+      import numpy as np
+      from scipy import stats
+
+      observed = np.array([[40, 88, 32], [54, 54, 12]])
+      chi2 = stats.chi2_contingency(observed).statistic
+      v = np.sqrt(chi2 / (observed.sum() * (min(observed.shape) - 1)))
+      print("V =", round(v, 2), " with 10 times the data:",
+            round(np.sqrt(stats.chi2_contingency(observed * 10).statistic / (observed.sum() * 10)), 2))
+      ```
+
+      V stays the same with more data, while the p-value shrinks.
+
+      ```check
+      Q: What does "expected count" mean in a chi-square test?
+      - The count you hoped for
+      * The count you'd see on average if the two columns were unrelated
+      - The largest count in the row
+      - The count in the next month
+      > The test measures how far the real table is from that one.
+      ```
+    quiz:
+      - q: "When do you use a chi-square test of a table?"
+        options: ["To see whether two categorical columns are related", "To compare two averages", "To measure a correlation", "To find a median"]
+        answer: 0
+        explain: "It works on counts."
+      - q: "What must be passed to chi2_contingency?"
+        options: ["Counts", "Percentages", "Averages", "Ranks"]
+        answer: 0
+        explain: "Percentages lose the sample size."
+      - q: "Row total 50, column total 40, grand total 200. The expected count is…"
+        options: ["10", "45", "20", "90"]
+        answer: 0
+        explain: "50 × 40 / 200."
+      - q: "A chi-square of 0 means…"
+        options: ["The table is exactly as expected without a relation", "A strong relation", "An error", "No data"]
+        answer: 0
+        explain: "Observed equals expected everywhere."
+      - q: "What if expected counts are very small in a 2 × 2 table?"
+        options: ["Use Fisher's exact test", "Multiply the counts by 10", "Use percentages", "Ignore it"]
+        answer: 0
+        explain: "The chi-square approximation is poor there."
+      - q: "Cramér's V of 0.05 means…"
+        options: ["A very weak relation", "A strong relation", "A p-value of 0.05", "5% of rows are wrong"]
+        answer: 0
+        explain: "It runs from 0 to 1."
+      - q: "The data grows tenfold with the same shares. V…"
+        options: ["Stays the same", "Grows tenfold", "Shrinks", "Becomes 1"]
+        answer: 0
+        explain: "The p-value shrinks instead."
+      - q: "Which shares answer \"how do customers of each shop pay?\" (shops in rows)?"
+        options: ["Shares within each row", "Shares within each column", "Shares of the grand total", "None"]
+        answer: 0
+        explain: "Each shop should add up to 100%."
+      - q: "Standardised differences show…"
+        options: ["Which cells deviate most", "The p-value", "The sample size", "The averages"]
+        answer: 0
+        explain: "Values beyond ±2 stand out."
+      - q: "One customer appears 30 times in the table. This is a problem because…"
+        options: ["The counts aren't independent", "The table gets too wide", "Chi-square needs averages", "The customer is an outlier"]
+        answer: 0
+        explain: "Count each person once."
+
+  - slug: rank-tests
+    title: "Ratings, Ranks and Skewed Data"
+    summary: "When averages are doubtful, compare the order."
+    minutes: 12
+    content: |
+      # Ratings, Ranks and Skewed Data
+
+      Star ratings are ordered, but is the step from 1 to 2 the same as from 4 to 5? And with 12 values and one giant, an average
+      says little. **Rank tests** use only the order of the values.
+
+      ```python-run
+      import numpy as np
+      from scipy import stats
+
+      old = np.array([3, 4, 2, 5, 3, 4, 3, 2, 4, 3])
+      new = np.array([4, 5, 4, 5, 3, 5, 4, 4, 5, 2])
+      result = stats.mannwhitneyu(new, old)
+      print("p =", round(result.pvalue, 3))
+      share = result.statistic / (len(new) * len(old))
+      print("a random new rating beats a random old one (ties count half):", round(share, 2))
+      ```
+
+      ```definition
+      The **Mann–Whitney U test** compares two independent groups by ranks. U divided by n₁ × n₂ is the probability that a random
+      value from the first group is larger than one from the second. 0.5 means no tendency.
+      ```
+
+      ## Which one when?
+
+      | Situation | Averages | Ranks |
+      |---|---|---|
+      | two independent groups | Welch's t-test | `mannwhitneyu` |
+      | the same people twice | paired t-test | `wilcoxon` |
+      | several groups | ANOVA | `kruskal` |
+
+      ## Outliers lose their power
+
+      ```python-run
+      import numpy as np
+      from scipy import stats
+
+      a = np.array([12, 15, 11, 14, 13, 16, 12, 15])
+      b = np.array([18, 21, 17, 19, 22, 20, 18, 190])
+      print("Welch:       p =", round(stats.ttest_ind(a, b, equal_var=False).pvalue, 3))
+      print("Mann-Whitney p =", round(stats.mannwhitneyu(a, b).pvalue, 4))
+      ```
+
+      Every value of b is above every value of a. The t-test is confused by the 190, because it inflates the standard error. Ranks see only
+      "largest".
+
+      ```warning
+      A rank test doesn't compare averages, and generally not medians either. It asks whether one group tends to have larger
+      values. If you need money ("how much more per customer?"), you need the average, with the bootstrap.
+      ```
+
+      ## Don't use it by reflex
+
+      With large samples, averages are fine even for skewed data, and they answer the question a business usually has. Rank
+      tests shine with ratings, small samples and outliers.
+
+      ```check
+      Q: 5,000 orders per group, strongly skewed. You want to know the effect on revenue. Which is best?
+      - Mann–Whitney, because the data is skewed
+      * Welch's test or the bootstrap on the averages
+      - A chi-square test
+      - Compare the maximum
+      > Revenue is average × number. Ranks can't tell you rupees.
+      ```
+    quiz:
+      - q: "What do rank tests use?"
+        options: ["Only the order of the values", "The exact distances", "The averages", "The counts of names"]
+        answer: 0
+        explain: "That's why outliers hardly matter."
+      - q: "Which test suits two independent groups of star ratings?"
+        options: ["Mann–Whitney U", "Paired t-test", "Chi-square goodness of fit", "Pearson correlation"]
+        answer: 0
+        explain: "Ratings are ordered categories."
+      - q: "U / (n₁ × n₂) = 0.5 means…"
+        options: ["Neither group tends to be larger", "Group one is twice as large", "Half the values are missing", "p = 0.5"]
+        answer: 0
+        explain: "A coin toss between random members."
+      - q: "The rank test for the same people measured twice is…"
+        options: ["Wilcoxon's signed-rank test", "Mann–Whitney", "Kruskal–Wallis", "Fisher's test"]
+        answer: 0
+        explain: "stats.wilcoxon."
+      - q: "The rank version of ANOVA is…"
+        options: ["Kruskal–Wallis", "Wilcoxon", "Welch", "Tukey"]
+        answer: 0
+        explain: "stats.kruskal."
+      - q: "The largest value changes from 30 to 3,000. A rank test…"
+        options: ["Gives the same result", "Becomes significant", "Fails", "Reverses"]
+        answer: 0
+        explain: "It's still the largest."
+      - q: "What can't a rank test tell you?"
+        options: ["The difference in rupees", "Whether one group tends to be larger", "A p-value", "The probability of being larger"]
+        answer: 0
+        explain: "It ignores the distances."
+      - q: "With 10,000 skewed values per group, comparing averages by Welch's test is…"
+        options: ["Fine", "Forbidden", "Impossible", "Only for ratings"]
+        answer: 0
+        explain: "The averages are nearly normal."
+      - q: "An outlier can make a t-test miss an obvious difference because…"
+        options: ["It inflates the standard error", "It lowers the average", "t-tests delete it", "It changes n"]
+        answer: 0
+        explain: "t is the difference divided by that error."
+      - q: "A rank test gives p = 0.01. You can say…"
+        options: ["One group tends to have larger values", "The means differ by 1%", "The medians differ by 0.01", "The data is normal"]
+        answer: 0
+        explain: "That's precisely what it tests."
+
+  - slug: effect-size
+    title: "How Large Is the Effect?"
+    summary: "\"Significant\" isn't \"important\". Measure both."
+    minutes: 12
+    content: |
+      # How Large Is the Effect?
+
+      With enough data, everything becomes significant:
+
+      ```python-run
+      import numpy as np
+      from scipy import stats
+
+      rng = np.random.default_rng(0)
+      a, b = rng.normal(100, 15, 200_000), rng.normal(100.3, 15, 200_000)
+      print(f"p = {stats.ttest_ind(a, b, equal_var=False).pvalue:.1e}, difference = {b.mean() - a.mean():.2f}")
+      ```
+
+      A difference of 0.3 on a scale with an sd of 15 is of no interest to anybody.
+
+      ## First choice: the original unit
+
+      "Bandra's customers spend ₹220 more, 95% interval 170 to 270." Everyone understands that.
+
+      ## Second choice: standardised
+
+      If the unit means nothing to readers, such as points in a questionnaire, divide by the sd:
+
+      ```definition
+      **Cohen's d** = difference of the averages / pooled standard deviation. The pooled sd combines both groups:
+      √(((n₁ − 1) s₁² + (n₂ − 1) s₂²) / (n₁ + n₂ − 2)).
+      ```
+
+      ```python-run
+      import numpy as np
+      from scipy.stats import norm
+
+      def cohens_d(a, b):
+          a, b = np.asarray(a, float), np.asarray(b, float)
+          pooled = ((len(a) - 1) * a.var(ddof=1) + (len(b) - 1) * b.var(ddof=1)) / (len(a) + len(b) - 2)
+          return (b.mean() - a.mean()) / np.sqrt(pooled)
+
+      print("d =", round(cohens_d([10, 12, 14, 16], [13, 15, 17, 19]), 2))
+      for d in (0.2, 0.5, 0.8):
+          print(f"d = {d}: a random member of B beats one of A {norm.cdf(d / 2 ** 0.5):.0%} of the time")
+      ```
+
+      | d | Often called | In words |
+      |---|---|---|
+      | 0.2 | small | the groups overlap almost completely |
+      | 0.5 | medium | visible to a careful observer |
+      | 0.8 | large | obvious |
+
+      These labels are rough habits. A tiny effect on a million people can matter more than a large one on ten.
+
+      ## Shares
+
+      | Measure | From 2% to 3% |
+      |---|---|
+      | difference | 1 percentage point |
+      | ratio (relative risk) | 1.5 times |
+      | one more per … | 1 / 0.01 = 100 people |
+
+      "50% more risk" and "1 more case in 100 people" describe the same thing. Give the absolute numbers whenever you give a
+      relative one.
+
+      ```predict-output
+      before, after = 0.002, 0.003
+      print(f"relative: +{after / before - 1:.0%}")
+      print(f"absolute: 1 more per {1 / (after - before):.0f} people")
+      --- output
+      relative: +50%
+      absolute: 1 more per 1000 people
+      --- explain
+      The headline "+50%" hides that the risk went from 2 to 3 in a thousand.
+      ```
+
+      ```check
+      Q: A test of 500,000 users gives p < 0.0001 for 0.1 seconds more time on the page. What do you report?
+      - A highly important result
+      * A real but tiny effect, and whether anyone should care
+      - No effect
+      - Only the p-value
+      > A tiny p-value says that the effect isn't zero, not that it's large.
+      ```
+    quiz:
+      - q: "With a huge sample, a tiny p-value can come from…"
+        options: ["A tiny, unimportant effect", "Only a large effect", "An error", "Too little data"]
+        answer: 0
+        explain: "p mixes size and amount of data."
+      - q: "Cohen's d is the difference divided by…"
+        options: ["The pooled standard deviation", "The standard error", "The sample size", "The mean"]
+        answer: 0
+        explain: "So it doesn't grow with n."
+      - q: "A difference of 6 with a pooled sd of 12 gives d ="
+        options: ["0.5", "2", "6", "72"]
+        answer: 0
+        explain: "6 / 12."
+      - q: "What's the best way to report an effect to a manager?"
+        options: ["In the original unit, with an interval", "As a p-value", "As Cohen's d only", "As a t statistic"]
+        answer: 0
+        explain: "\"₹220 more, 170 to 270.\""
+      - q: "When is a standardised effect size useful?"
+        options: ["When the unit has no meaning to readers", "Always instead of the unit", "When n is large", "When p > 0.05"]
+        answer: 0
+        explain: "For example questionnaire points."
+      - q: "A risk rises from 1% to 2%. The relative risk is…"
+        options: ["2", "1", "1%", "100"]
+        answer: 0
+        explain: "Twice as high."
+      - q: "A risk rises from 1% to 2%. That's one more case per…"
+        options: ["100 people", "2 people", "1,000 people", "50 people"]
+        answer: 0
+        explain: "1 / 0.01."
+      - q: "\"Risk up by 50%!\" What's missing?"
+        options: ["The absolute numbers", "The sample's name", "The median", "A chart"]
+        answer: 0
+        explain: "It could be 2 to 3 in a million."
+      - q: "d = 0.2 is often called…"
+        options: ["Small", "Large", "Medium", "Significant"]
+        answer: 0
+        explain: "The groups overlap almost completely."
+      - q: "Doubling the sample changes d…"
+        options: ["Hardly at all, apart from chance", "To twice its value", "To half its value", "To zero"]
+        answer: 0
+        explain: "It measures size, not evidence."
+
+project:
+  title: "Three Shops Compared"
+  summary: "Find out whether three shops differ in basket size and payment habits, and how much it matters."
+  pass_mark: 70
+  brief: |
+    ## 🏬 The mission
+
+    A chain has three shops: Andheri, Bandra and Colaba. Head office asks: "Do customers spend differently? Do they pay
+    differently? And is the difference large enough to matter?"
+
+    ## The data: `data/visits.csv` (400 visits)
+
+    | Column | Meaning |
+    |---|---|
+    | `store` | Andheri, Bandra or Colaba |
+    | `payment` | card, upi or cash |
+    | `basket` | rupees spent |
+    | `rating` | 1 to 5 stars |
+
+    ## The tasks
+
+    | Task | You create | Points |
+    |---|---|---|
+    | 1 | `by_store` | 15 |
+    | 2 | `groups_differ(df, value, group)` | 15 |
+    | 3 | `pairwise(df, value, group)` | 30 |
+    | 4 | `cohens_d(a, b)` | 15 |
+    | 5 | `association(df, row, col)` | 25 |
+
+    Your functions take the names of the columns, so they work on any table. The hidden checks use other tables.
+
+    ## Worked example
+
+    - `cohens_d([10, 12, 14, 16], [13, 15, 17, 19])` is about `1.162`: **b minus a**, divided by the pooled sd.
+    - For the counts [[40, 88, 32], [54, 54, 12]], `association` returns about `(0.001, 0.223)`: the p-value and Cramér's V.
+  notebook:
+    data: [visits.csv]
+    intro: |
+      Ask the overall question first and look at pairs afterwards.
+    cells:
+      - code: |
+          from itertools import combinations
+
+          import numpy as np
+          import pandas as pd
+          from scipy import stats
+
+          visits = pd.read_csv("data/visits.csv")
+          visits.head()
+      - task: table
+        title: "Describe the shops"
+        points: 15
+        prompt: |
+          Create `by_store`, a DataFrame indexed by store with the columns `n`, `mean` and `sd` of `basket`. Use the sample
+          standard deviation.
+        starter: |
+          by_store = ...
+          by_store
+        hint: "groupby('store')['basket'].agg(n='size', mean='mean', sd='std')"
+        check: |
+          import pandas as pd
+          _g = visits.groupby("store")["basket"]
+          assert isinstance(by_store, pd.DataFrame) and {"n", "mean", "sd"} <= set(by_store.columns), "by_store needs the columns n, mean and sd"
+          assert set(by_store.index) == set(_g.size().index), "use the store as the index"
+          for _s in _g.size().index:
+              assert int(by_store.loc[_s, "n"]) == int(_g.size()[_s]), f"n is wrong for {_s}"
+              assert abs(float(by_store.loc[_s, "mean"]) - float(_g.mean()[_s])) < 0.06, f"mean is wrong for {_s}"
+              assert abs(float(by_store.loc[_s, "sd"]) - float(_g.std()[_s])) < 0.06, f"sd is wrong for {_s}"
+        solution: |
+          by_store = visits.groupby("store")["basket"].agg(n="size", mean="mean", sd="std")
+          by_store
+      - task: overall
+        title: "Do they differ at all?"
+        points: 15
+        prompt: |
+          Write `groups_differ(df, value, group)`: the p-value of **Welch's ANOVA** for the column `value` over the groups in
+          the column `group`.
+        starter: |
+          def groups_differ(df, value, group):
+              ...
+
+          groups_differ(visits, "basket", "store")
+        hint: "Collect one Series per group in a list, then stats.f_oneway(*samples, equal_var=False).pvalue"
+        check: |
+          import numpy as np, pandas as pd
+          from scipy import stats as _st
+          _r = np.random.default_rng(3)
+          _d = pd.DataFrame({"team": np.repeat(list("wxyz"), [10, 14, 20, 9]), "pts": _r.normal(20, 4, 53) + np.repeat([0, 1, 3, 2], [10, 14, 20, 9])})
+          for _t, _v, _k in ((_d, "pts", "team"), (visits, "basket", "store"), (visits, "rating", "payment")):
+              _w = float(_st.f_oneway(*[x for _, x in _t.groupby(_k)[_v]], equal_var=False).pvalue)
+              _g = float(groups_differ(_t, _v, _k))
+              assert abs(_g - _w) < 1e-6, f"for {_v} by {_k} expected p = {_w:.4f}, got {_g:.4f} (unequal variances)"
+        solution: |
+          def groups_differ(df, value, group):
+              samples = [x for _, x in df.groupby(group)[value]]
+              return float(stats.f_oneway(*samples, equal_var=False).pvalue)
+
+          groups_differ(visits, "basket", "store")
+      - task: pairs
+        title: "Which ones differ?"
+        points: 30
+        prompt: |
+          Write `pairwise(df, value, group)`. Return a DataFrame with one row per pair of groups, in alphabetical order, and
+          the columns:
+
+          - `a`, `b`: the two group names, `a` before `b`
+          - `diff`: mean of b minus mean of a
+          - `p`: the p-value of Welch's t-test, adjusted by **Bonferroni** (times the number of pairs, at most 1)
+        starter: |
+          def pairwise(df, value, group):
+              ...
+
+          pairwise(visits, "basket", "store")
+        hint: "combinations(sorted(df[group].unique()), 2) gives the pairs in the right order."
+        check: |
+          import numpy as np, pandas as pd
+          from itertools import combinations as _co
+          from scipy import stats as _st
+          _r = np.random.default_rng(3)
+          _d = pd.DataFrame({"team": np.repeat(list("zxyw"), [10, 14, 20, 9]), "pts": _r.normal(20, 4, 53) + np.repeat([0, 1, 5, 2], [10, 14, 20, 9])})
+          for _t, _v, _k in ((_d, "pts", "team"), (visits, "basket", "store")):
+              _g = pairwise(_t, _v, _k)
+              assert isinstance(_g, pd.DataFrame) and {"a", "b", "diff", "p"} <= set(_g.columns), "return a DataFrame with the columns a, b, diff and p"
+              _ps = list(_co(sorted(_t[_k].unique()), 2))
+              assert list(zip(_g["a"], _g["b"])) == _ps, f"the pairs should be {_ps}"
+              for (_a, _b), _x, _p in zip(_ps, _g["diff"], _g["p"]):
+                  _m, _n = _t.loc[_t[_k] == _a, _v], _t.loc[_t[_k] == _b, _v]
+                  assert abs(float(_x) - float(_n.mean() - _m.mean())) < 0.011, f"diff of {_a} and {_b} should be {float(_n.mean() - _m.mean()):.2f}"
+                  _w = min(1.0, float(_st.ttest_ind(_m, _n, equal_var=False).pvalue) * len(_ps))
+                  assert abs(float(_p) - _w) < 1e-4, f"adjusted p of {_a} and {_b} should be {_w:.4f}, got {float(_p):.4f}"
+        solution: |
+          def pairwise(df, value, group):
+              pairs = list(combinations(sorted(df[group].unique()), 2))
+              rows = []
+              for a, b in pairs:
+                  x, y = df.loc[df[group] == a, value], df.loc[df[group] == b, value]
+                  p = stats.ttest_ind(x, y, equal_var=False).pvalue
+                  rows.append({"a": a, "b": b, "diff": y.mean() - x.mean(), "p": min(1.0, p * len(pairs))})
+              return pd.DataFrame(rows)
+
+          pairwise(visits, "basket", "store")
+      - task: effect
+        title: "How large is it?"
+        points: 15
+        prompt: |
+          Write `cohens_d(a, b)`: the mean of b minus the mean of a, divided by the pooled standard deviation.
+        starter: |
+          def cohens_d(a, b):
+              ...
+
+          cohens_d(visits.loc[visits["store"] == "Andheri", "basket"], visits.loc[visits["store"] == "Bandra", "basket"])
+        hint: "The pooled variance weights each sample variance by its n − 1."
+        check: |
+          import numpy as np
+          _r = np.random.default_rng(1)
+          for _a, _b in (([10, 12, 14, 16], [13, 15, 17, 19]), (_r.normal(5, 1, 8), _r.normal(4, 6, 40)), ([1, 2, 3], [1, 2, 3])):
+              _x, _y = np.asarray(_a, dtype=float), np.asarray(_b, dtype=float)
+              _s = (((len(_x) - 1) * _x.var(ddof=1) + (len(_y) - 1) * _y.var(ddof=1)) / (len(_x) + len(_y) - 2)) ** 0.5
+              _w = float((_y.mean() - _x.mean()) / _s)
+              assert abs(float(cohens_d(_a, _b)) - _w) < 1e-4, f"expected {_w:.3f}, got {float(cohens_d(_a, _b)):.3f}: b minus a, over the pooled sd"
+        solution: |
+          def cohens_d(a, b):
+              a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+              pooled = ((len(a) - 1) * a.var(ddof=1) + (len(b) - 1) * b.var(ddof=1)) / (len(a) + len(b) - 2)
+              return float((b.mean() - a.mean()) / np.sqrt(pooled))
+
+          cohens_d(visits.loc[visits["store"] == "Andheri", "basket"], visits.loc[visits["store"] == "Bandra", "basket"])
+      - task: payment
+        title: "Do they pay differently?"
+        points: 25
+        prompt: |
+          Write `association(df, row, col)` for two categorical columns. Return a tuple `(p, v)`: the p-value of the
+          chi-square test **without** correction (`correction=False`), and Cramér's V. Both are floats.
+        starter: |
+          def association(df, row, col):
+              ...
+
+          association(visits, "store", "payment")
+        hint: "pd.crosstab(df[row], df[col]) makes the table. V = sqrt(chi2 / (n * (min(table.shape) - 1)))."
+        check: |
+          import numpy as np, pandas as pd
+          from scipy import stats as _st
+          def _t(c):
+              return pd.DataFrame([(f"r{i}", f"c{j}") for i, r in enumerate(c) for j, k in enumerate(r) for _ in range(k)], columns=["shop", "how"])
+          for _d, _x, _y in ((_t([[40, 88, 32], [54, 54, 12]]), "shop", "how"), (_t([[30, 10], [18, 25]]), "shop", "how"), (_t([[9, 12], [15, 8], [20, 21], [7, 14]]), "how", "shop"), (visits, "store", "payment")):
+              _c = pd.crosstab(_d[_x], _d[_y]).to_numpy()
+              _q = _st.chi2_contingency(_c, correction=False)
+              _v = (float(_q.statistic) / (_c.sum() * (min(_c.shape) - 1))) ** 0.5
+              _g = association(_d, _x, _y)
+              assert isinstance(_g, tuple) and len(_g) == 2, "return a tuple (p, v)"
+              assert abs(float(_g[0]) - float(_q.pvalue)) < 1e-5, f"p should be {float(_q.pvalue):.4f}, got {float(_g[0]):.4f} (use correction=False)"
+              assert abs(float(_g[1]) - _v) < 1e-4, f"Cramér's V should be {_v:.3f}, got {float(_g[1]):.3f}"
+        solution: |
+          def association(df, row, col):
+              table = pd.crosstab(df[row], df[col])
+              test = stats.chi2_contingency(table, correction=False)
+              n = table.to_numpy().sum()
+              return float(test.pvalue), float(np.sqrt(test.statistic / (n * (min(table.shape) - 1))))
+
+          association(visits, "store", "payment")
