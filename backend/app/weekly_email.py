@@ -22,6 +22,7 @@ from . import mailer, nudges
 from .attempts import EXAM_SLUG, TEST_SLUG
 from .config import get_settings
 from .content.loader import registry
+from .course_reset import kept_activity
 from .db import SessionLocal
 from .insights import _streaks
 from .models import FocusSession, ProblemProgress, ProjectSubmission, QuizAttempt, User
@@ -97,6 +98,7 @@ def report(db: Session, user: User, now: datetime | None = None) -> dict[str, An
     project_runs = [p for p in projects if recent(p.created_at)]
     days = {(q.created_at if q.created_at.tzinfo else q.created_at.replace(tzinfo=UTC)).date() for q in quizzes}
     days |= {(p.created_at if p.created_at.tzinfo else p.created_at.replace(tzinfo=UTC)).date() for p in projects}
+    days |= {at.date() for at in kept_activity(user)}          # courses started over since
     streak, _longest = _streaks(days, now.date())
     activity = load_activity(db, user)
     progress = all_progress(db, user, activity)

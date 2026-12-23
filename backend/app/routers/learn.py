@@ -16,6 +16,7 @@ from .. import attempts, mistakes, paths, placement, planner, pricing
 from ..attempts import EXAM_PASS_MARK, EXAM_SECONDS_PER_QUESTION, EXAM_SLUG, TEST_SLUG
 from ..config import get_settings
 from ..content.loader import Module, Section, Topic, registry
+from ..course_reset import reset_course
 from ..db import get_db
 from ..flashcards import local_today
 from ..models import Certificate, Enrollment, PathCertificate, QuizAttempt, TopicPin, TopicViewMode, User
@@ -160,6 +161,16 @@ def leave_course(topic_slug: str, db: DB, user: CurrentUser) -> dict[str, Any]:
         db.delete(row)
         db.commit()
     return {"slug": topic_slug, "enrolled": False}
+
+
+@router.post("/topics/{topic_slug}/reset")
+def start_over(topic_slug: str, db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Clear the learner's progress in this course and start again from module 1 (what goes and what stays:
+    app/course_reset.py). Can't be undone."""
+    topic = _topic(topic_slug)
+    if not db.scalar(select(Enrollment.id).where(Enrollment.user_id == user.id, Enrollment.topic_slug == topic_slug)):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, NOT_ENROLLED.format(title=topic.title))
+    return {"slug": topic_slug, "cleared": reset_course(db, user, topic)}
 
 
 @router.put("/topics/{topic_slug}/pin")

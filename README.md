@@ -1057,6 +1057,13 @@ getting-started card enrolls you in the course you pick, and migration `0009` en
 they had already started. Every topic page also shows a **certificate card** (a mini certificate and what it takes to
 earn it) linking to the sample — or to your own certificate once earned.
 
+**Start over** (v1.0.178, `POST /api/topics/<topic>/reset`, `app/course_reset.py`) clears a learner's progress in one
+course: quiz, test and exam attempts, projects, deferred projects, the placement test, solved practice problems, flashcards, daily
+review, study plan and view mode, plus the drafts this browser keeps for the course (`lib/courseReset.js`; drafts in another
+browser stay there). XP is worked out from results, so the course's XP goes too. The enrollment, purchases, certificates, notes,
+focus time and hints bought with XP stay. The days studied are kept in `users.kept_activity` (migration `0032`), so the day
+streak survives.
+
 ## 💳 Course prices (India, ₹)
 
 **Every course is free until an admin turns prices on:** Admin → Overview → **Paid courses** (off by default). While

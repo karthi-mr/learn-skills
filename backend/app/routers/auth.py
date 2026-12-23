@@ -567,7 +567,8 @@ def export_data(user: CurrentUser, db: DB):
         "profile": {"name": user.name, "email": user.email, "created_at": user.created_at.isoformat(),
                     "consent_at": user.consent_at.isoformat() if user.consent_at else None,
                     "consent_version": user.consent_version,
-                    "daily_goal": user.daily_goal, "weekly_goal": user.weekly_goal},
+                    "daily_goal": user.daily_goal, "weekly_goal": user.weekly_goal,
+                    "kept_activity": user.kept_activity or []},
     }
     for model in USER_TABLES:
         rows = db.scalars(select(model).where(model.user_id == user.id).order_by(model.id)).all()

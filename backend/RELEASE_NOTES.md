@@ -8,6 +8,13 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.178 — 23 Dec 2026
+- **Start a course over.** A course page you have progress in now has **Start over**, next to *Leave course*. After you
+  confirm, it clears your quiz, test and exam results, projects, saved code, flashcards and study plan in that course,
+  and you begin again at module 1. The XP those results earned goes too, so your level and badges can drop.
+- You keep your enrollment, anything you paid for, certificates, notes, bookmarks and your day streak. Other courses aren't touched.
+- Database update: migration `0032`.
+
 ## 1.0.177 — 23 Dec 2026
 - **Clearer projects in every course.** All 191 graded projects were checked for a clear explanation, exact rules and correct
   examples.

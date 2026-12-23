@@ -54,7 +54,7 @@ function Heatmap({ days }) {
             {Array.from({ length: 7 }, (_, r) => {
               const d = cells[c * 7 + r]
               if (!d) return <span key={r} className="hm-cell hm-empty" />
-              const tip = `${fmtDate(d.date)}: ${d.total ? `${d.quizzes} quiz${d.quizzes === 1 ? '' : 'zes'}, ${d.projects} project${d.projects === 1 ? '' : 's'}, ${d.problems} problem${d.problems === 1 ? '' : 's'}` : 'no activity'}`
+              const tip = `${fmtDate(d.date)}: ${d.total ? `${d.quizzes} quiz${d.quizzes === 1 ? '' : 'zes'}, ${d.projects} project${d.projects === 1 ? '' : 's'}, ${d.problems} problem${d.problems === 1 ? '' : 's'}${d.earlier ? ', study in a course you started over' : ''}` : 'no activity'}`
               return <span key={r} className={`hm-cell hm-${level(d.total)}`} title={tip} aria-label={tip} />
             })}
           </div>

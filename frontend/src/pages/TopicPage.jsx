@@ -10,6 +10,7 @@ import { fmtDuration } from '../lib/studyTime'
 import { confirmDialog } from '../components/Dialog'
 import { openCertificate } from '../components/CertificateModal'
 import { useEnroll } from '../components/useEnroll'
+import { clearCourseWork, hasProgress } from '../lib/courseReset'
 import UnlockDialog, { bestOffer, rupees, useOffers, xpText } from '../components/UnlockDialog'
 
 const STATUS_LABEL = { completed: 'Completed', in_progress: 'In progress', available: 'Ready to start', locked: 'Locked', deferred: 'Project deferred', placed: 'Skipped (placement test)' }
@@ -22,10 +23,11 @@ export default function TopicPage() {
   const [enrolling, setEnrolling] = useState(false)
   const [enrollError, setEnrollError] = useState('')
   const [unlockOpen, setUnlockOpen] = useState(false)
+  const [resetDone, setResetDone] = useState(false)
   const offers = useOffers()
 
   const reload = () => api.topic(topic).then(setData).catch(setError)
-  useEffect(() => { reload() }, [topic]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setResetDone(false); reload() }, [topic]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const joining = useEnroll(topic, reload)
   const leave = async () => {
@@ -35,6 +37,22 @@ export default function TopicPage() {
       const r = await api.leaveCourse(topic)
       setData((d) => ({ ...d, enrolled: r.enrolled, enrolled_at: r.enrolled_at ?? null }))
       reload()
+      window.dispatchEvent(new Event('skillforge:progress'))
+    } catch (e) { setEnrollError(e.message) } finally { setEnrolling(false) }
+  }
+
+  const startOver = async () => {
+    if (!(await confirmDialog({
+      title: `Start ${data.title} over?`,
+      message: `This clears your quiz, test and exam results, projects, saved code, flashcards and study plan in this course${data.xp > 0 ? `, and the ${data.xp.toLocaleString('en-IN')} XP they earned` : ''}. Your level and badges can drop. It can't be undone. You keep your ${data.exam?.certificate ? 'certificate, ' : ''}notes, bookmarks, streak and access to the course.`,
+      confirmLabel: 'Start over', danger: true,
+    }))) return
+    setEnrolling(true); setEnrollError(''); setResetDone(false)
+    try {
+      await api.resetCourse(topic)
+      clearCourseWork(topic)
+      await reload()
+      setResetDone(true)
       window.dispatchEvent(new Event('skillforge:progress'))
     } catch (e) { setEnrollError(e.message) } finally { setEnrolling(false) }
   }
@@ -98,6 +116,7 @@ export default function TopicPage() {
               <p className="enrolled-line small">
                 <CheckCircle2 size={14} /> Enrolled{data.enrolled_at && <> since {new Date(data.enrolled_at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</>}
                 {' · '}<button type="button" className="link-btn small" onClick={leave} disabled={enrolling}>Leave course</button>
+                {hasProgress(data) && <>{' · '}<button type="button" className="link-btn small" onClick={startOver} disabled={enrolling}>Start over</button></>}
               </p>
             ) : (
               <p className="muted small enroll-note">{locked ? 'One payment for the whole course. You can try module 1 free first.' : 'Free · enroll to open the lessons, quizzes, projects and final exam.'} The outline below is open to everyone.</p>
@@ -120,6 +139,7 @@ export default function TopicPage() {
             {locked ? null : !access.free ? (
               <p className="access-line owned small"><BadgeCheck size={14} /> Full course unlocked</p>
             ) : null}
+            {resetDone && <p className="small" role="status">Your progress is cleared. You're back at module 1.</p>}
             {(enrollError || joining.error) && <div className="form-error">{enrollError || joining.error}</div>}
             {deferred.length > 0 && (
               <div className="deferred-note">

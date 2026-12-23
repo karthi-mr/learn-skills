@@ -131,6 +131,7 @@ export const api = {
   setGoals: (body) => request('/me/goals', { method: 'PUT', body }),
   submitExam: (t, answers, attempt) => request(`/topics/${t}/exam`, { method: 'POST', body: { answers, attempt } }),
   enroll: (t) => request(`/topics/${t}/enroll`, { method: 'POST' }),
+  resetCourse: (t) => request(`/topics/${t}/reset`, { method: 'POST' }),
   leaveCourse: (t) => request(`/topics/${t}/enroll`, { method: 'DELETE' }),
   claimCertificate: (t) => request(`/topics/${t}/certificate`, { method: 'POST' }),
   certificates: () => request('/me/certificates'),

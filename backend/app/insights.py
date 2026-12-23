@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from .attempts import EXAM_PASS_MARK, EXAM_SLUG
 from .config import get_settings
 from .content.loader import registry
+from .course_reset import kept_activity
 from .models import FocusSession, ProblemProgress, ProjectSubmission, QuizAttempt, User
 from .progress import TEST_SLUG, all_progress, quiz_passed, test_passed
 
@@ -147,6 +148,8 @@ def insights(db: Session, user: User, offset_min: int = 0, now: datetime | None 
         hours[t.hour]["activities"] += 1
     for pr in problems:
         per_day[_local(pr.created_at, offset_min).date()]["problems"] += 1
+    for at in kept_activity(user):                       # studied in a course that was started over since
+        per_day[_local(at, offset_min).date()]["earlier"] += 1
 
     start = today - timedelta(days=HEATMAP_DAYS - 1)
     heatmap = []
@@ -154,7 +157,7 @@ def insights(db: Session, user: User, offset_min: int = 0, now: datetime | None 
         d = start + timedelta(days=i)
         c = per_day.get(d, Counter())
         heatmap.append({"date": d.isoformat(), "quizzes": c["quizzes"], "projects": c["projects"],
-                        "problems": c["problems"], "total": sum(c.values())})
+                        "problems": c["problems"], "earlier": c["earlier"], "total": sum(c.values())})
     current_streak, longest_streak = _streaks(set(per_day), today)
 
     # ---- weekly trend (weeks start on Monday, local time)
@@ -420,7 +423,7 @@ def summary(db: Session, user: User, offset_min: int = 0, now: datetime | None =
         if module and module.project and p.score >= module.project.pass_mark:
             project_pass_dates.append(p.created_at)
     activity_days = {_local(q.created_at, offset_min).date() for q in quizzes} | {_local(p.created_at, offset_min).date() for p in projects} \
-        | {_local(pr.created_at, offset_min).date() for pr in problems}
+        | {_local(pr.created_at, offset_min).date() for pr in problems} | {_local(at, offset_min).date() for at in kept_activity(user)}
     _, longest = _streaks(activity_days, today)
     started_topics = []
     for q in quizzes:

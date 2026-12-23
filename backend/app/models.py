@@ -44,6 +44,8 @@ class User(Base):
     totp_recovery: Mapped[list | None] = mapped_column(JSON, nullable=True)
     # browsers / apps this account has signed in from (hashes of the User-Agent): a sign-in from a new one gets an email
     known_devices: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # when they studied in courses they later started over (app/course_reset.py): UTC half hours, so streaks survive
+    kept_activity: Mapped[list | None] = mapped_column(JSON, nullable=True)
     # the first-visit tour (Layout → Tour): when it was finished or skipped; None = show it
     tour_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # the weekly progress email (app/weekly_email.py): on unless the learner turns it off; when the last one went
