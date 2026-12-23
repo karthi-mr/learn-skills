@@ -1,0 +1,1392 @@
+slug: rest-apis
+title: "REST APIs"
+subtitle: "The same data, for apps instead of people"
+icon: network
+color: "#0c7a4d"
+description: >
+  A phone app or a React page doesn't want HTML, it wants JSON. Django REST Framework (DRF) is the usual tool for
+  that. You'll meet class-based views first, then serializers that check and convert data, viewsets that turn a
+  model into a complete API, and the rules for who may call it.
+outcomes:
+  - "Read and write class-based views"
+  - "Convert and check data with serializers"
+  - "Build a complete API with a viewset and a router"
+  - "Protect an API with tokens, permissions and paging"
+  - "Offer search and documentation, and open the API to other websites"
+
+sections:
+  - slug: class-based-views
+    title: "Class-Based Views"
+    summary: "A view can be a class. DRF builds on that, so it's worth understanding."
+    minutes: 11
+    content: |
+      # Class-Based Views
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import connection, models
+      from django.http import JsonResponse
+      from django.urls import path
+      from django.views import View
+
+      class Hello(View):
+          greeting = "Hello"
+
+          def get(self, request, name):
+              return JsonResponse({"text": f"{self.greeting} {name}"})
+
+          def post(self, request, name):
+              return JsonResponse({"saved": name}, status=201)
+
+      urlpatterns = [
+          path("hello/<name>/", Hello.as_view()),
+          path("hola/<name>/", Hello.as_view(greeting="Hola")),
+      ]
+
+      import logging
+      from django.test import Client
+      logging.disable(logging.CRITICAL)
+      c = Client()
+      print(c.get("/hello/Asha/").json(), c.get("/hola/Asha/").json())
+      print(c.post("/hello/Asha/").status_code, c.delete("/hello/Asha/").status_code)
+      ```
+
+      One method for each HTTP verb. A verb without a method gets a 405 by itself. `as_view()` makes a function out of the class, because `path` wants a
+      function.
+
+      A **new object** is made for every request, so you may keep things on `self` during a request.
+
+      ## Generic views
+
+      Showing a list, showing one object, changing it: these views always look alike. Django has them ready:
+
+      ```python
+      from django.contrib.auth.mixins import LoginRequiredMixin
+      from django.views.generic import CreateView, ListView
+
+      class BookList(ListView):
+          model = Book
+          paginate_by = 20
+
+      class BookCreate(LoginRequiredMixin, CreateView):
+          model = Book
+          fields = ["title", "year"]
+          success_url = reverse_lazy("books:list")
+      ```
+
+      `BookList` looks for the template `books/book_list.html` and gives it `object_list`. You change the behaviour by overriding a method:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import connection, models
+      from django.http import JsonResponse
+      from django.urls import path
+      from django.views.generic import ListView
+
+      class Book(models.Model):
+          title = models.CharField(max_length=80)
+          year = models.IntegerField()
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Book)
+      for title, year in [("Emma", 1815), ("Dune", 1965), ("Ulysses", 1922)]:
+          Book.objects.create(title=title, year=year)
+
+      class ModernBooks(ListView):
+          model = Book
+          ordering = ["title"]
+
+          def get_queryset(self):
+              return super().get_queryset().filter(year__gte=self.kwargs["since"])
+
+          def render_to_response(self, context):
+              return JsonResponse({"titles": [b.title for b in context["object_list"]]})
+
+      urlpatterns = [path("since/<int:since>/", ModernBooks.as_view())]
+
+      from django.test import Client
+      print(Client().get("/since/1900/").json())
+      ```
+
+      | Override | To decide |
+      |---|---|
+      | `get_queryset()` | which rows |
+      | `get_context_data()` | what else the template gets |
+      | `form_valid(form)` | what happens with a valid form |
+
+      ## Function or class?
+
+      Functions are easy to read from top to bottom. Classes save work when a view follows a common pattern. Both are fine, and most projects have both.
+
+      ```tip
+      Mixins such as `LoginRequiredMixin` must stand **before** the view class: `class X(LoginRequiredMixin, ListView)`. Python asks from left to right.
+      ```
+
+      ```check
+      Q: Why do you write `Hello.as_view()` and not `Hello` in `path`?
+      - It's only a habit
+      * `path` needs a function, and `as_view()` makes one
+      - It caches the page
+      - To pass the request
+      > The function creates a new Hello object for each request and calls get, post and so on.
+      ```
+    quiz:
+      - q: "How does a class-based view answer a GET?"
+        options: ["With its method `get`", "With `__init__`", "With `as_view`", "With `render`"]
+        answer: 0
+        explain: "One method per HTTP verb."
+      - q: "A view class has only `get`. What does a POST give?"
+        options: ["405", "404", "500", "The same as GET"]
+        answer: 0
+        explain: "\"Method not allowed\", without any code of yours."
+      - q: "What does `as_view()` return?"
+        options: ["A function that `path` can use", "HTML", "The class itself", "A template"]
+        answer: 0
+        explain: "It creates an object per request."
+      - q: "Which generic view shows many objects?"
+        options: ["`ListView`", "`DetailView`", "`CreateView`", "`TemplateView`"]
+        answer: 0
+        explain: "`DetailView` shows one."
+      - q: "Which method decides which rows a ListView shows?"
+        options: ["`get_queryset`", "`get_template`", "`form_valid`", "`as_view`"]
+        answer: 0
+        explain: "For example only the entries of `self.request.user`."
+      - q: "Where does `LoginRequiredMixin` belong?"
+        options: ["Before the view class", "After the view class", "In the settings", "In the template"]
+        answer: 0
+        explain: "Its check has to run first."
+      - q: "Where do values from the address appear in a class-based view?"
+        options: ["In `self.kwargs`", "In `self.url`", "In `self.path`", "In `self.GET`"]
+        answer: 0
+        explain: "`self.kwargs[\"since\"]`."
+      - q: "What's `self` in a view class?"
+        options: ["An object made for this one request", "An object shared by all visitors", "The request", "The user"]
+        answer: 0
+        explain: "So visitors don't see each other's values."
+      - q: "`form_valid(form)` in a CreateView runs…"
+        options: ["When the form's data is fine", "Before the check", "At every GET", "When the form has mistakes"]
+        answer: 0
+        explain: "A good place to set the owner."
+      - q: "When is a function the better choice?"
+        options: ["When the view does something unusual, step by step", "Never", "For every list", "When there's a model"]
+        answer: 0
+        explain: "Generic classes help with the usual patterns."
+
+  - slug: serializers
+    title: "Serializers"
+    summary: "A form for JSON: objects out, checked data in."
+    minutes: 12
+    content: |
+      # Serializers
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", ALLOWED_HOSTS=["*"], SECRET_KEY="demo",
+          INSTALLED_APPS=["django.contrib.auth", "django.contrib.contenttypes", "django.contrib.sessions", "rest_framework", "shop"],
+          MIDDLEWARE=["django.contrib.sessions.middleware.SessionMiddleware",
+                      "django.contrib.auth.middleware.AuthenticationMiddleware"],
+          REST_FRAMEWORK={"DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"], "TEST_REQUEST_DEFAULT_FORMAT": "json"},
+          DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.core.management import call_command
+      from django.db import connection, models
+      call_command("migrate", verbosity=0)                       # the tables for users, groups and sessions
+      from rest_framework import serializers
+
+      class Book(models.Model):
+          title = models.CharField(max_length=60)
+          year = models.IntegerField()
+          notes = models.TextField(blank=True)
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Book)
+
+      class BookSerializer(serializers.ModelSerializer):
+          class Meta:
+              model = Book
+              fields = ["id", "title", "year"]
+
+      dune = Book.objects.create(title="Dune", year=1965, notes="internal: bought cheaply")
+      print(BookSerializer(dune).data)
+      print(BookSerializer(Book.objects.all(), many=True).data)
+
+      incoming = BookSerializer(data={"title": "Emma", "year": "1815"})
+      print(incoming.is_valid(), incoming.validated_data)
+      print(incoming.save().pk)
+
+      wrong = BookSerializer(data={"title": "", "year": "soon"})
+      print(wrong.is_valid(), {k: str(v[0]) for k, v in wrong.errors.items()})
+      ```
+
+      It works in two directions:
+
+      - **Out:** `Serializer(obj).data` turns an object into simple values. `notes` stays private, because it isn't listed.
+      - **In:** `Serializer(data=…)`, then `is_valid()`, `validated_data` or `errors`, and `save()`. You know this from forms.
+
+      `Serializer(obj, data=…, partial=True)` changes an object, and with `partial=True` missing fields are fine. That's a PATCH.
+
+      ## Fields that aren't columns
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", ALLOWED_HOSTS=["*"], SECRET_KEY="demo",
+          INSTALLED_APPS=["django.contrib.auth", "django.contrib.contenttypes", "django.contrib.sessions", "rest_framework", "shop"],
+          MIDDLEWARE=["django.contrib.sessions.middleware.SessionMiddleware",
+                      "django.contrib.auth.middleware.AuthenticationMiddleware"],
+          REST_FRAMEWORK={"DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"], "TEST_REQUEST_DEFAULT_FORMAT": "json"},
+          DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.core.management import call_command
+      from django.db import connection, models
+      call_command("migrate", verbosity=0)                       # the tables for users, groups and sessions
+      from rest_framework import serializers
+
+      class Author(models.Model):
+          name = models.CharField(max_length=60)
+
+      class Book(models.Model):
+          title = models.CharField(max_length=60)
+          price = models.DecimalField(max_digits=6, decimal_places=2)
+          author = models.ForeignKey(Author, on_delete=models.CASCADE)
+          sold = models.IntegerField(default=0)
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Author)
+          db.create_model(Book)
+
+      class BookSerializer(serializers.ModelSerializer):
+          author_name = serializers.CharField(source="author.name", read_only=True)
+          is_popular = serializers.SerializerMethodField()
+
+          class Meta:
+              model = Book
+              fields = ["title", "price", "author", "author_name", "sold", "is_popular"]
+              read_only_fields = ["sold"]
+
+          def get_is_popular(self, book):
+              return book.sold > 1000
+
+          def validate_price(self, price):
+              if price <= 0:
+                  raise serializers.ValidationError("The price must be above 0.")
+              return price
+
+      frank = Author.objects.create(name="Frank Herbert")
+      s = BookSerializer(data={"title": "Dune", "price": "9.5", "author": frank.pk, "sold": 999999})
+      s.is_valid(raise_exception=True)
+      s.save()
+      print(s.data)
+
+      s = BookSerializer(data={"title": "Dune", "price": "-1", "author": 77})
+      s.is_valid()
+      print({k: str(v[0]) for k, v in s.errors.items()})
+      ```
+
+      - A `ForeignKey` becomes the other object's number. `source=` follows it to its name.
+      - `SerializerMethodField` calls `get_<field>`.
+      - **`read_only`** fields are shown but ignored on the way in: the visitor's `sold` didn't count.
+      - **`write_only=True`** is the opposite, for passwords.
+      - `validate_<field>` checks one field, `validate(self, data)` several together.
+
+      Prices are sent as text, `"9.50"`. In JSON, a number could lose digits on its way through a float.
+
+      ```warning
+      Never use `fields = "__all__"` in an API. The next column that somebody adds, perhaps `password_reset_code`, would be public at once.
+      ```
+
+      ```fill-blank
+      class UserSerializer(serializers.ModelSerializer):
+          password = serializers.CharField(___=True)      # may come in, never goes out
+      --- answers
+      write_only
+      --- explain
+      A write-only field is accepted but never part of the answer.
+      ```
+
+      ```check
+      Q: A client sends {"title": "Dune", "sold": 999999}, and `sold` is read-only. What happens?
+      - 400 Bad Request
+      * The value is ignored
+      - The book gets 999999
+      - 403 Forbidden
+      > Read-only fields are left out of validated_data without an error.
+      ```
+    quiz:
+      - q: "What does a serializer do on the way out?"
+        options: ["It turns objects into simple values for JSON", "It draws a page", "It stores the object", "It encrypts the data"]
+        answer: 0
+        explain: "`BookSerializer(book).data`."
+      - q: "How do you convert a list of objects?"
+        options: ["`BookSerializer(books, many=True)`", "`BookSerializer(*books)`", "`BookSerializer.list(books)`", "One call for each field"]
+        answer: 0
+        explain: "Without `many=True` it expects one object."
+      - q: "Where are the checked values after `is_valid()`?"
+        options: ["In `validated_data`", "In `cleaned_data`", "In `request.data`", "In `errors`"]
+        answer: 0
+        explain: "Forms call the same thing `cleaned_data`."
+      - q: "What does `is_valid(raise_exception=True)` do in a DRF view?"
+        options: ["Mistakes lead to a 400 answer with the messages", "The server stops", "Mistakes are ignored", "It returns True always"]
+        answer: 0
+        explain: "DRF turns the exception into the answer."
+      - q: "A read-only field in the incoming data is…"
+        options: ["Ignored", "Saved", "An error", "Sent back unchanged"]
+        answer: 0
+        explain: "The client can't change it."
+      - q: "Which option suits a password?"
+        options: ["`write_only=True`", "`read_only=True`", "`required=False`", "`many=True`"]
+        answer: 0
+        explain: "It must never be part of an answer."
+      - q: "What does `source=\"author.name\"` do?"
+        options: ["It shows a value of the connected author", "It renames the author", "It loads a file", "It sorts by author"]
+        answer: 0
+        explain: "A dot leads to the other object."
+      - q: "What does `partial=True` allow?"
+        options: ["That fields are missing when changing an object", "Half of the rows", "Wrong types", "Saving without checking"]
+        answer: 0
+        explain: "That's how PATCH works."
+      - q: "Which method belongs to `is_popular = SerializerMethodField()`?"
+        options: ["`get_is_popular`", "`is_popular`", "`validate_is_popular`", "`make_popular`"]
+        answer: 0
+        explain: "It gets the object and returns the value."
+      - q: "Why no `fields = \"__all__\"`?"
+        options: ["New columns would be public without anybody noticing", "It's slower", "It doesn't work with ForeignKeys", "It needs a migration"]
+        answer: 0
+        explain: "List what the world may see."
+
+  - slug: viewsets-and-routers
+    title: "Viewsets and Routers"
+    summary: "Six endpoints from a few lines."
+    minutes: 12
+    content: |
+      # Viewsets and Routers
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", ALLOWED_HOSTS=["*"], SECRET_KEY="demo",
+          INSTALLED_APPS=["django.contrib.auth", "django.contrib.contenttypes", "django.contrib.sessions", "rest_framework", "shop"],
+          MIDDLEWARE=["django.contrib.sessions.middleware.SessionMiddleware",
+                      "django.contrib.auth.middleware.AuthenticationMiddleware"],
+          REST_FRAMEWORK={"DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"], "TEST_REQUEST_DEFAULT_FORMAT": "json"},
+          DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.core.management import call_command
+      from django.db import connection, models
+      call_command("migrate", verbosity=0)                       # the tables for users, groups and sessions
+      from rest_framework import serializers, viewsets
+      from rest_framework.decorators import action
+      from rest_framework.response import Response
+      from rest_framework.routers import DefaultRouter
+
+      class Book(models.Model):
+          title = models.CharField(max_length=60)
+          copies = models.IntegerField(default=1)
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Book)
+
+      class BookSerializer(serializers.ModelSerializer):
+          class Meta:
+              model = Book
+              fields = ["id", "title", "copies"]
+
+      class BookViewSet(viewsets.ModelViewSet):
+          queryset = Book.objects.order_by("id")
+          serializer_class = BookSerializer
+
+          @action(detail=True, methods=["post"])
+          def buy(self, request, pk=None):
+              book = self.get_object()
+              book.copies += 1
+              book.save()
+              return Response(self.get_serializer(book).data)
+
+      router = DefaultRouter()
+      router.register("books", BookViewSet)
+      urlpatterns = router.urls
+
+      import logging
+      from rest_framework.test import APIClient
+      logging.disable(logging.CRITICAL)
+      c = APIClient()
+      def show(verb, url, data=None):
+          r = getattr(c, verb)(url, data)
+          print(f"{verb.upper():<6} {url:<14} {r.status_code}", r.data if r.data is not None else "")
+
+      show("post", "/books/", {"title": "Dune"})
+      show("post", "/books/", {"title": ""})
+      show("get", "/books/")
+      show("patch", "/books/1/", {"copies": 5})
+      show("post", "/books/1/buy/")
+      show("delete", "/books/1/")
+      show("get", "/books/1/")
+      ```
+
+      | Request | Method of the viewset | Answer |
+      |---|---|---|
+      | `GET /books/` | `list` | 200 |
+      | `POST /books/` | `create` | 201, or 400 with messages |
+      | `GET /books/1/` | `retrieve` | 200 or 404 |
+      | `PUT` / `PATCH /books/1/` | `update` / `partial_update` | 200 |
+      | `DELETE /books/1/` | `destroy` | 204 |
+
+      The **router** creates the addresses. An **`@action`** adds one of your own: with `detail=True` for one object (`/books/1/buy/`), with
+      `detail=False` for the whole list (`/books/summary/`).
+
+      ## The places to step in
+
+      ```python
+      class EntryViewSet(viewsets.ModelViewSet):
+          serializer_class = EntrySerializer
+
+          def get_queryset(self):                          # which rows exist for this person
+              return self.request.user.entries.all()
+
+          def perform_create(self, serializer):            # what the client can't decide
+              serializer.save(owner=self.request.user)
+      ```
+
+      `get_queryset` is used by **all** methods. So a stranger's entry isn't in the list, and opening, changing or deleting it gives a 404 too. One
+      line instead of five checks.
+
+      Without a `queryset` on the class, the router can't guess a name, so give it one: `router.register("entries", EntryViewSet, basename="entry")`.
+
+      ```warning
+      In your own actions, always load the object with `self.get_object()`. It uses `get_queryset` and checks the permissions. `Entry.objects.get(pk=pk)`
+      does neither.
+      ```
+
+      ## Not everything needs a viewset
+
+      For a single endpoint, a function is simpler:
+
+      ```python
+      @api_view(["GET"])
+      def status(request):
+          return Response({"ok": True})
+      ```
+
+      If you only want some of the methods, pick them: `class X(mixins.ListModelMixin, viewsets.GenericViewSet)`, or `ReadOnlyModelViewSet` for reading.
+
+      ```spot-bug
+      class EntryViewSet(viewsets.ModelViewSet):
+          serializer_class = EntrySerializer
+
+          def get_queryset(self):
+              return self.request.user.entries.all()
+
+          @action(detail=True, methods=["post"])
+          def share(self, request, pk=None):
+              entry = Entry.objects.get(pk=pk)
+              entry.is_shared = True
+              entry.save()
+              return Response(status=204)
+      --- bug 9
+      --- explain
+      This finds everybody's entries, so any signed-in person could share a stranger's diary. It should be `entry = self.get_object()`.
+      ```
+
+      ```check
+      Q: Which one line hides other people's entries from list, detail, change and delete?
+      - A filter in `list`
+      * A filter in `get_queryset`
+      - A read-only owner
+      - A longer page
+      > All of these methods get their objects from get_queryset.
+      ```
+    quiz:
+      - q: "What does a `ModelViewSet` offer?"
+        options: ["List, create, read, change and delete", "Only a list", "HTML pages", "Only an admin"]
+        answer: 0
+        explain: "For one model, with a serializer."
+      - q: "What does the router do?"
+        options: ["It creates the addresses for a viewset", "It checks tokens", "It converts JSON", "It stores the rows"]
+        answer: 0
+        explain: "`router.register(\"books\", BookViewSet)`."
+      - q: "Which status does a successful POST to `/books/` give?"
+        options: ["201", "200", "204", "302"]
+        answer: 0
+        explain: "\"Created\"."
+      - q: "What does DELETE answer?"
+        options: ["204, without content", "200 with the object", "404", "201"]
+        answer: 0
+        explain: "Gone, and nothing to show."
+      - q: "Where do you set the owner of a new entry?"
+        options: ["In `perform_create`", "In the router", "In the serializer's `fields`", "In the URL"]
+        answer: 0
+        explain: "`serializer.save(owner=self.request.user)`."
+      - q: "How do you add `/books/1/buy/`?"
+        options: ["With `@action(detail=True, methods=[\"post\"])`", "With a second router", "With `path` in the model", "With `many=True`"]
+        answer: 0
+        explain: "`detail=True` means: for one object."
+      - q: "Which address does `@action(detail=False) def summary` get?"
+        options: ["`/books/summary/`", "`/books/1/summary/`", "`/summary/`", "`/books/?summary`"]
+        answer: 0
+        explain: "It belongs to the whole collection."
+      - q: "How do you load the object in your own action?"
+        options: ["`self.get_object()`", "`Book.objects.get(pk=pk)`", "`Book.objects.first()`", "`request.data[\"book\"]`"]
+        answer: 0
+        explain: "It respects the queryset and the permissions."
+      - q: "When does the router need a `basename`?"
+        options: ["When the viewset has no `queryset` attribute", "Always", "For more than ten books", "Never"]
+        answer: 0
+        explain: "Otherwise it takes the name from the model."
+      - q: "Clients should only read. You choose…"
+        options: ["`ReadOnlyModelViewSet`", "`ModelViewSet` and a note", "A page without buttons", "`write_only=True`"]
+        answer: 0
+        explain: "It has only `list` and `retrieve`."
+
+  - slug: permissions-and-paging
+    title: "Tokens, Permissions and Paging"
+    summary: "Who's calling, may they, and how much do they get?"
+    minutes: 12
+    content: |
+      # Tokens, Permissions and Paging
+
+      A phone app has no sign-in page. It sends a **token** in the header of every request:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", ALLOWED_HOSTS=["*"], SECRET_KEY="demo",
+          INSTALLED_APPS=["django.contrib.auth", "django.contrib.contenttypes", "django.contrib.sessions", "rest_framework", "shop"],
+          MIDDLEWARE=["django.contrib.sessions.middleware.SessionMiddleware",
+                      "django.contrib.auth.middleware.AuthenticationMiddleware"],
+          REST_FRAMEWORK={"DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"], "TEST_REQUEST_DEFAULT_FORMAT": "json"},
+          DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.core.management import call_command
+      from django.db import connection, models
+      call_command("migrate", verbosity=0)                       # the tables for users, groups and sessions
+      from django.contrib.auth.models import User
+      from rest_framework import permissions, serializers, viewsets
+      from rest_framework.authentication import TokenAuthentication
+      from rest_framework.routers import DefaultRouter
+
+      class Post(models.Model):
+          author = models.ForeignKey(User, on_delete=models.CASCADE)
+          text = models.CharField(max_length=80)
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Post)
+
+      class PostSerializer(serializers.ModelSerializer):
+          class Meta:
+              model = Post
+              fields = ["id", "author", "text"]
+              read_only_fields = ["author"]
+
+      class IsAuthorOrReadOnly(permissions.BasePermission):
+          def has_object_permission(self, request, view, post):
+              return request.method in permissions.SAFE_METHODS or post.author == request.user
+
+      class PostViewSet(viewsets.ModelViewSet):
+          queryset = Post.objects.order_by("id")
+          serializer_class = PostSerializer
+          authentication_classes = [TokenAuthentication]
+          permission_classes = [permissions.IsAuthenticated, IsAuthorOrReadOnly]
+
+      router = DefaultRouter()
+      router.register("posts", PostViewSet)
+      urlpatterns = router.urls
+
+      asha, ben = User.objects.create_user("asha"), User.objects.create_user("ben")
+      Post.objects.create(author=asha, text="Hello")
+
+      import logging
+      from rest_framework.test import APIClient
+      logging.disable(logging.CRITICAL)
+      for user in (None, ben, asha):
+          c = APIClient()
+          c.force_authenticate(user)
+          print(user or "stranger", c.get("/posts/1/").status_code, c.patch("/posts/1/", {"text": "Hi"}).status_code)
+      ```
+
+      Two questions, two methods:
+
+      | Method | Asks | When |
+      |---|---|---|
+      | `has_permission` | May this person use this endpoint at all? | at every request |
+      | `has_object_permission` | May they do this with **this** object? | in `get_object()` |
+
+      `has_object_permission` is **not** asked for lists. What must stay hidden there, you filter in `get_queryset`.
+
+      ## Tokens
+
+      ```python
+      # settings.py
+      INSTALLED_APPS += ["rest_framework", "rest_framework.authtoken"]
+      REST_FRAMEWORK = {
+          "DEFAULT_AUTHENTICATION_CLASSES": ["rest_framework.authentication.TokenAuthentication"],
+          "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+      }
+      ```
+
+      ```bash
+      curl -X POST localhost:8000/api/token/ -d "username=asha&password=…"      # {"token": "9944b0…"}
+      curl localhost:8000/api/tasks/ -H "Authorization: Token 9944b0…"
+      ```
+
+      - **401** means: I don't know who you are. The token is missing or wrong.
+      - **403** means: I know you, and you may not.
+
+      ```warning
+      Set `IsAuthenticated` as the default, and open single views with `permission_classes = [AllowAny]`. DRF's own default lets **everybody** in, so one
+      forgotten line would make data public.
+      ```
+
+      A token is as good as a password: only over HTTPS, never in the address, never in the code of a public app.
+
+      ## Paging
+
+      A list with 50,000 rows helps nobody:
+
+      ```python
+      REST_FRAMEWORK = {
+          "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
+          "PAGE_SIZE": 10,
+      }
+      ```
+
+      The answer then has a frame, and the client follows `next` until it's `null`:
+
+      ```python
+      {"count": 23, "next": "http://…/api/tasks/?page=2", "previous": None, "results": [...]}
+      ```
+
+      Paging needs a fixed order. Without `order_by`, a row can appear on two pages, or on none.
+
+      ## Not too often
+
+      `"DEFAULT_THROTTLE_CLASSES"` and `"DEFAULT_THROTTLE_RATES": {"user": "1000/day", "anon": "20/hour"}` limit how often somebody may ask. Beyond that,
+      the answer is **429**.
+
+      A client reads all pages of a list:
+
+      ```order-lines
+      url = "/api/tasks/"
+      while url:
+          page = get(url)
+          show(page["results"])
+          url = page["next"]
+      ```
+
+      ```check
+      Q: A request without a token should get which answer?
+      * 401
+      - 403
+      - 404
+      - 500
+      > The server doesn't know who's asking. 403 is for people it knows.
+      ```
+    quiz:
+      - q: "How does a client send its token?"
+        options: ["In the header `Authorization`", "In the address", "In the page's title", "In a cookie named token"]
+        answer: 0
+        explain: "`Authorization: Token 9944b0…`."
+      - q: "What does 401 mean?"
+        options: ["The server doesn't know who's asking", "You may not do this", "The page is missing", "The data is wrong"]
+        answer: 0
+        explain: "403 is \"I know you, but no\"."
+      - q: "Which permission is a safe default?"
+        options: ["`IsAuthenticated`", "`AllowAny`", "None", "`IsAdminUser` for reading only"]
+        answer: 0
+        explain: "Then open what should be public."
+      - q: "What does DRF allow if you set no permissions?"
+        options: ["Everything, to everybody", "Nothing", "Only reading", "Only for staff"]
+        answer: 0
+        explain: "That's why you change the default."
+      - q: "`has_object_permission` is not asked for…"
+        options: ["Lists", "One object", "Changes", "Deleting"]
+        answer: 0
+        explain: "Filter the list in `get_queryset`."
+      - q: "What does `SAFE_METHODS` contain?"
+        options: ["GET, HEAD and OPTIONS", "POST and PUT", "Only DELETE", "All methods"]
+        answer: 0
+        explain: "They only read."
+      - q: "What does `next` contain on the last page?"
+        options: ["null", "The first page", "An error", "0"]
+        answer: 0
+        explain: "Then the client is finished."
+      - q: "Why does paging need a fixed order?"
+        options: ["Otherwise rows can be missing or appear twice", "It looks nicer", "JSON needs it", "Pages have no numbers otherwise"]
+        answer: 0
+        explain: "Without an order, the database may return rows as it likes."
+      - q: "Which answer means \"too many requests\"?"
+        options: ["429", "400", "404", "503"]
+        answer: 0
+        explain: "Throttling sends it."
+      - q: "Where may a token be kept?"
+        options: ["In a protected place, like a password", "In the address, for sharing", "In a public repository", "In the page's HTML"]
+        answer: 0
+        explain: "Whoever has it can act as that user."
+
+  - slug: search-docs-and-other-sites
+    title: "Search, Docs and Other Websites"
+    summary: "Let clients search and sort, describe your API, and allow the browser to call it from another address."
+    minutes: 13
+    content: |
+      # Search, Docs and Other Websites
+
+      A client shouldn't load 4,000 books to find one. DRF has ready-made **filter backends** for that:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", ALLOWED_HOSTS=["*"], SECRET_KEY="demo",
+          INSTALLED_APPS=["django.contrib.auth", "django.contrib.contenttypes", "django.contrib.sessions", "rest_framework", "shop"],
+          MIDDLEWARE=["django.contrib.sessions.middleware.SessionMiddleware",
+                      "django.contrib.auth.middleware.AuthenticationMiddleware"],
+          REST_FRAMEWORK={"DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"], "TEST_REQUEST_DEFAULT_FORMAT": "json"},
+          DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.core.management import call_command
+      from django.db import connection, models
+      call_command("migrate", verbosity=0)                       # the tables for users, groups and sessions
+      from django.test import Client
+      from django.urls import include, path
+      from rest_framework import filters, routers, serializers, viewsets
+
+      class Book(models.Model):
+          title = models.CharField(max_length=80)
+          author = models.CharField(max_length=40)
+          year = models.IntegerField()
+
+      class BookSerializer(serializers.ModelSerializer):
+          class Meta:
+              model = Book
+              fields = ["title", "author", "year"]
+
+      class BookViewSet(viewsets.ReadOnlyModelViewSet):
+          serializer_class = BookSerializer
+          authentication_classes = []
+          filter_backends = [filters.SearchFilter, filters.OrderingFilter]
+          search_fields = ["title", "author"]
+          ordering_fields = ["year", "title"]                  # nothing else may be sorted by
+          ordering = ["title"]
+
+          def get_queryset(self):
+              books = Book.objects.all()
+              since = self.request.query_params.get("since")
+              if since:
+                  if not since.isdecimal():
+                      raise serializers.ValidationError({"since": "Must be a year."})
+                  books = books.filter(year__gte=int(since))
+              return books
+
+      router = routers.DefaultRouter()
+      router.register("books", BookViewSet, basename="book")
+      urlpatterns = [path("api/", include(router.urls))]
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Book)
+      for title, author, year in [("Emma", "Austen", 1815), ("Dune", "Herbert", 1965), ("Persuasion", "Austen", 1817)]:
+          Book.objects.create(title=title, author=author, year=year)
+
+      for query in ("", "?search=austen", "?ordering=-year", "?search=austen&since=1816", "?ordering=password", "?since=old"):
+          answer = Client().get("/api/books/" + query)
+          data = answer.json()
+          print(query.ljust(26), answer.status_code, [b["title"] for b in data] if isinstance(data, list) else data)
+      ```
+
+      - `ordering_fields` is a list of what's allowed. `?ordering=password` isn't on it, so it's ignored.
+      - Your own filters are plain Python in `get_queryset`. For many of them, the package `django-filter` saves writing.
+      - Check parameters. `int("old")` would be a 500, and it's the client's mistake, so the answer is 400.
+
+      ## A description that machines can read
+
+      **OpenAPI** is a standard file that lists all addresses, fields and answers. From it come a page to try things out, and even ready-made client code. The usual
+      package is `drf-spectacular`:
+
+      ```python
+      # settings.py: INSTALLED_APPS += ["drf_spectacular"]
+      REST_FRAMEWORK = {"DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema"}
+
+      # urls.py
+      path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
+      path("api/docs/", SpectacularSwaggerView.as_view(url_name="schema")),
+      ```
+
+      It reads your serializers and viewsets, so the page stays right when the code changes.
+
+      ## Another website calls your API
+
+      Your React page runs at `https://app.example.com` and the API at `https://api.example.com`. By default, the browser doesn't let the page read the answer.
+      The API must allow it with a header. That's **CORS**:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"])
+      django.setup()
+      from django.http import HttpResponse, JsonResponse
+      from django.test import Client
+      from django.urls import path
+
+      ALLOWED = {"https://app.example.com"}
+
+      def cors(get_response):                                  # what the package django-cors-headers does for you
+          def middleware(request):
+              origin = request.headers.get("Origin")
+              asks_first = request.method == "OPTIONS" and "Access-Control-Request-Method" in request.headers
+              response = HttpResponse(status=204) if asks_first else get_response(request)
+              response["Vary"] = "Origin"
+              if origin in ALLOWED:
+                  response["Access-Control-Allow-Origin"] = origin
+                  if asks_first:
+                      response["Access-Control-Allow-Methods"] = "GET, POST, PATCH, DELETE"
+                      response["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+              return response
+          return middleware
+
+      urlpatterns = [path("api/books/", lambda request: JsonResponse({"books": 3}))]
+      settings.MIDDLEWARE = ["shop.cors"]
+
+      for origin in ("https://app.example.com", "https://evil.example"):
+          answer = Client().get("/api/books/", headers={"Origin": origin})
+          print(origin, "→", answer.headers.get("Access-Control-Allow-Origin", "no permission"))
+      answer = Client().options("/api/books/", headers={"Origin": "https://app.example.com", "Access-Control-Request-Method": "DELETE"})
+      print("asking first:", answer.status_code, answer["Access-Control-Allow-Methods"])
+      ```
+
+      In a project, install `django-cors-headers`, put its middleware high up in the list, and set `CORS_ALLOWED_ORIGINS`.
+
+      ```warning
+      CORS is a rule for **browsers**. It doesn't protect the API: a script or `curl` ignores it. Permissions do that. And never set "allow all" together with
+      cookies.
+      ```
+
+      ## Which kind of sign-in?
+
+      | | Good for |
+      |---|---|
+      | Session cookie | a page on the same site. Needs the CSRF token |
+      | Token (lesson 4) | scripts and apps. Can be deleted on the server at any time |
+      | JWT, package `djangorestframework-simplejwt` | several services that check a token without asking a database |
+
+      A JWT is signed and carries its own expiry date. The server can't simply call it back, so give it only minutes, and use a second, longer "refresh" token
+      to fetch a new one.
+
+      ## Changing an API that others use
+
+      Adding a field is harmless. Renaming or removing one breaks apps you've never seen. Then offer both for a while: `/api/v1/…` and `/api/v2/…`. DRF knows the version
+      as `request.version` when you set `DEFAULT_VERSIONING_CLASS`.
+
+      ```check
+      Q: The browser reports a CORS error, but the same address works with `curl`. Why?
+      - The API is down
+      - curl has a password
+      * Only browsers check CORS, and the API doesn't allow this page
+      - The JSON is broken
+      > Add the page's address to CORS_ALLOWED_ORIGINS.
+      ```
+    quiz:
+      - q: "What does `SearchFilter` react to?"
+        options: ["`?search=…`", "`?q=…`", "`?find=…`", "The body of a POST"]
+        answer: 0
+        explain: "It looks through the `search_fields`."
+      - q: "Why do you list `ordering_fields`?"
+        options: ["So clients can't sort by just any column", "To sort faster", "To name the columns", "It's only for the docs"]
+        answer: 0
+        explain: "Sorting by a secret field could reveal it bit by bit."
+      - q: "`?since=old` arrives, but a year is expected. The right answer?"
+        options: ["400", "500", "200 with all books", "404"]
+        answer: 0
+        explain: "It's the client's mistake, and the message should say so."
+      - q: "What's OpenAPI?"
+        options: ["A standard description of an API that machines can read", "An API without a password", "A company", "A database"]
+        answer: 0
+        explain: "From it come try-out pages and client code."
+      - q: "Why do the docs of `drf-spectacular` stay up to date?"
+        options: ["They're made from your serializers and views", "Somebody edits them each week", "They're only pictures", "They're stored in the browser"]
+        answer: 0
+        explain: "The code is the source."
+      - q: "What does CORS control?"
+        options: ["Which other websites may read your answers in a browser", "Who may sign in", "How fast answers are", "Which database is used"]
+        answer: 0
+        explain: "It's a header from the API and a check in the browser."
+      - q: "Does CORS protect an API from scripts?"
+        options: ["No, only browsers check it", "Yes, completely", "Only at night", "Only with HTTPS"]
+        answer: 0
+        explain: "Permissions protect it."
+      - q: "What's the `OPTIONS` request before a `DELETE`?"
+        options: ["The browser asks whether it's allowed", "A mistake", "A second delete", "A sign-in"]
+        answer: 0
+        explain: "It's called a preflight request."
+      - q: "What's hard with a JWT?"
+        options: ["Calling it back before it expires", "Sending it", "Signing it", "Storing a number in it"]
+        answer: 0
+        explain: "That's why it should only live for minutes."
+      - q: "You must rename a field that other people's apps use. What do you do?"
+        options: ["Offer a new version and keep the old one for a while", "Rename it at once", "Delete the field", "Switch the API off"]
+        answer: 0
+        explain: "Adding is harmless, removing breaks things."
+
+project:
+  title: "Task API"
+  summary: "Build the API behind a to-do app: private tasks, checked input, filters, an extra action and a summary."
+  deliverable: "Submit the project from the editor, or upload the folder as a `.zip`. Your code goes into `tasks/serializers.py`, `tasks/views.py` and `tasks/urls.py`."
+  entrypoint: wsgi.py
+  pass_mark: 70
+  brief: |
+    ## ✅ The mission
+
+    A phone app for to-do lists needs a server. Build its API with Django REST Framework. Every person has their own tasks and can never reach anybody
+    else's.
+
+    ## The files
+
+    | File | What it's for |
+    |---|---|
+    | `tasks/serializers.py` | **your code:** `TaskSerializer` |
+    | `tasks/views.py` | **your code:** `TaskViewSet` |
+    | `tasks/urls.py` | **your code:** the router |
+    | `tasks/models.py` | given: `Task` with `owner`, `title`, `priority`, `due_on`, `is_done`, `created_at` |
+    | `tasks/demo.py` | given: the account `asha` / `tasks-1` with two tasks, only for trying out |
+    | `config/` | given: tokens, `IsAuthenticated` as the default, 10 tasks per page, and `POST /api/token/` |
+
+    ## A task as JSON
+
+    ```python
+    {"id": 7, "title": "Buy stamps", "priority": 2, "due_on": "2027-01-15", "is_done": false, "is_late": false,
+     "created_at": "2027-01-10T09:30:00+05:30"}
+    ```
+
+    | Field | Rule |
+    |---|---|
+    | `title` | needed, at most 120 characters |
+    | `priority` | 1, 2 or 3. Without a value: 2 |
+    | `due_on` | a date or `null`. A **new** date in the past is refused. A task that already has an old date can still be changed in other fields. |
+    | `is_done`, `id`, `created_at` | only shown, never set by the client |
+    | `is_late` | only shown: `true` if the date has passed (before today) and the task isn't done |
+
+    "Today" is `timezone.localdate()`. Mistakes give **400** with a message under the field's name.
+
+    ## The endpoints
+
+    | Request | Behaviour | Points |
+    |---|---|---|
+    | `GET /api/tasks/` | your tasks in pages, sorted by priority (1 first), then by id | 25 |
+    | `POST /api/tasks/` | creates **your** task → 201 | ↑ |
+    | `GET`, `PATCH`, `PUT`, `DELETE /api/tasks/<id>/` | your task. Someone else's → **404** | 20 |
+    | the rules for the fields | see above | 25 |
+    | `GET /api/tasks/?done=true`, `?done=false`, `?q=stamp` | filters. `q` searches the title in any case. Both can be combined. | 15 |
+    | `POST /api/tasks/<id>/done/` | marks your task as done and answers with it → 200. A second call changes nothing. | 15 |
+    | `GET /api/tasks/summary/` | counts your tasks: `{"total": 3, "done": 1, "open": 2}` | ↑ |
+
+    Without a token, every endpoint answers **401**.
+
+    ## Worked example
+
+    ```text
+    POST /api/tasks/           {"title": "Buy stamps", "is_done": true}     201 {"id": 1, "priority": 2, "is_done": false, …}
+    POST /api/tasks/           {"title": "Rest", "priority": 9}             400 {"priority": ["…"]}
+    POST /api/tasks/1/done/                                                 200 {"id": 1, "is_done": true, …}
+    GET  /api/tasks/?done=false                                             200 {"count": 0, "next": null, "previous": null, "results": []}
+    GET  /api/tasks/summary/                                                200 {"total": 1, "done": 1, "open": 0}
+    ```
+
+    ## 🏁 Grading
+
+    Hidden tests call your API as two people and as a stranger. Pass mark **70**, scored out of 100.
+  starter: |
+    """Starts the site. The Run button and the grader import `app` from here. (given)"""
+    import os
+
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+
+    from django.core.management import call_command
+    from django.core.wsgi import get_wsgi_application
+
+    app = get_wsgi_application()
+    call_command("migrate", run_syncdb=True, verbosity=0)      # creates the tables of a new database
+
+    from tasks.demo import add_demo_data
+
+    if "DB_NAME" not in os.environ:                            # not for the tests
+        add_demo_data()
+  starter_files:
+    manage.py: |
+      """Django's command line: python manage.py runserver, migrate, test, … (given)"""
+      import os
+      import sys
+
+      if __name__ == "__main__":
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+          from django.core.management import execute_from_command_line
+
+          execute_from_command_line(sys.argv)
+    config/settings.py: |
+      """The project's settings. (given)"""
+      import os
+      from pathlib import Path
+
+      BASE_DIR = Path(__file__).resolve().parent.parent
+      SECRET_KEY = "only-for-learning"
+      DEBUG = True
+      ALLOWED_HOSTS = ["localhost", "127.0.0.1"]
+
+      INSTALLED_APPS = [
+          "django.contrib.admin",
+          "django.contrib.auth",
+          "django.contrib.contenttypes",
+          "django.contrib.sessions",
+          "django.contrib.messages",
+          "django.contrib.staticfiles",
+          "rest_framework",
+          "rest_framework.authtoken",
+          "tasks",
+      ]
+      MIDDLEWARE = [
+          "django.contrib.sessions.middleware.SessionMiddleware",
+          "django.middleware.common.CommonMiddleware",
+          "django.middleware.csrf.CsrfViewMiddleware",
+          "django.contrib.auth.middleware.AuthenticationMiddleware",
+          "django.contrib.messages.middleware.MessageMiddleware",
+      ]
+      ROOT_URLCONF = "config.urls"
+      TEMPLATES = [
+          {
+              "BACKEND": "django.template.backends.django.DjangoTemplates",
+              "APP_DIRS": True,
+              "OPTIONS": {
+                  "context_processors": [
+                      "django.template.context_processors.request",
+                      "django.contrib.auth.context_processors.auth",
+                      "django.contrib.messages.context_processors.messages",
+                  ],
+              },
+          }
+      ]
+      DATABASES = {
+          "default": {
+              "ENGINE": "django.db.backends.sqlite3",
+              "NAME": os.environ.get("DB_NAME", BASE_DIR / "db.sqlite3"),
+          }
+      }
+      DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+      STATIC_URL = "static/"
+      TIME_ZONE = "Asia/Kolkata"
+      USE_TZ = True
+
+      REST_FRAMEWORK = {
+          "DEFAULT_AUTHENTICATION_CLASSES": [
+              "rest_framework.authentication.TokenAuthentication",
+              "rest_framework.authentication.SessionAuthentication",
+          ],
+          "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+          "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
+          "PAGE_SIZE": 10,
+      }
+    config/urls.py: |
+      """The project's URLs. (given)"""
+      from django.contrib import admin
+      from django.urls import include, path
+      from rest_framework.authtoken.views import obtain_auth_token
+
+      urlpatterns = [
+          path("admin/", admin.site.urls),
+          path("api/token/", obtain_auth_token),
+          path("api/", include("tasks.urls")),
+      ]
+    tasks/__init__.py: |
+      """The tasks app."""
+    tasks/models.py: |
+      """Tasks. (given)"""
+      from django.conf import settings
+      from django.db import models
+
+
+      class Task(models.Model):
+          owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="tasks")
+          title = models.CharField(max_length=120)
+          priority = models.PositiveSmallIntegerField(default=2)
+          due_on = models.DateField(null=True, blank=True)
+          is_done = models.BooleanField(default=False)
+          created_at = models.DateTimeField(auto_now_add=True)
+
+          class Meta:
+              ordering = ["pk"]
+
+          def __str__(self):
+              return self.title
+    tasks/demo.py: |
+      """Something to look at when you start the site. (given)"""
+      from django.contrib.auth.models import User
+
+      from .models import Task
+
+
+      def add_demo_data():
+          if User.objects.exists():
+              return
+          asha = User.objects.create_user("asha", password="tasks-1")      # only for this practice site
+          Task.objects.create(owner=asha, title="Water the plants", priority=1)
+          Task.objects.create(owner=asha, title="Buy stamps", is_done=True)
+    tasks/serializers.py: |
+      """Tasks as JSON, and the checks for what comes in."""
+      from rest_framework import serializers
+
+      from .models import Task
+
+
+      class TaskSerializer(serializers.ModelSerializer):
+          class Meta:
+              model = Task
+              fields = ["id", "title"]      # TODO
+    tasks/views.py: |
+      """The task API."""
+      from rest_framework import viewsets
+
+      from .models import Task
+      from .serializers import TaskSerializer
+
+
+      class TaskViewSet(viewsets.ReadOnlyModelViewSet):      # TODO: reading alone isn't enough
+          serializer_class = TaskSerializer
+
+          def get_queryset(self):
+              return Task.objects.none()                     # TODO: whose tasks?
+    tasks/urls.py: |
+      """The API's addresses."""
+      urlpatterns = []      # TODO: a router for "tasks"
+  criteria:
+    - id: own-tasks
+      title: "People list and create their own tasks"
+      type: unit
+      isolation: in-process      # the test drives Django's own test client, inside the learner's process
+      category: API
+      points: 25
+      tests: |
+        import os
+        os.environ["DB_NAME"] = ":memory:"
+        import pytest
+        import wsgi
+        from django.core.management import call_command
+        from django.test import Client
+        from django.test.utils import setup_test_environment
+        setup_test_environment()
+        @pytest.fixture(autouse=True)
+        def clean():
+            call_command("flush", interactive=False, verbosity=0)
+        from django.contrib.auth.models import User
+        from rest_framework.authtoken.models import Token
+        from rest_framework.test import APIClient
+        from tasks.models import Task
+        def client(name):
+            user = User.objects.create_user(name)
+            c = APIClient(); c.credentials(HTTP_AUTHORIZATION="Token " + Token.objects.create(user=user).key)
+            return c, user
+        def test_create_and_list():
+            (a, asha), (b, ben) = client("asha"), client("ben")
+            r = a.post("/api/tasks/", {"title": "Buy stamps", "owner": ben.pk}, format="json")
+            assert r.status_code == 201, f"POST answered {r.status_code}: {r.content[:200]}"
+            got = r.json()
+            assert set(got) == {"id", "title", "priority", "due_on", "is_done", "is_late", "created_at"}, f"fields: {sorted(got)}"
+            assert Task.objects.get().owner == asha, "a new task belongs to the person who sent it"
+            assert b.get("/api/tasks/").json()["results"] == [], "Ben sees Asha's tasks"
+            assert [t["title"] for t in a.get("/api/tasks/").json()["results"]] == ["Buy stamps"]
+        def test_order_and_pages():
+            a, asha = client("asha")
+            for i in range(12):
+                Task.objects.create(owner=asha, title=f"t{i}", priority=3 - i % 3)
+            page = a.get("/api/tasks/").json()
+            assert page["count"] == 12 and len(page["results"]) == 10 and page["next"]
+            rows = page["results"] + a.get("/api/tasks/?page=2").json()["results"]
+            assert [t["title"] for t in rows] == [f"t{i}" for i in (2, 5, 8, 11, 1, 4, 7, 10, 0, 3, 6, 9)], "sort by priority, then id"
+        def test_strangers():
+            a, asha = client("asha")
+            t = Task.objects.create(owner=asha, title="x")
+            c = APIClient()
+            for url in ("/api/tasks/", f"/api/tasks/{t.pk}/", "/api/tasks/summary/"):
+                assert c.get(url).status_code == 401, f"{url} without a token answered {c.get(url).status_code}"
+            assert c.post("/api/tasks/", {"title": "x"}, format="json").status_code == 401
+    - id: one-task
+      title: "Reading, changing and deleting one task"
+      type: unit
+      isolation: in-process      # the test drives Django's own test client, inside the learner's process
+      category: API
+      points: 20
+      tests: |
+        import os
+        os.environ["DB_NAME"] = ":memory:"
+        import pytest
+        import wsgi
+        from django.core.management import call_command
+        from django.test import Client
+        from django.test.utils import setup_test_environment
+        setup_test_environment()
+        @pytest.fixture(autouse=True)
+        def clean():
+            call_command("flush", interactive=False, verbosity=0)
+        from django.contrib.auth.models import User
+        from rest_framework.test import APIClient
+        from tasks.models import Task
+        def test_owner_and_others():
+            asha, ben = User.objects.create_user("asha"), User.objects.create_user("ben")
+            a, b = APIClient(), APIClient()
+            a.force_authenticate(asha); b.force_authenticate(ben)
+            t = Task.objects.create(owner=asha, title="Old", priority=3)
+            url = f"/api/tasks/{t.pk}/"
+            assert a.get(url).json()["title"] == "Old"
+            got = [b.get(url).status_code, b.patch(url, {"title": "Hacked"}, format="json").status_code, b.delete(url).status_code, b.post(url + "done/").status_code]
+            assert got == [404, 404, 404, 404], f"Ben with Asha's task: {got}"
+            r = a.patch(url, {"title": "New"}, format="json")
+            assert r.status_code == 200 and r.json()["title"] == "New" and r.json()["priority"] == 3
+            assert a.put(url, {"title": "Newer", "priority": 1}, format="json").status_code == 200
+            t = Task.objects.get()
+            assert (t.title, t.priority, t.owner, t.is_done) == ("Newer", 1, asha, False)
+            assert a.delete(url).status_code == 204 and not Task.objects.exists()
+            assert a.get(url).status_code == 404
+    - id: rules
+      title: "Wrong input is explained, protected fields stay"
+      type: unit
+      isolation: in-process      # the test drives Django's own test client, inside the learner's process
+      category: Serializers
+      points: 25
+      tests: |
+        import os
+        os.environ["DB_NAME"] = ":memory:"
+        import pytest
+        import wsgi
+        from django.core.management import call_command
+        from django.test import Client
+        from django.test.utils import setup_test_environment
+        setup_test_environment()
+        @pytest.fixture(autouse=True)
+        def clean():
+            call_command("flush", interactive=False, verbosity=0)
+        from datetime import timedelta
+        from django.contrib.auth.models import User
+        from django.utils import timezone
+        from rest_framework.test import APIClient
+        from tasks.models import Task
+        @pytest.fixture
+        def a():
+            c = APIClient(); c.force_authenticate(User.objects.create_user("asha")); return c
+        def day(n):
+            return (timezone.localdate() + timedelta(days=n)).isoformat()
+        def test_wrong_input(a):
+            for data, field in (({}, "title"), ({"title": "  "}, "title"), ({"title": "x" * 121}, "title"), ({"title": "x", "priority": 0}, "priority"),
+                                ({"title": "x", "priority": 4}, "priority"), ({"title": "x", "due_on": "soon"}, "due_on"), ({"title": "x", "due_on": day(-1)}, "due_on")):
+                r = a.post("/api/tasks/", data, format="json")
+                assert r.status_code == 400 and list(r.json()) == [field], f"{data} answered {r.status_code} {r.content[:150]}"
+            assert not Task.objects.exists()
+        def test_good_input(a):
+            r = a.post("/api/tasks/", {"title": "x", "due_on": day(0), "is_done": True}, format="json").json()
+            assert (r["priority"], r["due_on"], r["is_done"], r["is_late"]) == (2, day(0), False, False), f"{r}"
+            assert a.post("/api/tasks/", {"title": "y", "due_on": None, "priority": 3}, format="json").status_code == 201
+            url = f"/api/tasks/{r['id']}/"
+            assert a.patch(url, {"is_done": True}, format="json").json()["is_done"] is False, "is_done is only changed by the action"
+            assert a.patch(url, {"due_on": day(-3)}, format="json").status_code == 400
+        def test_late(a):
+            asha = User.objects.get()
+            late = Task.objects.create(owner=asha, title="late", due_on=day(-1))
+            Task.objects.create(owner=asha, title="done", due_on=day(-1), is_done=True)
+            Task.objects.create(owner=asha, title="open")
+            got = {t["title"]: t["is_late"] for t in a.get("/api/tasks/").json()["results"]}
+            assert got == {"late": True, "done": False, "open": False}, f"is_late: {got}"
+            r = a.patch(f"/api/tasks/{late.pk}/", {"title": "still late"}, format="json")
+            assert r.status_code == 200, "a late task's title can still be changed"
+            r = a.put(f"/api/tasks/{late.pk}/", {"title": "again", "due_on": day(-1)}, format="json")
+            assert r.status_code == 200, "sending the old date again is no new date"
+    - id: filters
+      title: "The list can be filtered"
+      type: unit
+      isolation: in-process      # the test drives Django's own test client, inside the learner's process
+      category: Filters
+      points: 15
+      tests: |
+        import os
+        os.environ["DB_NAME"] = ":memory:"
+        import pytest
+        import wsgi
+        from django.core.management import call_command
+        from django.test import Client
+        from django.test.utils import setup_test_environment
+        setup_test_environment()
+        @pytest.fixture(autouse=True)
+        def clean():
+            call_command("flush", interactive=False, verbosity=0)
+        from django.contrib.auth.models import User
+        from rest_framework.test import APIClient
+        from tasks.models import Task
+        def test_filters():
+            asha, ben = User.objects.create_user("asha"), User.objects.create_user("ben")
+            for owner, title, done in ((asha, "Buy stamps", True), (asha, "Sort STAMPS", False), (asha, "Rest", False), (ben, "Ben's stamps", False)):
+                Task.objects.create(owner=owner, title=title, is_done=done)
+            c = APIClient(); c.force_authenticate(asha)
+            def titles(query):
+                return [t["title"] for t in c.get("/api/tasks/" + query).json()["results"]]
+            assert titles("?done=true") == ["Buy stamps"]
+            assert titles("?done=false") == ["Sort STAMPS", "Rest"]
+            assert titles("?q=stamp") == ["Buy stamps", "Sort STAMPS"]
+            assert titles("?q=stamp&done=false") == ["Sort STAMPS"]
+            assert titles("?q=") == ["Buy stamps", "Sort STAMPS", "Rest"]
+    - id: actions
+      title: "Marking as done, and the summary"
+      type: unit
+      isolation: in-process      # the test drives Django's own test client, inside the learner's process
+      category: Actions
+      points: 15
+      tests: |
+        import os
+        os.environ["DB_NAME"] = ":memory:"
+        import pytest
+        import wsgi
+        from django.core.management import call_command
+        from django.test import Client
+        from django.test.utils import setup_test_environment
+        setup_test_environment()
+        @pytest.fixture(autouse=True)
+        def clean():
+            call_command("flush", interactive=False, verbosity=0)
+        from django.contrib.auth.models import User
+        from rest_framework.test import APIClient
+        from tasks.models import Task
+        def test_actions():
+            asha, ben = User.objects.create_user("asha"), User.objects.create_user("ben")
+            tasks = [Task.objects.create(owner=o, title="t") for o in (asha, asha, asha, ben)]
+            c = APIClient(); c.force_authenticate(asha)
+            assert c.get("/api/tasks/summary/").json() == {"total": 3, "done": 0, "open": 3}
+            url = f"/api/tasks/{tasks[0].pk}/done/"
+            for _ in range(2):
+                r = c.post(url)
+                assert r.status_code == 200 and r.json()["is_done"] is True and r.json()["id"] == tasks[0].pk
+            assert c.get(url).status_code == 405, "only POST may change something"
+            assert Task.objects.filter(is_done=True).count() == 1
+            assert c.get("/api/tasks/summary/").json() == {"total": 3, "done": 1, "open": 2}
+            Task.objects.filter(owner=asha).delete()
+            assert c.get("/api/tasks/summary/").json() == {"total": 0, "done": 0, "open": 0}

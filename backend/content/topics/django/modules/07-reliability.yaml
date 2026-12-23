@@ -1,0 +1,1515 @@
+slug: reliability
+title: "Testing & Reliability"
+subtitle: "Prove that it works, and that it keeps its promises when things go wrong"
+icon: bug
+color: "#0c7a4d"
+description: >
+  A click on every page after every change is no plan. This module shows how to test views, forms and the database
+  with Django's own tools, and how transactions keep half-finished work out of your data. Then caching and
+  signals: two tools that help a lot, and surprise people just as often.
+outcomes:
+  - "Test pages, forms and permissions with the test client"
+  - "Write database tests that are quick and independent"
+  - "Use transactions so that work happens completely or not at all"
+  - "Cache slow results and use signals with care"
+  - "Move slow work into background tasks, and know when async helps"
+
+sections:
+  - slug: test-client
+    title: "Testing Pages"
+    summary: "A browser made of Python, and a clean database for each test."
+    minutes: 12
+    content: |
+      # Testing Pages
+
+      Every new app has a file `tests.py`. A test is a method whose name begins with `test`:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", ALLOWED_HOSTS=["*"], SECRET_KEY="demo",
+          INSTALLED_APPS=["django.contrib.auth", "django.contrib.contenttypes", "django.contrib.sessions", "shop"],
+          MIDDLEWARE=["django.contrib.sessions.middleware.SessionMiddleware",
+                      "django.contrib.auth.middleware.AuthenticationMiddleware"],
+          DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.core.management import call_command
+      from django.db import connection, models
+      call_command("migrate", verbosity=0)                       # the tables for users, groups and sessions
+      from django.contrib.auth.decorators import login_required
+      from django.contrib.auth.models import User
+      from django.http import HttpResponse, JsonResponse
+      from django.shortcuts import redirect
+      from django.urls import path
+
+      settings.LOGIN_URL = "/login/"
+      names = []
+
+      def guests(request):
+          if request.method == "POST":
+              if not request.POST.get("name"):
+                  return HttpResponse("Please give a name", status=400)
+              names.append(request.POST["name"])
+              return redirect("/guests/")
+          return JsonResponse({"names": names})
+
+      @login_required
+      def secret(request):
+          return HttpResponse(f"Hello {request.user}")
+
+      urlpatterns = [path("guests/", guests), path("secret/", secret)]
+
+      # ---- tests.py ----
+      import unittest
+      from django.test import TestCase
+
+      class GuestTests(TestCase):
+          def setUp(self):
+              names.clear()
+
+          def test_guest_can_sign_in_the_book(self):
+              response = self.client.post("/guests/", {"name": "Asha"}, follow=True)
+              self.assertEqual(response.json(), {"names": ["Asha"]})
+
+          def test_name_is_needed(self):
+              response = self.client.post("/guests/", {"name": ""})
+              self.assertContains(response, "Please give a name", status_code=400)
+
+          def test_strangers_are_sent_to_sign_in(self):
+              self.assertRedirects(self.client.get("/secret/"), "/login/?next=/secret/", fetch_redirect_response=False)
+
+          def test_members_see_the_secret(self):
+              self.client.force_login(User.objects.create_user("asha"))
+              self.assertContains(self.client.get("/secret/"), "Hello asha")
+
+      suite = unittest.defaultTestLoader.loadTestsFromTestCase(GuestTests)
+      result = unittest.TextTestRunner(stream=open("/dev/null", "w")).run(suite)
+      print(result.testsRun, "tests,", len(result.failures) + len(result.errors), "failed")
+      ```
+
+      In a project you don't write the last lines. You type:
+
+      ```bash
+      python manage.py test                       # all tests
+      python manage.py test journal               # one app
+      python manage.py test --failfast --parallel
+      ```
+
+      ## The test client
+
+      | Call | |
+      |---|---|
+      | `self.client.get(url, {"q": "x"})` | GET with a query |
+      | `self.client.post(url, {...})` | sends a form |
+      | `self.client.force_login(user)` | signs in without a password |
+      | `follow=True` | follows redirects to the end |
+      | `response.context["form"]` | what the template got |
+
+      Helpful checks: `assertContains(response, "text")` also tests the status 200. `assertRedirects`, `assertTemplateUsed` and
+      `assertFormError` say clearly what was wrong.
+
+      ## What to test
+
+      Test **your** rules, not Django's. For the page of a private entry:
+
+      1. The owner sees it.
+      2. Somebody else gets a 404.
+      3. A stranger is sent to sign in.
+      4. Wrong input shows a message and saves nothing.
+
+      ```tip
+      Found a bug? First write a test that fails because of it, then repair the code. The bug can't come back unnoticed.
+      ```
+
+      ```check
+      Q: `self.assertContains(response, "Dune")` fails although the page works in the browser. What's a likely reason?
+      - The client can't read HTML
+      * The test's database is empty: no book was created
+      - Tests need DEBUG
+      - The page is too long
+      > Tests run with a database of their own, without your data.
+      ```
+    quiz:
+      - q: "How do you run a project's tests?"
+        options: ["`python manage.py test`", "`python manage.py check`", "`python tests.py`", "`python manage.py runserver`"]
+        answer: 0
+        explain: "Add an app's name to run only its tests."
+      - q: "What's `self.client`?"
+        options: ["A pretend browser that calls your views", "A customer in the database", "A real browser window", "The web server"]
+        answer: 0
+        explain: "It needs no network."
+      - q: "How does a test sign somebody in quickly?"
+        options: ["`self.client.force_login(user)`", "By filling in the form", "With a cookie file", "`user.login()`"]
+        answer: 0
+        explain: "No password hashing, so it's quick."
+      - q: "What must a test method's name begin with?"
+        options: ["`test`", "`check`", "`assert`", "`Test_`"]
+        answer: 0
+        explain: "Others aren't run."
+      - q: "What does `follow=True` do?"
+        options: ["It follows redirects to the last page", "It repeats the request", "It follows links in the page", "It logs the request"]
+        answer: 0
+        explain: "Without it, you see the 302."
+      - q: "What does `assertContains` test besides the text?"
+        options: ["That the status is 200", "That the user is signed in", "That it's fast", "Nothing"]
+        answer: 0
+        explain: "Another status can be given with `status_code=`."
+      - q: "Which data does a test see at the start?"
+        options: ["Only what the test creates", "Your development data", "The live data", "The last test's data"]
+        answer: 0
+        explain: "The test database is separate and clean."
+      - q: "What's worth testing on a private page?"
+        options: ["That others can't open it", "That Django's ORM works", "That Python adds numbers", "The colour"]
+        answer: 0
+        explain: "Permission mistakes are invisible when you click around as yourself."
+      - q: "You found a bug. What first?"
+        options: ["A test that fails because of it", "A comment", "A bigger server", "Delete the old tests"]
+        answer: 0
+        explain: "Afterwards the test guards the repair."
+      - q: "Why test the wrong input too?"
+        options: ["Visitors will send it", "It makes the number of tests bigger", "Django demands it", "To see the 500 page"]
+        answer: 0
+        explain: "And nothing may be saved then."
+
+  - slug: testing-data
+    title: "Testing the Database"
+    summary: "Shared data, few queries, and time that stands still."
+    minutes: 11
+    content: |
+      # Testing the Database
+
+      Django puts every test in a transaction and takes everything back at the end. So tests can't disturb each other:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import connection, models
+      import unittest
+      from datetime import date
+      from unittest import mock
+      from django.test import TestCase
+      from django.utils import timezone
+
+      class Book(models.Model):
+          title = models.CharField(max_length=80)
+          due = models.DateField()
+
+          def is_late(self):
+              return self.due < timezone.localdate()
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Book)
+
+      def titles():
+          return [b.title for b in Book.objects.order_by("title")]
+
+      class BookTests(TestCase):
+          @classmethod
+          def setUpTestData(cls):                                # once for the whole class
+              cls.dune = Book.objects.create(title="Dune", due=date(2026, 1, 5))
+
+          def test_a_adds(self):
+              Book.objects.create(title="Emma", due=date(2026, 1, 5))
+              self.assertEqual(titles(), ["Dune", "Emma"])
+
+          def test_b_sees_nothing_of_a(self):
+              self.assertEqual(titles(), ["Dune"])
+
+          def test_late(self):
+              for today, late in [(date(2026, 1, 5), False), (date(2026, 1, 6), True)]:
+                  with self.subTest(today=today), mock.patch("django.utils.timezone.localdate", return_value=today):
+                      self.assertEqual(self.dune.is_late(), late)
+
+          def test_one_query(self):
+              with self.assertNumQueries(1):
+                  titles()
+
+      suite = unittest.defaultTestLoader.loadTestsFromTestCase(BookTests)
+      result = unittest.TextTestRunner(stream=open("/dev/null", "w")).run(suite)
+      print(result.testsRun, "tests,", len(result.failures) + len(result.errors), "failed | left over:", titles())
+      ```
+
+      - **`setUpTestData`** creates shared data once, **`setUp`** runs before every test. With many tests, the first is much quicker.
+      - **`assertNumQueries`** catches an N+1 problem before your visitors do.
+      - **`subTest`** tries several cases and names the one that failed.
+
+      ## Test the edges
+
+      Mistakes sit where a rule changes. For "groups of 10 or more get a discount", test **9 and 10**, not 3 and 50. For "valid until 31 May", test 31 May and
+      1 June.
+
+      Would your test notice if somebody turned `>=` into `>`? If not, an edge is missing. That's a good question to ask about each test, and the project
+      asks exactly this.
+
+      ## What a test should not depend on
+
+      | Danger | Remedy |
+      |---|---|
+      | today's date | pass `today` as a parameter, or patch it as above |
+      | the order of rows | `order_by`, or compare sets |
+      | ids such as `pk=1` | use `book.pk` |
+      | the network, real emails | Django collects emails in `django.core.mail.outbox` |
+
+      ```python
+      def test_confirmation(self):
+          self.client.post("/order/", {...})
+          self.assertEqual(len(mail.outbox), 1)
+          self.assertIn("Your order", mail.outbox[0].subject)
+      ```
+
+      ## Factories
+
+      With ten required fields, every test becomes long. A small helper keeps only what matters in sight:
+
+      ```python
+      def make_book(**changes):
+          return Book.objects.create(**{"title": "Dune", "due": date(2026, 1, 5), **changes})
+
+      late = make_book(due=date(2020, 1, 1))
+      ```
+
+      ```check
+      Q: The rule is "at least 18 years old". Which two ages must be tested?
+      - 5 and 60
+      * 17 and 18
+      - 18 and 19
+      - 0 and 100
+      > The rule changes between 17 and 18. A mistake such as `> 18` only shows there.
+      ```
+    quiz:
+      - q: "What happens to a TestCase's data after each test?"
+        options: ["It's rolled back", "It stays for the next test", "It's written to a file", "It's sent to the admin"]
+        answer: 0
+        explain: "So the order of the tests doesn't matter."
+      - q: "What's `setUpTestData` for?"
+        options: ["Creating shared data once per class", "Running before each test", "Deleting data", "Loading settings"]
+        answer: 0
+        explain: "Quicker than `setUp` if there are many tests."
+      - q: "What does `assertNumQueries(1)` find?"
+        options: ["Pages that ask the database too often", "Wrong SQL", "Slow computers", "Missing tables"]
+        answer: 0
+        explain: "A guard against N+1."
+      - q: "\"10 or more get a discount\". What do you test?"
+        options: ["9 and 10", "1 and 100", "Only 10", "50"]
+        answer: 0
+        explain: "At the edge, `>` and `>=` differ."
+      - q: "A test passes today and fails tomorrow. Suspect…"
+        options: ["It uses today's date", "The database is full", "Django was updated", "The test is too short"]
+        answer: 0
+        explain: "Pass the date in, or patch it."
+      - q: "Where do emails go in a test?"
+        options: ["Into `mail.outbox`", "To the real address", "Into the log", "Nowhere at all"]
+        answer: 0
+        explain: "Nothing is sent, and you can look at them."
+      - q: "Why not write `Book.objects.get(pk=1)` in a test?"
+        options: ["The number isn't guaranteed", "`get` is forbidden", "It's slow", "pk begins at 0"]
+        answer: 0
+        explain: "Use `self.book.pk`."
+      - q: "What does `subTest` give you?"
+        options: ["Several cases in one test, each named when it fails", "A second database", "A nested class", "Faster tests"]
+        answer: 0
+        explain: "The other cases still run."
+      - q: "You change `>=` to `>` and all tests pass. That means…"
+        options: ["A test for the edge is missing", "The change is fine", "The tests are too slow", "The rule isn't needed"]
+        answer: 0
+        explain: "Good tests fail when the code gets worse."
+      - q: "What's a factory helper for?"
+        options: ["Creating objects with sensible defaults", "Creating tables", "Running tests in parallel", "Making pages"]
+        answer: 0
+        explain: "The test only names what matters to it."
+
+  - slug: transactions
+    title: "All or Nothing"
+    summary: "What if the program stops between two steps?"
+    minutes: 12
+    content: |
+      # All or Nothing
+
+      Moving money is two changes. If only the first one happens, the money is gone:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import connection, models
+      from django.db import transaction
+      from django.db.models import F
+
+      class Account(models.Model):
+          name = models.CharField(max_length=20)
+          balance = models.IntegerField()
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Account)
+      Account.objects.create(name="asha", balance=100)
+      Account.objects.create(name="ben", balance=0)
+
+      def move(amount, crash):
+          Account.objects.filter(name="asha").update(balance=F("balance") - amount)
+          if crash:
+              raise RuntimeError("power cut")
+          Account.objects.filter(name="ben").update(balance=F("balance") + amount)
+
+      def show(when):
+          print(f"{when:<22}", dict(Account.objects.values_list("name", "balance")))
+
+      try:
+          with transaction.atomic():
+              move(30, crash=True)
+      except RuntimeError:
+          show("crash, with atomic:")
+
+      try:
+          move(30, crash=True)
+      except RuntimeError:
+          show("crash, without atomic:")
+      ```
+
+      Everything inside `transaction.atomic()` is stored together at the end. If an exception leaves the block, nothing of it is. You can also write
+      `@transaction.atomic` above a function.
+
+      ```warning
+      Catch exceptions **outside** the block. If you catch one inside and carry on, Django doesn't know that something went wrong, and stores the
+      first half.
+      ```
+
+      ## Two people at once
+
+      Read, check, write: between the check and the write, somebody else can be quicker.
+
+      ```text
+      Asha: is seat 7 free?  yes
+                                    Ben: is seat 7 free?  yes
+      Asha: buys seat 7
+                                    Ben: buys seat 7      ← sold twice
+      ```
+
+      A transaction alone doesn't stop this. Two things do:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import connection, models
+      from django.db import IntegrityError, transaction
+
+      class Ticket(models.Model):
+          seat = models.IntegerField(unique=True)              # 1. the database refuses
+          buyer = models.CharField(max_length=20)
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Ticket)
+
+      def buy(buyer, seats):
+          try:
+              with transaction.atomic():
+                  for seat in seats:
+                      Ticket.objects.create(seat=seat, buyer=buyer)
+          except IntegrityError:
+              return f"{buyer}: sorry, a seat is taken"
+          return f"{buyer}: enjoy the show"
+
+      print(buy("asha", [7, 8]))
+      print(buy("ben", [6, 7]))
+      print(list(Ticket.objects.values_list("buyer", "seat")))
+      ```
+
+      Ben gets nothing, not even seat 6: all or nothing.
+
+      The second way is to **lock** the row, so the others wait:
+
+      ```python
+      with transaction.atomic():
+          account = Account.objects.select_for_update().get(pk=pk)     # others wait here
+          if account.balance < amount:
+              raise NotEnoughMoney
+          account.balance -= amount
+          account.save()
+      ```
+
+      `select_for_update` works on PostgreSQL and MySQL. SQLite ignores it, because there only one program can write at a time anyway.
+
+      ## Emails after the commit
+
+      An email can't be rolled back. Send it once the data is safe:
+
+      ```python
+      with transaction.atomic():
+          order = Order.objects.create(...)
+          transaction.on_commit(lambda: send_confirmation(order))
+      ```
+
+      If the block fails, the function never runs. The same goes for starting a background job that will look for the order.
+
+      ```tip
+      In a `TestCase`, the outer transaction is never committed, so `on_commit` doesn't run by itself. Use
+      `with self.captureOnCommitCallbacks(execute=True):`.
+      ```
+
+      ```check
+      Q: Where do you catch the IntegrityError?
+      - Inside the atomic block
+      * Around the atomic block
+      - In the template
+      - Nowhere
+      > The error has to leave the block, so that Django rolls everything back.
+      ```
+    quiz:
+      - q: "What does `transaction.atomic()` promise?"
+        options: ["All changes are stored, or none", "That it's faster", "That nobody else reads", "That emails arrive"]
+        answer: 0
+        explain: "An exception takes everything back."
+      - q: "What makes Django roll back?"
+        options: ["An exception that leaves the block", "A `return` in the block", "A `print`", "A slow query"]
+        answer: 0
+        explain: "A normal end stores everything."
+      - q: "You catch the exception inside the block and carry on. What happens?"
+        options: ["The changes made so far are stored", "Everything is rolled back", "The server stops", "Django asks you"]
+        answer: 0
+        explain: "Django doesn't see the problem. Catch it outside."
+      - q: "Two people buy seat 7 at the same time. What helps for certain?"
+        options: ["A unique constraint", "Checking twice", "A faster server", "An `if` in the template"]
+        answer: 0
+        explain: "The database refuses the second one."
+      - q: "What does `select_for_update()` do?"
+        options: ["It locks the rows until the transaction ends", "It updates the rows", "It makes a copy", "It sorts the rows"]
+        answer: 0
+        explain: "Others who want the same rows have to wait."
+      - q: "Where must `select_for_update()` stand?"
+        options: ["Inside `atomic()`", "Outside any transaction", "In the settings", "In a template"]
+        answer: 0
+        explain: "The lock lasts as long as the transaction."
+      - q: "When do you send the confirmation email?"
+        options: ["With `transaction.on_commit`", "Before saving", "In the middle of the block", "Once a week"]
+        answer: 0
+        explain: "Otherwise it can go out for an order that was rolled back."
+      - q: "What if a block with an `on_commit` function fails?"
+        options: ["The function never runs", "It runs anyway", "It runs twice", "It runs on the next request"]
+        answer: 0
+        explain: "There was no commit."
+      - q: "Ben wants seats 6 and 7. Seat 7 is taken. What should he get?"
+        options: ["Nothing, and a message", "Seat 6", "Both", "A 500"]
+        answer: 0
+        explain: "The order is one unit."
+      - q: "Does `atomic()` alone stop two people from passing the same check?"
+        options: ["No, you need a constraint or a lock", "Yes, always", "Only on Sundays", "Only with DEBUG off"]
+        answer: 0
+        explain: "Both can read \"free\" before either writes."
+
+  - slug: caching-and-signals
+    title: "Caching and Signals"
+    summary: "Remember slow answers, react to events, and know the traps of both."
+    minutes: 11
+    content: |
+      # Caching and Signals
+
+      A cache keeps the result of slow work for a while:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"])
+      django.setup()
+      from django.core.cache import cache
+
+      def slow_report():
+          print("  …calculating")
+          return {"sold": 812}
+
+      def report():
+          return cache.get_or_set("report", slow_report, timeout=300)
+
+      print(report())
+      print(report())
+      cache.delete("report")
+      print(report())
+      ```
+
+      | Call | |
+      |---|---|
+      | `cache.set(key, value, timeout)` | store for some seconds |
+      | `cache.get(key, default)` | fetch |
+      | `cache.get_or_set(key, function, timeout)` | fetch, or calculate and store |
+      | `cache.delete(key)` | throw away |
+
+      For a whole page there's a decorator: `@cache_page(60)`. Without settings, each server process has a cache of its own, in memory. With several
+      processes, use Redis, so they all share one:
+
+      ```python
+      CACHES = {"default": {"BACKEND": "django.core.cache.backends.redis.RedisCache", "LOCATION": "redis://localhost:6379"}}
+      ```
+
+      ## The hard part: throwing it away
+
+      A cached number is wrong as soon as the data changes. Two ways to deal with it:
+
+      - **Let it expire.** "Visitors today" may be a minute old.
+      - **Delete it on every change.** For "seats left", do that in the function that sells, after the commit.
+
+      ```warning
+      Never cache a page with personal content for everybody: `@cache_page` on "My orders" could show Ben the page made for Asha. Put the user's id into the
+      key, or don't cache it.
+      ```
+
+      Also, `cache.get("n")` gives `None` both for "not stored" and for a stored `None`. And test numbers with care: `cache.get("n") or count()` calculates
+      again whenever the number is `0`.
+
+      ## Signals
+
+      Django calls out when something happens, and any function can listen:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import connection, models
+      from django.db.models.signals import post_save
+      from django.dispatch import receiver
+
+      class Member(models.Model):
+          name = models.CharField(max_length=30)
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Member)
+
+      @receiver(post_save, sender=Member)
+      def welcome(sender, instance, created, **kwargs):
+          print("  signal:", "welcome" if created else "changed", instance.name)
+
+      asha = Member.objects.create(name="Asha")
+      asha.name = "Asha K."
+      asha.save()
+      print("update():")
+      Member.objects.update(name="Nobody")
+      print("bulk_create():")
+      Member.objects.bulk_create([Member(name="Ben")])
+      ```
+
+      The last two were **silent**. `update()`, `bulk_create()` and changes made directly in the database send no `save` signals.
+
+      Signals belong in `signals.py`, and are loaded in the `ready()` method of the app's `AppConfig`.
+
+      ## Do you need one?
+
+      A signal is invisible at the place where it matters. Somebody reads `member.save()` and can't see that an email goes out. So:
+
+      - Is it **your** code that saves? Call the function directly. That's easier to read and to test.
+      - Is it somebody else's code, such as Django's user model or a package? Then a signal is right.
+
+      ```fill-blank
+      price = cache.___("price-list", load_prices, timeout=600)
+      --- answers
+      get_or_set
+      --- explain
+      It fetches the value, and only calls `load_prices` if there is none.
+      ```
+
+      ```check
+      Q: Free seats are cached for 60 seconds. When do you delete the value?
+      - Never
+      * After each sale and refund
+      - Once a day
+      - Before each read
+      > Then the number is right at once, and the 60 seconds are only a safety net.
+      ```
+    quiz:
+      - q: "What does `cache.get_or_set` do?"
+        options: ["It fetches a value, or calculates and stores it", "It always calculates", "It deletes old values", "It only stores"]
+        answer: 0
+        explain: "The function is only called when needed."
+      - q: "When is a cached value dangerous?"
+        options: ["When the data behind it has changed", "When it's a number", "When it's short", "After a restart"]
+        answer: 0
+        explain: "Delete it on changes, or let it expire soon."
+      - q: "Why not `@cache_page` on \"My orders\"?"
+        options: ["Others could see the page made for one user", "It's too short", "It needs Redis", "Orders can't be cached"]
+        answer: 0
+        explain: "Personal pages need a key per user, or no cache."
+      - q: "Several server processes should share one cache. You take…"
+        options: ["Redis", "The memory cache", "A global variable", "The session"]
+        answer: 0
+        explain: "Otherwise each process has its own values."
+      - q: "What's wrong with `cache.get(\"n\") or count()`?"
+        options: ["It calculates again whenever the value is 0", "It's always wrong", "It never calculates", "It deletes the value"]
+        answer: 0
+        explain: "0 counts as false in Python."
+      - q: "Which signal is sent after an object was saved?"
+        options: ["`post_save`", "`pre_save`", "`saved`", "`on_commit`"]
+        answer: 0
+        explain: "With `created=True` for a new one."
+      - q: "Which call sends no `post_save`?"
+        options: ["`Member.objects.update(…)`", "`member.save()`", "`Member.objects.create(…)`", "`form.save()`"]
+        answer: 0
+        explain: "`bulk_create` sends none either."
+      - q: "Where are signals loaded?"
+        options: ["In `ready()` of the AppConfig", "In the template", "In `urls.py`", "In a migration"]
+        answer: 0
+        explain: "So they're connected once at the start."
+      - q: "Your own function saves the object and should send an email. What's clearer?"
+        options: ["Calling the mail function there", "A signal", "A cached page", "A second model"]
+        answer: 0
+        explain: "Readers can see it."
+      - q: "When does a signal fit well?"
+        options: ["When somebody else's code does the saving", "Always", "For calculations", "For tests"]
+        answer: 0
+        explain: "For example when Django creates a user."
+
+  - slug: background-tasks
+    title: "Work in the Background"
+    summary: "Answer the visitor now and do the slow part later, with Django's own tasks."
+    minutes: 12
+    content: |
+      # Work in the Background
+
+      A visitor orders, and the page makes a PDF, writes a letter and informs the warehouse. Eight seconds pass. None of it has to be ready before the page
+      appears. A **task** is a function that a second program, the worker, calls later. Django has had a standard way to write them since 6.0:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"])
+      django.setup()
+      from django.http import HttpResponse
+      from django.tasks import task
+      from django.test import Client
+      from django.urls import path
+
+      @task
+      def make_invoice(order_id):
+          print(f"  worker: invoice for order {order_id}")
+          return f"invoice-{order_id}.pdf"
+
+      @task(priority=10)                                          # more urgent than others
+      def send_letter(address):
+          raise ConnectionError(f"mail server is down ({address})")
+
+      def order(request, pk):
+          result = make_invoice.enqueue(order_id=pk)               # hand it over
+          return HttpResponse(f"Thank you! ({result.status})")
+
+      urlpatterns = [path("order/<int:pk>/", order)]
+      print(Client().get("/order/7/").content.decode())
+
+      done = make_invoice.enqueue(8)
+      print(done.status, "→", done.return_value)
+
+      import logging; logging.disable()
+      failed = send_letter.enqueue("asha@example.com")
+      print(failed.status, "→", failed.errors[0].exception_class.__name__)
+      ```
+
+      `enqueue` puts the job into the queue, and the `result` tells you how it went. Look at the last line: the task failed, but the line that ordered it
+      didn't. The visitor never notices, so **you** must look at failed tasks.
+
+      ## Who does the work?
+
+      The setting `TASKS` names a backend. Django itself brings two, and both are for development:
+
+      | Backend | |
+      |---|---|
+      | `immediate` (the default) | runs the task at once, in the same request. You've just seen it |
+      | `dummy` | runs nothing and only remembers it. Good for tests |
+      | from a package | a real queue with a worker, such as `django-tasks-db`, which keeps the jobs in your database |
+
+      Your code stays the same with each of them. Only the setting changes.
+
+      ```warning
+      With `immediate`, nothing is in the background yet! On the server you need a real backend **and** a running worker.
+      ```
+
+      ## Four rules for every task
+
+      1. **Pass ids, not objects.** `make_invoice.enqueue(order.pk)`. The arguments become JSON, and the task should read the newest data itself.
+      2. **Only after the commit.** Otherwise the worker looks for an order that doesn't exist yet:
+
+         ```python
+         transaction.on_commit(partial(make_invoice.enqueue, order.pk))
+         ```
+
+      3. **It may run twice.** After a crash, a worker may repeat the job. So check first: "Is there an invoice already?"
+      4. **It may fail.** Mail servers do. Decide how often to try again, and who hears about it.
+
+      Tests can check that a job was handed over, without running it:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"])
+      django.setup()
+      settings.TASKS = {"default": {"BACKEND": "django.tasks.backends.dummy.DummyBackend"}}
+      from django.tasks import default_task_backend, task
+
+      @task
+      def make_invoice(order_id):
+          print("this never appears")
+
+      make_invoice.enqueue(7)
+      job = default_task_backend.results[0]
+      print(job.task.name, job.args, job.status)
+      ```
+
+      ## Celery, or this?
+
+      Django's tasks are the simple standard. For retries with growing pauses, schedules, chains and many workers, most teams take **Celery**. You define a task with
+      `@shared_task` and call `.delay(…)`, and the four rules are the same. SkillForge has a whole course on it: *Celery & Background Jobs*.
+
+      For one job per night, you need neither: a command of your own (module 1) and the server's cron are enough.
+
+      ```fill-blank
+      def place_order(basket):
+          with transaction.atomic():
+              order = Order.objects.create(total=basket.total)
+              transaction.___(partial(make_invoice.enqueue, order.pk))
+      --- answers
+      on_commit
+      --- explain
+      The job is only handed over once the order is really saved.
+      ```
+
+      ```check
+      Q: The task got the order object's id and finds no such order. What's likely?
+      - The id is wrong
+      * It was handed over before the transaction was committed
+      - The worker is too slow
+      - JSON can't store numbers
+      > Hand it over in `transaction.on_commit`.
+      ```
+    quiz:
+      - q: "What belongs into a background task?"
+        options: ["Slow work the visitor doesn't have to wait for", "Every query", "The sign-in", "The template"]
+        answer: 0
+        explain: "For example PDFs, letters and calls to other services."
+      - q: "How do you hand over a job to Django's tasks?"
+        options: ["`make_invoice.enqueue(7)`", "`make_invoice(7)`", "`make_invoice.start(7)`", "`run(make_invoice, 7)`"]
+        answer: 0
+        explain: "Calling it directly runs it on the spot."
+      - q: "What does the backend `immediate` do?"
+        options: ["It runs the task at once, in the same request", "It runs it in one minute", "It starts a worker", "It ignores the task"]
+        answer: 0
+        explain: "It's the default and only meant for development and tests."
+      - q: "What do you need on the server for real background work?"
+        options: ["A real backend and a running worker", "Only `@task`", "A second website", "Nothing, it's automatic"]
+        answer: 0
+        explain: "The worker is a program of its own."
+      - q: "What should a task get as its argument?"
+        options: ["The id of the order", "The order object", "The request", "The whole basket as HTML"]
+        answer: 0
+        explain: "Arguments become JSON, and the task reads the newest data."
+      - q: "When do you hand over a job about a new row?"
+        options: ["After the commit", "Before saving", "In the middle of the transaction", "It doesn't matter"]
+        answer: 0
+        explain: "`transaction.on_commit` does that."
+      - q: "Why must a task be able to run twice?"
+        options: ["After a crash the worker may repeat it", "Django always runs it twice", "To be faster", "For two languages"]
+        answer: 0
+        explain: "Check first whether the work is already done."
+      - q: "A task fails. What does the visitor see?"
+        options: ["Nothing, so you have to watch failed tasks", "An error page", "A letter", "The page loads again"]
+        answer: 0
+        explain: "Log them and look at them."
+      - q: "What does the `dummy` backend do?"
+        options: ["It remembers the jobs without running them", "It runs them slowly", "It deletes them", "It sends them to Celery"]
+        answer: 0
+        explain: "Good for tests."
+      - q: "When is Celery the better choice?"
+        options: ["For retries, schedules, chains and many workers", "For a single nightly command", "For small sites without jobs", "For templates"]
+        answer: 0
+        explain: "For one job per night, cron and a command are enough."
+
+  - slug: async-and-live-pages
+    title: "Async Views and Live Pages"
+    summary: "Wait for three services at once, and know when async helps and when it doesn't."
+    minutes: 12
+    content: |
+      # Async Views and Live Pages
+
+      Your page asks three other services: weather, exchange rate, news. Each needs a second, and the page needs three, because each waits for the one
+      before. An **async view** waits for all of them together:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import connection, models
+      import asyncio, time
+      from asgiref.sync import async_to_sync, sync_to_async
+      from django.core.exceptions import SynchronousOnlyOperation
+      from django.http import JsonResponse
+      from django.test import AsyncClient
+      from django.urls import path
+
+      class Note(models.Model):
+          text = models.CharField(max_length=40)
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Note)
+
+      async def ask(service):
+          await asyncio.sleep(0.3)                       # stands for a call to another server
+          return f"{service} ok"
+
+      async def dashboard(request):
+          answers = await asyncio.gather(ask("weather"), ask("news"), ask("rates"))
+          await Note.objects.acreate(text="visited")                    # the async twin of create()
+          return JsonResponse({"answers": answers, "visits": await Note.objects.acount()})
+
+      urlpatterns = [path("", dashboard)]
+
+      async def main():
+          start = time.perf_counter()
+          answer = await AsyncClient().get("/")
+          print(answer.json(), "in about", round(time.perf_counter() - start, 1), "s")
+
+          async for note in Note.objects.all():
+              print("note:", note.text)
+          try:
+              Note.objects.count()                       # the normal way blocks everybody, so Django refuses
+          except SynchronousOnlyOperation as error:
+              print("refused:", str(error)[:58])
+          print("wrapped:", await sync_to_async(Note.objects.count)())
+
+      async_to_sync(main)()
+      ```
+
+      - `async def` makes the view async, and `await` marks each place where it waits.
+      - Most queryset methods have a twin with an `a`: `aget`, `acreate`, `acount`, `aupdate`. You loop with `async for`.
+      - What has no twin goes through `sync_to_async`. That's also true for `transaction.atomic()`: write a normal function and wrap it.
+
+      ## Does it make my site faster?
+
+      Only if your views **wait** for something outside: other APIs, a language model, slow connections. For a page that asks its own database and renders a
+      template, async brings nothing, except more to think about.
+
+      | Situation | |
+      |---|---|
+      | Normal pages, forms, admin | sync |
+      | One page asks several services | async view |
+      | Hundreds of open connections (live scores, chat) | async and an ASGI server |
+      | Heavy calculation | neither. A background task |
+
+      Async views also run on a normal WSGI server, but then each request still occupies a worker. The full benefit needs `config/asgi.py` and an ASGI server such as
+      Uvicorn: `gunicorn config.asgi -k uvicorn_worker.UvicornWorker`.
+
+      ## An answer that keeps coming
+
+      A page can send its answer in pieces. With **server-sent events**, the browser keeps listening and shows each line as it arrives:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"])
+      django.setup()
+      import asyncio
+      from asgiref.sync import async_to_sync
+      from django.http import StreamingHttpResponse
+      from django.test import AsyncClient
+      from django.urls import path
+
+      async def progress(request):
+          async def lines():
+              for percent in (0, 50, 100):
+                  yield f"data: {percent}%\n\n"
+                  await asyncio.sleep(0.1)
+          return StreamingHttpResponse(lines(), content_type="text/event-stream")
+
+      urlpatterns = [path("progress/", progress)]
+
+      async def main():
+          answer = await AsyncClient().get("/progress/")
+          async for piece in answer:
+              print("arrived:", piece.decode().strip())
+
+      async_to_sync(main)()
+      ```
+
+      In the browser: `new EventSource("/progress/").onmessage = (e) => { bar.textContent = e.data }`.
+
+      If both sides talk all the time, as in a chat or a game, you need **WebSockets**. Django leaves those to the package `channels`.
+
+      ```tip
+      Start simple. A page that asks for news every 30 seconds with a bit of JavaScript is often good enough, and there's nothing new to operate.
+      ```
+
+      ```spot-bug
+      async def profile(request, pk):
+          user = await User.objects.aget(pk=pk)
+          orders = Order.objects.filter(user=user).count()
+          return JsonResponse({"name": user.username, "orders": orders})
+      --- bug 3
+      --- explain
+      `count()` is the normal, blocking call, so Django raises SynchronousOnlyOperation. Write `await ….acount()`.
+      ```
+
+      ```check
+      Q: Each page makes one short query and renders a template. Would async views help?
+      - Yes, everything gets three times faster
+      * Hardly, because there's nothing to wait for side by side
+      - Yes, but only with Redis
+      - No, Django can't do async
+      > Async pays off when views wait for things outside.
+      ```
+    quiz:
+      - q: "How do you write an async view?"
+        options: ["With `async def`", "With `@async`", "With a setting", "In a file `async.py`"]
+        answer: 0
+        explain: "Django notices it by itself."
+      - q: "What does `asyncio.gather(a(), b(), c())` do?"
+        options: ["It waits for all three at the same time", "It runs them one after another", "It picks the fastest", "It starts three servers"]
+        answer: 0
+        explain: "The total time is about that of the slowest."
+      - q: "What's the async twin of `get()`?"
+        options: ["`aget()`", "`async_get()`", "`get(async=True)`", "`await_get()`"]
+        answer: 0
+        explain: "The same for `acreate`, `acount` and so on."
+      - q: "You call `Note.objects.count()` in an async view. What happens?"
+        options: ["`SynchronousOnlyOperation`", "It works as usual", "The result is 0", "The server restarts"]
+        answer: 0
+        explain: "A blocking call would stop everybody else too."
+      - q: "A function has no async twin. How do you call it?"
+        options: ["`await sync_to_async(function)()`", "`await function()`", "`gather(function)`", "Not at all"]
+        answer: 0
+        explain: "It then runs in a thread."
+      - q: "Where does async help most?"
+        options: ["When a view waits for several other services", "With heavy calculations", "With small templates", "In the admin"]
+        answer: 0
+        explain: "Waiting can overlap, calculating can't."
+      - q: "Which file do you start for full async support?"
+        options: ["`config/asgi.py`", "`config/wsgi.py`", "`manage.py`", "`settings.py`"]
+        answer: 0
+        explain: "With an ASGI server such as Uvicorn."
+      - q: "What are server-sent events?"
+        options: ["An answer that sends more lines while it stays open", "Emails from the server", "Logs", "Signals between models"]
+        answer: 0
+        explain: "Good for progress and notifications."
+      - q: "Chat, with both sides writing all the time. What fits?"
+        options: ["WebSockets, with the package `channels`", "A form", "A cron job", "A context processor"]
+        answer: 0
+        explain: "Server-sent events only go one way."
+      - q: "You calculate for 20 seconds on the processor. Where does that belong?"
+        options: ["In a background task", "In an async view", "In a template", "In a middleware"]
+        answer: 0
+        explain: "Async helps with waiting, not with calculating."
+
+project:
+  title: "Ticket Office"
+  summary: "Sell theatre seats so that no seat is ever sold twice, and write the tests that guard the prices."
+  deliverable: "Submit the project from the editor, or upload the folder as a `.zip`. Your code goes into `office/services.py` and `office/test_offers.py`."
+  entrypoint: wsgi.py
+  pass_mark: 70
+  brief: |
+    ## 🎭 The mission
+
+    A theatre sells tickets online, and two people sometimes click on the same seat in the same second. Write the functions that sell and refund, so that
+    they keep their promises in every case. Then write tests for the price rules, good enough to notice when somebody breaks them.
+
+    ## The files
+
+    | File | What it's for |
+    |---|---|
+    | `office/services.py` | **your code:** `sell`, `refund` and `free_seats` |
+    | `office/test_offers.py` | **your code:** tests for `offers.py` |
+    | `office/offers.py` | given: `total_price(show, count, code, today)`. **Don't change it**, or your tests can't be graded. |
+    | `office/models.py` | given: `Show`, `Order`, `Ticket`, `Voucher`. The database refuses two tickets for the same seat of a show. |
+    | `conftest.py` | given: lets pytest run your tests. On your own computer, `python manage.py test` works too |
+    | `config/`, `office/views.py`, `demo.py`, … | given |
+
+    ## Part 1: the functions (60 points)
+
+    **`sell(show, seats, email, code="", today=None)`** → the new `Order`
+
+    | Rule | Points |
+    |---|---|
+    | `seats` is a list of seat numbers. Creates one `Order` with the price from `total_price`, and one `Ticket` for each seat. | 20 |
+    | An empty list, a seat twice in the list, or a number below 1 or above `show.seats` → `OfficeError`. | ↑ |
+    | **All or nothing:** if one seat is taken, raise `SeatTaken`, and store no order and no ticket. | 20 |
+    | This also holds if somebody buys the seat **after** your check: the database then raises an `IntegrityError`, and your function must turn it into `SeatTaken`. | ↑ |
+    | One confirmation email to `email` that names the show, **after** the data is safely stored. If the sale is rolled back, no email. | ↑ |
+
+    A voucher mistake (`VoucherError`) comes out of `total_price`. Let it pass, but store nothing.
+
+    **`refund(order)`** (10 points) sets `is_refunded` and deletes the tickets, so the seats can be sold again. The order stays. A second refund →
+    `OfficeError`.
+
+    **`free_seats(show)`** (10 points) gives the number of free seats. The number is kept in the **cache**: a second call asks the database nothing. After a
+    sale or a refund it must be right at once.
+
+    ## Part 2: the tests (40 points)
+
+    Write at least **6 tests** in `office/test_offers.py`, in a class based on `django.test.TestCase`. The rules in `offers.py`:
+
+    - 10 tickets or more: 15% off.
+    - A voucher gives its percent off, up to and including its last day. Upper and lower case don't matter. An unknown or expired one → `VoucherError`.
+    - Group **and** voucher: only the better of the two counts.
+
+    Your tests must pass with the given file. Then the grader plants **four bugs**, one at a time, and at least one of your tests must fail each time.
+    Test the edges!
+
+    ## Worked example
+
+    Hamlet costs 20.00, and seat 7 is sold already:
+
+    ```python
+    sell(hamlet, [1, 2], "asha@example.com").total       # Decimal("40.00"), and one email
+    sell(hamlet, [6, 7], "ben@example.com")              # SeatTaken: seat 6 stays free, no order, no email
+    sell(hamlet, [3, 3], "ben@example.com")              # OfficeError
+    ```
+
+    ## 🏁 Grading
+
+    Hidden tests call your functions, also with a rival who's quicker. Pass mark **70**, scored out of 100.
+  starter: |
+    """Starts the site. The Run button and the grader import `app` from here. (given)"""
+    import os
+
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+
+    from django.core.management import call_command
+    from django.core.wsgi import get_wsgi_application
+
+    app = get_wsgi_application()
+    call_command("migrate", run_syncdb=True, verbosity=0)      # creates the tables of a new database
+
+    from office.demo import add_demo_data
+
+    if "DB_NAME" not in os.environ:                            # not for the tests
+        add_demo_data()
+  starter_files:
+    manage.py: |
+      """Django's command line: python manage.py runserver, migrate, test, … (given)"""
+      import os
+      import sys
+
+      if __name__ == "__main__":
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+          from django.core.management import execute_from_command_line
+
+          execute_from_command_line(sys.argv)
+    conftest.py: |
+      """Lets pytest run Django's TestCase with a database in memory. (given)"""
+      import os
+
+      os.environ["DB_NAME"] = ":memory:"
+
+      import wsgi  # noqa: E402, F401  (starts Django and makes the tables)
+      from django.test.utils import setup_test_environment  # noqa: E402
+
+      setup_test_environment()
+    config/settings.py: |
+      """The project's settings. (given)"""
+      import os
+      from pathlib import Path
+
+      BASE_DIR = Path(__file__).resolve().parent.parent
+      SECRET_KEY = "only-for-learning"
+      DEBUG = True
+      ALLOWED_HOSTS = ["localhost", "127.0.0.1"]
+
+      INSTALLED_APPS = ["office"]
+      MIDDLEWARE = ["django.middleware.common.CommonMiddleware"]
+      ROOT_URLCONF = "config.urls"
+      DATABASES = {
+          "default": {
+              "ENGINE": "django.db.backends.sqlite3",
+              "NAME": os.environ.get("DB_NAME", BASE_DIR / "db.sqlite3"),
+          }
+      }
+      CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+      EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"      # prints emails, sends nothing
+      DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+      TIME_ZONE = "Asia/Kolkata"
+      USE_TZ = True
+    config/urls.py: |
+      """The project's URLs. (given)"""
+      from django.urls import path
+
+      from office import views
+
+      urlpatterns = [
+          path("shows/", views.show_list, name="shows"),
+      ]
+    office/__init__.py: |
+      """The ticket office."""
+    office/models.py: |
+      """Shows, orders, tickets and vouchers. (given)"""
+      from django.db import models
+
+
+      class Show(models.Model):
+          title = models.CharField(max_length=120)
+          price = models.DecimalField(max_digits=8, decimal_places=2)
+          seats = models.PositiveIntegerField()                              # numbered 1, 2, … seats
+
+          class Meta:
+              ordering = ["title"]
+
+          def __str__(self):
+              return self.title
+
+
+      class Order(models.Model):
+          show = models.ForeignKey(Show, on_delete=models.CASCADE, related_name="orders")
+          email = models.EmailField()
+          total = models.DecimalField(max_digits=10, decimal_places=2)
+          is_refunded = models.BooleanField(default=False)
+
+
+      class Ticket(models.Model):
+          order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name="tickets")
+          show = models.ForeignKey(Show, on_delete=models.CASCADE, related_name="tickets")
+          seat = models.PositiveIntegerField()
+
+          class Meta:
+              ordering = ["seat"]
+              constraints = [models.UniqueConstraint(fields=["show", "seat"], name="one_ticket_per_seat")]
+
+
+      class Voucher(models.Model):
+          code = models.CharField(max_length=20, unique=True)
+          percent = models.PositiveIntegerField()
+          valid_until = models.DateField()                                   # the last day it can be used
+    office/offers.py: |
+      """What tickets cost. (given: test this file, don't change it)"""
+      from decimal import Decimal
+
+      from .models import Voucher
+
+      GROUP_SIZE = 10
+      GROUP_PERCENT = 15
+
+
+      class VoucherError(Exception):
+          """The voucher can't be used. The message says why."""
+
+
+      def voucher_percent(code, today):
+          """The voucher's discount in percent. Upper and lower case don't matter."""
+          voucher = Voucher.objects.filter(code__iexact=code).first()
+          if voucher is None:
+              raise VoucherError("We don't know this voucher.")
+          if today > voucher.valid_until:
+              raise VoucherError("This voucher has expired.")
+          return voucher.percent
+
+
+      def total_price(show, count, code="", today=None):
+          """The price for `count` tickets. Groups of 10 or more get 15% off.
+
+          With a voucher as well, the better of the two discounts counts, never both.
+          """
+          group = GROUP_PERCENT if count >= GROUP_SIZE else 0
+          voucher = voucher_percent(code, today) if code else 0
+          percent = max(group, voucher)
+          return (Decimal(show.price) * count * (100 - percent) / 100).quantize(Decimal("0.01"))
+    office/demo.py: |
+      """Something to look at when you start the site. (given)"""
+      from datetime import date
+
+      from .models import Show, Voucher
+
+
+      def add_demo_data():
+          if Show.objects.exists():
+              return
+          Show.objects.create(title="Hamlet", price=20, seats=40)
+          Show.objects.create(title="Jazz Night", price=12, seats=25)
+          Voucher.objects.create(code="SPRING", percent=20, valid_until=date(2030, 5, 31))
+    office/views.py: |
+      """The programme as JSON. (given)"""
+      from django.http import JsonResponse
+
+      from .models import Show
+      from .services import free_seats
+
+
+      def show_list(request):
+          return JsonResponse({"shows": [{"title": s.title, "price": s.price, "free": free_seats(s)} for s in Show.objects.all()]})
+    office/services.py: |
+      """Selling and refunding tickets."""
+      from .models import Order, Ticket
+      from .offers import total_price
+
+
+      class OfficeError(Exception):
+          """The ticket office can't do that. The message says why."""
+
+
+      class SeatTaken(OfficeError):
+          """At least one of the seats is already sold."""
+
+
+      def sell(show, seats, email, code="", today=None):
+          """Sell all of these seats in one order, or none of them."""
+          raise NotImplementedError
+
+
+      def refund(order):
+          """Take the tickets back, so their seats can be sold again."""
+          raise NotImplementedError
+
+
+      def free_seats(show):
+          """How many seats are free. The number is kept in the cache."""
+          return show.seats      # TODO
+    office/test_offers.py: |
+      """Tests for office/offers.py."""
+      from decimal import Decimal
+
+      from django.test import TestCase
+
+      from .models import Show
+      from .offers import total_price
+
+
+      class TotalPriceTests(TestCase):
+          @classmethod
+          def setUpTestData(cls):
+              cls.show = Show.objects.create(title="Hamlet", price=Decimal("20.00"), seats=40)
+
+          def test_one_ticket(self):
+              self.assertEqual(total_price(self.show, 1), Decimal("20.00"))
+
+          # TODO: at least five more
+  criteria:
+    - id: sell
+      title: "Tickets are sold by the rules"
+      type: unit
+      isolation: in-process      # the test drives Django's own test client, inside the learner's process
+      category: Selling
+      points: 20
+      tests: |
+        import os
+        os.environ["DB_NAME"] = ":memory:"
+        import pytest
+        import wsgi
+        from django.core.management import call_command
+        from django.test import Client
+        from django.test.utils import setup_test_environment
+        setup_test_environment()
+        @pytest.fixture(autouse=True)
+        def clean():
+            call_command("flush", interactive=False, verbosity=0)
+        from datetime import date
+        from decimal import Decimal
+        from django.core.cache import cache
+        from office.models import Order, Show, Ticket, Voucher
+        from office.offers import VoucherError
+        from office.services import OfficeError, sell
+        @pytest.fixture
+        def show():
+            cache.clear()
+            return Show.objects.create(title="Hamlet", price=Decimal("20.00"), seats=12)
+        def test_sell(show):
+            order = sell(show, [2, 1], "asha@example.com")
+            stored = Order.objects.get()
+            assert order == stored and (stored.show, stored.email, stored.total, stored.is_refunded) == (show, "asha@example.com", Decimal("40.00"), False)
+            assert list(stored.tickets.values_list("seat", "show")) == [(1, show.pk), (2, show.pk)]
+            assert sell(show, [12], "b@example.com").total == Decimal("20.00"), "the last seat exists"
+            other = Show.objects.create(title="Other", price=5, seats=3)
+            assert sell(other, [1], "b@example.com").pk, "the same seat of another show is free"
+        def test_prices(show):
+            Voucher.objects.create(code="SPRING", percent=20, valid_until=date(2027, 5, 31))
+            assert sell(show, [1, 2], "a@example.com", "spring", date(2027, 5, 1)).total == Decimal("32.00")
+            assert sell(show, list(range(3, 13)), "a@example.com").total == Decimal("170.00")
+        def test_wrong_seats(show):
+            for seats in ([], [3, 3], [0], [13], [1, -2]):
+                with pytest.raises(OfficeError):
+                    sell(show, seats, "a@example.com")
+            with pytest.raises(VoucherError):
+                sell(show, [1], "a@example.com", "NOPE", date(2027, 5, 1))
+            assert not Order.objects.exists() and not Ticket.objects.exists(), "nothing may be stored after a mistake"
+    - id: all-or-nothing
+      title: "All or nothing, even with a rival"
+      type: unit
+      isolation: in-process      # the test drives Django's own test client, inside the learner's process
+      category: Transactions
+      points: 20
+      tests: |
+        import os
+        os.environ["DB_NAME"] = ":memory:"
+        import pytest
+        import wsgi
+        from django.core.management import call_command
+        from django.test import Client
+        from django.test.utils import setup_test_environment
+        setup_test_environment()
+        @pytest.fixture(autouse=True)
+        def clean():
+            call_command("flush", interactive=False, verbosity=0)
+        from decimal import Decimal
+        from django.core import mail
+        from django.core.cache import cache
+        from django.db import transaction
+        from django.db.models.signals import pre_save
+        from office.models import Order, Show, Ticket
+        from office.services import SeatTaken, sell
+        @pytest.fixture
+        def show():
+            cache.clear()
+            mail.outbox.clear()
+            return Show.objects.create(title="Hamlet", price=Decimal("20.00"), seats=12)
+        def test_taken(show):
+            sell(show, [7], "asha@example.com")
+            mail.outbox.clear()
+            with pytest.raises(SeatTaken):
+                sell(show, [5, 6, 7], "ben@example.com")
+            assert Order.objects.count() == 1 and list(Ticket.objects.values_list("seat", flat=True)) == [7], "seats 5 and 6 must stay free"
+            assert mail.outbox == [], "no email for a sale that failed"
+        def test_rival_is_quicker(show):
+            def rival(sender, instance, **kwargs):
+                if instance.email != "rival@example.com":
+                    order = Order.objects.create(show=show, email="rival@example.com", total=0)
+                    Ticket.objects.create(order=order, show=show, seat=7)
+            pre_save.connect(rival, sender=Order)
+            try:
+                with pytest.raises(SeatTaken):
+                    sell(show, [6, 7], "ben@example.com")
+            finally:
+                pre_save.disconnect(rival, sender=Order)
+            assert not Order.objects.filter(email="ben@example.com").exists() and not Ticket.objects.filter(seat=6).exists()
+        def test_email(show):
+            sell(show, [1, 2], "asha@example.com")
+            assert len(mail.outbox) == 1 and mail.outbox[0].to == ["asha@example.com"]
+            assert "Hamlet" in mail.outbox[0].subject + mail.outbox[0].body
+        def test_email_waits_for_the_commit(show):
+            with pytest.raises(ZeroDivisionError):
+                with transaction.atomic():
+                    sell(show, [3], "asha@example.com")
+                    assert mail.outbox == [], "send the email after the commit"
+                    1 / 0
+            assert mail.outbox == [] and not Order.objects.exists()
+    - id: refund
+      title: "Refunds free the seats"
+      type: unit
+      isolation: in-process      # the test drives Django's own test client, inside the learner's process
+      category: Selling
+      points: 10
+      tests: |
+        import os
+        os.environ["DB_NAME"] = ":memory:"
+        import pytest
+        import wsgi
+        from django.core.management import call_command
+        from django.test import Client
+        from django.test.utils import setup_test_environment
+        setup_test_environment()
+        @pytest.fixture(autouse=True)
+        def clean():
+            call_command("flush", interactive=False, verbosity=0)
+        from django.core.cache import cache
+        from office.models import Order, Show, Ticket
+        from office.services import OfficeError, refund, sell
+        def test_refund():
+            cache.clear()
+            show = Show.objects.create(title="Hamlet", price=20, seats=12)
+            order, other = sell(show, [1, 2], "a@example.com"), sell(show, [3], "b@example.com")
+            refund(order)
+            assert Order.objects.get(pk=order.pk).is_refunded and not Order.objects.get(pk=other.pk).is_refunded
+            assert list(Ticket.objects.values_list("seat", flat=True)) == [3]
+            for again in (order, Order.objects.get(pk=order.pk)):
+                with pytest.raises(OfficeError):
+                    refund(again)
+            assert sell(show, [1], "c@example.com").pk
+    - id: free-seats
+      title: "Free seats come from the cache and are right"
+      type: unit
+      isolation: in-process      # the test drives Django's own test client, inside the learner's process
+      category: Caching
+      points: 10
+      tests: |
+        import os
+        os.environ["DB_NAME"] = ":memory:"
+        import pytest
+        import wsgi
+        from django.core.management import call_command
+        from django.test import Client
+        from django.test.utils import setup_test_environment
+        setup_test_environment()
+        @pytest.fixture(autouse=True)
+        def clean():
+            call_command("flush", interactive=False, verbosity=0)
+        from django.core.cache import cache
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        from office.models import Show
+        from office.services import free_seats, refund, sell
+        def test_free_seats():
+            cache.clear()
+            show, other = Show.objects.create(title="Hamlet", price=20, seats=3), Show.objects.create(title="Other", price=5, seats=9)
+            assert (free_seats(show), free_seats(other)) == (3, 9)
+            order = sell(show, [1, 2], "a@example.com")
+            assert free_seats(show) == 1, "wrong after a sale"
+            sell(show, [3], "a@example.com")
+            assert free_seats(show) == 0
+            with CaptureQueriesContext(connection) as asked:
+                assert free_seats(show) == 0
+            assert len(asked) == 0, "a second call must come from the cache, also when it's 0"
+            refund(order)
+            assert free_seats(show) == 2, "wrong after a refund"
+            assert Client().get("/shows/").json()["shows"][0]["free"] == 2
+    - id: suite
+      title: "Your tests pass with the given prices (at least 6)"
+      type: pytest
+      category: Tests
+      points: 8
+      min_tests: 6
+    - id: bug-group
+      title: "Your tests notice: 10 tickets are no longer a group"
+      type: pytest
+      category: Planted bugs
+      points: 8
+      mutation: {file: office/offers.py, replace: "count >= GROUP_SIZE", with: "count > GROUP_SIZE"}
+    - id: bug-expiry
+      title: "Your tests notice: a voucher fails on its last day"
+      type: pytest
+      category: Planted bugs
+      points: 8
+      mutation: {file: office/offers.py, replace: "today > voucher.valid_until", with: "today >= voucher.valid_until"}
+    - id: bug-both
+      title: "Your tests notice: both discounts are added up"
+      type: pytest
+      category: Planted bugs
+      points: 8
+      mutation: {file: office/offers.py, replace: "percent = max(group, voucher)", with: "percent = group + voucher"}
+    - id: bug-case
+      title: "Your tests notice: lower-case vouchers are refused"
+      type: pytest
+      category: Planted bugs
+      points: 8
+      mutation: {file: office/offers.py, replace: "code__iexact=code", with: "code=code"}

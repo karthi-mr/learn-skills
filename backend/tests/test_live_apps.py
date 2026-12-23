@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from app.grader.live_apps import LiveAppManager, module_name
 from app.main import app as platform
 from app.routers import projects
-from app.routers.projects import _cookie_path
+from app.routers.projects import _app_cookies
 
 APP = '''
 from fastapi import FastAPI, HTTPException, Response
@@ -82,7 +82,7 @@ def test_the_app_runs_with_docs_and_keeps_its_state(manager, client):
     assert "added milk" in manager.status(1, "fastapi/m1")["log"]
 
     cookie = client.get(url + "cookie")
-    assert cookie.headers["set-cookie"].endswith(f"Path={url}") and "example.com" not in cookie.headers["set-cookie"]
+    assert all(f"Path={url}" in c and "example.com" not in c for c in cookie.headers.get_list("set-cookie"))
 
     pre = client.options(url + "items", headers={"Origin": "null", "Access-Control-Request-Method": "POST",
                                                  "Access-Control-Request-Headers": "authorization,content-type"})
@@ -132,8 +132,13 @@ def test_unknown_token_is_a_friendly_404(client):
     assert r.status_code == 404 and "isn't running" in r.text
 
 
-def test_cookie_paths_stay_under_the_app():
-    assert _cookie_path("a=1; Path=/; Domain=x.com; HttpOnly", "/api/preview/app/t") == "a=1; HttpOnly; Path=/api/preview/app/t/"
+def test_cookies_stay_under_the_app_and_work_in_its_tab():
+    where = "Path=/api/preview/app/t/"
+    plain, cross_site = _app_cookies("a=1; Path=/; Domain=x.com; HttpOnly; SameSite=Lax", "/api/preview/app/t")
+    assert plain == f"a=1; HttpOnly; {where}"
+    assert cross_site == f"a=1; HttpOnly; {where}; SameSite=None; Secure"      # the tab's forms count as cross-site
+    assert _app_cookies("a=1; Secure", "/api/preview/app/t") == [f"a=1; {where}; SameSite=None; Secure"]
+    assert _app_cookies("path=1", "/api/preview/app/t")[0] == f"path=1; {where}"      # a cookie that's called "path"
 
 
 ROUTED = {
@@ -262,8 +267,104 @@ def test_a_flask_app_runs_under_the_prefix(manager, client):
     assert home["self"] == url and home["add"].endswith(url + "notes")            # url_for() knows the mount point
     added = client.post(url + "notes", json={"text": "milk"}, follow_redirects=False)
     assert added.status_code == 302 and added.headers["location"] == url
-    assert added.headers["set-cookie"].endswith(f"Path={url}")                    # the session stays under the app
+    assert all(f"Path={url}" in c for c in added.headers.get_list("set-cookie"))   # the session stays under the app
     assert client.get(url + "notes/0").text == "milk"                             # state survives between requests
     assert client.get(url + "nope").status_code == 404
     boom = client.get(url + "boom")
     assert boom.status_code == 500 and "ZeroDivisionError" in boom.text
+
+
+DJANGO_APP = '''
+import django
+from django.conf import settings
+
+settings.configure(DEBUG=True, SECRET_KEY="dev", ROOT_URLCONF=__name__, INSTALLED_APPS=[__name__],
+                   MIDDLEWARE=["django.middleware.common.CommonMiddleware", "django.middleware.csrf.CsrfViewMiddleware"],
+                   DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": "notes.sqlite3"}})
+django.setup()
+
+from django.core.wsgi import get_wsgi_application
+from django.db import connection, models
+from django.http import JsonResponse
+from django.middleware.csrf import get_token
+from django.shortcuts import get_object_or_404, redirect
+from django.urls import path, reverse
+
+
+class Note(models.Model):
+    text = models.CharField(max_length=100)
+
+
+def home(request):
+    return JsonResponse({"notes": list(Note.objects.values_list("text", flat=True)), "self": reverse("home"), "token": get_token(request)})
+
+
+def add(request):
+    Note.objects.create(text=request.POST["text"])
+    return redirect("home")
+
+
+def note(request, pk):
+    return JsonResponse({"text": get_object_or_404(Note, pk=pk).text})
+
+
+def boom(request):
+    return 1 / 0
+
+
+urlpatterns = [path("", home, name="home"), path("notes/", add), path("notes/<int:pk>/", note), path("boom/", boom)]
+with connection.schema_editor() as db:
+    db.create_model(Note)
+app = get_wsgi_application()
+'''
+
+
+def test_a_django_app_runs_under_the_prefix(manager, client):
+    r = manager.start(1, "django/m1", "main.py", {"main.py": DJANGO_APP})
+    assert r["running"] and r["error"] is None
+    url = r["url"]
+    assert {"path": "/notes/<int:pk>/", "methods": ["GET"]} in r["routes"]
+    page = client.get(url)
+    home = page.json()
+    assert home["self"] == url and home["notes"] == []
+    form = {"text": "milk", "csrfmiddlewaretoken": home["token"]}
+    csrf = page.headers["set-cookie"].split(";")[0]
+    # a browser tab with an opaque origin sends "Origin: null"
+    added = client.post(url + "notes/", data=form, headers={"Origin": "null", "Cookie": csrf}, follow_redirects=False)
+    assert added.status_code == 302 and added.headers["location"] == url
+    assert client.post(url + "notes/", data={"text": "no token"}).status_code == 403         # CSRF is still checked
+    assert client.get(url).json()["notes"] == ["milk"]
+    assert client.get(url + "notes/1/").json() == {"text": "milk"} and client.get(url + "notes/9/").status_code == 404
+    assert "ZeroDivisionError" in client.get(url + "boom/").text
+
+
+def test_a_django_apps_static_files_are_under_the_prefix(manager, client):
+    code = """
+from django.conf import settings
+settings.configure(DEBUG=True, SECRET_KEY="dev", ROOT_URLCONF=__name__, STATIC_URL="%s", INSTALLED_APPS=["django.contrib.staticfiles", "shop"],
+                   TEMPLATES=[{"BACKEND": "django.template.backends.django.DjangoTemplates"}])
+from django.core.wsgi import get_wsgi_application
+from django.http import HttpResponse
+from django.template import engines
+from django.urls import path
+app = get_wsgi_application()
+page = engines["django"].from_string("{%% load static %%}{%% static 'shop/site.css' %%}")
+urlpatterns = [path("", lambda request: HttpResponse(page.render()))]
+"""
+    for n, static_url in enumerate(("static/", "/assets/")):
+        files = {"main.py": code % static_url, "shop/__init__.py": "", "shop/static/shop/site.css": "h1 { color: green }"}
+        r = manager.start(1, f"django/s{n}", "main.py", files)
+        assert r["running"] and r["error"] is None, r
+        css = client.get(r["url"]).text
+        assert css == r["url"] + static_url.lstrip("/") + "shop/site.css"
+        assert client.get(css).text == "h1 { color: green }"
+        assert client.get(css + ".nope").status_code == 404
+
+
+def test_the_grader_sends_requests_to_a_django_app():
+    from app.grader.service import run_playground
+
+    r = run_playground(DJANGO_APP, {"method": "GET", "path": "/notes/5/"})
+    assert r["ok"] and r["response"]["status"] == 404
+    r = run_playground(DJANGO_APP, {"method": "GET", "path": "/"})
+    assert r["response"]["status"] == 200, r

@@ -50,17 +50,23 @@ def short(s):
 PRIMITIVE = (int, float, complex, bool, type(None))
 
 
+def is_a(value, types_):
+    """isinstance() without asking the value: Django's lazy objects (settings, request.user) load when their
+    __class__ is read, and looking at a variable must not change the program."""
+    return issubclass(type(value), types_)
+
+
 def encode(value, heap, seen_order):
     """A value as {"p": repr} for primitives and strings, or {"r": id} pointing into heap."""
-    if isinstance(value, PRIMITIVE):
+    if is_a(value, PRIMITIVE):
         return {"p": short(repr(value))}
-    if isinstance(value, str):
+    if is_a(value, str):
         return {"p": short(repr(value)), "s": 1}
-    if isinstance(value, (types.FunctionType, types.BuiltinFunctionType, types.MethodType)):
+    if is_a(value, (types.FunctionType, types.BuiltinFunctionType, types.MethodType)):
         return {"p": f"function {getattr(value, '__name__', '?')}", "f": 1}
-    if isinstance(value, type):
+    if is_a(value, type):
         return {"p": f"class {value.__name__}", "f": 1}
-    if isinstance(value, types.ModuleType):
+    if is_a(value, types.ModuleType):
         return {"p": f"module {value.__name__}", "f": 1}
     if id(value) not in numbers:
         numbers[id(value)] = len(numbers) + 1
@@ -85,21 +91,22 @@ def repr_safe(value):
 def describe(value, heap, seen_order):
     kind = type(value).__name__
     enc = lambda v: encode(v, heap, seen_order)  # noqa: E731
-    if isinstance(value, (list, tuple)):
+    if is_a(value, (list, tuple)):
         items = [enc(v) for v in list(value)[:MAX_ITEMS]]
         return {"type": kind, "items": items, "more": max(0, len(value) - MAX_ITEMS)}
-    if isinstance(value, (set, frozenset)):
+    if is_a(value, (set, frozenset)):
         try:
             ordered = sorted(value)
         except Exception:                                      # mixed types, or a learner's __lt__ that raises
             ordered = list(value)
         return {"type": kind, "items": [enc(v) for v in ordered[:MAX_ITEMS]], "more": max(0, len(value) - MAX_ITEMS)}
-    if isinstance(value, dict):
+    if is_a(value, dict):
         pairs = [[enc(k), enc(v)] for k, v in list(value.items())[:MAX_ITEMS]]
         return {"type": kind, "pairs": pairs, "more": max(0, len(value) - MAX_ITEMS)}
     attrs = getattr(value, "__dict__", None)
-    if isinstance(attrs, dict) and not isinstance(value, type):
-        pairs = [[{"p": k, "s": 0}, enc(v)] for k, v in list(attrs.items())[:MAX_ITEMS] if not k.startswith("__")]
+    if is_a(attrs, dict) and not is_a(value, type):
+        pairs = [[{"p": k, "s": 0}, enc(v)] for k, v in list(attrs.items())[:MAX_ITEMS]
+                 if not k.startswith("__") and type(v).__name__ != "ModelState"]                # Django's bookkeeping
         return {"type": kind, "pairs": pairs, "obj": 1, "more": max(0, len(attrs) - MAX_ITEMS)}
     return {"type": kind, "text": short(repr_safe(value))}
 
@@ -121,7 +128,7 @@ def snapshot(frame, event, arg):
         for k, v in list(local_vars.items()):
             if k.startswith("__") or k in {"MARKER"}:
                 continue
-            if name == "<module>" and isinstance(v, types.ModuleType):
+            if name == "<module>" and is_a(v, types.ModuleType):
                 continue                                      # imports: noise in the globals frame
             vars_.append([k, encode(v, heap, order)])
         file = own(fr.f_code.co_filename)
@@ -166,7 +173,12 @@ def main():
         error = f"SyntaxError: {exc.msg} (line {exc.lineno})"
         compiled = None
     sys.path.insert(0, ROOT)                                  # `import utils` finds the learner's other files
-    g = {"__name__": "__main__", "__file__": SCRIPT}
+    # a real module, so that code looking itself up in sys.modules (Django's ROOT_URLCONF=__name__) finds the learner's
+    program = types.ModuleType("__main__")
+    program.__file__ = SCRIPT
+    keep.append(sys.modules["__main__"])
+    sys.modules["__main__"] = program
+    g = program.__dict__
     if compiled is not None and os.path.exists(SETUP):
         sys.stdout = io.StringIO()                            # the earlier cells' output isn't part of this run
         try:

@@ -33,6 +33,8 @@ FASTAPI_LOCAL = ("Run `uvicorn main:app --reload` and open http://127.0.0.1:8000
                  "send the same requests.")
 FLASK_LOCAL = ("Run `flask --app {app} run --debug` and open http://127.0.0.1:5000/ to try every page and endpoint "
                "(curl or the browser); the HTTP checks send the same requests.")
+DJANGO_LOCAL = ("In the project folder, run `python manage.py migrate --run-syncdb` once, then `python manage.py runserver`, and "
+                "open http://127.0.0.1:8000/; the HTTP checks send the same requests a browser would.")
 
 _TIMED = re.compile(r"perf_counter|time\.time\(|Date\.now\(\)|performance\.now\(\)")
 
@@ -41,6 +43,10 @@ def _is_flask(project: Project) -> bool:
     """A Flask project: its starter code imports Flask."""
     sources = [project.starter or "", *project.starter_files.values()]
     return any(re.search(r"^\s*(from flask\b|import flask\b)", src, re.MULTILINE) for src in sources)
+
+
+def _is_django(project: Project) -> bool:
+    return "manage.py" in project.starter_files
 
 
 def _kind(project: Project) -> str:
@@ -120,6 +126,8 @@ def project_guide(module: Module) -> str:
         local = FASTAPI_LOCAL if ext == ".py" and any(c["type"] == "http" for c in p.criteria) else LOCAL.get(ext)
         if local == FASTAPI_LOCAL and _is_flask(p):
             local = FLASK_LOCAL
+        if _is_django(p):
+            local = DJANGO_LOCAL
         if local:
             out += [f"**Trying it on your own machine:** "
                     f"{local.format(file=p.entrypoint.split('/')[-1], app=p.entrypoint.removesuffix('/__init__.py').removesuffix('.py').replace('/', '.'))}"]

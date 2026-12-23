@@ -8,6 +8,18 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.175 — 23 Dec 2026
+- New course: **Django**. 8 modules, 46 lessons, 460 quiz questions, 81 runnable examples and a graded
+  project in every module: study rooms, a recipe book, a community library, event sign-up, a private journal, a task
+  API with Django REST Framework, a ticket office, and a help desk as the capstone. It goes beyond the basics: file
+  uploads, email and password reset, subqueries, data migrations, background tasks, async views, CORS, a content
+  security policy, slow queries, and several languages.
+- Django apps now work everywhere Flask and FastAPI apps do: in project checks, the Playground, and **Run / Open app**,
+  including forms with their CSRF token and static files. The Python Playground has a one-file Django sample.
+- Fixed: in an opened app, forms and sign-ins could lose their cookies, because the browser treats the app's tab as
+  another site. They now work in Django, Flask and FastAPI apps.
+- Fixed: **Visualize** stopped with an error on code that uses lazy objects, such as Django's settings.
+
 ## 1.0.174 — 23 Dec 2026
 - New course: **Celery & Background Jobs**. 8 modules, 32 lessons, 320 quiz questions, 63 runnable examples and a
   graded project in every module: an order desk, parcel notifications, a payment collector, wallet top-ups, book

@@ -65,7 +65,7 @@ export default function Playground({ source }) {
   const status = result?.response?.status
   const tone = !status ? '' : status >= 500 ? 'bad' : status >= 400 ? 'warn' : 'good'
   const showBody = !['GET', 'DELETE', 'OPTIONS'].includes(method) || body
-  const framework = /\bFlask\s*\(/.test(code) ? 'Flask' : 'FastAPI'
+  const framework = /\bFlask\s*\(/.test(code) ? 'Flask' : /\bget_wsgi_application\s*\(/.test(code) ? 'Django' : 'FastAPI'
 
   return (
     <div className="playground">

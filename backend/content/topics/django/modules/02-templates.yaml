@@ -1,0 +1,1033 @@
+slug: templates
+title: "Templates"
+subtitle: "HTML files with gaps, filled in by your views"
+icon: book
+color: "#0c7a4d"
+description: >
+  Building pages out of Python strings gets old after one page. Templates keep the HTML in files of its own, with
+  places for data, loops and conditions. You'll write a layout once and reuse it everywhere, link pages by name,
+  and add a filter of your own.
+outcomes:
+  - "Fill a template with data from a view"
+  - "Use tags and filters for loops, conditions and formatting"
+  - "Share one layout between all pages"
+  - "Link pages and static files without typing addresses"
+  - "Write your own tags, and send only the part of a page that changed"
+
+sections:
+  - slug: templates-and-context
+    title: "Templates and Context"
+    summary: "An HTML file, a dictionary, and `render`."
+    minutes: 11
+    content: |
+      # Templates and Context
+
+      A template is a text file with gaps. The view provides a dictionary, called the **context**, that fills them:
+
+      ```python-run
+      import django
+      from django.conf import settings
+      from django.template import Context, Engine
+
+      settings.configure()
+      django.setup()
+      page = Engine().from_string("<h1>Hello {{ name }}</h1><p>You have {{ cart.count }} items.</p>")
+
+      print(page.render(Context({"name": "Asha", "cart": {"count": 3}})))
+      print(page.render(Context({"name": "<b>Ben</b>"})))
+      ```
+
+      Look at the second line. The `<b>` was made harmless, and the missing `cart` simply left a gap. Django **escapes** every value, so a
+      visitor's text can't become part of your page's code.
+
+      ## In a real project
+
+      The files live inside the app, in a folder named like the app once more:
+
+      ```text
+      recipes/
+        views.py
+        templates/
+          recipes/
+            index.html
+            detail.html
+      ```
+
+      ```python
+      from django.shortcuts import render
+
+      def index(request):
+          return render(request, "recipes/index.html", {"recipes": RECIPES})
+      ```
+
+      `render` finds the file, fills it and returns an `HttpResponse`.
+
+      ```tip
+      Why `templates/recipes/` and not just `templates/`? Django throws the template folders of all apps together. Without the extra folder, two
+      apps with an `index.html` would get in each other's way.
+      ```
+
+      ## The dot does everything
+
+      `{{ a.b }}` tries, in this order: `a["b"]`, then `a.b`, then `a[b]` as a list position. If the result can be called without arguments,
+      Django calls it.
+
+      ```python-run
+      import django
+      from django.conf import settings
+      from django.template import Context, Engine
+
+      settings.configure()
+      django.setup()
+
+      class Room:
+          name = "Oak"
+          def label(self): return f"Room {self.name}"
+
+      page = Engine().from_string("{{ d.key }} | {{ list.0 }} | {{ room.name }} | {{ room.label }} | [{{ room.nothing }}]")
+      print(page.render(Context({"d": {"key": "from a dict"}, "list": ["first"], "room": Room()})))
+      ```
+
+      You write no brackets and no arguments. If a value needs an argument, prepare it in the view.
+
+      ```warning
+      `{{ value|safe }}` switches the escaping off. Never use it on text that came from a visitor. That's how attackers get scripts onto a page.
+      ```
+
+      ```check
+      Q: The template says `{{ user.nmae }}`, with a typing mistake. What does the visitor see?
+      - An error page
+      * Nothing in that place
+      - The text "user.nmae"
+      - The user's name
+      > Missing values become empty text. If something is missing on a page, look for a typing mistake first.
+      ```
+    quiz:
+      - q: "What's the context?"
+        options: ["The dictionary that fills the template", "The browser window", "The folder of the template", "The page's title"]
+        answer: 0
+        explain: "The view passes it to `render`."
+      - q: "What does `render(request, \"a.html\", {...})` return?"
+        options: ["An HttpResponse with the finished page", "The template's file name", "A dictionary", "Nothing"]
+        answer: 0
+        explain: "The view returns it straight away."
+      - q: "`{{ name }}` contains `<script>`. What does Django do?"
+        options: ["It escapes it, so it's shown as text", "It runs it", "It deletes it", "It answers 500"]
+        answer: 0
+        explain: "`<` becomes `&lt;`."
+      - q: "How do you get the first item of a list in a template?"
+        options: ["`{{ items.0 }}`", "`{{ items[0] }}`", "`{{ items(0) }}`", "`{{ first items }}`"]
+        answer: 0
+        explain: "The dot is used for positions too."
+      - q: "What happens with a method in `{{ room.label }}`?"
+        options: ["Django calls it without arguments", "It shows the method's code", "It's an error", "You must add brackets"]
+        answer: 0
+        explain: "That's why methods with arguments don't work there."
+      - q: "A value is missing from the context. The page shows…"
+        options: ["An empty place", "\"None\"", "An error page", "The variable's name"]
+        answer: 0
+        explain: "Convenient, but it hides typing mistakes."
+      - q: "When is `|safe` dangerous?"
+        options: ["With text from visitors", "With numbers", "With your own fixed HTML", "Never"]
+        answer: 0
+        explain: "It turns off escaping."
+      - q: "Why put templates into `recipes/templates/recipes/`?"
+        options: ["So that apps can't mix up files with the same name", "It loads faster", "Django requires three folders", "To hide them"]
+        answer: 0
+        explain: "All apps' template folders are searched together."
+      - q: "Which setting makes Django look inside each app for templates?"
+        options: ["`APP_DIRS`", "`DEBUG`", "`STATIC_URL`", "`ROOT_URLCONF`"]
+        answer: 0
+        explain: "`\"APP_DIRS\": True` in `TEMPLATES`."
+      - q: "You need `price_for(user)` in the page. What's the right way?"
+        options: ["Call it in the view and pass the result", "`{{ price_for(user) }}`", "`{{ price_for user }}`", "Use `|safe`"]
+        answer: 0
+        explain: "Templates can't pass arguments with the dot."
+
+  - slug: tags-and-filters
+    title: "Tags and Filters"
+    summary: "Loops, conditions, and values that look right."
+    minutes: 12
+    content: |
+      # Tags and Filters
+
+      `{{ … }}` prints a value. `{% … %}` does something: it's a **tag**.
+
+      ```python-run
+      import django
+      from django.conf import settings
+      from django.template import Context, Engine
+
+      settings.configure()
+      django.setup()
+      page = Engine().from_string("""
+      {% for item in cart %}
+      {{ forloop.counter }}. {{ item.name }}{% if item.stock == 0 %} (sold out){% elif item.stock < 3 %} (almost gone){% endif %}
+      {% empty %}
+      Your cart is empty.
+      {% endfor %}
+      """)
+      show = lambda cart: print("\n".join(line for line in page.render(Context({"cart": cart})).splitlines() if line))
+
+      show([{"name": "Pen", "stock": 0}, {"name": "Ink", "stock": 2}, {"name": "Paper", "stock": 90}])
+      show([])
+      ```
+
+      `{% empty %}` covers the case that beginners forget: no data yet.
+
+      | Inside a loop | Value |
+      |---|---|
+      | `forloop.counter` / `counter0` | 1, 2, 3 … / 0, 1, 2 … |
+      | `forloop.first`, `forloop.last` | true at the start, at the end |
+
+      ## Filters change how a value looks
+
+      ```python-run
+      from datetime import date
+      import django
+      from django.conf import settings
+      from django.template import Context, Engine
+
+      settings.configure()
+      django.setup()
+      page = Engine().from_string("""{{ title|upper }}
+      {{ title|truncatewords:2 }}
+      {{ price|floatformat:2 }}
+      {{ day|date:"j F Y" }}
+      {{ names|join:", " }}
+      {{ note|default:"no note" }}
+      {{ names|length }} guest{{ names|length|pluralize }}, {{ one|length }} guest{{ one|length|pluralize }}""")
+      print(page.render(Context({"title": "a very long evening", "price": 12.5, "day": date(2026, 1, 5),
+                                 "names": ["Asha", "Ben"], "one": ["Cem"], "note": ""})))
+      ```
+
+      A filter can take one argument, after a colon and **without a space**. Filters can be chained: `{{ names|length|pluralize }}`.
+
+      `pluralize` can handle other endings as well: `{{ n }} {{ n|pluralize:"person,people" }}`.
+
+      ## Your own filter
+
+      When the ready-made ones aren't enough, write a function in `recipes/templatetags/kitchen.py`:
+
+      ```python
+      from django import template
+      register = template.Library()
+
+      @register.filter
+      def euros(cents):
+          return f"{cents / 100:.2f} €"
+      ```
+
+      The template asks for it by file name: `{% load kitchen %}`, then `{{ price|euros }}`. The folder `templatetags` needs an `__init__.py`.
+
+      ```fill-blank
+      --- lang html
+      <p>{{ books|length }} book{{ books|length|___ }}</p>
+      <!-- "1 book", but "3 books" -->
+      --- answers
+      pluralize
+      --- explain
+      `pluralize` adds an `s` unless the number is 1.
+      ```
+
+      ```predict-output
+      import django
+      from django.conf import settings
+      from django.template import Context, Engine
+
+      settings.configure()
+      django.setup()
+      page = Engine().from_string("{% for n in numbers %}{{ n }}{% if not forloop.last %}, {% endif %}{% endfor %}")
+      print(page.render(Context({"numbers": [3, 5, 8]})))
+      --- output
+      3, 5, 8
+      --- explain
+      The comma is only printed when it isn't the last round.
+      ```
+
+      ```warning
+      Keep decisions out of templates. If a condition needs `and`, `or` and three filters, work it out in the view and pass a value with a good
+      name, such as `can_book`.
+      ```
+
+      ```check
+      Q: How do you show "No recipes yet" when a list is empty?
+      - `{% else %}` after `{% endfor %}`
+      * `{% empty %}` inside the `{% for %}`
+      - `{% none %}`
+      - It isn't possible in a template
+      > `{% empty %}` belongs to the loop. You could also wrap the loop in an `{% if %}`.
+      ```
+    quiz:
+      - q: "What's the difference between `{{ }}` and `{% %}`?"
+        options: ["The first prints a value, the second does something", "None", "The second is for comments", "The first is for loops"]
+        answer: 0
+        explain: "Tags are for loops, conditions, links and more."
+      - q: "What does `{% empty %}` do?"
+        options: ["It's used when the loop has nothing to go through", "It clears the list", "It ends the page", "It skips one round"]
+        answer: 0
+        explain: "It stands between `for` and `endfor`."
+      - q: "Which value does `forloop.counter` have in the first round?"
+        options: ["1", "0", "True", "first"]
+        answer: 0
+        explain: "`counter0` starts at 0."
+      - q: "How do you give a filter an argument?"
+        options: ["`{{ day|date:\"j F Y\" }}`", "`{{ day|date(\"j F Y\") }}`", "`{{ date(day) }}`", "`{{ day|date: \"j F Y\" }}`"]
+        answer: 0
+        explain: "A colon, and no space after it."
+      - q: "`{{ note|default:\"none\" }}` with an empty note shows…"
+        options: ["none", "Nothing", "An error", "note"]
+        answer: 0
+        explain: "`default` is used for every \"falsy\" value."
+      - q: "What does `{{ n|pluralize }}` add for n = 1?"
+        options: ["Nothing", "s", "es", "1"]
+        answer: 0
+        explain: "One book, two books."
+      - q: "Where do your own filters live?"
+        options: ["In the app's `templatetags` folder", "In `settings.py`", "In the template itself", "In `urls.py`"]
+        answer: 0
+        explain: "With an `__init__.py` beside them."
+      - q: "How does a template get your filter from `kitchen.py`?"
+        options: ["`{% load kitchen %}`", "`{% import kitchen %}`", "`{{ kitchen }}`", "By itself"]
+        answer: 0
+        explain: "Every template that uses it must load it."
+      - q: "What's `{{ names|join:\", \" }}` for `[\"Asha\", \"Ben\"]`?"
+        options: ["Asha, Ben", "[\"Asha\", \"Ben\"]", "AshaBen", "Asha"]
+        answer: 0
+        explain: "It works like Python's `\", \".join(names)`."
+      - q: "Where should a complicated decision be made?"
+        options: ["In the view", "In the template", "In the browser's address", "In the stylesheet"]
+        answer: 0
+        explain: "Pass the result with a clear name."
+
+  - slug: inheritance
+    title: "One Layout for All Pages"
+    summary: "Write the frame once, and only the differences after that."
+    minutes: 11
+    content: |
+      # One Layout for All Pages
+
+      Every page of a site has the same head, menu and footer. **Template inheritance** lets you write them once. The base has **blocks**, and
+      each page fills them:
+
+      ```python-run
+      import django
+      from django.conf import settings
+      from django.template import Context, Engine
+
+      settings.configure()
+      django.setup()
+      files = {
+      "base.html": """<title>{% block title %}Shop{% endblock %} | My Shop</title>
+      <nav>Home</nav>
+      <main>{% block content %}{% endblock %}</main>""",
+
+      "book.html": """{% extends "base.html" %}
+      {% block title %}{{ book }}{% endblock %}
+      {% block content %}<h1>{{ book }}</h1>{% endblock %}""",
+
+      "about.html": """{% extends "base.html" %}
+      {% block content %}<p>Since 1998.</p>{% endblock %}""",
+      }
+      engine = Engine(loaders=[("django.template.loaders.locmem.Loader", files)])
+
+      print(engine.get_template("book.html").render(Context({"book": "Dune"})), "\n")
+      print(engine.get_template("about.html").render(Context()))
+      ```
+
+      The about page didn't fill `title`, so it got the text from the base.
+
+      Three rules:
+
+      - `{% extends %}` must be the **first tag** in the file.
+      - Whatever you write outside a block, in a page that extends another, is ignored.
+      - `{{ block.super }}` brings in the base's text, if you want to add to it.
+
+      ## Pieces that repeat
+
+      A card that appears on several pages goes into its own file. `{% include %}` puts it in, and it sees the same variables:
+
+      ```python-run
+      import django
+      from django.conf import settings
+      from django.template import Context, Engine
+
+      settings.configure()
+      django.setup()
+      files = {
+          "_card.html": "<div class='card'>{{ book.title }}{% if show_price %}: {{ book.price }} €{% endif %}</div>",
+          "list.html": "{% for book in books %}{% include '_card.html' with show_price=True %}\n{% endfor %}",
+      }
+      engine = Engine(loaders=[("django.template.loaders.locmem.Loader", files)])
+      print(engine.get_template("list.html").render(Context({"books": [{"title": "Dune", "price": 9}, {"title": "Emma", "price": 7}]})))
+      ```
+
+      By habit, the names of such pieces start with an underscore.
+
+      | Use | When |
+      |---|---|
+      | `extends` and `block` | the page sits **inside** a frame |
+      | `include` | a piece sits inside the page |
+
+      ```spot-bug
+      --- lang html
+      <!-- recipes/detail.html -->
+      {% extends "recipes/base.html" %}
+      <h1>{{ recipe.title }}</h1>
+      {% block title %}{{ recipe.title }}{% endblock %}
+      {% block content %}<p>{{ recipe.minutes }} minutes</p>{% endblock %}
+      --- bug 3
+      --- explain
+      The heading stands outside every block, so it never appears. Move it into `{% block content %}`.
+      ```
+
+      ```tip
+      Two or three levels are plenty: `base.html`, perhaps a `recipes/base.html` for one section, then the page. With more, nobody finds anything.
+      ```
+
+      ```check
+      Q: A page doesn't fill `{% block footer %}`, which has text in the base. What does the visitor see?
+      - An error
+      - An empty footer
+      * The text from the base
+      - The word "footer"
+      > The base's content is the default.
+      ```
+    quiz:
+      - q: "What does `{% extends \"base.html\" %}` do?"
+        options: ["It puts this page's blocks into the base's frame", "It copies this page into the base", "It makes the page longer", "It loads a stylesheet"]
+        answer: 0
+        explain: "The page only contains the differences."
+      - q: "Where must `{% extends %}` stand?"
+        options: ["As the first tag of the file", "At the end", "Inside a block", "In `settings.py`"]
+        answer: 0
+        explain: "Otherwise Django reports an error."
+      - q: "A page extends a base. Text outside its blocks…"
+        options: ["Is ignored", "Appears at the top", "Appears at the bottom", "Causes a 404"]
+        answer: 0
+        explain: "A frequent reason for missing content."
+      - q: "What does a block's content in the base do?"
+        options: ["It's the default, if a page doesn't fill the block", "It's always shown as well", "It's a comment", "It's an error"]
+        answer: 0
+        explain: "Use `{{ block.super }}` to show both."
+      - q: "What's `{{ block.super }}`?"
+        options: ["The base's content of this block", "The most important block", "An admin page", "A bold text"]
+        answer: 0
+        explain: "Handy for adding to a list of scripts."
+      - q: "When do you use `{% include %}`?"
+        options: ["For a piece that appears inside pages", "For the frame around pages", "For Python modules", "For database queries"]
+        answer: 0
+        explain: "For example a card or a pagination bar."
+      - q: "Which variables does an included template see?"
+        options: ["The same ones as the page that includes it", "None", "Only the request", "Only global settings"]
+        answer: 0
+        explain: "`with` adds more."
+      - q: "Why do names like `_card.html` start with an underscore?"
+        options: ["It's a habit that says \"only a piece\"", "Django hides such files", "It's faster", "Browsers need it"]
+        answer: 0
+        explain: "There's no technical effect."
+      - q: "You want to change the menu on 40 pages that share a base. You edit…"
+        options: ["One file", "40 files", "Every view", "The settings"]
+        answer: 0
+        explain: "That's the point of inheritance."
+      - q: "What does `{% include \"_card.html\" with big=True %}` do?"
+        options: ["It gives the piece an extra variable `big`", "It makes the file bigger", "It loads two files", "It sets a cookie"]
+        answer: 0
+        explain: "The variable only exists inside that piece."
+
+  - slug: links-and-static-files
+    title: "Links and Static Files"
+    summary: "`{% url %}` for pages, `{% static %}` for stylesheets and pictures."
+    minutes: 11
+    content: |
+      # Links and Static Files
+
+      In module 1 you built addresses with `reverse`. In a template the same thing is called `{% url %}`:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"])
+      django.setup()
+
+      from django.http import HttpResponse
+      from django.template import Context, Engine
+      from django.urls import include, path
+
+      def view(request, **kwargs): ...
+
+      recipes = ([path("", view, name="index"), path("<slug:slug>/", view, name="detail")], "recipes")
+      urlpatterns = [path("recipes/", include(recipes))]
+
+      page = Engine().from_string("""<a href="{% url 'recipes:index' %}">All</a>
+      {% for r in found %}<a href="{% url 'recipes:detail' r.slug %}">{{ r.title }}</a>
+      {% endfor %}""")
+      print(page.render(Context({"found": [{"slug": "lemon-rice", "title": "Lemon Rice"}, {"slug": "dosa", "title": "Dosa"}]})))
+      ```
+
+      Arguments follow after a space. If the name or an argument is wrong, you get a clear `NoReverseMatch` error, not a dead link that nobody
+      notices.
+
+      ## Static files
+
+      Stylesheets, scripts and the site's pictures don't change per visitor. They're **static files**, and live in the app like templates do:
+      `recipes/static/recipes/site.css`.
+
+      ```python-run
+      import django
+      from django.conf import settings
+      from django.template import Context, Engine
+
+      settings.configure(INSTALLED_APPS=["django.contrib.staticfiles"], STATIC_URL="static/")
+      django.setup()
+
+      page = Engine(libraries={"static": "django.templatetags.static"}).from_string(
+          "{% load static %}<link rel='stylesheet' href='{% static 'recipes/site.css' %}'>")
+      print(page.render(Context()))
+      ```
+
+      Why not type `/static/recipes/site.css`? Because in production the address changes: it may point to another server, or contain a code that
+      changes with the file, so browsers don't show an old copy.
+
+      | | Static files | Media files |
+      |---|---|---|
+      | What | your CSS, scripts, logos | files that visitors upload |
+      | Who puts them there | you, with the code | visitors, while the site runs |
+      | Settings | `STATIC_URL`, `STATIC_ROOT` | `MEDIA_URL`, `MEDIA_ROOT` |
+      | Trust | yours | never trust them |
+
+      `runserver` serves static files for you. In production you run `python manage.py collectstatic`, which copies them all into one folder for the
+      web server. Module 8 comes back to that.
+
+      ## Values for every page
+
+      Some data is needed on every page, such as the visitor's name in the menu. A **context processor** is a function that adds to every context.
+      Django's own ones provide `request`, `user` and `messages`:
+
+      ```python
+      # recipes/context.py, listed in TEMPLATES → OPTIONS → context_processors
+      def shop(request):
+          return {"shop_name": "Family Kitchen"}
+      ```
+
+      It runs for every page, so don't put slow queries there.
+
+      ```check
+      Q: `{% url 'recipes:detail' %}` is used without the slug that the pattern needs. What happens?
+      - The link leads to the start page
+      - The link is empty
+      * Django raises NoReverseMatch
+      - The first recipe is used
+      > You notice the mistake while building the page, not weeks later through a dead link.
+      ```
+    quiz:
+      - q: "What does `{% url 'recipes:index' %}` print?"
+        options: ["The address of that page", "The page itself", "The view's name", "A complete link with text"]
+        answer: 0
+        explain: "You put it into `href` yourself."
+      - q: "How do you pass a slug to `{% url %}`?"
+        options: ["`{% url 'recipes:detail' r.slug %}`", "`{% url 'recipes:detail'(r.slug) %}`", "`{% url 'recipes:detail' + r.slug %}`", "`{{ url('recipes:detail', r.slug) }}`"]
+        answer: 0
+        explain: "Arguments are separated by spaces."
+      - q: "A name in `{% url %}` doesn't exist. What happens?"
+        options: ["NoReverseMatch", "An empty link", "A 404 page", "Nothing"]
+        answer: 0
+        explain: "A loud error is better than a dead link."
+      - q: "What are static files?"
+        options: ["Your stylesheets, scripts and logos", "Files uploaded by visitors", "Database backups", "Templates"]
+        answer: 0
+        explain: "They're the same for every visitor."
+      - q: "What must a template do before using `{% static %}`?"
+        options: ["`{% load static %}`", "`{% extends \"static\" %}`", "Nothing", "`{% import css %}`"]
+        answer: 0
+        explain: "`static` isn't loaded by default."
+      - q: "Why use `{% static %}` and not a typed address?"
+        options: ["The address can differ in production", "It's shorter", "It compresses the file", "Browsers require it"]
+        answer: 0
+        explain: "It may lead to another server or carry a version code."
+      - q: "Files uploaded by visitors are called…"
+        options: ["Media files", "Static files", "Fixtures", "Migrations"]
+        answer: 0
+        explain: "Keep them apart, and don't trust them."
+      - q: "What does `collectstatic` do?"
+        options: ["It copies all static files into one folder", "It deletes old files", "It downloads pictures", "It starts the site"]
+        answer: 0
+        explain: "The production web server serves that folder."
+      - q: "What's a context processor?"
+        options: ["A function that adds values to every page's context", "A fast computer", "A template tag", "A database"]
+        answer: 0
+        explain: "`user` and `messages` come from such functions."
+      - q: "Why shouldn't a context processor run slow queries?"
+        options: ["It runs for every page", "It can't use the database", "It runs only once", "Django forbids it"]
+        answer: 0
+        explain: "Every page would get slower."
+
+  - slug: own-tags-and-partials
+    title: "Your Own Tags and Partials"
+    summary: "Repeat a piece of HTML without copying it, and send only the piece that changed."
+    minutes: 12
+    content: |
+      # Your Own Tags and Partials
+
+      A filter changes one value. For more, there are two kinds of tags, and both live in `templatetags/` like your filters:
+
+      - A **simple tag** calculates something and prints it, or stores it in a variable.
+      - An **inclusion tag** renders a small template of its own.
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"
+      files = {
+          "stars.html": "<span title='{{ rating }} of 5'>{% for n in full %}★{% endfor %}{% for n in empty %}☆{% endfor %}</span>",
+          "page.html": """{% load shop_tags %}{% for r in recipes %}{{ r.title }} {% stars r.rating %}
+      {% endfor %}{% average recipes as mean %}Average: {{ mean }}{% if mean > 3 %} (good!){% endif %}""",
+      }
+      settings.configure(TEMPLATES=[{"BACKEND": "django.template.backends.django.DjangoTemplates", "OPTIONS": {
+          "loaders": [("django.template.loaders.locmem.Loader", files)],      # templates from a dictionary, for this page
+          "libraries": {"shop_tags": "shop"}}}])                               # a project finds templatetags/ by itself
+      django.setup()
+
+      from django import template
+      from django.template.loader import render_to_string
+
+      register = template.Library()
+
+      @register.simple_tag
+      def average(recipes):
+          return sum(r["rating"] for r in recipes) / len(recipes)
+
+      @register.inclusion_tag("stars.html")
+      def stars(rating):
+          return {"rating": rating, "full": range(rating), "empty": range(5 - rating)}
+
+      print(render_to_string("page.html", {"recipes": [{"title": "Dal", "rating": 5}, {"title": "Toast", "rating": 2}]}))
+      ```
+
+      `{% average recipes as mean %}` stores the result, so the page can use it twice and compare it.
+
+      | You need | Take |
+      |---|---|
+      | one value, changed | a filter |
+      | a calculation with several arguments | `simple_tag` |
+      | a piece of HTML with its own logic | `inclusion_tag` |
+      | a piece of HTML without logic | `{% include %}` |
+
+      A tag that needs the visitor or the request takes the context: `@register.simple_tag(takes_context=True)`, and then the first argument is
+      `context`.
+
+      ## Partials: a named piece inside the page
+
+      Since Django 6.0, a template can name a part of itself. You use it several times, or render **only that part**:
+
+      ```python-run
+      import django
+      from django.conf import settings
+
+      files = {"list.html": """<h1>Shopping</h1>
+      {% partialdef item %}<li>{{ thing }}</li>{% endpartialdef %}<ul>
+      {% for thing in things %}  {% partial item %}
+      {% endfor %}</ul>"""}
+      settings.configure(TEMPLATES=[{"BACKEND": "django.template.backends.django.DjangoTemplates", "OPTIONS": {
+          "loaders": [("django.template.loaders.locmem.Loader", files)]}}])
+      django.setup()
+
+      from django.template.loader import render_to_string
+
+      print(render_to_string("list.html", {"things": ["rice", "limes"]}))
+      print("--- only the piece:")
+      print(render_to_string("list.html#item", {"thing": "coffee"}))
+      ```
+
+      What's that good for? The visitor adds an item, a few lines of JavaScript (or the small library **htmx**) send the form, and your view answers with
+      `render(request, "list.html#item", {...})`. The browser puts the new line into the list, and the page doesn't reload. The HTML of an item still
+      exists only once.
+
+      ## Handy sets of filters
+
+      `django.contrib.humanize` in INSTALLED_APPS and `{% load humanize %}` give you filters for people:
+
+      | Filter | |
+      |---|---|
+      | `{{ 4500000\|intcomma }}` | 4,500,000 |
+      | `{{ 4500000\|intword }}` | 4.5 million |
+      | `{{ comment.created\|naturaltime }}` | 3 minutes ago |
+      | `{{ 2\|ordinal }}` | 2nd |
+
+      ```tip
+      A template with many `{% if %}` and calculations is a sign that the work belongs in the view, a model method or a tag, where you can test it.
+      ```
+
+      ```fill-blank
+      @register.___("shop/price.html")
+      def price(amount):
+          return {"amount": amount, "cheap": amount < 5}
+      --- answers
+      inclusion_tag
+      --- explain
+      The function returns the context, and the tag renders `shop/price.html` with it.
+      ```
+
+      ```check
+      Q: A view should answer with only the new list entry. The entry is `{% partialdef item %}` in list.html. What do you render?
+      - `list.html`
+      - `item.html`
+      * `list.html#item`
+      - `list.html?partial=item`
+      > The name after the # picks the partial.
+      ```
+    quiz:
+      - q: "What does an inclusion tag do?"
+        options: ["It renders a small template of its own", "It loads another app", "It includes a Python file", "It changes one value"]
+        answer: 0
+        explain: "The function returns the context for that template."
+      - q: "What does `{% average recipes as mean %}` do?"
+        options: ["It stores the result in the variable `mean`", "It prints the result twice", "It creates a filter", "It renames recipes"]
+        answer: 0
+        explain: "Without `as`, the result is printed."
+      - q: "Where does a project keep its own tags?"
+        options: ["In `templatetags/` inside an app", "In `settings.py`", "In the template folder", "In `urls.py`"]
+        answer: 0
+        explain: "Load them with `{% load name_of_the_file %}`."
+      - q: "You only want to change how one value looks. What fits best?"
+        options: ["A filter", "An inclusion tag", "A context processor", "A middleware"]
+        answer: 0
+        explain: "`{{ price|euros }}` is short and clear."
+      - q: "How does a tag get the current user?"
+        options: ["With `takes_context=True`", "With an import", "From the settings", "It can't"]
+        answer: 0
+        explain: "The first argument is then the context of the page."
+      - q: "What does `{% partialdef item %}` do?"
+        options: ["It names a part of the template", "It loads another file", "It defines a model", "It hides text"]
+        answer: 0
+        explain: "`{% partial item %}` puts it on the page."
+      - q: "What does `render(request, \"list.html#item\", …)` return?"
+        options: ["Only the part called item", "The whole page, scrolled to item", "An error", "A link to item"]
+        answer: 0
+        explain: "That's handy for pages that update themselves."
+      - q: "Which is a good use for a partial response?"
+        options: ["Adding a line to a list without reloading the page", "Sending an email", "Creating a table", "Checking a password"]
+        answer: 0
+        explain: "JavaScript or htmx puts the piece in place."
+      - q: "What does `intcomma` do with 4500000?"
+        options: ["It gives 4,500,000", "It gives 4.5", "It gives 45,00000", "It rounds it"]
+        answer: 0
+        explain: "It's part of `django.contrib.humanize`."
+      - q: "A template is full of conditions and calculations. What do you do?"
+        options: ["Move the work into Python, where it can be tested", "Split it into two pages", "Turn off autoescaping", "Add comments"]
+        answer: 0
+        explain: "Templates should mostly show things."
+
+project:
+  title: "Recipe Book"
+  summary: "Turn a family's recipes into a proper little website: a shared layout, a list, tags and a page for every recipe."
+  deliverable: "Submit the project from the editor, or upload the folder as a `.zip`. You write the templates, `views.py` and one filter."
+  entrypoint: wsgi.py
+  pass_mark: 70
+  brief: |
+    ## 🍋 The mission
+
+    A family's recipes live in a Python list. Build the website around them. The addresses are ready; you write the views, the templates and a
+    filter for cooking times.
+
+    ## The files
+
+    | File | What it's for |
+    |---|---|
+    | `recipes/views.py` | **your code:** `index`, `by_tag` and `detail` |
+    | `recipes/templates/recipes/base.html` | **your code:** the layout of all pages |
+    | `recipes/templates/recipes/index.html` | **your code:** the list, also used for one tag |
+    | `recipes/templates/recipes/detail.html` | **your code:** one recipe |
+    | `recipes/templates/recipes/_card.html` | **your code:** one recipe in the list |
+    | `recipes/templatetags/kitchen.py` | **your code:** the filter `duration` |
+    | `recipes/data.py`, `recipes/urls.py`, the stylesheet and `config/` | given |
+
+    ## What to write
+
+    | Part | Behaviour | Points |
+    |---|---|---|
+    | **Layout** | `index.html` and `detail.html` extend `base.html`. The base has a `<nav>` with a link to the start page, and loads `recipes/site.css` with `{% static %}`. The page title is `All recipes \| Family Kitchen`, on a recipe `Lemon Rice \| Family Kitchen`, on a tag `Quick \| Family Kitchen`. | 20 |
+    | **List** `/` | One `<article class="card">` per recipe, from `_card.html`, with a link to the recipe. Above it the number: `4 recipes`, but `1 recipe`. Recipes of **30 minutes or less** show `Quick!`. Below, a link for every tag. | 25 |
+    | **Tag** `/tags/<tag>/` | The same page, only with the recipes that have the tag. A tag without recipes answers 200 and says `Nothing here yet.` | 15 |
+    | **Recipe** `/recipes/<slug>/` | Title, cooking time, `for 4 people` or `for 1 person`, the ingredients in a `<ul>` and the steps in an `<ol>`. Without steps: `No steps needed.` and no `<ol>`. Unknown recipe → 404. | 25 |
+    | **Filter** `duration` | `25` → `25 min`, `60` → `1 h`, `95` → `1 h 35 min`, `0` → `0 min`. Used in the list and on the recipe's page. | 15 |
+
+    ## Worked example
+
+    A card for a quick recipe, after Django has filled it in:
+
+    ```html
+    <article class="card">
+      <h2><a href="/recipes/lemon-rice/">Lemon Rice</a></h2>
+      <p>25 min <span class="quick">Quick!</span></p>
+    </article>
+    ```
+
+    The titles must be escaped, which templates do by themselves: *Mac & Cheese* becomes `Mac &amp; Cheese`.
+
+    ## 🏁 Grading
+
+    Hidden tests open the pages, look at their HTML and check which templates were used. Pass mark **70**, scored out of 100.
+  starter: |
+    """Starts the site. The Run button and the grader import `app` from here. (given)"""
+    import os
+
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+
+    from django.core.wsgi import get_wsgi_application
+
+    app = get_wsgi_application()
+  starter_files:
+    manage.py: |
+      """Django's command line: python manage.py runserver, migrate, test, … (given)"""
+      import os
+      import sys
+
+      if __name__ == "__main__":
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+          from django.core.management import execute_from_command_line
+
+          execute_from_command_line(sys.argv)
+    config/settings.py: |
+      """The project's settings. (given)"""
+
+      SECRET_KEY = "only-for-learning"
+      DEBUG = True
+      ALLOWED_HOSTS = ["localhost", "127.0.0.1"]
+
+      INSTALLED_APPS = ["django.contrib.staticfiles", "recipes"]
+      MIDDLEWARE = ["django.middleware.common.CommonMiddleware"]
+      ROOT_URLCONF = "config.urls"
+      STATIC_URL = "static/"
+      TEMPLATES = [
+          {
+              "BACKEND": "django.template.backends.django.DjangoTemplates",
+              "APP_DIRS": True,                                   # finds recipes/templates/
+              "OPTIONS": {"context_processors": ["django.template.context_processors.request"]},
+          }
+      ]
+    config/urls.py: |
+      """The project's URLs: everything is handled by the recipes app."""
+      from django.urls import include, path
+
+      urlpatterns = [
+          path("", include("recipes.urls")),
+      ]
+    recipes/__init__.py: |
+      """The recipes app."""
+    recipes/data.py: |
+      """The family's recipes, instead of a database. (given)"""
+
+      RECIPES = [
+          {"slug": "lemon-rice", "title": "Lemon Rice", "minutes": 25, "tags": ["rice", "quick"], "servings": 4,
+           "ingredients": ["2 cups cooked rice", "1 lemon", "1 tsp mustard seeds"], "steps": ["Fry the seeds.", "Mix in rice and lemon."]},
+          {"slug": "masala-dosa", "title": "Masala Dosa", "minutes": 95, "tags": ["breakfast"], "servings": 6,
+           "ingredients": ["3 cups batter", "4 potatoes", "2 onions"], "steps": ["Cook the filling.", "Spread the batter.", "Fill and fold."]},
+          {"slug": "mac-and-cheese", "title": "Mac & Cheese", "minutes": 60, "tags": ["pasta"], "servings": 1,
+           "ingredients": ["200 g macaroni", "150 g cheese"], "steps": ["Boil the pasta.", "Stir in the cheese."]},
+          {"slug": "mango-lassi", "title": "Mango Lassi", "minutes": 5, "tags": ["drink", "quick"], "servings": 2,
+           "ingredients": ["1 mango", "1 cup yoghurt"], "steps": []},
+      ]
+
+
+      def find_recipe(slug):
+          """The recipe with this slug, or None."""
+          return next((recipe for recipe in RECIPES if recipe["slug"] == slug), None)
+
+
+      def all_tags():
+          """Every tag once, sorted."""
+          return sorted({tag for recipe in RECIPES for tag in recipe["tags"]})
+    recipes/urls.py: |
+      """The recipes app's URLs. (given)"""
+      from django.urls import path
+
+      from . import views
+
+      app_name = "recipes"
+      urlpatterns = [
+          path("", views.index, name="index"),
+          path("tags/<slug:tag>/", views.by_tag, name="tag"),
+          path("recipes/<slug:slug>/", views.detail, name="detail"),
+      ]
+    recipes/static/recipes/site.css: |
+      body { font-family: system-ui; max-width: 46rem; margin: 2rem auto; } nav a { margin-right: 1rem; } .quick { color: #0c7a4d; }
+    recipes/templatetags/__init__.py: |
+      """Template tags and filters of the recipes app."""
+    recipes/templatetags/kitchen.py: |
+      """Filters for the kitchen: {% load kitchen %}"""
+      from django import template
+
+      register = template.Library()
+
+
+      @register.filter
+      def duration(minutes):
+          """25 -> "25 min", 60 -> "1 h", 95 -> "1 h 35 min"."""
+          return minutes      # TODO
+    recipes/views.py: |
+      """The recipes app's views. See the brief for the exact behaviour."""
+      from django.http import Http404
+      from django.shortcuts import render
+
+      from .data import RECIPES, all_tags, find_recipe
+
+
+      def index(request):
+          return render(request, "recipes/index.html", {"recipes": RECIPES, "tags": all_tags()})
+
+
+      def by_tag(request, tag):
+          raise Http404("TODO")
+
+
+      def detail(request, slug):
+          raise Http404("TODO")
+    recipes/templates/recipes/base.html: |
+      <!doctype html>
+      <html lang="en">
+      <head>
+        <meta charset="utf-8">
+        <title>Family Kitchen</title>
+      </head>
+      <body>
+        <!-- TODO: menu and blocks -->
+      </body>
+      </html>
+    recipes/templates/recipes/index.html: |
+      <!-- TODO: extend the base, show the recipes -->
+      {% for recipe in recipes %}{% include "recipes/_card.html" %}{% endfor %}
+    recipes/templates/recipes/_card.html: |
+      <p>{{ recipe.title }}</p>
+    recipes/templates/recipes/detail.html: |
+      <!-- TODO -->
+  criteria:
+    - id: layout
+      title: "All pages share one layout"
+      type: unit
+      isolation: in-process      # the test drives Django's own test client, inside the learner's process
+      category: Inheritance
+      points: 20
+      tests: |
+        import re
+        import wsgi
+        from django.test import Client
+        from django.test.utils import setup_test_environment
+        setup_test_environment()
+        def test_layout():
+            for url, title in (("/", "All recipes"), ("/recipes/lemon-rice/", "Lemon Rice"), ("/tags/quick/", "Quick")):
+                r = Client().get(url)
+                assert r.status_code == 200, f"{url} answered {r.status_code}"
+                used = [t.name for t in r.templates]
+                assert "recipes/base.html" in used, f"{url} should extend recipes/base.html, but used {used}"
+                html = r.content.decode()
+                found = re.search(r"<title>\s*(.*?)\s*</title>", html, re.S)
+                assert found and " ".join(found[1].split()) == f"{title} | Family Kitchen", f"the title of {url} is {found and found[1]!r}"
+                nav = re.search(r"<nav.*?</nav>", html, re.S)
+                assert nav and 'href="/"' in nav[0], "the <nav> needs a link to the start page"
+                assert "/static/recipes/site.css" in html
+    - id: list
+      title: "The list shows a card for every recipe"
+      type: unit
+      isolation: in-process      # the test drives Django's own test client, inside the learner's process
+      category: Tags and filters
+      points: 25
+      tests: |
+        import re
+        import wsgi
+        from django.test import Client
+        from django.test.utils import setup_test_environment
+        setup_test_environment()
+        def test_list():
+            r = Client().get("/")
+            html = r.content.decode()
+            cards = re.findall(r'<article class="card">.*?</article>', html, re.S)
+            assert len(cards) == 4, f"expected 4 cards, found {len(cards)}"
+            assert "recipes/_card.html" in [t.name for t in r.templates]
+            assert 'href="/recipes/lemon-rice/"' in cards[0] and "Lemon Rice" in cards[0]
+            assert "Mac &amp; Cheese" in cards[2], "titles must be escaped once"
+            assert ["Quick!" in c for c in cards] == [True, False, False, True], "Quick! belongs to recipes of 30 minutes or less"
+            assert re.search(r"\b4 recipes\b", html)
+            for tag in ("breakfast", "drink", "pasta", "quick", "rice"):
+                assert f'href="/tags/{tag}/"' in html, f"a link to the tag {tag} is missing"
+        def test_thirty_minutes_is_quick():
+            from recipes import data
+            data.RECIPES[1]["minutes"] = 30
+            cards = re.findall(r'<article class="card">.*?</article>', Client().get("/").content.decode(), re.S)
+            assert "Quick!" in cards[1], "30 minutes still counts as quick"
+    - id: tag
+      title: "A tag shows only its recipes"
+      type: unit
+      isolation: in-process      # the test drives Django's own test client, inside the learner's process
+      category: Views
+      points: 15
+      tests: |
+        import re
+        import wsgi
+        from django.test import Client
+        from django.test.utils import setup_test_environment
+        setup_test_environment()
+        def page(tag):
+            r = Client().get(f"/tags/{tag}/")
+            assert r.status_code == 200, f"/tags/{tag}/ answered {r.status_code}"
+            return r.content.decode()
+        def test_tags():
+            html = page("quick")
+            assert html.count('<article class="card">') == 2 and "Lemon Rice" in html and "Mango Lassi" in html
+            one = page("pasta")
+            assert one.count('<article class="card">') == 1
+            assert re.search(r"\b1 recipe\b", one), "one recipe is '1 recipe', not '1 recipes'"
+            assert "Nothing here yet." not in one
+        def test_empty():
+            html = page("soup")
+            assert "Nothing here yet." in html and "<article" not in html
+    - id: detail
+      title: "Every recipe has a complete page"
+      type: unit
+      isolation: in-process      # the test drives Django's own test client, inside the learner's process
+      category: Templates
+      points: 25
+      tests: |
+        import re
+        import wsgi
+        from django.test import Client
+        from django.test.utils import setup_test_environment
+        setup_test_environment()
+        def page(slug):
+            r = Client().get(f"/recipes/{slug}/")
+            assert r.status_code == 200, f"/recipes/{slug}/ answered {r.status_code}"
+            return " ".join(r.content.decode().split())
+        def items(html, tag):
+            found = re.search(rf"<{tag}\b.*?</{tag}>", html, re.S)
+            return [x.strip() for x in re.findall(r"<li>(.*?)</li>", found[0], re.S)] if found else None
+        def test_detail():
+            html = page("masala-dosa")
+            assert "Masala Dosa" in html and "1 h 35 min" in html and "for 6 people" in html
+            assert items(html, "ul") == ["3 cups batter", "4 potatoes", "2 onions"]
+            assert items(html, "ol") == ["Cook the filling.", "Spread the batter.", "Fill and fold."]
+            assert "No steps needed." not in html
+        def test_special_cases():
+            assert "for 1 person" in page("mac-and-cheese")
+            html = page("mango-lassi")
+            assert "No steps needed." in html and "<ol" not in html
+            assert Client().get("/recipes/pizza/").status_code == 404
+    - id: duration
+      title: "The filter writes cooking times nicely"
+      type: unit
+      isolation: in-process      # the test drives Django's own test client, inside the learner's process
+      category: Filters
+      points: 15
+      tests: |
+        import wsgi
+        from django.template import Context, Template
+        from django.test import Client
+        def test_filter():
+            t = Template("{% load kitchen %}{{ n|duration }}")
+            for n, text in ((25, "25 min"), (60, "1 h"), (95, "1 h 35 min"), (120, "2 h"), (0, "0 min"), (59, "59 min"), (61, "1 h 1 min")):
+                got = t.render(Context({"n": n}))
+                assert got == text, f"{n} minutes became {got!r}"
+        def test_used_in_the_list():
+            assert "1 h 35 min" in Client(SERVER_NAME="localhost").get("/").content.decode(), "use the filter in the list too"

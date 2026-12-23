@@ -313,11 +313,15 @@ def run_checks(spec: dict, client, deadline: float) -> dict[str, Any]:
 
 # ------------------------------------------------------------------------------------------- the learner side
 
+def _is_django(app) -> bool:
+    return type(app).__name__ == "WSGIHandler" and type(app).__module__.startswith("django.")
+
+
 def _client_for(app):
     """A test client for the learner's app: Starlette's TestClient for an ASGI app (FastAPI, Starlette), an httpx
-    client over WSGI for a WSGI app (Flask: anything with `.wsgi_app`). Both keep cookies between requests and follow
+    client over WSGI for a WSGI app (Flask: anything with `.wsgi_app`; Django's get_wsgi_application()). Both keep cookies between requests and follow
     redirects unless a step says `follow_redirects: false`; an exception in a route becomes a 500."""
-    if hasattr(app, "wsgi_app") and callable(app):
+    if _is_django(app) or (hasattr(app, "wsgi_app") and callable(app)):
         import httpx
 
         def safe(environ, start_response):          # the app's own error → 500, as a real WSGI server answers
@@ -329,7 +333,8 @@ def _client_for(app):
                 return [b"Internal Server Error"]
 
         return httpx.Client(transport=httpx.WSGITransport(app=safe, raise_app_exceptions=False),
-                            base_url="http://testserver", follow_redirects=True)
+                            # localhost: Django checks the Host header (ALLOWED_HOSTS; localhost is fine with DEBUG)
+                            base_url="http://localhost" if _is_django(app) else "http://testserver", follow_redirects=True)
     from fastapi.testclient import TestClient
 
     return TestClient(app, raise_server_exceptions=False)

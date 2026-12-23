@@ -538,10 +538,20 @@ def _without_session(cookie_header: str) -> str:
     return "; ".join(keep)
 
 
-def _cookie_path(value: str, prefix: str) -> str:
-    """Keep the app's cookies on its own URL: Path → under the app, Domain dropped."""
-    parts = [p for p in value.split(";") if p.strip().split("=", 1)[0].strip().lower() not in ("path", "domain")]
-    return "; ".join(p.strip() for p in parts) + f"; Path={prefix}/"
+def _app_cookies(value: str, prefix: str) -> list[str]:
+    """One Set-Cookie of the learner's app → the ones the browser gets. They stay on the app's own URL (Path → under
+    the app, Domain dropped).
+
+    The app's tab has an opaque origin (_APP_CSP), so to the browser every form it sends comes from another site, and
+    SameSite=Lax cookies (Django's default) would be left out: no form with a CSRF token and no login could work. So
+    each cookie is sent without SameSite, and again as SameSite=None; Secure. The second one replaces the first
+    wherever the browser takes it (https and localhost); on plain http it's refused and the first one stays."""
+    parts = [p.strip() for p in value.split(";")]
+    names = [p.split("=", 1)[0].strip().lower() for p in parts]
+    kept = [p for i, (p, n) in enumerate(zip(parts, names, strict=True)) if i == 0 or n not in ("path", "domain", "samesite", "secure")]
+    plain = "; ".join(kept) + f"; Path={prefix}/"
+    cross_site = plain + "; SameSite=None; Secure"
+    return [cross_site] if "secure" in names[1:] else [plain, cross_site]
 
 
 @router.get(APP_PREFIX.removeprefix("/api") + "{token}", include_in_schema=False)
@@ -586,7 +596,8 @@ async def project_app_proxy(token: str, path: str, request: Request) -> Response
         lk = k.lower()
         if lk in _DROP_RESPONSE or lk in ("content-security-policy", "x-frame-options"):
             continue
-        resp.headers.append(k, _cookie_path(v, prefix) if lk == "set-cookie" else v)
+        for value in (_app_cookies(v, prefix) if lk == "set-cookie" else [v]):
+            resp.headers.append(k, value)
     for k, v in _APP_HEADERS.items():
         resp.headers[k] = v
     return resp

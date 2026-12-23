@@ -763,7 +763,7 @@ fails if query counts start growing with the number of topics again.
   - **Notebooks:** the cells above run first, not stepped (`setup`), so the cell has their variables; `%magic` and
     `!shell` lines become `pass` (`frontend/src/lib/notebookTrace.js`) and `display()` prints. The Playground
     notebook's `data/*.csv` files are there too (`sample_data`). If an earlier cell fails, that error is shown.
-  - Not for FastAPI/Flask web apps (they run as a server, not line by line).
+  - Not for FastAPI/Flask/Django web apps (they run as a server, not line by line).
 - **Visualize in every language that runs step by step (v1.0.162):** the same panel, wherever that language has a Run
   button: the Playground tabs (and the side Playground beside lessons), lesson blocks and course project files.
   - **JavaScript / TypeScript** (`backend/app/grader/tracer_js.mjs`): the program runs on Node's main thread while a
@@ -1658,6 +1658,26 @@ It's part of the **Data analyst** path, between Matplotlib & Seaborn and SQL. Th
 `backend/content/topics/statistics/data/`. Hidden checks call the learner's functions with other data. The capstone's
 reference solution is in `backend/reference_solutions/statistics/`; those of the notebooks are in the course files.
 
+## 🟩 The Django course
+
+8 modules · 46 sections · 460 quiz questions · 8 graded projects · 81 runnable examples (Django 6.1, DRF 3.18)
+
+| # | Module | Sections cover | Project |
+|---|---|---|---|
+| 1 | Your First Django Site | what Django does, projects & apps, URLs & views, requests & responses, own commands & error pages | Study Rooms |
+| 2 | Templates | context, tags & filters, inheritance, links & static files, own tags & partials | Recipe Book |
+| 3 | Models & the Database | models & migrations, queries, relationships, counting & N+1, richer models, subqueries & windows, data migrations | Community Library |
+| 4 | Forms & the Admin | forms, model forms, validation & CSRF, the admin, file uploads, formsets & admin actions | Event Sign-Up |
+| 5 | Users & Permissions | passwords, login/logout, ownership checks, groups & custom users, email & password reset, sessions & middleware | Private Journal |
+| 6 | REST APIs | class-based views, serializers, viewsets & routers, tokens & paging, search, OpenAPI & CORS | Task API (DRF) |
+| 7 | Testing & Reliability | test client, database tests, transactions, caching & signals, background tasks, async & streaming | Ticket Office — your tests must catch 4 planted bugs |
+| 8 | Capstone | settings & secrets, security checks & CSP, deploying, slow queries, languages & time zones, planning | **Help Desk** — pages, API, roles and tests |
+
+Lesson examples are complete one-file Django sites with an in-memory SQLite database. Projects are normal Django projects
+(`manage.py`, `config/`, one app) with `wsgi.py` as the entry point, which also creates the tables (`migrate
+--run-syncdb`), so learners need no migrations folder here. Hidden tests set `DB_NAME=:memory:` and use Django's own test
+client. Reference solutions are in `backend/reference_solutions/django/`.
+
 ## 🥬 The Celery & Background Jobs course
 
 8 modules · 32 sections · 320 quiz questions · 8 graded projects · 63 runnable examples (Celery 5.7)
@@ -1800,14 +1820,15 @@ own editor, optionally submitting at once; **Submit for grading** saves a normal
 The files are packed into the same `.zip` an upload would be and graded by the same code, so the score is identical either
 way (`tests/test_project_editor.py`). Work in progress is kept in the browser; **Upload a file** still works as before.
 
-**Opening a web-app project in the browser.** Web-app projects (the FastAPI and Flask courses, the System Design capstone — any
-Python project whose code creates `FastAPI(…)`, `Starlette(…)` or `Flask(…)`) also get **Run** and **Open app**. It runs your files as a live
+**Opening a web-app project in the browser.** Web-app projects (the FastAPI, Flask and Django courses, the System Design capstone — any
+Python project whose code creates `FastAPI(…)`, `Starlette(…)` or `Flask(…)`, or calls `get_wsgi_application()`) also get **Run** and **Open app**. It runs your files as a live
 server and opens it in a new tab at its own URL, `/api/preview/app/<token>/` — straight to **`/scalar`**, a
 [Scalar](https://github.com/scalar/scalar) API reference with a request client (**Send** in each endpoint), added by the
 platform (`scalar-fastapi`, telemetry off, no request proxy; `/_docs/scalar` if your app has a `/scalar` of its own).
 Swagger UI stays at `/docs`, and `/redoc`, `/openapi.json` and every route work too, as they would under
 `uvicorn main:app --reload`. A Flask app has no OpenAPI spec, so it opens at `/` instead (as under
-`flask --app main run`), and the page lists its GET routes from `app.url_map`.
+`flask --app main run`), and the page lists its GET routes from `app.url_map`. A Django project works the same way, with its static files served as
+under `manage.py runserver`.
 The project page shows the URL (**Copy URL** for curl, Postman or a frontend), links to the docs and your GET routes,
 and what the app printed (`print()`, logging, tracebacks; **Refresh log**). Data kept in memory or in a SQLite file
 lasts between requests. **Run** (or ⌘/Ctrl + Enter) starts the app right there, without a tab — the panel below the

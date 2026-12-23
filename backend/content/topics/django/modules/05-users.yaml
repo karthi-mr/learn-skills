@@ -1,0 +1,1483 @@
+slug: users
+title: "Users & Permissions"
+subtitle: "Who is it, and what may they do?"
+icon: shield
+color: "#0c7a4d"
+description: >
+  Two questions stand behind every private page: who's asking, and is this theirs? Django answers the first with
+  accounts, hashed passwords and sessions. The second is your job. This module covers both, along with groups,
+  permissions and the one decision about users to make before your first migration.
+outcomes:
+  - "Create accounts and check passwords without ever storing them"
+  - "Add sign-in, sign-out and registration"
+  - "Keep other people's data out of reach, not just out of sight"
+  - "Use groups, permissions and a custom user model"
+  - "Send email, reset passwords, and write your own middleware"
+
+sections:
+  - slug: users-and-passwords
+    title: "Users and Passwords"
+    summary: "Django never stores a password, and neither should you."
+    minutes: 11
+    content: |
+      # Users and Passwords
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", ALLOWED_HOSTS=["*"], SECRET_KEY="demo",
+          INSTALLED_APPS=["django.contrib.auth", "django.contrib.contenttypes", "django.contrib.sessions", "shop"],
+          MIDDLEWARE=["django.contrib.sessions.middleware.SessionMiddleware",
+                      "django.contrib.auth.middleware.AuthenticationMiddleware"],
+          DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.core.management import call_command
+      from django.db import connection, models
+      call_command("migrate", verbosity=0)                       # the tables for users, groups and sessions
+      from django.contrib.auth import authenticate
+      from django.contrib.auth.models import User
+
+      asha = User.objects.create_user("asha", email="asha@example.com", password="mango-river-42")
+      print(asha.password[:38] + "…")
+      print("right:", asha.check_password("mango-river-42"), "| wrong:", asha.check_password("mango"))
+      print(authenticate(username="asha", password="mango-river-42"))
+      print(authenticate(username="asha", password="nope"))
+      ```
+
+      What's stored is a **hash**: the result of a calculation that can't be turned around. When somebody signs in, Django repeats the calculation
+      and compares. It's slow on purpose, over a million rounds, so that a thief who steals the table can only try a few passwords per second.
+
+      - `create_user` hashes the password. `User.objects.create(password="…")` does **not**: it stores the text as it is, and nobody can sign in.
+      - `set_password("…")` changes it. Follow it with `save()`.
+      - `authenticate` returns the user or `None`. It doesn't say which part was wrong, and your page shouldn't either.
+
+      ## What a user has
+
+      | Field | |
+      |---|---|
+      | `username`, `email`, `first_name`, `last_name` | who it is |
+      | `is_active` | `False` blocks the account without deleting anything |
+      | `is_staff`, `is_superuser` | may enter the admin, may do everything |
+      | `last_login`, `date_joined` | dates that Django keeps |
+
+      ## Weak passwords
+
+      `startproject` switches on some checks for new passwords:
+
+      ```python-run
+      import django
+      from django.conf import settings
+      from django.contrib.auth.password_validation import validate_password
+      from django.core.exceptions import ValidationError
+
+      V = "django.contrib.auth.password_validation."
+      settings.configure(INSTALLED_APPS=["django.contrib.auth", "django.contrib.contenttypes"], AUTH_PASSWORD_VALIDATORS=[
+          {"NAME": V + "MinimumLengthValidator"}, {"NAME": V + "CommonPasswordValidator"}, {"NAME": V + "NumericPasswordValidator"}])
+      django.setup()
+
+      for password in ["12345", "password1", "mango-river-42"]:
+          try:
+              validate_password(password)
+              print(password, "is fine")
+          except ValidationError as error:
+              print(password, "->", " ".join(error.messages))
+      ```
+
+      Django's own forms use these checks. If you create accounts in your own code, call `validate_password` yourself.
+
+      ```warning
+      Never write a password into a log, an email or an error message. If somebody forgets it, they get a link to set a new one. A site that can
+      send you your old password stores it the wrong way.
+      ```
+
+      ```check
+      Q: You create a user with `User(username="ben", password="secret").save()`. Why can't Ben sign in?
+      - The name is too short
+      * The password was stored as plain text, not as a hash
+      - He has no email address
+      - Users need a group
+      > Django compares hashes, and "secret" isn't one. Use create_user or set_password.
+      ```
+    quiz:
+      - q: "What does Django store instead of the password?"
+        options: ["A hash", "An encrypted copy it can read", "The first letters", "Nothing"]
+        answer: 0
+        explain: "It can't be turned back into the password."
+      - q: "Which call creates a user who can sign in?"
+        options: ["`User.objects.create_user(\"asha\", password=\"…\")`", "`User.objects.create(username=\"asha\", password=\"…\")`", "`User(\"asha\", \"…\")`", "`authenticate(\"asha\", \"…\")`"]
+        answer: 0
+        explain: "Only `create_user` hashes the password."
+      - q: "What does `authenticate` return for a wrong password?"
+        options: ["None", "False and a message", "An exception", "The user, but inactive"]
+        answer: 0
+        explain: "Then you show \"name or password is wrong\"."
+      - q: "Why is hashing slow on purpose?"
+        options: ["Trying many passwords takes a thief too long", "To save power", "Python can't do it faster", "To impress users"]
+        answer: 0
+        explain: "One sign-in hardly notices it."
+      - q: "How do you change a password in code?"
+        options: ["`user.set_password(\"…\")`, then `user.save()`", "`user.password = \"…\"`", "`user.update(\"…\")`", "It isn't possible"]
+        answer: 0
+        explain: "Setting the field directly would store plain text."
+      - q: "You want to block an account and keep its data."
+        options: ["`is_active = False`", "`user.delete()`", "`is_staff = False`", "Change the username"]
+        answer: 0
+        explain: "Django then refuses the sign-in."
+      - q: "What should the page say after a failed sign-in?"
+        options: ["\"Name or password is wrong\"", "\"This name doesn't exist\"", "\"Wrong password for asha\"", "Nothing"]
+        answer: 0
+        explain: "The other messages tell strangers which accounts exist."
+      - q: "A site emails you your old password. That shows…"
+        options: ["It stores passwords in a readable form", "Good service", "It uses Django", "That hashing works"]
+        answer: 0
+        explain: "A hash can't be sent back."
+      - q: "What does `is_staff` allow?"
+        options: ["Entering the admin", "Everything", "Reading other people's email", "Changing the code"]
+        answer: 0
+        explain: "Permissions decide what's possible there."
+      - q: "Who checks new passwords against common ones?"
+        options: ["The password validators in the settings", "The browser", "The database", "The template"]
+        answer: 0
+        explain: "`CommonPasswordValidator` knows thousands of them."
+
+  - slug: login-and-logout
+    title: "Signing In and Out"
+    summary: "A cookie with a number, and views that already exist."
+    minutes: 12
+    content: |
+      # Signing In and Out
+
+      After a sign-in, Django stores a **session** in the database and gives the browser a cookie with its key. With every request, the middleware
+      looks the session up and sets `request.user`:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", ALLOWED_HOSTS=["*"], SECRET_KEY="demo",
+          INSTALLED_APPS=["django.contrib.auth", "django.contrib.contenttypes", "django.contrib.sessions", "shop"],
+          MIDDLEWARE=["django.contrib.sessions.middleware.SessionMiddleware",
+                      "django.contrib.auth.middleware.AuthenticationMiddleware"],
+          DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.core.management import call_command
+      from django.db import connection, models
+      call_command("migrate", verbosity=0)                       # the tables for users, groups and sessions
+      from django.contrib.auth import authenticate, login, logout
+      from django.contrib.auth.models import User
+      from django.http import HttpResponse
+      from django.urls import path
+
+      def hello(request):
+          if request.user.is_authenticated:
+              return HttpResponse(f"Hello {request.user.username}")
+          return HttpResponse("Hello stranger")
+
+      def sign_in(request):
+          user = authenticate(request, username=request.POST["name"], password=request.POST["password"])
+          if user is None:
+              return HttpResponse("name or password is wrong", status=400)
+          login(request, user)
+          return HttpResponse("welcome")
+
+      def sign_out(request):
+          logout(request)
+          return HttpResponse("bye")
+
+      urlpatterns = [path("", hello), path("in/", sign_in), path("out/", sign_out)]
+
+      User.objects.create_user("asha", password="mango-river-42")
+      from django.test import Client
+      browser = Client()
+      print(browser.get("/").content.decode())
+      print(browser.post("/in/", {"name": "asha", "password": "guess"}).content.decode())
+      print(browser.post("/in/", {"name": "asha", "password": "mango-river-42"}).content.decode())
+      print(browser.get("/").content.decode(), "| cookie:", browser.cookies["sessionid"].value[:6] + "…")
+      browser.post("/out/")
+      print(browser.get("/").content.decode())
+      ```
+
+      `request.user` always exists. For strangers it's an `AnonymousUser`, so ask `is_authenticated`, not `if request.user`.
+
+      ## You don't have to write this
+
+      Django has these views ready:
+
+      ```python
+      # config/urls.py
+      from django.contrib.auth import views as auth_views
+
+      path("login/", auth_views.LoginView.as_view(), name="login"),
+      path("logout/", auth_views.LogoutView.as_view(), name="logout"),
+
+      # config/settings.py
+      LOGIN_URL = "login"                    # where strangers are sent
+      LOGIN_REDIRECT_URL = "journal:list"    # after signing in
+      LOGOUT_REDIRECT_URL = "login"
+      ```
+
+      You only add the template `registration/login.html`, with the usual `{{ form.as_p }}`. Signing out must be a **POST**, so in the menu it's a
+      small form with a button, not a link.
+
+      ## Registration
+
+      There's a form for it, with the password checks included. The view is yours:
+
+      ```python
+      from django.contrib.auth.forms import UserCreationForm
+
+      def join(request):
+          form = UserCreationForm(request.POST or None)
+          if form.is_valid():
+              login(request, form.save())       # sign the new person in at once
+              return redirect("journal:list")
+          return render(request, "journal/join.html", {"form": form})
+      ```
+
+      ## In templates
+
+      ```html
+      {% if user.is_authenticated %}Hello {{ user.username }}{% else %}<a href="{% url 'login' %}">Sign in</a>{% endif %}
+      ```
+
+      ```check
+      Q: What does the browser keep after signing in?
+      - The password
+      - The user's row
+      * A cookie with a random session key
+      - Nothing
+      > The data stays on the server. The key only leads to it, which is why it must travel over HTTPS.
+      ```
+    quiz:
+      - q: "What does `login(request, user)` do?"
+        options: ["It starts a session for this user", "It checks the password", "It creates the account", "It shows a form"]
+        answer: 0
+        explain: "`authenticate` does the checking."
+      - q: "How do you test whether somebody is signed in?"
+        options: ["`request.user.is_authenticated`", "`if request.user:`", "`request.user is not None`", "`request.login`"]
+        answer: 0
+        explain: "`request.user` exists for strangers too."
+      - q: "What's `request.user` for a stranger?"
+        options: ["An AnonymousUser", "None", "An error", "The admin"]
+        answer: 0
+        explain: "It has `is_authenticated = False`."
+      - q: "Where's the session's data stored by default?"
+        options: ["In the database", "In the cookie", "In the template", "In the URL"]
+        answer: 0
+        explain: "The cookie has only the key."
+      - q: "What do you add for `LoginView`?"
+        options: ["A template `registration/login.html`", "A model", "A password table", "A new session class"]
+        answer: 0
+        explain: "The view itself is ready."
+      - q: "Why is signing out a POST?"
+        options: ["Otherwise any link or picture could sign you out", "It's faster", "Browsers have no GET", "To hide the address"]
+        answer: 0
+        explain: "It changes something, so it needs the token."
+      - q: "Which setting decides where strangers are sent?"
+        options: ["`LOGIN_URL`", "`ROOT_URLCONF`", "`STATIC_URL`", "`LOGIN_REDIRECT_URL`"]
+        answer: 0
+        explain: "`LOGIN_REDIRECT_URL` is for the time after signing in."
+      - q: "Which form creates an account with a checked password?"
+        options: ["`UserCreationForm`", "`AuthenticationForm`", "`ContactForm`", "`PasswordForm`"]
+        answer: 0
+        explain: "`AuthenticationForm` is the one for signing in."
+      - q: "Somebody steals the session cookie. They can…"
+        options: ["Act as that user until the session ends", "Read the password", "Do nothing", "Change the settings"]
+        answer: 0
+        explain: "So use HTTPS and secure cookies."
+      - q: "In which order do you call the two functions?"
+        options: ["`authenticate`, then `login`", "`login`, then `authenticate`", "Only `login`", "Only `authenticate`"]
+        answer: 0
+        explain: "Check first, then start the session."
+
+  - slug: who-may-see-what
+    title: "Who May See What"
+    summary: "The most common security hole on the web is a number in an address."
+    minutes: 12
+    content: |
+      # Who May See What
+
+      Send strangers to the sign-in page with a decorator:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", ALLOWED_HOSTS=["*"], SECRET_KEY="demo",
+          INSTALLED_APPS=["django.contrib.auth", "django.contrib.contenttypes", "django.contrib.sessions", "shop"],
+          MIDDLEWARE=["django.contrib.sessions.middleware.SessionMiddleware",
+                      "django.contrib.auth.middleware.AuthenticationMiddleware"],
+          DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.core.management import call_command
+      from django.db import connection, models
+      call_command("migrate", verbosity=0)                       # the tables for users, groups and sessions
+      from django.contrib.auth.decorators import login_required
+      from django.contrib.auth.models import User
+      from django.http import HttpResponse
+      from django.shortcuts import get_object_or_404
+      from django.urls import path
+
+      settings.LOGIN_URL = "/login/"
+
+      class Entry(models.Model):
+          owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name="entries")
+          text = models.CharField(max_length=100)
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Entry)
+
+      @login_required
+      def careless(request, pk):
+          return HttpResponse(get_object_or_404(Entry, pk=pk).text)
+
+      @login_required
+      def careful(request, pk):
+          return HttpResponse(get_object_or_404(request.user.entries, pk=pk).text)
+
+      urlpatterns = [path("careless/<int:pk>/", careless), path("careful/<int:pk>/", careful)]
+
+      asha, ben = User.objects.create_user("asha"), User.objects.create_user("ben")
+      Entry.objects.create(owner=asha, text="Asha's secret")
+
+      import logging
+      from django.test import Client
+      logging.disable(logging.CRITICAL)
+      browser = Client()
+      print("stranger:", browser.get("/careful/1/").url)
+      browser.force_login(ben)
+      print("Ben, careless view:", browser.get("/careless/1/").content.decode())
+      print("Ben, careful view: ", browser.get("/careful/1/").status_code)
+      browser.force_login(asha)
+      print("Asha, careful view:", browser.get("/careful/1/").content.decode())
+      ```
+
+      Ben is signed in, so the careless view shows him **Asha's** entry. He only had to change the number in the address. This is called an *insecure
+      direct object reference*, and it happens to big companies too.
+
+      The cure is short: never search in all entries. Search in the ones this user may see.
+
+      ```definition
+      **Authentication** answers *who are you?* **Authorization** answers *may you do this?* `login_required` only covers the first.
+      ```
+
+      ## 403 or 404?
+
+      - **404** says: there's nothing here for you. Ben doesn't even learn that entry 1 exists. For private data, that's the better answer.
+      - **403** says: it exists, but you may not. It fits when the thing is no secret.
+
+      ## Every way in needs the check
+
+      Hiding the "Delete" button from Ben isn't protection: he can send the request himself. The view that deletes needs the same filter, and so does the
+      one that changes, and the export, and the API.
+
+      ```python
+      @login_required
+      @require_POST
+      def delete(request, pk):
+          get_object_or_404(request.user.entries, pk=pk).delete()
+          return redirect("journal:list")
+      ```
+
+      When a rule is used in many places, write it once:
+
+      ```python
+      class EntryQuerySet(models.QuerySet):
+          def visible_to(self, user):
+              shared = Q(is_shared=True)
+              return self.filter(shared | Q(owner=user)) if user.is_authenticated else self.filter(shared)
+
+      class Entry(models.Model):
+          objects = EntryQuerySet.as_manager()
+
+      Entry.objects.visible_to(request.user)
+      ```
+
+      ```spot-bug
+      @login_required
+      def edit(request, pk):
+          entry = get_object_or_404(Entry, pk=pk)
+          form = EntryForm(request.POST or None, instance=entry)
+          if form.is_valid():
+              form.save()
+              return redirect("journal:list")
+          return render(request, "journal/form.html", {"form": form})
+      --- bug 3
+      --- explain
+      It takes any entry, whoever it belongs to. It should be `get_object_or_404(request.user.entries, pk=pk)`.
+      ```
+
+      ```check
+      Q: The "Edit" link is only shown to the owner. The view uses `login_required` and `Entry.objects.get(pk=pk)`. Is that safe?
+      - Yes, others don't see the link
+      * No, any signed-in person can open the address directly
+      - Yes, because of the CSRF token
+      - Only with DEBUG off
+      > A hidden link is no lock. The view must check the owner.
+      ```
+    quiz:
+      - q: "What does `@login_required` check?"
+        options: ["Only that somebody is signed in", "That the entry belongs to them", "That they're an admin", "Their password, every time"]
+        answer: 0
+        explain: "Whose data it is, you must check yourself."
+      - q: "How do you load an entry safely?"
+        options: ["`get_object_or_404(request.user.entries, pk=pk)`", "`get_object_or_404(Entry, pk=pk)`", "`Entry.objects.get(pk=pk)`", "`Entry.objects.first()`"]
+        answer: 0
+        explain: "It searches only in this user's entries."
+      - q: "Ben asks for Asha's private entry. Which answer reveals the least?"
+        options: ["404", "403", "200 with \"not yours\"", "500"]
+        answer: 0
+        explain: "He doesn't learn that it exists."
+      - q: "\"May you do this?\" is a question of…"
+        options: ["Authorization", "Authentication", "Hashing", "Migration"]
+        answer: 0
+        explain: "Authentication asks who you are."
+      - q: "The delete button is hidden from others. Is that enough?"
+        options: ["No, the view must check too", "Yes", "Yes, if the button is grey", "Only on phones"]
+        answer: 0
+        explain: "Requests can be sent without your page."
+      - q: "What does `@login_required` do with a stranger?"
+        options: ["It sends them to the sign-in page", "It shows a 500", "It creates an account", "It shows the page without data"]
+        answer: 0
+        explain: "With `?next=` so they come back afterwards."
+      - q: "Changing `/invoices/17/` to `/invoices/18/` shows someone else's invoice. The mistake is…"
+        options: ["The view doesn't check the owner", "The number is too short", "There's no CSS", "The session is too long"]
+        answer: 0
+        explain: "Random ids make guessing harder, but don't replace the check."
+      - q: "A rule such as \"own or shared\" is needed in five views. You…"
+        options: ["Write it once, as a queryset method", "Copy it five times", "Put it into the template", "Leave it out in the export"]
+        answer: 0
+        explain: "One place to get right, and one place to test."
+      - q: "Which views need the owner check?"
+        options: ["All that show or change the data", "Only the detail page", "Only those with forms", "Only the admin"]
+        answer: 0
+        explain: "Exports and APIs are often forgotten."
+      - q: "When does 403 fit well?"
+        options: ["When it's no secret that the thing exists", "Always", "When the address is wrong", "After a successful sign-in"]
+        answer: 0
+        explain: "For example: \"Only editors may publish\"."
+
+  - slug: groups-and-custom-users
+    title: "Groups, Permissions and Your Own User"
+    summary: "Roles for teams, and a decision to make on day one."
+    minutes: 11
+    content: |
+      # Groups, Permissions and Your Own User
+
+      For every model, Django creates four permissions: add, change, delete and view. You can add your own, and hand them to people through a
+      **group**:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", ALLOWED_HOSTS=["*"], SECRET_KEY="demo",
+          INSTALLED_APPS=["django.contrib.auth", "django.contrib.contenttypes", "django.contrib.sessions", "shop"],
+          MIDDLEWARE=["django.contrib.sessions.middleware.SessionMiddleware",
+                      "django.contrib.auth.middleware.AuthenticationMiddleware"],
+          DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.core.management import call_command
+      from django.db import connection, models
+      call_command("migrate", verbosity=0)                       # the tables for users, groups and sessions
+      from django.contrib.auth.management import create_permissions
+      from django.contrib.auth.models import Group, Permission, User
+
+      class Article(models.Model):
+          title = models.CharField(max_length=80)
+          class Meta:
+              permissions = [("publish_article", "Can publish an article")]
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Article)
+      shop = django.apps.apps.get_app_config("shop")
+      shop.models_module = sys.modules["shop"]                   # only needed because all code is in one file
+      create_permissions(shop, verbosity=0)                      # migrate does this for you
+
+      print(list(Permission.objects.filter(content_type__app_label="shop").values_list("codename", flat=True)))
+
+      editors = Group.objects.create(name="Editors")
+      editors.permissions.add(Permission.objects.get(codename="publish_article"))
+
+      asha = User.objects.create_user("asha")
+      print("before:", asha.has_perm("shop.publish_article"))
+      asha.groups.add(editors)
+      asha = User.objects.get(pk=asha.pk)
+      print("after: ", asha.has_perm("shop.publish_article"), "| may delete:", asha.has_perm("shop.delete_article"))
+      print("superuser:", User.objects.create_superuser("boss").has_perm("shop.anything_at_all"))
+      ```
+
+      The name is always `app.codename`. Permissions are remembered on the user object, so the example loads Asha again after the change.
+
+      Protect a view with it:
+
+      ```python
+      @login_required
+      @permission_required("shop.publish_article", raise_exception=True)      # 403 instead of the sign-in page
+      def publish(request, pk): ...
+      ```
+
+      In templates: `{% if perms.shop.publish_article %}<button>Publish</button>{% endif %}`.
+
+      ```tip
+      Ask for the **permission**, not for the group: `has_perm("shop.publish_article")`, not "is in Editors". Then you can change who may do it without
+      touching the code.
+      ```
+
+      ## Your own user model
+
+      Sooner or later you want people to sign in by email, or need a phone number on the account. Changing the user model of a running site is hard work,
+      because so many tables point to it. So Django's documentation recommends your own model from the start, even if it's empty:
+
+      ```python
+      # accounts/models.py
+      from django.contrib.auth.models import AbstractUser
+
+      class User(AbstractUser):
+          pass                                  # add fields here, today or in two years
+
+      # config/settings.py, before the first migrate
+      AUTH_USER_MODEL = "accounts.User"
+      ```
+
+      After that, never import `django.contrib.auth.models.User`. Write this instead:
+
+      | Where | How |
+      |---|---|
+      | in a ForeignKey | `settings.AUTH_USER_MODEL` |
+      | everywhere else | `get_user_model()` |
+
+      Your code then works with any user model.
+
+      For extra data that has little to do with signing in, such as a biography, a `Profile` with a `OneToOneField` to the user is simpler.
+
+      ```fill-blank
+      class Entry(models.Model):
+          owner = models.ForeignKey(settings.___, on_delete=models.CASCADE)
+      --- answers
+      AUTH_USER_MODEL
+      --- explain
+      The setting names the user model of this project, so the entry works with Django's user and with your own.
+      ```
+
+      ```check
+      Q: When is the best time to switch to your own user model?
+      * Before the first migrate of a new project
+      - When the site has its first 1,000 users
+      - After a year
+      - Never
+      > Later, every table that points to users has to be moved over.
+      ```
+    quiz:
+      - q: "Which permissions does every model get?"
+        options: ["add, change, delete, view", "read, write", "admin, user", "None"]
+        answer: 0
+        explain: "You can add your own in `Meta.permissions`."
+      - q: "What's a group good for?"
+        options: ["Giving the same permissions to several people", "Sending emails", "Sorting users by age", "Replacing passwords"]
+        answer: 0
+        explain: "Change the group, and everybody in it follows."
+      - q: "What's the right name in `has_perm`?"
+        options: ["`\"shop.publish_article\"`", "`\"publish_article\"`", "`\"Article.publish\"`", "`\"Editors\"`"]
+        answer: 0
+        explain: "App label, a dot, and the codename."
+      - q: "A superuser and `has_perm`:"
+        options: ["It's always True", "It's always False", "It depends on the group", "It raises an error"]
+        answer: 0
+        explain: "As long as the account is active."
+      - q: "Why check the permission and not the group?"
+        options: ["You can change who may do it without changing code", "Groups can't be read", "It's shorter", "Permissions are faster"]
+        answer: 0
+        explain: "Several groups may get the same permission."
+      - q: "What does `raise_exception=True` in `permission_required` change?"
+        options: ["403 in place of the sign-in page", "The site stops", "An email is sent", "The user is deleted"]
+        answer: 0
+        explain: "For somebody who's signed in already, signing in again won't help."
+      - q: "How should a ForeignKey point to the user?"
+        options: ["`settings.AUTH_USER_MODEL`", "`\"User\"`", "`django.contrib.auth.models.User`", "`request.user`"]
+        answer: 0
+        explain: "It works with any user model."
+      - q: "What does `get_user_model()` return?"
+        options: ["The project's user class", "The current user", "All users", "A form"]
+        answer: 0
+        explain: "Use it in views, forms and tests."
+      - q: "Your own user model that still has all the usual fields inherits from…"
+        options: ["`AbstractUser`", "`models.Model`", "`User`", "`Group`"]
+        answer: 0
+        explain: "Then you add what you need."
+      - q: "A biography and a picture for each user fit best…"
+        options: ["In a Profile with a OneToOneField", "In the session", "In a group", "In the settings"]
+        answer: 0
+        explain: "It has nothing to do with signing in."
+
+  - slug: email-and-password-reset
+    title: "Email and Forgotten Passwords"
+    summary: "Send mail without surprises, and let people back in without ever seeing their password."
+    minutes: 12
+    content: |
+      # Email and Forgotten Passwords
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", ALLOWED_HOSTS=["*"], SECRET_KEY="demo",
+          INSTALLED_APPS=["django.contrib.auth", "django.contrib.contenttypes", "django.contrib.sessions", "shop"],
+          MIDDLEWARE=["django.contrib.sessions.middleware.SessionMiddleware",
+                      "django.contrib.auth.middleware.AuthenticationMiddleware"],
+          DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.core.management import call_command
+      from django.db import connection, models
+      call_command("migrate", verbosity=0)                       # the tables for users, groups and sessions
+      from django.core import mail
+      from django.core.mail import EmailMultiAlternatives, send_mail
+      from django.test.utils import setup_test_environment
+
+      setup_test_environment()                          # like a test run: letters land in mail.outbox, not on the internet
+
+      send_mail("Your booking", "The Blue Room is yours on Friday.", "library@example.com", ["asha@example.com"])
+
+      letter = EmailMultiAlternatives("Newsletter", "New rooms are open.", "library@example.com",
+                                      bcc=["asha@example.com", "ben@example.com"])
+      letter.attach_alternative("<p>New rooms are <b>open</b>.</p>", "text/html")
+      letter.attach("plan.txt", "Room 1: ground floor", "text/plain")
+      letter.send()
+
+      for m in mail.outbox:
+          print(m.subject, "| to:", m.to, "| bcc:", m.bcc, "| files:", [a[0] for a in m.attachments])
+      ```
+
+      Use `bcc` for a letter to many. With all addresses in `to`, everybody sees everybody else's.
+
+      While you develop, letters shouldn't really go out. Django has a **backend** for each situation:
+
+      | Backend | Letters go to… |
+      |---|---|
+      | `console` | the terminal of `runserver` |
+      | `filebased` | a folder |
+      | `locmem` | `mail.outbox`. Tests use it by themselves |
+      | `smtp` | a real mail server, with address and password from the environment |
+
+      ```warning
+      A mail server may take seconds, or not answer at all. Send letters after the commit and in the background (module 7), and set a timeout.
+      ```
+
+      If a subject contains text from a visitor, a line break in it could smuggle in more receivers. Django notices that and raises `BadHeaderError`.
+
+      ## I forgot my password
+
+      You can't send people their password, because you don't have it: only its hash is stored. So the site sends a **link with a token** that allows one
+      change:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", ALLOWED_HOSTS=["*"], SECRET_KEY="demo",
+          INSTALLED_APPS=["django.contrib.auth", "django.contrib.contenttypes", "django.contrib.sessions", "shop"],
+          MIDDLEWARE=["django.contrib.sessions.middleware.SessionMiddleware",
+                      "django.contrib.auth.middleware.AuthenticationMiddleware"],
+          DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.core.management import call_command
+      from django.db import connection, models
+      call_command("migrate", verbosity=0)                       # the tables for users, groups and sessions
+      from django.contrib.auth.models import User
+      from django.contrib.auth.tokens import default_token_generator as tokens
+      from django.utils.encoding import force_str
+      from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
+
+      asha = User.objects.create_user("asha", "asha@example.com", "old-secret-1")
+      ben = User.objects.create_user("ben", "ben@example.com", "old-secret-2")
+
+      uid, token = urlsafe_base64_encode(str(asha.pk).encode()), tokens.make_token(asha)
+      print("link: /reset/<uid>/<token>/ with uid", uid)
+
+      user = User.objects.get(pk=force_str(urlsafe_base64_decode(uid)))
+      print("Asha's token for Asha:", tokens.check_token(user, token))
+      print("Asha's token for Ben: ", tokens.check_token(ben, token))
+      user.set_password("new-secret-3")
+      user.save()
+      print("used a second time:   ", tokens.check_token(user, token))
+      ```
+
+      The token isn't stored anywhere. It's calculated from the user's id, password hash, last sign-in and email, and signed with `SECRET_KEY`. As
+      soon as the password changes, the old token no longer fits. After `PASSWORD_RESET_TIMEOUT` (three days) it expires too.
+
+      ## You don't have to build it
+
+      `path("accounts/", include("django.contrib.auth.urls"))` brings all the pages. You only write the templates in `registration/`:
+
+      | Page | Template |
+      |---|---|
+      | `password_reset/` | `password_reset_form.html`, asks for the address |
+      | `password_reset/done/` | `password_reset_done.html`, "Look into your mailbox" |
+      | `reset/<uid>/<token>/` | `password_reset_confirm.html`, the new password |
+      | `reset/done/` | `password_reset_complete.html` |
+      | `password_change/` | for people who are signed in |
+
+      The page says "Look into your mailbox" for **every** address, even unknown ones. Otherwise anybody could find out who has an account. Your own sign-up page
+      should be just as discreet.
+
+      ```tip
+      The same kind of token also confirms an email address after registration: create the user with `is_active=False`, send a link, and switch the account on
+      when it's opened.
+      ```
+
+      If you want sign-in with Google, a second factor or email confirmation ready-made, look at the package `django-allauth`.
+
+      ```check
+      Q: Somebody enters an unknown address on "Forgot password". What should the page say?
+      - "This address doesn't exist"
+      - "Please register"
+      * The same as for a known one
+      - Nothing
+      > A different answer would tell strangers who has an account.
+      ```
+    quiz:
+      - q: "Where do letters go during a test run?"
+        options: ["Into `mail.outbox`", "To the real receivers", "To the admin", "Nowhere, they're lost"]
+        answer: 0
+        explain: "So you can check them."
+      - q: "You write to 200 members. Where do the addresses go?"
+        options: ["Into `bcc`", "Into `to`", "Into the subject", "Into the text"]
+        answer: 0
+        explain: "With `to`, everybody sees all addresses."
+      - q: "Which backend is handy while you develop?"
+        options: ["`console`", "`smtp`", "`redis`", "`admin`"]
+        answer: 0
+        explain: "The letters appear in the terminal."
+      - q: "Why can't a site send you your old password?"
+        options: ["It only has the hash", "It's too long", "Email can't carry it", "It's in another database"]
+        answer: 0
+        explain: "And a site that can send it stores it badly."
+      - q: "What's in the link for a password reset?"
+        options: ["The user's id and a signed token", "The new password", "The old password", "The session"]
+        answer: 0
+        explain: "The token proves that the site made the link."
+      - q: "Why does a used reset link no longer work?"
+        options: ["The token depends on the password hash, which has changed", "Django deletes the user", "The email is deleted", "It's in a list of used links"]
+        answer: 0
+        explain: "Nothing has to be stored for that."
+      - q: "The page answers the same for unknown addresses. Why?"
+        options: ["So nobody finds out who has an account", "To save time", "It's a bug", "Because the database is slow"]
+        answer: 0
+        explain: "That's called user enumeration."
+      - q: "How do you get all the pages for passwords quickly?"
+        options: ["`include(\"django.contrib.auth.urls\")`", "`include(\"admin.urls\")`", "`startapp passwords`", "By copying them from the admin"]
+        answer: 0
+        explain: "You write the templates in `registration/`."
+      - q: "A letter in HTML should also have…"
+        options: ["a plain text version", "a password", "two subjects", "a CSRF token"]
+        answer: 0
+        explain: "`EmailMultiAlternatives` sends both."
+      - q: "When is the best time to send a letter about a new order?"
+        options: ["After the commit, in the background", "Before saving", "In the middle of the transaction", "In the template"]
+        answer: 0
+        explain: "If the transaction fails, no letter should be out."
+
+  - slug: sessions-and-middleware
+    title: "Sessions and Your Own Middleware"
+    summary: "Remember a visitor between two clicks, and do something for every request."
+    minutes: 12
+    content: |
+      # Sessions and Your Own Middleware
+
+      HTTP forgets everything after each answer. A **cookie** is a short note that the browser stores and brings along each time. A **session** goes further: the
+      browser keeps only a random key, and the data stays on your server:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", ALLOWED_HOSTS=["*"], SECRET_KEY="demo",
+          INSTALLED_APPS=["django.contrib.auth", "django.contrib.contenttypes", "django.contrib.sessions", "shop"],
+          MIDDLEWARE=["django.contrib.sessions.middleware.SessionMiddleware",
+                      "django.contrib.auth.middleware.AuthenticationMiddleware"],
+          DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.core.management import call_command
+      from django.db import connection, models
+      call_command("migrate", verbosity=0)                       # the tables for users, groups and sessions
+      from django.http import HttpResponse
+      from django.test import Client
+      from django.urls import path
+
+      def add(request, item):
+          basket = request.session.setdefault("basket", [])
+          basket.append(item)
+          request.session.modified = True                  # the list changed inside, so Django can't see it
+          return HttpResponse(", ".join(basket))
+
+      def theme(request, name):
+          answer = HttpResponse(f"theme: {name}")
+          answer.set_cookie("theme", name, max_age=60 * 60 * 24 * 365, httponly=True, samesite="Lax")
+          return answer
+
+      def home(request):
+          return HttpResponse(f"{len(request.session.get('basket', []))} things, theme {request.COOKIES.get('theme', 'light')}")
+
+      urlpatterns = [path("add/<str:item>/", add), path("theme/<str:name>/", theme), path("", home)]
+
+      asha, ben = Client(), Client()
+      asha.get("/add/tea/"); print(asha.get("/add/rice/").content.decode())
+      asha.get("/theme/dark/")
+      print("Asha:", asha.get("/").content.decode())
+      print("Ben: ", ben.get("/").content.decode())
+      print("Asha's cookies:", sorted(asha.cookies))
+      ```
+
+      | | Cookie | Session |
+      |---|---|---|
+      | Where is the data? | in the browser | on the server |
+      | Can the visitor change it? | yes | no |
+      | Good for | theme, language | basket, sign-in, steps of a long form |
+
+      ```warning
+      Never trust a plain cookie: `is_admin=1` is typed in a second. `response.set_signed_cookie()` at least notices changes, but the visitor can still read it.
+      ```
+
+      The line `request.session.modified = True` is needed when you change something **inside** a list or dictionary. Assigning, as in
+      `request.session["x"] = 1`, is noticed by itself. Old sessions are removed by `python manage.py clearsessions`; run it each night.
+
+      After signing in, Django gives the session a new key and keeps the basket. After signing out, everything is gone.
+
+      ## Middleware: around every request
+
+      A middleware wraps all your views, like the layers of an onion. It sees the request on the way in and the answer on the way out:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"])
+      django.setup()
+      import time
+      from django.http import HttpResponse
+      from django.test import Client
+      from django.urls import path
+
+      def timer(get_response):
+          def middleware(request):
+              start = time.perf_counter()
+              response = get_response(request)                    # the next layer, and finally the view
+              response["X-Took-Ms"] = f"{(time.perf_counter() - start) * 1000:.0f}"
+              print("  timer:", request.path, response.status_code)
+              return response
+          return middleware
+
+      def closed_at_night(get_response):
+          def middleware(request):
+              if request.headers.get("X-Hour") == "3":            # a stand-in for the clock
+                  return HttpResponse("We're asleep.", status=503)     # the view is never called
+              return get_response(request)
+          return middleware
+
+      def home(request):
+          print("  view")
+          return HttpResponse("Welcome!")
+
+      urlpatterns = [path("", home)]
+      settings.MIDDLEWARE = ["shop.timer", "shop.closed_at_night"]
+
+      browser = Client()
+      print(browser.get("/").content.decode())
+      print(browser.get("/", headers={"X-Hour": "3"}).content.decode())
+      ```
+
+      At night the view wasn't called, but `timer` still ran, because it's further out.
+
+      The **order** in `MIDDLEWARE` matters: from top to bottom on the way in, from bottom to top on the way out. `AuthenticationMiddleware` needs the session,
+      so it stands below `SessionMiddleware`. If your middleware uses `request.user`, it must stand below both.
+
+      ```tip
+      Middleware runs for every request, also for the smallest one. Keep it fast, without queries if possible. If something concerns only three views, a
+      decorator is the better place.
+      ```
+
+      ```spot-bug
+      def visit(request):
+          seen = request.session.setdefault("seen", [])
+          seen.append(request.path)
+          return HttpResponse(len(seen))
+      --- bug 3
+      --- explain
+      `append` changes the list inside the session, and Django doesn't notice that on later visits. Add `request.session.modified = True`.
+      ```
+
+      ```check
+      Q: Your middleware reads `request.user` and fails with "no attribute user". Why?
+      - The visitor isn't signed in
+      * It stands above AuthenticationMiddleware
+      - The view is missing
+      - Sessions are full
+      > The user is only added by that layer. A stranger would be `AnonymousUser`.
+      ```
+    quiz:
+      - q: "Where is the data of a session?"
+        options: ["On the server", "In the browser", "In the address", "In the template"]
+        answer: 0
+        explain: "The browser only has a random key."
+      - q: "What does the browser store for a session?"
+        options: ["A cookie with a random key", "The basket", "The password", "Nothing"]
+        answer: 0
+        explain: "Whoever has the key has the session, so use HTTPS."
+      - q: "Which data is fine in a plain cookie?"
+        options: ["The chosen theme", "The user's role", "The price", "The password"]
+        answer: 0
+        explain: "Visitors can read and change cookies."
+      - q: "When do you set `request.session.modified = True`?"
+        options: ["After changing something inside a list or dictionary", "After each request", "Before signing in", "Never"]
+        answer: 0
+        explain: "Django only notices assignments by itself."
+      - q: "What does `clearsessions` do?"
+        options: ["It removes expired sessions", "It signs everybody out", "It deletes cookies in browsers", "It empties the cache"]
+        answer: 0
+        explain: "Run it regularly."
+      - q: "What does a middleware do?"
+        options: ["It wraps every request and answer", "It connects two databases", "It draws the page", "It creates tables"]
+        answer: 0
+        explain: "For example sessions, users and CSRF protection."
+      - q: "What does `get_response(request)` call?"
+        options: ["The next layer, and finally the view", "The browser", "The first middleware", "The database"]
+        answer: 0
+        explain: "Before it you see the request, after it the answer."
+      - q: "A middleware returns an answer without calling `get_response`. What happens?"
+        options: ["The view isn't called", "An error appears", "The view is called twice", "The page is empty"]
+        answer: 0
+        explain: "That's how maintenance pages work."
+      - q: "In which order do requests pass through `MIDDLEWARE`?"
+        options: ["From top to bottom, and the answers from bottom to top", "By the alphabet", "In random order", "Only the first one runs"]
+        answer: 0
+        explain: "Like the layers of an onion."
+      - q: "A rule concerns three views of 80. What fits best?"
+        options: ["A decorator", "A middleware", "A context processor", "A signal"]
+        answer: 0
+        explain: "Middleware would run for all 80."
+
+project:
+  title: "Private Journal"
+  summary: "Build a journal where everybody sees only their own entries, can share some of them, and moderators can step in."
+  deliverable: "Submit the project from the editor, or upload the folder as a `.zip`. Your code goes into `journal/views.py`."
+  entrypoint: wsgi.py
+  pass_mark: 80
+  brief: |
+    ## 📓 The mission
+
+    People will write very personal things into this journal. The pages, the form and the model are ready. You write the views, and with them the part
+    that matters: **who may see and change what**.
+
+    ## The files
+
+    | File | What it's for |
+    |---|---|
+    | `journal/views.py` | **your code:** all eight views |
+    | `journal/models.py` | given: `Entry` with `owner`, `title`, `text`, `is_shared`, and the extra permission `hide_entry` |
+    | `journal/forms.py`, `urls.py`, `templates/` | given: `EntryForm`, the addresses, and `list.html`, `detail.html`, `form.html` |
+    | `journal/demo.py` | given: the accounts `asha` / `journal-1` and `ben` / `journal-2`, only for trying out |
+    | `config/` | given. Signing in and out already works with Django's own views |
+
+    ## What to write
+
+    | Address | View | Behaviour | Points |
+    |---|---|---|---|
+    | `/join/` | `join` | Registration with `UserCreationForm`. The new person is signed in at once and sent to `/`. Somebody who's signed in already is sent there straight away. | 15 |
+    | `/` | `entry_list` | The entries of the person who's signed in, and nobody else's. | 25 |
+    | `/shared/` | `shared` | All shared entries, for **everybody**, also without an account. | ↑ |
+    | `/entries/<id>/` | `detail` | For the owner, and for everybody if the entry is shared. Otherwise **404**. Strangers can read shared entries too. | ↑ |
+    | `/new/` | `create` | The form. The entry belongs to the person who's signed in, whatever else the request contains. Then to the entry's page. | 20 |
+    | `/entries/<id>/edit/` | `edit` | Only for the owner, otherwise **404**, even if the entry is shared. Then to the entry's page. | 25 |
+    | `/entries/<id>/delete/` | `delete` | Only for the owner, otherwise 404. Only POST, otherwise 405. Then to `/`. | ↑ |
+    | `/entries/<id>/hide/` | `hide` | For moderators: people with the permission `journal.hide_entry`. Sets `is_shared` to `False` and leads to `/shared/`. Only POST. Without the permission **403**. An entry that isn't shared → 404. | 15 |
+
+    Strangers who open `/`, `/new/` or a page to edit, delete or hide are sent to the sign-in page.
+
+    ## What the templates need
+
+    | Template | Context |
+    |---|---|
+    | `journal/list.html` | `entries`, `heading` |
+    | `journal/detail.html` | `entry` |
+    | `journal/form.html` | `form`, `heading` |
+
+    ## Worked example
+
+    Asha has the private entry 1 and the shared entry 2:
+
+    ```text
+                /entries/1/   /entries/2/   /entries/2/edit/   POST /entries/2/hide/
+    Asha            200           200             200                  403
+    Ben             404           200             404                  403
+    stranger        404           200          to sign-in           to sign-in
+    moderator       404           200             404            302 to /shared/
+    ```
+
+    ## 🏁 Grading
+
+    Hidden tests visit every page as the owner, as somebody else, as a stranger and as a moderator. Pass mark **80**, scored out of 100. It's higher than usual, because a journal that leaks isn't finished.
+  starter: |
+    """Starts the site. The Run button and the grader import `app` from here. (given)"""
+    import os
+
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+
+    from django.core.management import call_command
+    from django.core.wsgi import get_wsgi_application
+
+    app = get_wsgi_application()
+    call_command("migrate", run_syncdb=True, verbosity=0)      # creates the tables of a new database
+
+    from journal.demo import add_demo_data
+
+    if "DB_NAME" not in os.environ:                            # not for the tests
+        add_demo_data()
+  starter_files:
+    manage.py: |
+      """Django's command line: python manage.py runserver, migrate, test, … (given)"""
+      import os
+      import sys
+
+      if __name__ == "__main__":
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+          from django.core.management import execute_from_command_line
+
+          execute_from_command_line(sys.argv)
+    config/settings.py: |
+      """The project's settings. (given)"""
+      import os
+      from pathlib import Path
+
+      BASE_DIR = Path(__file__).resolve().parent.parent
+      SECRET_KEY = "only-for-learning"
+      DEBUG = True
+      ALLOWED_HOSTS = ["localhost", "127.0.0.1"]
+
+      INSTALLED_APPS = [
+          "django.contrib.admin",
+          "django.contrib.auth",
+          "django.contrib.contenttypes",
+          "django.contrib.sessions",
+          "django.contrib.messages",
+          "django.contrib.staticfiles",
+          "journal",
+      ]
+      MIDDLEWARE = [
+          "django.contrib.sessions.middleware.SessionMiddleware",
+          "django.middleware.common.CommonMiddleware",
+          "django.middleware.csrf.CsrfViewMiddleware",
+          "django.contrib.auth.middleware.AuthenticationMiddleware",
+          "django.contrib.messages.middleware.MessageMiddleware",
+      ]
+      ROOT_URLCONF = "config.urls"
+      TEMPLATES = [
+          {
+              "BACKEND": "django.template.backends.django.DjangoTemplates",
+              "APP_DIRS": True,
+              "OPTIONS": {
+                  "context_processors": [
+                      "django.template.context_processors.request",
+                      "django.contrib.auth.context_processors.auth",
+                      "django.contrib.messages.context_processors.messages",
+                  ],
+              },
+          }
+      ]
+      DATABASES = {
+          "default": {
+              "ENGINE": "django.db.backends.sqlite3",
+              "NAME": os.environ.get("DB_NAME", BASE_DIR / "db.sqlite3"),
+          }
+      }
+      DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+      STATIC_URL = "static/"
+      TIME_ZONE = "Asia/Kolkata"
+      USE_TZ = True
+
+      LOGIN_URL = "login"
+      LOGIN_REDIRECT_URL = "journal:list"
+      LOGOUT_REDIRECT_URL = "login"
+    config/urls.py: |
+      """The project's URLs. (given)"""
+      from django.contrib import admin
+      from django.contrib.auth import views as auth_views
+      from django.urls import include, path
+
+      urlpatterns = [
+          path("admin/", admin.site.urls),
+          path("login/", auth_views.LoginView.as_view(), name="login"),
+          path("logout/", auth_views.LogoutView.as_view(), name="logout"),
+          path("", include("journal.urls")),
+      ]
+    journal/__init__.py: |
+      """The journal app."""
+    journal/models.py: |
+      """Journal entries. (given)"""
+      from django.conf import settings
+      from django.db import models
+
+
+      class Entry(models.Model):
+          owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="entries")
+          title = models.CharField(max_length=120)
+          text = models.TextField(blank=True)
+          is_shared = models.BooleanField("share with everybody", default=False)
+          created_at = models.DateTimeField(auto_now_add=True)
+
+          class Meta:
+              ordering = ["-created_at", "-pk"]
+              verbose_name_plural = "entries"
+              permissions = [("hide_entry", "Can hide a shared entry")]
+
+          def __str__(self):
+              return self.title
+    journal/forms.py: |
+      """The form for an entry. (given)"""
+      from django import forms
+
+      from .models import Entry
+
+
+      class EntryForm(forms.ModelForm):
+          class Meta:
+              model = Entry
+              fields = ["title", "text", "is_shared"]
+    journal/urls.py: |
+      """The journal app's URLs. (given)"""
+      from django.urls import path
+
+      from . import views
+
+      app_name = "journal"
+      urlpatterns = [
+          path("", views.entry_list, name="list"),
+          path("join/", views.join, name="join"),
+          path("shared/", views.shared, name="shared"),
+          path("new/", views.create, name="create"),
+          path("entries/<int:pk>/", views.detail, name="detail"),
+          path("entries/<int:pk>/edit/", views.edit, name="edit"),
+          path("entries/<int:pk>/delete/", views.delete, name="delete"),
+          path("entries/<int:pk>/hide/", views.hide, name="hide"),
+      ]
+    journal/demo.py: |
+      """Something to look at when you start the site. (given)"""
+      from django.contrib.auth.models import User
+
+      from .models import Entry
+
+
+      def add_demo_data():
+          if User.objects.exists():
+              return
+          asha = User.objects.create_user("asha", password="journal-1")      # only for this practice site
+          User.objects.create_user("ben", password="journal-2")
+          Entry.objects.create(owner=asha, title="First day", text="The new journal works.")
+          Entry.objects.create(owner=asha, title="A good soup", text="Lentils, cumin, lemon.", is_shared=True)
+    journal/views.py: |
+      """The journal's views. See the brief for who may do what."""
+      from django.http import HttpResponse
+      from django.shortcuts import get_object_or_404, redirect, render
+
+      from .forms import EntryForm
+      from .models import Entry
+
+
+      def join(request):
+          return HttpResponse("TODO")
+
+
+      def entry_list(request):
+          return HttpResponse("TODO")
+
+
+      def shared(request):
+          return HttpResponse("TODO")
+
+
+      def detail(request, pk):
+          return HttpResponse("TODO")
+
+
+      def create(request):
+          return HttpResponse("TODO")
+
+
+      def edit(request, pk):
+          return HttpResponse("TODO")
+
+
+      def delete(request, pk):
+          return HttpResponse("TODO")
+
+
+      def hide(request, pk):
+          return HttpResponse("TODO")
+    journal/templates/journal/base.html: |
+      <!doctype html>
+      <title>{{ heading|default:"Journal" }}</title>
+      <nav>
+        <a href="{% url 'journal:shared' %}">Shared</a>
+        {% if user.is_authenticated %}
+          <a href="{% url 'journal:list' %}">My journal</a> <a href="{% url 'journal:create' %}">New entry</a>
+          <span>Signed in as {{ user.username }}</span>
+          <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button>Sign out</button></form>
+        {% else %}
+          <a href="{% url 'login' %}">Sign in</a> <a href="{% url 'journal:join' %}">Join</a>
+        {% endif %}
+      </nav>
+      {% block content %}{% endblock %}
+    journal/templates/journal/list.html: |
+      {% extends "journal/base.html" %}
+      {% block content %}
+      <h1>{{ heading }}</h1>
+      <ul>
+        {% for entry in entries %}<li><a href="{% url 'journal:detail' entry.pk %}">{{ entry.title }}</a> by {{ entry.owner.username }}</li>
+        {% empty %}<li>Nothing here yet.</li>{% endfor %}
+      </ul>
+      {% endblock %}
+    journal/templates/journal/detail.html: |
+      {% extends "journal/base.html" %}
+      {% block content %}
+      <h1>{{ entry.title }}</h1>
+      <p>by {{ entry.owner.username }}, {{ entry.created_at|date:"j F Y" }}</p>
+      {{ entry.text|linebreaks }}
+      {% if entry.owner == user %}
+        <a href="{% url 'journal:edit' entry.pk %}">Change</a>
+        <form method="post" action="{% url 'journal:delete' entry.pk %}">{% csrf_token %}<button>Delete</button></form>
+      {% endif %}
+      {% if perms.journal.hide_entry and entry.is_shared %}
+        <form method="post" action="{% url 'journal:hide' entry.pk %}">{% csrf_token %}<button>Hide</button></form>
+      {% endif %}
+      {% endblock %}
+    journal/templates/journal/form.html: |
+      {% extends "journal/base.html" %}
+      {% block content %}
+      <h1>{{ heading }}</h1>
+      <form method="post">{% csrf_token %}{{ form.as_p }}<button>Save</button></form>
+      {% endblock %}
+    journal/templates/registration/login.html: |
+      {% extends "journal/base.html" %}
+      {% block content %}
+      <h1>Sign in</h1>
+      <form method="post">{% csrf_token %}{{ form.as_p }}<input type="hidden" name="next" value="{{ next }}"><button>Sign in</button></form>
+      {% endblock %}
+  criteria:
+    - id: join
+      title: "New people can join"
+      type: unit
+      isolation: in-process      # the test drives Django's own test client, inside the learner's process
+      category: Accounts
+      points: 15
+      tests: |
+        import os
+        os.environ["DB_NAME"] = ":memory:"
+        import pytest
+        import wsgi
+        from django.core.management import call_command
+        from django.test import Client
+        from django.test.utils import setup_test_environment
+        setup_test_environment()
+        @pytest.fixture(autouse=True)
+        def clean():
+            call_command("flush", interactive=False, verbosity=0)
+        from django.contrib.auth.models import User
+        def test_join():
+            c = Client()
+            html = c.get("/join/").content.decode()
+            assert 'name="username"' in html and "errorlist" not in html
+            r = c.post("/join/", {"username": "cem", "password1": "mango-river-42", "password2": "mango-river-42"})
+            assert r.status_code == 302 and r.url == "/", f"after joining, go to /, not {r.status_code} {getattr(r, 'url', '')}"
+            cem = User.objects.get(username="cem")
+            assert cem.check_password("mango-river-42"), "the password must be stored as a hash"
+            assert c.session.get("_auth_user_id") == str(cem.pk), "sign the new person in"
+            assert c.get("/join/").status_code == 302
+        def test_mistake():
+            r = Client().post("/join/", {"username": "cem", "password1": "mango-river-42", "password2": "other"})
+            assert r.status_code == 200 and "errorlist" in r.content.decode() and not User.objects.exists()
+    - id: reading
+      title: "Everybody reads only what they may"
+      type: unit
+      isolation: in-process      # the test drives Django's own test client, inside the learner's process
+      category: Reading
+      points: 25
+      tests: |
+        import os
+        os.environ["DB_NAME"] = ":memory:"
+        import pytest
+        import wsgi
+        from django.core.management import call_command
+        from django.test import Client
+        from django.test.utils import setup_test_environment
+        setup_test_environment()
+        @pytest.fixture(autouse=True)
+        def clean():
+            call_command("flush", interactive=False, verbosity=0)
+        from django.contrib.auth.models import Permission, User
+        from journal.models import Entry
+        @pytest.fixture
+        def world():
+            asha, ben = User.objects.create_user("asha"), User.objects.create_user("ben")
+            private = Entry.objects.create(owner=asha, title="Asha private")
+            open_ = Entry.objects.create(owner=asha, title="Asha shared", is_shared=True)
+            Entry.objects.create(owner=ben, title="Ben private")
+            clients = {"stranger": Client(), "asha": Client(), "ben": Client(), "mod": Client()}
+            clients["asha"].force_login(asha); clients["ben"].force_login(ben)
+            mod = User.objects.create_user("mod"); mod.user_permissions.add(Permission.objects.get(codename="hide_entry"))
+            clients["mod"].force_login(mod)
+            return clients, private, open_
+        def test_list(world):
+            c, _, _ = world
+            html = c["asha"].get("/").content.decode()
+            assert "Asha private" in html and "Asha shared" in html and "Ben private" not in html
+            html = c["ben"].get("/").content.decode()
+            assert "Ben private" in html and "Asha" not in html, "Ben's list shows entries of others"
+            r = c["stranger"].get("/")
+            assert r.status_code == 302 and r.url.startswith("/login/")
+        def test_shared(world):
+            c, _, _ = world
+            for who in ("stranger", "ben"):
+                r = c[who].get("/shared/")
+                html = r.content.decode()
+                assert r.status_code == 200 and "Asha shared" in html and "private" not in html
+        def test_detail(world):
+            c, private, open_ = world
+            got = {who: c[who].get(f"/entries/{private.pk}/").status_code for who in c}
+            assert got == {"stranger": 404, "asha": 200, "ben": 404, "mod": 404}, f"a private entry answered {got}"
+            got = {who: c[who].get(f"/entries/{open_.pk}/").status_code for who in c}
+            assert got == {"stranger": 200, "asha": 200, "ben": 200, "mod": 200}, f"a shared entry answered {got}"
+            assert "Asha private" in c["asha"].get(f"/entries/{private.pk}/").content.decode()
+            assert c["asha"].get("/entries/999/").status_code == 404
+    - id: create
+      title: "New entries belong to their writer"
+      type: unit
+      isolation: in-process      # the test drives Django's own test client, inside the learner's process
+      category: Writing
+      points: 20
+      tests: |
+        import os
+        os.environ["DB_NAME"] = ":memory:"
+        import pytest
+        import wsgi
+        from django.core.management import call_command
+        from django.test import Client
+        from django.test.utils import setup_test_environment
+        setup_test_environment()
+        @pytest.fixture(autouse=True)
+        def clean():
+            call_command("flush", interactive=False, verbosity=0)
+        from django.contrib.auth.models import User
+        from journal.models import Entry
+        def test_create():
+            asha, ben = User.objects.create_user("asha"), User.objects.create_user("ben")
+            c = Client(); c.force_login(asha)
+            assert 'name="title"' in c.get("/new/").content.decode()
+            r = c.post("/new/", {"title": "Hello", "text": "World", "is_shared": "on", "owner": ben.pk})
+            e = Entry.objects.get()
+            assert (e.owner, e.title, e.text, e.is_shared) == (asha, "Hello", "World", True)
+            assert r.status_code == 302 and r.url == f"/entries/{e.pk}/"
+            r = c.post("/new/", {"title": ""})
+            assert r.status_code == 200 and "errorlist" in r.content.decode() and Entry.objects.count() == 1
+        def test_stranger():
+            r = Client().post("/new/", {"title": "Hello"})
+            assert r.status_code == 302 and r.url.startswith("/login/") and not Entry.objects.exists()
+    - id: change
+      title: "Only the owner changes and deletes"
+      type: unit
+      isolation: in-process      # the test drives Django's own test client, inside the learner's process
+      category: Writing
+      points: 25
+      tests: |
+        import os
+        os.environ["DB_NAME"] = ":memory:"
+        import pytest
+        import wsgi
+        from django.core.management import call_command
+        from django.test import Client
+        from django.test.utils import setup_test_environment
+        setup_test_environment()
+        @pytest.fixture(autouse=True)
+        def clean():
+            call_command("flush", interactive=False, verbosity=0)
+        from django.contrib.auth.models import User
+        from journal.models import Entry
+        @pytest.fixture
+        def world():
+            asha, ben = User.objects.create_user("asha"), User.objects.create_user("ben")
+            a, b = Client(), Client()
+            a.force_login(asha); b.force_login(ben)
+            return a, b, Entry.objects.create(owner=asha, title="Old title", is_shared=True)
+        def test_edit(world):
+            a, b, e = world
+            url = f"/entries/{e.pk}/edit/"
+            assert 'value="Old title"' in a.get(url).content.decode(), "the form shows the entry"
+            assert b.get(url).status_code == 404 and b.post(url, {"title": "Hacked"}).status_code == 404, "others can't change a shared entry"
+            assert Client().get(url).url.startswith("/login/")
+            assert Entry.objects.get().title == "Old title"
+            r = a.post(url, {"title": "New title", "text": "x"})
+            assert r.status_code == 302 and r.url == f"/entries/{e.pk}/"
+            e = Entry.objects.get()
+            assert (e.title, e.is_shared, e.owner.username) == ("New title", False, "asha")
+        def test_delete(world):
+            a, b, e = world
+            url = f"/entries/{e.pk}/delete/"
+            assert b.post(url).status_code == 404, "others can't delete a shared entry"
+            assert Client().post(url).url.startswith("/login/")
+            assert a.get(url).status_code == 405, "deleting needs a POST"
+            assert Entry.objects.count() == 1
+            r = a.post(url)
+            assert r.status_code == 302 and r.url == "/" and not Entry.objects.exists()
+    - id: hide
+      title: "Moderators can hide shared entries"
+      type: unit
+      isolation: in-process      # the test drives Django's own test client, inside the learner's process
+      category: Permissions
+      points: 15
+      tests: |
+        import os
+        os.environ["DB_NAME"] = ":memory:"
+        import pytest
+        import wsgi
+        from django.core.management import call_command
+        from django.test import Client
+        from django.test.utils import setup_test_environment
+        setup_test_environment()
+        @pytest.fixture(autouse=True)
+        def clean():
+            call_command("flush", interactive=False, verbosity=0)
+        from django.contrib.auth.models import Group, Permission, User
+        from journal.models import Entry
+        def test_hide():
+            asha = User.objects.create_user("asha")
+            open_, private = Entry.objects.create(owner=asha, title="s", is_shared=True), Entry.objects.create(owner=asha, title="p")
+            group = Group.objects.create(name="Moderators"); group.permissions.add(Permission.objects.get(codename="hide_entry"))
+            mod = User.objects.create_user("mod"); mod.groups.add(group)
+            staff = User.objects.create_user("staff", is_staff=True)
+            url = f"/entries/{open_.pk}/hide/"
+            assert Client().post(url).url.startswith("/login/")
+            for user in (asha, staff):
+                c = Client(); c.force_login(user)
+                assert c.post(url).status_code == 403, f"{user} has no permission to hide entries"
+            assert Entry.objects.get(pk=open_.pk).is_shared
+            c = Client(); c.force_login(mod)
+            assert c.get(url).status_code == 405
+            assert c.post(f"/entries/{private.pk}/hide/").status_code == 404
+            r = c.post(url)
+            assert r.status_code == 302 and r.url == "/shared/"
+            e = Entry.objects.get(pk=open_.pk)
+            assert not e.is_shared and e.title == "s"

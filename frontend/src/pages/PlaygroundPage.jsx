@@ -128,6 +128,41 @@ def delete_note(note_id: int):
 def not_found(err):
     return {"error": err.description}, 404
 `],
+      ['Django app', `from django.conf import settings
+from django.core.wsgi import get_wsgi_application
+from django.http import HttpResponse, JsonResponse
+from django.urls import path
+
+# Press Run to start this one-file Django site as a live server, then Open app to use it in a new tab
+
+settings.configure(DEBUG=True, SECRET_KEY="only-for-learning", ROOT_URLCONF=__name__, ALLOWED_HOSTS=["*"])
+
+BOOKS = {1: "Dune", 2: "Emma"}
+
+
+def home(request):
+    return HttpResponse("<h1>Books</h1><p>Try <a href='books/'>/books/</a> or <a href='books/2/'>/books/2/</a></p>")
+
+
+def book_list(request):
+    q = request.GET.get("q", "").lower()            # /books/?q=du filters
+    return JsonResponse({"books": [title for title in BOOKS.values() if q in title.lower()]})
+
+
+def book_detail(request, pk):
+    if pk not in BOOKS:
+        return JsonResponse({"error": "no such book"}, status=404)
+    return JsonResponse({"id": pk, "title": BOOKS[pk]})
+
+
+urlpatterns = [
+    path("", home),
+    path("books/", book_list),
+    path("books/<int:pk>/", book_detail),
+]
+
+app = get_wsgi_application()
+`],
       ['Redis (Python)', `import fakeredis                                # Redis in memory — on a real server: redis.Redis(decode_responses=True)
 
 r = fakeredis.FakeRedis(decode_responses=True)

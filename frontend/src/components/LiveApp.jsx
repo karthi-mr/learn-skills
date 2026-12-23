@@ -6,8 +6,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { ExternalLink, Globe, Loader2, Play, RefreshCw, RotateCw, Square, X } from 'lucide-react'
 
-// code that builds a web app (FastAPI / Starlette / Flask)
-const WEB_APP = /\b(FastAPI|Starlette|Flask)\s*\(/
+// code that builds a web app (FastAPI / Starlette / Flask / Django)
+const WEB_APP = /\b(FastAPI|Starlette|Flask|get_wsgi_application)\s*\(/
 export const buildsWebApp = (sources) => sources.some((c) => WEB_APP.test(c || ''))
 export const fullUrl = (path) => new URL(path, window.location.origin).href
 // where an app opens: its Scalar API reference, else Swagger UI, else its home page

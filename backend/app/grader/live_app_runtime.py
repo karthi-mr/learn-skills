@@ -3,7 +3,7 @@
     python -I .live_app.py <marker> <module> <app attr> <url prefix>
 
 It imports the learner's module, finds the ASGI app (FastAPI / Starlette), runs its startup (lifespan) once, then
-answers one HTTP request per line on stdin with Starlette's TestClient (a WSGI app — Flask — with an httpx client
+answers one HTTP request per line on stdin with Starlette's TestClient (a WSGI app — Flask, Django — with an httpx client
 over WSGI) — no network socket, so the sandbox firewall
 stays as it is. Replies go to stdout after <marker>, as JSON. Variables (an in-memory "database") live as long as the
 process does, like a real server.
@@ -54,15 +54,19 @@ def find_app(module):
     if app is not None:
         return app
     for value in vars(module).values():           # `api = FastAPI()` / `application = Flask(__name__)` work too
-        if type(value).__name__ in ("FastAPI", "Starlette", "Flask"):
+        if type(value).__name__ in ("FastAPI", "Starlette", "Flask", "WSGIHandler"):
             return value
     raise AttributeError(f"No web app found — create one in {MODULE.replace('.', '/')}.py, e.g. `app = FastAPI()` "
-                         "or `app = Flask(__name__)`.")
+                         "`app = Flask(__name__)` or `app = get_wsgi_application()` (Django).")
+
+
+def is_django(app):
+    return type(app).__name__ == "WSGIHandler" and type(app).__module__.startswith("django.")
 
 
 def is_wsgi(app):
-    """A WSGI app (Flask): no ASGI TestClient, an httpx client over WSGI instead."""
-    return hasattr(app, "wsgi_app") and callable(app)
+    """A WSGI app (Flask, Django): no ASGI TestClient, an httpx client over WSGI instead."""
+    return is_django(app) or (hasattr(app, "wsgi_app") and callable(app))
 
 
 def wsgi_client(app):
@@ -74,6 +78,9 @@ def wsgi_client(app):
     if hasattr(app, "config") and app.config.get("PROPAGATE_EXCEPTIONS") is None:     # Flask's default is None
         app.config["PROPAGATE_EXCEPTIONS"] = True
     mount = PREFIX.rstrip("/")
+    django = is_django(app)
+    if django:
+        app = with_static_files(app)
 
     def mounted(environ, start_response):
         # requests arrive with the full URL (/api/preview/app/<token>/…): the prefix is the mount point, like a
@@ -81,10 +88,61 @@ def wsgi_client(app):
         path = environ.get("PATH_INFO", "")
         if path == mount or path.startswith(mount + "/"):
             environ["SCRIPT_NAME"], environ["PATH_INFO"] = mount, path[len(mount):] or "/"
+        if django:
+            # like `runserver` on localhost: the site's own host isn't in the learner's ALLOWED_HOSTS, and the tab's
+            # opaque origin ("Origin: null") would fail Django's CSRF origin check. The CSRF token is still checked.
+            environ["HTTP_HOST"] = "localhost"
+            environ.pop("HTTP_ORIGIN", None)
         return app(environ, start_response)
 
     transport = httpx.WSGITransport(app=mounted)
     return httpx.Client(transport=transport, base_url="http://testserver", follow_redirects=False)
+
+
+def with_static_files(app):
+    """Serve the apps' static files, as `runserver` does: when DEBUG is on and staticfiles is installed. Their address
+    must be under PREFIX in the pages. Django would add it to a relative STATIC_URL by itself, but it reads the
+    setting while the site is loading, before there's a request that brings the prefix."""
+    from django.conf import settings
+
+    static = settings.STATIC_URL
+    if not settings.DEBUG or not static or "://" in static or static.startswith("//") \
+            or "django.contrib.staticfiles" not in settings.INSTALLED_APPS:
+        return app
+    from django.contrib.staticfiles.handlers import StaticFilesHandler
+    from django.contrib.staticfiles.storage import staticfiles_storage
+
+    inside = "/" + static.lstrip("/")
+    settings.STATIC_URL = PREFIX.rstrip("/") + inside
+    staticfiles_storage._base_url = settings.STATIC_URL
+    staticfiles_storage.__dict__.pop("base_url", None)            # a cached property
+
+    class Handler(StaticFilesHandler):
+        def _should_handle(self, path):
+            return path.startswith(inside)                        # the path without the prefix (PATH_INFO)
+
+    return Handler(app)
+
+
+def django_routes():
+    """[{path, methods}] from the URLconf, with include()s joined; the admin's many pages count as one."""
+    from django.urls import URLResolver, get_resolver
+
+    out = []
+
+    def walk(patterns, prefix):
+        for p in patterns:
+            path = prefix + str(p.pattern).removeprefix("^").removesuffix("$").removesuffix("\\Z")
+            if isinstance(p, URLResolver):
+                if p.app_name == "admin":
+                    out.append({"path": path, "methods": ["GET"]})
+                else:
+                    walk(p.url_patterns, path)
+            else:
+                out.append({"path": path, "methods": ["GET"]})
+
+    walk(get_resolver().url_patterns, "/")
+    return out
 
 
 def error_page(title, detail):
@@ -163,7 +221,11 @@ def add_scalar():
 
 def list_routes():
     """[{path, methods}] — from the OpenAPI schema (it sees routes added with include_router at any depth), else
-    from app.routes (a Starlette app), or from app.url_map (Flask)."""
+    from app.routes (a Starlette app), from app.url_map (Flask), or from the URLconf (Django)."""
+    if is_django(app):
+        with contextlib.suppress(Exception):
+            return django_routes()
+        return []
     if is_wsgi(app):
         out = []
         with contextlib.suppress(Exception):

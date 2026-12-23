@@ -1,0 +1,1681 @@
+slug: models
+title: "Models & the Database"
+subtitle: "Python classes that become tables, and questions that become SQL"
+icon: server
+color: "#0c7a4d"
+description: >
+  You describe your data as Python classes, and Django creates the tables, writes the SQL and hands you objects.
+  This module covers changing tables safely with migrations, asking precise questions, connecting tables, and
+  noticing when a page asks the database a hundred times.
+outcomes:
+  - "Describe tables as models with fitting fields and rules"
+  - "Read, create, change and delete rows with the ORM"
+  - "Connect tables, and follow the connections in both directions"
+  - "Count and sum in the database, and avoid the N+1 problem"
+  - "Ask harder questions with subqueries and rankings, and change full tables safely"
+
+sections:
+  - slug: models-and-migrations
+    title: "Models and Migrations"
+    summary: "One class per table, one attribute per column."
+    minutes: 12
+    content: |
+      # Models and Migrations
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import connection, models
+
+      class Book(models.Model):
+          title = models.CharField(max_length=200)
+          year = models.IntegerField()
+          in_print = models.BooleanField(default=True)
+
+          def __str__(self):
+              return self.title
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Book)
+
+      book = Book(title="Dune", year=1965)
+      print("before saving:", book.pk)
+      book.save()
+      print("after saving: ", book.pk, "|", book, "|", book.in_print)
+      print("table:        ", Book._meta.db_table)
+      ```
+
+      You didn't write an `id`. Django adds one, and `pk` (*primary key*) is another name for it. `__str__` decides how a book looks when you print
+      it, and in the admin.
+
+      | Field | For |
+      |---|---|
+      | `CharField(max_length=…)`, `TextField()` | short text, long text |
+      | `IntegerField()`, `PositiveIntegerField()` | whole numbers |
+      | `DecimalField(max_digits=8, decimal_places=2)` | money |
+      | `BooleanField()`, `DateField()`, `DateTimeField()` | yes or no, dates, times |
+      | `EmailField()`, `URLField()`, `SlugField()` | text that forms will check |
+
+      ## Rules on fields
+
+      - `unique=True`: no two rows with the same value.
+      - `null=True`: the database may store "nothing". `blank=True`: forms may leave it empty. For text, use only `blank=True`, so there's one way to be
+        empty, not two.
+      - `default=…`: the value if you give none. For lists or the current time, pass the function without brackets: `default=timezone.now`.
+      - `choices=…`: a fixed list of allowed values.
+
+      ```warning
+      Use `DecimalField` for money, never `FloatField`. `0.1 + 0.2` as floats is `0.30000000000000004`.
+      ```
+
+      ## Migrations: changes with a history
+
+      You changed a model. Now the table has to follow, on your computer, your colleague's and the server:
+
+      ```bash
+      python manage.py makemigrations    # compares models with the last state, writes a file
+      python manage.py migrate           # runs the files that this database hasn't seen
+      ```
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import connection, models
+      from django.db import migrations
+      from django.db.migrations.writer import MigrationWriter
+
+      change = migrations.AddField("book", "pages", models.PositiveIntegerField(default=0))
+      migration = type("Migration", (migrations.Migration,), {"operations": [change], "dependencies": [("shop", "0001_initial")]})
+      print(MigrationWriter(migration("0002_book_pages", "shop"), include_header=False).as_string())
+      ```
+
+      That's what such a file looks like. It belongs in Git together with the code. Never change a migration that others have already run. Write a new
+      one.
+
+      ```tip
+      **In the examples and projects here**, the tables are made directly from your models, without migration files. In a real project, always use
+      `makemigrations` and `migrate`.
+      ```
+
+      ```check
+      Q: You add a required field to a table that already has 500 rows. What does `makemigrations` ask you?
+      - Nothing
+      * Which value the existing rows should get
+      - To delete the rows
+      - For the database password
+      > 500 rows need a value for the new column. Give a default, or allow null.
+      ```
+    quiz:
+      - q: "What does one model class stand for?"
+        options: ["One table", "One row", "One database", "One page"]
+        answer: 0
+        explain: "An object of the class stands for a row."
+      - q: "Which method decides how an object is shown as text?"
+        options: ["`__str__`", "`save`", "`print`", "`Meta`"]
+        answer: 0
+        explain: "The admin uses it as well."
+      - q: "Which field fits a price?"
+        options: ["DecimalField", "FloatField", "CharField", "BooleanField"]
+        answer: 0
+        explain: "Floats can't store 0.1 exactly."
+      - q: "What's `pk` before the first `save()`?"
+        options: ["None", "0", "1", "An error"]
+        answer: 0
+        explain: "The database gives the number when the row is stored."
+      - q: "`makemigrations` does what?"
+        options: ["It writes a file with the change", "It changes the database", "It deletes old tables", "It makes a backup"]
+        answer: 0
+        explain: "`migrate` then runs it."
+      - q: "What does `migrate` do?"
+        options: ["It runs the migrations this database hasn't seen", "It moves the site to another server", "It writes migration files", "It copies the data"]
+        answer: 0
+        explain: "Django remembers which ones have run."
+      - q: "A migration was already run by your colleagues, but it has a mistake. You…"
+        options: ["Write a new migration", "Edit the old file", "Delete the database", "Delete the old file"]
+        answer: 0
+        explain: "Their databases won't run the old one again."
+      - q: "What's the difference between `null` and `blank`?"
+        options: ["`null` is about the database, `blank` about forms", "None", "`blank` is for numbers", "`null` is faster"]
+        answer: 0
+        explain: "Text fields usually only need `blank=True`."
+      - q: "How do you set \"now\" as a default?"
+        options: ["`default=timezone.now`", "`default=timezone.now()`", "`default=\"now\"`", "`null=True`"]
+        answer: 0
+        explain: "With brackets, all rows would get the time the program started."
+      - q: "Do migration files belong in Git?"
+        options: ["Yes, with the code", "No, never", "Only the first one", "Only on the server"]
+        answer: 0
+        explain: "Otherwise others can't follow the change."
+
+  - slug: queries
+    title: "Asking the Database"
+    summary: "`Book.objects`, filters, and why nothing happens until you look."
+    minutes: 13
+    content: |
+      # Asking the Database
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import connection, models
+
+      class Book(models.Model):
+          title = models.CharField(max_length=200)
+          year = models.IntegerField()
+          def __str__(self): return self.title
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Book)
+
+      for title, year in [("Dune", 1965), ("Emma", 1815), ("Dubliners", 1914), ("Ulysses", 1922)]:
+          Book.objects.create(title=title, year=year)
+
+      print(Book.objects.filter(year__gte=1900).order_by("year"))
+      print(Book.objects.filter(title__startswith="Du").exclude(year=1914))
+      print(Book.objects.order_by("-year").first(), Book.objects.count())
+      print(Book.objects.values_list("title", flat=True)[:2])
+      print(Book.objects.filter(year__lt=1900).query)
+      ```
+
+      A comparison is written with two underscores after the field:
+
+      | Lookup | Means |
+      |---|---|
+      | `year=1965` | equal |
+      | `year__gte`, `__gt`, `__lte`, `__lt` | ≥, >, ≤, < |
+      | `title__icontains="du"` | contains, in any case |
+      | `title__startswith="Du"` | begins with |
+      | `id__in=[1, 2, 3]` | one of these |
+      | `sold_on__isnull=True` | empty |
+      | `sold_on__year=2026` | part of a date |
+
+      ## One object
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import connection, models
+
+      class Book(models.Model):
+          title = models.CharField(max_length=200)
+          year = models.IntegerField()
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Book)
+      Book.objects.create(title="Dune", year=1965)
+      Book.objects.create(title="Dune", year=2021)
+
+      for wanted in ({"year": 1965}, {"title": "Emma"}, {"title": "Dune"}):
+          try:
+              print(wanted, "->", Book.objects.get(**wanted).pk)
+          except (Book.DoesNotExist, Book.MultipleObjectsReturned) as error:
+              print(wanted, "->", type(error).__name__)
+
+      print(Book.objects.filter(title="Emma").first())
+      ```
+
+      `get` wants exactly one row. In views, `get_object_or_404(Book, pk=pk)` turns "none" into a proper 404 page.
+
+      ## Querysets are lazy
+
+      `filter()` only prepares a question. The database is asked when you loop, print, count or turn the result into a list:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import connection, models
+      from django.test.utils import CaptureQueriesContext
+
+      class Book(models.Model):
+          title = models.CharField(max_length=200)
+          year = models.IntegerField(default=2000)
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Book)
+
+      with CaptureQueriesContext(connection) as asked:
+          books = Book.objects.filter(title="Dune")
+          books = books.exclude(year=1900).order_by("title")
+          print("prepared:  ", len(asked), "queries")
+          list(books)
+          print("looped:    ", len(asked), "queries")
+          list(books)
+          print("once more: ", len(asked), "queries")
+      ```
+
+      So you can build a query step by step, for instance one filter per field of a search form. The second loop used the result that was already
+      there.
+
+      ## OR, and values from the same row
+
+      `filter(a, b)` means **and**. For **or** you need `Q`. `F` stands for a column:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import connection, models
+      from django.db.models import F, Q
+
+      class Item(models.Model):
+          name = models.CharField(max_length=50)
+          stock = models.IntegerField()
+          wanted = models.IntegerField()
+          def __str__(self): return f"{self.name}:{self.stock}"
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Item)
+      for row in [("pen", 5, 9), ("ink", 0, 2), ("pad", 8, 1)]:
+          Item.objects.create(name=row[0], stock=row[1], wanted=row[2])
+
+      print(Item.objects.filter(Q(name="pad") | Q(stock=0)))
+      print(Item.objects.filter(stock__lt=F("wanted")))
+      print(Item.objects.filter(name="pen").update(stock=F("stock") + 10), Item.objects.all())
+      ```
+
+      `update` changes rows straight in the database and tells you how many. With `F`, two visitors who buy at the same moment can't overwrite each
+      other's number, because the database does the sum.
+
+      ```warning
+      `update()` and `delete()` on a queryset affect **every** row it contains. Check the filter with `count()` first.
+      ```
+
+      ```predict-output
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import connection, models
+
+      class Book(models.Model):
+          title = models.CharField(max_length=200)
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Book)
+      for title in ["Emma", "Dune", "Dubliners"]:
+          Book.objects.create(title=title)
+
+      books = Book.objects.filter(title__icontains="D")
+      books.exclude(title="Dune")
+      print(books.count())
+      --- output
+      2
+      --- explain
+      `exclude` returns a **new** queryset and leaves `books` as it was. The result was thrown away. Write `books = books.exclude(…)`.
+      ```
+
+      ```check
+      Q: Which line asks the database?
+      - books = Book.objects.filter(year=1965)
+      - books = books.order_by("title")
+      * for book in books:
+      - books = books.exclude(title="")
+      > The first, second and fourth line only describe the question.
+      ```
+    quiz:
+      - q: "`Book.objects.filter(year__lt=1900)` finds books…"
+        options: ["From before 1900", "From 1900", "From after 1900", "With 1900 pages"]
+        answer: 0
+        explain: "`lt` means \"less than\"."
+      - q: "What does `get()` do if no row fits?"
+        options: ["It raises DoesNotExist", "It returns None", "It returns an empty list", "It creates the row"]
+        answer: 0
+        explain: "`filter(…).first()` returns None instead."
+      - q: "When is the database asked?"
+        options: ["When you use the result", "At `filter()`", "At `order_by()`", "When the program starts"]
+        answer: 0
+        explain: "Querysets are lazy."
+      - q: "How do you write \"title is Dune OR year is 1965\"?"
+        options: ["`filter(Q(title=\"Dune\") | Q(year=1965))`", "`filter(title=\"Dune\", year=1965)`", "`filter(title=\"Dune\" or year=1965)`", "`filter(\"Dune\" | 1965)`"]
+        answer: 0
+        explain: "With a comma it would be \"and\"."
+      - q: "`books.exclude(…)` without `books = `…"
+        options: ["Changes nothing", "Changes `books`", "Deletes rows", "Raises an error"]
+        answer: 0
+        explain: "Every step returns a new queryset."
+      - q: "Which lookup finds \"dune\" in \"The Dune Trilogy\"?"
+        options: ["`title__icontains=\"dune\"`", "`title=\"dune\"`", "`title__startswith=\"dune\"`", "`title__in=\"dune\"`"]
+        answer: 0
+        explain: "The `i` ignores upper and lower case."
+      - q: "Why `update(stock=F(\"stock\") - 1)`, and not read, subtract and save?"
+        options: ["Two visitors at once can't overwrite each other", "It's shorter", "It checks the stock for you", "`save` can't handle numbers"]
+        answer: 0
+        explain: "The database does the subtraction itself."
+      - q: "What does `Book.objects.filter(…).delete()` delete?"
+        options: ["All rows the filter finds", "Only the first one", "The table", "Nothing, without save()"]
+        answer: 0
+        explain: "There's no undo."
+      - q: "`order_by(\"-year\")` sorts…"
+        options: ["The newest first", "The oldest first", "By title", "At random"]
+        answer: 0
+        explain: "The minus turns the order around."
+      - q: "In a view, a missing book should lead to a 404. The shortest way is…"
+        options: ["`get_object_or_404(Book, pk=pk)`", "`Book.objects.get(pk=pk)`", "`Book.objects.filter(pk=pk)`", "`Book.objects.first()`"]
+        answer: 0
+        explain: "`get` alone would end in a 500."
+
+  - slug: relationships
+    title: "Connecting Tables"
+    summary: "A book has one author, an author has many books."
+    minutes: 12
+    content: |
+      # Connecting Tables
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import connection, models
+
+      class Author(models.Model):
+          name = models.CharField(max_length=100)
+          def __str__(self): return self.name
+
+      class Book(models.Model):
+          title = models.CharField(max_length=200)
+          author = models.ForeignKey(Author, on_delete=models.CASCADE, related_name="books")
+          def __str__(self): return self.title
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Author)
+          db.create_model(Book)
+
+      jane = Author.objects.create(name="Jane Austen")
+      Book.objects.create(title="Emma", author=jane)
+      Book.objects.create(title="Persuasion", author=jane)
+
+      emma = Book.objects.get(title="Emma")
+      print("book to author: ", emma.author, "| stored:", emma.author_id)
+      print("author to books:", jane.books.all())
+      print("search through: ", Book.objects.filter(author__name__startswith="Jane").count())
+      ```
+
+      The `ForeignKey` stands on the side of the **many**: every book knows its author. Django gives you the way back, under `related_name`. In
+      filters, two underscores lead you into the other table.
+
+      ## What if the author is deleted?
+
+      | `on_delete=` | Then the books… |
+      |---|---|
+      | `CASCADE` | are deleted too |
+      | `PROTECT` | stop you: `ProtectedError` |
+      | `SET_NULL` | stay, without an author (needs `null=True`) |
+
+      Choose on purpose. Orders shouldn't vanish because a customer closes an account.
+
+      ## Many to many
+
+      A book can have many tags, and a tag many books:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import connection, models
+
+      class Tag(models.Model):
+          name = models.CharField(max_length=30)
+          def __str__(self): return self.name
+
+      class Book(models.Model):
+          title = models.CharField(max_length=200)
+          tags = models.ManyToManyField(Tag, related_name="books", blank=True)
+          def __str__(self): return self.title
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Tag)
+          db.create_model(Book)
+
+      sf, classic = Tag.objects.create(name="sf"), Tag.objects.create(name="classic")
+      dune, emma = Book.objects.create(title="Dune"), Book.objects.create(title="Emma")
+      dune.tags.add(sf, classic)
+      emma.tags.add(classic)
+
+      print(dune.tags.all(), classic.books.all())
+      print(Book.objects.filter(tags__name__in=["sf", "classic"]))
+      print(Book.objects.filter(tags__name__in=["sf", "classic"]).distinct())
+      ```
+
+      Look at the second line: Dune appears **twice**, because it fits in two ways. `distinct()` removes the doubles.
+
+      If the connection itself has data, such as the date of a loan, make it a model of its own: `Loan` with a `ForeignKey` to the book and one to the
+      member.
+
+      ## Rules that the database guards
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import connection, models
+      from django.db import IntegrityError
+      from django.db.models import Q
+
+      class Loan(models.Model):
+          book = models.CharField(max_length=50)
+          member = models.CharField(max_length=50)
+          returned = models.BooleanField(default=False)
+
+          class Meta:
+              ordering = ["book"]
+              constraints = [models.UniqueConstraint(fields=["book", "member"], condition=Q(returned=False), name="one_open_loan")]
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Loan)
+      Loan.objects.create(book="Dune", member="Asha", returned=True)
+      Loan.objects.create(book="Dune", member="Asha")
+      try:
+          Loan.objects.create(book="Dune", member="Asha")
+      except IntegrityError as error:
+          print("refused:", error)
+      ```
+
+      Your code can forget a check, or two requests can arrive at once. A constraint holds in every case.
+
+      ```check
+      Q: One customer has many orders. Where does the ForeignKey go?
+      - Into Customer
+      * Into Order
+      - Into both
+      - Into a third table
+      > It stands on the side of the many: each order has exactly one customer.
+      ```
+    quiz:
+      - q: "Where does the ForeignKey stand for \"an author has many books\"?"
+        options: ["In Book", "In Author", "In both", "In settings.py"]
+        answer: 0
+        explain: "Every book points to its one author."
+      - q: "How do you get all books of `jane`, with `related_name=\"books\"`?"
+        options: ["`jane.books.all()`", "`jane.book`", "`Book.jane`", "`jane.author.books`"]
+        answer: 0
+        explain: "Without `related_name` it would be `jane.book_set`."
+      - q: "What does `on_delete=models.PROTECT` do?"
+        options: ["It prevents deleting an author who has books", "It deletes the books too", "It hides the author", "It needs a password"]
+        answer: 0
+        explain: "Django raises a ProtectedError."
+      - q: "`SET_NULL` also needs…"
+        options: ["`null=True`", "`unique=True`", "`default=0`", "`blank=False`"]
+        answer: 0
+        explain: "Otherwise the column can't be empty."
+      - q: "Books by authors whose name contains \"jane\":"
+        options: ["`Book.objects.filter(author__name__icontains=\"jane\")`", "`Book.objects.filter(author.name=\"jane\")`", "`Author.objects.books(\"jane\")`", "`Book.objects.filter(name=\"jane\")`"]
+        answer: 0
+        explain: "Two underscores lead into the other table."
+      - q: "A book can have many tags, a tag many books. That's…"
+        options: ["ManyToManyField", "ForeignKey", "CharField", "OneToOneField"]
+        answer: 0
+        explain: "Django makes a table in between."
+      - q: "Why can a filter over tags return a book twice?"
+        options: ["It fits through two of its tags", "The book was saved twice", "The cache is full", "`filter` always doubles"]
+        answer: 0
+        explain: "`distinct()` helps."
+      - q: "The connection between book and member needs a due date. You use…"
+        options: ["A model of its own, such as Loan", "A ManyToManyField with text", "Two ForeignKeys in Book", "A comment"]
+        answer: 0
+        explain: "Data about the connection needs a place."
+      - q: "Why a UniqueConstraint if your view already checks?"
+        options: ["Two requests at once can both pass the check", "Views can't check", "It makes pages prettier", "It replaces migrations"]
+        answer: 0
+        explain: "The database has the last word."
+      - q: "What does `emma.author_id` give you?"
+        options: ["The author's number, without asking for the author", "The author's name", "The book's number", "An error"]
+        answer: 0
+        explain: "The number is stored in the book's row."
+
+  - slug: counting-and-speed
+    title: "Counting, and the N+1 Problem"
+    summary: "Let the database do the sums, and ask once, not a hundred times."
+    minutes: 12
+    content: |
+      # Counting, and the N+1 Problem
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import connection, models
+      from django.db.models import Avg, Count, Sum
+
+      class Author(models.Model):
+          name = models.CharField(max_length=100)
+
+      class Book(models.Model):
+          title = models.CharField(max_length=200)
+          pages = models.IntegerField()
+          author = models.ForeignKey(Author, on_delete=models.CASCADE, related_name="books")
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Author)
+          db.create_model(Book)
+      jane, frank, new = [Author.objects.create(name=n) for n in ("Jane", "Frank", "Nobody yet")]
+      for title, pages, author in [("Emma", 474, jane), ("Persuasion", 249, jane), ("Dune", 612, frank)]:
+          Book.objects.create(title=title, pages=pages, author=author)
+
+      print(Book.objects.aggregate(Avg("pages"), total=Sum("pages")))
+      for a in Author.objects.annotate(n=Count("books"), pages=Sum("books__pages")).order_by("-n", "name"):
+          print(f"{a.name:<11} {a.n} books, {a.pages} pages")
+      ```
+
+      - `aggregate` gives **one** answer for all rows: a dictionary.
+      - `annotate` gives **every row** an extra value.
+
+      An author without books appears with 0, but the sum is `None`, because there was nothing to add.
+
+      Count only some of the rows with `filter`:
+
+      ```python
+      Book.objects.annotate(lent=Count("loans", filter=Q(loans__returned_on__isnull=True)))
+      ```
+
+      ```warning
+      Two counts over **different** tables in one `annotate` multiply each other: 2 books with 3 loans each give 6 and 6. Add `distinct=True` to both
+      counts.
+      ```
+
+      ## N+1: the slow page that looks fine
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import connection, models
+      from django.test.utils import CaptureQueriesContext
+
+      class Author(models.Model):
+          name = models.CharField(max_length=100)
+
+      class Book(models.Model):
+          title = models.CharField(max_length=200)
+          author = models.ForeignKey(Author, on_delete=models.CASCADE, related_name="books")
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Author)
+          db.create_model(Book)
+      for i in range(20):
+          Book.objects.create(title=f"Book {i}", author=Author.objects.create(name=f"Author {i}"))
+
+      def show(books):
+          with CaptureQueriesContext(connection) as asked:
+              for book in books:
+                  f"{book.title} by {book.author.name}"
+          return len(asked)
+
+      print("all():                   ", show(Book.objects.all()), "queries")
+      print('select_related("author"):', show(Book.objects.select_related("author")), "query")
+      ```
+
+      One query for the books, then one more **per book** for its author: 1 + N. With three test books you'd never notice.
+
+      | Follow… | Use | How |
+      |---|---|---|
+      | a ForeignKey, to **one** object | `select_related("author")` | one query with a join |
+      | to **many** objects | `prefetch_related("books")` | one extra query for all of them |
+
+      ```fill-blank
+      authors = Author.objects.___("books")
+      for author in authors:
+          print(author.name, [book.title for book in author.books.all()])
+      # 2 queries, however many authors there are
+      --- answers
+      prefetch_related
+      --- explain
+      From one author you go to **many** books, so it's `prefetch_related`. After it, use `.all()`: a `.filter()` in the loop would ask the
+      database again.
+      ```
+
+      ## Other habits that help
+
+      - `exists()` when you only want to know *whether*, and `count()` for *how many*. Don't load all rows for that.
+      - `db_index=True` on columns you often filter or sort by. ForeignKeys and unique fields have an index already.
+      - Show long lists in pages: `Paginator(books, 20)`.
+
+      ```check
+      Q: A page lists 200 orders with their customer's name and needs 201 queries. What's the remedy?
+      - A bigger server
+      * Order.objects.select_related("customer")
+      - Order.objects.count()
+      - order.customer_id in the template
+      > Each order points to one customer, so a join brings both in a single query.
+      ```
+    quiz:
+      - q: "What does `aggregate` return?"
+        options: ["A dictionary with one result for all rows", "A value for each row", "A list of objects", "A number of queries"]
+        answer: 0
+        explain: "`annotate` is the one per row."
+      - q: "What does `annotate(n=Count(\"books\"))` do?"
+        options: ["It gives every author a value `n`", "It counts all authors", "It adds a column to the table", "It writes a note"]
+        answer: 0
+        explain: "The value only exists in this result."
+      - q: "The N+1 problem means…"
+        options: ["One query for the list, and one more for each row", "One row too many", "An error in a loop", "N tables and one view"]
+        answer: 0
+        explain: "It grows with your data."
+      - q: "Books with their author. Which one helps?"
+        options: ["`select_related(\"author\")`", "`prefetch_related(\"title\")`", "`order_by(\"author\")`", "`count()`"]
+        answer: 0
+        explain: "A ForeignKey leads to one object, so a join works."
+      - q: "Authors with all their books. Which one helps?"
+        options: ["`prefetch_related(\"books\")`", "`select_related(\"books\")`", "`values(\"books\")`", "`first()`"]
+        answer: 0
+        explain: "To many objects, one extra query."
+      - q: "`Sum` over no rows gives…"
+        options: ["None", "0", "An error", "An empty list"]
+        answer: 0
+        explain: "`Coalesce` or `or 0` turns it into 0."
+      - q: "You only want to know whether there is an open order."
+        options: ["`orders.exists()`", "`len(orders)`", "`list(orders)`", "`orders.get()`"]
+        answer: 0
+        explain: "The database can stop at the first one."
+      - q: "Two `Count`s over different tables give numbers that are too big. You need…"
+        options: ["`distinct=True`", "`order_by()`", "A second database", "`aggregate`"]
+        answer: 0
+        explain: "The joins multiply the rows."
+      - q: "Why does the N+1 problem often go unnoticed?"
+        options: ["Test data is small", "Django hides it", "It only occurs on Sundays", "It's shown in red"]
+        answer: 0
+        explain: "3 books mean 4 queries, 3,000 mean 3,001."
+      - q: "After `prefetch_related(\"books\")`, which line asks the database again?"
+        options: ["`author.books.filter(year=2020)`", "`author.books.all()`", "`author.name`", "`len(author.books.all())`"]
+        answer: 0
+        explain: "A new filter is a new question."
+
+  - slug: richer-models
+    title: "Richer Models"
+    summary: "Shared fields, extra data on a connection, rules the database keeps, and methods that read like English."
+    minutes: 13
+    content: |
+      # Richer Models
+
+      Three models all have `created` and `changed`? Write the fields once, in an **abstract** model. It gets no table of its own:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import connection, models
+      from django.db.models import F, Q
+
+      class Dated(models.Model):
+          created = models.DateTimeField(auto_now_add=True)
+          changed = models.DateTimeField(auto_now=True)
+          class Meta:
+              abstract = True
+
+      class Member(Dated):
+          name = models.CharField(max_length=40)
+          def __str__(self): return self.name
+
+      class Club(Dated):
+          title = models.CharField(max_length=40)
+          members = models.ManyToManyField(Member, through="Membership", related_name="clubs")
+
+      class Membership(Dated):                       # the connection itself, with data
+          class Role(models.TextChoices):
+              GUEST = "guest", "Guest"
+              LEADER = "leader", "Club leader"
+
+          club = models.ForeignKey(Club, on_delete=models.CASCADE, related_name="memberships")
+          member = models.ForeignKey(Member, on_delete=models.CASCADE, related_name="memberships")
+          role = models.CharField(max_length=10, choices=Role, default=Role.GUEST)
+
+          class Meta:
+              constraints = [models.UniqueConstraint(fields=["club", "member"], name="one_membership_per_club")]
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Member)
+          db.create_model(Club)
+          db.create_model(Membership)
+
+      chess, asha, ben = Club.objects.create(title="Chess"), Member.objects.create(name="Asha"), Member.objects.create(name="Ben")
+      chess.members.add(ben)                                                           # the default role
+      chess.members.add(asha, through_defaults={"role": Membership.Role.LEADER})
+
+      for m in chess.memberships.select_related("member").order_by("member__name"):
+          print(m.member, "·", m.role, "·", m.get_role_display())
+      print("led by:", chess.members.filter(memberships__role="leader").get())
+      print("Dated has a table:", "shop_dated" in connection.introspection.table_names())
+      ```
+
+      - `through="Membership"`: the connection between two tables is a model, so it can hold a role, a date or a price.
+      - `TextChoices`: the allowed values have names, and `get_role_display()` gives the text for people.
+
+      For "at most one", such as one profile per user, use `OneToOneField`. From the user you then write `user.profile`, without a list.
+
+      ## Rules that the database keeps
+
+      Forms check what visitors type. But a script or the shell can skip the form. A `CheckConstraint` holds for everybody, and a `GeneratedField` is a
+      column that the database calculates itself:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import connection, models
+      from django.db import IntegrityError, transaction
+      from django.db.models import F, Q
+
+      class Offer(models.Model):
+          name = models.CharField(max_length=30)
+          price = models.IntegerField()
+          sale_price = models.IntegerField()
+          saving = models.GeneratedField(expression=F("price") - F("sale_price"), output_field=models.IntegerField(), db_persist=True)
+
+          class Meta:
+              constraints = [models.CheckConstraint(condition=Q(sale_price__lte=F("price")), name="sale_is_cheaper")]
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Offer)
+
+      lamp = Offer.objects.create(name="Lamp", price=40, sale_price=25)
+      lamp.refresh_from_db()
+      print("saving:", lamp.saving)
+      print("best first:", list(Offer.objects.order_by("-saving").values_list("name", "saving")))
+      try:
+          with transaction.atomic():
+              Offer.objects.create(name="Chair", price=40, sale_price=60)
+      except IntegrityError as error:
+          print("refused:", error)
+      ```
+
+      `full_clean()`, and therefore every model form, checks these constraints too and turns them into a normal form error.
+
+      ## Queries with a name
+
+      `Offer.objects.filter(sale_price__lt=F("price"), ends__gte=today)` in six views is six chances for a mistake. Give the question a name:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import connection, models
+
+      class BookQuerySet(models.QuerySet):
+          def available(self):
+              return self.filter(copies__gt=0)
+
+          def by(self, author):
+              return self.filter(author__iexact=author)
+
+      class Book(models.Model):
+          title = models.CharField(max_length=80)
+          author = models.CharField(max_length=80)
+          copies = models.IntegerField(default=1)
+          objects = BookQuerySet.as_manager()
+          def __str__(self): return self.title
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Book)
+
+      for title, author, copies in [("Emma", "Austen", 2), ("Persuasion", "Austen", 0), ("Dune", "Herbert", 1)]:
+          Book.objects.create(title=title, author=author, copies=copies)
+      print(Book.objects.available().by("austen"))
+
+      book, created = Book.objects.get_or_create(title="Dune", defaults={"author": "somebody else"})
+      print(book.author, "· new:", created)
+      book, created = Book.objects.update_or_create(title="Dune", defaults={"copies": 5})
+      print(book.copies, "· new:", created)
+      ```
+
+      `get_or_create` looks for the title, and uses `defaults` only for a new row. `update_or_create` also writes them into an existing one. Both are only
+      safe against doubles if the database has a unique rule for the fields you search by.
+
+      ```check
+      Q: A student gets a grade for each course. Where does the grade go?
+      - Into the student
+      - Into the course
+      * Into the model between them, named with `through`
+      - Into a separate file
+      > It belongs to the pair of student and course.
+      ```
+    quiz:
+      - q: "What does `abstract = True` mean?"
+        options: ["The model has no table, it only passes on its fields", "The model can't be changed", "The table is hidden in the admin", "The model has no fields"]
+        answer: 0
+        explain: "Each child gets the columns in its own table."
+      - q: "Members have a role in each club. Where is the role stored?"
+        options: ["In the model named by `through`", "In Member", "In Club", "In the settings"]
+        answer: 0
+        explain: "It describes the connection."
+      - q: "What does `get_role_display()` return?"
+        options: ["The text for people, such as \"Club leader\"", "The stored value", "All choices", "An HTML field"]
+        answer: 0
+        explain: "The stored value is `membership.role`."
+      - q: "One profile per user. Which field?"
+        options: ["`OneToOneField`", "`ManyToManyField`", "`ForeignKey` without a rule", "`JSONField`"]
+        answer: 0
+        explain: "It's a ForeignKey that must be unique."
+      - q: "What does a `CheckConstraint` do?"
+        options: ["The database refuses rows that break the rule", "It checks the form in the browser", "It repairs wrong values", "It runs each night"]
+        answer: 0
+        explain: "It also holds for scripts and the shell."
+      - q: "Who calculates a `GeneratedField`?"
+        options: ["The database", "The template", "The visitor's browser", "Your view"]
+        answer: 0
+        explain: "So you can sort and filter by it."
+      - q: "What does `BookQuerySet.as_manager()` give you?"
+        options: ["`Book.objects` with your own methods", "A page in the admin", "A faster table", "A backup"]
+        answer: 0
+        explain: "The methods can be chained: `.available().by(\"austen\")`."
+      - q: "What does `get_or_create` return?"
+        options: ["The object, and whether it's new", "Only the object", "Only True or False", "A list"]
+        answer: 0
+        explain: "Unpack it: `book, created = …`."
+      - q: "When are the `defaults` of `get_or_create` used?"
+        options: ["Only when a new row is created", "Always", "Never", "Only when the row exists"]
+        answer: 0
+        explain: "`update_or_create` also writes them into existing rows."
+      - q: "What makes `get_or_create` safe when two requests arrive together?"
+        options: ["A unique rule on the fields you search by", "A longer timeout", "A second call", "The cache"]
+        answer: 0
+        explain: "Then the database allows only one of them."
+
+  - slug: advanced-queries
+    title: "Questions Inside Questions"
+    summary: "Subqueries, conditions, prepared lists and rankings, so one query replaces a loop."
+    minutes: 13
+    content: |
+      # Questions Inside Questions
+
+      "Every author with their newest book" sounds simple, but `Max("books__year")` only gives the year. A **subquery** asks a second question for
+      each row, and `OuterRef` points to that row:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import connection, models
+      from django.db.models import Case, Count, Exists, F, OuterRef, Prefetch, Q, Subquery, Value, When, Window
+      from django.db.models.functions import Rank
+
+      class Author(models.Model):
+          name = models.CharField(max_length=40)
+          def __str__(self): return self.name
+
+      class Book(models.Model):
+          author = models.ForeignKey(Author, on_delete=models.CASCADE, related_name="books")
+          title = models.CharField(max_length=80)
+          year = models.IntegerField()
+          sold = models.IntegerField(default=0)
+          def __str__(self): return self.title
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Author)
+          db.create_model(Book)
+
+      for name, books in {"Austen": [("Emma", 1815, 90), ("Persuasion", 1817, 40)],
+                          "Herbert": [("Dune", 1965, 300)], "Nobody": []}.items():
+          author = Author.objects.create(name=name)
+          for title, year, sold in books:
+              Book.objects.create(author=author, title=title, year=year, sold=sold)
+
+      theirs = Book.objects.filter(author=OuterRef("pk"))
+
+      print("newest:    ", list(Author.objects.annotate(newest=Subquery(theirs.order_by("-year").values("title")[:1])).values_list("name", "newest")))
+      print("bestseller:", Author.objects.filter(Exists(theirs.filter(sold__gt=100))))
+      print("no books:  ", Author.objects.filter(~Exists(theirs)))
+
+      size = Case(When(sold__gte=100, then=Value("hit")), When(sold__gte=50, then=Value("good")), default=Value("quiet"))
+      print("Case/When: ", list(Book.objects.annotate(size=size).order_by("title").values_list("title", "size")))
+
+      counted = Author.objects.aggregate(all=Count("books"), old=Count("books", filter=Q(books__year__lt=1900)))
+      print("counted:   ", counted)
+
+      place = Window(Rank(), partition_by=F("author"), order_by=F("sold").desc())
+      print("ranking:   ", list(Book.objects.annotate(place=place).order_by("author", "place").values_list("author__name", "title", "place")))
+      ```
+
+      | Tool | The question it answers |
+      |---|---|
+      | `Exists(…)` | is there at least one? |
+      | `Subquery(…[:1])` | one value from the best matching row |
+      | `Case(When(…), default=…)` | if … then … else, inside the query |
+      | `Count("books", filter=Q(…))` | several counts with different conditions, in one query |
+      | `Window(…)` | a rank or running total, without merging rows |
+
+      `Exists` is usually better than `filter(books__sold__gt=100).distinct()`: no doubles arise, and the database may stop at the first match.
+
+      ## A prepared list for each object
+
+      `prefetch_related("books")` always loads **all** books. With `Prefetch` you decide which ones, in which order, and under which name:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import connection, models
+      from django.db.models import Prefetch
+      from django.test.utils import CaptureQueriesContext
+
+      class Author(models.Model):
+          name = models.CharField(max_length=40)
+
+      class Book(models.Model):
+          author = models.ForeignKey(Author, on_delete=models.CASCADE, related_name="books")
+          title = models.CharField(max_length=80)
+          year = models.IntegerField()
+          def __str__(self): return self.title
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Author)
+          db.create_model(Book)
+
+      for name in ("Austen", "Herbert", "Woolf"):
+          author = Author.objects.create(name=name)
+          for year in (1900, 1950, 2000):
+              Book.objects.create(author=author, title=f"{name} {year}", year=year)
+
+      with CaptureQueriesContext(connection) as asked:
+          authors = Author.objects.prefetch_related(
+              Prefetch("books", queryset=Book.objects.filter(year__gte=1950).order_by("-year"), to_attr="modern"))
+          for author in authors:
+              print(author.name, author.modern)
+      print(len(asked), "queries")
+      ```
+
+      `to_attr` gives you a plain list. That's clearer than a `books` that secretly isn't complete.
+
+      ## When the ORM isn't enough
+
+      `Book.objects.raw("SELECT …", [value])` returns objects from your own SQL, and `connection.cursor()` runs anything. Always pass values as parameters,
+      never inside the text. Before that, look at the query you have: `print(queryset.query)` shows the SQL.
+
+      ```tip
+      One clever query isn't always better than two simple ones. If nobody in the team can read it any more, split it.
+      ```
+
+      ```spot-bug
+      latest = Order.objects.filter(customer=OuterRef("pk")).order_by("-created")
+      customers = Customer.objects.annotate(
+          last_order=Subquery(latest.values("total")),
+      )
+      --- bug 3
+      --- explain
+      The subquery may return many rows, but one cell holds one value. It needs `[:1]` at the end: `latest.values("total")[:1]`.
+      ```
+
+      ```check
+      Q: You want all customers without any order. Which filter?
+      - `filter(orders=0)`
+      * `filter(~Exists(Order.objects.filter(customer=OuterRef("pk"))))`
+      - `exclude(orders)`
+      - `filter(orders__count=None)`
+      > `~` turns "there is one" into "there is none".
+      ```
+    quiz:
+      - q: "What does `OuterRef(\"pk\")` point to?"
+        options: ["The row of the outer query", "The newest row", "The first table", "The logged-in user"]
+        answer: 0
+        explain: "The inner question is asked for each outer row."
+      - q: "What does `Exists` answer?"
+        options: ["Whether there's at least one matching row", "How many there are", "Which one is newest", "Whether the table exists"]
+        answer: 0
+        explain: "`~Exists` asks for none."
+      - q: "Why `[:1]` in a `Subquery`?"
+        options: ["It must return a single value", "It makes the text shorter", "It skips the first row", "It sorts"]
+        answer: 0
+        explain: "One cell can't hold several rows."
+      - q: "What's `Case(When(...), default=...)`?"
+        options: ["An if/else inside the query", "A loop", "A test", "A transaction"]
+        answer: 0
+        explain: "For example \"hit\", \"good\" or \"quiet\" per book."
+      - q: "How do you count all books and the old books in one query?"
+        options: ["`Count(\"books\")` and `Count(\"books\", filter=Q(...))`", "Two loops", "`len()` twice", "It's not possible"]
+        answer: 0
+        explain: "Each count can have its own condition."
+      - q: "What does a window function do that `annotate(Count())` doesn't?"
+        options: ["It keeps every row and adds a rank or running total", "It deletes doubles", "It opens a window", "It locks rows"]
+        answer: 0
+        explain: "Grouping merges rows, windows don't."
+      - q: "What's `Prefetch(..., to_attr=\"modern\")` for?"
+        options: ["A filtered list per object, under its own name", "Loading everything twice", "Caching for a day", "Creating a field"]
+        answer: 0
+        explain: "It's still only two queries."
+      - q: "How do you see the SQL of a queryset?"
+        options: ["`print(queryset.query)`", "`queryset.sql()`", "`manage.py sql`", "You can't"]
+        answer: 0
+        explain: "Useful before you replace it with your own SQL."
+      - q: "How do you pass a value to `raw()`?"
+        options: ["As a parameter in a list", "With an f-string", "With `+`", "In a comment"]
+        answer: 0
+        explain: "Then the value can't become part of the command."
+      - q: "What's an advantage of `Exists` over a join with `distinct()`?"
+        options: ["No doubles arise in the first place", "It works without a database", "It returns more rows", "It needs no model"]
+        answer: 0
+        explain: "The database may also stop at the first match."
+
+  - slug: migrations-in-practice
+    title: "Migrations in Practice"
+    summary: "Move data along with the tables, add a column to a full table, and solve the conflicts of a team."
+    minutes: 12
+    content: |
+      # Migrations in Practice
+
+      So far a migration changed the tables. But often the **data** has to change too: a new column `slug` must be filled for 5,000 existing books. That's a
+      **data migration**, made with `python manage.py makemigrations shop --empty --name fill_slugs`.
+
+      A new column that must not be empty needs three steps:
+
+      1. Add the column, allowed to be empty.
+      2. Fill it.
+      3. Forbid empty values.
+
+      Here are the three as real migrations, applied one by one:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import connection, models
+      from django.db import migrations
+      from django.db.migrations.state import ProjectState
+      from django.utils.text import slugify
+
+      def fill(apps, schema_editor):
+          Book = apps.get_model("shop", "Book")               # the model as it was at this point in history
+          for book in Book.objects.filter(slug=None):
+              book.slug = slugify(book.title)
+              book.save(update_fields=["slug"])
+
+      steps = {
+          "0001_initial": [migrations.CreateModel("Book", [("id", models.AutoField(primary_key=True)),
+                                                           ("title", models.CharField(max_length=80))])],
+          "0002_book_slug": [migrations.AddField("Book", "slug", models.SlugField(null=True))],
+          "0003_fill_slugs": [migrations.RunPython(fill, migrations.RunPython.noop)],
+          "0004_slug_required": [migrations.AlterField("Book", "slug", models.SlugField(unique=True))],
+      }
+
+      state = ProjectState()
+      for name, operations in steps.items():                  # `manage.py migrate` does this for you
+          step = type("Migration", (migrations.Migration,), {"operations": operations})(name, "shop")
+          with connection.schema_editor() as editor:
+              state = step.apply(state, editor)
+          Book = state.apps.get_model("shop", "Book")
+          if name == "0001_initial":
+              Book.objects.create(title="Pride and Prejudice"); Book.objects.create(title="Dune")
+          print(name.ljust(20), list(Book.objects.values()))
+      ```
+
+      The important line is `apps.get_model("shop", "Book")`. Never import the model from `models.py`: next year it may have other fields, and this
+      old migration would break on every new computer.
+
+      The second function of `RunPython` is the way back. `RunPython.noop` means "nothing to do". Without it, the migration can't be undone.
+
+      ## Before you press Enter
+
+      | Command | |
+      |---|---|
+      | `makemigrations --check` | are models and migrations in step? Good for automatic checks |
+      | `sqlmigrate shop 0004` | show the SQL, run nothing |
+      | `migrate --plan` | show what would run |
+      | `migrate shop 0002` | go back to 0002 |
+      | `showmigrations` | what has run here? |
+
+      ```warning
+      Never change or delete a migration that has already run somewhere else. The other computers have noted its name and won't run it again. Write a new
+      one.
+      ```
+
+      ## Two people, one number
+
+      Asha and Ben both make a `0005_…` on their branches. After the merge, Django says there are two "leaf nodes". `python manage.py makemigrations
+      --merge` creates a small migration that follows both. Look first whether both changed the same field.
+
+      After some years there may be hundreds. `squashmigrations shop 0001 0050` joins them into one, and new installations get faster.
+
+      ## Without a pause for visitors
+
+      On a busy site, the old and the new code run side by side for a moment. A rename breaks one of them, so split it over several releases: add the new column
+      and write to both, copy the old values, read the new one, and delete the old one last. Large tables have two more traps:
+
+      - Fill in portions: `for book in qs.iterator(chunk_size=1000)`, or `bulk_update`.
+      - On PostgreSQL, build an index with `AddIndexConcurrently`, so the table stays writable.
+
+      A database that already exists? `python manage.py inspectdb > models.py` writes the models for it. Then clean them up by hand.
+
+      ```order-lines
+      add_column(null=True)
+      fill_existing_rows()
+      forbid_empty_values()
+      use_column_in_pages()
+      ```
+
+      ```check
+      Q: Why does a data migration use `apps.get_model()` instead of an import?
+      - It's faster
+      - Imports are forbidden in migrations
+      * It gets the model as it was at that point in history
+      - It creates the table
+      > The model in models.py keeps changing, but the migration must keep working.
+      ```
+    quiz:
+      - q: "What's a data migration?"
+        options: ["A migration that changes rows, not the tables", "A backup", "Moving to another server", "An export to CSV"]
+        answer: 0
+        explain: "It uses `RunPython`."
+      - q: "How do you start an empty migration?"
+        options: ["`makemigrations shop --empty`", "`migrate --new`", "`startmigration`", "By copying an old one"]
+        answer: 0
+        explain: "Then you add the `RunPython` operation."
+      - q: "A full table gets a new required column. What's the right order?"
+        options: ["Add it as optional, fill it, make it required", "Make it required, then fill it", "Delete the rows, then add it", "Fill it, then add it"]
+        answer: 0
+        explain: "Existing rows have no value at first."
+      - q: "How do you get the model inside `RunPython`?"
+        options: ["`apps.get_model(\"shop\", \"Book\")`", "`from shop.models import Book`", "`Book.objects`", "`get_object_or_404(Book)`"]
+        answer: 0
+        explain: "That's the version that fits this migration."
+      - q: "What does `RunPython.noop` as the second argument allow?"
+        options: ["Undoing the migration", "Running it twice", "Skipping it", "Running it faster"]
+        answer: 0
+        explain: "The way back has nothing to do, but it exists."
+      - q: "A migration has already run on the server. You find a mistake in it. What now?"
+        options: ["Write a new migration", "Edit the old one", "Delete the old one", "Restart the server"]
+        answer: 0
+        explain: "The server won't run the old one again."
+      - q: "What does `sqlmigrate` do?"
+        options: ["It shows the SQL without running it", "It runs SQL files", "It converts SQL to Python", "It makes a backup"]
+        answer: 0
+        explain: "Useful before a change to a big table."
+      - q: "Two branches both added a migration 0005. What helps?"
+        options: ["`makemigrations --merge`", "Deleting both", "`migrate --force`", "A new database"]
+        answer: 0
+        explain: "It adds one that follows both."
+      - q: "What does `inspectdb` do?"
+        options: ["It writes models for an existing database", "It looks for errors", "It counts rows", "It opens the admin"]
+        answer: 0
+        explain: "Check the result by hand."
+      - q: "Why shouldn't you rename a column in one step on a busy site?"
+        options: ["Old and new code run side by side for a moment", "Renaming is impossible", "It deletes the table", "Django forbids it"]
+        answer: 0
+        explain: "Add the new one first and remove the old one later."
+
+project:
+  title: "Community Library"
+  summary: "Design the tables of a small library, and write the functions that search, lend, take back and count."
+  deliverable: "Submit the project from the editor, or upload the folder as a `.zip`. Your code goes into `library/models.py`, `library/services.py` and `library/views.py`."
+  entrypoint: wsgi.py
+  pass_mark: 70
+  brief: |
+    ## 📚 The mission
+
+    A community library wants to know which books are free, who has kept one too long, and which authors people love. Design the tables, then write
+    the functions that work with them.
+
+    ## The files
+
+    | File | What it's for |
+    |---|---|
+    | `library/models.py` | **your code:** four models |
+    | `library/services.py` | **your code:** the functions below |
+    | `library/views.py` | **your code:** one JSON page |
+    | `config/`, `wsgi.py`, `manage.py` | given. The tables are created from your models when the site starts |
+
+    ## The models (25 points)
+
+    | Model | Fields |
+    |---|---|
+    | `Author` | `name` (max 120, **unique**) |
+    | `Book` | `title` (max 200), `author` → `Author`, `year`, `copies` (default 1) |
+    | `Member` | `name`, `email` (**unique**) |
+    | `Loan` | `book` → `Book`, `member` → `Member`, `due_on` (date), `returned_on` (date, empty while the book is out) |
+
+    - `author.books`, `book.loans` and `member.loans` must work.
+    - An author who has books **can't be deleted**. Deleting a book or a member deletes their loans.
+    - The database itself must refuse a **second open loan** of the same book by the same member. After it was returned, they may borrow it again.
+    - `str()` of an author and a member is the name, of a book the title.
+
+    ## The functions in `library/services.py`
+
+    | Function | Behaviour | Points |
+    |---|---|---|
+    | `search(text="", only_free=False)` | Books whose title **or** author's name contains the text, in any case, sorted by title. Each book has an extra value **`free`**: copies minus open loans. `only_free=True` keeps books with `free` above 0. Returns a queryset. | 20 |
+    | `lend(book, member, today)` | Creates and returns a `Loan` that's due in **21 days**. Raises `LibraryError` if no copy is free, or if the member already has this book. | 25 |
+    | `give_back(loan, today)` | Stores the date in `returned_on`. Raises `LibraryError` if the loan was already returned. | ↑ |
+    | `overdue(today)` | Open loans with a due date **before** today, the oldest first. | 20 |
+    | `author_stats()` | A list of `{"name", "books", "loans"}` for **every** author: most loans first, then by name. `loans` counts all loans ever. | ↑ |
+
+    ## The page (10 points)
+
+    `/books/` answers `{"books": [{"title", "author", "year", "free"}, …]}`, using `search`, with `?q=` for the text. It may use **at most 2 queries**,
+    however many books there are.
+
+    ## Worked example
+
+    ```python
+    dune = Book.objects.create(title="Dune", author=frank, year=1965, copies=2)
+    loan = lend(dune, asha, date(2026, 1, 5))     # loan.due_on == date(2026, 1, 26)
+    search("herbert").get().free                  # 1
+    overdue(date(2026, 1, 26))                    # empty: due today isn't late
+    overdue(date(2026, 1, 27))                    # Asha's loan
+    give_back(loan, date(2026, 1, 28))
+    author_stats()                                # [{"name": "Frank Herbert", "books": 1, "loans": 1}]
+    ```
+
+    ## 🏁 Grading
+
+    Hidden tests fill an empty database and call your functions. Pass mark **70**, scored out of 100.
+  starter: |
+    """Starts the site. The Run button and the grader import `app` from here. (given)"""
+    import os
+
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+
+    from django.core.management import call_command
+    from django.core.wsgi import get_wsgi_application
+
+    app = get_wsgi_application()
+    call_command("migrate", run_syncdb=True, verbosity=0)      # creates the tables of a new database
+  starter_files:
+    manage.py: |
+      """Django's command line: python manage.py runserver, migrate, test, … (given)"""
+      import os
+      import sys
+
+      if __name__ == "__main__":
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+          from django.core.management import execute_from_command_line
+
+          execute_from_command_line(sys.argv)
+    config/settings.py: |
+      """The project's settings. (given)"""
+      import os
+      from pathlib import Path
+
+      BASE_DIR = Path(__file__).resolve().parent.parent
+      SECRET_KEY = "only-for-learning"
+      DEBUG = True
+      ALLOWED_HOSTS = ["localhost", "127.0.0.1"]
+
+      INSTALLED_APPS = ["library"]
+      MIDDLEWARE = ["django.middleware.common.CommonMiddleware"]
+      ROOT_URLCONF = "config.urls"
+      DATABASES = {
+          "default": {
+              "ENGINE": "django.db.backends.sqlite3",
+              "NAME": os.environ.get("DB_NAME", BASE_DIR / "db.sqlite3"),
+          }
+      }
+      DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+      TIME_ZONE = "Asia/Kolkata"
+      USE_TZ = True
+    config/urls.py: |
+      """The project's URLs. (given)"""
+      from django.urls import path
+
+      from library import views
+
+      urlpatterns = [
+          path("books/", views.book_list, name="books"),
+      ]
+    library/__init__.py: |
+      """The library app."""
+    library/models.py: |
+      """The library's tables. See the brief for the fields and rules."""
+      from django.db import models
+
+
+      class Author(models.Model):
+          name = models.CharField(max_length=120)
+
+
+      class Book(models.Model):
+          title = models.CharField(max_length=200)
+
+
+      # TODO: Member and Loan
+    library/services.py: |
+      """What the library does with its tables."""
+      from .models import Author, Book
+
+      LOAN_DAYS = 21
+
+
+      class LibraryError(Exception):
+          """The library can't do that. The message says why."""
+
+
+      def search(text="", only_free=False):
+          """Books whose title or author contains the text, sorted by title, each with `free`."""
+          raise NotImplementedError
+
+
+      def lend(book, member, today):
+          """Lend one copy for 21 days and return the Loan."""
+          raise NotImplementedError
+
+
+      def give_back(loan, today):
+          """Mark a loan as returned."""
+          raise NotImplementedError
+
+
+      def overdue(today):
+          """Open loans whose due date has passed, the oldest first."""
+          raise NotImplementedError
+
+
+      def author_stats():
+          """[{"name", "books", "loans"}] for every author: most loans first, then by name."""
+          raise NotImplementedError
+    library/views.py: |
+      """The library's page."""
+      from django.http import JsonResponse
+
+      from . import services
+
+
+      def book_list(request):
+          return JsonResponse({"books": []})      # TODO
+  criteria:
+    - id: models
+      title: "The tables have the right fields and rules"
+      type: unit
+      isolation: in-process      # the test drives Django's own test client, inside the learner's process
+      category: Models
+      points: 25
+      tests: |
+        import os
+        os.environ["DB_NAME"] = ":memory:"
+        import pytest
+        import wsgi
+        from django.core.management import call_command
+        from django.test import Client
+        from django.test.utils import setup_test_environment
+        setup_test_environment()
+        @pytest.fixture(autouse=True)
+        def clean():
+            call_command("flush", interactive=False, verbosity=0)
+        from datetime import date
+        from django.db import IntegrityError, transaction
+        from django.db.models import ProtectedError
+        from library.models import Author, Book, Loan, Member
+        def make():
+            a = Author.objects.create(name="Frank Herbert")
+            b = Book.objects.create(title="Dune", author=a, year=1965)
+            m = Member.objects.create(name="Asha", email="asha@example.com")
+            return a, b, m
+        def refused(create):
+            try:
+                with transaction.atomic():
+                    create()
+            except IntegrityError:
+                return True
+            return False
+        def test_fields_and_names():
+            a, b, m = make()
+            loan = Loan.objects.create(book=b, member=m, due_on=date(2026, 1, 26))
+            assert b.copies == 1 and loan.returned_on is None
+            assert (str(a), str(b), str(m)) == ("Frank Herbert", "Dune", "Asha")
+            assert list(a.books.all()) == [b] and list(b.loans.all()) == [loan] and list(m.loans.all()) == [loan]
+        def test_unique():
+            make()
+            assert refused(lambda: Author.objects.create(name="Frank Herbert")), "an author's name must be unique"
+            assert refused(lambda: Member.objects.create(name="B", email="asha@example.com")), "a member's email must be unique"
+        def test_deleting():
+            a, b, m = make()
+            Loan.objects.create(book=b, member=m, due_on=date(2026, 1, 26))
+            with pytest.raises(ProtectedError):
+                a.delete()
+            m.delete()
+            assert Loan.objects.count() == 0 and Book.objects.count() == 1
+        def test_one_open_loan():
+            a, b, m = make()
+            first = Loan.objects.create(book=b, member=m, due_on=date(2026, 1, 26))
+            assert refused(lambda: Loan.objects.create(book=b, member=m, due_on=date(2026, 2, 1))), "the database must refuse a second open loan"
+            first.returned_on = date(2026, 1, 20); first.save()
+            for day in (1, 2):
+                again = Loan.objects.create(book=b, member=m, due_on=date(2026, 2, day))
+                again.returned_on = date(2026, 1, 21); again.save()
+    - id: search
+      title: "Search finds titles and authors, and knows what's free"
+      type: unit
+      isolation: in-process      # the test drives Django's own test client, inside the learner's process
+      category: Queries
+      points: 20
+      tests: |
+        import os
+        os.environ["DB_NAME"] = ":memory:"
+        import pytest
+        import wsgi
+        from django.core.management import call_command
+        from django.test import Client
+        from django.test.utils import setup_test_environment
+        setup_test_environment()
+        @pytest.fixture(autouse=True)
+        def clean():
+            call_command("flush", interactive=False, verbosity=0)
+        from datetime import date
+        from library import services
+        from library.models import Author, Book, Loan, Member
+        @pytest.fixture
+        def shelf():
+            frank, jane = Author.objects.create(name="Frank Herbert"), Author.objects.create(name="Jane Austen")
+            dune = Book.objects.create(title="Dune", author=frank, year=1965, copies=3)
+            emma = Book.objects.create(title="Emma", author=jane, year=1815)
+            Book.objects.create(title="A Life of Frank", author=jane, year=1800)
+            people = [Member.objects.create(name=n, email=n + "@example.com") for n in "abc"]
+            Loan.objects.create(book=dune, member=people[0], due_on=date(2026, 1, 1))
+            Loan.objects.create(book=dune, member=people[1], due_on=date(2026, 1, 1))
+            Loan.objects.create(book=dune, member=people[2], due_on=date(2026, 1, 1), returned_on=date(2026, 1, 1))
+            Loan.objects.create(book=emma, member=people[2], due_on=date(2026, 1, 1))
+        def test_search(shelf):
+            assert [b.title for b in services.search()] == ["A Life of Frank", "Dune", "Emma"]
+            assert [b.title for b in services.search("FRANK")] == ["A Life of Frank", "Dune"], "search titles and authors, in any case"
+            assert [b.title for b in services.search("un")] == ["Dune"]
+            assert list(services.search("zzz")) == []
+        def test_free(shelf):
+            assert {b.title: b.free for b in services.search()} == {"Dune": 1, "Emma": 0, "A Life of Frank": 1}, "free = copies minus open loans"
+            assert [b.title for b in services.search(only_free=True)] == ["A Life of Frank", "Dune"]
+            assert [b.title for b in services.search("e", only_free=True)] == ["A Life of Frank", "Dune"]
+    - id: lending
+      title: "Books are lent and returned by the rules"
+      type: unit
+      isolation: in-process      # the test drives Django's own test client, inside the learner's process
+      category: Services
+      points: 25
+      tests: |
+        import os
+        os.environ["DB_NAME"] = ":memory:"
+        import pytest
+        import wsgi
+        from django.core.management import call_command
+        from django.test import Client
+        from django.test.utils import setup_test_environment
+        setup_test_environment()
+        @pytest.fixture(autouse=True)
+        def clean():
+            call_command("flush", interactive=False, verbosity=0)
+        from datetime import date
+        from library import services
+        from library.models import Author, Book, Loan, Member
+        DAY = date(2026, 1, 5)
+        def make(copies=1):
+            a = Author.objects.create(name="Frank Herbert")
+            return Book.objects.create(title="Dune", author=a, year=1965, copies=copies), [Member.objects.create(name=n, email=n + "@example.com") for n in "abc"]
+        def test_lend():
+            book, (a, b, c) = make(copies=2)
+            loan = services.lend(book, a, DAY)
+            assert loan.pk and loan.due_on == date(2026, 1, 26) and loan.returned_on is None
+            services.lend(book, b, DAY)
+            with pytest.raises(services.LibraryError):
+                services.lend(book, c, DAY)
+            assert Loan.objects.count() == 2
+        def test_same_member_twice():
+            book, (a, _, _) = make(copies=5)
+            services.lend(book, a, DAY)
+            with pytest.raises(services.LibraryError):
+                services.lend(book, a, DAY)
+        def test_give_back():
+            book, (a, b, _) = make()
+            loan = services.lend(book, a, DAY)
+            services.give_back(loan, date(2026, 1, 9))
+            assert Loan.objects.get(pk=loan.pk).returned_on == date(2026, 1, 9), "save the date"
+            with pytest.raises(services.LibraryError):
+                services.give_back(loan, date(2026, 1, 10))
+            assert services.lend(book, b, DAY).pk
+            other = services.search("dune").get()
+            assert other.free == 0
+        def test_borrow_again():
+            book, (a, _, _) = make()
+            for _ in range(2):
+                services.give_back(services.lend(book, a, DAY), DAY)
+            assert Loan.objects.count() == 2
+    - id: reports
+      title: "Late loans and popular authors"
+      type: unit
+      isolation: in-process      # the test drives Django's own test client, inside the learner's process
+      category: Aggregation
+      points: 20
+      tests: |
+        import os
+        os.environ["DB_NAME"] = ":memory:"
+        import pytest
+        import wsgi
+        from django.core.management import call_command
+        from django.test import Client
+        from django.test.utils import setup_test_environment
+        setup_test_environment()
+        @pytest.fixture(autouse=True)
+        def clean():
+            call_command("flush", interactive=False, verbosity=0)
+        from datetime import date
+        from library import services
+        from library.models import Author, Book, Loan, Member
+        def test_overdue():
+            a = Author.objects.create(name="A"); m = Member.objects.create(name="m", email="m@example.com")
+            def loan(title, day, back=None):
+                return Loan.objects.create(book=Book.objects.create(title=title, author=a, year=2000), member=m, due_on=date(2026, 1, day), returned_on=back)
+            late, older, _, _ = loan("x", 9), loan("y", 3), loan("today", 10), loan("back", 1, date(2026, 1, 8))
+            assert list(services.overdue(date(2026, 1, 10))) == [older, late], "open loans due before today, the oldest first"
+        def test_stats():
+            jane, frank, new = [Author.objects.create(name=n) for n in ("Jane", "Frank", "Amal")]
+            people = [Member.objects.create(name=n, email=n + "@example.com") for n in "abc"]
+            emma, _ = [Book.objects.create(title=t, author=jane, year=1815) for t in ("Emma", "Persuasion")]
+            dune = Book.objects.create(title="Dune", author=frank, year=1965)
+            for book, who, back in ((emma, 0, None), (emma, 1, date(2026, 1, 1)), (emma, 2, date(2026, 1, 1)), (dune, 0, None)):
+                Loan.objects.create(book=book, member=people[who], due_on=date(2026, 1, 1), returned_on=back)
+            got = services.author_stats()
+            assert got == [{"name": "Jane", "books": 2, "loans": 3}, {"name": "Frank", "books": 1, "loans": 1}, {"name": "Amal", "books": 0, "loans": 0}], f"got {got}"
+    - id: page
+      title: "The page answers with at most 2 queries"
+      type: unit
+      isolation: in-process      # the test drives Django's own test client, inside the learner's process
+      category: Speed
+      points: 10
+      tests: |
+        import os
+        os.environ["DB_NAME"] = ":memory:"
+        import pytest
+        import wsgi
+        from django.core.management import call_command
+        from django.test import Client
+        from django.test.utils import setup_test_environment
+        setup_test_environment()
+        @pytest.fixture(autouse=True)
+        def clean():
+            call_command("flush", interactive=False, verbosity=0)
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        from library.models import Author, Book
+        def test_page():
+            for i in range(30):
+                Book.objects.create(title=f"Book {i:02}", author=Author.objects.create(name=f"Author {i:02}"), year=2000 + i, copies=2)
+            with CaptureQueriesContext(connection) as asked:
+                got = Client().get("/books/").json()["books"]
+            assert len(got) == 30 and got[1] == {"title": "Book 01", "author": "Author 01", "year": 2001, "free": 2}
+            assert len(asked) <= 2, f"the page needed {len(asked)} queries for 30 books"
+            assert [b["title"] for b in Client().get("/books/?q=author 07").json()["books"]] == ["Book 07"]
