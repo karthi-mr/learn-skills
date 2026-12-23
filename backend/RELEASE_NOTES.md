@@ -8,6 +8,10 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.182 — 23 Dec 2026
+- mypy 2.5, the type checker that some Python projects are graded with.
+- Automatic update requests for backend packages now open only when a new version is outside the allowed range.
+
 ## 1.0.181 — 23 Dec 2026
 - MongoDB stays on version 8, which the course and playground are written for: automatic update requests skip new major
   versions. Nothing changes in the app itself.
