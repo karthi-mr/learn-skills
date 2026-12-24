@@ -5,6 +5,7 @@
 export const PATHS = [
   { id: 'web', title: 'Web developer', blurb: 'Build and ship interactive websites', topics: ['html-css', 'javascript', 'typescript', 'react', 'git-cicd'] },
   { id: 'backend', title: 'Backend developer', blurb: 'APIs, databases and deployment', topics: ['python', 'sql-postgres', 'fastapi', 'docker-kubernetes', 'system-design'] },
+  { id: 'python-web', title: 'Python web developer', blurb: 'Websites with Flask and Django', topics: ['python', 'sql-postgres', 'flask', 'django', 'redis', 'celery', 'mongodb'] },
   { id: 'data', title: 'Data analyst', blurb: 'Clean, analyse and chart data', topics: ['python', 'spreadsheets', 'numpy-pandas', 'matplotlib-seaborn', 'statistics', 'sql-postgres'] },
   { id: 'ai', title: 'AI / ML engineer', blurb: 'The maths, the data and LLM apps', topics: ['python', 'math-ai-dsa', 'numpy-pandas', 'machine-learning', 'ai-llm-engineering'] },
   { id: 'interviews', title: 'Coding interviews', blurb: 'Algorithms and system design rounds', topics: ['python', 'javascript', 'dsa', 'system-design'] },

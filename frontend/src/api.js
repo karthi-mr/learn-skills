@@ -188,6 +188,7 @@ export const api = {
   adminSetPaidCourses: (paid) => request('/admin/paid-courses', { method: 'PUT', body: { paid } }),
   adminPassPlans: () => request('/admin/pass-plans'),
   adminSetPassPlan: (slug, body) => request(`/admin/pass-plans/${slug}`, { method: 'PUT', body }),
+  adminTakePass: (id, passId) => request(`/admin/users/${id}/pass/${passId}`, { method: 'DELETE' }),
   adminGivePass: (id, plan) => request(`/admin/users/${id}/pass`, { method: 'POST', body: { plan } }),
   adminFeedback: (topic = '') => request(`/admin/feedback?${new URLSearchParams({ topic })}`),
   adminGrantAccess: (id, slug) => request(`/admin/users/${id}/access/${slug}`, { method: 'POST' }),

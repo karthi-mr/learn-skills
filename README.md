@@ -76,7 +76,7 @@ Every course has a final exam and a certificate.
 | | System Design | 12 | 72 | project |
 | | Interview Prep | 7 | 28 | 4 projects, 3 module tests |
 
-**Learning paths** (each with its own certificate): Web developer, Backend developer, Data analyst, AI / ML engineer, Coding
+**Learning paths** (each with its own certificate): Web developer, Backend developer, Python web developer, Data analyst, AI / ML engineer, Coding
 interviews, and Cloud & DevOps. Admins can also [build new courses in the app](#admin--courses-build-a-new-course-in-the-app).
 
 ## 🔒 Security notes
@@ -893,7 +893,7 @@ All of it comes with migration 0029, which runs on start-up.
 - **All-access pass** (`/pass`) — every course for 30 days (₹399) or 365 days (₹2,999), one Razorpay payment, no
   automatic renewal. Buying while a pass is active adds the days after it. Unlocked courses and certificates are
   kept when a pass ends. Admin → Sales edits the prices or takes a plan off sale;
-  Admin → Overview → a learner's courses → **Give 30 days** / **Give 365 days** gives a pass for free.
+  Admin → Overview → a learner's courses → **Give 30 days** / **Give 365 days** gives a pass for free. **Take back** next to a pass ends it at once (it refunds nothing); passes waiting behind it move forward.
 - **Referral codes** — Account → **Invite friends** shows your code and `/login?ref=CODE` link. A friend who signs
   up with it gets `REFERRAL_PERCENT_OFF`% (default 10) off their first course or pass; a coupon replaces it. When
   they buy, the inviter gets `REFERRAL_XP` (default 500) spendable XP, once per friend. `REFERRALS=false` turns it off.

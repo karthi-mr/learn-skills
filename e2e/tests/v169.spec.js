@@ -14,11 +14,14 @@ test('an admin gives a pass, confirming on top of the panel', async ({ page }) =
   await page.route('**/api/admin/overview', (route) => route.fulfill(json(overview)))
   await page.route(/\/api\/admin\/users(\?|$)/, (route) => route.fulfill(json({ total: 1, users: [learner] })))
   let given = 0
+  let taken = 0
   await page.route('**/api/admin/users/999/access', (route) => route.fulfill(json({
-    user: learner, pass_ends_at: given ? '2027-01-21T00:00:00Z' : null, courses: [],
+    user: learner, pass_ends_at: given > taken ? '2099-01-21T00:00:00Z' : null, courses: [],
+    passes: given > taken ? [{ id: 5, title: 'Monthly', paid: true, amount_paise: 39900, starts_at: '2026-12-22T00:00:00Z', ends_at: '2099-01-21T00:00:00Z' }] : [],
     pass_plans: [{ slug: 'month', title: 'Monthly', days: 30, price_paise: 39900, active: true }],
   })))
   await page.route('**/api/admin/users/999/pass', (route) => { given += 1; return route.fulfill(json({ ends_at: '2027-01-21T00:00:00Z' })) })
+  await page.route('**/api/admin/users/999/pass/5', (route) => { taken += 1; return route.fulfill(json({ ends_at: null })) })
   await page.goto('/admin')
   await page.getByRole('row', { name: /asha@example\.com/ }).getByRole('button', { name: 'Courses' }).click()
   const panel = page.getByRole('dialog', { name: "Asha's courses" })
@@ -33,4 +36,12 @@ test('an admin gives a pass, confirming on top of the panel', async ({ page }) =
   await confirm.getByRole('button', { name: 'Give pass' }).click()      // a real click: fails if the panel covers it
   await expect(panel.getByText(/Done\. Every course is open to Asha until/)).toBeVisible()
   expect(given).toBe(1)
+  // and takes it back (v1.0.186)
+  await panel.getByRole('button', { name: 'Take back' }).click()
+  const back = page.getByRole('dialog', { name: "Take back Asha's monthly pass?" })
+  await expect(back.getByText(/doesn't refund the ₹399/)).toBeVisible()
+  await back.getByRole('button', { name: 'Take it back' }).click()
+  await expect(panel.getByText('Done. Asha has no pass now.')).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'Take back' })).toHaveCount(0)
+  expect(taken).toBe(1)
 })

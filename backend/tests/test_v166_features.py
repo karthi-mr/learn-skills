@@ -171,6 +171,7 @@ def test_backend_and_frontend_paths_agree():
     if not js.exists():
         pytest.skip("frontend sources not mounted")
     text = js.read_text()
+    assert re.findall(r"\{ id: '([a-z-]+)'", text) == [p["id"] for p in paths.PATHS]
     for p in paths.PATHS:
         line = next(l for l in text.splitlines() if f"id: '{p['id']}'" in l)
         assert re.findall(r"'([a-z0-9-]+)'", line.split("topics:")[1]) == p["topics"], p["id"]

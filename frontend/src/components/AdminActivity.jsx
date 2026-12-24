@@ -13,7 +13,7 @@ const LABEL = {
   'course.unpublish': 'Unpublished a course', 'course.delete': 'Deleted a course draft',
   'coupon.create': 'Created a coupon', 'coupon.update': 'Changed a coupon', 'coupon.delete': 'Deleted a coupon',
   'price.mode': 'Switched paid courses', 'price.set': 'Set a course price', 'price.reset': 'Reset a course price',
-  'pass.give': 'Gave a learner an all-access pass', 'pass.price': 'Changed an all-access pass',
+  'pass.give': 'Gave a learner an all-access pass', 'pass.take': 'Took back an all-access pass', 'pass.price': 'Changed an all-access pass',
   'access.grant': 'Opened a course for a learner', 'access.revoke': 'Took a course away from a learner',
   'content.reload': 'Reloaded course content', 'course.duplicate': 'Duplicated a course', 'course.import': 'Imported a course',
   'image.upload': 'Uploaded a lesson picture',

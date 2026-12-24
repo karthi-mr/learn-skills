@@ -8,6 +8,12 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.186 — 24 Dec 2026
+
+- **New learning path: Python web developer** — Python, SQL, Flask, Django, Redis, Celery and MongoDB, with its own path certificate. The other paths are unchanged.
+- **Admin:** an all-access pass can be taken back, for example after a refund. Each pass has its own button; if another pass is waiting behind it, that one moves forward and keeps all its days.
+- **Dashboard:** the next lesson no longer shows twice. The big card has it, and **Also in progress** lists your other courses.
+
 ## 1.0.185 — 23 Dec 2026
 
 - **Topics:** courses come first. Search and filters share one row, the courses you're taking lead the list, learning paths fold away (the one you follow stays visible), and Pinned only appears when you've pinned something.

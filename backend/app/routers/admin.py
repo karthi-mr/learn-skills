@@ -336,6 +336,23 @@ def give_pass(user_id: int, body: GivePassIn, admin: Admin, db: DB):
     return {"ends_at": pricing._aware(row.ends_at).isoformat()}
 
 
+@router.delete("/users/{user_id}/pass/{pass_id}")
+def take_back_pass(user_id: int, pass_id: int, admin: Admin, db: DB):
+    """End one of a learner's passes now. Courses they unlocked one by one, and their progress, stay."""
+    u = _user(db, user_id)
+    row = next((p for p in pricing.open_passes(db, u.id) if p.id == pass_id), None)
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That pass has already ended")
+    plan = db.get(PassPlan, row.plan)
+    was = pricing._aware(row.ends_at)
+    pricing.take_back_pass(db, row)
+    audit.record(db, admin, "pass.take", u.email,
+                 f"{plan.title if plan else row.plan} pass ({'paid' if row.method == 'paid' else 'free'}), was until {was:%d %b %Y}")
+    db.commit()
+    ends = pricing.pass_ends_at(db, u.id)
+    return {"ends_at": ends.isoformat() if ends else None}
+
+
 # ---------------------------------------------------------------- lesson feedback
 @router.get("/feedback")
 def feedback_report(_: Admin, db: DB, topic: Annotated[str, Query(max_length=100)] = ""):
@@ -540,8 +557,12 @@ def user_access(user_id: int, _: Admin, db: DB):
     rows = {r.topic_slug: r for r in db.scalars(select(CourseUnlock).where(CourseUnlock.user_id == u.id))}
     prices = pricing.all_prices(db)
     ends = pricing.pass_ends_at(db, u.id)
+    titles = {p.slug: p.title for p in pricing.plans(db, active_only=False)}
     return {"user": {"id": u.id, "name": u.name, "email": u.email},
             "pass_ends_at": ends.isoformat() if ends else None,
+            "passes": [{"id": p.id, "title": titles.get(p.plan, p.plan), "paid": p.method == "paid", "amount_paise": p.amount_paise,
+                        "starts_at": pricing._aware(p.starts_at).isoformat(), "ends_at": pricing._aware(p.ends_at).isoformat()}
+                       for p in pricing.open_passes(db, u.id)],
             "pass_plans": [_plan_out(p) for p in pricing.plans(db, active_only=False)], "courses": [
         {"slug": slug, "title": t.title, "free": prices[slug].free, "unlocked": slug in rows or prices[slug].free,
          "method": rows[slug].method if slug in rows else ("free" if prices[slug].free else None),

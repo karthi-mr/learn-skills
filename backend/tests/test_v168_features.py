@@ -131,6 +131,38 @@ def test_a_pass_opens_every_course_and_buying_again_extends_it(client):  # noqa:
     assert client.get("/api/pass", headers=h).json()["current"] is None
 
 
+def test_admins_take_a_pass_back_and_later_ones_move_forward(client):  # noqa: F811
+    _plans(client)
+    h, uid = _user(client, "back@example.com")
+    boss, _ = _user(client, "boss@example.com", "Boss")
+    access, give = f"/api/admin/users/{uid}/access", f"/api/admin/users/{uid}/pass"
+    paid = client.post("/api/pass/checkout", json={"plan": "month"}, headers=h).json()["order"]
+    _pay(client, h, paid)
+    client.post(give, json={"plan": "year"}, headers=boss)
+    client.post(give, json={"plan": "month"}, headers=boss)
+    first, year, last = client.get(access, headers=boss).json()["passes"]
+    assert (first["paid"], year["paid"], first["ends_at"]) == (True, False, year["starts_at"])
+    assert client.delete(f"{give}/{year['id']}", headers=h).status_code == 403
+    # the mistaken year in the middle goes: the paid month is untouched, the last one follows it directly
+    assert client.delete(f"{give}/{year['id']}", headers=boss).status_code == 200
+    a, b = client.get(access, headers=boss).json()["passes"]
+    assert a == first and (b["id"], b["starts_at"]) == (last["id"], first["ends_at"])
+    days = lambda p: (datetime.fromisoformat(p["ends_at"]) - datetime.fromisoformat(p["starts_at"])).days  # noqa: E731
+    assert days(b) == 30
+    # the running one goes: the next starts now, and the course stays open
+    client.delete(f"{give}/{first['id']}", headers=boss)
+    (b,) = client.get(access, headers=boss).json()["passes"]
+    assert abs(datetime.fromisoformat(b["starts_at"]) - datetime.now(UTC)) < timedelta(minutes=1) and days(b) == 30
+    assert client.get("/api/pass", headers=h).json()["current"] is not None
+    # the last one goes: no pass, the course locks, and a repeated payment notice doesn't bring it back
+    assert client.delete(f"{give}/{b['id']}", headers=boss).json() == {"ends_at": None}
+    assert client.delete(f"{give}/{b['id']}", headers=boss).status_code == 404
+    _pay(client, h, paid)
+    assert client.get("/api/pass", headers=h).json()["current"] is None
+    assert client.get(f"/api/topics/{COURSE}", headers=h).json()["access"]["unlocked"] is False
+    assert [p["ends_at"] <= datetime.now(UTC).isoformat() for p in client.get("/api/me/purchases", headers=h).json() if p.get("kind") == "pass"] == [True] * 3
+
+
 def test_admins_set_pass_prices_and_give_passes(client):  # noqa: F811
     _plans(client)
     boss, _ = _user(client, "boss@example.com", "Boss")

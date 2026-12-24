@@ -98,6 +98,8 @@ export default function Dashboard() {
   const weekMax = Math.max(goals.weekly, ...g.history.map((h) => h.lessons), 1)
 
   const steps = insights.next_steps.filter((s) => s.kind !== 'deferred_project').slice(0, 3)
+  const welcome = welcomeOpen ?? shouldWelcome(summary)
+  const alsoOpen = welcome ? steps : steps.slice(1)       // the first one is the big Continue card at the top
   const deferred = insights.next_steps.filter((s) => s.kind === 'deferred_project')
   const weak = insights.weak_spots.filter((w) => !w.passed || w.attempts >= 3).slice(0, 3)
 
@@ -130,7 +132,7 @@ export default function Dashboard() {
         </div>
       </section>
 
-      {(welcomeOpen ?? shouldWelcome(summary))
+      {welcome
         ? <Welcome goal={goals.daily} onGoal={changeGoal} onDone={() => setWelcomeOpen(false)} />
         : <>{steps[0] ? <ContinueCard step={steps[0]} link={stepLink(steps[0])} /> : fresh && <StartCard />}<ResumeStrip /></>}
 
@@ -154,9 +156,9 @@ export default function Dashboard() {
 
       {fresh ? <PlanCard hideEmpty /> : <div className="dash-grid">
         <div className="dash-col">
-          <section className="card dash-card">
+          {(steps.length === 0 || alsoOpen.length > 0 || deferred.length > 0) && <section className="card dash-card">
             <div className="dash-card-head">
-              <h2 className="section-title"><PlayCircle size={18} /> Continue where you left off</h2>
+              <h2 className="section-title"><PlayCircle size={18} /> {welcome || !steps.length ? 'Continue where you left off' : 'Also in progress'}</h2>
               <Link className="muted small" to="/insights">All insights →</Link>
             </div>
             {steps.length === 0 ? (
@@ -164,13 +166,13 @@ export default function Dashboard() {
                 <p className="muted">{summary.overall.topics_started ? 'Nothing in progress right now.' : "You haven't started a track yet."} Pick a topic to begin.</p>
                 <Link className="btn btn-primary" to="/topics"><Library size={16} /> Browse topics</Link>
               </div>
-            ) : (
+            ) : alsoOpen.length > 0 && (
               <div className="continue-list">
-                {steps.map((s, i) => {
+                {alsoOpen.map((s, i) => {
                   const [label, StepIcon] = STEP_TEXT[s.kind] || STEP_TEXT.lesson
                   return (
                     <motion.div key={i} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 + i * 0.06 }}>
-                      <Link to={stepLink(s)} className={`continue-row ${i === 0 ? 'primary' : ''}`}>
+                      <Link to={stepLink(s)} className={`continue-row ${welcome && i === 0 ? 'primary' : ''}`}>
                         <span className="continue-icon"><StepIcon size={18} /></span>
                         <span className="grow">
                           <span className="eyebrow">{s.topic.title} · {s.percent}% done</span>
@@ -192,7 +194,7 @@ export default function Dashboard() {
                 </span>
               </div>
             )}
-          </section>
+          </section>}
 
           <PlanCard />
 

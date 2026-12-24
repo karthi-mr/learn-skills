@@ -240,6 +240,26 @@ def grant_pass(db: Session, user_id: int, plan: PassPlan, method: str, *, amount
     return row
 
 
+def open_passes(db: Session, user_id: int) -> list[AccessPass]:
+    """The learner's passes that haven't ended: the one running now, then those waiting for their turn."""
+    rows = db.scalars(select(AccessPass).where(AccessPass.user_id == user_id, AccessPass.ends_at > _now()))
+    return sorted(rows, key=lambda r: _aware(r.starts_at))
+
+
+def take_back_pass(db: Session, row: AccessPass) -> None:
+    """End a pass now (a refund, or given by mistake). Passes waiting behind it move forward, so nobody loses days they
+    paid for. The row stays: it's in the learner's purchases, and a late payment notice can't add the pass again. The
+    caller commits."""
+    now = _now()
+    starts, ends = _aware(row.starts_at), _aware(row.ends_at)
+    gap = ends - max(starts, now)
+    for later in open_passes(db, row.user_id):
+        if later.id != row.id and _aware(later.starts_at) >= ends:
+            later.starts_at, later.ends_at = _aware(later.starts_at) - gap, _aware(later.ends_at) - gap
+    row.starts_at, row.ends_at = min(starts, now), now
+    db.flush()
+
+
 def grant(db: Session, user_id: int, topic_slug: str, method: str, *, amount_paise: int = 0, xp_spent: int = 0,
           order_id: int | None = None) -> CourseUnlock:
     """Unlock a course for a learner (and enroll them). Idempotent; the caller commits."""

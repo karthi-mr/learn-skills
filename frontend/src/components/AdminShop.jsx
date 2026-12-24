@@ -271,13 +271,27 @@ export function LearnerAccess({ user, onClose }) {
     const until = new Date((data.pass_ends_at ? new Date(data.pass_ends_at).getTime() : Date.now()) + p.days * 86_400_000)
     if (!(await confirmDialog({
       title: `Give ${user.name} the ${p.title.toLowerCase()} pass?`,
-      message: `It's free for them and opens every course until ${fmtDate(until)}.${data.pass_ends_at ? ` The ${p.days} days are added after their current pass.` : ''} You can't take a pass back from the app.`,
+      message: `It's free for them and opens every course until ${fmtDate(until)}.${data.pass_ends_at ? ` The ${p.days} days are added after their current pass.` : ''}`,
       confirmLabel: 'Give pass',
     }))) return
     setBusy(`pass:${p.slug}`); setError(''); setGiven('')
     try {
       const r = await api.adminGivePass(user.id, p.slug)
       setGiven(`Done. Every course is open to ${user.name} until ${fmtDate(r.ends_at)}.`)
+      await load()
+    } catch (e) { setError(e.message) } finally { setBusy('') }
+  }
+  const takePass = async (p) => {
+    const later = data.passes.some((x) => x.id !== p.id && new Date(x.starts_at) >= new Date(p.ends_at))
+    if (!(await confirmDialog({
+      title: `Take back ${user.name}'s ${p.title.toLowerCase()} pass?`,
+      message: `It ends right now. Their progress stays, and so do courses they unlocked one by one.${later ? ' Their next pass moves forward, so they keep all its days.' : ''}${p.paid ? ` This doesn't refund the ${rupees(p.amount_paise)} they paid — do that in the Razorpay dashboard.` : ''}`,
+      confirmLabel: 'Take it back', danger: true,
+    }))) return
+    setBusy(`take:${p.id}`); setError(''); setGiven('')
+    try {
+      const r = await api.adminTakePass(user.id, p.id)
+      setGiven(r.ends_at ? `Done. The pass is gone; another one keeps every course open until ${fmtDate(r.ends_at)}.` : `Done. ${user.name} has no pass now.`)
       await load()
     } catch (e) { setError(e.message) } finally { setBusy('') }
   }
@@ -298,6 +312,17 @@ export function LearnerAccess({ user, onClose }) {
             </button>
           ))}
         </section>
+        {data.passes?.length > 0 && (
+          <ul className="admin-access-list admin-passes" aria-label="Passes">
+            {data.passes.map((p) => (
+              <li key={p.id}>
+                <Crown size={14} className="pass-ico" />
+                <span className="grow">{p.title} pass<span className="muted small"> · {p.paid ? `paid ${rupees(p.amount_paise)}` : 'given for free'} · {new Date(p.starts_at) > new Date() ? `from ${fmtDate(p.starts_at)} ` : ''}until {fmtDate(p.ends_at)}</span></span>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => takePass(p)} disabled={!!busy}>{busy === `take:${p.id}` ? 'Taking back…' : 'Take back'}</button>
+              </li>
+            ))}
+          </ul>
+        )}
         {given && <p className="small ok-text" role="status">{given}</p>}
         <ul className="admin-access-list">
           {data.courses.map((c) => (
