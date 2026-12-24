@@ -8,6 +8,10 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.187 — 24 Dec 2026
+
+- **Git & CI/CD, history rewriting project:** the brief now warns about a `pipefail` trap that could make a script fail now and then. The finished solution had it too, and is fixed.
+
 ## 1.0.186 — 24 Dec 2026
 
 - **New learning path: Python web developer** — Python, SQL, Flask, Django, Redis, Celery and MongoDB, with its own path certificate. The other paths are unchanged.

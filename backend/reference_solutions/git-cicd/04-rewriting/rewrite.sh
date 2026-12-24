@@ -26,9 +26,11 @@ cmd_drop() { git -C "$1" rebase -q --onto "$2~1" "$2"; }
 cmd_recover() {
   local dir=$1 branch=$2 tip
   # Reflog is newest-first: the entry AFTER "moving from <branch> to …" is where HEAD (= the branch tip) was.
+  # awk reads to the end instead of exiting at the match: with pipefail, git failing to write to a closed pipe would
+  # end the script (exit code 141), but only now and then.
   tip=$(git -C "$dir" reflog --format='%H %gs' | awk -v b="$branch" '
-    found { print $1; exit }
-    index($0, "moving from " b " to ") { found = 1 }')
+    found == 1 { print $1; found = 2 }
+    !found && index($0, "moving from " b " to ") { found = 1 }')
   [[ -n $tip ]] || { echo "error: no reflog entry for $branch" >&2; exit 1; }
   git -C "$dir" branch "$branch" "$tip"
   echo "recovered $branch at ${tip:0:7}"
