@@ -35,6 +35,7 @@ from ..models import (
     ProblemProgress,
     ProjectSkip,
     ProjectSubmission,
+    PublicProfile,
     QuizAttempt,
     QuizMistake,
     SharedPlayground,
@@ -545,7 +546,7 @@ def reset_password(body: ResetIn, request: Request, response: Response, db: DB):
 USER_TABLES = (QuizAttempt, ProjectSubmission, ProblemProgress, TopicPin, ProjectSkip, LessonNote, Certificate,
                TopicViewMode, Enrollment, FlashcardReview, FocusSession, StudyPlan, SharedPlayground, PlaygroundNotebook,
                PlaygroundSnippet, CourseUnlock, CouponRedemption, QuizMistake, PlacementTest, ModulePlacement,
-               PathCertificate, LessonFeedback, AccessPass)
+               PathCertificate, LessonFeedback, AccessPass, PublicProfile)
 
 
 def _row(obj: Any, skip: tuple[str, ...] = ("id", "user_id")) -> dict[str, Any]:

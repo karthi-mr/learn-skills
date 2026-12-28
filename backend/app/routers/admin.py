@@ -44,6 +44,7 @@ from ..models import (
     PaymentOrder,
     ProblemProgress,
     ProjectSubmission,
+    PublicProfile,
     QuizAttempt,
     SignedCode,
     User,
@@ -359,6 +360,24 @@ def feedback_report(_: Admin, db: DB, topic: Annotated[str, Query(max_length=100
     return lesson_feedback.report(db, topic or None)
 
 
+class ProfileHideIn(BaseModel):
+    hidden: bool
+
+
+@router.put("/users/{user_id}/profile")
+def hide_profile(user_id: int, body: ProfileHideIn, admin: Admin, db: DB):
+    """Take a learner's public page down (or allow it again). They can't turn it back on themselves."""
+    u = _user(db, user_id)
+    row = db.scalar(select(PublicProfile).where(PublicProfile.user_id == u.id))
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This learner has no public profile")
+    if body.hidden != (row.hidden_at is not None):
+        row.hidden_at = datetime.now(UTC) if body.hidden else None
+        audit.record(db, admin, "profile.hide" if body.hidden else "profile.show", u.email, f"/u/{row.handle}")
+        db.commit()
+    return {"handle": row.handle, "public": row.public, "hidden": row.hidden_at is not None}
+
+
 # ---------------------------------------------------------------- coupons
 def _coupon_out(c: Coupon, uses: int) -> dict:
     topic = registry.topic(c.topic_slug) if c.topic_slug else None
@@ -558,11 +577,13 @@ def user_access(user_id: int, _: Admin, db: DB):
     prices = pricing.all_prices(db)
     ends = pricing.pass_ends_at(db, u.id)
     titles = {p.slug: p.title for p in pricing.plans(db, active_only=False)}
+    profile = db.scalar(select(PublicProfile).where(PublicProfile.user_id == u.id))
     return {"user": {"id": u.id, "name": u.name, "email": u.email},
             "pass_ends_at": ends.isoformat() if ends else None,
             "passes": [{"id": p.id, "title": titles.get(p.plan, p.plan), "paid": p.method == "paid", "amount_paise": p.amount_paise,
                         "starts_at": pricing._aware(p.starts_at).isoformat(), "ends_at": pricing._aware(p.ends_at).isoformat()}
                        for p in pricing.open_passes(db, u.id)],
+            "profile": {"handle": profile.handle, "public": profile.public, "hidden": profile.hidden_at is not None} if profile else None,
             "pass_plans": [_plan_out(p) for p in pricing.plans(db, active_only=False)], "courses": [
         {"slug": slug, "title": t.title, "free": prices[slug].free, "unlocked": slug in rows or prices[slug].free,
          "method": rows[slug].method if slug in rows else ("free" if prices[slug].free else None),

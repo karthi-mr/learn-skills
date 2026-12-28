@@ -11,7 +11,7 @@ from ..config import get_settings
 router = APIRouter(prefix="/api", tags=["legal"])
 
 # The date the policy wording last changed (the pages show it). Update it whenever the text in LegalPage.jsx changes.
-POLICIES_UPDATED = "2026-12-10"
+POLICIES_UPDATED = "2026-12-28"
 REQUIRED = ("legal_name", "contact_email", "contact_address")
 
 

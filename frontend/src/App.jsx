@@ -13,6 +13,7 @@ const LessonPage = lazy(() => import('./pages/LessonPage'))
 const QuizPage = lazy(() => import('./pages/QuizPage'))
 const PlacementPage = lazy(() => import('./pages/PlacementPage'))
 const PathCertificatePage = lazy(() => import('./pages/PathCertificatePage'))
+const PublicProfilePage = lazy(() => import('./pages/PublicProfilePage'))
 const ProjectPage = lazy(() => import('./pages/ProjectPage'))
 const SearchPage = lazy(() => import('./pages/SearchPage'))
 const TopicsPage = lazy(() => import('./pages/TopicsPage'))
@@ -61,6 +62,7 @@ export default function App() {
         <Route path="/certificate/sample/:topic" element={<CertificatePage sample />} />
         <Route path="/certificate/:code" element={<CertificatePage />} />
         <Route path="/path-certificate/:code" element={<PathCertificatePage />} />
+        <Route path="/profile/:handle" element={<PublicProfilePage />} />
         <Route path="/account" element={<Protected><AccountPage /></Protected>} />
         <Route path="/pass" element={<Protected><PassPage /></Protected>} />
         <Route path="/planner" element={<Protected><PlannerPage /></Protected>} />

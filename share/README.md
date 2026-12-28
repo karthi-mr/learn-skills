@@ -71,7 +71,8 @@ Your accounts and progress live in a Docker volume, so stopping, restarting, reb
 them — only `docker compose down -v` does.
 
 All courses are free unless an admin on your copy turns on **Paid courses**. To begin one course again, open it and click
-**Start over**.
+**Start over**. To share your certificates and projects on one page, turn on **Account → Profile → Public profile**. On your own
+computer only you can open that link; others need a copy of SkillForge they can reach.
 
 **After a big update**, ask for the newest `docker-compose.yml` too and replace yours (keep your `.env`): new settings only work
 with it.

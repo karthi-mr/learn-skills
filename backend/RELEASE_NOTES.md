@@ -8,6 +8,13 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.188 — 28 Dec 2026
+
+- **Public profile:** learners can turn on one page to share with employers, with their certificates, finished projects, badges, a short bio and a link. It's off until they switch it on in Account → Profile, and they choose its address (`/u/your-name`).
+- It never shows an email address, XP, streak or code. Results brought in with "Import a data file" are left out.
+- **Admin:** a learner's profile can be hidden and allowed again.
+- The Terms and Privacy pages describe public profiles.
+
 ## 1.0.187 — 24 Dec 2026
 
 - **Git & CI/CD, history rewriting project:** the brief now warns about a `pipefail` trap that could make a script fail now and then. The finished solution had it too, and is fixed.

@@ -1,6 +1,6 @@
 // Admin: course prices (₹ and XP), coupons, payments received, and opening or closing a course for one learner.
 import { useEffect, useState } from 'react'
-import { BadgePercent, CheckCircle2, Crown, IndianRupee, KeyRound, Loader2, Lock, Plus, Receipt, RotateCcw, Trash2 } from 'lucide-react'
+import { BadgePercent, CheckCircle2, Crown, Globe, IndianRupee, KeyRound, Loader2, Lock, Plus, Receipt, RotateCcw, Trash2 } from 'lucide-react'
 import { api } from '../api'
 import { confirmDialog } from './Dialog'
 import Modal from './Modal'
@@ -295,6 +295,16 @@ export function LearnerAccess({ user, onClose }) {
       await load()
     } catch (e) { setError(e.message) } finally { setBusy('') }
   }
+  const hideProfile = async () => {
+    const hide = !data.profile.hidden
+    if (hide && !(await confirmDialog({
+      title: `Hide ${user.name}'s public profile?`,
+      message: `/u/${data.profile.handle} stops opening at once, and they can't turn it back on themselves. Their courses and certificates aren't affected.`,
+      confirmLabel: 'Hide profile', danger: true,
+    }))) return
+    setBusy('profile'); setError('')
+    try { await api.adminHideProfile(user.id, hide); await load() } catch (e) { setError(e.message) } finally { setBusy('') }
+  }
   return (
     <Modal title={`${user.name}'s courses`} icon={KeyRound} onClose={onClose} wide>
       <p className="muted small">{user.email} · give a course for free (e.g. a scholarship), or take one back after a refund.</p>
@@ -321,6 +331,15 @@ export function LearnerAccess({ user, onClose }) {
                 <button type="button" className="btn btn-ghost btn-sm" onClick={() => takePass(p)} disabled={!!busy}>{busy === `take:${p.id}` ? 'Taking back…' : 'Take back'}</button>
               </li>
             ))}
+          </ul>
+        )}
+        {data.profile && (
+          <ul className="admin-access-list" aria-label="Public profile">
+            <li>
+              <Globe size={14} className="muted" />
+              <span className="grow">{data.profile.public && !data.profile.hidden ? <a href={`/u/${data.profile.handle}`} target="_blank" rel="noreferrer">Public profile</a> : 'Public profile'}<span className="muted small"> · /u/{data.profile.handle} · {data.profile.hidden ? 'hidden by an admin' : data.profile.public ? 'on' : 'turned off'}</span></span>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={hideProfile} disabled={!!busy}>{data.profile.hidden ? 'Allow again' : 'Hide'}</button>
+            </li>
           </ul>
         )}
         {given && <p className="small ok-text" role="status">{given}</p>}

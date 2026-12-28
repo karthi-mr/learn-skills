@@ -116,6 +116,8 @@ function Terms({ i }) {
     <p>When you complete a course and pass its final exam you get a certificate with your name, the course and the
       date. Each certificate has a public verification link so employers can check it; anyone with the link can see
       those three details.</p>
+    <p>You can also turn on a public profile (Account → Profile). Keep its text and link honest and lawful, and don&apos;t
+      pretend to be someone else. We may hide a profile that breaks these rules.</p>
 
     <h2>5. Your work and our content</h2>
     <ul>
@@ -201,6 +203,9 @@ function Privacy({ i }) {
       <li>Server logs: up to 180 days, as required by India&apos;s cyber-security rules (CERT-In).</li>
       <li>Certificates: a certificate&apos;s public verification link shows your name, the course and the date, and
         stops working when you delete your account.</li>
+      <li>Public profile: off unless you turn it on. While it&apos;s on, anyone with the link can see your name, the
+        text and link you add, your certificates and, if you choose, your finished projects with scores and your badges.
+        It stops working when you turn it off or delete your account.</li>
     </ul>
 
     <h2>5. Your rights</h2>

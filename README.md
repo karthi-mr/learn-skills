@@ -883,6 +883,19 @@ fails if query counts start growing with the number of topics again.
 
 All of it comes with migration 0029, which runs on start-up.
 
+## 🌐 Public profiles (v1.0.188)
+
+- **Account → Profile → Public profile**: off by default. The learner chooses the address (`/u/<name>`), a bio (200
+  characters), one `https` link, and whether projects and badges show. **Preview** shows it before it's on.
+- `/u/<name>` serves a title and description for link previews, then redirects to the page, `/profile/<name>`. Both ask
+  search engines not to list them. Off, hidden and unknown addresses all answer "not found".
+- Never shown: email, XP, level, streak, last activity, code, unfinished courses. Left out because nobody can check them:
+  results from "Import a data file", and the badges for self-ticked problems and focus sessions.
+- When the server can send email, a learner must confirm their address before turning it on.
+- **Admin → Overview → a learner's courses → Hide** takes a page down; the learner can't turn it back on.
+
+It comes with migration 0033, which runs on start-up. Code: `backend/app/public_profile.py`, `routers/profiles.py`.
+
 ## 💡 Lesson feedback, certificate nudges, all-access pass, referrals and sales (v1.0.168)
 
 - **"Was this lesson helpful?"** — under every lesson, a 👍 / 👎 (click again to take it back) and an optional

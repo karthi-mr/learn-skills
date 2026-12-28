@@ -5,6 +5,7 @@ import { confirmDialog } from '../components/Dialog'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import { SectionTabs } from '../components/PageTabs'
+import PublicProfileCard from '../components/PublicProfileCard'
 import { Page } from '../components/ui'
 import { PATHS, chosenPath } from '../lib/paths'
 import { openCertificate } from '../components/CertificateModal'
@@ -560,7 +561,7 @@ function InviteFriends() {
 // The tabs, and the sections each one holds. Links from the menu, emails and nudges use a section's id
 // (/account#two-step): that opens the tab it's on and scrolls to it.
 const TABS = [
-  { id: 'profile', title: 'Profile', icon: UserRound, holds: ['invite'], sections: [Profile, InviteFriends, ExportData, DeleteAccount] },
+  { id: 'profile', title: 'Profile', icon: UserRound, holds: ['invite', 'public-profile'], sections: [Profile, PublicProfileCard, InviteFriends, ExportData, DeleteAccount] },
   { id: 'security', title: 'Security', icon: ShieldCheck, holds: ['two-step', 'passkeys', 'devices'], sections: [Password, TwoFactor, Passkeys, Devices] },
   { id: 'emails', title: 'Emails', icon: Mail, holds: [], sections: [Emails] },
   { id: 'certificates', title: 'Certificates & purchases', icon: Award, holds: ['purchases'], sections: [Certificates, Purchases] },

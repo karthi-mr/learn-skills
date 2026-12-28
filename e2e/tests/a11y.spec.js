@@ -7,7 +7,7 @@ test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })   
 const SIGNED_IN = [
   '/', '/topics', '/learn/python', '/learn/python/basics', '/learn/python/basics/getting-started',
   '/learn/python/basics/getting-started/quiz', '/learn/python/basics/project', '/playground?lang=python',
-  '/account', '/account#security', '/insights', '/summary', '/planner',
+  '/account', '/account#security', '/insights', '/summary', '/planner', '/profile/preview', '/profile/not-found',
 ]
 
 async function problems(page) {
@@ -27,6 +27,7 @@ for (const colorScheme of ['light', 'dark']) {
     test('the main pages have no serious accessibility problems', async ({ page, account }) => {
       test.setTimeout(180_000)
       await account.api.post('/api/topics/python/enroll')
+      await account.api.put('/api/me/public-profile', { data: { handle: `a11y-${Date.now().toString(36)}`, public: false, bio: 'Hello', link: 'https://github.com/e2e' } })
       const found = {}
       for (const path of SIGNED_IN) {
         await page.goto(path)

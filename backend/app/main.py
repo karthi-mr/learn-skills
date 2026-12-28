@@ -32,6 +32,7 @@ from .routers import (
     metrics,
     passkeys,
     playground,
+    profiles,
     projects,
     shop,
     study,
@@ -92,7 +93,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=f"{settings.app_name} API",
-    version="1.0.187",
+    version="1.0.188",
     lifespan=lifespan,
     docs_url="/api/docs" if settings.api_docs else None,
     redoc_url="/api/redoc" if settings.api_docs else None,
@@ -133,6 +134,7 @@ app.include_router(media.router)
 app.include_router(catalog.router)
 app.include_router(legal.router)
 app.include_router(learn.router)
+app.include_router(profiles.router)
 app.include_router(projects.router)
 app.include_router(playground.router)
 app.include_router(study.router)

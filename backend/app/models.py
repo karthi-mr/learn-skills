@@ -677,3 +677,21 @@ class ReferralReward(Base):
     xp: Mapped[int] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
+
+
+class PublicProfile(Base):
+    """A learner's public page, /u/<handle> (app/public_profile.py). Off until they turn it on."""
+
+    __tablename__ = "public_profiles"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True)
+    handle: Mapped[str] = mapped_column(String(30), unique=True, index=True)
+    public: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    bio: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    link: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    show_badges: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    show_projects: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    tz_offset: Mapped[int] = mapped_column(Integer, default=0, server_default="0")   # so streak badges match their Summary
+    hidden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)   # an admin took it down
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
