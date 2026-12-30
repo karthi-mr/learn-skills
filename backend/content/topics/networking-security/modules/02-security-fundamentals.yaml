@@ -1,6 +1,6 @@
 slug: security-fundamentals
 title: "Security Fundamentals"
-subtitle: The CIA triad, risk and threat modelling, authentication done right (password hashing, MFA, passkeys), authorization, least privilege and zero trust, and the attacks that actually hit organisations — phishing, ransomware and social engineering
+subtitle: The CIA triad, risk and threat modelling, authentication done right (password hashing, MFA, passkeys), sessions and single sign-on (OAuth, OIDC), authorization, least privilege and zero trust, and the attacks that actually hit organisations — phishing, ransomware and social engineering
 icon: shield
 color: "#ef4444"
 description: >
@@ -10,6 +10,7 @@ description: >
 outcomes:
   - Classify incidents with the CIA triad and prioritise risks by likelihood and impact
   - Explain secure password storage (salted slow hashes) and choose strong MFA
+  - Keep sessions safe, and explain SSO, OAuth 2.0, OpenID Connect and the checks a JWT needs
   - Apply least privilege, access reviews and zero-trust principles
   - Recognise phishing, social engineering and ransomware tactics and the controls that stop them
 
@@ -38,6 +39,14 @@ sections:
       | **I**nformation disclosure | confidentiality | public S3 bucket of customer data | access controls, encryption |
       | **D**enial of service | availability | traffic flood | rate limits, CDN/DDoS protection |
       | **E**levation of privilege | authorization | normal user reaches admin API | least privilege, authz checks |
+
+      ```recognize
+      **Four answers to a risk:** **mitigate** it (add a control), **transfer** it (insurance, a payment provider), **avoid** it
+      (don't build the feature) or **accept** it, in writing, with an owner. What is left is the **residual risk**. A **risk
+      register** lists every risk with its owner and next review date.
+      Controls **prevent** (MFA), **detect** (alerts) or **correct** (restore a backup). A **compensating** control stands in
+      when the ideal one isn't possible, e.g. isolating a server that can't be patched.
+      ```
 
       ```example
       **Equifax (2017): one unpatched server, 147 million people.** Attackers exploited a known flaw in Apache Struts
@@ -122,14 +131,15 @@ sections:
       cracked = next(w for w in wordlist if hashlib.sha256(w.encode()).hexdigest() == leaked_unsalted)
       print(f"unsalted SHA-256 cracked instantly: {cracked!r} ({(time.perf_counter()-start)*1000:.2f} ms)")
 
-      # Salted, deliberately slow hash (scrypt) — what you should store
+      # Salted, deliberately slow hash (scrypt) — what you should store. OWASP's minimum: n=2**17, r=8, p=1 (128 MB per guess)
+      cost = dict(n=2**17, r=8, p=1, maxmem=256 * 1024 * 1024)      # Python's default memory limit is too low for this
       salt = os.urandom(16)
       start = time.perf_counter()
-      stored = hashlib.scrypt(b"sunshine", salt=salt, n=2**14, r=8, p=1)
+      stored = hashlib.scrypt(b"sunshine", salt=salt, **cost)
       per_guess = time.perf_counter() - start
       print(f"scrypt: {per_guess*1000:.0f} ms per guess → a 1-billion-word list would take ~{per_guess*1e9/3600/24/365:.0f} CPU-years")
       print("same password, different salt → different hash:",
-            hashlib.scrypt(b"sunshine", salt=os.urandom(16), n=2**14, r=8, p=1) != stored)
+            hashlib.scrypt(b"sunshine", salt=os.urandom(16), **cost) != stored)
       ```
 
       | Factor | Phishing-resistant? | Notes |
@@ -138,6 +148,16 @@ sections:
       | authenticator app (TOTP) | ❌ | can be relayed by real-time phishing kits |
       | push approval | ❌ | **MFA fatigue** — spam prompts until someone taps "approve"; use number matching |
       | **passkey / FIDO2 security key** | ✅ | cryptographically bound to the real domain |
+
+      ```recognize
+      **Good password rules today (NIST, 2025):** at least **15 characters** when the password is the only factor (8 with MFA);
+      no forced mix of symbols; **no regular forced changes**, only after a leak; and reject common or leaked passwords.
+      That helps against **credential stuffing** (trying passwords leaked from other sites). A **password manager** makes a
+      long, different password for every site practical.
+      **Hash settings (OWASP minimums):** Argon2id with 19 MiB of memory and 2 passes; scrypt with N=2^17, r=8, p=1; bcrypt
+      with cost 10 or more, for older systems only (most versions ignore or reject anything after 72 bytes);
+      PBKDF2-HMAC-SHA256 with 600,000 rounds where FIPS is required. Go higher if your server can, but stay under a second.
+      ```
 
       ```example
       **LinkedIn (2012) and Uber (2022).** LinkedIn stored passwords as **unsalted SHA-1**; when ~117 million hashes leaked,
@@ -196,6 +216,278 @@ sections:
         options: ["Argon2", "Unsalted SHA-1", "bcrypt", "Encrypted with AES"]
         answer: 1
         explain: "Fast, unsalted."
+
+  - slug: sessions-sso
+    title: "Logins Across Apps: Sessions, SSO, OAuth & OIDC"
+    summary: What happens after the login — session cookies and tokens, timeouts and real logout, stolen sessions, single sign-on, OAuth 2.0 vs OpenID Connect vs SAML, PKCE, checking a JWT, and consent phishing.
+    minutes: 26
+    content: |
+      # Logins across apps 🎟️
+
+      The last lesson proved who you are **once**. But a website gets hundreds of requests from you, and you use dozens of apps.
+      How do they all know it's still you? Attackers like this part: steal what comes **after** the login, and you don't need the
+      password or the second factor.
+
+      ```definition
+      - A **session** is the server's memory that you are logged in. Your browser holds only a long random **session ID** in a
+        cookie.
+      - A **token** is a signed note that carries facts itself ("this is Asha, valid until 10:15"). The usual format is a **JWT**
+        (JSON Web Token).
+      - **Single sign-on (SSO)**: one login at an **identity provider** (IdP, such as Google, Microsoft Entra ID or Okta) opens many
+        apps.
+      - **OAuth 2.0** lets an app **access** something for you without your password. **OpenID Connect (OIDC)** adds **login**
+        on top of it.
+      ```
+
+      | | Session cookie | Token (JWT) |
+      |---|---|---|
+      | who remembers you | the server looks the ID up | the token says it; the server checks the signature |
+      | cancel it now | easy: delete it on the server | hard: it works until it expires, so keep it short (minutes) |
+      | good for | normal websites | APIs, and logins between systems |
+
+      Keep both away from page scripts. Anything in `localStorage` can be read by any script on the page, including an injected
+      one. A cookie marked `HttpOnly` can't.
+
+      ## Keeping a session safe
+
+      1. **New ID at login.** Otherwise an attacker can plant an ID they know in your browser and wait for you to log in with it
+         (**session fixation**).
+      2. **Two time limits**, checked on the **server**. The **idle** limit ends a session nobody uses. The **absolute** limit ends
+         every session, busy or not. OWASP mentions 15-30 minutes idle for low-risk apps, 2-5 for high-value ones, and 4-8 hours
+         in total for an office day.
+      3. **Real logout.** Delete the session on the server, not only the cookie.
+      4. **Safe cookie settings**: `Secure`, `HttpOnly` and `SameSite` (Module 2). Module 5 adds the `__Host-` name.
+
+      ```python-run
+      import secrets
+
+      IDLE, ABSOLUTE = 30, 8 * 60                      # minutes
+      sessions = {}                                    # lives on the server: ID -> who and when
+
+      def start(user, now):
+          sid = secrets.token_urlsafe(32)              # long and random: can't be guessed
+          sessions[sid] = {"user": user, "started": now, "seen": now}
+          return sid
+
+      def login(old_sid, user, now):
+          sessions.pop(old_sid, None)                  # the ID from before the login stops working
+          return start(user, now)
+
+      def who(sid, now):
+          s = sessions.get(sid)
+          if s is None:
+              return "not logged in"
+          if now - s["seen"] > IDLE or now - s["started"] > ABSOLUTE:
+              del sessions[sid]
+              return "expired, log in again"
+          s["seen"] = now
+          return s["user"]
+
+      visitor = start("guest", now=0)
+      asha = login(visitor, "asha", now=1)
+      print("old ID after login :", who(visitor, 2))
+      print("20 minutes later   :", who(asha, 21))
+      print("after a long lunch :", who(asha, 90))
+
+      ravi = login(None, "ravi", now=0)                # someone keeps this session busy all day
+      busy = [who(ravi, t) for t in range(0, 600, 10)]
+      print("busy session ends  :", busy.index("expired, log in again") * 10, "minutes after login")
+      ```
+
+      The old ID gives `not logged in`, Asha's session survives 20 minutes but not lunch, and even the busy session ends, after
+      490 minutes. The absolute limit is what stops a thief who keeps a stolen session awake.
+
+      ```example
+      **CircleCI (2022-2023).** Malware on an engineer's laptop stole a **session cookie** for the company's SSO. The login had been
+      protected with two-factor authentication, but the cookie was created *after* that check. The attacker used it from another
+      place and copied customers' keys and tokens. CircleCI told all customers to replace their secrets.
+      ```
+
+      To limit this: keep sessions short, ask for the passkey again before **sensitive actions** (new bank account, new admin),
+      watch for a session that suddenly changes country and device, and have a button that **ends all sessions** of a person.
+
+      ## Single sign-on
+
+      With SSO, apps never see your password. They send you to the identity provider and trust its signed answer.
+
+      - **Safer:** one place for strong MFA, one login log, and one switch to turn off when someone leaves the company.
+      - **Riskier:** whoever controls the IdP controls every app. Give its admins passkeys, and keep them few.
+      - **Careful:** logging out of one app often doesn't end the IdP session or the other apps. On a shared computer, log out of the
+        IdP too. When someone leaves, end their open sessions as well.
+
+      | Name | What it's for | What the app gets |
+      |---|---|---|
+      | **OAuth 2.0** | access: "this app may read my calendar" | an **access token**, for the API |
+      | **OpenID Connect** | login: "this is Asha" | an **ID token** (a JWT), for the app itself |
+      | **SAML** | login in older company software | a signed XML document |
+
+      ## "Sign in with…", step by step
+
+      ```diagram
+      sequenceDiagram
+        participant B as Asha's browser
+        participant A as Notes app
+        participant I as Identity provider
+        B->>A: click "Sign in"
+        A->>B: go to the IdP (with a hashed one-time secret)
+        B->>I: log in with a passkey
+        I->>B: back to the app's registered address, with a short-lived code
+        B->>A: here is the code
+        A->>I: the code + the original secret
+        I->>A: ID token (and access token)
+        A->>B: a normal session cookie
+      ```
+
+      This is the **authorization code flow**. The one-time secret is **PKCE** (say "pixie"): the app first shows only a hash of a
+      random secret, and later the secret itself. A thief who catches the code can't use it.
+
+      ```recognize
+      **The current rules (RFC 9700, 2025):**
+      - Use the **authorization code flow with PKCE**, also for normal web apps.
+      - The IdP compares the return address (**redirect URI**) **letter by letter** with the registered one. No wildcards.
+      - Avoid the old **implicit flow**, which puts the access token into the address bar.
+      - Never use the **password grant**, where the app itself asks for your IdP password. It also breaks MFA.
+      - Ask for the smallest permissions (**scopes**) that do the job.
+      Don't write this yourself: use a maintained library or your framework's login package.
+      ```
+
+      ## Checking a JWT
+
+      A JWT has three parts, `header.payload.signature`. It is **signed, not secret**: anyone can read the payload. Before
+      you trust one, check five things: the **algorithm** is the one you expect, the **signature** fits, the **issuer** (`iss`) is your
+      IdP, the **audience** (`aud`) is **your app**, and it hasn't **expired** (`exp`).
+
+      ```python-run
+      import base64, hashlib, hmac, json
+
+      KEY, ISSUER, NOW = b"demo-key", "https://login.example.com", 1_800_000_000
+
+      def enc(raw): return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+      def dec(text): return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+      def signature(text): return enc(hmac.new(KEY, text.encode(), hashlib.sha256).digest())
+
+      def make(aud, exp, name="asha"):
+          body = {"iss": ISSUER, "aud": aud, "exp": exp, "sub": name}
+          text = enc(json.dumps({"alg": "HS256"}).encode()) + "." + enc(json.dumps(body).encode())
+          return text + "." + signature(text)
+
+      def check(token, my_app):
+          head, body, sig = token.split(".")
+          if json.loads(dec(head)).get("alg") != "HS256": return "rejected: unexpected algorithm"
+          if not hmac.compare_digest(sig, signature(head + "." + body)): return "rejected: bad signature"
+          claims = json.loads(dec(body))
+          if claims.get("iss") != ISSUER: return "rejected: wrong issuer"
+          if claims.get("aud") != my_app: return "rejected: meant for " + str(claims.get("aud"))
+          if claims.get("exp", 0) <= NOW: return "rejected: expired"
+          return "welcome, " + claims["sub"]
+
+      good = make("notes", NOW + 600)
+      print("anyone can read it:", json.loads(dec(good.split(".")[1]))["sub"])
+      print("good token        :", check(good, "notes"))
+      head, _, sig = good.split(".")
+      forged = head + "." + make("notes", NOW + 600, "admin").split(".")[1] + "." + sig
+      print("edited payload    :", check(forged, "notes"))
+      print("another app's     :", check(make("quiz-game", NOW + 600), "notes"))
+      print("yesterday's       :", check(make("notes", NOW - 86_400), "notes"))
+      ```
+
+      Only the good token is welcomed. The others fail with `bad signature`, `meant for quiz-game` and `expired`. Without the
+      audience check, the owner of a silly quiz game could take the token you gave the game and log in to Notes as you.
+
+      This demo uses one shared key so that it runs anywhere. Real IdPs sign with a private key and publish the public key. Use a
+      library, and tell it the algorithm, issuer and audience you expect.
+
+      ## Consent phishing
+
+      ```warning
+      **"DocuView wants to read your email. Allow?"** In **consent phishing**, the login page is real and nobody asks for your password.
+      The trap is the **Allow** button: it gives the attacker's app its own access to your data. A new password or MFA doesn't take
+      that access away; you must **remove the app** from your account.
+      Look at the publisher and the permissions: a PDF viewer doesn't need your whole mailbox. Companies should let staff approve
+      only trusted apps with low-risk permissions, send the rest to an admin, and review approved apps regularly.
+      ```
+
+      **Your turn.** In each pair, one design is unsafe. Fill in its letter.
+
+      ```fill-blank
+      --- lang text
+      1. Return address     A: https://notes.example.com/callback     B: https://*.example.com/*
+         unsafe: ___
+      2. Mobile app login   A: the app has its own form for the Google password     B: opens the browser, code + PKCE
+         unsafe: ___
+      3. At login           A: a new session ID     B: keeps the visitor's session ID
+         unsafe: ___
+      4. Checking a JWT     A: signature, issuer, audience, expiry     B: signature and expiry only
+         unsafe: ___
+      --- answers
+      B | b
+      A | a
+      B | b
+      B | b
+      --- explain
+      1: a wildcard lets a code land on any forgotten subdomain. 2: that's the password grant: the app sees the password. 3: that
+      allows session fixation. 4: a token made for another app, or by another issuer whose key you accept, would get in.
+      ```
+
+      ```check
+      Q: An employee's laptop had malware last night. MFA is on and the password is long. What should IT do about the logins?
+      - Nothing: MFA protects the account
+      - Only ask for a longer password
+      * End all open sessions, then change the password and other secrets from a clean device
+      - Turn on SMS codes as well
+      > Stolen session cookies work without the password or MFA, until the server ends the session.
+      ```
+
+      ```flashcards
+      Session fixation :: The attacker plants a known session ID before you log in; a new ID at login stops it
+      Identity provider (IdP) :: The one service that logs people in for many apps
+      OAuth 2.0 vs OIDC :: OAuth gives an app access; OpenID Connect tells it who you are
+      PKCE :: A one-time secret that makes a stolen authorization code useless
+      Audience (aud) :: The app a token was made for; reject tokens made for someone else
+      Consent phishing :: Tricking people into approving a harmful app instead of giving a password
+      ```
+
+    quiz:
+      - q: "What does the browser hold in a classic session login?"
+        options: ["The user's password hash", "A copy of the user's whole account", "The server's private key", "A long random ID that the server looks up"]
+        answer: 3
+        explain: "The facts stay on the server; the cookie only carries the ID."
+      - q: "Why give a user a new session ID at login?"
+        options: ["It makes pages load faster because the cache is empty", "An ID planted before the login becomes useless", "It hides the username", "Browsers delete old IDs anyway"]
+        answer: 1
+        explain: "That stops session fixation."
+      - q: "A thief keeps a stolen session busy all day. Which control ends it?"
+        options: ["The absolute time limit", "The idle time limit", "A longer password", "A second factor at login"]
+        answer: 0
+        explain: "Activity resets the idle limit, but not the absolute one."
+      - q: "How could malware get past two-factor authentication at CircleCI?"
+        options: ["It guessed the six-digit codes", "It swapped the engineer's SIM card", "It stole a session cookie created after the login", "It broke the encryption of TLS"]
+        answer: 2
+        explain: "A session cookie works without repeating the login checks."
+      - q: "An app needs to know who the user is. What should it use?"
+        options: ["An OpenID Connect ID token", "Any OAuth access token it finds", "The user's password for the identity provider", "The user's IP address"]
+        answer: 0
+        explain: "OIDC is the login layer; an access token is meant for an API."
+      - q: "What does PKCE protect against?"
+        options: ["Weak passwords that appear in a public leak list", "Malware on the server", "Slow logins", "Someone using a stolen authorization code"]
+        answer: 3
+        explain: "The code only works together with the app's one-time secret."
+      - q: "Which redirect URI setting is right?"
+        options: ["https://*.example.com/*, so new pages work at once", "The exact address, compared letter by letter", "Any address that contains example.com", "Whatever address the request asks for"]
+        answer: 1
+        explain: "Exact matching keeps codes from landing on an attacker's page."
+      - q: "Which statement about a signed JWT is true?"
+        options: ["Nobody can read it without the key", "It can't expire", "Anyone can read it, but changes are detected", "It is the same as a password hash"]
+        answer: 2
+        explain: "Signed is not secret, so keep private data out of it."
+      - q: "A token has a valid signature from your IdP, but its `aud` names another app. What do you do?"
+        options: ["Accept it: the signature is valid", "Reject it", "Accept it once and log it", "Change the audience and sign it again"]
+        answer: 1
+        explain: "It was made for someone else, so it proves nothing to your app."
+      - q: "Meera clicked Allow for a fake 'PDF viewer' that reads her mail. What removes its access?"
+        options: ["Changing her password", "Turning on MFA", "Removing the app's permission from her account", "Clearing the browser history"]
+        answer: 2
+        explain: "The app has its own approved access, separate from her password."
 
   - slug: authorization
     title: "Authorization, Least Privilege & Zero Trust"
@@ -303,6 +595,16 @@ sections:
       | unexpected attachment or login link | "Invoice.html", "View shared document" |
       | requests to bypass process | "Pay this new bank account today, I'm in a meeting" |
 
+      ```recognize
+      - **Quishing** hides the bad link in a QR code. **Deepfake** voices and video calls imitate a manager. The defence is the
+        same: check through a channel you already trust.
+      - **Malware by behaviour:** a **worm** spreads by itself, a **trojan** pretends to be useful, **infostealers** copy
+        passwords and session cookies, and a **rootkit** hides deep in the system.
+      - **Who attacks:** criminals (money), state-backed groups (spying; often called **APTs**), activists, and **insiders**,
+        including honest people who make a mistake.
+      - **EDR** software on each laptop and server watches what programs *do* and can isolate the machine from the network.
+      ```
+
       ```example
       **Colonial Pipeline (2021) and WannaCry (2017).** Colonial Pipeline, which carries about 45% of the US East Coast's
       fuel, was hit through a **legacy VPN account protected only by a password** (no MFA) that had appeared in a leak.
@@ -314,6 +616,8 @@ sections:
       ```recognize
       **The 3-2-1 backup rule** beats ransomware: 3 copies, on 2 different media, 1 offline or immutable — and test
       restores regularly. Attackers specifically hunt for and delete reachable backups.
+      Plan with two numbers: **RTO**, how long you can be down, and **RPO**, how much recent data you can afford to lose.
+      Daily backups mean an RPO of up to 24 hours.
       ```
 
       ```check

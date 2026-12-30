@@ -9,8 +9,9 @@ trivially enumerable; per-key rate limits protect the service from abuse. Out of
 ## Capacity estimates
 Assume 100M new links per month ≈ 40 writes/s on average (≈ 120 writes/s at a 3× peak) and 10B redirects per
 month ≈ 4,000 QPS on average (≈ 12,000 QPS at peak) — a 100:1 read/write ratio. Each link is ~500 bytes, so
-5 years ≈ 6B links ≈ 3 TB, or ~9 TB with 3 replicas. Caching the hottest 20% of links needs ≈ 120 GB of RAM
-across a small Redis cluster. Click events at 12,000/s are aggregated in a stream, not written row by row.
+5 years ≈ 6B links ≈ 3 TB, or ~9 TB with 3 replicas. Caching the hottest 20% (1.2B links) needs ≈ 600 GB of
+RAM: about 13 Redis nodes of 64 GB at 75% fill, before replicas. Click events at 12,000/s are
+aggregated in a stream, not written row by row.
 
 ## API
 `POST /api/links` (X-API-Key) `{url, alias?, ttl_seconds?}` → 201 `{code, short_url, url, expires_at}`; the same

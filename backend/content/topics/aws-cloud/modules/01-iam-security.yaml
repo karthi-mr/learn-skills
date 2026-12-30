@@ -74,7 +74,7 @@ sections:
       ## Least privilege
       Start small, add permissions as needed; use IAM Access Analyzer to generate policies from real activity and find unused access.
       ## Rotate and remove
-      Remove unused users, roles and keys; rotate any long-lived keys that must exist.
+      Remove unused users, roles and keys; rotate any long-lived keys that must exist. If you keep IAM users, set an account **password policy** (minimum length, no reuse).
       ## Guardrails
       Permission boundaries and Organizations SCPs cap what anyone can be granted.
       ```
@@ -172,7 +172,7 @@ sections:
             "Resource": "arn:aws:s3:::shopflow-orders/*"
           },
           {
-            "Sid": "WriteInvoicesFromIndiaOnly",
+            "Sid": "WriteInvoicesInMumbaiOnly",
             "Effect": "Allow",
             "Action": "s3:PutObject",
             "Resource": "arn:aws:s3:::shopflow-invoices/*",
@@ -190,6 +190,9 @@ sections:
       | `Condition` | extra rules: source IP, MFA present, tags, Region, time, VPC endpoint… |
       | `Principal` | only in **resource-based** policies: *who* the policy applies to |
 
+      `aws:RequestedRegion` checks which Region the request is sent **to**, not where the caller is. To limit callers by
+      network, use `aws:SourceIp` or a VPC endpoint condition.
+
       ## Identity-based vs resource-based
 
       - **Identity-based** policies attach to a user, group or role: "what can *this identity* do?"
@@ -205,11 +208,11 @@ sections:
       ## 1. Start with implicit deny
       By default, everything is denied.
       ## 2. Any explicit Deny?
-      If any applicable policy (identity, resource, SCP, permission boundary, session policy) says Deny → **DENY**. Nothing can override it.
+      If any applicable policy (identity, resource, SCP, RCP, permission boundary, session policy) says Deny → **DENY**. Nothing can override it.
       ## 3. Guardrails allow it?
-      Organizations SCPs and permission boundaries must allow the action (they only *limit*, they never grant).
+      Organizations SCPs and RCPs, and permission boundaries, must allow the action (they only *limit*, they never grant).
       ## 4. Any Allow?
-      An identity-based or resource-based policy must explicitly Allow it.
+      An identity-based or resource-based policy must explicitly Allow it. **Across accounts you need both**: the caller's own policy and the resource's policy.
       ## 5. Otherwise
       Implicit deny → **DENY**.
       ```
@@ -217,7 +220,7 @@ sections:
       ```definition
       **Explicit deny wins**: AWS evaluates all applicable policies together; a matching `Deny` overrides every
       `Allow`. If nothing allows the request, it's **implicitly denied**. So permissions are the intersection of the
-      guardrails (SCPs, boundaries) with the union of the allows — minus any denies.
+      guardrails (SCPs, RCPs, boundaries) with the union of the allows — minus any denies.
       ```
 
       ```check
@@ -364,6 +367,8 @@ sections:
       - **SCPs** (Service Control Policies) set the **maximum** permissions for every identity in the accounts below —
         even account admins. Classic SCPs: deny turning off CloudTrail/GuardDuty, deny Regions you don't use, deny
         leaving the organization.
+      - **RCPs** (Resource Control Policies) are the mirror image: they cap who can reach the *resources* in your accounts,
+        e.g. "no S3 bucket may be opened to anyone outside our organization". They cover S3, KMS, SQS and some others.
       - **IAM Identity Center** gives people one login and lets them pick an account + permission set (role).
       - **AWS Control Tower** sets all of this up as a best-practice "landing zone" with guardrails.
 
@@ -466,7 +471,8 @@ sections:
       | **GuardDuty** | threats from logs and network activity: crypto-mining, credential use from unusual places, malicious IPs |
       | **Inspector** | software vulnerabilities (CVEs) in EC2, container images and Lambda |
       | **Macie** | sensitive data (PII, credit-card numbers) in S3 buckets |
-      | **Security Hub** | one dashboard aggregating findings and checking best-practice standards |
+      | **Security Hub** | one place for findings from GuardDuty, Inspector and others; a paid plan links them and ranks the risks |
+      | **Security Hub CSPM** | settings that break best-practice standards (this was plain "Security Hub" until 2025) |
       | **Detective** | investigation graphs to trace what an attacker did |
 
       ## Protection at the edge 🧱
@@ -476,6 +482,20 @@ sections:
       - **AWS Shield Standard** — automatic, free DDoS protection for all customers at the network/transport layer.
         **Shield Advanced** (paid) adds tailored protection, 24/7 response team and cost protection for scaling
         during attacks.
+
+      ## Also worth recognising
+
+      | Service | In one line |
+      |---|---|
+      | **Cognito** | sign-up and sign-in for *your app's* users (IAM Identity Center is for your staff) |
+      | **CloudHSM** | your own dedicated hardware for keys, when rules demand more than KMS |
+      | **Firewall Manager** | applies WAF, Shield and firewall rules across many accounts |
+      | **Network Firewall** | a managed firewall that inspects traffic for a whole VPC |
+      | **RAM** (Resource Access Manager) | shares resources such as subnets with other accounts |
+      | **Directory Service** | managed Microsoft Active Directory |
+
+      **KMS keys:** *AWS managed* keys (like `aws/s3`) are automatic and free to keep. *Customer managed* keys cost a little
+      each month and let you write the key policy and control rotation.
 
       ```diagram
       flowchart TB
@@ -627,7 +647,7 @@ test:
       answer: 0
       explain: "API audit log."
     - q: "Which service would flag a public S3 bucket or an unencrypted EBS volume continuously?"
-      options: ["AWS Config rules (surfaced in Security Hub)", "Amazon Inspector", "ACM", "STS"]
+      options: ["AWS Config rules (surfaced in Security Hub CSPM)", "Amazon Inspector", "ACM", "STS"]
       answer: 0
       explain: "Configuration compliance."
     - q: "One engineer's credentials are used from an IP in a country PayLane has no staff in. Which service is designed to notice?"

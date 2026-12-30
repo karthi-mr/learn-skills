@@ -21,7 +21,7 @@ def require_key_for_writes():
     if request.method in ("GET", "HEAD", "OPTIONS"):
         return None
     sent = request.headers.get("X-API-Key", "")
-    if not secrets.compare_digest(sent, current_app.config["API_KEY"]):
+    if not secrets.compare_digest(sent.encode(), current_app.config["API_KEY"].encode()):
         return {"error": "Invalid or missing API key"}, 401
     return None
 

@@ -266,6 +266,21 @@ sections:
           self.assertIn("Your order", mail.outbox[0].subject)
       ```
 
+      ## Four more tools
+
+      | Tool | For |
+      |---|---|
+      | `@override_settings(SHOP_OPEN=False)` | another setting, only for this test |
+      | `RequestFactory().get("/")` | a request without middleware, to call one view directly. Set `request.user` yourself |
+      | `TransactionTestCase` | code that needs real commits, such as locks. Much slower |
+      | `coverage run manage.py test`, then `coverage report` | how much of each file the tests ran (package `coverage`) |
+
+      If you expect an `IntegrityError`, give the call a block of its own: `with self.assertRaises(IntegrityError), transaction.atomic():`.
+      Otherwise the next query in the same test fails.
+
+      Many teams write tests with **pytest**. The package `pytest-django` runs these tests too, and marks tests that need the database with
+      `@pytest.mark.django_db`.
+
       ## Factories
 
       With ten required fields, every test becomes long. A small helper keeps only what matters in sight:
@@ -383,8 +398,22 @@ sections:
       `@transaction.atomic` above a function.
 
       ```warning
-      Catch exceptions **outside** the block. If you catch one inside and carry on, Django doesn't know that something went wrong, and stores the
-      first half.
+      Catch exceptions **outside** the block. If you catch one of your own inside and carry on, Django doesn't know that something went wrong,
+      and stores the first half. After a **database** error, such as an `IntegrityError`, it's the other way round: every further query in the
+      block fails, and nothing is stored.
+      ```
+
+      Do you expect one step to fail, and want to go on? Give it a block of its own. An `atomic` inside another one is a **savepoint**, and only
+      that step is taken back:
+
+      ```python
+      with transaction.atomic():
+          order = Order.objects.create(...)
+          try:
+              with transaction.atomic():
+                  Voucher.objects.create(code=code)
+          except IntegrityError:
+              pass                                     # the order stays
       ```
 
       ## Two people at once
@@ -482,7 +511,7 @@ sections:
         options: ["An exception that leaves the block", "A `return` in the block", "A `print`", "A slow query"]
         answer: 0
         explain: "A normal end stores everything."
-      - q: "You catch the exception inside the block and carry on. What happens?"
+      - q: "Your code raises a `ValueError`, catches it inside the block and carries on. What happens?"
         options: ["The changes made so far are stored", "Everything is rolled back", "The server stops", "Django asks you"]
         answer: 0
         explain: "Django doesn't see the problem. Catch it outside."
@@ -571,6 +600,12 @@ sections:
       Never cache a page with personal content for everybody: `@cache_page` on "My orders" could show Ben the page made for Asha. Put the user's id into the
       key, or don't cache it.
       ```
+
+      Often only one box on the page is slow. `{% load cache %}{% cache 300 bestsellers %}…{% endcache %}` keeps just that part for five minutes.
+      Is it different for each user? Add that to the name: `{% cache 300 basket user.pk %}`.
+
+      The browser and the servers in between may keep copies too. `@never_cache` forbids it, and `@cache_control(private=True)` allows it only to
+      the visitor's own browser.
 
       Also, `cache.get("n")` gives `None` both for "not stored" and for a stored `None`. And test numbers with care: `cache.get("n") or count()` calculates
       again whenever the number is `0`.
@@ -1151,7 +1186,7 @@ project:
           }
       }
       CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
-      EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"      # prints emails, sends nothing
+      MAILERS = {"default": {"BACKEND": "django.core.mail.backends.console.EmailBackend"}}      # prints emails, sends nothing
       DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
       TIME_ZONE = "Asia/Kolkata"
       USE_TZ = True

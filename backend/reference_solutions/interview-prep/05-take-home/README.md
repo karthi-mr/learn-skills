@@ -1,6 +1,6 @@
 # Settle Up
 
-Split shared trip expenses and work out the fewest simple payments that settle everyone.
+Split shared trip expenses and work out a short list of payments that settles everyone.
 
 ## Setup
 
@@ -23,6 +23,7 @@ Each line of the file is `payer,amount,participant|participant|...`, for example
 - When an amount doesn't split evenly, the leftover cents go one each to the first participants listed.
 - `settle/core.py` is pure (data in, data out); `settle/cli.py` does all the file reading and printing.
 - The payment plan is greedy: the biggest debtor pays the biggest creditor until everyone is at zero.
+  That needs at most n − 1 payments for n people, but it isn't always the smallest possible number.
 
 ## Assumptions
 

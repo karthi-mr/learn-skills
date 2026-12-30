@@ -1,16 +1,18 @@
 slug: administration
 title: Linux Administration Essentials
-subtitle: Shell environment, storage and filesystems, troubleshooting, performance monitoring, security hardening and how containers use Linux
+subtitle: Shell environment, storage and filesystems, booting and system time, troubleshooting, performance monitoring, security hardening and how containers use Linux
 icon: shield-check
 color: "#22d38a"
 description: >
   Pull everything together as a Linux administrator. Configure the shell environment and startup
-  files, manage disks, filesystems, mounts and swap, troubleshoot methodically with logs, measure
+  files, manage disks, filesystems, mounts and swap, understand booting,
+  kernel modules and system time, troubleshoot methodically with logs, measure
   performance with the USE method, harden a server, and understand the kernel features — namespaces
   and cgroups — that make containers work.
 outcomes:
   - Configure PATH, startup files, aliases and environment for users and services
   - Inspect disks, create and mount filesystems, and edit fstab safely
+  - Explain how Linux boots, repair a failed boot, and manage kernel modules, clocks and restarts
   - Troubleshoot boot, service, disk, network and permission problems methodically
   - Diagnose CPU, memory, disk and network bottlenecks with the USE method
   - Apply a practical server hardening checklist
@@ -73,7 +75,7 @@ sections:
       alias gs='git status'
       alias rm='rm -I'                     # safer
       mkcd() { mkdir -p "$1" && cd "$1"; }
-      export EDITOR=vim
+      export EDITOR=vim                    # or nano
       HISTSIZE=10000; HISTCONTROL=ignoredups:erasedups
       shopt -s histappend globstar
       PS1='\u@\h:\w\$ '                     # user@host:cwd$
@@ -277,6 +279,318 @@ sections:
         answer: 1
         explain: "Memory contents may land there."
 
+  - slug: boot-modules-time
+    title: Booting, Kernel Modules & System Time
+    summary: From power button to login prompt, repairing a machine that won't boot, drivers, clocks and safe restarts.
+    minutes: 26
+    content: |
+      # Booting, kernel modules & system time ⏻
+
+      ```definition
+      **Booting** is everything between the power button and the login prompt. Each step loads the next one: **firmware** →
+      **boot loader** → **kernel** → **systemd** → your services. A **kernel module** is a piece of the kernel, often a
+      driver, that is loaded only when it's needed.
+      ```
+
+      Why it matters: when a server doesn't come back after a restart, you can't log in and read the logs as usual. Knowing
+      the steps tells you which one failed. "What happens when Linux boots?" is also a classic interview question.
+
+      ## The path from power to login
+
+      ```diagram
+      flowchart LR
+        F["Firmware (UEFI): checks hardware"] --> G["GRUB: the boot menu"]
+        G --> K["Kernel + initramfs: find the real disk"]
+        K --> S["systemd (PID 1): mounts, services"]
+        S --> T["Target reached: login prompt"]
+      ```
+
+      | Step | What it does | If it fails, you see |
+      |---|---|---|
+      | **Firmware** (UEFI, or BIOS on old machines) | starts the hardware, finds the boot loader | "no bootable device" |
+      | **GRUB**, the usual boot loader | shows a menu, loads the kernel and initramfs into memory | a `grub>` or `grub rescue>` prompt |
+      | **Kernel** + **initramfs** | initramfs is a tiny temporary system with the drivers needed to find the real disk | a "kernel panic", or an `(initramfs)` or `dracut` prompt |
+      | **systemd** | mounts the disks in `/etc/fstab`, starts services | "emergency mode", or a failed service |
+
+      The kernel and initramfs files are in `/boot`.
+
+      ## Targets: how far to boot
+
+      A **target** is a named group of things systemd should start.
+
+      | Target | You get |
+      |---|---|
+      | `multi-user.target` | text login, network and services: normal for servers |
+      | `graphical.target` | the same plus a desktop login |
+      | `rescue.target` | disks mounted, only the most basic services, one admin shell |
+      | `emergency.target` | almost nothing but one admin shell |
+
+      `systemctl get-default` shows the target used at boot. `sudo systemctl set-default multi-user.target` changes it.
+
+      ## Slow or failed boot: find the cause
+
+      ```text
+      systemd-analyze                     # how long the whole boot took
+      systemd-analyze blame               # units, slowest first
+      systemd-analyze critical-chain      # which units the boot had to wait for
+      systemctl --failed                  # what is broken now
+      journalctl -b -p err                # errors of this boot
+      journalctl -b -1 -e                 # the END of the previous boot: useful after a crash
+      ```
+
+      `blame` can mislead: a service may look slow only because it was waiting for another one. Compare it with
+      `critical-chain`. And `-b -1` needs logs that are kept on disk, in `/var/log/journal`.
+
+      The lesson runner has no systemd, but saved output is just text. This script reads a saved `blame` list and
+      prints the units that took a second or longer:
+
+      ```bash-run
+      cat > blame.txt <<'EOF'
+      1min 12.310s apt-daily.service
+           20.905s systemd-networkd-wait-online.service
+            1.204s postgresql.service
+             310ms ssh.service
+              23ms dev-hugepages.mount
+      EOF
+      # a time in whole ms or us is below a second, so drop those lines
+      grep -vE '[0-9](ms|us) ' blame.txt | awk '{ print NR ". " $NF }'
+      ```
+
+      ## Rescue: when it won't boot
+
+      You need the machine's own screen, or the **console** your cloud provider offers on its website. SSH isn't up yet.
+
+      ```steps
+      ## 1. Try the previous kernel
+      Trouble right after an update? In the GRUB menu open **Advanced options** and pick an older kernel. On Ubuntu the menu
+      may be hidden: tap `Esc` during start (UEFI), or hold `Shift` (BIOS).
+      ## 2. Or boot into a rescue shell, once
+      Select the normal entry and press `e` to edit it. Go to the line that starts with `linux`, add
+      `systemd.unit=rescue.target` at its end, and press `Ctrl+X` to boot. This change is **not saved**.
+      ## 3. Make the disk writable
+      Files may be read-only at first: `mount -o remount,rw /`
+      ## 4. Read, repair, restart
+      `systemctl --failed` and `journalctl -b -p err` name the problem. Fix it, then run `systemctl reboot`.
+      ```
+
+      The rescue shell normally asks for the **root password**. If root has none, as on many cloud servers, start from a
+      USB stick or attach the disk to another machine, and repair the file from there.
+
+      ### Example: a bad line in /etc/fstab
+
+      A disk was removed, but its line stayed in `/etc/fstab`. systemd waits for the disk (90 seconds by default), gives up
+      and opens emergency mode. Put a `#` in front of the line, run `findmnt --verify` to check the file, and restart.
+
+      The option `nofail` prevents this: the boot goes on without that disk. This script finds lines where it is missing:
+
+      ```bash-run
+      cat > fstab.test <<'EOF'
+      UUID=1111-aaaa  /        ext4  defaults         0 1
+      UUID=2222-bbbb  /backup  ext4  defaults         0 2
+      UUID=3333-cccc  /photos  ext4  defaults,nofail  0 2
+      EOF
+      awk '!/^#/ && $2 != "/" && $4 !~ /nofail/ { print $2 ": boot stops if this disk is missing" }' fstab.test
+      ```
+
+      Use `nofail` only for disks the machine can live without. A database shouldn't start when its data disk is missing.
+
+      ## Kernel modules and hardware
+
+      Most drivers are modules: files in `/lib/modules/`, in a folder named after the kernel version. Linux normally loads the
+      right ones by itself.
+
+      | Command | Does |
+      |---|---|
+      | `uname -r` | version of the **running** kernel |
+      | `lsmod` | list the loaded modules |
+      | `modinfo e1000e` | describe a module (here a driver for Intel network cards) |
+      | `sudo modprobe e1000e` | load a module and the modules it needs |
+      | `sudo modprobe -r e1000e` | unload it, if nothing uses it |
+      | `lspci -k` | built-in devices and the driver each one uses |
+      | `lsusb` | USB devices |
+      | `sudo dmesg \| tail` | newest kernel messages, for example right after you plug something in |
+
+      `modprobe` lasts until the next restart. To load a module at every boot, write its name in a file such as
+      `/etc/modules-load.d/mydriver.conf`.
+
+      `lsmod` just prints the file `/proc/modules` more nicely. You can read that file yourself. Your output depends on the
+      machine:
+
+      ```bash-run
+      echo "running kernel: $(uname -r)"
+      echo "loaded modules: $(wc -l < /proc/modules)"
+      echo "up since boot:  $(awk '{ printf "%d minutes", $1 / 60 }' /proc/uptime)"
+      ```
+
+      ## Host name and time zone
+
+      | Command | Does |
+      |---|---|
+      | `hostnamectl` | show the machine's name, system and kernel |
+      | `sudo hostnamectl set-hostname web-1` | rename the machine |
+      | `timedatectl` | show the time, the time zone and whether the clock is synchronised |
+      | `sudo timedatectl set-timezone Asia/Kolkata` | change the time zone (`timedatectl list-timezones` lists them) |
+
+      Keep servers in **UTC**, the world's reference time. Then logs from different places line up, and there are no summer-time
+      jumps. A time zone only changes how a moment is **shown**:
+
+      ```bash-run
+      for zone in UTC Asia/Kolkata America/New_York; do
+        printf '%-17s ' "$zone"; TZ=$zone date -d '2026-01-15 12:00 UTC' '+%F %H:%M %Z'
+      done
+      echo "--- which happened first? 17:20 in India or 12:00 UTC?"
+      date -u -d '2026-01-15 17:20 +0530' '+%H:%M UTC'
+      ```
+
+      ## Keeping the clock right
+
+      Computer clocks drift by a little every day. **NTP** (Network Time Protocol) corrects them from time servers on the
+      internet. A wrong clock causes confusing errors:
+
+      - HTTPS fails with "certificate is not yet valid" or "has expired", because certificates have start and end dates.
+      - Log lines from two servers appear in the wrong order.
+      - One-time login codes are rejected.
+
+      Check `timedatectl` first. You want these two lines:
+
+      ```text
+      System clock synchronized: yes
+                    NTP service: active
+      ```
+
+      The program behind it differs. New installations of Ubuntu 25.10 and later use **chrony**; earlier Ubuntu releases use
+      `systemd-timesyncd`. With chrony, `chronyc tracking` shows how far off the clock is, and `chronyc sources` marks the time
+      server in use with `*`. If the NTP service is off, run `sudo timedatectl set-ntp true`.
+
+      ## Restarting safely
+
+      | Command | Does |
+      |---|---|
+      | `sudo systemctl reboot` | restart now, stopping services in order |
+      | `sudo shutdown -r +5 "Kernel update"` | restart in 5 minutes and tell everyone logged in |
+      | `sudo shutdown -c` | cancel that |
+      | `sudo shutdown -h now` | power off now |
+
+      A new kernel is only **installed** by an update. The old one keeps running until you restart. Ubuntu creates the file
+      `/run/reboot-required` when a restart is needed. On Fedora and RHEL, `dnf needs-restarting -r` tells you (on some
+      versions you must install the plugin first).
+
+      ```warning
+      Before you restart a remote server: test `/etc/fstab` with `sudo findmnt --verify`, check that you can open the provider's
+      console, and make sure your services are **enabled**, not only started. Never cut the power if a clean restart is possible:
+      data that isn't on disk yet is lost.
+      ```
+
+      ## Exercise 1: put the boot in order
+
+      ```order-lines
+      --- lang text
+      The firmware starts the hardware
+      GRUB loads the kernel and the initramfs
+      The initramfs finds the real disk
+      systemd mounts the disks from /etc/fstab
+      The login prompt appears
+      --- explain
+      Each step needs the one before it: without the initramfs, for example, the kernel may lack the driver for the disk.
+      ```
+
+      ## Exercise 2: read a boot report
+
+      A colleague sent you two files. Write two commands: one prints the **name of the slowest unit**, the other prints the
+      **first line of the log that contains `Failed`**. Replace each `:`; the check tells you if it worked.
+
+      ```bash-run
+      cat > blame.txt <<'EOF'
+      1min 31.004s mnt-photos.mount
+            4.120s mysql.service
+             212ms ssh.service
+      EOF
+      cat > boot.log <<'EOF'
+      10:00:01 systemd[1]: Started ssh.service
+      10:01:32 systemd[1]: Failed to mount mnt-photos.mount
+      10:01:33 systemd[1]: Failed to start gallery.service
+      EOF
+
+      slowest() { :; }          # print the name of the slowest unit in blame.txt
+      first_failed() { :; }     # print the first line with "Failed" in boot.log
+
+      echo "slowest: $(slowest)"; echo "first:   $(first_failed)"
+      if [ "$(slowest)" = "mnt-photos.mount" ] && [[ "$(first_failed)" == 10:01:32* ]]
+      then echo "Correct!"; else echo "Not yet"; fi
+      ```
+
+      Try it yourself first. **Solution:**
+
+      ```bash
+      slowest() { head -n 1 blame.txt | awk '{ print $NF }'; }     # the list is sorted; the name is the last column
+      first_failed() { grep -m 1 'Failed' boot.log; }              # -m 1 stops after the first match
+      ```
+
+      Both answers name the same disk. The gallery failed **after** it, so repair the mount first: the first error is often the
+      cause, and later ones only follow from it.
+
+      ```check
+      Q: You installed a kernel update an hour ago. uname -r still shows the old version. Why?
+      - The update failed
+      * The old kernel keeps running until the machine restarts
+      - uname shows the version of GRUB
+      - You must run modprobe first
+      > Updates put the new kernel in /boot; the next boot loads it.
+      ```
+
+      ```flashcards
+      Boot order :: Firmware, GRUB, kernel + initramfs, systemd, target
+      initramfs :: A small temporary system that helps the kernel find the real disk
+      Slowest units at boot :: systemd-analyze blame
+      Logs of the previous boot :: journalctl -b -1
+      nofail in /etc/fstab :: The boot goes on if this disk is missing
+      Load a module and what it needs :: sudo modprobe name
+      Is the clock synchronised? :: timedatectl
+      Restart in 5 minutes, or cancel it :: shutdown -r +5, shutdown -c
+      ```
+
+    quiz:
+      - q: "What is the usual order when a Linux machine starts?"
+        options: ["GRUB, firmware, systemd, kernel", "Firmware, kernel, GRUB, systemd", "Kernel, firmware, GRUB, systemd", "Firmware, GRUB, kernel, systemd"]
+        answer: 3
+        explain: "Each step loads the next one."
+      - q: "What is the initramfs for?"
+        options: ["It stores the logs of the last boot", "It helps the kernel find and mount the real disk", "It shows the boot menu", "It keeps the clock correct"]
+        answer: 1
+        explain: "It's a small temporary system with the drivers needed early on."
+      - q: "Which target is normal for a server without a desktop?"
+        options: ["multi-user.target", "graphical.target", "rescue.target", "emergency.target"]
+        answer: 0
+        explain: "It has text login, network and services."
+      - q: "A server crashed and restarted by itself. Which command shows the last log lines before the crash?"
+        options: ["systemctl get-default", "journalctl -b -p err", "journalctl -b -1 -e", "systemd-analyze blame"]
+        answer: 2
+        explain: "-b -1 is the previous boot, and -e jumps to its end."
+      - q: "You add `systemd.unit=rescue.target` to an entry in the GRUB editor and press Ctrl+X. How long does the change last?"
+        options: ["For this boot only", "Until the next kernel update", "Forever", "Until you run systemctl set-default"]
+        answer: 0
+        explain: "Edits in the GRUB menu aren't saved to disk."
+      - q: "A backup disk listed in /etc/fstab is sometimes unplugged. Which option lets the machine boot anyway?"
+        options: ["noatime", "remount", "defaults", "nofail"]
+        answer: 3
+        explain: "Without it, a missing disk can end in emergency mode."
+      - q: "What does `modprobe` do that you'd otherwise have to do yourself?"
+        options: ["It restarts the machine", "It downloads drivers from the internet", "It also loads the modules that a module needs", "It loads the module at every boot"]
+        answer: 2
+        explain: "For loading at every boot you need a file in /etc/modules-load.d/."
+      - q: "Why are servers usually kept in UTC?"
+        options: ["Linux can't show other time zones", "Logs from different places line up, with no summer-time jumps", "NTP works only in UTC", "It makes the clock more precise"]
+        answer: 1
+        explain: "You can still show any moment in your own time zone."
+      - q: "HTTPS connections suddenly fail with \"certificate is not yet valid\". What should you check first?"
+        options: ["The clock, with timedatectl", "The loaded modules, with lsmod", "The boot time, with systemd-analyze", "The disks, with findmnt"]
+        answer: 0
+        explain: "If the clock is behind, a good certificate seems to start in the future."
+      - q: "You ran `sudo shutdown -r +5` on the wrong server. What now?"
+        options: ["sudo systemctl reboot", "sudo shutdown -h now", "sudo shutdown -c", "Close the SSH connection"]
+        answer: 2
+        explain: "-c cancels a planned shutdown; closing the connection doesn't."
+
   - slug: troubleshooting
     title: Logs & Troubleshooting Methodology
     summary: A repeatable method, the logs to read, dmesg, and playbooks for disk, service, network and permission problems.
@@ -307,7 +621,7 @@ sections:
       | what does the service say? | `systemctl status app`, `journalctl -u app -n 100 --no-pager` |
       | what happened recently system-wide? | `journalctl --since "30 min ago" -p warning` |
       | kernel messages (OOM killer, disk errors) | `dmesg -T \| tail`, `journalctl -k` |
-      | who logged in / sudo use | `last`, `journalctl _COMM=sudo`, `/var/log/auth.log` |
+      | who logged in / sudo use | `last` (on Debian 13 and Ubuntu 26.04, first install `wtmpdb` and `libpam-wtmpdb`), `lslogins`, `journalctl _COMM=sudo`, `/var/log/auth.log` |
       | what changed? | package logs (`/var/log/apt/history.log`), `git log` of config repos |
 
       ## Playbooks
@@ -319,7 +633,9 @@ sections:
       | can't connect to a service | is it running? → `ss -tlnp` (bound to 127.0.0.1?) → firewall → DNS → `curl -v` from the same host, then remotely |
       | "Permission denied" | `ls -l` on the file **and every parent directory** → owner/group of the process (`ps -o user`) → SELinux/AppArmor (`dmesg`, `ausearch`) |
       | machine is slow | `uptime` (load) → `top` (CPU, memory) → `vmstat 1` (swap, iowait) → `iostat -x 1` (disk) |
+      | machine doesn't boot | use its console: older kernel in the GRUB menu → rescue shell → `systemctl --failed` → `/etc/fstab` (see the lesson on booting) |
       | process killed randomly | `dmesg -T \| grep -i 'killed process'` — the **OOM killer** |
+      | fails with no useful message | `strace -f -e trace=%file,%network cmd 2>&1 \| tail -n 30` shows the last files and connections it tried; look for `ENOENT` (missing file) and `EACCES` (no permission) |
 
       ```bash-run
       cat > app.log <<'EOF'
@@ -390,7 +706,7 @@ sections:
       - q: "See recent logins..."
         options: ["last", "who -r", "logins", "id -l"]
         answer: 0
-        explain: "From wtmp."
+        explain: "It reads the login history. Newer Debian and Ubuntu ship it in the wtmpdb package."
 
   - slug: performance
     title: Performance Monitoring (USE Method)
@@ -419,10 +735,11 @@ sections:
       ```
 
       ```text
-      procs -----------memory---------- ---swap-- -----io---- -system-- ------cpu-----
-       r  b   swpd   free   buff  cache   si   so    bi    bo   in   cs us sy id wa st
+      procs -----------memory---------- ---swap-- -----io---- -system-- -------cpu-------
+       r  b   swpd   free   buff  cache   si   so    bi    bo   in   cs us sy id wa st gu
        r = runnable (CPU queue)   b = blocked on I/O   si/so = swap in/out
        us/sy = user/system CPU   id = idle   wa = waiting for I/O   st = stolen by hypervisor
+       gu = running guest VMs (newer versions only)
       ```
 
       ```chart
@@ -439,6 +756,13 @@ sections:
       awk -v b=$((b2 - b1)) -v i=$((i2 - i1)) 'BEGIN { if (b + i) printf "CPU busy over 1 s: %.0f%%\n", 100 * b / (b + i) }'
       echo "top memory users:"; ps -eo pid,comm,rss --sort=-rss | head -n 4
       ```
+
+      ## Limits and kernel settings
+
+      "Too many open files" means a process reached its limit. `ulimit -n` shows the limit of your shell; a service gets
+      its own with `LimitNOFILE=65535` in its unit file. Read a kernel setting with `sysctl vm.swappiness`, and change it
+      until the next reboot with `sudo sysctl -w vm.swappiness=10`. To keep a change, put `vm.swappiness = 10` in
+      `/etc/sysctl.d/90-local.conf` and run `sudo sysctl --system`.
 
       ## Quick reference
 
@@ -535,7 +859,7 @@ sections:
       | Visibility | central logs, alerts on auth failures, file integrity monitoring (AIDE), backups that are tested |
 
       ```text
-      # /etc/ssh/sshd_config.d/hardening.conf
+      # /etc/ssh/sshd_config.d/00-hardening.conf
       PasswordAuthentication no
       PermitRootLogin no
       KbdInteractiveAuthentication no
@@ -544,11 +868,27 @@ sections:
       # then: sudo sshd -t && sudo systemctl reload ssh   (keep your current session open!)
       ```
 
+      For most settings sshd keeps the **first** value it reads, and it reads this folder in name order. Cloud images often
+      ship `50-cloud-init.conf`, sometimes with `PasswordAuthentication yes`, so a file named `hardening.conf` would lose.
+      The `00-` prefix makes yours win. Always check the result: `sudo sshd -T | grep -i passwordauthentication`.
+
+      **SELinux** (Fedora/RHEL) and **AppArmor** (Ubuntu/Debian) add rules on top of `rwx`: a confined service may touch only
+      what its policy allows, even when it runs as root. If permissions look right but access is still denied, check them:
+
+      | | SELinux | AppArmor |
+      |---|---|---|
+      | is it on? | `getenforce` | `sudo aa-status` |
+      | see denials | `sudo ausearch -m avc -ts recent` | `sudo journalctl -k \| grep DENIED` |
+      | usual fix | `sudo restorecon -Rv /srv/www` (reset file labels) | edit the profile, then reload it with `sudo apparmor_parser -r FILE` |
+      | only log, don't block | `sudo setenforce 0` (until reboot) | `sudo aa-complain PROFILE` |
+
+      Fix the label or the rule. Don't switch the whole system off.
+
       ## Audit quickly from the shell
 
       ```bash-run
       echo "--- accounts with a login shell:"
-      grep -vE '(nologin|false)$' /etc/passwd | cut -d: -f1,7
+      grep -vE '(nologin|false)$' /etc/passwd | cut -d: -f1,7 | head -n 5   # first 5: this sandbox has many run2xxx accounts
       echo "--- UID 0 accounts (should be only root):"
       awk -F: '$3 == 0 { print $1 }' /etc/passwd
       echo "--- setuid binaries:"
@@ -651,6 +991,7 @@ sections:
       | `ipc` | shared memory, semaphores |
       | `user` | UID mapping (root inside ≠ root outside) |
       | `cgroup` | view of the cgroup tree |
+      | `time` | the monotonic and boot clocks (rarely used) |
 
       ```bash-run
       echo "my namespaces:"

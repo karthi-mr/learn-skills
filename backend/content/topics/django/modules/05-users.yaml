@@ -53,6 +53,8 @@ sections:
       - `create_user` hashes the password. `User.objects.create(password="…")` does **not**: it stores the text as it is, and nobody can sign in.
       - `set_password("…")` changes it. Follow it with `save()`.
       - `authenticate` returns the user or `None`. It doesn't say which part was wrong, and your page shouldn't either.
+      - The setting `PASSWORD_HASHERS` lists the methods, and the first one is used for new passwords. Many teams put `Argon2PasswordHasher`
+        first (`pip install django[argon2]`). Keep the old ones in the list: at the next sign-in, Django stores a password anew with the first.
 
       ## What a user has
 
@@ -386,6 +388,21 @@ sections:
           return redirect("journal:list")
       ```
 
+      `@login_required` is easy to forget. If nearly all pages are private, turn the rule round (since Django 5.1):
+
+      ```python
+      # settings.py, in MIDDLEWARE, below AuthenticationMiddleware
+      "django.contrib.auth.middleware.LoginRequiredMiddleware",
+
+      # views.py: only the exceptions are marked
+      from django.contrib.auth.decorators import login_not_required
+
+      @login_not_required
+      def start(request): ...
+      ```
+
+      Now a forgotten line closes a page instead of opening it. It only asks *who* is there. The owner check stays your job.
+
       When a rule is used in many places, write it once:
 
       ```python
@@ -556,7 +573,44 @@ sections:
       | in a ForeignKey | `settings.AUTH_USER_MODEL` |
       | everywhere else | `get_user_model()` |
 
-      Your code then works with any user model.
+      Your code then works with any user model. One thing needs a hand: `UserCreationForm` (lesson 2) is made for Django's own user, and fails
+      with yours. Use this form in the sign-up view instead:
+
+      ```python
+      from django.contrib.auth import get_user_model
+      from django.contrib.auth.forms import UserCreationForm
+
+      class JoinForm(UserCreationForm):
+          class Meta(UserCreationForm.Meta):
+              model = get_user_model()
+      ```
+
+      To see your users in the admin, register the model with `UserAdmin` from `django.contrib.auth.admin`.
+
+      ## Sign in by email
+
+      A **backend** decides how people prove who they are. Django asks those in the list, one after the other:
+
+      ```python
+      # accounts/backends.py
+      from django.contrib.auth import get_user_model
+      from django.contrib.auth.backends import ModelBackend
+
+      class SignInByEmail(ModelBackend):
+          def authenticate(self, request, username=None, password=None, **kwargs):
+              User = get_user_model()
+              user = User.objects.filter(email__iexact=username).first() if username else None
+              if user is None:
+                  User().set_password(password)      # as slow as a real check, so nobody learns which addresses exist
+              elif user.check_password(password) and self.user_can_authenticate(user):
+                  return user
+
+      # settings.py
+      AUTHENTICATION_BACKENDS = ["accounts.backends.SignInByEmail", "django.contrib.auth.backends.ModelBackend"]
+      ```
+
+      An address may then belong to one account only, so make the field unique in your own user model. And with two backends, the sign-up view
+      must name one: `login(request, user, backend="django.contrib.auth.backends.ModelBackend")`.
 
       For extra data that has little to do with signing in, such as a biography, a `Profile` with a `OneToOneField` to the user is simpler.
 
@@ -670,11 +724,29 @@ sections:
       | `locmem` | `mail.outbox`. Tests use it by themselves |
       | `smtp` | a real mail server, with address and password from the environment |
 
+      You choose it in `settings.py`:
+
+      ```python
+      MAILERS = {
+          "default": {
+              "BACKEND": "django.core.mail.backends.smtp.EmailBackend",
+              "OPTIONS": {
+                  "host": "smtp.example.com", "port": 587, "use_tls": True, "timeout": 10,
+                  "username": os.environ["MAIL_USER"], "password": os.environ["MAIL_PASSWORD"],
+              },
+          }
+      }
+      ```
+
+      `MAILERS` is new in Django 6.1. Older projects use single settings such as `EMAIL_BACKEND` and `EMAIL_HOST`. They still work, with a
+      warning, until Django 2028.
+
       ```warning
       A mail server may take seconds, or not answer at all. Send letters after the commit and in the background (module 7), and set a timeout.
       ```
 
-      If a subject contains text from a visitor, a line break in it could smuggle in more receivers. Django notices that and raises `BadHeaderError`.
+      If a subject contains text from a visitor, a line break in it could smuggle in more receivers. Django notices that and raises a
+      `ValueError` (older name: `BadHeaderError`).
 
       ## I forgot my password
 
@@ -729,6 +801,11 @@ sections:
       | `reset/<uid>/<token>/` | `password_reset_confirm.html`, the new password |
       | `reset/done/` | `password_reset_complete.html` |
       | `password_change/` | for people who are signed in |
+
+      ```warning
+      The admin brings pages with the same file names, and the first app in `INSTALLED_APPS` wins. If you see "Django administration" instead of
+      your own page, put your app **above** `django.contrib.admin` in the list.
+      ```
 
       The page says "Look into your mailbox" for **every** address, even unknown ones. Otherwise anybody could find out who has an account. Your own sign-up page
       should be just as discreet.

@@ -21,7 +21,7 @@ def validate_registration(form):
     clean["email"] = email
 
     raw_age = (form.get("age") or "").strip()
-    if not raw_age.isdigit() or not 16 <= int(raw_age) <= 120:
+    if not raw_age.isdecimal() or len(raw_age) > 3 or not 16 <= int(raw_age) <= 120:
         errors["age"] = "Age must be a whole number from 16 to 120"
     else:
         clean["age"] = int(raw_age)

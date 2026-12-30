@@ -45,8 +45,9 @@ sections:
       | CPU-bound in C extensions (NumPy, hashing, compression) | ✅ often — they release the GIL |
 
       ```info
-      Python 3.13 introduced an experimental **free-threaded** build (no GIL). It's the future, but
-      today's default CPython still has the GIL.
+      Python 3.13 introduced a **free-threaded** build (no GIL) as an experiment. Since Python 3.14 it is officially
+      supported, but still optional: the standard build, which this app uses (3.13), has the GIL. Check yours with
+      `sys._is_gil_enabled()` (3.13+). Without a GIL, locks matter even more.
       ```
 
       ## Threads for I/O
@@ -68,31 +69,36 @@ sections:
       ## Race conditions and locks
 
       ```python-run
-      import threading
+      import threading, time
 
       class Counter:
           def __init__(self):
               self.value = 0
               self._lock = threading.Lock()
-          def unsafe_increment(self):
+          def _add_one(self):
               v = self.value                     # read
-              v += 1                             # modify      ← another thread may run in between!
-              self.value = v                     # write
+              time.sleep(0)                      # ← another thread may run right here!
+              self.value = v + 1                 # write
+          def unsafe_increment(self):
+              self._add_one()
           def safe_increment(self):
               with self._lock:                   # only one thread at a time in this block
-                  self.value += 1
+                  self._add_one()
 
-      def hammer(method, n=20_000):
+      def hammer(method, n=500):
           c = Counter()
           threads = [threading.Thread(target=lambda: [getattr(c, method)() for _ in range(n)]) for _ in range(8)]
           for t in threads: t.start()
           for t in threads: t.join()
           return c.value
 
-      import sys; sys.setswitchinterval(1e-6)     # switch threads very often to expose the race
-      print("unsafe:", hammer("unsafe_increment"), "(expected 160000)")
+      print("unsafe:", hammer("unsafe_increment"), "(expected 4000)")
       print("safe:  ", hammer("safe_increment"))
       ```
+
+      The unsafe version loses most of its updates: two threads read the same value, and one overwrites the other.
+      `time.sleep(0)` stands in for any work between the read and the write. Without it, this small example usually
+      gives the right total, so the bug can stay hidden for months. That is what makes races dangerous.
 
       Any **read-modify-write** of shared state needs a lock (or a thread-safe structure).
 
@@ -247,7 +253,7 @@ sections:
 
       ```steps
       ## Guard the entry point
-      Child processes re-import your main module on macOS/Windows ("spawn"). Without `if __name__ == "__main__":` they'd start pools recursively.
+      Child processes re-import your main module on macOS and Windows ("spawn"), and on Linux too since Python 3.14 ("forkserver"). Without `if __name__ == "__main__":` they'd start pools recursively.
       ## Functions must be importable
       Workers receive functions and arguments by **pickling** them — define functions at module level (no lambdas or nested functions).
       ## Arguments and results are copied
@@ -262,7 +268,7 @@ sections:
       |---|---|
       | Many slow network/disk calls, blocking libraries | `ThreadPoolExecutor` |
       | Many network calls with async libraries (thousands) | `asyncio` |
-      | CPU-heavy pure Python | `ProcessPoolExecutor` |
+      | CPU-heavy pure Python | `ProcessPoolExecutor` (Python 3.14 adds `InterpreterPoolExecutor`, see module 11) |
       | CPU-heavy numeric arrays | NumPy / vectorisation (often beats all of the above) |
       | Work that must survive restarts / spread over machines | a task queue (Celery, RQ) |
 
@@ -303,7 +309,7 @@ sections:
       - q: "Why is the `if __name__ == '__main__':` guard required with process pools?"
         options: ["Style only", "Child processes re-import the module and would recursively create pools", "Speed", "Python 2 compatibility"]
         answer: 1
-        explain: "Especially with the spawn start method."
+        explain: "Needed with spawn (macOS, Windows) and forkserver (Linux since Python 3.14)."
       - q: "How are arguments sent to worker processes?"
         options: ["Shared memory automatically", "Pickled (serialised) and copied", "By reference", "Through files"]
         answer: 1
@@ -391,7 +397,7 @@ sections:
           return n * 10
 
       async def main():
-          t = asyncio.create_task(job(1))          # starts running in the background right away
+          t = asyncio.create_task(job(1))          # scheduled: starts at main's next await
           print("task scheduled, doing other work…")
           print("result:", await t)
 
@@ -412,6 +418,9 @@ sections:
       | `gather(...)` | first exception propagates; others keep running |
       | `gather(..., return_exceptions=True)` | exceptions returned as values |
       | `TaskGroup` | cancels the remaining tasks and raises an `ExceptionGroup` |
+
+      Keep the result of `create_task` in a variable or a set. The event loop holds only a weak reference, so a
+      forgotten task can be garbage collected before it finishes. A `TaskGroup` keeps its tasks for you.
 
       ## Timeouts and limiting concurrency
 
@@ -500,7 +509,7 @@ sections:
       asyncio.gather :: Run awaitables concurrently, collect results
       create_task :: Schedule a coroutine to run in the background
       TaskGroup :: Structured concurrency; cancels siblings on failure
-      asyncio.Semaphore :: Limit concurrent operations
+      asyncio.Semaphore :: Limit concurrent operations — all of them share one semaphore
       asyncio.to_thread :: Run blocking code in a thread from async code
       ```
 
@@ -522,9 +531,9 @@ sections:
         answer: 1
         explain: "Results in argument order."
       - q: "How do you limit concurrent requests to 10?"
-        options: ["asyncio.limit(10)", "async with asyncio.Semaphore(10):", "time.sleep", "TaskGroup(10)"]
+        options: ["asyncio.limit(10)", "Create one `sem = asyncio.Semaphore(10)` and use `async with sem:` in every call", "Use `async with asyncio.Semaphore(10):` in every call", "TaskGroup(10)"]
         answer: 1
-        explain: "Acquire the semaphore around the call."
+        explain: "All calls must share the same semaphore. A new one in each call limits nothing."
       - q: "What happens to sibling tasks when one fails inside a TaskGroup?"
         options: ["They continue", "They are cancelled and an ExceptionGroup is raised", "They restart", "Nothing"]
         answer: 1
@@ -581,6 +590,9 @@ sections:
       print("listcomp:", timeit.timeit("[i * 2 for i in range(1000)]", number=1_000))
       ```
 
+      The two string versions may be almost equal: CPython can often grow a string in place. Don't rely on that. It
+      stops working when something else also refers to the string, while `join` is always fast.
+
       ## cProfile — where does the time go?
 
       ```python-run
@@ -610,6 +622,8 @@ sections:
 
       From the command line: `python -m cProfile -s cumulative app.py`. Visual tools like
       **snakeviz** and **py-spy** (sampling profiler for running processes) help too.
+      Python 3.15 has its own sampling profiler, `profiling.sampling`, which can also attach to a running process.
+      `cProfile` still works there; its new name is `profiling.tracing`.
 
       ## Big-O of the built-ins you use daily
 
@@ -709,10 +723,10 @@ sections:
         options: ["O(n)", "O(1) on average", "O(log n)", "O(n²)"]
         answer: 1
         explain: "Hash lookup."
-      - q: "Why is repeated `s += piece` slow for long strings?"
+      - q: "Why can repeated `s += piece` be slow for long strings?"
         options: ["It isn't", "Strings are immutable, so each += may copy the whole string", "It uses the GIL", "Unicode overhead"]
         answer: 1
-        explain: "join builds once."
+        explain: "CPython can sometimes avoid the copy, but join always builds the string once."
       - q: "What does cProfile tell you?"
         options: ["Memory leaks", "How many times each function ran and how long it took", "Type errors", "Test coverage"]
         answer: 1

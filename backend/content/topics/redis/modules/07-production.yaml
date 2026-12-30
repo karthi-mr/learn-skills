@@ -29,10 +29,13 @@ sections:
       |---|---|---|
       | what's written | a compact point-in-time dump of all data | every write command, appended to a log |
       | config | `save 3600 1 300 100 60 10000` | `appendonly yes`, `appendfsync everysec` |
-      | can lose | everything since the last snapshot (minutes) | about **1 second** with `everysec` |
+      | can lose | everything since the last snapshot (up to about an hour with this `save` line) | about **1 second** with `everysec` |
       | restart speed | fast (load one file) | slower (replay commands; rewritten periodically) |
       | file size | small | larger |
       | best for | backups, fast restarts, caches | data you don't want to lose |
+
+      Out of the box, RDB is **on** (with the `save` line above) and AOF is **off**. If both are on, Redis loads the AOF at
+      startup because it is more complete.
 
       ```definition
       **`save <seconds> <changes>`** means "snapshot if at least *changes* writes happened in *seconds*". Redis forks a
@@ -57,6 +60,11 @@ sections:
       ```warning
       `BGSAVE` forks the process. With copy-on-write, a write-heavy server can briefly need up to **twice** its memory
       during a snapshot — leave headroom, and watch `rdb_last_bgsave_status` in `INFO persistence`.
+      ```
+
+      ```tip
+      Persistence isn't a backup: `FLUSHALL` or a dead disk takes the files too. Copy the RDB file to another machine
+      regularly (it's safe while Redis runs) and **test a restore**. Redis 8.10 added a `BACKUP` command family for this.
       ```
 
       ```check
@@ -165,8 +173,8 @@ sections:
       ```
 
       ```tip
-      fakeredis (used in this course) doesn't implement `INFO`. Against a real server, `redis.Redis().info("memory")`
-      returns one section as a dict.
+      The fakeredis version in this course (2.41) doesn't implement `INFO`; newer ones return part of it. Against a real
+      server, `redis.Redis().info("memory")` returns one section as a dict.
       ```
 
       | Metric | Healthy | Worry when |
@@ -177,17 +185,24 @@ sections:
       | hit rate `hits / (hits + misses)` | > 0.8 for caches | low — keys expire too early or aren't reused |
       | `rdb_last_bgsave_status` | `ok` | `err` |
 
+      On a small or idle server the fragmentation ratio is often far above 1.5 and means nothing. Judge it once Redis holds
+      a few hundred MB.
+
       ## Big keys and encodings
 
       ```steps
       ## Find big keys
       `redis-cli --bigkeys` or `MEMORY USAGE key` — a single 2 GB hash makes every command on it slow and blocks
-      deletion (use `UNLINK`, which frees memory in the background).
+      deletion (use `UNLINK`, which frees memory in the background). `--keystats` shows sizes and lengths together.
+      ## Find hot keys
+      One key that gets most of the traffic can overload a server. `redis-cli --hotkeys` finds it (it needs an LFU eviction
+      policy); Redis 8.6 added a `HOTKEYS` command. Cache such a key in the app, or spread it over several copies.
       ## Split them
       Shard a huge hash into `user:{id // 1000}` buckets, cap lists with LTRIM, trim streams with MAXLEN.
       ## Let small objects stay compact
       Small hashes, lists, sets and sorted sets use a compact **listpack** encoding (far less memory). Thresholds such as
-      `hash-max-listpack-entries 128` control when Redis switches to the bigger, faster structures.
+      `hash-max-listpack-entries 512` (128 for sorted sets and sets) and `hash-max-listpack-value 64` control when Redis
+      switches to the bigger, faster structures.
       ```
 
       ```warning
@@ -326,6 +341,12 @@ sections:
       right after writing to the primary.
       ```
 
+      ```warning
+      Never run a primary **without persistence** that restarts automatically: it comes back empty, and its replicas copy
+      the emptiness. To lose fewer writes in a failover, `WAIT 1 100` waits up to 100 ms until one replica has your write,
+      and `min-replicas-to-write 1` makes a primary refuse writes when no replica keeps up. Neither is a full guarantee.
+      ```
+
       ```check
       Q: In Redis Cluster, a MULTI with `cart:42` and `profile:42` fails with CROSSSLOT. Fix?
       * Use hash tags — cart:{42} and profile:{42} hash to the same slot
@@ -394,8 +415,8 @@ sections:
 
       ```warning
       Thousands of Redis servers have been hijacked because they listened on the internet **with no password**.
-      Attackers used `CONFIG SET dir` and `SAVE` to write SSH keys or cron jobs onto the host. Never expose Redis
-      publicly.
+      Attackers used `CONFIG SET dir` and `SAVE` to write SSH keys or cron jobs onto the host. Redis 7+ blocks changing
+      `dir` at runtime by default, but an open server can still be read, wiped and overloaded. Never expose Redis publicly.
       ```
 
       ## Hardening checklist
@@ -403,10 +424,10 @@ sections:
       | Setting | Do |
       |---|---|
       | `bind` | listen on private interfaces only (`bind 127.0.0.1 10.0.0.5`), never `0.0.0.0` on a public host |
-      | `protected-mode yes` | refuses outside connections when no password is set |
+      | `protected-mode yes` | refuses outside connections when no password is set. The official Docker image turns it **off**, so publish its port only on `127.0.0.1` or set a password |
       | `requirepass` / **ACLs** | require authentication; with ACLs give each app its own user and only the commands and keys it needs |
       | `rename-command` / ACL rules | disable `FLUSHALL`, `FLUSHDB`, `CONFIG`, `KEYS`, `DEBUG` for application users |
-      | TLS | `tls-port 6379` when traffic crosses networks you don't control |
+      | TLS | `tls-port 6379` **and `port 0`** (or the unencrypted port stays open) when traffic crosses networks you don't control |
       | firewall | allow only your app servers |
 
       ```text
@@ -425,7 +446,8 @@ sections:
       `SLOWLOG GET 10` lists commands slower than `slowlog-log-slower-than` (microseconds) — find the `KEYS *` or giant
       `HGETALL` hurting everyone.
       ## Latency
-      `redis-cli --latency` and `LATENCY DOCTOR` show where time goes.
+      `redis-cli --latency` and `LATENCY DOCTOR` show where time goes. The doctor is off by default: run
+      `CONFIG SET latency-monitor-threshold 100` (milliseconds) first.
       ## Alert
       Memory > 80–90% of maxmemory, `rdb_last_bgsave_status:err`, fragmentation < 1, replicas disconnected, rising
       rejected connections.

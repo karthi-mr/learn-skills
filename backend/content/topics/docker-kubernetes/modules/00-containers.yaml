@@ -140,7 +140,7 @@ sections:
 
       | Name | Registry | Repository | Tag |
       |---|---|---|---|
-      | `nginx:1.27` | Docker Hub (default) | `library/nginx` | `1.27` |
+      | `nginx:1.30` | Docker Hub (default) | `library/nginx` | `1.30` |
       | `ghcr.io/acme/api:1.4.2` | ghcr.io | `acme/api` | `1.4.2` |
       | `redis` | Docker Hub | `library/redis` | `latest` (implicit!) |
 
@@ -149,6 +149,19 @@ sections:
       downloaded and stored **once** per machine. That's why the second `docker pull` of a similar image says
       "Already exists" for most layers, and why CI caches and Kubernetes nodes pull updates in seconds.
       ```
+
+      **Share your image** by giving it a registry name and pushing it:
+
+      ```bash
+      docker login ghcr.io                                   # use an access token, not your password
+      docker tag api:1.0 ghcr.io/acme/api:1.0                # add the registry name to a local image
+      docker push ghcr.io/acme/api:1.0
+      docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/acme/api:1.0 --push .   # build for both CPU types
+      ```
+
+      **Watch the CPU type.** An image built on an Apple Silicon Mac is `arm64`, but many cloud servers are `amd64`. The wrong
+      one fails with `exec format error`. The last command avoids that (older Docker setups may need a custom builder first).
+      Docker Hub also limits free pulls: 100 per 6 hours without a login, 200 with a free account. So log in on CI.
 
       ```warning
       `latest` is just a default tag name, not "the newest version". `docker run redis` today and next month may run
@@ -201,7 +214,7 @@ sections:
         options: ["The image", "The container's writable layer", "The registry", "The host's /tmp"]
         answer: 1
         explain: "Images stay read-only."
-      - q: "Why pin `python:3.12.7-slim` instead of `python:latest`?"
+      - q: "Why pin `python:3.14.11-slim` instead of `python:latest`?"
         options: ["Shorter name", "Reproducible builds — latest changes over time", "Faster CPU", "Required by Docker"]
         answer: 1
         explain: "Predictability."
@@ -214,7 +227,7 @@ sections:
       # Running & inspecting containers ▶️
 
       ```bash
-      docker run -d --name web -p 8080:80 -e MODE=prod nginx:1.27
+      docker run -d --name web -p 8080:80 -e MODE=prod nginx:1.30
       #          │   │          │          └ environment variable
       #          │   │          └ host port 8080 → container port 80
       #          │   └ a name you can refer to
@@ -237,6 +250,16 @@ sections:
         Paused --> Running: unpause
         Exited --> [*]: docker rm
       ```
+
+      ```bash
+      docker system df            # what is using the disk?
+      docker image prune          # untagged leftovers (-a: every image no container uses)
+      docker builder prune        # old build cache
+      docker system prune         # stopped containers, unused networks, untagged images, build cache
+      ```
+
+      Adding `--volumes` to the last one also deletes unused anonymous volumes, so be careful. Logs fill disks too: Docker's
+      default `json-file` logs are **not rotated**. Limit them with `--log-opt max-size=10m --log-opt max-file=3`.
 
       ```definition
       A container lives as long as its **main process** (PID 1). When it exits, the container stops; the **exit
@@ -326,9 +349,16 @@ sections:
       | Podman, Buildah | daemonless, rootless alternatives (Red Hat) |
       | BuildKit | Docker's modern image builder (parallel, cached, secrets) |
 
+      ```warning
+      **Access to Docker is root access.** Anyone in the `docker` group, or any container with `/var/run/docker.sock`
+      mounted, can take over the host. Avoid `--privileged`: it removes most of the isolation. Tighten public-facing apps:
+      `docker run --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000 …`. **Rootless mode** goes
+      further and runs the Docker daemon itself without root.
+      ```
+
       ```bash
-      docker run -d --name limited --memory 256m --cpus 0.5 nginx:1.27   # cgroup limits
-      docker exec limited ps aux          # inside: nginx is PID 1 — its own PID namespace
+      docker run -d --name limited --memory 256m --cpus 0.5 nginx:1.30   # cgroup limits
+      docker exec limited cat /proc/1/comm   # prints nginx: it's PID 1 in its own PID namespace
       docker stats limited                # live CPU / memory usage against the limits
       docker inspect limited --format '{{.State.Pid}}'   # the same process's PID on the host
       ```
@@ -399,15 +429,15 @@ test:
     You start a web server and look around:
 
     ```bash
-    $ docker run -d --name web -p 8080:80 -e MODE=prod nginx:1.27
+    $ docker run -d --name web -p 8080:80 -e MODE=prod nginx:1.30
     a1b2c3d4e5f6…
     $ docker ps
     CONTAINER ID   IMAGE        STATUS         PORTS                  NAMES
-    a1b2c3d4e5f6   nginx:1.27   Up 2 minutes   0.0.0.0:8080->80/tcp   web
+    a1b2c3d4e5f6   nginx:1.30   Up 2 minutes   0.0.0.0:8080->80/tcp   web
     $ docker images
-    REPOSITORY   TAG          IMAGE ID       SIZE
-    nginx        1.27         3b25b682ea82   192MB
-    python       3.12-slim    1f6ddc1b2547   130MB
+    IMAGE              ID             DISK USAGE   CONTENT SIZE
+    nginx:1.30         3365b0811db5   261MB        64.9MB
+    python:3.12-slim   5b5fe805d367   382MB        89MB
     ```
   questions:
     - q: "Which URL reaches nginx from your laptop's browser?"
@@ -422,7 +452,7 @@ test:
       options: ["Deleted the old container", "Ran the container in the background", "Enabled debug logs", "Downloaded the image"]
       answer: 1
       explain: "Detached mode."
-    - q: "In `nginx:1.27`, what is `1.27`?"
+    - q: "In `nginx:1.30`, what is `1.30`?"
       options: ["The registry", "The image tag", "The container ID", "The port"]
       answer: 1
       explain: "Tag."
@@ -434,7 +464,7 @@ test:
       options: ["web with status Exited", "No row for web", "web Up 2 minutes", "An error"]
       answer: 1
       explain: "Plain ps lists running containers only; `docker ps -a` would show Exited."
-    - q: "You run a second `docker run -d -p 8080:80 nginx:1.27` while `web` is running. What happens?"
+    - q: "You run a second `docker run -d -p 8080:80 nginx:1.30` while `web` is running. What happens?"
       options: ["Both share port 8080", "It fails: port 8080 is already allocated", "The first one stops", "It picks port 8081"]
       answer: 1
       explain: "One host port can map to only one container."
@@ -442,12 +472,12 @@ test:
       options: ["Yes", "No — it lived in the removed container's writable layer", "Only after a restart", "Only in Docker Desktop"]
       answer: 1
       explain: "Use a volume or bake it into an image."
-    - q: "After `docker rm -f web`, is the nginx:1.27 image still on disk?"
+    - q: "After `docker rm -f web`, is the nginx:1.30 image still on disk?"
       options: ["No, it's removed too", "Yes — removing a container doesn't remove its image", "Only its tag", "Only if pinned"]
       answer: 1
       explain: "`docker rmi` removes images."
-    - q: "You start three containers from nginx:1.27. Roughly how much disk do the image layers take?"
-      options: ["576 MB", "About 192 MB plus tiny writable layers", "0 MB", "1.9 GB"]
+    - q: "You start three containers from nginx:1.30. Roughly how much disk do the image layers take?"
+      options: ["783 MB", "About 261 MB plus tiny writable layers", "0 MB", "2.6 GB"]
       answer: 1
       explain: "Layers are shared."
     - q: "`docker logs web` shows what?"
@@ -462,7 +492,7 @@ test:
       options: ["Namespaces", "cgroups", "OverlayFS", "The registry"]
       answer: 1
       explain: "Resource limits."
-    - q: "Inside the container, `ps` shows nginx as PID 1. Why?"
+    - q: "Inside the container, `cat /proc/1/comm` prints `nginx`, so nginx is PID 1. Why?"
       options: ["It's the host's init", "The container has its own PID namespace", "Docker renames processes", "It's a VM"]
       answer: 1
       explain: "Isolated process view."

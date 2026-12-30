@@ -142,3 +142,35 @@ test('visualizer: statement lines and the tables a statement names', () => {
   // names inside strings and comments don't count; a column like customer_id isn't the table customers
   assert.deepEqual(tablesNamed(`SELECT * FROM "orders" o -- products\nJOIN customers c ON c.id = o.customer_id WHERE note = 'products'`, ['orders', 'customers', 'products', 'customer']), ['orders', 'customers'])
 })
+
+test('engine: a timestamp without time zone is shown as PostgreSQL sends it, whatever the machine time zone', async () => {
+  const before = process.env.TZ
+  try {
+    for (const tz of ['UTC', 'Asia/Kolkata', 'America/New_York']) {
+      process.env.TZ = tz
+      await fresh()
+      const r = await runScript(db, "SELECT ordered_at AT TIME ZONE 'Asia/Kolkata', date '2025-01-31' + interval '1 month', ordered_at, ordered_at::date FROM orders WHERE id = 8")
+      assert.deepEqual(lastTable(r.results).rows[0], ['2025-02-21 02:40:00', '2025-02-28 00:00:00', '2025-02-20 21:10:00+00', '2025-02-20'], tz)
+    }
+  } finally {
+    if (before === undefined) delete process.env.TZ
+    else process.env.TZ = before
+  }
+})
+
+test('the PostgreSQL version we name is the version that runs', async () => {
+  const major = /PostgreSQL (\d+)/.exec((await db.query('SELECT version() AS v')).rows[0].v)[1]
+  const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8')
+  assert.match(read('../pages/SqlPlaygroundPage.jsx'), new RegExp(`Real PostgreSQL ${major},`))
+  assert.match(read('../../../README.md'), new RegExp(`real PostgreSQL ${major} compiled`))
+  assert.match(read('../../../backend/content/topics/sql-postgres/topic.yaml'), new RegExp(`PostgreSQL ${major} that runs`))
+})
+
+test('a reset also removes temporary tables, so a script that makes one can run twice', async () => {
+  for (let run = 0; run < 2; run++) {
+    await fresh()
+    await db.exec('CREATE TEMP TABLE staging (id int); INSERT INTO staging VALUES (1)')
+  }
+  await fresh()
+  await assert.rejects(db.query('SELECT * FROM staging'), /does not exist/)
+})

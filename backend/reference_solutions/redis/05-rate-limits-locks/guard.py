@@ -24,16 +24,21 @@ def fixed_window(user: str, limit: int, window: int, now: float) -> tuple[bool, 
 def sliding_log(user: str, limit: int, window: int, now: float) -> tuple[bool, int]:
     key = f"rl:sl:{user}"
     with r.pipeline() as pipe:
-        pipe.zremrangebyscore(key, "-inf", now - window)
-        pipe.zcard(key)
-        _, count = pipe.execute()
-    if count >= limit:
-        return False, 0
-    with r.pipeline() as pipe:
-        pipe.zadd(key, {f"{now}-{uuid.uuid4().hex}": now})
-        pipe.expire(key, window)
-        pipe.execute()
-    return True, limit - count - 1
+        while True:
+            try:
+                pipe.watch(key)
+                count = pipe.zcount(key, f"({now - window}", "+inf")
+                if count >= limit:
+                    pipe.unwatch()
+                    return False, 0
+                pipe.multi()
+                pipe.zremrangebyscore(key, "-inf", now - window)
+                pipe.zadd(key, {f"{now}-{uuid.uuid4().hex}": now})
+                pipe.expire(key, window)
+                pipe.execute()
+                return True, limit - count - 1
+            except WatchError:
+                continue
 
 
 def token_bucket(user: str, capacity: int, rate: float, now: float, cost: int = 1) -> tuple[bool, int]:

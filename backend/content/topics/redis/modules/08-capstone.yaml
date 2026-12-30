@@ -54,9 +54,11 @@ sections:
       ```
 
       ```warning
-      In Redis Cluster, keys used together in one transaction must share a slot — you'd write `stock:{sku}` and
-      `product:{sku}` with the sku as a **hash tag** (the braces already mark it). Plan for this early if you might
-      shard.
+      In Redis Cluster, keys used together in one transaction must share a slot. The braces in the table above are only
+      placeholders: the real key is `stock:kbd`. For a real **hash tag** the braces must be in the key itself, and in an
+      f-string you write that by tripling them: `f"stock:{{{sku}}}"` → `stock:{kbd}`. That still can't group everything: an
+      order also writes `buyers` and `orders:events`, so on a cluster you'd update those separately. Plan for this early if
+      you might shard.
       ```
 
       ```check
@@ -196,6 +198,10 @@ sections:
       ```tip
       Create **one** Redis client at module level (or in the lifespan) and reuse it — redis-py clients hold a
       connection pool and are safe to share between requests. Creating a client per request throws that pool away.
+
+      Share the client, not a `pipeline()` or `pubsub()` object: create those where you use them. In `async def` routes use
+      `redis.asyncio.Redis` (same methods, with `await`), because a normal client would block the event loop; tests can use
+      `fakeredis.FakeAsyncRedis`.
       ```
 
       ```check
@@ -316,7 +322,8 @@ sections:
       ```warning
       fakeredis is very close to Redis but not identical (Lua needs the optional `lupa` package, some newer commands
       and cluster behaviour differ). Run a small set of integration tests against a real Redis in CI — a
-      `redis:7` service container is enough.
+      `redis:8` service container is enough. Races and timeouts in particular may only show up there.
+      `FakeRedis(version=(8, 8))` switches on some newer commands, such as `INCREX`.
       ```
 
       ```check
@@ -372,7 +379,7 @@ sections:
       - q: "How do you run integration tests against real Redis in CI?"
         options: ["A redis service container", "Production Redis", "A laptop", "You can't"]
         answer: 0
-        explain: "redis:7."
+        explain: "For example redis:8."
       - q: "What does `fake.dbsize()` return in a fresh fake server?"
         options: ["0", "1", "None", "An error"]
         answer: 0
@@ -390,10 +397,12 @@ sections:
       `redis.Redis.from_url(os.environ["REDIS_URL"], decode_responses=True)` — `redis://user:pass@host:6379/0`, or
       `rediss://` for TLS. No hosts or passwords in code.
       ## Set timeouts
-      `socket_connect_timeout=2, socket_timeout=2` — a hung Redis must not hang every request forever.
-      ## Retry briefly
-      redis-py's `retry=Retry(ExponentialBackoff(), 3)` with `retry_on_error=[ConnectionError, TimeoutError]` rides out
-      a failover.
+      `socket_connect_timeout=2, socket_timeout=2` — a hung Redis must not hang every request (redis-py 8 uses 5 seconds
+      for both by default). Workers with blocking commands need a longer timeout than the command's own.
+      ## Retry briefly, and carefully
+      `retry=Retry(ExponentialBackoff(), 3)` rides out a failover. It repeats a command after a lost connection **or a
+      timeout**, so read the warning below. `Redis.from_url()` doesn't retry unless you pass this; `redis.Redis()` retries
+      10 times by default.
       ## Health check
       `GET /health` runs `PING` so your load balancer and orchestrator know when Redis is unreachable.
       ## Degrade gracefully
@@ -422,6 +431,46 @@ sections:
       print(TestClient(app).get("/health").json())
       ```
 
+      ## Retries can run a write twice
+
+      ```warning
+      A timeout doesn't mean the command failed: Redis may have run it and only the reply got lost. A retried `INCR` or
+      `DECRBY` then counts **twice**. A `while True` / `except WatchError` loop has the same problem even without `retry=`,
+      because redis-py reports a lost connection during `EXEC` as a `WatchError`.
+      ```
+
+      Reads, plain `SET` and `DEL` are usually fine to repeat. For stock and money, let the client send a **request ID** and
+      save a "done" marker in the **same transaction** as the change:
+
+      ```python-run
+      import fakeredis
+      from redis.exceptions import WatchError
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+      r.set("stock:kbd", 10)
+
+      def take(request_id, sku, qty):
+          done, stock = f"done:{request_id}", f"stock:{sku}"
+          with r.pipeline() as pipe:
+              while True:
+                  try:
+                      pipe.watch(done, stock)
+                      if pipe.exists(done):
+                          return "already done"
+                      if int(pipe.get(stock) or 0) < qty:
+                          return "sold out"
+                      pipe.multi()
+                      pipe.set(done, 1, ex=86_400)        # marker and change succeed or fail together
+                      pipe.decrby(stock, qty)
+                      pipe.execute()
+                      return "done"
+                  except WatchError:
+                      continue                            # safe now: a second run sees the marker
+
+      print(take("req-1", "kbd", 2), "|", take("req-1", "kbd", 2), "| stock", r.get("stock:kbd"))
+      # done | already done | stock 8
+      ```
+
       ```text
       # docker-compose.yml (excerpt)
       services:
@@ -431,7 +480,7 @@ sections:
             REDIS_URL: redis://redis:6379/0
           depends_on: [redis]
         redis:
-          image: redis:7-alpine
+          image: redis:8-alpine
           command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
           volumes: ["redis-data:/data"]
       volumes:
@@ -457,6 +506,7 @@ sections:
       rediss:// :: TLS
       socket_timeout :: Don't hang forever
       Retry with backoff :: Ride out failovers
+      Timeout on a write :: It may have run — use a request ID before retrying
       /health :: PING for load balancers
       Critical data in Redis :: noeviction + AOF
       ```
@@ -621,9 +671,11 @@ project:
        stock key **in one transaction** and return the product dict (`views` 0).
     2. **`get_product(sku)`** — `None` if missing. Otherwise count a view (`INCR product:{sku}:views`, `ZINCRBY trending 1`)
        and return the product dict **including this view**.
-    3. **`rate_limit(user, now)`** — sliding log on `rl:orders:{user}`: drop entries ≤ `now − 60`; if fewer than **3**
-       remain, record this attempt (unique member, score `now`, TTL 60 s) and return **`0`**. Otherwise return the seconds
-       until the oldest entry leaves the window: `max(1, math.ceil(oldest + 60 − now))`.
+    3. **`rate_limit(user, now)`** — sliding log on `rl:orders:{user}`: entries ≤ `now − 60` no longer count; if fewer
+       than **3** remain, drop the old ones, record this attempt (unique member, score `now`, TTL 60 s) and return **`0`**.
+       Otherwise return the seconds until the oldest counted entry leaves the window:
+       `max(1, math.ceil(oldest + 60 − now))`. Make count-and-record **atomic with WATCH/MULTI**, as in Module 5: without
+       it, a user who sends many orders at once gets past the limit on a real server.
     4. **`place_order(user, sku, qty)`** — raise **`KeyError`** if the product doesn't exist. **WATCH** `stock:{sku}`;
        if stock < `qty` raise **`SoldOut`**. Otherwise in **one MULTI/EXEC**: `DECRBY` the stock, create `order:{id}`,
        `LPUSH` the ID onto `user:{user}:orders`, `ZINCRBY buyers total user`, and `XADD orders:events`. Retry on

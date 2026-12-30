@@ -52,7 +52,7 @@ sections:
       ```
 
       The plan says **Seq Scan** and *Rows Removed by Filter: 299985*: Postgres read the whole table to return 15 rows.
-      Now add an index:
+      (Ignore the `Buffers` lines for now; the EXPLAIN lesson explains them.) Now add an index:
 
       ```sql-run
       CREATE TABLE page_views AS
@@ -117,7 +117,7 @@ sections:
       Heap :: The table's unordered pages of rows
       Page :: 8 KB block — the unit Postgres reads and caches
       Seq Scan :: Read every page and test every row
-      Selectivity :: The fraction of rows a condition matches — low = index-friendly
+      Selective condition :: One that matches only a few rows — exactly where an index helps
       ```
     quiz:
       - q: "PostgreSQL stores table rows in..."
@@ -152,10 +152,10 @@ sections:
         options: ["The table's size on disk in bytes", "Row count", "Number of indexes", "Column count"]
         answer: 0
         explain: "pg_size_pretty makes it readable."
-      - q: "Selectivity of `path = '/cart'` when 25% of rows match is..."
-        options: ["Low selectivity — not index-friendly", "High selectivity", "Irrelevant", "Always index-friendly"]
+      - q: "With an index on `path`, `path IN ('/', '/products', '/cart')` matches 75% of the rows. Postgres will most likely..."
+        options: ["Read the whole table with a Seq Scan", "Use an Index Scan", "Use an Index Only Scan", "Raise an error"]
         answer: 0
-        explain: "Few matches = selective."
+        explain: "The condition isn't selective, so reading every page in order is cheaper."
       - q: "Is an index used automatically once created?"
         options: ["Yes, whenever the planner estimates it's cheaper", "Only with a hint", "Only after a restart", "Only for primary keys"]
         answer: 0
@@ -198,6 +198,25 @@ sections:
       The **leftmost-prefix rule**: a composite B-tree index on `(a, b, c)` helps queries that filter on `a`, on
       `a and b`, or on `a, b and c` — and can also deliver rows sorted by them. A filter on `b` alone usually can't use
       it. Put equality columns first and the range/sort column last.
+      ```
+
+      ```tip
+      **Skip scan (PostgreSQL 18+)** softens the rule. When the leading column has only a **few** different values, Postgres
+      can jump through the index once per value. With an index on `(status, customer_id)` and four statuses,
+      `WHERE customer_id = 42` can still use it: `EXPLAIN ANALYZE` then shows an `Index Searches` count above 1. With thousands
+      of leading values, as in the example above, it rarely pays off. Design for the leftmost rule; treat skip scan as a bonus.
+      ```
+
+      ## Foreign keys are not indexed for you
+
+      `PRIMARY KEY` and `UNIQUE` create an index; `REFERENCES` does **not**. Without one, deleting a parent row scans the
+      whole child table, and so does looking up one parent's children. Index the foreign keys you join on or whose parents
+      you delete:
+
+      ```sql-run
+      CREATE INDEX orders_customer_id_idx ON orders (customer_id);
+      CREATE INDEX order_items_product_id_idx ON order_items (product_id);   -- the primary key already covers order_id
+      SELECT tablename, indexname FROM pg_indexes WHERE tablename IN ('orders', 'order_items') ORDER BY 1, 2;
       ```
 
       ## Partial, expression and unique indexes
@@ -372,6 +391,10 @@ sections:
       **The most useful habit:** compare **rows** (estimated) with **actual rows**. A 100× mismatch means the
       planner was working from wrong assumptions — stale statistics, correlated columns or a function it can't see into.
 
+      For correlated columns (the city already decides the country), Postgres multiplies the two chances and guesses far too
+      few rows. Tell it they belong together:
+      `CREATE STATISTICS addr_stats (dependencies) ON city, country FROM addresses; ANALYZE addresses;`
+
       ## Scan and join nodes you'll meet
 
       | Node | Meaning |
@@ -385,6 +408,8 @@ sections:
       | **Merge Join** | walk two sorted inputs together |
       | Sort / Incremental Sort | ORDER BY, or input for a merge; watch for `external merge Disk` |
       | HashAggregate / GroupAggregate | GROUP BY |
+      | Gather / Parallel Seq Scan | on a server, several worker processes share the scan; `loops` counts them, and rows are per worker |
+      | Memoize | remembers a Nested Loop's inner results, so repeated keys aren't looked up again |
 
       ```sql-run
       CREATE TABLE users AS SELECT g AS id, 'user' || g AS name FROM generate_series(1, 50000) g;
@@ -408,7 +433,8 @@ sections:
       ```
 
       `shared hit` = pages found in Postgres's cache; `read` = pages fetched from the OS/disk. Large `read` numbers on
-      hot queries mean the working set doesn't fit in memory.
+      hot queries mean the working set doesn't fit in memory. Since PostgreSQL 18, plain `EXPLAIN ANALYZE` prints these lines
+      too; on older servers you must ask with `BUFFERS`. `Index Searches` (also new in 18) counts how often an index was searched.
 
       ```warning
       `EXPLAIN ANALYZE` **really executes** the statement. For an UPDATE or DELETE, wrap it:
@@ -456,10 +482,10 @@ sections:
         options: ["The sort didn't fit in work_mem and spilled to disk", "An index was used", "Nothing important", "A deadlock"]
         answer: 0
         explain: "Consider work_mem or an index providing order."
-      - q: "`EXPLAIN (ANALYZE, BUFFERS)` adds..."
+      - q: "The `Buffers:` lines of `EXPLAIN (ANALYZE, BUFFERS)` show..."
         options: ["How many pages were found in cache (hit) vs read", "Index definitions", "Lock info", "Network time"]
         answer: 0
-        explain: "Data touched per node."
+        explain: "Data touched per node. Since PostgreSQL 18, EXPLAIN ANALYZE prints them without asking."
       - q: "To EXPLAIN ANALYZE a DELETE without deleting anything:"
         options: ["BEGIN; EXPLAIN ANALYZE DELETE …; ROLLBACK;", "Use EXPLAIN ANALYZE alone", "Run it on Fridays", "It's impossible"]
         answer: 0
@@ -513,6 +539,14 @@ sections:
       EXPLAIN ANALYZE SELECT id FROM feed ORDER BY id LIMIT 20 OFFSET 250000;
       -- ✅ keyset: "the 20 after the last id I showed" — jumps straight there
       EXPLAIN ANALYZE SELECT id FROM feed WHERE id > 250000 ORDER BY id LIMIT 20;
+      ```
+
+      If the sort column isn't unique (country, date), add the id as a tie-breaker and compare both together:
+
+      ```sql-run
+      SELECT id, country, name FROM customers
+      WHERE (country, id) > ('Germany', 5)       -- the last row I showed: Emma, Germany, id 5
+      ORDER BY country, id LIMIT 4;              -- a matching index: (country, id)
       ```
 
       ## 3. Kill the N+1
@@ -658,14 +692,15 @@ test:
     CREATE INDEX orders_status        ON orders (status);
     ```
 
-    About 0.1% of orders are `pending`; 97% are `delivered`. The slowest query, from EXPLAIN ANALYZE:
+    About 0.1% of orders are `pending`; 97% are `delivered`. The slowest query, from EXPLAIN ANALYZE
+    (`Buffers` lines left out):
 
     ```text
-    Limit  (actual time=8123.4..8123.5 rows=20 loops=1)
-      ->  Sort  (actual time=8123.4..8123.4 rows=20 loops=1)
+    Limit  (actual time=8123.4..8123.5 rows=20.00 loops=1)
+      ->  Sort  (actual time=8123.4..8123.4 rows=20.00 loops=1)
             Sort Key: ordered_at DESC
             Sort Method: top-N heapsort  Memory: 30kB
-            ->  Seq Scan on orders  (cost=0.00..1250000.00 rows=1 width=64) (actual time=0.03..8020.1 rows=412 loops=1)
+            ->  Seq Scan on orders  (cost=0.00..1250000.00 rows=1 width=64) (actual time=0.03..8020.1 rows=412.00 loops=1)
                   Filter: (lower(email) = 'aisha@example.com'::text)
                   Rows Removed by Filter: 49999588
     Planning Time: 0.2 ms
@@ -701,13 +736,13 @@ test:
     - q: "`WHERE status = 'delivered'` (97% of rows) will most likely use..."
       options: ["A Seq Scan — the index isn't worth it for most of the table", "orders_status index scan", "orders_customer_time", "An Index Only Scan"]
       answer: 0
-      explain: "Low selectivity."
+      explain: "The condition matches almost every row, so it isn't selective."
     - q: "A better index for the frequent query `WHERE status = 'pending' ORDER BY ordered_at` is..."
       options: ["CREATE INDEX ON orders (ordered_at) WHERE status = 'pending'", "CREATE INDEX ON orders (status, email)", "CREATE INDEX ON orders USING gin (status)", "None — indexes don't help ORDER BY"]
       answer: 0
       explain: "A small partial index over the 0.1% of pending rows, already in the needed order."
     - q: "Pages deep into the dashboard (OFFSET 2,000,000) are slow. The fix:"
-      options: ["Keyset pagination: WHERE id < :last_id ORDER BY id DESC LIMIT 50", "A bigger LIMIT", "An index on OFFSET", "SELECT DISTINCT"]
+      options: ["Keyset pagination: WHERE id > :last_id ORDER BY id LIMIT 50", "A bigger LIMIT", "An index on OFFSET", "SELECT DISTINCT"]
       answer: 0
       explain: "OFFSET produces and discards all skipped rows."
     - q: "Which predicate on `ordered_at` (indexed) is SARGable?"

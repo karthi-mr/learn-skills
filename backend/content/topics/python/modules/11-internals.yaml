@@ -1,18 +1,19 @@
 slug: internals
 title: Python Internals & Advanced
-subtitle: Memory model, the data model, descriptors, metaprogramming, bytecode and packaging
+subtitle: Memory model, the data model, descriptors, metaprogramming, bytecode, Python 3.14 & 3.15, and packaging
 icon: brain
 color: "#b05cff"
 description: >
   Go under the hood. Understand names, references and mutability precisely, how attribute access
   really works (descriptors, __slots__, __getattr__), how classes are created (type,
-  __init_subclass__, metaclasses), how CPython executes your code, and how to package and publish
-  your own libraries.
+  __init_subclass__, metaclasses), how CPython executes your code, what Python 3.14 and 3.15
+  add, and how to package and publish your own libraries.
 outcomes:
   - Reason precisely about references, identity, mutability, copying and garbage collection
   - Explain attribute lookup and write descriptors, __slots__ and __getattr__ hooks
   - Create classes dynamically and use __init_subclass__, class decorators and metaclasses
   - Inspect bytecode with dis and explain how CPython runs and imports code
+  - Read Python 3.14 and 3.15 code, write the 3.13 equivalent and test an upgrade
   - Package a project with pyproject.toml, build wheels and publish to PyPI
 
 sections:
@@ -141,8 +142,8 @@ sections:
 
       ```python-run
       a = 256; b = 256
-      print(a is b)                    # True: CPython caches small ints -5..256
-      a = int("1000"); b = int("1000")
+      print(a is b)                    # True: CPython caches small ints (-5..256; up to 1024 in Python 3.15)
+      a = int("100000"); b = int("100000")
       print(a is b)                    # False: different objects — another reason to use ==
       ```
 
@@ -636,7 +637,7 @@ sections:
       import dis
       x = 10
       def use_global(): return x
-      def use_local(): y = 10; return y
+      def use_local(y): return y
       print([i.opname for i in dis.get_instructions(use_global) if "LOAD" in i.opname])
       print([i.opname for i in dis.get_instructions(use_local) if "LOAD" in i.opname])
       ```
@@ -673,7 +674,13 @@ sections:
       ## Where CPython is heading
 
       - **3.11–3.13**: big speed-ups from the adaptive, specialising interpreter.
-      - **3.13+**: an experimental **JIT** and an optional **free-threaded** (no-GIL) build.
+      - **3.13**: the first experimental **JIT** and the first **free-threaded** (no-GIL) build.
+      - **3.14**: free-threading is officially supported, but still optional. The official Windows and macOS builds
+        include the JIT, switched off; try it with `PYTHON_JIT=1`.
+      - **3.15**: a stronger JIT, on average about 7–8% faster than the normal interpreter on x86-64 Linux and
+        11–12% on Apple Silicon Macs. It is still experimental.
+
+      The next lesson covers the new syntax and built-ins in 3.14 and 3.15.
 
       ```check
       Q: What does `__pycache__/module.cpython-312.pyc` contain?
@@ -736,6 +743,453 @@ sections:
         answer: 1
         explain: "The performance roadmap."
 
+  - slug: whats-new-314-315
+    title: What's New in Python 3.14 & 3.15
+    summary: The yearly release rhythm, t-strings, lazy imports, frozendict, sentinel and interpreter pools, their 3.13 equivalents, and how to test an upgrade.
+    minutes: 35
+    content: |
+      # What's new in Python 3.14 & 3.15 🆕
+
+      Install Python today and you get **3.15**. This app, like many companies, runs an older version: **3.13**. So you
+      will read code that uses new syntax, and write code that must run without it. This lesson shows the changes you are
+      most likely to meet, and how to do the same job in 3.13.
+
+      ```info
+      Blocks marked **3.14** or **3.15** need that version, so they have no Run button here. We ran each one in Python
+      3.14.11 or 3.15.3, and the comments show what it printed. The blocks you can run work in 3.13.
+      ```
+
+      ## One new version every October
+
+      Each version gets about two years of bug fixes, then security fixes only, until it is five years old.
+
+      | Version | Released | Support ends | On 30 December 2026 |
+      |---|---|---|---|
+      | 3.10 | Oct 2021 | Oct 2026 | ended, so plan an upgrade |
+      | 3.13 | Oct 2024 | Oct 2029 | security fixes only |
+      | 3.14 | Oct 2025 | Oct 2030 | bug and security fixes |
+      | 3.15 | Oct 2026 | Oct 2031 | bug and security fixes, the newest |
+
+      The current list is at [devguide.python.org/versions](https://devguide.python.org/versions/).
+
+      ## t-strings: a template, not a finished string (3.14)
+
+      An f-string glues text and values together at once. After that, nobody can tell which part came from a user. That is
+      risky in HTML: a user who types `<b>` or `<script>` as their name changes your page.
+
+      A **t-string** looks the same but starts with `t`. It gives a `Template` object, which keeps the fixed text and the
+      values apart. A function can then clean only the values:
+
+      ```python
+      # Python 3.14+
+      import html
+      from string.templatelib import Interpolation, Template
+
+      def safe_html(template: Template) -> str:
+          parts = []
+          for part in template:                          # fixed text and values, in order
+              if isinstance(part, Interpolation):        # a {value}
+                  parts.append(html.escape(str(part.value)))
+              else:                                      # fixed text, a normal str
+                  parts.append(part)
+          return "".join(parts)
+
+      name = "<b>Ravi</b>"                               # typed by a user
+      page = t"<p>Hello {name}</p>"
+
+      print(type(page).__name__)    # Template
+      print(page.values)            # ('<b>Ravi</b>',)
+      print(safe_html(page))        # <p>Hello &lt;b&gt;Ravi&lt;/b&gt;</p>
+      ```
+
+      The `t` does not make anything safe by itself. The safety comes from the function that reads the template. In 3.13,
+      you must remember to escape every value yourself:
+
+      ```python-run
+      import html
+
+      name = "<b>Ravi</b>"
+      print(f"<p>Hello {name}</p>")                 # unsafe: the user's tags get into the page
+      print(f"<p>Hello {html.escape(name)}</p>")    # safe, as long as you never forget
+      ```
+
+      ## Two small syntax changes (3.14)
+
+      You can leave out the brackets when you catch several exceptions, but only if there is no `as`:
+
+      ```python
+      # Python 3.14+
+      def to_int(text):
+          try:
+              return int(text)
+          except ValueError, TypeError:      # 3.13: SyntaxError. Write (ValueError, TypeError)
+              return None
+
+      print(to_int("12"), to_int("twelve"), to_int(None))    # 12 None None
+      ```
+
+      And type hints are no longer evaluated when the class or function is created, so a class can name itself without
+      quotes. The lesson Type Hints & mypy shows this under "Naming a class before it exists".
+
+      ## InterpreterPoolExecutor: many cores, one process (3.14)
+
+      In the concurrency module you met two pools. Threads share one GIL, so they don't speed up calculations. Processes
+      do, but each one is a separate program. 3.14 adds a third pool. It runs several **interpreters**, separate copies
+      of Python, inside one process. Each has its own GIL, so they can calculate at the same time.
+
+      ```python
+      # Python 3.14+
+      from concurrent.futures import InterpreterPoolExecutor
+
+      def count(n):
+          total = 0
+          for i in range(n):
+              total += i
+          return total
+
+      if __name__ == "__main__":
+          with InterpreterPoolExecutor(max_workers=4) as pool:
+              results = list(pool.map(count, [20_000_000] * 4))
+          print(results[0])                  # 199999990000000
+      ```
+
+      The methods are the same as for the other pools. In one run on our test machine with 3.14, this job took 2.5 s with
+      threads, 0.9 s with interpreters and 1.2 s with processes. Your numbers will differ.
+
+      ```warning
+      Interpreters don't share your variables: a global list changed in one is not changed in the others. Pass data in as
+      arguments and return the result. Some packages with C code don't work in extra interpreters yet, so test yours. In
+      3.13, use `ProcessPoolExecutor`.
+      ```
+
+      ## lazy import: load a module on first use (3.15)
+
+      A normal `import` loads the whole module at once, even if this run never needs it. A command-line tool with many big
+      imports then starts slowly, even for `--help`. Put `lazy` in front and Python waits until you first use the name:
+
+      ```python
+      # Python 3.15+
+      import sys
+      lazy import json
+
+      print("json" in sys.modules)       # False: not loaded yet
+      print(json.dumps({"a": 1}))        # {"a": 1}   (this line loads it)
+      print("json" in sys.modules)       # True
+      ```
+
+      `lazy from pathlib import Path` works too. In 3.13, put the import inside the function that needs it:
+
+      ```python-run
+      import sys
+
+      def save_report(rows):
+          import csv                         # loaded on the first call, not at start-up
+          csv.writer(sys.stdout).writerows(rows)
+
+      print("csv" in sys.modules)
+      save_report([["Asha", 82], ["Ravi", 74]])
+      print("csv" in sys.modules)
+      ```
+
+      ```warning
+      - A misspelled or missing module no longer fails at the top of the file. The error comes later, at the first use.
+      - `lazy` is only allowed at the top level of a file, not inside a function, a class or a `try` block.
+      - Don't make an import lazy if you need what the module does while loading, such as registering a plugin.
+      ```
+
+      ## frozendict: a dictionary that can't change (3.15)
+
+      Dictionary keys must be hashable, and a normal `dict` is not, because it can change. `frozendict` can't change after
+      you create it, so it works as a key or in a set. Every value inside must be hashable too.
+
+      ```python
+      # Python 3.15+
+      trip = frozendict(city="Pune", month="May")
+      prices = {trip: 4200}
+
+      print(prices[frozendict(month="May", city="Pune")])    # 4200: the order doesn't matter
+      print(isinstance(trip, dict))                          # False
+      trip["city"] = "Goa"    # TypeError: 'frozendict' object does not support item assignment
+      ```
+
+      It is not a kind of `dict`, so old checks like `isinstance(x, dict)` say no. In 3.13, turn the items into a
+      `frozenset`, which can't change either:
+
+      ```python-run
+      def key(options):
+          return frozenset(options.items())     # a set of (name, value) pairs
+
+      prices = {key({"city": "Pune", "month": "May"}): 4200}
+      print(prices[key({"month": "May", "city": "Pune"})])
+      ```
+
+      ## sentinel: "nothing was given" (3.15)
+
+      Sometimes `None` is a real value, so you need another way to say "missing". A **sentinel** is a special object made
+      only for that. 3.15 has a built-in for it:
+
+      ```python
+      # Python 3.15+
+      MISSING = sentinel("MISSING")
+      print(MISSING)                 # MISSING
+      ```
+
+      In 3.13, people use `object()`. It works the same way with `is`, but prints something unhelpful:
+
+      ```python-run
+      MISSING = object()
+
+      def describe(settings, name):
+          value = settings.get(name, MISSING)
+          if value is MISSING:
+              return "never set"
+          return f"set to {value}"
+
+      print(describe({"theme": None}, "theme"))
+      print(describe({}, "theme"))
+      print(str(MISSING).startswith("<object object at"))    # what you'd see in an error message
+      ```
+
+      ## * and ** inside comprehensions (3.15)
+
+      ```python
+      # Python 3.15+
+      rows = [[1, 2], [3], [4, 5]]
+      print([*row for row in rows])                          # [1, 2, 3, 4, 5]
+
+      settings = [{"size": 10}, {"size": 12, "bold": True}]
+      print({**s for s in settings})                         # {'size': 12, 'bold': True}: the last one wins
+      ```
+
+      In 3.13, use two `for`s. Read them from left to right, like nested loops:
+
+      ```python-run
+      rows = [[1, 2], [3], [4, 5]]
+      print([n for row in rows for n in row])
+
+      settings = [{"size": 10}, {"size": 12, "bold": True}]
+      print({name: value for s in settings for name, value in s.items()})
+      ```
+
+      ## Changes taught in other lessons
+
+      | Change | Version | Lesson |
+      |---|---|---|
+      | Files are read and written as UTF-8 by default | 3.15 | Files & pathlib |
+      | A warning for `return` inside `finally` | 3.14 | Exceptions |
+      | `profiling.sampling`, a new profiler | 3.15 | Measuring & Improving Performance |
+      | The build without a GIL, and the JIT | 3.13–3.15 | How Python Runs Your Code |
+
+      ## Careful: you can't hide new syntax behind an `if`
+
+      Python reads the whole file before it runs the first line. One piece of unknown syntax stops everything, even in a
+      branch that would never run:
+
+      ```python-run
+      import sys
+
+      code = '''
+      if sys.version_info >= (3, 15):
+          lazy import json
+      print("hello")
+      '''
+      print("Running on", sys.version_info[:2])
+      try:
+          exec(compile(code, "app.py", "exec"))
+      except SyntaxError as e:
+          print("SyntaxError on line", e.lineno, "- 'hello' was never printed")
+      ```
+
+      A version check does work for new *names*, such as `InterpreterPoolExecutor` or `frozendict`, because those are
+      looked up only when their line runs. For new *syntax*, wait until the oldest version you support has it.
+
+      ## Testing an upgrade
+
+      Before something is removed, Python normally shows a `DeprecationWarning` for at least two versions. Turn warnings
+      into errors, and your old version tells you what will break in a newer one:
+
+      ```python-run
+      import warnings
+      from datetime import datetime
+
+      warnings.simplefilter("error")             # the same idea as: python -W error app.py
+
+      try:
+          datetime.strptime("24 Dec", "%d %b")   # 3.13 only warns. 3.15 raises ValueError
+      except DeprecationWarning as e:
+          print("Fix this first:", type(e).__name__)
+
+      print(datetime.strptime("24 Dec 2026", "%d %b %Y").date())
+      ```
+
+      ```steps
+      ## Look for warnings on the version you have
+      Run your tests with `pytest -W error`, and fix what fails. If the warning comes from a package, look for a newer
+      release of that package.
+      ## Read "What's New"
+      Open [docs.python.org/3/whatsnew](https://docs.python.org/3/whatsnew/). Start with "Removed" and "Porting to Python
+      3.x", then read the highlights. If you skip a version, read its page too.
+      ## Test on the new version
+      Install it next to the old one, and make a **new** virtual environment, for example
+      `python3.15 -m venv .venv315` (Windows: `py -3.15 -m venv .venv315`). Install your packages and run the tests there.
+      ## Upgrade first, use new syntax later
+      Move every computer and server to the new version. Only then use syntax that needs it.
+      ```
+
+      ## Exercise: which version does it need?
+
+      Each snippet fails on 3.13. Which version is the first that runs it: 3.14 or 3.15?
+
+      ```python
+      # A
+      items = [*order for order in orders]
+
+      # B
+      try:
+          amount = int(text)
+      except ValueError, TypeError:
+          amount = 0
+
+      # C
+      lazy import statistics
+      def average(marks): return statistics.mean(marks)
+
+      # D
+      cache_key = frozendict(filters)
+
+      # E  (safe_html is the function from the start of this lesson)
+      line = safe_html(t"<li>{name}</li>")
+      ```
+
+      Fill in `needs`, then rewrite each snippet so that it works on 3.13:
+
+      ```python-run
+      import html, sys
+
+      needs = {"A": "?", "B": "?", "C": "?", "D": "?", "E": "?"}      # "3.14" or "3.15"
+
+      def flatten(orders):          # A: [["pen", "ink"], ["cup"]] gives ["pen", "ink", "cup"]
+          return orders
+
+      def to_amount(text):          # B: 0 for "abc" and for None
+          return int(text) if text else 0
+
+      def average(marks):           # C: load statistics only when this is called
+          return 0
+
+      def cache_key(filters):       # D: the same key for the same filters, in any order
+          return str(filters)
+
+      def list_item(name):          # E: escape the name
+          return f"<li>{name}</li>"
+
+      # --- checks: leave these lines as they are ---
+      def works(check):
+          try:
+              return bool(check())
+          except Exception:
+              return False
+
+      loaded_early = "statistics" in sys.modules
+      checks = {
+          "needs": lambda: sum(int(v[-1]) * 2**i for i, v in enumerate(needs.values())) == 137,   # a secret sum
+          "A": lambda: flatten([["pen", "ink"], ["cup"]]) == ["pen", "ink", "cup"],
+          "B": lambda: [to_amount("12"), to_amount("abc"), to_amount(None)] == [12, 0, 0],
+          "C": lambda: average([70, 80, 90]) == 80 and not loaded_early and "statistics" in sys.modules,
+          "D": lambda: len({cache_key({"city": "Pune", "max": 5}), cache_key({"max": 5, "city": "Pune"})}) == 1,
+          "E": lambda: list_item("<b>Meera</b>") == "<li>&lt;b&gt;Meera&lt;/b&gt;</li>",
+      }
+      wrong = [name for name, check in checks.items() if not works(check)]
+      print("Not yet: " + ", ".join(wrong) if wrong else "Correct!")
+      ```
+
+      Try it yourself first. **Solution** (replace everything between the `import` line and the checks):
+
+      ```python
+      needs = {"A": "3.15", "B": "3.14", "C": "3.15", "D": "3.15", "E": "3.14"}
+
+      def flatten(orders):
+          return [item for order in orders for item in order]
+
+      def to_amount(text):
+          try:
+              return int(text)
+          except (ValueError, TypeError):
+              return 0
+
+      def average(marks):
+          import statistics
+          return statistics.mean(marks)
+
+      def cache_key(filters):
+          return frozenset(filters.items())
+
+      def list_item(name):
+          return f"<li>{html.escape(name)}</li>"
+      ```
+
+      ```check
+      Q: Your library must run on Python 3.13 and 3.15. Can you use `lazy import` inside `if sys.version_info >= (3, 15):`?
+      - Yes, 3.13 skips that branch
+      * No, 3.13 can't read the file at all and stops with a SyntaxError
+      - Yes, but only inside a function
+      - No, because sys.version_info doesn't exist in 3.13
+      > The whole file is compiled before any line runs, so the `if` never gets a chance.
+      ```
+
+      ```flashcards
+      Release rhythm :: One version every October, supported for five years
+      t"Hi {name}" (3.14) :: A Template that keeps fixed text and values apart
+      InterpreterPoolExecutor (3.14) :: Several interpreters in one process, each with its own GIL
+      lazy import x (3.15) :: Loads x when the name is first used
+      frozendict (3.15) :: An unchangeable dictionary that can be a key
+      sentinel("MISSING") (3.15) :: A special "nothing was given" object with a clear name
+      [*row for row in rows] (3.15) :: Flattens a list of lists
+      python -W error app.py :: Turns warnings into errors, to find what an upgrade will break
+      ```
+
+    quiz:
+      - q: "How long is a Python version supported after its release?"
+        options: ["One year", "Two years", "Five years", "Until Python 4"]
+        answer: 2
+        explain: "About two years of bug fixes, then security fixes until it is five years old."
+      - q: "What does `t\"Hello {name}\"` give you in Python 3.14?"
+        options: ["A Template object that keeps the text and the values apart", "An ordinary str with the value already filled in", "An ordinary str with the value already escaped for HTML", "A function that you call with a name to get the text"]
+        answer: 0
+        explain: "A function you choose then decides how to join the parts, for example by escaping the values."
+      - q: "Which `except` line is a SyntaxError even in Python 3.14?"
+        options: ["except ValueError:", "except ValueError, TypeError:", "except (ValueError, TypeError) as e:", "except ValueError, TypeError as e:"]
+        answer: 3
+        explain: "You can leave out the brackets only when there is no `as`."
+      - q: "Why can InterpreterPoolExecutor speed up calculations when threads in the standard build can't?"
+        options: ["It turns the function into C code", "Each interpreter has its own GIL", "It uses more threads than the other pools do", "It skips the main guard"]
+        answer: 1
+        explain: "Threads share one GIL and take turns; separate interpreters can calculate at the same time."
+      - q: "A file starts with `lazy import jsonn` (a typo). When does Python 3.15 raise the error?"
+        options: ["When the name jsonn is first used", "At the import line", "When the program ends", "Never, it is ignored"]
+        answer: 0
+        explain: "Loading waits until the first use, and so does the error."
+      - q: "You want a module to load only when it is needed, in Python 3.13. What do you do?"
+        options: ["Write `lazy import` at the top of the file", "Import it at the top, then delete it from sys.modules", "Import it inside the function that uses it", "Import it in a try block at the top"]
+        answer: 2
+        explain: "The import line then runs on the first call; `lazy` needs 3.15."
+      - q: "Which of these can be a dictionary key?"
+        options: ["{'city': 'Pune'}", "frozendict(city='Pune')", "frozendict(tags=['a', 'b'])", "['city', 'Pune']"]
+        answer: 1
+        explain: "A frozendict is hashable only if every value inside it is hashable, and a list is not."
+      - q: "What is the 3.13 way to write `[*row for row in rows]`?"
+        options: ["[row for row in rows]", "[rows for n in row]", "[n for n in row for row in rows]", "[n for row in rows for n in row]"]
+        answer: 3
+        explain: "Read the two `for`s from left to right: first each row, then each item in it."
+      - q: "Why use a sentinel object instead of None as \"no value was given\"?"
+        options: ["None can't be compared with `is`", "None uses more memory", "None may be a real value that someone passed", "None is deprecated since 3.15"]
+        answer: 2
+        explain: "The sentinel is made only for this purpose, so it can't be mixed up with real data."
+      - q: "What does `python -W error app.py` help you find before an upgrade?"
+        options: ["Uses of old features that a later version may remove", "Slow functions that a newer version would make much faster", "Packages that are not installed", "Syntax that needs a newer Python"]
+        answer: 0
+        explain: "Every warning, including DeprecationWarning, now stops the program, so you see what to fix."
+
   - slug: packaging
     title: Packaging & Publishing
     summary: pyproject.toml, build backends, wheels vs sdists, versioning, entry points, editable installs and PyPI.
@@ -773,27 +1227,30 @@ sections:
       version = "0.1.0"
       description = "Handy text utilities"
       readme = "README.md"
-      requires-python = ">=3.10"
+      requires-python = ">=3.11"
       license = "MIT"
       authors = [{ name = "Ada Lovelace" }]
       dependencies = ["rich>=13"]       # runtime dependencies (ranges, not pins)
 
-      [project.optional-dependencies]
-      dev = ["pytest", "mypy", "ruff"]
-
       [project.scripts]
       textkit = "textkit.cli:main"      # creates a `textkit` command on install
+
+      [dependency-groups]
+      dev = ["pytest", "mypy", "ruff"]  # tools for developing the project
       ```
+
+      **Dependency groups** are for the people who work on the project; they are not published with the package. Use
+      `[project.optional-dependencies]` for extras your *users* can install, like `pip install "textkit-ada[excel]"`.
 
       ## Build and install
 
       ```steps
       ## Editable install while developing
-      `pip install -e ".[dev]"` — imports point at your source folder; edits take effect immediately.
+      `pip install -e . --group dev` (pip 25.1+) — imports point at your source folder; edits take effect immediately.
       ## Build distributions
       `python -m build` produces `dist/textkit_ada-0.1.0-py3-none-any.whl` (wheel) and `dist/textkit_ada-0.1.0.tar.gz` (sdist).
       ## Test the upload
-      `twine upload --repository testpypi dist/*` then `pip install -i https://test.pypi.org/simple/ textkit-ada`.
+      `twine upload --repository testpypi dist/*` then `pip install --index-url https://test.pypi.org/simple/ --no-deps textkit-ada`. Install dependencies such as `rich` from the normal PyPI first: on TestPyPI they may be missing or be a different package.
       ## Publish
       `twine upload dist/*` (or a GitHub Actions "trusted publishing" workflow).
       ```
@@ -804,20 +1261,21 @@ sections:
       | **sdist** (`.tar.gz`) | the source; pip builds it locally if no suitable wheel exists |
 
       Pure-Python wheels are tagged `py3-none-any` (any OS). Packages with C extensions ship a wheel
-      per platform (`cp312-manylinux_x86_64`, `cp312-macosx_arm64`, …).
+      per platform (`cp313-cp313-manylinux_2_28_x86_64`, `cp313-cp313-macosx_11_0_arm64`, …).
 
       ## Entry points — making commands
 
       ```python
       # src/textkit/cli.py
       import argparse
+      from pathlib import Path
       from textkit.core import word_count
 
       def main() -> int:
           parser = argparse.ArgumentParser(prog="textkit")
           parser.add_argument("file")
           args = parser.parse_args()
-          print(word_count(open(args.file, encoding="utf-8").read()))
+          print(word_count(Path(args.file).read_text(encoding="utf-8")))
           return 0
       ```
 

@@ -158,7 +158,21 @@ sections:
       | update one field | ✅ `HSET`, `HINCRBY` — atomic | ❌ read, change, write back (race!) |
       | read the whole object | `HGETALL` | `GET` + `json.loads` |
       | nested data / lists | ❌ flat strings only | ✅ |
-      | TTL | on the whole key only (per-field TTL needs Redis 7.4+) | whole key |
+      | TTL | whole key, or one field with `HEXPIRE` (Redis 7.4+) | whole key |
+
+      ## One field can expire too
+
+      ```python-run
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+      r.hset("user:42", mapping={"name": "Asha", "otp": "481920"})
+      print(r.hexpire("user:42", 300, "otp"))              # [1] — only this field expires (Redis 7.4+)
+      print(r.httl("user:42", "name", "otp", "nope"))      # [-1, 300, -2] (or 299) — same codes as TTL
+      r.hsetex("user:42", mapping={"cart": "3"}, ex=60)    # value + TTL in one step (Redis 8.0+)
+      r.hset("user:42", "otp", "111111")                   # a plain HSET clears the field's TTL
+      print(r.httl("user:42", "otp", "cart"))              # [-1, 60] (or 59)
+      ```
 
       ```tip
       Every value in a hash is a **string**: `hgetall` gives `{"logins": "1"}`, not `1`. Convert types when you read.
@@ -179,6 +193,7 @@ sections:
       HGETALL :: Whole object as a dict ({} if missing)
       HINCRBY :: Atomic counter inside a hash
       HSETNX :: Set a field only if missing
+      HEXPIRE :: TTL on one field (Redis 7.4+)
       Hash values :: Always strings
       ```
     quiz:
@@ -214,10 +229,10 @@ sections:
         options: ["HLEN", "LLEN", "SCARD", "ZCARD"]
         answer: 0
         explain: "Hash length."
-      - q: "Can you set a TTL on one hash field in classic Redis?"
-        options: ["No — only on the whole key (field TTLs arrived in 7.4)", "Yes, always", "Only with Lua", "Only on lists"]
+      - q: "How do you make just one field of a hash expire?"
+        options: ["HEXPIRE (Redis 7.4+)", "EXPIRE with the field name", "It's impossible", "PERSIST"]
         answer: 0
-        explain: "Key-level expiry."
+        explain: "EXPIRE works on the whole key."
       - q: "What does HMGET return for a missing field?"
         options: ["None in that position", "An error", "''", "0"]
         answer: 0
@@ -252,7 +267,7 @@ sections:
       r.sadd("user:ravi:follows", "chen", "dev", "eve")
 
       print(r.sadd("post:1:tags", "redis"))                          # 0 — already there
-      print(r.sismember("post:1:tags", "python"))                    # True
+      print(r.sismember("post:1:tags", "python"))                    # 1 — a member (0 = not)
       print(sorted(r.sinter("user:asha:follows", "user:ravi:follows")))   # mutual follows
       print(sorted(r.sdiff("user:ravi:follows", "user:asha:follows")))    # suggestions for Asha
       print(r.scard("post:1:tags"))
@@ -265,7 +280,8 @@ sections:
 
       ```tip
       Counting **unique** things for millions of items? A set stores every member. **HyperLogLog** (`PFADD`,
-      `PFCOUNT`) estimates the count within ~0.8% using only 12 KB per key.
+      `PFCOUNT`) estimates the count within ~0.8% using only 12 KB per key. And since Redis 8.12, single set **members**
+      can expire (`SEXPIRE`); fakeredis doesn't support that yet.
       ```
 
       ```check
@@ -348,6 +364,16 @@ sections:
       | `ZCARD` / `ZCOUNT` | | size / how many in a score range |
       | `ZREM` / `ZREMRANGEBYSCORE` | | remove members / a score range |
 
+      ```tip
+      Since Redis 6.2, `ZRANGE` does it all: `r.zrange(k, 0, 9, desc=True, withscores=True)` is `ZREVRANGE`, and
+      `r.zrange(k, lo, hi, byscore=True)` is `ZRANGEBYSCORE`. The two older commands are officially **deprecated** but still
+      work, and you'll meet them in lots of code. In the same way, prefer `SET` with `nx=`, `ex=` or `get=` to the old
+      `SETNX`, `SETEX` and `GETSET`.
+
+      Also handy: `ZPOPMIN` / `ZPOPMAX` take the lowest / highest member, and `ZADD … GT` only ever raises a score, which is
+      just right for personal bests.
+      ```
+
       ```python-run
       import fakeredis
 
@@ -413,7 +439,7 @@ sections:
       - q: "What's the cost of ZADD?"
         options: ["O(log n)", "O(n)", "O(1)", "O(n²)"]
         answer: 0
-        explain: "Skip list + hash."
+        explain: "An ordered structure (skip list or tree) plus a hash."
       - q: "How do you get the top 10 with scores?"
         options: ["r.zrevrange(k, 0, 9, withscores=True)", "r.zrange(k, 0, 9)", "r.lrange(k, 0, 9)", "r.smembers(k)"]
         answer: 0
@@ -556,7 +582,8 @@ project:
 
     ## 🏁 How you are graded
     Hidden tests for each function, including key types, list capping, ties and edge cases (90 points), plus a style
-    check that you use the sorted-set and list commands named above (10 points). You pass with **70/100**.
+    check that you use the sorted-set and list commands named above (10 points; the newer `zrange(…, desc=True)` is fine
+    in place of `zrevrange`). You pass with **70/100**.
   criteria:
     - id: players
       title: "add_player() stores a hash and doesn't overwrite existing players"
@@ -709,9 +736,9 @@ project:
             assert lb.rank("weekly", "p2") == 1
             assert lb.remove_player("p1") is False
     - id: style
-      title: "Uses ZINCRBY, ZREVRANGE/ZREVRANK, HINCRBY and LTRIM"
+      title: "Uses ZINCRBY, ZREVRANGE/ZREVRANK (or ZRANGE), HINCRBY and LTRIM"
       type: static
       category: Style
       points: 10
       file: leaderboard.py
-      patterns: ['\.zincrby\(', '\.zrevrank\(|\.zrevrange\(', '\.hincrby\(', '\.ltrim\(']
+      patterns: ['\.zincrby\(', '\.zrevrank\(|\.zrevrange\(|\.zrange\(', '\.hincrby\(', '\.ltrim\(']

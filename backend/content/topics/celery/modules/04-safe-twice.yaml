@@ -64,9 +64,14 @@ sections:
 
       If only the child process dies, for example because memory ran out, Celery acknowledges the job even with `acks_late`. `reject_on_worker_lost=True` puts it back into the queue. Careful: a job that always kills its worker would then come back forever.
 
+      Since Celery 5.7 there's a safer choice: with `app.conf.task_retry_on_worker_lost = True`, such a job is sent again like a normal retry, after
+      `default_retry_delay`, and `max_retries` puts an end to it. It only helps if a child process dies. If the whole worker is gone, `acks_late` still matters.
+
       ## Other ways to run twice
 
       - **Redis' visibility timeout:** a job that hasn't been acknowledged after an hour goes to another worker, even if the first is still working. With `acks_late` and long jobs, raise it: `broker_transport_options = {"visibility_timeout": 43200}`.
+      - **RabbitMQ's acknowledgement timeout:** the same idea, with 30 minutes by default. From RabbitMQ 4.3 on it applies only to quorum queues (module 7).
+        The log shows `PRECONDITION_FAILED - consumer ack timed out`. Raise `consumer_timeout` in RabbitMQ's settings, or split the job.
       - **A retry** after an error that happened *behind* the important step.
       - **A user** who clicks twice.
 
@@ -288,6 +293,7 @@ sections:
 
       ```python-run
       import fakeredis
+      from redis.exceptions import WatchError
       redis = fakeredis.FakeRedis(decode_responses=True)
 
       def release(name, token):
@@ -295,7 +301,10 @@ sections:
               pipe.watch(f"lock:{name}")
               if pipe.get(f"lock:{name}") != token:
                   return False
-              pipe.multi(); pipe.delete(f"lock:{name}"); pipe.execute()
+              try:
+                  pipe.multi(); pipe.delete(f"lock:{name}"); pipe.execute()
+              except WatchError:                              # the lock changed hands just now
+                  return False
               return True
 
       redis.set("lock:import", "token of B")
@@ -304,6 +313,14 @@ sections:
       ```
 
       Real projects often do this with a short Lua script, which Redis runs in one step. `redis-py` has it built in: `with redis.lock("import", timeout=600, blocking=False): …`
+
+      If the lock is taken, this `with` raises `redis.exceptions.LockError`. Catch it, or ask first:
+
+      ```python
+      lock = redis.lock("import", timeout=600, blocking=False)
+      if not lock.acquire():
+          return "already running"
+      ```
 
       ## If the lock is taken
 
@@ -423,7 +440,8 @@ sections:
           send_confirmation.delay(order_id)       # outside the block
       ```
 
-      Django has `transaction.on_commit(lambda: send_confirmation.delay(order.id))` for this.
+      Django has `transaction.on_commit(lambda: send_confirmation.delay(order.id))` for this. In a Django project, Celery (5.4 or newer) offers a short
+      form: `send_confirmation.delay_on_commit(order.id)`. It returns no job id, because the job doesn't exist yet.
 
       ## What's left: the outbox
 

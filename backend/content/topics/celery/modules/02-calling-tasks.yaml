@@ -54,6 +54,9 @@ sections:
 
       "Not before" is a minimum. If all workers are busy, it takes longer.
 
+      Careful with `priority`: in RabbitMQ **9** goes first, in Redis **0** does, and there a call without a priority counts as 0. RabbitMQ also needs
+      `app.conf.task_queue_max_priority = 10` before the queue is created. Separate queues are easier to understand.
+
       ## A time needs a time zone
 
       ```python-run
@@ -327,7 +330,8 @@ sections:
               print(f"{name:<8}", connection.default_channel.queue_declare(name, passive=True).message_count)
       ```
 
-      Which wins? The queue in `apply_async` beats `task_routes`, which beats the queue in the `@app.task` decorator.
+      Which wins? The queue in `apply_async` beats everything else. In older code you may also meet `@app.task(queue="slow")`. It beats `task_routes`,
+      but it's deprecated since Celery 5.7. Keep your routes in `task_routes`.
 
       ## Workers choose their queues
 
@@ -452,6 +456,12 @@ sections:
       print("8 × 0.5 s of waiting took", "less than 3 s" if seconds < 3 else f"{seconds:.1f} s", "with 8 threads")
       ```
 
+      ```warning
+      With prefork, each child process starts as a copy of the main one. If a database connection was opened **before** that, they all share it, and their
+      data gets mixed up. Open connections inside the task, or once per process with the signal `worker_process_init`. With SQLAlchemy, call
+      `engine.dispose(close=False)` there.
+      ```
+
       ## How many at once?
 
       - Calculations: about one process per CPU core. More only makes them take turns.
@@ -479,6 +489,9 @@ sections:
       app.conf.task_acks_late = True                 # module 4 explains this
       ```
 
+      You need both lines: with the first one alone, each process still holds one waiting job. If your jobs mustn't be acknowledged late and your broker is
+      Redis, start the worker with `--disable-prefetch` instead (Celery 5.6 or newer). It then takes a job only when a slot is free.
+
       ## Memory
 
       Some libraries keep growing in memory. A process can be replaced after a number of tasks:
@@ -487,9 +500,17 @@ sections:
       celery -A shop worker -c 4 --max-tasks-per-child=200
       ```
 
+      `--max-memory-per-child=200000` replaces a process after the task that took it above about 200 MB (the number is in KiB). It works only with prefork.
+
+      `--autoscale=10,2` lets the number of processes move between 2 and 10. In a container, set `-c` yourself, or use `-c auto`, which respects the
+      container's CPU limit since Celery 5.7.
+
       ## Stopping
 
-      `Ctrl+C` or a TERM signal starts a **warm shutdown**: no new jobs, running ones may finish. A second one stops hard, and running jobs may be lost. Give your workers time when you deploy.
+      `Ctrl+C` or a TERM signal starts a **warm shutdown**: no new jobs, running ones may finish. A second `Ctrl+C` stops hard, and
+      running jobs may be lost. A second TERM changes nothing. QUIT stops hard at once. Give your workers time when you deploy.
+
+      With `app.conf.worker_soft_shutdown_timeout = 30`, a hard stop first gives running jobs up to 30 more seconds.
 
       ```check
       Q: A task spends 95% of its time waiting for a payment service. Which worker suits it best?
@@ -523,7 +544,7 @@ sections:
       - q: "What happens in a warm shutdown?"
         options: ["Running jobs finish, and no new ones start", "Everything stops at once", "The queue is emptied", "The computer restarts"]
         answer: 0
-        explain: "A second signal stops hard."
+        explain: "A second Ctrl+C stops hard."
       - q: "What is --max-tasks-per-child for?"
         options: ["Replacing processes before their memory grows too large", "Limiting the queue", "Limiting retries", "Speeding up JSON"]
         answer: 0

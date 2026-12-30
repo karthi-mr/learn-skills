@@ -45,15 +45,23 @@ def get_product(sku: str) -> dict | None:
 
 def rate_limit(user: str, now: float) -> int:
     key = f"rl:orders:{user}"
-    r.zremrangebyscore(key, "-inf", now - RATE_WINDOW)
-    if r.zcard(key) < RATE_LIMIT:
-        pipe = r.pipeline()
-        pipe.zadd(key, {f"{now}:{uuid.uuid4().hex}": now})
-        pipe.expire(key, RATE_WINDOW)
-        pipe.execute()
-        return 0
-    oldest = r.zrange(key, 0, 0, withscores=True)[0][1]
-    return max(1, math.ceil(oldest + RATE_WINDOW - now))
+    with r.pipeline() as pipe:
+        while True:
+            try:
+                pipe.watch(key)
+                counted = pipe.zrange(key, f"({now - RATE_WINDOW}", "+inf", byscore=True, withscores=True)
+                if len(counted) >= RATE_LIMIT:
+                    pipe.unwatch()
+                    oldest = counted[0][1]
+                    return max(1, math.ceil(oldest + RATE_WINDOW - now))
+                pipe.multi()
+                pipe.zremrangebyscore(key, "-inf", now - RATE_WINDOW)
+                pipe.zadd(key, {f"{now}:{uuid.uuid4().hex}": now})
+                pipe.expire(key, RATE_WINDOW)
+                pipe.execute()
+                return 0
+            except WatchError:
+                continue
 
 
 def place_order(user: str, sku: str, qty: int) -> dict:

@@ -8,6 +8,22 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.189 — 30 Dec 2026
+
+- **All 27 courses checked against their official sources**, lesson by lesson, and corrected: wrong explanations and quiz answers, examples that didn't behave as described, out-of-date versions and commands, and small missing topics.
+- **29 new lessons** (1,155 in all) for the most important topics that were missing, each with examples, an exercise and a 10-question quiz:
+  - *Programming & web:* what's new in Python 3.14 and 3.15, Temporal in JavaScript, upgrading to TypeScript 6 and 7, React effects in depth, streaming with FastAPI.
+  - *Databases & queues:* importing data into PostgreSQL, how MongoDB's server works, taking Celery to a real project.
+  - *Data & AI:* pandas window calculations and MultiIndex, three maths lessons, multi-class models and trustworthy probabilities, a guided AI policy assistant.
+  - *Cloud & systems:* Kubernetes Jobs and the Gateway API, AWS services and migration, terminal editors and booting Linux, single sign-on, post-quantum encryption, the OWASP Top 10, batch and stream processing.
+  - *Interviews:* AI in interviews, the other technical rounds, reading an Indian offer letter.
+- **New lessons never lock what you've already reached.** They show up as something left to do. A certificate you don't have yet needs them too; certificates you've earned stay valid.
+- **Brought up to date** for, among others, Django 6.1, React 19 and Vite 8, TypeScript 7, pandas 3, PostgreSQL 19, Redis 8, MongoDB 8, Celery 5.7, Kubernetes, AWS and Claude's current API.
+- **Safer examples:** Redis's rate limiter no longer lets extra requests through when many arrive at once, and React, Git & CI/CD and Networking cover the latest security problems.
+- **Projects:** several briefs and worked examples now match exactly what's graded. Where a project now teaches a newer way, solutions written the older way still pass.
+- **Charts course:** all lesson pictures are redrawn from the current code.
+- **SQL playground:** timestamps show exactly what the database holds, without a time-zone shift. A script that creates a temporary table can be run again. **Spreadsheets:** the formula engine handles more cases the way Excel and Google Sheets do.
+
 ## 1.0.188 — 28 Dec 2026
 
 - **Public profile:** learners can turn on one page to share with employers, with their certificates, finished projects, badges, a short bio and a link. It's off until they switch it on in Account → Profile, and they choose its address (`/u/your-name`).

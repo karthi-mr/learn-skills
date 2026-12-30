@@ -17,7 +17,7 @@ DATABASES = {
     }
 }
 CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
-EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"      # prints emails, sends nothing
+MAILERS = {"default": {"BACKEND": "django.core.mail.backends.console.EmailBackend"}}      # prints emails, sends nothing
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 TIME_ZONE = "Asia/Kolkata"
 USE_TZ = True

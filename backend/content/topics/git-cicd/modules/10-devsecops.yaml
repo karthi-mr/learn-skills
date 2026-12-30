@@ -37,6 +37,8 @@ sections:
       | **Dependency confusion** (2021) | public packages with internal names were installed by companies' builds | scope private registries, pin sources |
       | **xz-utils** (2024) | a long-con "maintainer" hid a backdoor in release tarballs targeting SSH | review release artifacts, not just Git; reproducible builds |
       | **tj-actions/changed-files** (March 2025) | a popular action's tags were repointed to malicious code that dumped secrets into build logs | **pin actions to full commit SHAs** |
+      | **Shai-Hulud** (September 2025) | a self-spreading worm in npm packages stole developers' GitHub tokens and cloud keys, then used their npm accounts to infect more packages (over 500) | commit a lockfile; phishing-resistant sign-in for maintainers; rotate credentials at once |
+      | **trivy-action** (March 2026) | attackers with a stolen credential moved 76 of 77 version tags of a security scanner's action to credential-stealing code | even security tools need pinning; when you rotate, revoke **every** credential at once |
 
       ```diagram
       flowchart LR
@@ -52,6 +54,14 @@ sections:
       code, because a Git **tag can be moved**. Workflows pinned to a full 40-character commit SHA kept running the
       exact code they had reviewed. GitHub now lets organisations **require SHA pinning** for actions, and Dependabot
       can keep pinned SHAs up to date.
+      ```
+
+      ```recognize
+      **Lockfiles for workflows.** A pinned action can still call *another* action by tag. Some people who had pinned
+      `trivy-action` were exposed that way. Since October 2026, `gh actions-lock` writes `.github/workflows/actions.lock`,
+      which records the exact commit of every action, including the ones your actions use. GitHub now recommends this first,
+      and full SHAs where you can't use it. It doesn't cover the reusable workflows you call, so pin those by SHA. If you
+      publish an action, turn on **immutable releases**, so its released tags can't be moved.
       ```
 
       ```check
@@ -115,12 +125,26 @@ sections:
       ```definition
       The most common workflow vulnerabilities:
       1. **Unpinned actions** — `uses: owner/action@v3` runs whatever the tag points to today.
-      2. **Over-broad token** — no `permissions:` block (or `write-all`) gives the `GITHUB_TOKEN` write access.
-      3. **Pwn request** — `pull_request_target` runs with **secrets and write token** in the base repo; checking out
-         and running the PR's **head** code lets any fork author execute code with those privileges.
+      2. **Over-broad token** — `write-all`, or no `permissions:` block at all. Without the block you get the repository's
+         default: read-only in new personal repositories, but maybe full write access elsewhere. Always write the block.
+      3. **Pwn request** — `pull_request_target` runs in the base repo with its **secrets** and a token that can often
+         **write**; checking out and running the PR's **head** code lets any fork author use those privileges.
       4. **Script injection** — `run: echo "${{ github.event.issue.title }}"` pastes attacker-controlled text **into
          the shell script** before it runs. Pass it through `env:` and quote `"$TITLE"` instead.
       5. **`curl | bash`** of remote scripts without verification.
+      ```
+
+      ```warning
+      **Never run a stranger's code in a job that has secrets.** To test fork pull requests, use plain `pull_request`: it gets
+      no secrets and a read-only token. Keep `pull_request_target` for jobs that never run the PR's code, such as adding labels.
+
+      GitHub now has two safety nets. Since December 2026, public repositories block `pull_request_target` until an Actions
+      policy allows it. And `actions/checkout` refuses to fetch a fork's PR code in `pull_request_target` and most
+      `workflow_run` jobs (v7, and updated older majors). Don't rely on them: private repositories don't get the default block,
+      both can be switched off, and a `git fetch` or `gh pr checkout` in a `run:` step isn't stopped.
+
+      **Caches are an attack path too:** an untrusted run could plant a poisoned cache. Such triggers now get read-only access
+      to the main branch's cache. Don't override that with `cache-mode: write`.
       ```
 
       ```python-run
@@ -140,8 +164,8 @@ sections:
         greet:
           runs-on: ubuntu-latest
           steps:
-            - uses: actions/checkout@v4
-              with: { ref: "${{ github.event.pull_request.head.sha }}" }
+            - uses: actions/checkout@v7               # the opt-out below switches off checkout's own protection
+              with: { ref: "${{ github.event.pull_request.head.sha }}", allow-unsafe-pr-checkout: true }
             - run: npm install && npm test            # runs the fork's code WITH secrets
             - run: echo "PR title - ${{ github.event.pull_request.title }}"
       EOF
@@ -241,6 +265,9 @@ sections:
       EOF
       ```
 
+      For npm and PyPI, **trusted publishing** is better still: the job proves who it is with OIDC, so there's no token to
+      steal. npm plans to end direct publishing with tokens that skip two-factor sign-in on 28 February 2027.
+
       ```example
       **Secret sprawl is measurable.** GitGuardian's annual "State of Secrets Sprawl" reports find millions of new
       hard-coded secrets in public GitHub commits every year. The 2023 CircleCI breach (malware on an engineer's laptop
@@ -313,7 +340,7 @@ sections:
       | **SCA** (dependencies) | known CVEs in **libraries** | Dependabot, Renovate, `npm audit`, `pip-audit`, OSV-Scanner |
       | **Secret scanning** | committed credentials | GitHub secret scanning, gitleaks, TruffleHog |
       | **Container scanning** | vulnerable OS packages in **images** | Trivy, Grype |
-      | **IaC scanning** | misconfigured Terraform/K8s | Checkov, tfsec/Trivy |
+      | **IaC scanning** | misconfigured Terraform/K8s | Checkov, Trivy (which took over from tfsec) |
       | **DAST** | vulnerabilities in the **running app** | OWASP ZAP |
 
       ```python-run
@@ -412,7 +439,7 @@ sections:
         signing: CI's OIDC identity gets a short-lived certificate, and the signature is recorded in a public
         transparency log (Rekor).
       - **Provenance** (an **attestation**) records **how** the artifact was built: source repo, commit, workflow,
-        builder. GitHub's `actions/attest-build-provenance` produces SLSA provenance.
+        builder. GitHub's `actions/attest-build-provenance` (or the more general `actions/attest`) produces it.
       - **SBOM** (SPDX or CycloneDX) lists components inside.
       - Deployments then **verify** signature + provenance before running anything (e.g. Kubernetes admission policies).
       ```
@@ -431,8 +458,9 @@ sections:
       ```example
       **Ecosystems adopting it.** npm and PyPI now support build provenance and Trusted Publishing (OIDC from CI, no
       long-lived upload tokens); Kubernetes signs its release images with cosign; GitHub artifact attestations let
-      anyone run `gh attestation verify` to check that a binary was built by a specific repository's workflow. Combined
-      with SHA-pinned actions and least-privilege tokens, this reaches most of SLSA Build Level 3.
+      anyone run `gh attestation verify` to check that a binary was built by a specific repository's workflow. By
+      themselves these attestations give you SLSA **Build Level 2**. For **Level 3** the build must also be isolated from
+      the workflow that calls it, for example in a shared reusable workflow.
       ```
 
       ```check
@@ -550,7 +578,7 @@ project:
   brief: |
     ## 🛡️ The mission
 
-    Build a mini [zizmor](https://github.com/woodruffw/zizmor)-style auditor that security teams could run over every
+    Build a mini [zizmor](https://github.com/zizmorcore/zizmor)-style auditor that security teams could run over every
     workflow in an organisation:
 
     ```python

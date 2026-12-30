@@ -1,15 +1,18 @@
 slug: transform-combine
 title: "Transforming & Combining Data"
-subtitle: groupby with agg, transform and filter, pivot tables, crosstab, melt and stack, merging and joining tables safely, and apply, map, np.select and readable method chains
+subtitle: groupby with agg, transform and filter, ranks and running totals within groups, pivot tables, crosstab, melt and stack, MultiIndex, merging and joining tables safely, and apply, map, np.select and readable method chains
 icon: network
 color: "#7c5cff"
 description: >
   Most business questions are "per something": revenue per region, average rating per restaurant, share of sales per
-  store. This module covers split-apply-combine with groupby, reshaping between wide and long tables, joining data
-  from several sources without silently duplicating rows, and writing transformations as clean, readable pipelines.
+  store. This module covers split-apply-combine with groupby, ranks, running totals and previous values within each
+  group, reshaping between wide and long tables, working with two-level indexes, joining data from several sources
+  without silently duplicating rows, and writing transformations as clean, readable pipelines.
 outcomes:
   - Summarise data per group with groupby, named aggregations, transform and filter
+  - Rank, number and compare rows within each group, and match events to the last known value with merge_asof
   - Build pivot tables and crosstabs, and move between wide and long formats with melt, pivot and stack
+  - Select from a MultiIndex, total by level and flatten two-level columns
   - Merge and concatenate tables with the right join type, and guard against row explosions with validate
   - Choose between vectorised operations, map, np.select and apply, and write method chains with assign and pipe
 
@@ -41,7 +44,7 @@ sections:
       # North    1350
       # South    2600
       # West     1500
-      sales.groupby(["region", "store"])["revenue"].sum()     # two keys → a MultiIndex
+      sales.groupby(["region", "store"])["revenue"].sum()     # two keys → a MultiIndex (its own lesson, later in this module)
       ```
 
       ```definition
@@ -67,7 +70,8 @@ sections:
       | `size()` | rows per group, including missing values |
       | `count()` | non-missing values per column per group |
       | `nunique()` | distinct values per group (e.g. distinct customers) |
-      | `first()`, `last()`, `max()`, `idxmax()` | — |
+      | `first()`, `last()`, `max()` | the first / last non-missing value, the largest value |
+      | `idxmax()` | the **row label** of the largest value |
       | `agg(["sum", "mean"])` | several statistics at once |
 
       ## transform: a group value on every row
@@ -88,12 +92,14 @@ sections:
 
       ```tip
       `as_index=False` (or `.reset_index()` afterwards) returns the group keys as normal columns — handy before
-      merging or plotting. For `category` keys, pass `observed=True` so empty categories don't produce empty rows.
+      merging or plotting. For `category` keys, pandas 3 shows only the categories that appear in
+      the data (`observed=True` is the default). Pass `observed=False` to list the empty ones too, such as a day with 0 orders.
       ```
 
       ```recognize
       "per", "by", "for each", "average … of each" → groupby + aggregation. "Share of its group", "difference from
-      the group average", "rank within the group" → groupby + transform. "Only groups where…" → filter.
+      the group average" → groupby + transform. "Only groups where…" → filter. "Rank within the group", "previous", "so far"
+      → groupby + `rank`, `shift`, `cumsum` (the next lesson).
       ```
 
       ```check
@@ -153,7 +159,320 @@ sections:
       - q: "`observed=True` in a groupby on a category column..."
         options: ["Skips categories that don't appear in the data", "Sorts the groups", "Counts missing values", "Makes the groupby faster only for strings"]
         answer: 0
-        explain: "Avoids empty groups."
+        explain: "It avoids empty groups, and it's the default since pandas 3."
+
+  - slug: window-calculations-as-of-joins
+    title: "Within Groups: Rank, Previous, Running & As-of Joins"
+    summary: Sorting before grouping, cumcount and cumsum, shift and diff per group, rank and top n, the first, latest or biggest row per group, pd.Grouper for calendar weeks, when to use apply, and merge_asof for the last known price.
+    minutes: 35
+    content: |
+      # Within groups: rank, previous, running & as-of joins 🪟
+
+      ```example
+      **"Which customers are slipping away?"** A tiffin service wants each customer's latest order, how many days passed
+      since the one before, and whether the gaps are growing. A plain `groupby().sum()` can't say: it squeezes each customer
+      into one row. Here you need every order to stay, and to know about the **other orders of the same customer**.
+      ```
+
+      ```definition
+      A **window calculation** gives every row a value worked out from related rows, such as "this customer's orders so far".
+      The rows are not squeezed together. In SQL this is `OVER (PARTITION BY customer ORDER BY day)`. In pandas you sort,
+      group, then call a method such as `cumsum`, `shift` or `rank`.
+      ```
+
+      ## Step 1: sort, then group
+
+      "Previous" and "so far" only mean something when the rows are in time order. `groupby` keeps the rows of each group in the
+      order it finds them; it doesn't sort them by date for you.
+
+      ```python
+      import pandas as pd
+      orders = pd.DataFrame({
+          "order_id": [101, 102, 103, 104, 105, 106, 107],
+          "customer": ["Asha", "Ravi", "Asha", "Meera", "Ravi", "Asha", "Ravi"],
+          "day":      pd.to_datetime(["2026-03-20", "2026-03-05", "2026-03-02", "2026-03-09",
+                                      "2026-03-08", "2026-03-09", "2026-03-30"]),
+          "amount":   [700, 300, 500, 900, 450, 250, 450],
+      })
+      orders = orders.sort_values(["customer", "day"], ignore_index=True)    # ignore_index: number the rows 0, 1, 2… again
+      g = orders.groupby("customer")                                         # keep the groups in a variable and reuse them
+      ```
+
+      ## Step 2: number the rows and keep a running total
+
+      ```python
+      orders["order_no"] = g.cumcount() + 1          # cumcount starts at 0
+      orders["running"] = g["amount"].cumsum()       # total so far, starting again for each customer
+      orders[["customer", "day", "amount", "order_no", "running"]]
+      #   customer        day  amount  order_no  running
+      # 0     Asha 2026-03-02     500         1      500
+      # 1     Asha 2026-03-09     250         2      750
+      # 2     Asha 2026-03-20     700         3     1450
+      # 3    Meera 2026-03-09     900         1      900    ← starts again
+      # 4     Ravi 2026-03-05     300         1      300
+      # 5     Ravi 2026-03-08     450         2      750
+      # 6     Ravi 2026-03-30     450         3     1200
+      ```
+
+      Now `orders[orders["order_no"] == 1]` is every customer's **first** order.
+
+      ## Step 3: compare with the previous row
+
+      `shift(1)` brings down the value from the row above, **within the group**. `diff()` does the subtraction too: this row
+      minus the previous one.
+
+      ```python
+      orders["previous"] = g["amount"].shift(1)
+      orders["days_since"] = g["day"].diff().dt.days      # the difference of two dates, as a number of days
+      orders[["customer", "amount", "previous", "days_since"]]
+      #   customer  amount  previous  days_since
+      # 0     Asha     500       NaN         NaN    ← a first order has nothing before it
+      # 1     Asha     250     500.0         7.0
+      # 2     Asha     700     250.0        11.0
+      # 3    Meera     900       NaN         NaN
+      # 4     Ravi     300       NaN         NaN
+      # 5     Ravi     450     300.0         3.0
+      # 6     Ravi     450     450.0        22.0    ← Ravi's gap jumped from 3 days to 22
+      ```
+
+      ```warning
+      Two mistakes give wrong numbers with no error:
+
+      - **Forgetting the groupby.** `orders["amount"].shift(1)` gives Meera a "previous order" of 700, which is Asha's.
+      - **Forgetting to sort.** On unsorted rows, "previous" is only the row that happened to come earlier in the file.
+      ```
+
+      ## Rank and top n per group
+
+      ```python
+      shops = pd.DataFrame({
+          "city":  ["Pune", "Pune", "Pune", "Pune", "Delhi", "Delhi", "Delhi"],
+          "shop":  ["A", "B", "C", "D", "E", "F", "G"],
+          "sales": [900, 700, 700, 400, 800, 650, 300],
+      })
+      shops["rank"] = shops.groupby("city")["sales"].rank(ascending=False, method="min")
+      shops["rank"].tolist()                              # [1.0, 2.0, 2.0, 4.0, 1.0, 2.0, 3.0]
+      shops[shops["rank"] <= 2]["shop"].tolist()          # ['A', 'B', 'C', 'E', 'F']: B and C tie, so Pune has three
+      ```
+
+      `ascending=False` gives rank 1 to the largest value. `method` decides what happens to a tie, here B and C on 700:
+
+      | `method=` | Ranks in Pune (900, 700, 700, 400) | SQL name |
+      |---|---|---|
+      | `"average"` (default) | 1, 2.5, 2.5, 4 | — |
+      | `"min"` | 1, 2, 2, 4 | `RANK` |
+      | `"dense"` | 1, 2, 2, 3 | `DENSE_RANK` |
+      | `"first"` | 1, 2, 3, 4 (row order breaks the tie) | `ROW_NUMBER` |
+
+      If you want exactly n rows per group, sort and take the first n. One of two tied shops may then be left out:
+
+      ```python
+      top2 = shops.sort_values("sales", ascending=False).groupby("city").head(2)
+      top2["shop"].tolist()                               # ['A', 'E', 'B', 'F']: exactly two per city, and C is left out
+      ```
+
+      ## One row per group: first, latest or biggest
+
+      ```python
+      latest = orders.groupby("customer").tail(1)         # rows are sorted by day, so the last one is the latest
+      latest["order_id"].tolist()                         # [101, 104, 107]
+      biggest = orders.loc[orders.groupby("customer")["amount"].idxmax()]
+      biggest["order_id"].tolist()                        # [101, 104, 105]
+      ```
+
+      `head(1)` and `tail(1)` return real rows of the table. `idxmax` gives the row label of the largest value, and `loc` fetches
+      that row. Ravi has two orders of 450; `idxmax` picks the first one (105).
+
+      ```tip
+      `last()` looks similar to `tail(1)`, but it takes the last **non-missing** value of each column on its own. If the latest
+      order has no rating, `last()` shows an older rating beside the newest amount. Use `tail(1)` when you want one real row.
+      ```
+
+      ## Per customer and per week: pd.Grouper
+
+      `resample` makes calendar buckets for a whole table (you'll meet it in the *Time Series* lesson). `pd.Grouper` makes the
+      same buckets **inside** a `groupby`, next to other keys. `key` is the date column and `freq="W"` means weeks that end on Sunday:
+
+      ```python
+      orders.groupby(["customer", pd.Grouper(key="day", freq="W")])["amount"].sum()
+      # customer  day
+      # Asha      2026-03-08    500
+      #           2026-03-15    250
+      #           2026-03-22    700
+      # Meera     2026-03-15    900
+      # Ravi      2026-03-08    750    ← his orders of 5 and 8 March together
+      #           2026-04-05    450
+      ```
+
+      Two keys give an index with two levels. The *MultiIndex* lesson later in this module shows how to work with it.
+
+      ## apply: when nothing else fits
+
+      `groupby().apply(func)` passes each group to your function as a small DataFrame, so it can do anything:
+
+      ```python
+      def spread(d):
+          return d["amount"].max() - d["amount"].min()
+
+      orders.groupby("customer").apply(spread).tolist()              # [450, 0, 150]
+      by_customer = orders.groupby("customer")["amount"]
+      (by_customer.max() - by_customer.min()).tolist()               # [450, 0, 150]: the same, from built-in methods
+      ```
+
+      It's slow because your Python function runs once per group. In our test with 200,000 rows and about 20,000 customers,
+      `apply` took about 0.3 seconds and the built-in version about 0.004. Look for built-in methods first.
+
+      ## merge_asof: the last known value
+
+      A trade happens at 09:04. The price list has entries for 09:00 and 09:05. No time matches exactly, but you know the answer:
+      the price at 09:04 is the last one announced, from 09:00.
+
+      ```definition
+      An **as-of join** adds columns from a second table by matching each row to the **latest row there that isn't
+      later**, instead of only an equal one. "As of 09:04, what was the price?"
+      ```
+
+      ```python
+      prices = pd.DataFrame({
+          "time":  pd.to_datetime(["2026-03-02 09:00", "2026-03-02 09:00", "2026-03-02 09:05", "2026-03-02 09:10"]),
+          "stock": ["TEA", "RICE", "TEA", "TEA"],
+          "price": [100.0, 50.0, 102.0, 101.0],
+      })
+      trades = pd.DataFrame({
+          "time":  pd.to_datetime(["2026-03-02 08:59", "2026-03-02 09:04", "2026-03-02 09:05", "2026-03-02 09:30"]),
+          "stock": ["TEA", "TEA", "TEA", "RICE"],
+          "qty":   [5, 10, 20, 7],
+      })
+      pd.merge_asof(trades, prices, on="time", by="stock")
+      #                  time stock  qty  price
+      # 0 2026-03-02 08:59:00   TEA    5    NaN    ← no price yet
+      # 1 2026-03-02 09:04:00   TEA   10  100.0    ← from 09:00
+      # 2 2026-03-02 09:05:00   TEA   20  102.0    ← an equal time counts
+      # 3 2026-03-02 09:30:00  RICE    7   50.0    ← from 09:00, half an hour old
+      ```
+
+      | Argument | Does |
+      |---|---|
+      | `on="time"` | the column to match approximately: a date, time or number. **Both** tables must be sorted by it |
+      | `by="stock"` | must match exactly. Without it, the TEA trade at 09:04 gets the price of RICE |
+      | `direction=` | `"backward"` (default) looks earlier, `"forward"` looks later, `"nearest"` takes the closest |
+      | `tolerance=pd.Timedelta("10min")` | ignore anything further away, so the 09:30 trade gets NaN instead of an old price |
+
+      Trades that aren't sorted by time raise `ValueError: left keys must be sorted`. Sort by the time column alone, not by stock
+      and then time. Joins on equal keys are in *Merging, Joining & Concatenating*.
+
+      ```recognize
+      "Which order is this for the customer?" → `cumcount() + 1`. "Total so far" → `cumsum`. "Since the last one" → `shift` or
+      `diff`. "Top 3 per city" → `rank`, or sort + `head(3)`. "Latest per customer" → sort + `tail(1)`. "The price at that
+      moment" → `merge_asof`.
+      ```
+
+      ## Your turn
+
+      A gym logs visits in no particular order. Fill the blanks to get each member's visit number, the days since their previous
+      visit, and one row per member with the latest visit.
+
+      ```fill-blank
+      import pandas as pd
+      visits = pd.DataFrame({
+          "member": ["Kabir", "Diya", "Kabir", "Diya", "Kabir"],
+          "day": pd.to_datetime(["2026-04-10", "2026-04-03", "2026-04-01", "2026-04-05", "2026-04-04"]),
+      })
+      visits = visits.sort_values(["member", "___"])
+      g = visits.groupby("___")
+      visits["visit_no"] = g.___() + 1
+      visits["days_since"] = g["day"].___().dt.days
+      latest = visits.groupby("member").___(1)
+      print(latest["visit_no"].tolist(), latest["days_since"].tolist())      # [2, 3] [2.0, 6.0]
+      --- answers
+      day
+      member
+      cumcount
+      diff
+      tail
+      --- explain
+      Sort by member and day first, so that "previous" means the visit before. Diya's 2nd visit came 2 days after her first;
+      Kabir's 3rd came 6 days after his second. `tail(1)` keeps the last row of each member, which is the latest after sorting.
+      ```
+
+      ```predict-output
+      import pandas as pd
+      df = pd.DataFrame({"team": ["A", "A", "B", "B"], "runs": [10, 5, 7, 1]})
+      print(df.groupby("team")["runs"].cumsum().tolist())
+      print(df["runs"].cumsum().tolist())
+      --- output
+      [10, 15, 7, 8]
+      [10, 15, 22, 23]
+      --- explain
+      With the groupby, the running total starts again at team B. Without it, the total runs through the whole column.
+      ```
+
+      ```check
+      Q: You need the three best-selling shops in each city, and exactly three even if there are ties. Which works?
+      - shops.head(3)
+      - shops.groupby("city")["sales"].max()
+      * shops.sort_values("sales", ascending=False).groupby("city").head(3)
+      - shops.groupby("city")["sales"].cumsum()
+      > After sorting, head(3) takes the first three rows of each group.
+      ```
+
+      ```flashcards
+      cumcount() + 1 :: Row number within the group, starting at 1
+      groupby(k)[c].cumsum() :: Running total that starts again for each group
+      groupby(k)[c].shift(1) :: The previous row's value within the group
+      groupby(k)[c].diff() :: This row minus the previous one in the group
+      rank(ascending=False) :: 1 for the largest; method decides ties
+      sort + groupby(k).tail(1) :: The latest row per group
+      pd.Grouper(key='day', freq='W') :: Weekly buckets inside a groupby
+      merge_asof :: Match each row to the last earlier row in another table; both sorted
+      ```
+
+      ```interview
+      **"How do you get the latest order for each customer?"** — "I sort by customer and date, then take
+      `groupby('customer').tail(1)`, which returns real rows. I avoid `last()` when there are missing values, because it can mix
+      values from different rows. In SQL I'd use `ROW_NUMBER()` partitioned by customer, newest first, and keep row 1."
+      ```
+    quiz:
+      - q: "Before computing each customer's previous order with `shift(1)`, you should..."
+        options: ["Reset the index to customer names", "Sort the rows by date", "Drop every customer who has a single order", "Convert the amounts to float"]
+        answer: 1
+        explain: "groupby keeps the row order it finds, so 'previous' is only right when the rows are in time order."
+      - q: "`df.groupby('customer').cumcount()` gives the first row of each customer the value..."
+        options: ["0", "1", "NaN", "The number of orders that customer has"]
+        answer: 0
+        explain: "cumcount starts at 0, which is why the lesson adds 1."
+      - q: "`df['amount'].shift(1)` is used without a groupby on rows sorted by customer and day. What goes wrong?"
+        options: ["pandas raises an error at each new customer", "All the values become NaN", "Nothing, because sorting by customer and day already keeps the customers apart", "A customer's first order gets another customer's amount as its previous one"]
+        answer: 3
+        explain: "Without the groupby, shift simply takes the row above, whoever it belongs to."
+      - q: "For the values 900, 700, 700, 400, `rank(ascending=False, method='min')` gives..."
+        options: ["1, 2, 3, 4", "1, 2.5, 2.5, 4", "1, 2, 2, 4", "1, 2, 2, 3"]
+        answer: 2
+        explain: "Tied values share the lowest rank and the next rank is skipped, like SQL's RANK."
+      - q: "Orders are sorted by day. Which returns each customer's latest order as a complete, real row?"
+        options: ["df.groupby('customer').tail(1)", "df.groupby('customer').max()", "df.groupby('customer').cumcount()", "df.tail(1)"]
+        answer: 0
+        explain: "tail(1) keeps the last row of each group; max() takes the maximum of each column separately."
+      - q: "Why can `groupby('customer').last()` mislead you when some ratings are missing?"
+        options: ["It drops every customer who has at least one missing rating", "It sorts the ratings first", "It fills missing ratings with 0", "It can show an older rating beside the newest amount"]
+        answer: 3
+        explain: "last() takes the last non-missing value of each column on its own."
+      - q: "You want total sales per shop and per calendar week in one groupby. The second key should be..."
+        options: ["df['day'].diff()", "pd.Grouper(key='day', freq='W')", "df['day'].rank()", "'W'"]
+        answer: 1
+        explain: "pd.Grouper puts dates into calendar buckets inside a groupby."
+      - q: "Why prefer built-in group methods to `groupby().apply(func)`?"
+        options: ["apply can't return numbers", "apply changes the original table", "apply calls a Python function once per group, which is slow", "apply only works with one group"]
+        answer: 2
+        explain: "It's flexible, but with many groups the repeated Python calls add up."
+      - q: "By default, `pd.merge_asof(trades, prices, on='time', by='stock')` gives each trade..."
+        options: ["The average price of that stock", "The price of the same stock at the same time or the last one before it", "The next price announced after the trade", "A price only when the times are equal"]
+        answer: 1
+        explain: "The default direction is backward, and an equal time counts as a match."
+      - q: "`merge_asof` raises 'left keys must be sorted'. What fixes it?"
+        options: ["Sorting trades by the time column", "Sorting trades by stock first, and then by time", "Passing direction='nearest'", "Removing the by argument"]
+        answer: 0
+        explain: "Both tables must be in ascending order of the 'on' column itself."
 
   - slug: reshaping
     title: "Pivot Tables & Reshaping"
@@ -214,6 +533,8 @@ sections:
       long = wide.melt(id_vars="store", var_name="month", value_name="sales")
       long.shape                       # (6, 3): one row per store per month
       back = long.pivot(index="store", columns="month", values="sales")   # long → wide again
+      back.columns.tolist()            # ['Feb', 'Jan', 'Mar'] — sorted by name, not by date!
+      back.reindex(columns=["Jan", "Feb", "Mar", "Apr"], fill_value=0)    # your order; the missing Apr is filled with 0
       ```
 
       ```definition
@@ -301,6 +622,271 @@ sections:
         answer: 0
         explain: "One row per store-month."
 
+  - slug: multiindex
+    title: "Working with a MultiIndex"
+    summary: Where two-level indexes come from, reading levels and blank labels, selecting with loc, tuples and xs, totals per level, flattening two-level columns, sort_index before slicing, and when to avoid a MultiIndex.
+    minutes: 28
+    content: |
+      # Working with a MultiIndex 🪜
+
+      ```example
+      **"The column is right there, but pandas says KeyError!"** Neha groups sales by region and store. She sees `S1` in the
+      printed result, asks for `result.loc["S1"]`, and gets an error. Nothing is broken: the result has **two** index levels, and
+      `loc` looks in the first one. This lesson shows how to read such a table, take what you need, and turn it back into a flat one.
+      ```
+
+      ```definition
+      A **MultiIndex** is an index whose labels have two or more parts, such as `("South", "S1")`. Each part is a **level**, and a
+      level usually has a name (`region`, `store`). Rows and columns can both have one.
+      ```
+
+      ## Where it comes from
+
+      You rarely build one yourself. You get one on the **rows** from a `groupby` with two keys, and one on the **columns** from
+      `agg` with several functions. `pivot_table` with a list of keys does it too.
+
+      ```python
+      import pandas as pd
+      sales = pd.DataFrame({
+          "region":  ["South", "South", "North", "North", "South", "West"],
+          "store":   ["S1", "S2", "N1", "N2", "S1", "W1"],
+          "revenue": [1200, 800, 950, 400, 600, 1500],
+          "units":   [10, 6, 8, 3, 5, 12],
+      })
+      s = sales.groupby(["region", "store"])["revenue"].sum()
+      s
+      # region  store
+      # North   N1        950
+      #         N2        400     ← the blank means "North again"
+      # South   S1       1800
+      #         S2        800
+      # West    W1       1500
+      ```
+
+      pandas prints a repeated outer label only once, to make the groups easy to see. The label is still there:
+
+      ```python
+      s.index.tolist()      # [('North', 'N1'), ('North', 'N2'), ('South', 'S1'), ('South', 'S2'), ('West', 'W1')]
+      list(s.index.names)   # ['region', 'store']
+      ```
+
+      ## Selecting rows
+
+      `loc` reads the levels from left to right. Give it one label for the outer level, or a tuple for both:
+
+      ```python
+      s.loc["South"]                   # the whole region; the region level is dropped
+      # store
+      # S1    1800
+      # S2     800
+      s.loc[("South", "S1")]           # 1800: one label per level gives one value
+      s.loc[["North", "West"]]         # a list picks several regions, and keeps both levels
+      ```
+
+      To select by an **inner** level, use `xs` (short for "cross-section") and name the level:
+
+      ```python
+      s.xs("S1", level="store")
+      # region
+      # South    1800
+      ```
+
+      On a DataFrame, give `loc` the rows first and then the column, as usual: `df.loc[("South", "S1"), "revenue"]`. The tuple in
+      brackets makes it clear that both labels belong to the rows.
+
+      ## Totals and shares per level
+
+      `groupby(level=...)` groups by an index level instead of a column:
+
+      ```python
+      s.groupby(level="region").sum().to_dict()            # {'North': 1350, 'South': 2600, 'West': 1500}
+      share = s / s.groupby(level="region").transform("sum")
+      share.round(2).tolist()                              # [0.7, 0.3, 0.69, 0.31, 1.0]: each store's share of its region
+      ```
+
+      Older tutorials write `s.sum(level="region")`. That no longer exists and raises a `TypeError`.
+
+      ## Two-level columns
+
+      Ask for several statistics and the **columns** get two levels: the original column on top, the function below.
+
+      ```python
+      w = sales.groupby("region")[["revenue", "units"]].agg(["sum", "mean"])
+      w.round(1)
+      #        revenue         units
+      #            sum    mean   sum  mean
+      # region
+      # North     1350   675.0    11   5.5
+      # South     2600   866.7    21   7.0
+      # West      1500  1500.0    12  12.0
+      w[("revenue", "sum")].tolist()       # [1350, 2600, 1500]: a tuple names one column
+      w["revenue"].columns.tolist()        # ['sum', 'mean']: the top label gives both columns under it
+      # w["sum"] raises KeyError: "sum" is on the lower level
+      ```
+
+      For a CSV, a chart or a merge, you want plain names. Each column label is a tuple, so join its parts:
+
+      ```python
+      w.columns = ["_".join(col) for col in w.columns]
+      w = w.reset_index()
+      w.columns.tolist()    # ['region', 'revenue_sum', 'revenue_mean', 'units_sum', 'units_mean']
+      ```
+
+      ```tip
+      The **named aggregations** from the first lesson, `agg(revenue=("revenue", "sum"))`, give flat names straight away, so
+      there's nothing to flatten. Use them in new code; flatten when you're handed two-level columns.
+      ```
+
+      ## Sort before you slice
+
+      A **slice** such as `"North":"South"` means "everything from here to there", which needs labels in order. `groupby` sorts
+      its keys, so `s` is ready. An index you made with `set_index` keeps the order of the rows:
+
+      ```python
+      u = sales.set_index(["region", "store"])["revenue"]      # South, South, North, … not in order
+      # u.loc["North":"South"] raises
+      # UnsortedIndexError: 'Key length (1) was greater than MultiIndex lexsort depth (0)'
+      u = u.sort_index()
+      u.loc["North":"South"].tolist()                          # [950, 400, 1200, 600, 800]: both ends included
+      ```
+
+      The message is hard to read, but the cure is always the same: `sort_index()`. ("Lexsort depth" is how many levels, counted
+      from the left, are in order.)
+
+      ```warning
+      - `s.loc["S1"]` raises a `KeyError`, because `loc` looks for `S1` among the **regions**. Use `xs` for an inner level.
+      - A tuple and a list mean different things. `("South", "S1")` is **one** label with two parts. `["South", "West"]` is
+        **two** labels of the outer level.
+      - Labels can repeat. `u.loc[("South", "S1")]` returns two values (1200 and 600), because `u` was never added up.
+      ```
+
+      ## Do you need one at all?
+
+      Often you don't. A flat table is easier to filter, merge, chart and hand to others:
+
+      | You want | Use |
+      |---|---|
+      | the keys as normal columns | `s.reset_index()`, or `groupby(..., as_index=False)` from the start |
+      | a grid, one level across the top | `s.unstack(fill_value=0)` |
+      | quick lookups and per-level totals | keep the MultiIndex |
+
+      ```python
+      flat = sales.groupby(["region", "store"], as_index=False)["revenue"].sum()
+      flat[flat["store"] == "S1"]["revenue"].tolist()          # [1800]: the ordinary filter you already know
+      ```
+
+      ```recognize
+      Blank-looking labels on the left, or two header rows → a MultiIndex. `KeyError` for a label you can see → it's on another
+      level: use `xs`, or a tuple. `UnsortedIndexError` → `sort_index()`. About to merge or export → `reset_index()` and flat
+      column names.
+      ```
+
+      ## Your turn
+
+      Fill the blanks: one city, one item in every city, totals per city, then flat column names.
+
+      ```fill-blank
+      import pandas as pd
+      sold = pd.DataFrame({
+          "city": ["Kochi", "Kochi", "Jaipur", "Jaipur", "Kochi"],
+          "item": ["tea", "coffee", "tea", "coffee", "tea"],
+          "cups": [30, 50, 80, 20, 10],
+      })
+      t = sold.groupby(["city", "item"])["cups"].sum()
+      print(t.___["Kochi"].tolist())                                  # [50, 40]: coffee, tea
+      print(t.xs("tea", ___="item").tolist())                         # [80, 40]: Jaipur, Kochi
+      print(t.groupby(level="___").sum().tolist())                    # [100, 90]: Jaipur, Kochi
+      a = sold.groupby("city")[["cups"]].agg(["sum", "mean"])
+      a.columns = ["_".___(col) for col in a.columns]
+      print(a.___().columns.tolist())                                 # ['city', 'cups_sum', 'cups_mean']
+      --- answers
+      loc
+      level
+      city
+      join
+      reset_index
+      --- explain
+      `loc` selects by the outer level and `xs` by a named inner one. `groupby(level="city")` adds up the items of each city.
+      Each column label is a tuple like `("cups", "sum")`, so `"_".join` makes `cups_sum`, and `reset_index()` turns `city` back
+      into a column.
+      ```
+
+      ```predict-output
+      import pandas as pd
+      df = pd.DataFrame({"city": ["Pune", "Pune", "Agra"], "day": ["Mon", "Tue", "Mon"], "rides": [4, 6, 5]})
+      s = df.groupby(["city", "day"])["rides"].sum()
+      print(s.index.tolist())
+      print(s.loc[("Pune", "Tue")])
+      print(s.xs("Mon", level="day").tolist())
+      --- output
+      [('Agra', 'Mon'), ('Pune', 'Mon'), ('Pune', 'Tue')]
+      6
+      [5, 4]
+      --- explain
+      groupby sorts the keys, so Agra comes first. The tuple picks one value; `xs` takes Monday from every city, Agra then Pune.
+      ```
+
+      ```check
+      Q: `s` is indexed by region, then store. How do you get store "N1" without naming its region?
+      - s.loc["N1"]
+      - s["store"]["N1"]
+      * s.xs("N1", level="store")
+      - s.loc[("N1", "store")]
+      > loc starts at the outer level; xs lets you name the level to search.
+      ```
+
+      ```flashcards
+      MultiIndex :: An index whose labels have two or more parts, one per level
+      s.loc["South"] :: Everything under an outer label
+      s.loc[("South", "S1")] :: One label per level: a tuple
+      s.xs("S1", level="store") :: Select by an inner level
+      s.groupby(level="region").sum() :: Totals per index level
+      "_".join(col) :: Flatten a two-level column label
+      UnsortedIndexError :: Call sort_index() before slicing
+      reset_index() :: Turn index levels back into columns
+      ```
+    quiz:
+      - q: "Which of these gives a result with a MultiIndex on its rows?"
+        options: ["sales.groupby('region')['revenue'].sum()", "sales.sort_values(['region', 'store'])", "sales.groupby(['region', 'store'], as_index=False)['revenue'].sum()", "sales.groupby(['region', 'store'])['revenue'].sum()"]
+        answer: 3
+        explain: "Two group keys become two index levels, unless as_index=False keeps them as columns."
+      - q: "In a printed two-level result, the outer label is blank on some rows. This means..."
+        options: ["The label is the same as the one above", "The label is missing (NaN) in the original data", "The row has been filtered out", "The index needs sorting"]
+        answer: 0
+        explain: "pandas prints a repeated outer label only once; it's still in the index."
+      - q: "`s` is indexed by region and store. `s.loc['South']` returns..."
+        options: ["Only the first store in South", "A KeyError, because the store is missing", "All stores in South, indexed by store", "The total for South"]
+        answer: 2
+        explain: "One outer label selects everything under it, and that level is dropped."
+      - q: "Which selects the single value for region South, store S1?"
+        options: ["s.loc[['South', 'S1']]", "s.loc[('South', 'S1')]", "s.loc['South':'S1']", "s.xs('South', level='store')"]
+        answer: 1
+        explain: "A tuple is one label with a part for each level; a list means two outer labels."
+      - q: "`s.loc['S1']` raises a KeyError although S1 is printed in the index. Why?"
+        options: ["loc searches the outer level, and S1 is a label of the inner one", "S1 appears twice in the original data, so the label is ambiguous to loc", "loc only accepts row numbers", "The values are not sorted"]
+        answer: 0
+        explain: "Use s.xs('S1', level='store') to search the inner level."
+      - q: "How do you get the total per region from `s` in pandas 3?"
+        options: ["s.sum(level='region')", "s.xs('region').sum()", "s.groupby(level='region').sum()", "s.loc['region'].sum()"]
+        answer: 2
+        explain: "groupby(level=...) groups by an index level; sum no longer takes a level argument."
+      - q: "`w` comes from `.agg(['sum', 'mean'])` on revenue and units. Which gives total revenue?"
+        options: ["w['sum']", "w['revenue_sum']", "w['sum', 'revenue']", "w[('revenue', 'sum')]"]
+        answer: 3
+        explain: "The original column is the top level and the function is below it."
+      - q: "What does `['_'.join(col) for col in w.columns]` produce for the column `('units', 'mean')`?"
+        options: ["'mean_units'", "'units_mean'", "'units'", "('units_', 'mean_')"]
+        answer: 1
+        explain: "join puts the parts of the tuple together in order, with an underscore between them."
+      - q: "`u.loc['North':'South']` raises UnsortedIndexError. The fix is..."
+        options: ["u.reset_index()", "u.to_dict()", "Using a tuple instead of a slice", "u = u.sort_index() before slicing"]
+        answer: 3
+        explain: "A range of labels only makes sense when the index is in order."
+      - q: "You're about to merge a two-key groupby result with another table. The simplest preparation is..."
+        options: ["Turning the index levels into columns with reset_index()", "Adding a third index level", "Sorting the values from high to low, then slicing the index", "Removing the level names"]
+        answer: 0
+        explain: "Flat columns are the easiest to merge, filter and export."
+
   - slug: merge-join-concat
     title: "Merging, Joining & Concatenating"
     summary: merge with inner, left, right and outer joins, keys with different names, suffixes, indicator for anti-joins, validate to catch duplicate keys, concat for stacking tables, and the row-explosion bug.
@@ -336,6 +922,7 @@ sections:
       | `"left"` | every row of the left table | `LEFT JOIN` — the usual choice for "add columns" |
       | `"right"` | every row of the right table | `RIGHT JOIN` |
       | `"outer"` | keys in **either** | `FULL OUTER JOIN` |
+      | `"left_anti"` / `"right_anti"` | rows of that table with **no** match in the other (pandas 3.0+) | `NOT EXISTS` |
 
       ```python
       # illustration
@@ -343,12 +930,13 @@ sections:
       pd.merge(old_prices, new_prices, on="sku", suffixes=("_old", "_new"))  # clashing column names
       ```
 
-      ## Anti-joins with indicator
+      ## Anti-joins: rows with no match
 
       ```python
       m = pd.merge(customers, orders, on="cust_id", how="left", indicator=True)
       m.loc[m["_merge"] == "left_only", "cust_id"].tolist()   # [12] — customers who never ordered
       customers[~customers["cust_id"].isin(orders["cust_id"])]   # the same, more simply
+      customers.merge(orders, on="cust_id", how="left_anti")["cust_id"].tolist()   # [12] — built in since pandas 3.0
       ```
 
       ## validate: catch duplicate keys
@@ -472,8 +1060,9 @@ sections:
       | `np.where`, `np.select`, `pd.cut` | conditional values | ⚡⚡⚡ |
       | `Series.map(dict or Series)` | lookups / translations | ⚡⚡ |
       | `Series.apply(func)` | a Python function per value | 🐢 |
+      | `itertuples()` | a row loop you can't avoid; several times faster than the two below | 🐢 |
       | `DataFrame.apply(func, axis=1)` | a Python function per row | 🐢🐢 |
-      | `iterrows()` / `itertuples()` | last resort loops | 🐢🐢🐢 |
+      | `iterrows()` | avoid: it builds a new Series for every row | 🐢🐢🐢 |
 
       ## np.select for several conditions
 
@@ -536,6 +1125,20 @@ sections:
       df.pipe(add_gst, rate=0.05).head()     # your own function as a chain step
       ```
 
+      ### Shorter chains with pd.col
+
+      Since pandas 3.0, `pd.col("name")` means "that column of the DataFrame at this step", so you can often skip the `lambda`.
+      pandas 3.1 added `select` (choose or compute columns) and conditions in `filter`:
+
+      ```python
+      (df
+       .filter(pd.col("amount") > 100)                       # rows, like query
+       .assign(gst=pd.col("amount") * 0.18)                  # no lambda needed
+       .select("amount", total=pd.col("amount") + pd.col("gst")))
+      ```
+
+      You'll still see `lambda d:` in most existing code, and older pandas versions need it.
+
       ```recognize
       `apply(…, axis=1)` with if/elif inside → `np.select`. `apply(lambda x: lookup[x])` → `map(lookup)`.
       `for i, row in df.iterrows()` building a list → a vectorised column expression.
@@ -556,7 +1159,7 @@ sections:
       apply(axis=1) :: A Python function per row — slow
       Method chaining :: One readable expression of transformation steps
       pipe(func) :: Use your own function inside a chain
-      iterrows :: Last-resort row loop
+      iterrows :: The slowest row loop; if you must loop, use itertuples
       ```
     quiz:
       - q: "Which is usually fastest for 'if amount > 1000 then big else small' on a large DataFrame?"

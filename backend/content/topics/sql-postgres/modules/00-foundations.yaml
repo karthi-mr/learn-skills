@@ -223,17 +223,23 @@ sections:
       ORDER BY price;
       ```
 
+      ```warning
+      For a column with a **time** part, `BETWEEN '2025-06-01' AND '2025-06-25'` stops at midnight at the *start* of the
+      25th and misses that day's orders. Use a half-open range instead:
+      `ordered_at >= '2025-06-01' AND ordered_at < '2025-06-26'`.
+      ```
+
       ## AND binds tighter than OR ⚠️
 
       ```sql-run
-      -- Intended: delivered orders that used WELCOME10 or SPRING5
-      -- Actually: (delivered AND WELCOME10) OR (anything with SPRING5)
+      -- Intended: delivered orders that used WELCOME10 or SUMMER15
+      -- Actually: (delivered AND WELCOME10) OR (anything with SUMMER15) → a paid and a pending order slip in
       SELECT id, status, coupon FROM orders
-      WHERE status = 'delivered' AND coupon = 'WELCOME10' OR coupon = 'SPRING5';
+      WHERE status = 'delivered' AND coupon = 'WELCOME10' OR coupon = 'SUMMER15';
 
-      -- Fixed with parentheses (or IN):
+      -- Fixed with parentheses (or IN). No SUMMER15 order is delivered yet, so only WELCOME10 orders are left:
       SELECT id, status, coupon FROM orders
-      WHERE status = 'delivered' AND coupon IN ('WELCOME10', 'SPRING5');
+      WHERE status = 'delivered' AND coupon IN ('WELCOME10', 'SUMMER15');
       ```
 
       ```warning
@@ -394,6 +400,15 @@ sections:
       ```tip
       `OFFSET` makes Postgres produce and throw away the skipped rows, so page 10,000 is slow. Module 5 shows
       **keyset pagination** (`WHERE id > last_seen_id ORDER BY id LIMIT 20`), which stays fast at any depth.
+      ```
+
+      If rows tie on the sort column, `LIMIT` cuts between them arbitrarily, and pages can repeat or skip rows. Add a unique
+      last key (`ORDER BY price DESC, id`), or keep every tied row with `FETCH FIRST … WITH TIES`:
+
+      ```sql-run
+      -- "the top 5 engineers" returns 6 rows: two of them tie for fifth place
+      SELECT name, salary FROM employees WHERE department = 'Engineering'
+      ORDER BY salary DESC FETCH FIRST 5 ROWS WITH TIES;
       ```
 
       ## Expressions and aliases
@@ -570,6 +585,18 @@ sections:
 
       `CAST(x AS type)` is the standard spelling; `x::type` is Postgres shorthand. A bad cast is an error, not a
       silent NULL — try `SELECT 'abc'::integer;`.
+
+      ```warning
+      **An integer divided by an integer drops the fraction.** `7 / 2` is `3`, and "share of orders with a coupon" written as
+      one count divided by another gives `0`. Make one side a decimal **before** dividing:
+      ```
+
+      ```sql-run
+      SELECT 7 / 2 AS whole, 7 % 2 AS remainder, 7 / 2.0 AS exact, 7::numeric / 2 AS also_exact;
+      SELECT count(coupon) / count(*)                   AS wrong,
+             round(100.0 * count(coupon) / count(*), 1) AS percent_with_coupon
+      FROM orders;
+      ```
 
       ## NULL spreads 🦠
 
@@ -805,5 +832,5 @@ test:
       code_lang: sql
       options: ["7", "8", "6", "5"]
       answer: 0
-      explain: "Kettle, Knife, two books… run it to see; BassBeat (stock 0) is excluded."
+      explain: "Kettle, Knife, three books, the USB-C Hub and the Desk Lamp; BassBeat (stock 0) is excluded."
       check_sql: "SELECT count(*) FROM products WHERE active AND price < 100 AND stock > 0"

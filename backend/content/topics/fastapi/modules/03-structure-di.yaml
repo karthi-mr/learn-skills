@@ -196,9 +196,9 @@ sections:
         answer: 1
         explain: "Depends() with no args uses the annotated type."
       - q: "In a yield dependency, when does the code after `yield` run?"
-        options: ["Before the endpoint", "After the response has been produced (teardown)", "Never", "At server shutdown"]
+        options: ["Before the endpoint", "By default, after the response has been sent (teardown)", "Never", "At server shutdown"]
         answer: 1
-        explain: "It's cleanup code, e.g. db.close()."
+        explain: "It's cleanup code, e.g. db.close(). Depends(fn, scope='function') runs it before the response is sent."
       - q: "How many times does a shared sub-dependency run within one request by default?"
         options: ["Once (cached per request)", "Once per usage", "Once per server", "Never"]
         answer: 0
@@ -308,6 +308,22 @@ sections:
               session.close()        # always clean up
       ```
 
+      ```warning
+      By default the code after `yield` runs **after the response was sent**. If `commit()` fails there, the client
+      has already received a success. When that code can change the outcome, ask for it to run earlier:
+      ```
+
+      ```python
+      DbSession = Annotated[Session, Depends(get_session, scope="function")]     # FastAPI 0.121+
+      ```
+
+      | `scope` | Code after `yield` runs | Use it for |
+      |---|---|---|
+      | `"request"` (default) | after the response was sent | closing things; needed while a response is streaming |
+      | `"function"` | after the endpoint returns, before the response is sent | committing |
+
+      Or call `db.commit()` inside the endpoint, as module 4 does.
+
       ```steps
       ## Setup
       Code before `yield` runs before the endpoint.
@@ -316,7 +332,7 @@ sections:
       ## Exception path
       If the endpoint raises, the exception is thrown *into* the dependency at the `yield` — your `except` sees it.
       ## Teardown
-      `finally` runs after the response is produced. Nested yield dependencies tear down in reverse order (last opened, first closed).
+      `finally` runs last: after the response was sent, or before it with `scope="function"`. Nested yield dependencies tear down in reverse order (last opened, first closed).
       ```
 
       ```playground
@@ -672,7 +688,7 @@ sections:
 
       ```python
       s = get_settings()
-      print(s.secret_key)                     # SecretStr('**********')
+      print(s.secret_key)                     # **********
       s.secret_key.get_secret_value()         # the real value, only when you need it
       ```
 
@@ -927,7 +943,7 @@ sections:
 
           @app.exception_handler(BookmarkNotFound)
           async def not_found(request, exc):
-              return JSONResponse(404, {"detail": f"Bookmark {exc.bookmark_id} not found"})
+              return JSONResponse(status_code=404, content={"detail": f"Bookmark {exc.bookmark_id} not found"})
 
           return app
 

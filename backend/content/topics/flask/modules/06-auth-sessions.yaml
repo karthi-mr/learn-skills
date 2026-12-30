@@ -112,6 +112,12 @@ sections:
       leaks (that logs everyone out).
       ```
 
+      ```tip
+      For a **planned** key change, keep the old key for a while: `SECRET_KEY = new` and `SECRET_KEY_FALLBACKS = [old]`
+      (use Flask 3.1.1 or newer). New cookies use the new key and old ones still work. Remove the old key once old
+      sessions have expired. If the key **leaked**, don't do this: the attacker's forged cookies would keep working.
+      ```
+
       | Setting | Default | Typical production value |
       |---|---|---|
       | `SESSION_COOKIE_HTTPONLY` | `True` | `True` |
@@ -235,8 +241,10 @@ sections:
       ```
 
       ```tip
-      Modern guidance (NIST SP 800-63B) favours **length** over composition rules, allows long pass-phrases, and
-      checks new passwords against lists of breached ones. Don't force periodic changes.
+      The digit and letter rules above are practice for writing validators. Current guidance (NIST SP 800-63B, revision 4)
+      is simpler: at least **15 characters** when the password is the only factor (8 with a second factor), allow at least
+      64, no "must contain a digit" rules, check new passwords against a list of leaked ones, and don't force periodic
+      changes. For new systems OWASP's first choice of hash is **Argon2id** (package `argon2-cffi`); scrypt is fine too.
       ```
 
       ```warning
@@ -316,7 +324,8 @@ sections:
       ## Register
       Validate, check the username is free, store `generate_password_hash(password)`.
       ## Log in
-      Find the user, `check_password_hash`; on success `session.clear()` then `session["user_id"] = user.id`.
+      Find the user, `check_password_hash` (against a dummy hash if there is no such user); on success
+      `session.clear()` then `session["user_id"] = user.id`.
       ## Every request
       A `before_request` hook loads `g.user` from `session["user_id"]` (or `None`).
       ## Protect routes
@@ -335,6 +344,18 @@ sections:
       app = Flask(__name__)
       app.config.update(SECRET_KEY="dev-only", SESSION_COOKIE_SAMESITE="Lax")
       USERS = {}   # username → {"id", "username", "password_hash", "is_admin"}
+      DUMMY_HASH = generate_password_hash("nobody-uses-this")     # checked when the username doesn't exist
+
+
+      def credentials():
+          """(username, password) from the JSON body, or None if either is missing or isn't text."""
+          data = request.get_json(silent=True)
+          if not isinstance(data, dict):
+              return None
+          name, pw = data.get("username"), data.get("password")
+          if not isinstance(name, str) or not isinstance(pw, str) or not name.strip() or not pw:
+              return None
+          return name.strip().lower(), pw
 
 
       @app.before_request
@@ -364,8 +385,10 @@ sections:
 
       @app.post("/register")
       def register():
-          data = request.get_json(silent=True) or {}
-          name, pw = data.get("username", "").strip().lower(), data.get("password", "")
+          creds = credentials()
+          if creds is None:
+              return {"error": "username and password are required"}, 400
+          name, pw = creds
           if name in USERS:
               return {"error": "Username taken"}, 409
           USERS[name] = {"id": len(USERS) + 1, "username": name,
@@ -375,10 +398,14 @@ sections:
 
       @app.post("/login")
       def login():
-          data = request.get_json(silent=True) or {}
-          user = USERS.get(data.get("username", "").strip().lower())
-          if user is None or not check_password_hash(user["password_hash"], data.get("password", "")):
-              return {"error": "Invalid username or password"}, 401     # same message either way
+          creds = credentials()
+          if creds is None:
+              return {"error": "username and password are required"}, 400
+          name, pw = creds
+          user = USERS.get(name)
+          password_ok = check_password_hash(user["password_hash"] if user else DUMMY_HASH, pw)   # always check a hash
+          if user is None or not password_ok:
+              return {"error": "Invalid username or password"}, 401     # same message, same time either way
           session.clear()                                               # no session fixation
           session["user_id"] = user["id"]
           return {"message": "Logged in"}
@@ -407,6 +434,7 @@ sections:
       c.post("/register", json={"username": "bob", "password": "hunter22"})
       print("me (anon):", c.get("/me").status_code)
       print("bad login:", c.post("/login", json={"username": "bob", "password": "nope"}).get_json())
+      print("not text:", c.post("/login", json={"username": 5, "password": ["x"]}).status_code)
       print("login:", c.post("/login", json={"username": "BOB", "password": "hunter22"}).get_json())
       print("me:", c.get("/me").get_json(), "| admin:", c.get("/admin").status_code)
       c.post("/logout")
@@ -418,6 +446,15 @@ sections:
       **401 Unauthorized** = "I don't know who you are" (not logged in / bad credentials).
       **403 Forbidden** = "I know who you are, and you may not do this."
       ```
+
+      ## Why check a dummy hash?
+
+      `check_password_hash` is slow on purpose (tens of milliseconds). If you skip it for an unknown username, that answer
+      comes back almost at once, and an attacker with a stopwatch learns which usernames exist. Checking `DUMMY_HASH`
+      makes both cases take about the same time.
+
+      `credentials()` guards against a different problem: JSON can hold a number or a list where you expect text. Calling
+      `.strip()` on a number raises an error, and the client gets a 500 instead of a clear 400.
 
       ## Why `functools.wraps`?
 
@@ -450,15 +487,23 @@ sections:
       ## HTML apps: redirect to login, then back
 
       ```python
+      def is_local_path(target):
+          return (target.startswith("/") and not target.startswith("//")
+                  and "\\" not in target and target.isprintable())
+
       if g.user is None:
           return redirect(url_for("login", next=request.path))
       ...
       # after a successful login:
       target = request.args.get("next", "")
-      if not target.startswith("/") or target.startswith("//"):
+      if not is_local_path(target):
           target = url_for("index")          # refuse external URLs → no open redirect
       return redirect(target)
       ```
+
+      Checking only for `//` at the start isn't enough. Tabs get removed on the way, so `/<tab>/evil.example` turns into
+      `//evil.example`, which is another site. Browsers also read `\` as `/`. `isprintable()` is `False` for tabs, newlines
+      and other control characters.
 
       ```definition
       An **open redirect** sends users to any URL an attacker puts in `next=` — e.g. a fake login page on another
@@ -481,6 +526,7 @@ sections:
       401 vs 403 :: Not authenticated vs not allowed
       functools.wraps :: Keeps the view's name so endpoints stay unique
       Open redirect :: Redirecting to an attacker-controlled next= URL
+      Dummy hash :: Checked for unknown usernames, so login timing doesn't reveal who exists
       ```
 
     quiz:
@@ -563,6 +609,7 @@ sections:
               self.password_hash = generate_password_hash(password)
 
       USERS = {1: User(1, "ada", "s3cret-pass")}
+      DUMMY_HASH = generate_password_hash("nobody-uses-this")     # same login time for unknown users
 
 
       @login_manager.user_loader
@@ -577,9 +624,13 @@ sections:
 
       @app.post("/login")
       def login():
-          data = request.get_json()
-          user = next((u for u in USERS.values() if u.username == data["username"]), None)
-          if user is None or not check_password_hash(user.password_hash, data["password"]):
+          data = request.get_json(silent=True)
+          name, pw = (data.get("username"), data.get("password")) if isinstance(data, dict) else (None, None)
+          if not isinstance(name, str) or not isinstance(pw, str):
+              return {"error": "username and password are required"}, 400
+          user = next((u for u in USERS.values() if u.username == name), None)
+          password_ok = check_password_hash(user.password_hash if user else DUMMY_HASH, pw)
+          if user is None or not password_ok:
               return {"error": "Invalid username or password"}, 401
           login_user(user)
           return {"message": f"Hello {user.username}"}
@@ -624,11 +675,18 @@ sections:
 
       ```html
       {% if current_user.is_authenticated %}
-        Hi {{ current_user.username }} · <a href="{{ url_for('auth.logout') }}">Log out</a>
+        Hi {{ current_user.username }}
+        <form method="post" action="{{ url_for('auth.logout') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button>Log out</button>
+        </form>
       {% else %}
         <a href="{{ url_for('auth.login') }}">Log in</a>
       {% endif %}
       ```
+
+      Logging out changes state, so it is a POST. With a plain link (a GET), another site or a prefetching browser could log
+      users out. `csrf_token()` comes from `CSRFProtect` (Module 3).
 
       ```tip
       For HTML apps set `login_manager.login_view = "auth.login"`: unauthenticated visitors are redirected there with
@@ -704,7 +762,7 @@ sections:
 
       | Threat | What it is | Defence |
       |---|---|---|
-      | **User enumeration** | different errors reveal which accounts exist | one message: *Invalid username or password*; same for "forgot password" |
+      | **User enumeration** | different errors or response times reveal which accounts exist | one message: *Invalid username or password*, and the same response time (dummy hash); same for "forgot password" |
       | **Brute force / credential stuffing** | trying many passwords | rate-limit logins (per IP and per account), lockouts with care, 2FA |
       | **Session fixation** | attacker plants a session id before login | `session.clear()` (or regenerate) on login |
       | **Session theft** | stealing the cookie | `HttpOnly`, `Secure`, `SameSite`, HTTPS, short lifetimes |
@@ -732,7 +790,7 @@ sections:
       except BadSignature:
           print("tampered token rejected")
 
-      time.sleep(1.1)
+      time.sleep(2.1)          # ages count in whole seconds, and must be more than max_age
       try:
           s.loads(token, max_age=1)
       except SignatureExpired:
@@ -898,6 +956,8 @@ project:
     ### 2. App setup (`main.py`)
     - `SECRET_KEY` set; `SESSION_COOKIE_SAMESITE = "Lax"` (the session cookie is `HttpOnly` by default — keep it).
     - A `before_request` hook sets `g.user` to the user whose id is in `session["user_id"]`, else `None`.
+    - Don't let `POST /login` reveal who exists: for an unknown username, call `verify_password` with a dummy hash, so the
+      answer takes just as long. Usernames and passwords that aren't text must not crash the app (treat them as wrong).
 
     ### 3. Endpoints (JSON in, JSON out)
     | Method & URL | Protection | Behaviour |

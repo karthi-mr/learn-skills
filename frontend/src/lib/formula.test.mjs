@@ -352,3 +352,43 @@ test('example spot checks: the numbers are right', () => {
   const balance = Number(at(loan, 'H13')), repaid = Number(at(loan, 'B10'))
   assert.ok(Math.abs(500000 - repaid - balance) < 0.1, `balance ${balance} should be 500000 − ${repaid}`)
 })
+
+const classScores = new Sheet([['Student', 'Class', 'Score'], ['Ava', '10A', '88'], ['Ben', '10B', '72'], ['Cara', '10A', '95'], ['Dev', '10B', '64'], ['Eli', '10A', '72']])
+const shown = (f) => { const r = run(f, classScores); return r.kind === 'array' ? r.rows.map((row) => row.map((c) => c.text)) : r.text }
+
+test('whole columns with $ signs', () => {
+  assert.equal(shown('=COUNTIF($A:$A, A2)=1'), 'TRUE')
+  assert.equal(shown('=SUM($C:C)'), '391')
+  assert.equal(shown('=SUM(C:$C)'), '391')
+  assert.equal(shown('=SUM($C$2:$C$6)'), '391')
+  assert.equal(shown('=$C2+C$2'), '176')
+})
+test('optional arguments the hints advertise', () => {
+  assert.deepEqual(shown('=UNIQUE(C2:C6,FALSE,TRUE)'), [['88'], ['95'], ['64']])
+  assert.deepEqual(shown('=UNIQUE({1,1,2},TRUE)'), [['1', '2']])
+  assert.equal(shown('=XLOOKUP(72,C2:C6,A2:A6,"none",0,-1)'), 'Eli')
+  assert.equal(shown('=XLOOKUP(72,C2:C6,A2:A6)'), 'Ben')
+  assert.equal(shown('=XMATCH(72,C2:C6,0,-1)'), '5')
+  assert.equal(shown('=XLOOKUP(72,C2:C6,A2:A6,"none",0,3)'), '#VALUE!')
+  assert.deepEqual(shown('=MAP(A2:A3,C2:C3,LAMBDA(a,b,a&b))'), [['Ava88'], ['Ben72']])
+  assert.equal(shown('=LET(f,LAMBDA(x,x*2),f(3))'), '6')
+})
+test("SORT with Google Sheets' TRUE/FALSE says so instead of returning unsorted data", () => {
+  assert.equal(shown('=SORT(A2:C6,3,FALSE)'), '#VALUE!')
+  assert.deepEqual(shown('=SORT(C2:C6,1,-1)'), [['95'], ['88'], ['72'], ['72'], ['64']])
+})
+test('functions the lessons show', () => {
+  assert.deepEqual(shown('=SPLIT("a,b,c", ",")'), [['a', 'b', 'c']])
+  assert.deepEqual(shown('=SPLIT("a-b]c^d", "-]^")'), [['a', 'b', 'c', 'd']])
+  assert.deepEqual(shown('=SPLIT("a, b", ", ", FALSE)'), [['a', 'b']])
+  assert.equal(shown('=SUBSTITUTE("a"&CHAR(160)&"b", CHAR(160), " ")'), 'a b')
+  assert.equal(shown('=ROUND(IRR({-50000;15000;15000;15000;15000;15000}), 4)'), '0.1524')
+  assert.equal(shown('=IRR({1;2})'), '#NUM!')
+  assert.equal(shown('=INT(NOW())=TODAY()'), 'TRUE')
+  assert.deepEqual(shown('=ARRAYFORMULA(IF(C2:C3>=80, "Pass", "Fail"))'), [['Pass'], ['Fail']])
+  const s = new Sheet([['5', '=A1*2']])
+  assert.equal(run('=ISFORMULA(B1)', s).text, 'TRUE')
+  assert.equal(run('=ISFORMULA(A1)', s).text, 'FALSE')
+  assert.equal(run('=FORMULATEXT(B1)', s).text, '=A1*2')
+  assert.equal(run('=FORMULATEXT(A1)', s).text, '#N/A')
+})

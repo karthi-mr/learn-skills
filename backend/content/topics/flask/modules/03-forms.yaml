@@ -208,7 +208,7 @@ sections:
           clean["email"] = email
 
           raw_age = (form.get("age") or "").strip()
-          if not raw_age.isdigit() or not 16 <= int(raw_age) <= 120:
+          if not raw_age.isdecimal() or len(raw_age) > 3 or not 16 <= int(raw_age) <= 120:
               errors["age"] = "Age must be a whole number from 16 to 120"
           else:
               clean["age"] = int(raw_age)
@@ -326,10 +326,10 @@ sections:
         options: ["No, it breaks out of the attribute", "Yes, autoescaping escapes quotes and angle brackets", "Only with |safe", "Only in POST requests"]
         answer: 1
         explain: "Jinja escapes \" and < >, so the value stays inside the attribute as text."
-      - q: "`'36'.isdigit()` and `'-3'.isdigit()` return…"
+      - q: "`'36'.isdecimal()` and `'-3'.isdecimal()` return…"
         options: ["True, True", "True, False", "False, True", "False, False"]
         answer: 1
-        explain: "The minus sign isn't a digit — handy for rejecting negatives."
+        explain: "The minus sign isn't a digit — handy for rejecting negatives. (Prefer isdecimal to isdigit, which also accepts '²'.)"
       - q: "Where does 'email already registered' belong?"
         options: ["In the pure validator, with a global list", "In the view or a service, after pure validation passes, since it needs stored data", "In the template", "In JavaScript only"]
         answer: 1
@@ -507,7 +507,7 @@ sections:
       protection.
 
       ```bash
-      pip install flask-wtf     # also installs WTForms
+      pip install flask-wtf email-validator     # flask-wtf also installs WTForms; Email() needs email-validator
       ```
 
       ## A form class
@@ -521,12 +521,15 @@ sections:
           name = StringField("Name", validators=[DataRequired(), Length(min=2, max=50)])
           email = StringField("Email", validators=[DataRequired(), Email()])
           age = IntegerField("Age", validators=[NumberRange(min=16, max=120)])
-          ticket = SelectField("Ticket", choices=[("standard", "Standard"), ("vip", "VIP"), ("student", "Student")])
+          ticket = SelectField("Ticket", choices={"standard": "Standard", "vip": "VIP", "student": "Student"})
 
           def validate_ticket(self, field):          # validate_<field>: a custom, cross-field rule
               if field.data == "student" and (self.age.data or 0) >= 26:
                   raise ValidationError("Student tickets are for under-26s")
       ```
+
+      The `choices` dict is `value: label` and needs WTForms 3.3 or newer. Older code passes a list of `(value, label)`
+      tuples, which is now deprecated.
 
       ## In the view
 
@@ -566,7 +569,7 @@ sections:
           name = StringField("Name", validators=[DataRequired(), Length(min=2, max=50)])
           email = StringField("Email", validators=[DataRequired(), Email()])
           age = IntegerField("Age", validators=[NumberRange(min=16, max=120)])
-          ticket = SelectField("Ticket", choices=[("standard", "Standard"), ("vip", "VIP"), ("student", "Student")])
+          ticket = SelectField("Ticket", choices={"standard": "Standard", "vip": "VIP", "student": "Student"})
 
           def validate_ticket(self, field):
               if field.data == "student" and (self.age.data or 0) >= 26:
@@ -608,6 +611,22 @@ sections:
       `app.config["WTF_CSRF_ENABLED"] = False` so the test client doesn't need tokens. JSON APIs that use tokens in
       headers (not cookies) for auth aren't exposed to CSRF in the same way.
       ```
+
+      Sending a request with `fetch`? Then put the token in a header, which `CSRFProtect` checks too:
+
+      ```html
+      <meta name="csrf-token" content="{{ csrf_token() }}">
+      <script>
+        const token = document.querySelector('meta[name="csrf-token"]').content;
+        fetch("/api/notes", {
+          method: "POST",
+          headers: {"X-CSRFToken": token, "Content-Type": "application/json"},
+          body: JSON.stringify({text: "hi"}),
+        });
+      </script>
+      ```
+
+      Use `@csrf.exempt` only on views that don't rely on cookies, such as a webhook that checks a signature.
 
       ```interview
       "Is a POST-only endpoint safe from CSRF?" — No. An attacker's page can auto-submit a hidden POST form. You need
@@ -732,6 +751,15 @@ sections:
       Setting `MAX_CONTENT_LENGTH` makes Werkzeug refuse larger request bodies with **413 Request Entity Too Large**
       the moment you touch `request.files`/`request.form` — before a huge upload fills your memory or disk.
 
+      | Setting | Default | Limits |
+      |---|---|---|
+      | `MAX_CONTENT_LENGTH` | none, **so set it** | the whole request body |
+      | `MAX_FORM_MEMORY_SIZE` | 500 kB | each text field in a multipart form |
+      | `MAX_FORM_PARTS` | 1000 | the number of fields and files in a multipart form |
+
+      Since Flask 3.1 one view can have its own limit: set `request.max_content_length = 50 * 1024 * 1024` before you
+      touch `request.files`. Set a limit in your web server (nginx, load balancer) too.
+
       ```python-run
       import io
       from flask import Flask, request
@@ -765,6 +793,8 @@ sections:
       ```tip
       Serve uploads back with `send_from_directory(UPLOAD_FOLDER, name)` — it refuses paths that escape the folder.
       ```
+
+      The extension only tells you what the file **claims** to be. For images, open the file with Pillow and save it again.
 
       ```check
       Q: request.files is empty although the user picked a file. What's the most likely cause?

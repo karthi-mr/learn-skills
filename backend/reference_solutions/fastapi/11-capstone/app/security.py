@@ -21,7 +21,11 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, hashed: str) -> bool:
-    return bcrypt.checkpw(password.encode(), hashed.encode())
+    raw = password.encode()
+    return len(raw) <= 72 and bcrypt.checkpw(raw, hashed.encode())  # bcrypt raises above 72 bytes
+
+
+DUMMY_HASH = hash_password("anything")  # checked for unknown users, so both failures take the same time
 
 
 def create_token(username: str) -> str:

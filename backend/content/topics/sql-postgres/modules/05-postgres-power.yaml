@@ -73,6 +73,23 @@ sections:
       GROUP BY c.id;
       ```
 
+      ## Changing JSONB, and turning it into rows
+
+      ```sql-run
+      -- || adds or replaces keys, - removes one, jsonb_set changes a nested one
+      UPDATE events SET payload = payload || '{"vip": true}' WHERE id = 2 RETURNING payload;
+      UPDATE events SET payload = payload - 'device' WHERE id = 3 RETURNING payload;
+      UPDATE events SET payload = jsonb_set(payload, '{utm,campaign}', '"summer"') WHERE id = 1 RETURNING payload;
+
+      -- one row per element of a JSON array
+      SELECT e.id, t.tag FROM events e, jsonb_array_elements_text(e.payload->'tags') AS t(tag);
+
+      -- JSON_TABLE (PostgreSQL 17+): JSON fields as typed columns
+      SELECT e.id, j.* FROM events e,
+        JSON_TABLE(e.payload, '$' COLUMNS (query text PATH '$.query', results int PATH '$.results')) AS j
+      WHERE e.type = 'search';
+      ```
+
       ## Arrays
 
       ```sql-run
@@ -254,6 +271,10 @@ sections:
       SELECT name, loyalty_tier(id) AS tier FROM customers ORDER BY id;
       ```
 
+      A **procedure** (`CREATE PROCEDURE …`, run with `CALL close_old_orders('2025-07-01')`) can't be used in a SELECT, but
+      called on its own it may `COMMIT` along the way, which suits long batch jobs. A function always runs inside the caller's
+      transaction.
+
       ## Triggers: run code when rows change
 
       ```sql-run
@@ -285,6 +306,11 @@ sections:
       ALTER TABLE order_items ADD COLUMN line_total numeric GENERATED ALWAYS AS (quantity * unit_price) STORED;
       SELECT order_id, product_id, quantity, unit_price, line_total FROM order_items ORDER BY line_total DESC LIMIT 3;
       ```
+
+      There are two kinds. **STORED** is computed on every write and takes disk space; **VIRTUAL** is computed when you read it
+      and takes none. Since PostgreSQL 18 a generated column is **virtual unless you write `STORED`** (before 18, `STORED` was
+      the only kind). Adding a virtual column to a big table is instant, while adding a stored one rewrites the table. Choose
+      `STORED` when you want to index the column: a virtual one can't be indexed.
 
       ```warning
       Logic in the database is enforced for **every** client, but it's also invisible to people reading only the app
@@ -413,6 +439,9 @@ sections:
       SELECT grantee, table_name, privilege_type
       FROM information_schema.role_table_grants
       WHERE grantee = 'support_tool' ORDER BY table_name, privilege_type;
+      -- the UPDATE (status) grant isn't in that list: column-level grants are listed separately
+      SELECT table_name, column_name, privilege_type FROM information_schema.role_column_grants
+      WHERE grantee = 'support_tool' AND privilege_type = 'UPDATE';
       ```
 
       ```sql-run
@@ -421,6 +450,14 @@ sections:
       GRANT SELECT ON customers, orders TO support_tool;
       SET ROLE support_tool;
       SELECT * FROM wallets;           -- ERROR: permission denied for table wallets
+      ```
+
+      ```warning
+      `GRANT … ON ALL TABLES` covers only the tables that exist **now**; next month's table gives "permission denied". Cover
+      future ones too, as the role that creates the tables:
+      `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO analyst;`. In a schema other than `public` the role
+      also needs `GRANT USAGE ON SCHEMA reporting TO analyst`. To read everything, there is a built-in role:
+      `GRANT pg_read_all_data TO analyst`.
       ```
 
       ```tip
@@ -452,6 +489,14 @@ sections:
       SET ROLE web_app;
       SELECT * FROM invoices;         -- no WHERE, still only acme's rows
       RESET ROLE;
+      ```
+
+      ```warning
+      Two ways this protection leaks:
+      - **Views** read tables as the view's **owner**, so the policy may not apply to the person asking. Create them with
+        `CREATE VIEW v WITH (security_invoker = true) AS …` (PostgreSQL 15+).
+      - **Connection pools** reuse sessions: a plain `SET app.tenant` stays for the next request, perhaps another company's.
+        Use `SET LOCAL app.tenant = 'acme'` inside the request's transaction; it ends with the transaction.
       ```
 
       ```sql-challenge
@@ -562,6 +607,15 @@ sections:
       FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY xact_age DESC;
       ```
 
+      VACUUM makes the space of dead rows **reusable**; it normally doesn't give it back to the disk. To really shrink a
+      bloated table you must rewrite it, which needs free disk space for a second copy. `VACUUM FULL` does so but locks out all
+      reads and writes. PostgreSQL 19 replaces it with `REPACK` (the old command still works), and
+      `REPACK (CONCURRENTLY) orders` keeps a table with a primary key usable almost the whole time. On older versions, use the
+      `pg_repack` extension.
+
+      Set limits per role so one bad session can't hurt everyone: `ALTER ROLE web_app SET statement_timeout = '5s';`, and in the
+      same way `idle_in_transaction_session_timeout` and, since PostgreSQL 17, `transaction_timeout`.
+
       ## Backups and recovery 💾
 
       | Method | What you get | Use it for |
@@ -610,10 +664,19 @@ sections:
       ## Indexes concurrently
       CREATE INDEX CONCURRENTLY — no write blocking.
       ## Constraints in two steps
-      ADD CONSTRAINT … NOT VALID, then VALIDATE CONSTRAINT later (no long exclusive lock).
+      ADD CONSTRAINT … NOT VALID, then VALIDATE CONSTRAINT later (no long exclusive lock). Works for foreign keys, CHECK and,
+      since PostgreSQL 18, NOT NULL: ADD CONSTRAINT region_nn NOT NULL region NOT VALID.
       ## Expand → migrate → contract
       Add the new column, backfill in batches, switch the app, then drop the old column in a later release.
       ```
+
+      ## Versions and upgrades
+
+      A new **major** version comes out about once a year (19 in November 2026) and is supported for five years. **Minor**
+      releases (18.6 → 18.7) hold only bug and security fixes: install them promptly; they usually need just a restart. A
+      **major** upgrade (18 → 19) changes the files on disk, so use `pg_upgrade` (short downtime), a dump and restore (small
+      databases), or **logical replication**, which copies row changes to a server on the new version until you switch over.
+      Read the release notes' migration section and rehearse on a copy.
 
       ## Where to go next 🧭
 
@@ -778,7 +841,7 @@ test:
       answer: 0
       explain: "Connections are expensive processes."
     - q: "A migration must add a NOT NULL column `region` to the 200M-row orders table without downtime. Which plan?"
-      options: ["Add it nullable (or with a constant default), backfill in batches, then add NOT NULL via a NOT VALID check + VALIDATE", "ALTER TABLE … ADD COLUMN region text NOT NULL DEFAULT compute_region(id) at noon", "Recreate the table", "Lock the table overnight"]
+      options: ["Add it nullable (or with a constant default), backfill in batches, then add NOT NULL as NOT VALID and VALIDATE it (before PostgreSQL 18: through a CHECK constraint)", "ALTER TABLE … ADD COLUMN region text NOT NULL DEFAULT compute_region(id) at noon", "Recreate the table", "Lock the table overnight"]
       answer: 0
       explain: "Expand → migrate → contract, with short locks and lock_timeout."
     - q: "During the sale, `pg_stat_activity` shows a session 'idle in transaction' for 3 hours. Why worry?"

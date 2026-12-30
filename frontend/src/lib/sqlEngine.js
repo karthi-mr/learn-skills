@@ -7,6 +7,11 @@ const MAX_ROWS = 500
 // Postgres type OIDs we format specially
 const DATE = 1082
 const TIMESTAMP = 1114
+
+// PGlite would read these in the viewer's own time zone; keep PostgreSQL's text (without fractions of a second)
+const timestampText = (v) => v.replace(/\.\d+/g, '')
+const ROWS = { rowMode: 'array', parsers: { [TIMESTAMP]: timestampText, 1115: timestampText } }   // 1115 = timestamp[]
+
 const pad = (n) => String(n).padStart(2, '0')
 
 function formatDate(d, oid) {
@@ -32,7 +37,7 @@ export function formatValue(v, oid) {
 /** Put the database back to a clean copy of the dataset (learner scripts can change anything). */
 export async function resetDb(db, dataset = 'shop') {
   try { await db.exec('ROLLBACK') } catch { /* no open transaction */ }
-  await db.exec('RESET ROLE; RESET ALL;')
+  await db.exec('RESET ROLE; RESET ALL; DISCARD TEMP;')      // temporary tables live outside the schemas dropped below
   const roles = await db.query("SELECT rolname FROM pg_roles WHERE rolname NOT LIKE 'pg\\_%' AND rolname <> current_user")
   let drop = 'DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public; GRANT ALL ON SCHEMA public TO public;'
   for (const { rolname } of roles.rows) {
@@ -105,7 +110,7 @@ export async function runScript(db, sql) {
   for (let n = 0; n < statements.length; n++) {
     const { text, start } = statements[n]
     try {
-      const out = await db.exec(text, { rowMode: 'array' })
+      const out = await db.exec(text, ROWS)
       const r = out[out.length - 1] || { fields: [], rows: [] }
       const columns = r.fields.map((f) => f.name)
       const command = commandOf(text)
@@ -267,7 +272,7 @@ export async function traceScript(db, sql) {
     steps.push(step)
     let r
     try {
-      const out = await db.exec(text, { rowMode: 'array' })
+      const out = await db.exec(text, ROWS)
       r = out[out.length - 1] || { fields: [], rows: [] }
     } catch (e) {
       step.exc = describeError(e, sql, start).message
@@ -292,7 +297,7 @@ export async function traceScript(db, sql) {
         const q = quoteIdent(name)
         const count = Number((await db.query(`SELECT count(*) AS n FROM ${q}`)).rows[0].n)
         let rows
-        try { rows = await db.query(`SELECT * FROM ${q} ORDER BY 1 LIMIT ${TRACE_ROWS}`, [], { rowMode: 'array' }) } catch { rows = await db.query(`SELECT * FROM ${q} LIMIT ${TRACE_ROWS}`, [], { rowMode: 'array' }) }
+        try { rows = await db.query(`SELECT * FROM ${q} ORDER BY 1 LIMIT ${TRACE_ROWS}`, [], ROWS) } catch { rows = await db.query(`SELECT * FROM ${q} LIMIT ${TRACE_ROWS}`, [], ROWS) }
         const id = idFor(name)
         step.heap[id] = { type: `table ${name} · ${count} row${count === 1 ? '' : 's'}`, columns: rows.fields.map((f) => f.name), rows: rowsOf(rows), more: Math.max(0, count - TRACE_ROWS) }
         frame.vars.push([name, { r: id }])

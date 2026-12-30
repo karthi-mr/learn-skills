@@ -6,12 +6,13 @@ color: "#14b8a6"
 description: >
   The most common reason for a slow app is a missing index. You'll see how an index finds things, choose the right
   fields in the right order, read what `explain()` says, let old data vanish by itself, and find slow queries
-  before your users do.
+  before your users do. At the end you'll look inside the server: cache, journal and checkpoints.
 outcomes:
   - "Explain how an index works and what it costs"
   - "Order the fields of a compound index with the ESR rule"
   - "Use multikey, unique, partial and TTL indexes"
   - "Read `explain()`, build covered queries, and find slow ones with the profiler"
+  - "Explain what the cache, the journal and checkpoints do"
 
 sections:
   - slug: how-indexes-work
@@ -157,6 +158,9 @@ sections:
 
       Why is the range last? After a range, the rest of the index is no longer in one sorted piece. If you look for ages 20–30 in a phone book sorted by age and
       then name, the names start again from A for each age.
+
+      It's a rule of thumb. If the range leaves only a handful of documents, putting it before the sort (*ERS*) can be faster, because sorting a few
+      documents costs almost nothing. `explain` tells you.
 
       ## The prefix rule
 
@@ -405,6 +409,19 @@ sections:
       The task normally runs **once a minute** (here in the course, every second), so documents live a little longer. For logins, also check the date in your query. The field must be a real date: with a text or a number, nothing is ever deleted.
       ```
 
+      ## Others you'll meet
+
+      | Index | For |
+      |---|---|
+      | **wildcard**: `{ "specs.$**": 1 }` | fields you don't know in advance, such as technical data |
+      | **hashed**: `{ user_id: "hashed" }` | equality only, no ranges; mostly for sharding (module 9) |
+      | **sparse**: the option `{ sparse: true }` | leaves out documents without the field. A partial index can do this and more |
+
+      A **clustered collection** stores the documents in the order of `_id`, so it needs no separate index for it.
+
+      A **capped collection** has a fixed size. When it's full, the oldest documents go:
+      `db.createCollection("log", { capped: true, size: 100000, max: 1000 })`. For most logs a TTL index is the better choice, because it goes by age.
+
       ```check
       Q: Password-reset links are valid for 15 minutes. Is a TTL index enough to refuse late ones?
       - Yes, it deletes to the second
@@ -623,6 +640,18 @@ sections:
       In a real app use level 1 with a limit: `db.command("profile", 1, slowms=100)` notes everything above 100 ms. Even without the profiler, MongoDB writes
       such queries to its log. Atlas shows them in the *Query Insights*.
 
+      And what's running **right now**, for five seconds or more?
+
+      ```js
+      db.getSiblingDB("admin").aggregate([
+        { $currentOp: {} },
+        { $match: { active: true, secs_running: { $gte: 5 } } },
+        { $project: { opid: 1, ns: 1, secs_running: 1 } }
+      ])
+      ```
+
+      `db.killOp(opid)` stops one of them.
+
       ## Which indexes are useless?
 
       ```mongo-run
@@ -692,6 +721,223 @@ sections:
         options: ["No", "Yes, always", "Only with `_id`", "Only with two lists"]
         answer: 0
         explain: "A multikey index can't give back the original list."
+
+  - slug: inside-the-server
+    title: "Inside the Server"
+    summary: "Where your data is between the insert and the disk, and why memory matters so much."
+    minutes: 16
+    content: |
+      # Inside the Server
+
+      Your indexes are right, and yet the shop gets slow when it grows. Or someone asks in an interview: "The power fails right after an insert. Is the document
+      still there?" For both answers you need to know what the server does with your data.
+
+      The part of MongoDB that stores and reads the data is called the **storage engine**. Yours is **WiredTiger**, the default. Ask for its name, and for the size
+      of its **cache**, the memory where it keeps the data it's working with:
+
+      ```mongo-run
+      const s = db.serverStatus()
+      s.storageEngine.name
+
+      const mb = (bytes) => Math.round(bytes / 1024 / 1024 * 10) / 10
+      mb(s.wiredTiger.cache["maximum bytes configured"])
+      mb(s.wiredTiger.cache["bytes currently in the cache"])
+      ```
+
+      The course's server gets a cache of 256 MB, and hardly any of it is in use yet.
+
+      ## The cache
+
+      MongoDB never works on the disk directly. It loads what it needs into the cache, and reads and changes it there. If the cache gets full, data that wasn't
+      used for a while has to make room. This is called *eviction*.
+
+      By default, the cache is **half of (memory minus 1 GB)**, but at least about 256 MB. A server with 16 GB of memory gets (16 − 1) / 2 = 7.5 GB.
+
+      The documents and index entries in daily use are the **working set**. In a shop, that's perhaps the orders of this month, not those of 2019.
+
+      - **It fits into the cache:** most reads never touch the disk.
+      - **It doesn't fit:** MongoDB keeps throwing things out and loading them again. Every query gets slower, even with a perfect index.
+
+      ```warning
+      A cache that's 80 % full is normal: that's the level MongoDB aims for. Look at `"bytes read into cache"` instead. If it grows quickly all day long, the working set probably doesn't fit. And if MongoDB runs in a container with limited memory, set the cache size yourself with `--wiredTigerCacheSizeGB`.
+      ```
+
+      ## Many writers at once
+
+      WiredTiger doesn't lock the whole collection for a write. Two programs can change two **different documents** at the same moment. Only if both want the **same
+      document** is there a *write conflict*: one wins, and MongoDB quietly repeats the other. Here, eight threads count visits in one single document:
+
+      ```python-run
+      import os
+      from concurrent.futures import ThreadPoolExecutor
+      from pymongo import MongoClient
+
+      client = MongoClient(os.environ["MONGODB_URI"])
+      db = client.shop
+      db.counters.insert_one({"_id": "visits", "n": 0})
+
+      def conflicts():
+          return client.admin.command("serverStatus")["metrics"]["operation"]["writeConflicts"]
+
+      def visit(_):
+          db.counters.update_one({"_id": "visits"}, {"$inc": {"n": 1}})
+
+      before = conflicts()
+      with ThreadPoolExecutor(8) as pool:
+          list(pool.map(visit, range(800)))
+
+      print("visits:", db.counters.find_one()["n"])
+      print("conflicts:", conflicts() - before)
+      ```
+
+      There are always 800 visits: none got lost. The number of conflicts changes from run to run. Each one is work done twice, so a single document that everybody
+      changes all the time becomes a bottleneck.
+
+      ## Readers don't wait
+
+      A read works on a **snapshot**: the data as it was at one moment. While somebody is changing a document, WiredTiger keeps the old version for the readers.
+      To see it, we leave a change unfinished for a moment, with a *transaction*. Module 9 explains them; here you only need to know that nothing counts before
+      `commit_transaction()`:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      client = MongoClient(os.environ["MONGODB_URI"])
+      items = client.shop.items
+      items.insert_one({"_id": "pen", "price": 10})
+
+      with client.start_session() as session:
+          session.start_transaction()
+          items.update_one({"_id": "pen"}, {"$set": {"price": 12}}, session=session)
+          print("before the commit:", items.find_one({"_id": "pen"})["price"])
+          session.commit_transaction()
+
+      print("after the commit:", items.find_one({"_id": "pen"})["price"])
+      ```
+
+      The first read got its answer at once and didn't wait for the writer. A long query takes a fresh snapshot now and then, so its results needn't all come from
+      the same moment. In a transaction they do.
+
+      One more difference: in a transaction, MongoDB **doesn't** repeat a conflict for you. The transaction fails, and your code has to run again. In module 9,
+      `with_transaction` does that.
+
+      ## Journal and checkpoints
+
+      Changes are made in memory, and memory is empty after a power cut. Two things protect them:
+
+      - The **journal** is a file to which the server adds a short note about each change. Adding to the end of a file is quick.
+      - A **checkpoint** writes all changed data into the data files, every **60 seconds**. Afterwards, the older notes aren't needed any more.
+
+      After a crash, MongoDB loads the last checkpoint and then repeats the changes that the journal noted after it.
+
+      The journal itself is written to the disk at least every 100 milliseconds. With the default write concern of a replica set, `"majority"`, the server normally
+      waits for that before it says "done". So the answer to the interview question is: **if the insert was confirmed, the document is still there.** Without this
+      waiting, for example with `w: 1`, the last moments before the crash can be lost. Module 9 compares these settings.
+
+      One insert with `w: "majority"`, and then the power fails. Put the steps in order:
+
+      ```order-lines
+      --- lang text
+      The document is added in the cache
+      The journal is written to the disk
+      Your program hears "done"
+      The power fails before the next checkpoint
+      MongoDB starts and loads the last checkpoint
+      It repeats the changes from the journal
+      ```
+
+      ## Smaller on the disk
+
+      WiredTiger compresses what it writes to the disk:
+
+      | Data | Method |
+      |---|---|
+      | collections | **snappy**: quick, saves a good part |
+      | time series (module 8) | **zstd**: smaller, a little more work for the processor |
+      | indexes | *prefix compression*: a beginning that many entries share is stored once |
+
+      Does it help to use short field names, then? Let's measure. `fsync` makes a checkpoint right now, so that everything is on the disk:
+
+      ```mongo-run
+      use shop
+      const long = [], short = []
+      for (let i = 0; i < 20000; i++) {
+        long.push({ customerFirstName: "Asha" + i % 90, deliveryPostalCode: 600000 + i % 700, numberOfItemsOrdered: i % 9 })
+        short.push({ n: "Asha" + i % 90, p: 600000 + i % 700, i: i % 9 })
+      }
+      const a = db.long.insertMany(long), b = db.short.insertMany(short)
+      db.adminCommand({ fsync: 1 }).ok
+
+      const kb = (c) => ({ documents: Math.round(c.stats().size / 1024), onDisk: Math.round(c.stats().storageSize / 1024) })
+      kb(db.long)
+      kb(db.short)
+      ```
+
+      The documents are twice as big with long names, but on the disk the difference is small. In the cache, documents are **not** compressed, so there the names do
+      count. Still, readable names are nearly always worth it: a better model saves far more.
+
+      ## What this means for you
+
+      - **Keep documents lean.** MongoDB loads whole documents, with every photo and long text in them.
+      - **Avoid reading all over the place.** 10,000 matches spread over a huge collection can mean thousands of trips to the disk.
+      - **Count your indexes.** They share the cache with the documents.
+      - **More memory** helps if the working set doesn't fit. It doesn't replace a missing index.
+
+      Now you: how full is the cache, in percent?
+
+      ```fill-blank
+      cache = client.admin.command("___")["wiredTiger"]["cache"]
+      used = cache["bytes currently in the cache"]
+      size = cache["___"]
+      print(round(100 * used / size), "%")
+      --- answers
+      serverStatus
+      maximum bytes configured
+      --- explain
+      `serverStatus` reports on the whole server. The cache has a fixed maximum size, and all databases share it.
+      ```
+    quiz:
+      - q: "What does a storage engine do?"
+        options: ["It chooses the best index", "It stores and reads the data, in memory and on the disk", "It copies data to other servers", "It checks passwords"]
+        answer: 1
+        explain: "MongoDB's default storage engine is WiredTiger."
+      - q: "A server has 9 GB of memory. How big is the cache by default?"
+        options: ["9 GB", "8 GB", "4 GB", "256 MB"]
+        answer: 2
+        explain: "Half of (9 − 1) GB is 4 GB."
+      - q: "What's the working set?"
+        options: ["The documents and index entries in daily use", "All data on the disk", "The queries that are running", "The servers that are switched on"]
+        answer: 0
+        explain: "Reads are fast while it fits into the cache."
+      - q: "Two programs change two different documents of one collection at the same time. What happens?"
+        options: ["The second one gets an error", "The collection is locked for one of them", "The later change overwrites the other", "Both can go on at once"]
+        answer: 3
+        explain: "A conflict only happens if both change the same document."
+      - q: "Two single updates, outside a transaction, hit the same document at once. Who deals with the conflict?"
+        options: ["Your code, with a loop", "Nobody, one update is lost", "MongoDB, which repeats one of them", "The administrator"]
+        answer: 2
+        explain: "That's why none of the 800 visits got lost."
+      - q: "What does a reader see while an unfinished transaction is changing the document?"
+        options: ["The old version, at once", "The new version, at once", "Nothing until the transaction ends", "Half of the change"]
+        answer: 0
+        explain: "Each read works on a snapshot, so it doesn't wait for the writer."
+      - q: "What happens at a checkpoint?"
+        options: ["Old documents are deleted", "The indexes are built again", "A backup goes to another server", "Changed data is written into the data files"]
+        answer: 3
+        explain: "MongoDB does this every 60 seconds."
+      - q: "The server crashes 40 seconds after the last checkpoint. How do the newer changes come back?"
+        options: ["From the cache", "From the journal", "From the profiler", "They don't"]
+        answer: 1
+        explain: "MongoDB loads the checkpoint and repeats what the journal noted after it."
+      - q: "Why do long field names cost little space on the disk?"
+        options: ["They're stored in the index only", "They're cut after eight letters", "The files are compressed", "They're kept in the journal"]
+        answer: 2
+        explain: "Names that repeat in every document compress very well."
+      - q: "All queries have good indexes, but the working set is much bigger than the cache. What do you notice?"
+        options: ["Nothing, indexes solve that", "Queries get slower, because data is loaded from the disk again and again", "Writes are refused", "Documents disappear"]
+        answer: 1
+        explain: "Smaller documents, fewer indexes or more memory help."
 
 project:
   title: "Slow Shop Rescue"

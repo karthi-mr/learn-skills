@@ -1,16 +1,18 @@
 slug: design-and-writes
 title: "Designing Tables & Changing Data"
-subtitle: CREATE TABLE with identity columns, types and constraints, ALTER TABLE, normalization and relationships, INSERT/UPDATE/DELETE with RETURNING, upserts, transactions, isolation levels and locking
+subtitle: CREATE TABLE with identity columns, types and constraints, ALTER TABLE, normalization and relationships, INSERT/UPDATE/DELETE with RETURNING, upserts, importing CSV files with COPY and MERGE, transactions, isolation levels and locking
 icon: wand
 color: "#10b981"
 description: >
   Queries read data; applications also have to store it safely. Design tables whose constraints make bad data
-  impossible, model one-to-many and many-to-many relationships, write changes that can't half-happen, and understand
-  what transactions, isolation levels and locks really guarantee when two customers click "Buy" at the same moment.
+  impossible, model one-to-many and many-to-many relationships, write changes that can't half-happen, import files from
+  other people, and understand what transactions, isolation levels and locks really guarantee when two customers click
+  "Buy" at the same moment.
 outcomes:
   - Create and evolve tables with identity keys, sensible types and NOT NULL, UNIQUE, CHECK and foreign-key constraints
   - Normalize a messy table and model one-to-many and many-to-many relationships
   - Write INSERT, UPDATE, DELETE and upserts safely, using RETURNING
+  - Import CSV files with COPY, check them in a staging table and apply them with MERGE
   - Use transactions, savepoints, isolation levels and row locks to keep data correct under concurrency
 
 sections:
@@ -52,6 +54,11 @@ sections:
       | `CHECK (…)` | condition must not be false | `price >= 0`, `status IN (…)` |
       | `REFERENCES t(id)` | value exists in the other table | relationships |
 
+      For a fixed list of values, `CHECK (status IN (…))` is the easiest to change later.
+      `CREATE TYPE order_status AS ENUM ('pending', 'paid', 'shipped')` also rejects anything else, is compact and sorts in
+      the order you listed. Adding a value is easy (`ALTER TYPE … ADD VALUE`); removing one isn't. If users edit the list or it
+      has data of its own, make it a table with a foreign key.
+
       ## Watch the constraints reject bad data
 
       ```sql-run
@@ -68,6 +75,10 @@ sections:
 
       Try changing the last statement to a duplicate SKU, or to `INSERT … (sku) VALUES (NULL)` — each fails with a clear
       error message naming the constraint.
+
+      `UNIQUE` lets **several NULLs** in, because NULL never equals NULL. Add `NOT NULL`, or write
+      `UNIQUE NULLS NOT DISTINCT (email)` (PostgreSQL 15+) to allow only one. Another difference from `PRIMARY KEY`: a table can
+      have many UNIQUE constraints but only one primary key, and a primary key never accepts NULL.
 
       ## Foreign keys and ON DELETE
 
@@ -87,9 +98,23 @@ sections:
 
       | `ON DELETE` | When the parent row is deleted |
       |---|---|
-      | `NO ACTION` / `RESTRICT` (default) | the delete **fails** while children exist |
+      | `NO ACTION` (default) | the delete **fails** while children exist |
+      | `RESTRICT` | the same, but always checked at once; `NO ACTION` can wait until commit if the key is `DEFERRABLE` |
       | `CASCADE` | children are deleted too (posts of a deleted author) |
       | `SET NULL` | children keep living with NULL (an order whose sales rep left) |
+
+      **Two bookings must never overlap?** UNIQUE can't say that; an **exclusion constraint** on a time range can:
+
+      ```sql-run
+      -- @db none
+      -- @expect error
+      CREATE TABLE room_bookings (id int PRIMARY KEY, during tstzrange NOT NULL, EXCLUDE USING gist (during WITH &&));
+      INSERT INTO room_bookings VALUES (1, '[2025-07-01 10:00, 2025-07-01 12:00)');
+      INSERT INTO room_bookings VALUES (2, '[2025-07-01 11:00, 2025-07-01 13:00)');   -- overlaps → rejected
+      ```
+
+      For many rooms, PostgreSQL 18 added `PRIMARY KEY (room_id, during WITHOUT OVERLAPS)`. It needs the `btree_gist`
+      extension, which this in-browser database doesn't have.
 
       ## Evolving a table: ALTER TABLE
 
@@ -105,6 +130,20 @@ sections:
       Use `GENERATED ALWAYS AS IDENTITY` for new auto-numbered keys (the SQL-standard successor of `serial`). Prefer
       `bigint` for ids of tables that may grow large — running out of 2.1 billion `integer` ids is a real outage story.
       ```
+
+      ## Schemas: folders for tables
+
+      ```sql-run
+      CREATE SCHEMA reporting;
+      CREATE TABLE reporting.daily (day date, orders int);
+      INSERT INTO reporting.daily VALUES ('2025-06-01', 3);
+      SELECT * FROM reporting.daily;             -- schema.table
+      SET search_path = reporting, public;       -- where names without a schema are looked up, in this order
+      SELECT * FROM daily;
+      ```
+
+      Tables go into `public` unless you say otherwise. "Relation does not exist" for a table you can see in your tool often
+      means it lives in a schema that isn't on your `search_path`.
 
       ```sql-challenge
       title: Design a coupons table
@@ -156,7 +195,7 @@ sections:
       - q: "The default foreign key behaviour when deleting a referenced parent row is..."
         options: ["The delete fails", "Cascade", "Set NULL", "Ignore"]
         answer: 0
-        explain: "NO ACTION/RESTRICT."
+        explain: "The default is NO ACTION: an error while children still exist."
       - q: "`UNIQUE (user_id, product_id)` guarantees..."
         options: ["No two rows have the same pair", "Each column is unique on its own", "The pair is NOT NULL", "Faster joins only"]
         answer: 0
@@ -241,6 +280,10 @@ sections:
       A **natural key** is a real-world identifier (email, ISBN, country code); a **surrogate key** is a meaningless
       number or UUID. Most teams use a surrogate primary key **plus** a UNIQUE constraint on the natural key: emails
       change, ids never need to.
+
+      **Number or UUID?** A `bigint` identity is smallest and fastest. A UUID can be created anywhere and doesn't reveal how many
+      rows you have. Prefer `uuidv7()` (PostgreSQL 18+): it starts with the time, so new keys land next to each other in the
+      index, while random ones (`gen_random_uuid()`) are scattered all over it.
 
       ## When to denormalize
 
@@ -382,6 +425,14 @@ sections:
       RETURNING o.id, c.name, o.status;
       ```
 
+      Since PostgreSQL 18, `RETURNING` can show the values **before and after** the change:
+
+      ```sql-run
+      UPDATE products SET price = round(price * 1.10, 2)
+      WHERE category_id = 8
+      RETURNING name, old.price AS was, new.price AS now;
+      ```
+
       ## DELETE and TRUNCATE
 
       ```sql-run
@@ -389,7 +440,17 @@ sections:
       SELECT count(*) AS reviews_left FROM reviews;
       ```
 
-      `TRUNCATE table` empties a whole table instantly (no per-row work) — for staging tables, not for "delete some rows".
+      ```sql-run
+      -- archive and delete in one atomic statement: a CTE can write, too
+      CREATE TABLE reviews_archive (LIKE reviews);
+      WITH gone AS (DELETE FROM reviews WHERE rating <= 2 RETURNING *)
+      INSERT INTO reviews_archive SELECT * FROM gone RETURNING id, rating;
+      ```
+
+      **DELETE** removes the rows you choose, **TRUNCATE** empties a whole table at once (no per-row work, handy for the
+      staging tables of the next lesson), and **DROP TABLE** removes the table itself. In Postgres a `TRUNCATE` can be rolled back like any statement, but
+      it locks the table, doesn't fire `DELETE` triggers, and refuses a table that others reference unless you add `CASCADE`
+      (which empties those too). `RESTART IDENTITY` starts the ids at 1 again.
 
       ## Upsert: INSERT … ON CONFLICT
 
@@ -405,6 +466,14 @@ sections:
       An **upsert** is an insert that — if it would violate the unique key — updates the existing row instead, atomically:
       `INSERT … ON CONFLICT (key) DO UPDATE …`. `EXCLUDED` is the row you tried to insert. `ON CONFLICT DO NOTHING`
       skips duplicates. Use it for counters, "save settings", syncing data from an API.
+      ```
+
+      `DO NOTHING` returns no row for a duplicate. PostgreSQL 19 adds **get or create** in one statement, which returns the
+      existing row or the new one:
+
+      ```sql-run
+      INSERT INTO wallets VALUES (1, 0), (4, 0)          -- wallet 1 exists (50.00), wallet 4 doesn't
+      ON CONFLICT (customer_id) DO SELECT RETURNING *;
       ```
 
       ## Safety habits 🦺
@@ -494,6 +563,369 @@ sections:
         answer: 0
         explain: "ON CONFLICT (cols) needs a matching unique index."
 
+  - slug: importing-data
+    title: "Importing Data: COPY, Staging Tables & MERGE"
+    summary: Load CSV files with \copy and COPY, check messy data in a staging table, skip or blank bad values, then insert, update and delete from one source with MERGE. Export to CSV and JSON.
+    minutes: 28
+    content: |
+      # Importing data 📥
+
+      ```example
+      **The Monday price list.** Every Monday a supplier emails ShopFlow a CSV file with 40,000 prices. Meera's first script sent
+      one INSERT per line. It was slow, and it stopped halfway at a price that said "Rs 19", so half the shop had new prices and
+      half had old ones. Today she loads the file in one command, checks it in a side table, and updates the shop in one step.
+      ```
+
+      A **CSV** file ("comma-separated values") is a table saved as plain text: one row per line, commas between the values,
+      and often a first line with the column names, called the **header**. Spreadsheets can save and open it.
+
+      ## COPY and \copy: whose disk is the file on?
+
+      `COPY` loads a whole file into a table with one command. It comes in two forms, and mixing them up is the classic first error:
+
+      | | `\copy` | `COPY … FROM '/path/file.csv'` |
+      |---|---|---|
+      | What it is | a command of `psql`, the terminal client | an SQL command |
+      | The file is on | **your** computer | the **database server's** disk |
+      | Who may use it | anyone who may insert into the table | superusers and the role `pg_read_server_files` |
+
+      On a real project you usually want `\copy`. Run it in `psql`, all on one line and without a semicolon:
+
+      ```text
+      \copy products (id, name, category_id, price) from 'new-products.csv' with (format csv, header)
+      ```
+
+      From a program, use your driver's COPY support, such as `cursor.copy()` in Python's Psycopg 3.
+
+      ```recognize
+      The database on this page can't see your laptop's files, and there is no `psql` here, so `\copy` doesn't work. But it has a
+      small disk of its own, in your browser's memory. The examples below first **write** a file to that disk and then load it.
+      ```
+
+      ```sql-run
+      -- 1. Make a small CSV file on the browser database's own disk
+      COPY (SELECT * FROM (VALUES (4, 'BassBeat Over-Ear', 25), (12, 'USB-C Hub 7-in-1', 75)) AS f (product_id, name, counted))
+      TO '/tmp/count.csv' WITH (FORMAT csv, HEADER);
+
+      -- 2. Look inside it
+      SELECT pg_read_file('/tmp/count.csv') AS file;
+
+      -- 3. Load it into a table
+      CREATE TABLE stock_count (product_id int, name text, counted int);
+      COPY stock_count FROM '/tmp/count.csv' WITH (FORMAT csv, HEADER MATCH);
+      SELECT * FROM stock_count;
+      ```
+
+      - `COPY` **adds** rows to the table. It doesn't empty the table first.
+      - `HEADER` only skips the first line. Values go in by **position**, not by name. `HEADER MATCH` also checks that the names
+        and their order match the table, so a file with swapped columns is refused.
+      - In a CSV file, nothing between two commas means `NULL`, while `""` means an empty text.
+      - It's all or nothing: one bad line and no rows are kept.
+
+      ## Why COPY is fast
+
+      Each `INSERT` is a separate message to parse and run and, without `BEGIN`, a separate transaction to save to disk. `COPY`
+      sends all rows in one stream. We loaded 100,000 small rows into PostgreSQL 17 on a laptop, with the client next to the server:
+
+      | Method | Time |
+      |---|---|
+      | 100,000 INSERTs, each saved on its own | 14 to 22 seconds |
+      | the same INSERTs inside one `BEGIN … COMMIT` | 2 to 5 seconds |
+      | 100 INSERTs with 1,000 rows each | about 0.4 seconds |
+      | one `\copy` | about 0.1 seconds |
+
+      Your times will differ, but the order is usually the same. If you can't use COPY, use INSERTs with many rows each.
+
+      ## Staging tables: load, check, then move
+
+      Files from other people are messy. If you load them straight into `products`, you find out too late.
+
+      ```definition
+      A **staging table** is a side table where you load a file exactly as it came, so you can check it with SQL before anything
+      reaches the real tables. It's often a **temporary table**: `CREATE TEMP TABLE` makes a table that only your connection
+      sees and that disappears when you disconnect. With `ON COMMIT DROP` it disappears when the transaction ends.
+      ```
+
+      Make every staging column `text`. Then nothing is refused at the door, and you can ask what's wrong:
+
+      ```sql-run
+      BEGIN;
+      CREATE TEMP TABLE staging (id text, name text, price text) ON COMMIT DROP;
+      INSERT INTO staging VALUES                          -- on a real project: \copy staging from …
+        ('4',  'BassBeat Over-Ear', '92.00'),
+        ('12', 'USB-C Hub 7-in-1',  '42.00'),
+        ('12', 'USB-C Hub 7-in-1',  '43.00'),
+        ('13', 'Desk Lamp Arc',     'Rs 19'),
+        ('14', 'Retro Phone',       NULL);
+
+      -- Which prices are missing or aren't numbers?
+      SELECT * FROM staging WHERE pg_input_is_valid(price, 'numeric') IS NOT TRUE;
+
+      -- Which products are listed twice?
+      SELECT id, count(*) AS times FROM staging GROUP BY id HAVING count(*) > 1;
+      COMMIT;
+      ```
+
+      `pg_input_is_valid(text, type)` (PostgreSQL 16+) says whether a text would convert to a type, without raising an error. For
+      `NULL` it returns `NULL`, so `IS NOT TRUE` catches both the bad and the missing prices. When the checks come back empty,
+      move the rows with a cast, such as `price::numeric`. Everything between `BEGIN` and `COMMIT` counts as one unit; the next
+      lesson explains how.
+
+      ## Let COPY deal with bad values
+
+      If a few bad lines don't matter, COPY can handle them itself:
+
+      ```sql-run
+      COPY (SELECT * FROM (VALUES ('4', '25'), ('12', 'many'), ('15', '9')) AS f (product_id, counted))
+      TO '/tmp/dirty.csv' WITH (FORMAT csv, HEADER);
+
+      -- leave out lines with a bad value, but give up if there are more than 10
+      CREATE TABLE skipped (product_id int, counted int);
+      COPY skipped FROM '/tmp/dirty.csv' WITH (FORMAT csv, HEADER, ON_ERROR ignore, REJECT_LIMIT 10);
+      SELECT * FROM skipped;
+
+      -- keep the line and put NULL where the bad value was
+      CREATE TABLE blanked (product_id int, counted int);
+      COPY blanked FROM '/tmp/dirty.csv' WITH (FORMAT csv, HEADER, ON_ERROR set_null);
+      SELECT * FROM blanked;
+      ```
+
+      | Option | Bad value, such as `many` in an `int` column | Since |
+      |---|---|---|
+      | `ON_ERROR stop` (the default) | the whole COPY fails | – |
+      | `ON_ERROR ignore` | that line is left out | PostgreSQL 17 |
+      | … with `REJECT_LIMIT 10` | the COPY fails after all if more than 10 values are bad | PostgreSQL 18 |
+      | `ON_ERROR set_null` | the value becomes `NULL` | PostgreSQL 19 |
+
+      ```warning
+      `ON_ERROR` only covers values that don't **convert** to the column's type. A line that breaks a `CHECK`, `NOT NULL` or unique
+      rule, or that has too many columns, still stops the load. And skipped lines are easy to miss: `psql` prints a notice with
+      how many there were, and this page doesn't show notices. For prices and money, use a staging table instead.
+      ```
+
+      ## MERGE: insert, update and delete from one source
+
+      The clean rows are in staging. Some products exist and need a new price, others are new. `MERGE` (PostgreSQL 15+) compares
+      a **source** with a **target** table and does the right thing for each row:
+
+      ```sql-run
+      BEGIN;
+      CREATE TEMP TABLE staging (id int, name text, price numeric, stock int) ON COMMIT DROP;
+      INSERT INTO staging VALUES (4,  'BassBeat Over-Ear', 92.00, 25),
+                                 (12, 'USB-C Hub 7-in-1',  42.00, 75),
+                                 (15, 'Travel Adapter',    19.00, 9);
+
+      MERGE INTO products AS p                  -- the target: the table to change
+      USING staging AS s ON p.id = s.id         -- the source, and how rows are matched
+      WHEN MATCHED THEN
+        UPDATE SET price = s.price, stock = s.stock
+      WHEN NOT MATCHED THEN
+        INSERT (id, name, category_id, price, stock) VALUES (s.id, s.name, 1, s.price, s.stock)
+      RETURNING merge_action() AS action, p.id, p.name, old.price AS was, new.price AS now;
+      COMMIT;
+      ```
+
+      Two rows say `UPDATE` and one says `INSERT`: the Travel Adapter, whose old price is `NULL` because it didn't exist.
+      `RETURNING` and `merge_action()` work in MERGE since PostgreSQL 17, `old` and `new` since 18.
+
+      Each `WHEN` can have an extra condition. For every row, the **first** `WHEN` that fits runs, and only that one:
+
+      ```sql-run
+      -- set wallet balances from a list, and remove wallets that are now empty
+      MERGE INTO wallets AS w
+      USING (VALUES (1, 60.00), (2, 0.00), (4, 15.00)) AS s (customer_id, balance)
+      ON w.customer_id = s.customer_id
+      WHEN MATCHED AND s.balance = 0 THEN DELETE
+      WHEN MATCHED THEN UPDATE SET balance = s.balance
+      WHEN NOT MATCHED THEN INSERT (customer_id, balance) VALUES (s.customer_id, s.balance)
+      RETURNING merge_action() AS action, w.customer_id, old.balance AS was, new.balance AS now;
+      ```
+
+      **Rows the file no longer mentions.** `WHEN NOT MATCHED BY SOURCE` (PostgreSQL 17+) handles rows that are in the target but
+      missing from the source. Here the list of programming books has only one book left, so the other one is switched off:
+
+      ```sql-run
+      MERGE INTO products AS p
+      USING (VALUES (9, 41.00)) AS s (id, price) ON p.id = s.id
+      WHEN MATCHED THEN UPDATE SET price = s.price
+      WHEN NOT MATCHED BY SOURCE AND p.category_id = 8 THEN UPDATE SET active = false
+      RETURNING merge_action() AS action, p.name, p.price, p.active;
+      ```
+
+      ```warning
+      Without `AND p.category_id = 8`, that statement would switch off **every** product that isn't in the list, laptops
+      included. The same happens when a file arrives half empty. Count the staging rows before you use `NOT MATCHED BY SOURCE`.
+      ```
+
+      ## MERGE or ON CONFLICT?
+
+      | | `INSERT … ON CONFLICT` | `MERGE` |
+      |---|---|---|
+      | Can do | insert, or update the existing row | insert, update and delete, with conditions |
+      | Needs a unique key | yes | no, any condition can match rows |
+      | Two sessions add the same new key at once | safe: the second one updates | the second one can fail with `duplicate key` |
+      | Good for | apps with many users: counters, settings | one import job working through a file |
+
+      ## Export: COPY … TO
+
+      `COPY` works the other way too, for a table or for any query. JSON output is new in PostgreSQL 19:
+
+      ```sql-run
+      COPY (SELECT id, name, price FROM products WHERE category_id = 8 ORDER BY id) TO '/tmp/books.csv' WITH (FORMAT csv, HEADER);
+      SELECT pg_read_file('/tmp/books.csv') AS csv_file;
+
+      COPY (SELECT id, name, price FROM products WHERE category_id = 8 ORDER BY id) TO '/tmp/books.json' WITH (FORMAT json, FORCE_ARRAY);
+      SELECT pg_read_file('/tmp/books.json') AS json_file;
+      ```
+
+      `FORCE_ARRAY` wraps the rows in one JSON list; without it you get one JSON object per line. In `psql`, save a file on your own
+      computer with `\copy (SELECT …) to 'books.csv' with (format csv, header)`.
+
+      ## Checklist for a big load 🧾
+
+      ```steps
+      ## 1. Stage and check
+      Load into a staging table. Count the rows, then look for bad values and duplicates.
+      ## 2. Move everything in one transaction
+      If anything fails, nothing has changed and you can simply run it again.
+      ## 3. For a brand-new table, add indexes last
+      Building an index once is faster than updating it for every row. On a table in use, think twice: queries slow down while an
+      index is gone, and without a unique index duplicates get in.
+      ## 4. Run ANALYZE
+      `ANALYZE products;` refreshes the statistics PostgreSQL uses to plan queries (Module 5).
+      ```
+
+      ```warning
+      **Three mistakes to avoid**
+
+      - **The same key twice in the source.** MERGE stops with `cannot affect row a second time`. Remove duplicates in staging first.
+      - **Running the load again without emptying the table.** COPY adds the rows a second time, or fails on the primary key.
+      - **Loading your own ids into an identity column.** The counter doesn't notice, so the next normal INSERT may try id 1 and fail
+        with `duplicate key`. Move the counter on (put in your own table's name):
+        `SELECT setval(pg_get_serial_sequence('my_table', 'id'), (SELECT max(id) FROM my_table));`
+      ```
+
+      ```sql-challenge
+      title: Find the bad lines
+      task: |
+        A delivery list is loaded into a staging table where every column is text. Return the **product_id** and **qty** of every
+        line whose `qty` is **missing or isn't a whole number**. The starter shows all lines.
+      hint: pg_input_is_valid(qty, 'int') is true for good lines, false for bad ones and NULL for missing ones.
+      ---
+      BEGIN;
+      CREATE TEMP TABLE staging (product_id text, qty text) ON COMMIT DROP;
+      INSERT INTO staging VALUES ('4', '25'), ('12', '7.5'), ('13', NULL), ('15', '9'), ('8', 'ten');
+      SELECT product_id, qty FROM staging;
+      COMMIT;
+      ---
+      BEGIN;
+      CREATE TEMP TABLE staging (product_id text, qty text) ON COMMIT DROP;
+      INSERT INTO staging VALUES ('4', '25'), ('12', '7.5'), ('13', NULL), ('15', '9'), ('8', 'ten');
+      SELECT product_id, qty FROM staging WHERE pg_input_is_valid(qty, 'int') IS NOT TRUE;
+      COMMIT;
+      ```
+
+      ```sql-challenge
+      title: Book in a delivery
+      task: |
+        A delivery arrives as a CSV file. The starter writes the file, loads it into `staging` and **adds** the delivered `qty` to
+        the stock of products that exist. Product 15 is new and gets left out. Extend the MERGE so that a new product is inserted
+        with its **id**, **name**, **category_id 1**, **price 0**, the delivered quantity as **stock**, and **active false**
+        (nobody has set a price yet). Return the **action**, the **id** and the new **stock**.
+      hint: Add WHEN NOT MATCHED THEN INSERT (id, name, category_id, price, stock, active) VALUES (…) before RETURNING.
+      ---
+      COPY (VALUES (4, 'BassBeat Over-Ear', 25), (12, 'USB-C Hub 7-in-1', 75), (15, 'Travel Adapter', 9))
+      TO '/tmp/delivery.csv' WITH (FORMAT csv);
+      BEGIN;
+      CREATE TEMP TABLE staging (id int, name text, qty int) ON COMMIT DROP;
+      COPY staging FROM '/tmp/delivery.csv' WITH (FORMAT csv);
+
+      MERGE INTO products AS p
+      USING staging AS s ON p.id = s.id
+      WHEN MATCHED THEN UPDATE SET stock = p.stock + s.qty
+      RETURNING merge_action(), p.id, p.stock;
+      COMMIT;
+      ---
+      COPY (VALUES (4, 'BassBeat Over-Ear', 25), (12, 'USB-C Hub 7-in-1', 75), (15, 'Travel Adapter', 9))
+      TO '/tmp/delivery.csv' WITH (FORMAT csv);
+      BEGIN;
+      CREATE TEMP TABLE staging (id int, name text, qty int) ON COMMIT DROP;
+      COPY staging FROM '/tmp/delivery.csv' WITH (FORMAT csv);
+
+      MERGE INTO products AS p
+      USING staging AS s ON p.id = s.id
+      WHEN MATCHED THEN UPDATE SET stock = p.stock + s.qty
+      WHEN NOT MATCHED THEN INSERT (id, name, category_id, price, stock, active) VALUES (s.id, s.name, 1, 0, s.qty, false)
+      RETURNING merge_action(), p.id, p.stock;
+      COMMIT;
+      ```
+
+      ```check
+      Q: You run COPY … FROM '/home/ravi/prices.csv' against a server in the cloud. The file is on your laptop. What happens?
+      - It loads, because psql finds the file
+      - It loads only the header
+      * It fails: the server looks for the file on its own disk (and may not let you read files at all)
+      - It creates an empty table
+      > Use `\copy` in psql: it reads the file on your computer and sends the rows to the server.
+      ```
+
+      ```flashcards
+      \copy :: psql reads a file on your computer and sends it to the server
+      COPY … FROM 'file' :: The server reads a file on its own disk
+      Staging table :: A side table for the raw file, checked before the data moves on
+      ON COMMIT DROP :: The temporary table disappears when the transaction ends
+      ON_ERROR ignore :: Leave out lines whose values don't convert
+      MERGE :: Insert, update or delete in a target table by comparing it with a source
+      merge_action() :: Says whether MERGE did INSERT, UPDATE or DELETE for this row
+      ```
+
+      ```interview
+      **"MERGE or INSERT … ON CONFLICT?"** — "For a request in an app where two users may add the same key, ON CONFLICT: it's
+      guaranteed to insert or update. For an import I load the file into a staging table, check it, and use MERGE, because one
+      statement can insert, update and delete. MERGE can still fail with a duplicate key when others insert at the same time."
+      ```
+    quiz:
+      - q: "A CSV file is on your laptop and the database runs on a cloud server. Which command loads it?"
+        options: ["`COPY … FROM 'file.csv'`", "`\\copy … from 'file.csv'` in psql", "`MERGE … USING 'file.csv'`", "`CREATE TEMP TABLE … FROM 'file.csv'`"]
+        answer: 1
+        explain: "`\\copy` reads the file on your computer; plain COPY looks on the server's disk."
+      - q: "Why is one COPY much faster than 100,000 single INSERTs?"
+        options: ["It skips CHECK constraints", "It keeps the rows in memory only", "It sorts the file first", "It sends all rows in one command instead of handling each one separately"]
+        answer: 3
+        explain: "There is no per-row message to parse and no per-row transaction to save."
+      - q: "A file's columns are in a different order from the table's. What does `HEADER MATCH` do?"
+        options: ["It refuses the file", "It puts the values in the right columns by name", "It loads the file and ignores the names", "It renames the table's columns"]
+        answer: 0
+        explain: "MATCH checks the names and their order; it doesn't rearrange anything."
+      - q: "Why are the columns of a staging table often all `text`?"
+        options: ["Text takes the least space", "MERGE only accepts text", "The raw file loads as it is, and you find bad values with SQL", "Temporary tables can't hold numbers"]
+        answer: 2
+        explain: "Nothing is refused while loading, so you can list every problem before moving the data."
+      - q: "What does `ON COMMIT DROP` do to a temporary table?"
+        options: ["Deletes the real table with the same name", "Removes it when the transaction ends", "Makes it visible to other connections", "Empties it but keeps it"]
+        answer: 1
+        explain: "Without it, a temporary table lives until you disconnect."
+      - q: "With `ON_ERROR ignore`, one line breaks a `CHECK (counted >= 0)` rule. What happens?"
+        options: ["The line is left out", "The value becomes NULL", "The line is loaded anyway", "The whole COPY fails"]
+        answer: 3
+        explain: "ON_ERROR only covers values that don't convert to the column's type."
+      - q: "What does `ON_ERROR set_null` do with the value `many` in an `int` column?"
+        options: ["Keeps the line, with NULL in that column", "Leaves the line out", "Stores 0", "Stops the load"]
+        answer: 0
+        explain: "The rest of the line is kept (PostgreSQL 19 and later)."
+      - q: "In a MERGE, which rows does `WHEN NOT MATCHED BY SOURCE` handle?"
+        options: ["Source rows with no partner in the target", "Rows with the same key twice", "Target rows that the source doesn't contain", "Rows with a NULL price"]
+        answer: 2
+        explain: "Useful for switching off products that a full list no longer mentions, and dangerous if the list is incomplete."
+      - q: "MERGE stops with `cannot affect row a second time`. What is the likely cause?"
+        options: ["The target table has no primary key", "Two source rows match the same target row", "The MERGE was run twice", "Another session locked the table"]
+        answer: 1
+        explain: "Remove the duplicates in staging first."
+      - q: "Many users may create the same settings row at the same moment. Which statement surely inserts or updates it?"
+        options: ["`INSERT … ON CONFLICT DO UPDATE`", "`MERGE`", "`COPY … ON_ERROR ignore`", "A SELECT, followed by an INSERT"]
+        answer: 0
+        explain: "Under the same race, MERGE can fail with a duplicate key error."
+
   - slug: transactions
     title: "Transactions, Isolation & Locking"
     summary: ACID, BEGIN/COMMIT/ROLLBACK and savepoints, what isolation levels prevent (lost updates, non-repeatable reads, phantoms), row locks with SELECT FOR UPDATE, deadlocks and SKIP LOCKED queues.
@@ -561,8 +993,10 @@ sections:
       | write skew | two transactions each check a rule, both write, the rule breaks | Serializable |
 
       Postgres's default is **Read Committed**: every *statement* sees data committed before it started.
-      `BEGIN ISOLATION LEVEL REPEATABLE READ` gives the whole transaction one snapshot; `SERIALIZABLE` additionally
-      aborts transactions that couldn't have run one-after-another (your app retries them).
+      `BEGIN ISOLATION LEVEL REPEATABLE READ` gives the whole transaction one snapshot. If you then update a row that someone
+      else changed after your snapshot, Postgres aborts you instead of losing their update. `SERIALIZABLE` also aborts
+      transactions that couldn't have run one after another. At both levels your app must catch the error
+      (`could not serialize access`, SQLSTATE `40001`) and **retry the whole transaction**.
 
       ```diagram
       sequenceDiagram
@@ -602,6 +1036,9 @@ sections:
       of waiting. A **deadlock** happens when A locks row 1 then wants row 2 while B holds 2 and wants 1 — Postgres
       detects it and aborts one; avoid it by locking rows in a consistent order (e.g. by id).
       ```
+
+      To make sure only one worker runs a job ("nightly import"), take an **advisory lock** on a number you choose:
+      `SELECT pg_try_advisory_xact_lock(42);` is true for the first transaction and false for others, until the first one ends.
 
       ```recognize
       This in-browser database has a single connection, so you can't open two competing sessions here — but every

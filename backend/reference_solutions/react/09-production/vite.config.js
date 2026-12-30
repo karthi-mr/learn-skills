@@ -6,10 +6,11 @@ export default defineConfig({
   build: {
     sourcemap: 'hidden',
     target: 'es2020',
-    rollupOptions: {
+    // Vite 8 and newer. In Vite 7: rollupOptions: { output: { manualChunks: { react: ['react', 'react-dom/client'] } } }
+    rolldownOptions: {
       output: {
-        manualChunks: {
-          react: ['react', 'react-dom', 'react-router-dom'],
+        codeSplitting: {
+          groups: [{ name: 'react', test: /node_modules[\\/](react|react-dom|react-router|scheduler)[\\/]/ }],
         },
       },
     },

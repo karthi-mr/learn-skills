@@ -129,8 +129,17 @@ sections:
       | `ReadWriteOnce` (RWO) | read-write by **one node** at a time (typical block disk) |
       | `ReadOnlyMany` (ROX) | read-only by many nodes |
       | `ReadWriteMany` (RWX) | read-write by many nodes (NFS, EFS, Filestore) |
+      | `ReadWriteOncePod` (RWOP) | read-write by **one Pod** in the whole cluster |
 
       ```yaml
+      apiVersion: v1
+      kind: Service
+      metadata: { name: db }
+      spec:
+        clusterIP: None                  # headless: gives each Pod its own DNS name, e.g. db-0.db
+        selector: { app: db }
+        ports: [{ port: 5432 }]
+      ---
       apiVersion: apps/v1
       kind: StatefulSet
       metadata: { name: db }
@@ -144,11 +153,22 @@ sections:
             containers:
               - name: postgres
                 image: postgres:16
+                env:
+                  - name: POSTGRES_PASSWORD       # the image won't start without one
+                    valueFrom: { secretKeyRef: { name: db-secrets, key: password } }
+                  - name: PGDATA                  # a subfolder, because new disks often contain lost+found
+                    value: /var/lib/postgresql/data/pgdata
                 volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
         volumeClaimTemplates:
           - metadata: { name: data }
             spec: { accessModes: [ReadWriteOnce], storageClassName: standard, resources: { requests: { storage: 20Gi } } }
       ```
+
+      Create the password first: `kubectl create secret generic db-secrets --from-literal=password='s3cr3t'`.
+
+      **What happens when you delete a PVC?** The volume's **reclaim policy** decides. `Delete` (the usual default for cloud
+      disks) deletes the disk and its data; `Retain` keeps it, which is safer for databases. For scratch space, use an
+      **`emptyDir`** volume: containers in the Pod share it, it survives a container restart, and it's deleted with the Pod.
 
       ```example
       **"Should we run Postgres on Kubernetes?"** Many teams keep stateless apps on Kubernetes but use a **managed
@@ -251,6 +271,19 @@ sections:
       `Last State: Terminated, Reason: OOMKilled` so the team knows exactly where to look.
       ```
 
+      **Who is evicted first?** When a node runs low on memory, Kubernetes evicts Pods, starting with those that use more than
+      they requested. Requests and limits give each Pod a **QoS class**:
+
+      | QoS class | When | Risk of eviction |
+      |---|---|---|
+      | `Guaranteed` | every container has CPU and memory limits equal to its requests | lowest |
+      | `Burstable` | some requests or limits are set | medium |
+      | `BestEffort` | nothing is set | highest |
+
+      A **PriorityClass** marks Pods that matter more. Per namespace, a **ResourceQuota** caps the total (say 20 CPUs), and a
+      **LimitRange** sets defaults for containers that forget requests; with a CPU quota, Pods without a CPU request can be
+      rejected. Since Kubernetes 1.35 you can also change a running Pod's CPU and memory without recreating it.
+
       ```check
       Q: The database goes down for 30 seconds. Which probe should fail so Pods stop receiving traffic but aren't restarted?
       * readiness
@@ -328,6 +361,10 @@ sections:
           - type: Resource
             resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
       ```
+
+      **Remove `replicas:` from the Deployment when an HPA manages it.** Otherwise every `kubectl apply` or GitOps sync sets
+      the old number again and fights the autoscaler. An HPA can also go to zero (`minReplicas: 0`), on by default since
+      Kubernetes 1.37, but only with object or external metrics such as queue length. On older clusters, use KEDA.
 
       | Scheduling tool | Use |
       |---|---|
@@ -423,8 +460,9 @@ test:
     ---
     apiVersion: autoscaling/v2
     kind: HorizontalPodAutoscaler
+    metadata: { name: api }
     spec:
-      scaleTargetRef: { kind: Deployment, name: api }
+      scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: api }
       minReplicas: 3
       maxReplicas: 10
       metrics:

@@ -1,18 +1,20 @@
 slug: modules-tooling
 title: "Modules, Declaration Files & Tooling"
-subtitle: ES modules and import type, CommonJS interop, .d.ts files and DefinitelyTyped, global and module augmentation, tsconfig deep dive, build tools and linting, and TypeScript with React and Node
+subtitle: ES modules and import type, CommonJS interop, .d.ts files and DefinitelyTyped, global and module augmentation, tsconfig deep dive, upgrading to TypeScript 6 and 7, build tools and linting, and TypeScript with React and Node
 icon: server
 color: "#0ea5e9"
 description: >
   Real projects are many files, many packages and a build pipeline. Learn how TypeScript handles ES modules
   and CommonJS, how declaration files describe JavaScript you don't control (and how to write your own), how to
   augment globals and third-party modules, which tsconfig options matter for apps vs libraries vs monorepos, how
-  tsc, esbuild, Vite and typescript-eslint fit together, and the everyday patterns for TypeScript in React and Node.
+  to upgrade an older project to TypeScript 6 and 7, how tsc, esbuild, Vite and typescript-eslint fit together, and
+  the everyday patterns for TypeScript in React and Node.
 outcomes:
   - Use ES modules correctly, including import type and verbatimModuleSyntax
   - Write .d.ts files for untyped JavaScript and use @types packages
   - Augment globals (window, process.env) and third-party modules safely
   - Configure tsconfig for apps, libraries and monorepos
+  - Upgrade a project from TypeScript 5 to 6 and 7
   - Wire type-checking, building and linting into a pipeline
   - Apply common TypeScript patterns in React and Node/Express
 
@@ -42,22 +44,30 @@ sections:
       import { type Order, createOrder } from "./orders.js";   // inline type modifier
 
       // CommonJS interop (Node packages that use module.exports)
-      import express from "express";                      // needs esModuleInterop (on by default with NodeNext)
+      import express from "express";                      // works because of esModuleInterop
       ```
 
       | Setting | Effect |
       |---|---|
       | `verbatimModuleSyntax` | imports/exports are emitted exactly as written; type-only ones must say `type` |
       | `isolatedModules` | every file must be transpilable alone (what esbuild/swc/Babel do) |
-      | `esModuleInterop` | allows `import x from "cjs-package"` for `module.exports = …` packages |
+      | `esModuleInterop` | allows `import x from "cjs-package"` for `module.exports = …` packages; on by default with `NodeNext`, always on since TypeScript 6 |
       | `"type": "module"` in package.json | `.js` files are ESM in Node; use `.cjs` for CommonJS |
 
+      You can also import JSON, and load a module only when you need it:
+
+      ```ts
+      import pkg from "./package.json" with { type: "json" };   // NodeNext needs `with`, and `resolveJsonModule: true`
+      const { drawChart } = await import("./chart.js");          // loads when this line runs, and is fully typed
+      ```
+
       ```example
-      **Why Vite needs `import type`.** Vite/esbuild transpile each file independently and can't know whether
+      **Why Vite needs `import type`.** Vite transpiles each file independently and can't know whether
       `import { User } from "./models"` is a type or a value. With `isolatedModules`/`verbatimModuleSyntax`, the
       compiler forces you to write `import type`, so the bundler can drop it safely instead of emitting a broken import.
       Node's ESM also requires explicit file extensions (`./models.js`, even when the source is `models.ts`) under
-      `moduleResolution: NodeNext`.
+      `moduleResolution: NodeNext`. If you turn on `rewriteRelativeImportExtensions` (TS 5.7+), you can write
+      `./models.ts` instead and `tsc` rewrites it to `.js`.
       ```
 
       ```check
@@ -86,7 +96,7 @@ sections:
         options: ["JSX", "Default-importing CommonJS modules", "Decorators", "Enums"]
         answer: 1
         explain: "Interop."
-      - q: "Under NodeNext ESM, relative imports need..."
+      - q: "Under NodeNext ESM with default settings, relative imports need..."
         options: ["No extension", "The .js extension (even for .ts sources)", ".ts extension", "index files"]
         answer: 1
         explain: "Node resolution rules."
@@ -258,6 +268,10 @@ sections:
       still `undefined` at runtime. Validate env vars at startup (Module 9) and keep the augmentation as the typed result.
       ```
 
+      **What is a `namespace`?** An older TypeScript way to group code under one name, from before ES modules. You'll still
+      meet it in type definitions (`NodeJS.ProcessEnv`, `React.ReactNode`). In your own code, use modules. The old spelling
+      `module Foo { }` is an error since TypeScript 6; `declare module "pkg"` with quotes is fine.
+
       ```check
       Q: Why does `declare global { … }` in a .d.ts often need `export {}` at the top?
       - It's a convention only
@@ -329,9 +343,12 @@ sections:
       | `exactOptionalPropertyTypes` | `x?: string` can't be explicitly set to `undefined` |
       | `noImplicitReturns` / `noFallthroughCasesInSwitch` | catch missed returns and switch fall-through |
       | `noImplicitOverride` | require `override` (Module 5) |
-      | `paths` + `baseUrl` | `@/components/Button` instead of `../../../components/Button` (bundler must agree) |
+      | `paths` | `"@/*": ["./src/*"]` gives `@/components/Button` instead of `../../../components/Button` (bundler must agree) |
       | `declaration`, `declarationMap` | ship `.d.ts` and go-to-definition into sources |
       | `composite` + `references` | incremental builds across monorepo packages |
+      | `noUnusedLocals` / `noUnusedParameters` | unused variables and parameters (many teams leave this to ESLint) |
+      | `noUncheckedSideEffectImports` | a typo in `import "./styles.css"` (on by default since TypeScript 6) |
+      | `isolatedDeclarations` | explicit types on exports, so other tools can create `.d.ts` files quickly |
 
       ```json
       // packages/tsconfig.base.json — shared by every package
@@ -354,6 +371,26 @@ sections:
       ```warning
       `paths` only affects **type-checking**. Your bundler or runtime must resolve the same aliases (Vite
       `resolve.alias`, `tsconfig-paths`, Node subpath imports `#internal/*`), or the code compiles and then fails to load.
+      ```
+
+      **What changed in TypeScript 6 and 7.** Older projects and tutorials rely on settings that newer versions changed.
+      This app uses 5.8, so the middle column is what happens here.
+
+      | Setting | Up to 5.9 | 6 and 7 |
+      |---|---|---|
+      | `strict` left out | off | **on** |
+      | `types` left out | loads every installed `@types/*` | loads none: list them, e.g. `"types": ["node"]` |
+      | `rootDir` left out | worked out from your files | the tsconfig's folder: with sources in `src`, set `"rootDir": "src"` |
+      | `target` / `module` left out | ES5 / CommonJS | the latest yearly standard / `esnext` |
+      | `baseUrl` | allowed | 6: deprecated, 7: removed. Start each path in `paths` with `./` instead |
+      | `target: es5`, `outFile`, `downlevelIteration` | allowed | 6: deprecated, 7: removed |
+      | `moduleResolution: node` / `classic`, `module: amd` / `umd` / `system` | allowed | 6: deprecated, 7: removed |
+      | `esModuleInterop: false`, `alwaysStrict: false` | allowed | 6: deprecated, 7: removed |
+
+      ```tip
+      **Upgrading an old project?** Go to 6 first and fix each deprecation error (`"ignoreDeprecations": "6.0"` hides them
+      for a while), then move to 7. Also, `tsc file.ts` next to a tsconfig is an error since 6: run plain `tsc`, or add
+      `--ignoreConfig`. The next lesson upgrades a small project step by step.
       ```
 
       ```check
@@ -407,6 +444,356 @@ sections:
         answer: 1
         explain: "Consistency."
 
+  - slug: typescript-6-7-upgrade
+    title: "TypeScript 6 and 7: New Defaults & Upgrading"
+    summary: What changes when a project moves from TypeScript 5 to 6 and 7, the errors you'll see, and how to fix them one step at a time.
+    minutes: 24
+    content: |
+      # TypeScript 6 and 7: new defaults & upgrading ⬆️
+
+      ```definition
+      A **default** is the value `tsc` uses when your tsconfig doesn't mention an option. TypeScript 6 changed several
+      defaults and **deprecated** old options: they still work for now, but you get an error telling you to move on.
+      TypeScript 7 keeps the new defaults and **removes** those old options for good.
+      ```
+
+      **Why it matters.** `npm install -D typescript` gives you version 7 today, but many projects and tutorials were
+      written for version 5. The same tsconfig can work in one and fail in the other. The errors look scary, yet most of
+      the fixes are one line long.
+
+      | Version | Released | What it is |
+      |---|---|---|
+      | 5.9 | August 2025 | the last version with the old defaults |
+      | 6.0 | March 2026 | the bridge: new defaults, and old options still work if you ask |
+      | 7.0 | July 2026 | the compiler rewritten in Go: much faster, old options gone |
+
+      This app checks your code with TypeScript 5.8. So the blocks marked **TypeScript 6** or **TypeScript 7** below show
+      real output from those versions, but you can't run them here.
+
+      ## An old project meets TypeScript 6
+
+      Meera's team has a small Node service that adds up food orders. It has two files and an old tsconfig:
+
+      ```ts
+      // src/orders.ts
+      export interface Item { name: string; price: number; qty: number }
+
+      export function total(items) {
+        return items.reduce((sum, item) => sum + item.price * item.qty, 0);
+      }
+
+      export function priceOf(items: Item[], name: string): number {
+        return items.find((item) => item.name === name).price;
+      }
+
+      // src/index.ts
+      import { priceOf, total } from "./orders";
+
+      const order = [{ name: "Dosa", price: 80, qty: 2 }, { name: "Chai", price: 15, qty: 1 }];
+      console.log(`Port ${process.env.PORT || "3000"}: total ₹${total(order)}, one dosa ₹${priceOf(order, "Dosa")}`);
+      ```
+
+      ```json
+      {
+        "compilerOptions": {
+          "target": "es5",
+          "module": "commonjs",
+          "moduleResolution": "node",
+          "outDir": "dist"
+        },
+        "include": ["src"]
+      }
+      ```
+
+      TypeScript 5.8 and 5.9 report no errors. Then Meera installs version 6 and runs `npx tsc`:
+
+      ```text
+      TypeScript 6.0 (messages shortened)
+      tsconfig.json(3,15): error TS5107: Option 'target=ES5' is deprecated and will stop functioning in TypeScript 7.0. …
+      tsconfig.json(5,25): error TS5107: Option 'moduleResolution=node10' is deprecated and will stop functioning in TypeScript 7.0. …
+      tsconfig.json(6,5): error TS5011: The common source directory of 'tsconfig.json' is './src'. The 'rootDir' setting
+        must be explicitly set to this or another path to adjust your output's file layout.
+      ```
+
+      All three are about the tsconfig, not the code. (`node10` is the full name of `node`.) Let's fix them in order.
+
+      ### Fix 1 · Replace the old options
+
+      | Old | Use instead |
+      |---|---|
+      | `target: es5` | a year your Node or browsers support, such as `es2023` |
+      | `moduleResolution: node` | in a Node project: `module: nodenext`. With a bundler such as Vite: `moduleResolution: bundler` |
+      | `baseUrl` with `paths` | delete `baseUrl` and write the full path in `paths`: `"@/*": ["./src/*"]` |
+
+      `module: nodenext` also picks the matching `moduleResolution`, so Meera can delete that line. Her imports stay the same,
+      because her package isn't marked `"type": "module"`. In an ESM package they would need `./orders.js`, as the
+      first lesson of this module shows.
+
+      The table in the previous lesson lists the other removed options.
+
+      ### Fix 2 · Say where your sources are: `rootDir`
+
+      `rootDir` is the folder whose structure gets copied into `outDir`. Up to 5.9, TypeScript worked it out from your files.
+      Since 6 it's the folder that holds the tsconfig. For Meera that moves the output:
+
+      ```text
+      TypeScript 5: src/index.ts → dist/index.js
+      TypeScript 6: src/index.ts → dist/src/index.js     (and error TS5011)
+      ```
+
+      Adding `"rootDir": "./src"` puts the files back where they were.
+
+      ```warning
+      `tsc` still writes its files when it reports TS5011. An old `dist/index.js` from last week may still be there too, so
+      `node dist/index.js` runs **old code** without any warning. After changing `rootDir` or `outDir`, delete `dist` and build again.
+      ```
+
+      ### Fix 3 · List your global types: `types`
+
+      With the tsconfig errors gone, `tsc` gets as far as the code and finds more:
+
+      ```text
+      TypeScript 6.0 (first message shortened)
+      src/index.ts(4,21): error TS2591: Cannot find name 'process'. Do you need to install type definitions for node? …
+      src/orders.ts(3,23): error TS7006: Parameter 'items' implicitly has an 'any' type.
+      src/orders.ts(4,24): error TS7006: Parameter 'sum' implicitly has an 'any' type.
+      src/orders.ts(4,29): error TS7006: Parameter 'item' implicitly has an 'any' type.
+      src/orders.ts(8,10): error TS2532: Object is possibly 'undefined'.
+      ```
+
+      `process` is a **global**: you use it without importing it. Its type comes from the `@types/node` package. Up to 5.9,
+      TypeScript loaded every `@types` package it found. Since 6 the list starts empty, which saves time in projects with
+      hundreds of them. So you name the ones you need:
+
+      ```json
+      "types": ["node"]
+      ```
+
+      Test globals work the same way: with Jest, "Cannot find name 'describe'" means `"types": ["node", "jest"]`. Packages
+      you `import` don't belong in this list, because the import already finds their types.
+
+      ```tip
+      `npx tsc --init` in versions 6 and 7 writes `"types": []`. In a new Node project, install `@types/node` and change that
+      line to `"types": ["node"]`. If you're not sure what an old project needs, `"types": ["*"]` (6 and later) loads
+      everything, as before.
+      ```
+
+      ### Fix 4 · Fix the code that `strict` found
+
+      Meera never wrote `strict`. In version 5 that meant *off*, and since 6 it means *on*. The other four errors come from
+      that. The runner in this app is strict too, so you can see them here:
+
+      ```ts-run
+      interface Item { name: string; price: number; qty: number }
+
+      function total(items) {                                             // ❌ Error: implicitly has an 'any' type
+        return items.reduce((sum, item) => sum + item.price * item.qty, 0);   // ❌ Error: the same for sum and item
+      }
+
+      function priceOf(items: Item[], name: string): number {
+        return items.find((item) => item.name === name).price;            // ❌ Error: Object is possibly 'undefined'
+      }
+
+      const order = [{ name: "Dosa", price: 80, qty: 2 }, { name: "Chai", price: 15, qty: 1 }];
+      console.log(total(order), priceOf(order, "Dosa"));                  // 175 80
+      ```
+
+      The last error is a real bug. Ask for the price of an item that isn't in the order, and the program crashes. Here is
+      the fixed code. One type on `items` clears three errors, because `sum` and `item` are then inferred:
+
+      ```ts-run
+      interface Item { name: string; price: number; qty: number }
+
+      function total(items: Item[]): number {
+        return items.reduce((sum, item) => sum + item.price * item.qty, 0);
+      }
+
+      function priceOf(items: Item[], name: string): number {
+        const item = items.find((i) => i.name === name);
+        if (!item) throw new Error(`No item called ${name}`);
+        return item.price;
+      }
+
+      const order = [{ name: "Dosa", price: 80, qty: 2 }, { name: "Chai", price: 15, qty: 1 }];
+      console.log(total(order), priceOf(order, "Dosa"));                  // 175 80
+      try {
+        priceOf(order, "Vada");
+      } catch (e) {
+        console.log((e as Error).message);                                // No item called Vada
+      }
+      ```
+
+      Too many errors to fix today? Write `"strict": false` for now. It has to be written out, because leaving it out means
+      *on*. Then turn the checks on one at a time, as the migration playbook in Module 11 describes.
+
+      ### The result
+
+      ```json
+      {
+        "compilerOptions": {
+          "target": "es2023",
+          "module": "nodenext",
+          "types": ["node"],
+          "strict": true,
+          "rootDir": "./src",
+          "outDir": "dist"
+        },
+        "include": ["src"]
+      }
+      ```
+
+      With this tsconfig and the fixed code, versions 5.8, 6.0 and 7.1 all report no errors and write the same files. That's the
+      aim: **write the important options out**, and a new default can't surprise you. Take `target`: left out, it means
+      ES2025 in 6.0 and ES2026 in 7.1.
+
+      ## The upgrade path
+
+      ```steps
+      ## 1 · See which version you have
+      Run `npx tsc -v`. A `"^5.8.0"` in package.json never moves to 6 by itself, so you choose when to upgrade.
+      ## 2 · Install version 6
+      `npm install -D typescript@6`, then `npx tsc --noEmit`. Commit first, so you can go back.
+      ## 3 · Fix the tsconfig errors, then the code errors
+      While the tsconfig has errors, `tsc` may not show you the errors in your code yet. Expect a second round.
+      ## 4 · Compare the output
+      Delete `dist`, build, check that the files are where you expect, and run your tests.
+      ## 5 · Install version 7
+      `npm install -D typescript@7`. If 6 reports nothing and you don't use `ignoreDeprecations`, there should be little left to do.
+      ```
+
+      **Need more time in step 3?** This line hides the deprecation errors in version 6:
+
+      ```json
+      "ignoreDeprecations": "6.0"
+      ```
+
+      ```warning
+      `ignoreDeprecations` is a pause button, not a fix:
+
+      - Version 7 reports the removed options anyway: "Option 'target=ES5' has been removed".
+      - It hides deprecations only. TS5011 and "Cannot find name 'process'" stay.
+      - Add it after installing 6. Version 5.9 rejects the value `"6.0"`.
+      ```
+
+      Two pieces of old syntax also need a new word. `module Prices { … }` becomes `namespace Prices { … }`, and
+      `import data from "./data.json" assert { type: "json" }` becomes `with { type: "json" }`.
+
+      ## What version 7 adds
+
+      The language is nearly the same as in 6. The big change is speed: the compiler is now a native program that also works
+      on many files at once. Microsoft's announcement measured a full check of the VS Code project at about 126 seconds
+      with version 6 and about 11 seconds with version 7.
+
+      Some **tools** need more care. Until version 6, a tool could load the compiler with `import ts from "typescript"` and
+      ask it questions. In version 7 that import gives little more than the version number, and 7.1 offers a new, different
+      interface. So a tool written for the old one needs version 6 installed next to 7. The next lesson
+      shows how to do that for typescript-eslint. For Vue, Svelte or Astro files, check your framework's docs before you
+      move to 7 (as of December 2026, some of the support is still a pre-release).
+
+      ```recognize
+      The error number tells you where to look:
+
+      - **TS5101 / TS5107**: deprecated option (6). **TS5102 / TS5108**: removed option (7). Replace it.
+      - **TS5011**: set `rootDir`.
+      - **TS2591** "Cannot find name 'process'": add the package to `types`.
+      - **TS2882** on `import "./styles.css"`: the path has a typo, or nothing declares that kind of file (Vite projects
+        load `"vite/client"` in `types` for this).
+      - **TS5112** after `tsc src/index.ts`: run plain `tsc`, so your tsconfig is used.
+      ```
+
+      ## Your turn
+
+      Rahul's front-end is built with a bundler and tested with Jest, which uses globals like `describe`. In version 5 his
+      tsconfig had `"target": "es5"`, `"moduleResolution": "node"`, `"baseUrl": "."` and `"@/*": ["src/*"]`, and no `types`.
+      Fill in the new one so that it works in versions 6 and 7. Use the year 2023 for the target.
+
+      ```fill-blank
+      --- lang json
+      {
+        "compilerOptions": {
+          "target": "___",
+          "module": "esnext",
+          "moduleResolution": "___",
+          "types": ["___"],
+          "paths": { "@/*": ["___"] },
+          "strict": true,
+          "noEmit": true
+        },
+        "include": ["src"]
+      }
+      --- answers
+      es2023 | ES2023
+      bundler | Bundler
+      jest
+      ./src/*
+      --- explain
+      `es5` and `node` are gone in 7. A bundler finds the files, so `bundler` is the match, not `nodenext`. `describe` is a
+      global, so `jest` must be listed. Without `baseUrl`, the path has to start with `./`. There's no `rootDir`, because
+      `noEmit` means no output folder to arrange.
+      ```
+
+      ```check
+      Q: After upgrading to 6, `tsc` writes `dist/src/index.js` instead of `dist/index.js`. What fixes it?
+      - "ignoreDeprecations": "6.0"
+      - "types": ["node"]
+      * "rootDir": "./src"
+      - "baseUrl": "./src"
+      > Since 6, rootDir is the tsconfig's folder unless you set it, so the src folder is copied into dist.
+      ```
+
+      ```flashcards
+      strict left out :: Off up to 5.9, on since 6
+      types left out :: Every @types package up to 5.9, none since 6
+      rootDir left out :: Worked out from your files up to 5.9, the tsconfig's folder since 6
+      Deprecated (6) :: Still works if you set "ignoreDeprecations": "6.0"
+      Removed (7) :: An error, whatever ignoreDeprecations says
+      baseUrl :: Delete it, and start each path in paths with ./
+      Upgrade order :: 5 → 6, fix everything, then 7
+      Tools that import "typescript" :: May need version 6 installed next to 7
+      ```
+
+    quiz:
+      - q: "A tsconfig doesn't mention `strict`. What happens in TypeScript 6 and 7?"
+        options: ["Strict checks are off, as before", "tsc stops and asks for a value", "Strict checks are on", "Only noImplicitAny is on"]
+        answer: 2
+        explain: "Since 6 the default of `strict` is true; up to 5.9 it was false."
+      - q: "After an upgrade you see \"Cannot find name 'process'\", although @types/node is installed. What do you add?"
+        options: ["`\"types\": [\"node\"]`", "`\"strict\": false`", "`\"rootDir\": \"./src\"`", "`\"module\": \"commonjs\"`"]
+        answer: 0
+        explain: "Since 6, no global type packages are loaded unless `types` lists them."
+      - q: "Why go to version 6 before version 7?"
+        options: ["npm can't install version 7 directly over version 5", "6 is faster than 7 on small projects", "7 only accepts a tsconfig that was written by version 6", "In 6 the old options can still work while you fix them"]
+        answer: 3
+        explain: "6 is the bridge: it warns about everything that 7 removes, and `ignoreDeprecations` buys time."
+      - q: "What does `\"ignoreDeprecations\": \"6.0\"` do in TypeScript 7?"
+        options: ["It brings the removed options back for one more version", "Nothing useful: removed options are still errors", "It switches the compiler to version 6", "It turns off all type errors"]
+        answer: 1
+        explain: "It only hides the deprecation errors in version 6; in 7 the options no longer exist."
+      - q: "Your config has `\"baseUrl\": \".\"` and `\"@/*\": [\"src/*\"]`. What is the fix for version 7?"
+        options: ["Delete `paths` and keep `baseUrl`", "Rename `baseUrl` to `rootDir`", "Delete `baseUrl` and write `\"@/*\": [\"./src/*\"]`", "Set `baseUrl` to an empty string"]
+        answer: 2
+        explain: "`baseUrl` was removed, and without it the entries in `paths` must start with `./`."
+      - q: "`tsc` reports TS5011 about `rootDir`. What happens to the output?"
+        options: ["Files are still written, but into `dist/src`", "Nothing is written until you fix the error", "Files are written next to the sources", "The `dist` folder is deleted"]
+        answer: 0
+        explain: "tsc still emits, one folder deeper, so an old `dist/index.js` can stay behind and be run by mistake."
+      - q: "Which `moduleResolution` replaces `node` in a project built with a bundler such as Vite?"
+        options: ["`classic`", "`node10`", "`amd`", "`bundler`"]
+        answer: 3
+        explain: "`bundler` matches how bundlers find files; for plain Node you use `module: nodenext`."
+      - q: "What is the biggest difference between TypeScript 6 and 7?"
+        options: ["7 also checks types while your program runs", "7 is a much faster compiler, rewritten in Go", "7 has a new type syntax that replaces interfaces", "7 no longer reads tsconfig.json"]
+        answer: 1
+        explain: "The language is nearly the same; the compiler became a native program that works in parallel."
+      - q: "Why might a project keep version 6 installed next to version 7?"
+        options: ["7 can only check types and can't write JavaScript files", "Node needs version 6 to start", "Some tools still need the old compiler interface", "Each npm script needs its own version"]
+        answer: 2
+        explain: "`import ts from \"typescript\"` gives almost nothing in 7, so tools such as typescript-eslint still use 6."
+      - q: "You move an old project to 6 and strict mode finds 400 errors. What is a sensible first step?"
+        options: ["Write `\"strict\": false`, then turn checks on one by one", "Remove the `strict` line, so that all strict checks are off", "Add `\"ignoreDeprecations\": \"6.0\"`", "Set `\"types\": []`"]
+        answer: 0
+        explain: "Leaving `strict` out means on since 6, so you have to write `false` and then tighten step by step."
+
   - slug: build-lint
     title: "Build Pipelines & Linting"
     summary: Type-check vs transpile vs bundle, typescript-eslint and its most valuable rules, CI scripts, and publishing a typed library.
@@ -416,7 +803,7 @@ sections:
 
       ```definition
       A modern pipeline separates three jobs: **type-check** (`tsc --noEmit`), **transpile/bundle** (esbuild, swc,
-      Vite, tsup, Rollup), and **lint** (**typescript-eslint**, which can use type information to catch bugs tsc
+      Vite, tsdown, Rollup), and **lint** (**typescript-eslint**, which can use type information to catch bugs tsc
       allows — floating promises, unsafe `any` usage, misused promises).
       ```
 
@@ -442,9 +829,32 @@ sections:
       | `consistent-type-imports` | enforces `import type` |
       | `strict-boolean-expressions` | ambiguous truthiness checks |
 
+      Several of these, including `no-floating-promises`, only work when the linter can see your types:
+
+      ```js
+      // eslint.config.mjs   (npm i -D eslint @eslint/js typescript-eslint)
+      import js from "@eslint/js";
+      import { defineConfig } from "eslint/config";
+      import tseslint from "typescript-eslint";
+
+      export default defineConfig({
+        files: ["**/*.{ts,tsx}"],
+        extends: [js.configs.recommended, tseslint.configs.recommendedTypeChecked],
+        languageOptions: { parserOptions: { projectService: true } },   // gives the rules type information
+      });
+      ```
+
+      ```warning
+      **Linting with TypeScript 7** (as of December 2026): typescript-eslint still needs version 6 or older installed as
+      `typescript`; its support for 7.1 is experimental. To type-check with 7 as well, install both:
+      `npm i -D typescript@npm:@typescript/typescript6 @typescript/native@npm:typescript@7`. Then `tsc` is version 7 and
+      `tsc6` is version 6.
+      ```
+
       ```example
-      **Publishing a library with tsup.** Many popular packages build with **tsup** (esbuild under the hood) to emit
-      ESM + CJS JavaScript and `.d.ts` files in one step, then point `package.json` `exports` at them:
+      **Publishing a library with tsdown.** **tsdown** (built on the Rolldown bundler) can emit ESM + CJS JavaScript and
+      `.d.ts` files in one step. You'll still see its predecessor **tsup** in many packages, but it's no longer actively
+      maintained. Then point `package.json` `exports` at the files:
       `"exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js", "require": "./dist/index.cjs" } }`.
       Tools like **arethetypeswrong** check that published types resolve correctly for every consumer setup.
       ```
@@ -467,8 +877,8 @@ sections:
         options: ["Nothing tsc can't", "Floating promises and unsafe any usage", "CSS bugs", "Network errors"]
         answer: 1
         explain: "Beyond tsc."
-      - q: "tsup is..."
-        options: ["A linter", "A bundler (esbuild-based) popular for building TS libraries", "A test runner", "A type checker"]
+      - q: "tsdown is..."
+        options: ["A linter", "A bundler (Rolldown-based) for building TS libraries", "A test runner", "A type checker"]
         answer: 1
         explain: "Library builds."
       - q: "package.json exports with a 'types' condition..."
@@ -518,8 +928,9 @@ sections:
       // React
       type ButtonProps = React.ComponentPropsWithoutRef<"button"> & { variant?: "primary" | "ghost"; loading?: boolean };
 
-      export function Button({ variant = "primary", loading = false, children, ...rest }: ButtonProps) {
-        return <button className={`btn btn-${variant}`} disabled={loading || rest.disabled} {...rest}>{children}</button>;
+      export function Button({ variant = "primary", loading = false, className = "", disabled, children, ...rest }: ButtonProps) {
+        // spread first, so the caller's props can't overwrite our className and disabled
+        return <button {...rest} className={`btn btn-${variant} ${className}`} disabled={loading || disabled}>{children}</button>;
       }
 
       function SearchBox({ onSearch }: { onSearch: (q: string) => void }) {
@@ -529,6 +940,26 @@ sections:
         return <form onSubmit={(e) => { e.preventDefault(); onSearch(query); }}><input ref={inputRef} value={query} onChange={onChange} /></form>;
       }
       ```
+
+      **Generic** and **polymorphic** components keep the link between their props:
+
+      ```tsx
+      // Generic: the item type flows into renderItem
+      type ListProps<T> = { items: readonly T[]; renderItem: (item: T) => React.ReactNode };
+      function List<T extends { id: string }>({ items, renderItem }: ListProps<T>) {
+        return <ul>{items.map((item) => <li key={item.id}>{renderItem(item)}</li>)}</ul>;
+      }
+
+      // Polymorphic: `as` picks the element, and the allowed props follow it
+      type BoxProps<E extends React.ElementType> = { as?: E } & Omit<React.ComponentPropsWithoutRef<E>, "as">;
+      function Box<E extends React.ElementType = "div">({ as, ...rest }: BoxProps<E>) {
+        const Tag: React.ElementType = as ?? "div";
+        return <Tag {...rest} />;
+      }
+      const link = <Box as="a" href="/docs">Docs</Box>;     // href is allowed because as="a"
+      ```
+
+      In a `.tsx` file, write a generic arrow function as `<T,>(x: T) => x`, so `<T>` isn't read as a tag.
 
       ```ts
       // Node + Express

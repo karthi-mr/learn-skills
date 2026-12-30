@@ -16,7 +16,7 @@ def json_object():
 
 def bounded_int(name, default, low, high):
     raw = request.args.get(name, str(default))
-    if not raw.isdigit() or not low <= int(raw) <= high:
+    if not raw.isdecimal() or len(raw) > 10 or not low <= int(raw) <= high:
         return None
     return int(raw)
 

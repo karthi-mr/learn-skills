@@ -9,7 +9,8 @@ from .extensions import db
 from .models import User
 
 bp = Blueprint("auth", __name__, url_prefix="/api/auth")
-USERNAME = re.compile(r"^[A-Za-z0-9_]{3,30}$")
+USERNAME = re.compile(r"[A-Za-z0-9_]{3,30}")
+DUMMY_HASH = generate_password_hash("nobody-uses-this")     # checked for unknown users, so timing reveals nothing
 
 
 def json_error(status, message):
@@ -45,7 +46,7 @@ def _credentials():
 @bp.post("/register")
 def register():
     username, password = _credentials()
-    if not isinstance(username, str) or not USERNAME.match(username):
+    if not isinstance(username, str) or not USERNAME.fullmatch(username):
         json_error(400, "Username must be 3-30 letters, digits or underscores")
     if not isinstance(password, str) or len(password) < 8:
         json_error(400, "Password must be at least 8 characters")
@@ -63,7 +64,9 @@ def login():
     user = None
     if isinstance(username, str):
         user = db.session.execute(db.select(User).filter_by(username=username)).scalar_one_or_none()
-    if user is None or not isinstance(password, str) or not check_password_hash(user.password_hash, password):
+    password_ok = check_password_hash(user.password_hash if user else DUMMY_HASH,
+                                      password if isinstance(password, str) else "")
+    if user is None or not password_ok:
         json_error(401, "Invalid username or password")
     session.clear()
     session["user_id"] = user.id

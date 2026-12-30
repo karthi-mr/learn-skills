@@ -26,7 +26,7 @@ sections:
       You'll build the **release** stage of a modern delivery pipeline. When commits land on `main`, a workflow runs
       `release.sh`, which: checks the tree is clean and on `main` → computes the next **SemVer** from **Conventional
       Commits** since the last tag → prepends a **CHANGELOG.md** entry → commits `chore(release): vX.Y.Z` → creates an
-      **annotated tag** → the workflow pushes both (and the tag triggers your **deploy** workflow from Module 9).
+      **annotated tag** → the workflow pushes both (and then starts your **deploy** workflow from Module 9).
       ```
 
       ```diagram
@@ -45,16 +45,28 @@ sections:
       ```steps
       1. Reuse your Module 6 logic: last `vX.Y.Z` tag → bump rules → changelog sections.
       2. Add safety checks (clean tree, on `main`) and a `--dry-run` mode so humans can preview.
-      3. Make it idempotent: the release commit itself (`chore(release): …`) must not trigger another release.
+      3. Make it idempotent: the release commit itself (`chore(release): …`) must not start another release run.
       4. In the workflow, check out with `fetch-depth: 0` — a shallow clone has no tags or history to compute from!
       5. Grant `contents: write` only to the release job, and serialise releases with `concurrency`.
       ```
 
+      ```warning
+      **The silent trap.** A push made with the built-in `GITHUB_TOKEN` does **not** start other workflows; GitHub does this to
+      prevent endless loops. So the tag pushed by `release.yml` will *not* wake up `deploy.yml`. Two ways out:
+      1. **Start it yourself.** `workflow_dispatch` is allowed, and your deploy workflow already has that trigger. Give the
+         release job `actions: write` as well, then run `gh workflow run deploy.yml --ref "$TAG"` (`TAG` is the new tag; set
+         `GH_TOKEN: ${{ github.token }}` in the step's `env:`).
+      2. **Push with a GitHub App token** (`actions/create-github-app-token`). Those pushes do start workflows, so the tag
+         starts the deploy, and the `chore(release)` guard is what stops a second release run.
+
+      If `main` only accepts pull requests, the push itself is refused until your rules let the app or workflow bypass them.
+      ```
+
       ```example
-      **This is how real projects ship.** release-please, semantic-release and Changesets implement exactly this loop
-      for projects like Angular, Electron, the Google Cloud client libraries and many design systems. Engineers just
-      write good commit messages; versions, changelogs, tags and GitHub Releases happen automatically and
-      consistently — the release becomes a non-event.
+      **This is how real projects ship.** semantic-release and release-please run this kind of loop for many npm packages
+      and the Google Cloud client libraries. Engineers just write good commit messages; versions, changelogs, tags and
+      GitHub Releases happen automatically and consistently — the release becomes a non-event. Changesets has the same
+      goal, but works from small change files that developers write instead of commit messages.
       ```
 
       ```check
@@ -75,10 +87,10 @@ sections:
         options: ["0 (full)", "1 (shallow)", "10", "100"]
         answer: 1
         explain: "Fast, but no history."
-      - q: "Why should the release commit not trigger another release?"
-        options: ["It's slow", "It would loop forever creating releases", "Git forbids it", "Tags break"]
+      - q: "Why does the release job skip commits that start with `chore(release)`?"
+        options: ["They are slow to check out", "If the push can start workflows, the release would start itself again", "Git forbids two releases in a row", "Their tags would be deleted"]
         answer: 1
-        explain: "Idempotence."
+        explain: "A push with a GitHub App token starts workflows; one with GITHUB_TOKEN doesn't. The guard is safe either way."
       - q: "A `--dry-run` mode..."
         options: ["Deletes tags", "Shows what would happen without changing anything", "Pushes", "Runs tests"]
         answer: 1
@@ -91,16 +103,16 @@ sections:
         options: ["Style", "So the release contains exactly what is committed", "Speed", "Required by tags"]
         answer: 1
         explain: "Reproducibility."
-      - q: "Pushing a vX.Y.Z tag in this design triggers..."
-        options: ["Nothing", "The deploy workflow", "A revert", "Deletion"]
+      - q: "The release job pushes a vX.Y.Z tag with the default GITHUB_TOKEN. The tag..."
+        options: ["Starts the deploy workflow by itself", "Starts no other workflow, so the job must start the deploy itself", "Is rejected by GitHub", "Is deleted after the run"]
         answer: 1
-        explain: "Tag-driven deploys."
+        explain: "GitHub blocks chained runs to avoid loops. `gh workflow run` (workflow_dispatch) is allowed."
       - q: "`concurrency: release` with cancel-in-progress false..."
         options: ["Runs releases in parallel", "Serialises releases without cancelling one midway", "Disables releases", "Cancels old releases"]
         answer: 1
         explain: "One at a time."
       - q: "Tools implementing this loop include..."
-        options: ["ESLint", "release-please / semantic-release / Changesets", "Webpack", "Docker"]
+        options: ["ESLint", "release-please / semantic-release", "Webpack", "Docker"]
         answer: 1
         explain: "Release automation."
       - q: "The input that drives everything is..."
@@ -316,8 +328,8 @@ sections:
 
       ```interview
       **"How do you secure a CI/CD pipeline?"** — "Least-privilege `GITHUB_TOKEN`, actions pinned to commit SHAs
-      (tj-actions showed why), no `pull_request_target` with untrusted checkouts, untrusted input via `env:` to avoid
-      script injection, OIDC instead of stored cloud keys, environment approvals for production, dependency and
+      or a workflow lockfile (tj-actions showed why), no `pull_request_target` with untrusted checkouts, untrusted
+      input via `env:` to avoid script injection, OIDC instead of stored cloud keys, environment approvals for production, dependency and
       secret scanning, and signed artifacts with provenance."
       ```
 
@@ -328,7 +340,7 @@ sections:
       | What's in a commit? | tree, parents, author, committer, message — named by its hash |
       | GitFlow vs trunk-based | release cadence and number of supported versions decide |
       | Blue-green vs canary | instant switch vs gradual traffic with metrics |
-      | DORA metrics | deploy frequency, lead time, change failure rate, time to restore |
+      | DORA metrics | deploy frequency, lead time, change failure rate, failed deployment recovery time, rework rate (older posts list four) |
 
       ```check
       Q: An interviewer asks "reset vs revert?". Which answer is best?
@@ -415,6 +427,10 @@ sections:
       4. Run OpenSSF Scorecard against your repository and fix the top findings.
       5. Measure your own DORA metrics for a month and pick one to improve.
       ```
+
+      **Is your Git newer than this playground's 2.47?** `git switch` and `git restore` are no longer marked experimental (2.51),
+      hooks can be defined in Git config (2.54), and `git history reword` and `git history split` are an experimental, simpler
+      alternative to interactive rebase (2.54).
 
       ```check
       Q: What is a "paved road" in platform engineering?
@@ -510,6 +526,8 @@ project:
       #    starts with "chore(release)" (use startsWith(github.event.head_commit.message, 'chore(release)'))
       #  - steps: actions/checkout with fetch-depth: 0; configure git user.name/user.email;
       #    run ./release.sh; push the commit AND tags (git push --follow-tags, or git push with --tags)
+      #  - optional, not graded: a tag pushed with GITHUB_TOKEN starts no other workflow, so add `actions: write`
+      #    and a last step that runs `gh workflow run deploy.yml --ref <the new tag>` (see the capstone brief)
       name: Release
       on: {}
       jobs: {}

@@ -208,6 +208,13 @@ sections:
       and cache it again for a whole TTL.
       ```
 
+      ```recognize
+      One small race remains even in the right order: reader A misses and loads the **old** row, a writer updates the
+      database and deletes the key, and only then does A store its old value. The TTL limits the damage. If that isn't
+      enough, delete the key a second time a moment later, or read a version number *before* the database and put it in the
+      key, so A's late write lands under the old version.
+      ```
+
       ```check
       Q: A product's price changes. What's the safest cache-aside sequence?
       * Update the database, then delete the cache key
@@ -312,6 +319,10 @@ sections:
       | **negative caching** | cache "not found" too (short TTL), so lookups for missing items don't hit the DB every time |
       | **early refresh** | refresh hot keys in the background before they expire |
 
+      Interviewers use three names: **penetration** (lookups for things that don't exist → negative caching or a Bloom
+      filter), **breakdown** (one hot key expires → lock or early refresh) and **avalanche** (many keys expire together, or
+      Redis itself goes down → jitter, replicas, a fallback).
+
       ```python-run
       import random
       import fakeredis
@@ -340,6 +351,12 @@ sections:
       ```warning
       Locks need a **timeout** (`PX`). If the process holding the lock crashes, the lock frees itself instead of
       blocking every future rebuild. Module 5 covers locks in depth.
+      ```
+
+      ```tip
+      For the very hottest keys, redis-py can keep values **inside your process**, and Redis tells it when they change:
+      `redis.Redis(cache_config=CacheConfig())`, with `CacheConfig` from `redis.cache`. This needs a real server; fakeredis
+      ignores the setting.
       ```
 
       ```check
@@ -423,8 +440,15 @@ sections:
       | `allkeys-lru` | least recently used key | a pure cache |
       | `allkeys-lfu` | least frequently used key | caches with a stable "hot set" |
       | `volatile-lru` / `volatile-lfu` | only keys **with a TTL** | mixed use: cache keys have TTLs, important keys don't |
+      | `allkeys-lrm` / `volatile-lrm` (Redis 8.6+) | least recently **modified** key | when old, unchanged entries can go, even if they're read |
       | `volatile-ttl` | keys closest to expiring | short-lived data |
-      | `allkeys-random` | random keys | rarely the best choice |
+      | `allkeys-random` / `volatile-random` | random keys (all / only those with a TTL) | rarely the best choice |
+
+      ```warning
+      By default `maxmemory` is **0, meaning no limit** (on 64-bit systems), so Redis grows until the machine runs out.
+      Always set it. And if no key has a TTL, the `volatile-*` policies have nothing to evict: writes fail, just as with
+      `noeviction`.
+      ```
 
       ```recognize
       **Pure cache → `allkeys-lru` or `allkeys-lfu`.** **Mixed cache + important data on one server →
@@ -654,7 +678,8 @@ project:
        - A hit works exactly like `get_product`.
        - On a miss, try to take the lock with **`SET lock:product:{pid} 1 NX PX 5000`**.
          - **Got it** → fetch from the database *while holding the lock*, fill the cache as in `get_product`, delete the
-           lock, return the product.
+           lock, return the product. (A plain delete is fine here: the query takes 20 ms and the lock lasts 5 s. Module 5
+           shows the safe way for longer work.)
          - **Someone else holds it** → poll the cache every 50 ms for up to **1 second**; if it fills, return that value
            (a hit, counted as one). If it never fills, fall back to `db.fetch_product(pid)` and return the result
            **without** writing the cache and **without** touching the other process's lock.

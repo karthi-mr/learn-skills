@@ -62,20 +62,46 @@ sections:
       bcrypt.checkpw(b"secret", hashed)    # True
       ```
 
+      ```warning
+      bcrypt accepts **at most 72 bytes**. Older versions silently ignored the rest; since version 5.0 both `hashpw`
+      and `checkpw` raise `ValueError`, so a long passphrase becomes a 500 error. Use Argon2 (no such limit), or
+      check the length yourself: answer **422** when registering, and treat it as a wrong password (401) at login.
+      Count bytes, not characters: `é` is 2 bytes.
+      ```
+
+      ```python
+      def hash_password(password: str) -> str:
+          return bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
+
+      def verify_password(password: str, hashed: str) -> bool:
+          raw = password.encode()
+          return len(raw) <= 72 and bcrypt.checkpw(raw, hashed.encode())
+      ```
+
+      The playground below does the registration check with a reusable `Password` type:
+
       ```playground
       POST /register
       {"username": "ada", "password": "super-secret-123"}
       ---
+      from typing import Annotated
       import bcrypt
       from fastapi import FastAPI
-      from pydantic import BaseModel
+      from pydantic import AfterValidator, BaseModel, Field
 
       app = FastAPI()
       USERS = {}
 
+      def fits_bcrypt(p: str) -> str:
+          if len(p.encode()) > 72:                 # bytes, not characters
+              raise ValueError("password is too long (72 bytes at most)")
+          return p
+
+      Password = Annotated[str, Field(min_length=8), AfterValidator(fits_bcrypt)]
+
       class Register(BaseModel):
           username: str
-          password: str
+          password: Password
 
       @app.post("/register", status_code=201)
       def register(body: Register):
@@ -205,8 +231,8 @@ sections:
       The user is redirected to the authorization server's login page, consents, and the app receives a one-time **code** which it exchanges for tokens. **PKCE** protects the exchange for browser and mobile apps. Use this for "Sign in with …".
       ## Client Credentials — machine to machine
       A backend service authenticates with its own `client_id` + `client_secret` to get a token. No user involved (e.g. a nightly job calling your API).
-      ## Resource Owner Password — first-party apps only
-      The client sends the user's username + password straight to `/token`. Simple — and what FastAPI's tutorial uses — but only appropriate when the client is your own trusted app. It's deprecated in the OAuth 2.1 draft for third-party clients.
+      ## Resource Owner Password — learn it, don't choose it
+      The client sends the user's username + password straight to `/token`. It is simple, and FastAPI's tutorial uses it, so you will meet it. But the current OAuth security rules (RFC 9700) say it **must not be used**, even by trusted apps, and the OAuth 2.1 draft leaves it out: it teaches users to type passwords into apps and doesn't fit two-factor login. A login form for your own app is fine; just don't offer it to other clients as OAuth2.
       ## Refresh Token — staying logged in
       Exchange a long-lived refresh token for a new short-lived access token without asking for the password again.
       ```
@@ -217,6 +243,9 @@ sections:
       ```
 
       ## The password flow in FastAPI
+
+      This is the login of your **own** small app, as in FastAPI's tutorial. It is the quickest way to learn
+      tokens and scopes.
 
       ```python
       from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
@@ -341,10 +370,10 @@ sections:
         options: ["Implicit", "Password", "Authorization Code with PKCE", "Client Credentials"]
         answer: 2
         explain: "Code + PKCE is the modern standard."
-      - q: "When is the Resource Owner Password flow appropriate?"
-        options: ["For any third-party app", "Only for first-party, fully trusted clients", "Never", "For machine-to-machine"]
+      - q: "What do the current OAuth security rules (RFC 9700) say about the Resource Owner Password flow?"
+        options: ["Use it for third-party apps", "It must not be used; prefer Authorization Code + PKCE", "It is required for mobile apps", "Use it for machine-to-machine"]
         answer: 1
-        explain: "Third parties should never see user passwords."
+        explain: "RFC 9700 forbids it and the OAuth 2.1 draft leaves it out."
       - q: "Which fields does OAuth2PasswordRequestForm read?"
         options: ["JSON email and password", "Form fields username, password and optional scope", "Headers only", "Query parameters"]
         answer: 1
@@ -397,7 +426,7 @@ sections:
 
       | Claim | Meaning |
       |---|---|
-      | `sub` | subject — who the token is about (username / user id) |
+      | `sub` | subject — who the token is about (username / user id). Must be a **string**: use `str(user.id)` |
       | `exp` | expiry time (Unix timestamp) — PyJWT rejects expired tokens |
       | `iat` | issued at |
       | `scopes` / `role` | custom claims for permissions |
@@ -409,7 +438,8 @@ sections:
       from datetime import datetime, timedelta, timezone
       import jwt
 
-      SECRET_KEY = "change-me"      # load from env in real apps: openssl rand -hex 32
+      # at least 32 bytes; load it from env in real apps: openssl rand -hex 32
+      SECRET_KEY = "dev-only-key-replace-me-0123456789abcdef"
       ALGORITHM = "HS256"
 
       def create_access_token(sub: str, minutes: int = 30) -> str:
@@ -425,10 +455,14 @@ sections:
       ```python
       from fastapi.security import OAuth2PasswordRequestForm
 
+      DUMMY_HASH = hash_password("anything")      # made once, at startup
+
       @app.post("/token")
       def login(form: Annotated[OAuth2PasswordRequestForm, Depends()]):
           user = USERS.get(form.username)
-          if not user or not verify_password(form.password, user["hashed_password"]):
+          hashed = user["hashed_password"] if user else DUMMY_HASH
+          password_ok = verify_password(form.password, hashed)      # always do the slow check
+          if not user or not password_ok:
               raise HTTPException(
                   status_code=401,
                   detail="Incorrect username or password",
@@ -439,7 +473,8 @@ sections:
 
       ```info
       Use the **same** error for "unknown user" and "wrong password" so attackers can't discover
-      which usernames exist.
+      which usernames exist. Take the **same time** too: if unknown users skip the slow hash check, a fast
+      answer gives them away. That's what `DUMMY_HASH` is for.
       ```
 
       ## Verifying tokens
@@ -667,6 +702,25 @@ sections:
       Run `GET /demo-token`, copy the token into the `Authorization: Bearer ...` line, then call
       `GET /users/me` again → 200 `{"username": "ada"}`.
       ```
+
+      ## Other ways to send credentials
+
+      | Class | Reads | Use it when |
+      |---|---|---|
+      | `OAuth2PasswordBearer` | `Authorization: Bearer …` | your API has the login endpoint |
+      | `HTTPBearer` | `Authorization: Bearer …` | another service issues the token |
+      | `APIKeyHeader(name="X-API-Key")` | a header you name | other services call your API |
+
+      ```python
+      key_header = APIKeyHeader(name="X-API-Key")
+
+      def require_api_key(key: Annotated[str, Depends(key_header)]):
+          if not secrets.compare_digest(key.encode(), settings.api_key.encode()):
+              raise HTTPException(401, "Invalid API key")
+      ```
+
+      Unlike a plain `Header()`, these add an **Authorize** button to `/docs`. A missing credential gives **401**
+      (before FastAPI 0.122 some gave 403).
 
       ## Security checklist ✅
 
@@ -1072,13 +1126,33 @@ sections:
 
       ## 6. Limit resource consumption
 
-      Cap `limit` query params, set request-size limits at the proxy (`client_max_body_size`),
-      put timeouts on outbound calls, and **rate limit** logins and expensive endpoints
-      (module 8 shows how).
+      Cap `limit` query params, set request-size limits at the proxy (`client_max_body_size`) and in the app
+      (`FastAPI(max_body_size=1024 * 1024)` answers **413** to anything larger; needs 0.164+, and a router or
+      route can set its own), put timeouts on outbound calls, and **rate limit** logins and expensive
+      endpoints (module 8 shows how).
 
       ## 7. Keep dependencies patched
 
       Run `pip-audit` (or GitHub Dependabot) in CI and pin versions with a lock file.
+
+      ## 8. Check who sent a webhook
+
+      A webhook URL is public, so anyone can post to it. The sender signs the **raw body** with a shared secret.
+      Check that first:
+
+      ```python
+      @app.post("/webhooks/payments", status_code=204)
+      async def payment_webhook(request: Request):
+          body = await request.body()                       # the exact bytes, before JSON parsing
+          expected = hmac.new(WEBHOOK_SECRET, body, hashlib.sha256).hexdigest()
+          received = request.headers.get("X-Signature", "")
+          if not hmac.compare_digest(expected.encode(), received.encode()):
+              raise HTTPException(401, "Invalid signature")
+          event = json.loads(body)                          # now it can be trusted
+      ```
+
+      Header name and format differ per provider. Do slow work in a queue, and store the event id: providers may
+      send the same event more than once.
 
       ```check
       Q: An endpoint accepts `data: dict` and does setattr(user, k, v) for every key. Which OWASP risk is this?
@@ -1182,7 +1256,7 @@ project:
     schemas.py: |
       """Pydantic request / response models."""
 
-      # TODO: RegisterIn — username (3–30 characters), email (EmailStr), password (at least 8 characters)
+      # TODO: RegisterIn — username (3–30 characters), email (EmailStr), password (at least 8 characters; with bcrypt, at most 72 bytes)
       # TODO: UserOut — id, username, email, role (never the password or its hash)
       # TODO: PostIn — title (1–200 characters), content (default "")
       # TODO: PostUpdate — title and content, both optional
@@ -1237,7 +1311,8 @@ project:
     | POST | `/auth/token` | **OAuth2 form** (`username`, `password`) → `{"access_token": "...", "token_type": "bearer"}`; bad credentials → **401** |
     | GET | `/users/me` | current user `{id, username, email, role}`; missing/invalid token → **401** |
 
-    - Hash passwords with **bcrypt** or **Argon2** (`pwdlib`).
+    - Hash passwords with **bcrypt** or **Argon2** (`pwdlib`). bcrypt refuses more than 72 **bytes**: answer **422** when
+      registering and **401** at login, never a 500.
     - Sign JWTs with **PyJWT** (`jwt.encode`) including `sub` and `exp`.
     - Use **`OAuth2PasswordBearer(tokenUrl="auth/token")`** and a `get_current_user` dependency.
 

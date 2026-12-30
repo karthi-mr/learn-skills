@@ -49,6 +49,12 @@ sections:
           print(t, allow("asha", 3, 60, t))
       ```
 
+      ```tip
+      Redis 8.8+ has this built in: `INCREX rl:asha UBOUND 100 EX 60 ENX` counts, refuses to go past 100 and sets the TTL
+      only once, so the window starts at the first request. The second number in the reply is 0 when the request is over
+      the limit.
+      ```
+
       | Pros | Cons |
       |---|---|
       | one key per user per window, O(1), tiny memory | **boundary burst**: 3 requests at second 59 and 3 at second 60 = 6 in two seconds |
@@ -135,32 +141,44 @@ sections:
 
       ```definition
       **Sliding log:** keep a sorted set of request timestamps per user. On each request, remove entries older than
-      `now - window`, count what's left, and add the new request only if the count is under the limit. The limit holds
-      for **any** `window`-second span — no boundary burst.
+      `now - window`, count what's left, and add the new request only if the count is under the limit, all as **one
+      atomic step**. The limit holds for **any** `window`-second span — no boundary burst.
       ```
 
       ```python-run
       import uuid
       import fakeredis
+      from redis.exceptions import WatchError
 
       r = fakeredis.FakeRedis(decode_responses=True)
 
       def allow(user, limit, window, now):
           key = f"rl:sl:{user}"
           with r.pipeline() as pipe:
-              pipe.zremrangebyscore(key, "-inf", now - window)   # drop old requests
-              pipe.zcard(key)
-              _, count = pipe.execute()
-          if count >= limit:
-              return False, 0
-          with r.pipeline() as pipe:
-              pipe.zadd(key, {f"{now}-{uuid.uuid4().hex[:8]}": now})   # unique member per request
-              pipe.expire(key, window)
-              pipe.execute()
-          return True, limit - count - 1
+              while True:
+                  try:
+                      pipe.watch(key)                                          # start again if another request gets in first
+                      used = pipe.zcount(key, f"({now - window}", "+inf")      # requests still inside the window
+                      if used >= limit:
+                          pipe.unwatch()
+                          return False, 0
+                      pipe.multi()
+                      pipe.zremrangebyscore(key, "-inf", now - window)         # drop old requests
+                      pipe.zadd(key, {f"{now}-{uuid.uuid4().hex[:8]}": now})   # unique member per request
+                      pipe.expire(key, window)
+                      pipe.execute()
+                      return True, limit - used - 1
+                  except WatchError:
+                      continue
 
       for t in [0, 10, 20, 30, 59, 61, 70]:
           print(t, allow("asha", 3, 60, t))
+      ```
+
+      ```warning
+      Don't count in one round trip and add in the next. Simultaneous requests would all see "room for one more" and all
+      get in: with 20 at once and a limit of 3, a real server let between 6 and 17 through. With `WATCH` it's always 3.
+      fakeredis tends to hide this race, so a passing test here doesn't prove a limiter is atomic.
       ```
 
       ```warning
@@ -177,7 +195,7 @@ sections:
       | Algorithm | Accuracy | Memory per user | Notes |
       |---|---|---|---|
       | fixed window | boundary bursts | 1 counter | simplest |
-      | sliding log | exact | 1 entry per request in the window | big limits cost memory |
+      | sliding log | exact, if counting and adding are atomic | 1 entry per request in the window | big limits cost memory |
       | sliding counter | close approximation | 2 counters | popular compromise |
       | token bucket | allows controlled bursts | 2 fields | next section |
 
@@ -193,7 +211,8 @@ sections:
       ```flashcards
       Sliding log :: Sorted set of request timestamps
       ZREMRANGEBYSCORE :: Drop requests older than the window
-      ZCARD :: Requests in the window
+      ZCOUNT :: Count the requests inside the window
+      Count + add :: One atomic step (WATCH/MULTI or Lua)
       Unique members :: Timestamp + random suffix
       Sliding counter :: current + previous × overlap
       ```
@@ -256,6 +275,7 @@ sections:
       demand: `tokens = min(capacity, tokens + (now − last) × rate)`.
 
       ```python-run
+      import math
       import fakeredis
 
       r = fakeredis.FakeRedis(decode_responses=True)
@@ -270,6 +290,7 @@ sections:
           if allowed:
               tokens -= cost
           r.hset(key, mapping={"tokens": tokens, "ts": now})
+          r.expire(key, math.ceil(capacity / rate))        # an idle bucket is full again by then
           return allowed, int(tokens)
 
       for t in [0, 0, 0, 0, 0.5, 1, 1, 5]:
@@ -278,7 +299,8 @@ sections:
 
       ```warning
       Read-compute-write like this is a **race** when two requests for the same client hit different servers at once.
-      In production, wrap it in WATCH/MULTI (Module 4) or a Lua script.
+      In production, wrap it in WATCH/MULTI (Module 4) or a Lua script. App servers' clocks also differ slightly;
+      `r.time()` gives everyone Redis's clock.
       ```
 
       | Choose | When |
@@ -400,6 +422,15 @@ sections:
       ```warning
       Never release a lock with a plain `DEL`. If your work overran the timeout, the lock expired and **another worker
       now holds it** — your `DEL` would delete *their* lock and let a third worker in.
+      ```
+
+      Redis 8.4+ does the safe release in one command: `DELEX lock:invoices IFEQ <token>`. redis-py also has a ready-made
+      lock, `with r.lock("lock:invoices", timeout=30, blocking_timeout=5): …`; it uses Lua, so it needs a real server.
+
+      ```tip
+      A lock stops two workers running **at the same time**, not one **after** the other: once A releases, B can take the
+      lock and send the invoices again. For "once per night", also record that the job is done. While holding the lock,
+      check a key such as `done:invoices:2026-12-30`; if it's missing, do the work and then set it with a TTL of two days.
       ```
 
       ## How safe are Redis locks?
@@ -550,10 +581,14 @@ project:
 
     ## 2. `sliding_log(user, limit, window, now)`
     - Sorted set **`rl:sl:{user}`**, scores = request times.
-    - Remove entries with score **≤ `now − window`**, then count the rest.
-    - If the count is **< `limit`**: add this request (score `now`, a **unique** member — two requests at the same `now`
-      must both be stored), set the key's TTL to `window`, return `(True, limit − count − 1)`.
+    - Count the requests still in the window; entries with score **≤ `now − window`** no longer count.
+    - If the count is **< `limit`**: remove those old entries, add this request (score `now`, a **unique** member — two
+      requests at the same `now` must both be stored), set the key's TTL to `window`, return
+      `(True, limit − count − 1)`.
     - Otherwise return `(False, 0)` and **don't** record the request.
+    - Make count-and-add **atomic with WATCH/MULTI** (retry on `WatchError`); otherwise simultaneous requests slip past
+      the limit on a real server. fakeredis tends to hide that race, so the tests can't check this rule for you. Count
+      with `ZCOUNT`: removing entries before `MULTI` changes the key you're watching.
 
     ## 3. `token_bucket(user, capacity, rate, now, cost=1)`
     - Hash **`rl:tb:{user}`** with fields `tokens` (a float) and `ts` (the `now` of the last update). A new user starts

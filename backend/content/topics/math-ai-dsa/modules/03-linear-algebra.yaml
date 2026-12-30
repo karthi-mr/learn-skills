@@ -1,6 +1,6 @@
 slug: linear-algebra
 title: "Linear Algebra: Vectors, Matrices, PCA & SVD"
-subtitle: Vectors as data, dot products, norms and cosine similarity, matrix multiplication as neural-network layers, transformations, determinants, inverses and least squares, and eigenvectors, PCA and SVD
+subtitle: Vectors as data, dot products, norms and cosine similarity, matrix multiplication as neural-network layers, solving systems, span, basis and rank, transformations, determinants, inverses and least squares, finding eigenvalues, projections and QR, and eigenvectors, PCA and SVD
 icon: layers
 color: "#7c5cff"
 description: >
@@ -12,7 +12,9 @@ outcomes:
   - Represent data as vectors and perform vector arithmetic, including embedding analogies
   - Compute dot products, norms, distances and cosine similarity, and choose between them
   - Multiply matrices, check shapes, and read a neural-network layer as y = Wx + b
+  - Solve linear systems by elimination, and explain span, linear independence, basis, rank and null space
   - Interpret matrices as transformations, and use determinants, inverses, rank and least squares
+  - Find eigenvalues by hand, project vectors, and recognise orthogonal and positive definite matrices
   - Explain eigenvectors, PCA and SVD, and where they appear (PageRank, compression, recommenders, LoRA)
 
 sections:
@@ -199,14 +201,15 @@ sections:
       ```example
       **Why cosine for documents?** A 200-word review and a 2,000-word review of the same phone point in the same
       direction in word-count space, but the long one is 10× longer. Euclidean distance calls them far apart; cosine
-      similarity calls them nearly identical. RAG systems and vector databases default to cosine (or to dot product
-      on vectors **normalised** to length 1, which gives the same ranking and is cheaper).
+      similarity calls them nearly identical. RAG systems usually use cosine (or the dot product on vectors
+      **normalised** to length 1, which gives the same ranking and is cheaper). Check your database's default: Chroma, for
+      example, uses squared Euclidean distance unless you choose cosine.
       ```
 
       ```python
       import numpy as np
       def cosine(a, b):
-          return a @ b / (np.linalg.norm(a) * np.linalg.norm(b))
+          return float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b)))
       user = np.array([0.9, 0.1, 0.6])
       films = {"Heist": np.array([0.8, 0.0, 0.7]), "Love Story": np.array([0.1, 0.9, 0.2])}
       {name: round(cosine(user, v), 2) for name, v in films.items()}   # {'Heist': 0.99, 'Love Story': 0.3}
@@ -371,6 +374,20 @@ sections:
       - **Broadcasting** stretches a smaller array (like the bias b) across a bigger one without copying it.
       - The **transpose** $$A^\top$$ swaps rows and columns: shape $$(m, n) \to (n, m)$$.
 
+      **Three products that look alike**
+
+      | Product | NumPy | Result |
+      |---|---|---|
+      | matrix product $$AB$$ | `A @ B` | rows of A dotted with columns of B |
+      | element-wise (Hadamard) $$A \odot B$$ | `A * B` | matching entries multiplied; shapes must match or broadcast |
+      | outer product $$\mathbf{u}\mathbf{v}^\top$$ | `np.outer(u, v)` | a matrix of every $$u_i v_j$$; rank 1 if neither vector is zero |
+
+      `A * B` instead of `A @ B` is a silent bug for square matrices: it runs and gives wrong numbers.
+
+      **Wx or XW?** Textbooks write one input as a column: $$\mathbf{y} = W\mathbf{x}$$, with W of shape (outputs, inputs).
+      Code usually stores a batch as rows and writes `X @ W`, with W of shape (inputs, outputs), as above. It's the same
+      calculation with W transposed.
+
       ```example
       **Counting parameters.** That layer has $$784 \times 128 + 128 = 100{,}480$$ parameters. GPT-3 has 175
       billion — nearly all inside weight matrices — and each generated token needs roughly 2 × (number of
@@ -452,6 +469,356 @@ sections:
         answer: 0
         explain: "The vector is applied to every row."
 
+  - slug: systems-span-basis-rank
+    title: "Solving Systems, Span, Basis & Rank"
+    summary: One, none or infinitely many solutions, Gaussian elimination and pivots, the 2 × 2 inverse formula, span, linear independence, basis and dimension, column space and null space, and the dummy-variable trap.
+    minutes: 45
+    content: |
+      # Solving systems, span, basis & rank 🧩
+
+      ```example
+      **Three bills, three prices.** A café's bills show only totals. One tea, one samosa and one juice cost ₹60. Two teas, three
+      samosas and one juice cost ₹110. One tea, three samosas and four juices cost ₹190. Can you work out each price? Would two
+      bills be enough? What if the third bill were just the first one doubled? This lesson answers all three questions, and the
+      same ideas decide whether a machine-learning model has one best set of weights or many.
+      ```
+
+      ## One solution, none or infinitely many
+
+      A **system of linear equations** is a list of equations that must all hold at once, such as $$x + y = 10$$ and
+      $$5x + 20y = 110$$. With two unknowns, each equation is a line, and a solution is a point on every line.
+
+      | Second equation, next to $$x + y = 10$$ | Picture | Solutions |
+      |---|---|---|
+      | $$5x + 20y = 110$$ | the lines cross | exactly one: (6, 4) |
+      | $$x + y = 12$$ | parallel lines, never meet | none |
+      | $$2x + 2y = 20$$ | the same line twice | infinitely many |
+
+      Nothing else can happen, however many equations and unknowns there are: one, none or infinitely many.
+
+      ```chart
+      {"type": "line", "title": "Two equations, one crossing point: (6, 4)", "x": [0, 2, 4, 6, 8, 10], "xLabel": "x", "yLabel": "y", "yMax": 10,
+       "series": [{"name": "x + y = 10", "data": [10, 8, 6, 4, 2, 0]}, {"name": "5x + 20y = 110", "data": [5.5, 5, 4.5, 4, 3.5, 3]}]}
+      ```
+
+      ## Gaussian elimination
+
+      ```definition
+      **Gaussian elimination** is a method that solves a system by removing one unknown at a time. Three moves are allowed, and
+      none of them changes the solutions: swap two equations, multiply an equation by a non-zero number, and add a multiple of
+      one equation to another. When every equation starts further right than the one above, you solve from the bottom up
+      (**back substitution**).
+      ```
+
+      A small one first. You buy x bananas at ₹5 and y mangoes at ₹20: 10 fruits for ₹110.
+
+      ```steps
+      ## Write the system
+      $$x + y = 10$$ and $$5x + 20y = 110$$.
+      ## Remove x from the second equation
+      Subtract 5 × the first: $$(5x + 20y) - 5(x + y) = 110 - 50$$, so $$15y = 60$$.
+      ## Solve from the bottom up
+      $$y = 4$$, then $$x = 10 - 4 = 6$$: 6 bananas and 4 mangoes.
+      ```
+
+      Now the café, with only the numbers written down. Columns are tea, samosa and juice; the last one is the total.
+
+      $$
+      \left[\begin{array}{ccc|c} 1 & 1 & 1 & 60 \\ 2 & 3 & 1 & 110 \\ 1 & 3 & 4 & 190 \end{array}\right]
+      \to
+      \left[\begin{array}{ccc|c} 1 & 1 & 1 & 60 \\ 0 & 1 & -1 & -10 \\ 0 & 2 & 3 & 130 \end{array}\right]
+      \to
+      \left[\begin{array}{ccc|c} 1 & 1 & 1 & 60 \\ 0 & 1 & -1 & -10 \\ 0 & 0 & 5 & 150 \end{array}\right]
+      $$
+
+      ```steps
+      ## Clear the first column
+      Row 2 − 2 × row 1, and row 3 − row 1. This gives the middle matrix.
+      ## Clear the second column
+      Row 3 − 2 × row 2. This gives the last matrix.
+      ## Back substitution
+      $$5z = 150$$ gives $$z = 30$$. Then $$y = -10 + 30 = 20$$ and $$x = 60 - 20 - 30 = 10$$.
+      ## Answer
+      Tea ₹10, samosa ₹20, juice ₹30. Check the third bill: 10 + 60 + 120 = 190 ✓.
+      ```
+
+      ```definition
+      A **pivot** is the first non-zero number in a row once elimination is finished. Above, the pivots are 1, 1 and 5. A pivot
+      in every unknown's column means there is never more than one solution.
+      ```
+
+      Two things can go wrong on the way:
+
+      - **A zero where the pivot should be.** Swap in a lower row that has a non-zero number there. Programs always swap in the
+        largest one (ignoring its sign), because dividing by a tiny number magnifies rounding errors.
+      - **A row of zeros on the left.** If the row says $$0 = 0$$, that equation added nothing new. If it says $$0 = 7$$, the
+        equations contradict each other and there is no solution.
+
+      That answers the café's other two questions. Two bills for three prices leave at least one column without a pivot, so they
+      can never fix all three prices. A third bill that is the first one doubled turns into $$0 = 0$$, so you still have only two
+      useful bills.
+
+      ## The 2 × 2 inverse
+
+      The **inverse** $$A^{-1}$$ is the matrix that undoes A, so $$A\mathbf{x} = \mathbf{b}$$ gives
+      $$\mathbf{x} = A^{-1}\mathbf{b}$$. For a 2 × 2 matrix there is a short formula: swap the diagonal, flip the other two signs
+      and divide by $$ad - bc$$.
+
+      $$
+      \begin{bmatrix} a & b \\ c & d \end{bmatrix}^{-1} = \frac{1}{ad - bc}\begin{bmatrix} d & -b \\ -c & a \end{bmatrix}
+      \qquad
+      \begin{bmatrix} 1 & 1 \\ 5 & 20 \end{bmatrix}^{-1}\begin{bmatrix} 10 \\ 110 \end{bmatrix}
+      = \frac{1}{15}\begin{bmatrix} 20 & -1 \\ -5 & 1 \end{bmatrix}\begin{bmatrix} 10 \\ 110 \end{bmatrix}
+      = \begin{bmatrix} 6 \\ 4 \end{bmatrix}
+      $$
+
+      If $$ad - bc = 0$$ there is no inverse. The next lesson names this number the *determinant* and shows what it means.
+
+      For anything bigger, solve instead of inverting. For a large matrix, computing the inverse takes about three times as much
+      arithmetic as solving one system, and the extra steps usually add rounding error. In NumPy: `np.linalg.solve(A, b)`.
+
+      ## Span: what can you reach?
+
+      ```definition
+      The **span** is everything you can reach from some vectors by scaling and adding them: all their linear combinations.
+      ```
+
+      - The span of $$[1, 2]$$ alone is a line through the origin.
+      - The span of $$[1, 2]$$ and $$[2, 4]$$ is still that line. The second vector is twice the first, so it adds nothing.
+      - The span of $$[1, 1]$$ and $$[1, -1]$$ is the whole plane. For example, $$[5, 1] = 3\,[1, 1] + 2\,[1, -1]$$.
+
+      ## Linear independence
+
+      ```definition
+      **Linear independence** means that no vector in a set is a linear combination of the others. In other words, the only way to
+      combine them into the zero vector is to give every one the weight 0.
+      ```
+
+      Take $$\mathbf{a} = [1, 0, 2]$$, $$\mathbf{b} = [0, 1, 1]$$ and $$\mathbf{c} = [1, 2, 4]$$. They look different, but
+      $$\mathbf{c} = \mathbf{a} + 2\mathbf{b}$$, so they are dependent. You don't have to spot this by eye: put the vectors in the
+      columns of a matrix and eliminate. A pivot in every column means independent; a column without one belongs to a vector you
+      could build from the earlier ones.
+
+      $$
+      \begin{bmatrix} 1 & 0 & 1 \\ 0 & 1 & 2 \\ 2 & 1 & 4 \end{bmatrix}
+      \to
+      \begin{bmatrix} 1 & 0 & 1 \\ 0 & 1 & 2 \\ 0 & 1 & 2 \end{bmatrix}
+      \to
+      \begin{bmatrix} 1 & 0 & 1 \\ 0 & 1 & 2 \\ 0 & 0 & 0 \end{bmatrix}
+      \qquad \text{two pivots, three columns}
+      $$
+
+      ## Basis and dimension
+
+      ```definition
+      A **basis** is a set of linearly independent vectors that spans a space: enough to reach everything, with none to spare.
+      Every basis of the same space has the same number of vectors, and that number is the **dimension**.
+      ```
+
+      The **standard basis** of the plane is $$[1, 0]$$ and $$[0, 1]$$. The pair $$[1, 1]$$ and $$[1, -1]$$ is another basis. One
+      point then has two addresses: $$[5, 1]$$ in the standard basis is $$(3, 2)$$ in the new one, because it is three steps of
+      $$[1, 1]$$ and two of $$[1, -1]$$. The point hasn't moved; only the way of describing it has. PCA, later in this module, is
+      a well-chosen change of basis.
+
+      ```python-run
+      import numpy as np
+      B = np.array([[1, 1],
+                    [1, -1]])                    # the basis vectors are the columns
+      print(np.linalg.solve(B, [5, 1]))          # [3. 2.]  the coordinates in the new basis
+      print(B @ [3, 2])                          # [5 1]    and back again
+      ```
+
+      ## Column space, null space and rank
+
+      $$A\mathbf{x}$$ is a mix of A's columns, with x as the weights (last lesson). That turns questions about systems into
+      questions about columns.
+
+      | Name | Question it answers | For the matrix above |
+      |---|---|---|
+      | **Column space** | Which b can $$A\mathbf{x}$$ reach? | a plane: the span of a and b |
+      | **Null space** | Which x give $$A\mathbf{x} = \mathbf{0}$$? | every multiple of $$[1, 2, -1]$$, since a + 2b − c = 0 |
+      | **Rank** | How many dimensions does the column space have? | 2, the number of pivots |
+
+      Each column either has a pivot or adds one dimension to the null space, so
+
+      $$
+      \text{rank} + \text{dimension of the null space} = \text{number of columns} \qquad (2 + 1 = 3)
+      $$
+
+      The two spaces explain the three outcomes. If b is outside the column space, there is **no** solution. If b is inside it and
+      only the zero vector is in the null space, there is **one**. If the null space holds more, there are **infinitely many**,
+      because adding a null-space vector to a solution gives another solution.
+
+      ```python-run
+      import numpy as np
+      A = np.array([[1, 0, 1],
+                    [0, 1, 2],
+                    [2, 1, 4]])
+      rank = np.linalg.matrix_rank
+      print(rank(A))                                # 2
+      print(A @ [1, 2, -1])                         # [0 0 0]  a null-space vector
+      for b in ([1, 1, 3], [1, 1, 0]):
+          reachable = rank(np.column_stack([A, b])) == rank(A)
+          print(b, reachable)                       # [1, 1, 3] True, then [1, 1, 0] False
+      ```
+
+      The test in the loop is worth remembering: if adding b as an extra column raises the rank, b was out of reach.
+
+      ## In machine learning: the dummy-variable trap
+
+      Models need numbers, so a city column becomes one 0/1 column per city (**one-hot encoding**). Each row has exactly one 1, so
+      the city columns always add up to a column of 1s. A linear model with an **intercept** (a constant term) already has a column
+      of 1s. One column is now a combination of the others:
+
+      ```python-run
+      import numpy as np
+      #             1s Delhi Mumbai Chennai
+      X = np.array([[1, 1, 0, 0],
+                    [1, 0, 1, 0],
+                    [1, 0, 0, 1],
+                    [1, 1, 0, 0],
+                    [1, 0, 1, 0]])
+      print(X.shape[1], np.linalg.matrix_rank(X))            # 4 3  four columns, rank 3
+      print(X @ [1, -1, -1, -1])                             # [0 0 0 0 0]  a null-space vector
+      print(np.linalg.matrix_rank(X[:, :3]))                 # 3  drop Chennai: three columns, rank 3
+      ```
+
+      Adding $$[1, -1, -1, -1]$$ to the weights changes no prediction, so there is no single best set of weights. The usual fix is
+      to drop one of the city columns: `drop_first=True` in pandas' `get_dummies`, or `drop="first"` in scikit-learn's
+      `OneHotEncoder`. A feature stored twice, such as a price in rupees and in paise, causes the same trouble.
+
+      ```warning
+      **Careful with these.**
+
+      - *"As many equations as unknowns means one solution."* Only if no equation is a combination of the others.
+      - *"More equations than unknowns means no solution."* Usually with measured data, but not always: extra equations may agree.
+      - *"No two vectors are multiples of each other, so they're independent."* That test is enough for two vectors only. The
+        vectors a, b and c above pass it and are still dependent.
+      - Rounding hides dependence: a value that should be 0 may come out as $$10^{-17}$$. `matrix_rank` allows for that; comparing
+        with `== 0` doesn't.
+      ```
+
+      ## Exercise: write the solver
+
+      Fill in the blanks. The function swaps rows when it needs to, and returns `None` when there isn't exactly one solution. When
+      your answers are right, the checks at the bottom hold: the café, a system that needs a swap, and one with no single answer.
+
+      ```fill-blank
+      def gaussian_solve(A, b):
+          A, b, n = [row[:] for row in A], b[:], len(b)          # work on copies
+          for col in range(n):
+              # the row at or below `col` with the largest number in this column
+              best = ___(range(col, n), key=lambda r: abs(A[r][col]))
+              if abs(A[best][col]) < 1e-12:
+                  return None                                    # no pivot: not exactly one solution
+              A[col], A[best] = A[best], A[col]
+              b[col], b[best] = b[best], b[col]
+              for r in range(col + 1, n):                        # clear the numbers below the pivot
+                  factor = A[r][col] / A[___][col]
+                  A[r] = [x - factor * p for x, p in zip(A[r], A[col])]
+                  b[r] = b[r] - factor * b[col]
+          x = [0.0] * n
+          for r in range(n - 1, -1, -1):                         # back substitution, bottom row first
+              known = sum(A[r][c] * x[c] for c in range(r + 1, n))
+              x[r] = (b[r] - known) / ___
+          return x
+
+      def close(got, want):
+          return got is not None and all(abs(g - w) < 1e-9 for g, w in zip(got, want))
+
+      assert close(gaussian_solve([[1, 1, 1], [2, 3, 1], [1, 3, 4]], [60, 110, 190]), [10, 20, 30])
+      assert close(gaussian_solve([[0, 2], [1, 1]], [8, 10]), [6, 4])
+      assert gaussian_solve([[1, 1], [2, 2]], [10, 20]) is None
+      --- answers
+      max
+      col
+      A[r][r]
+      --- explain
+      `max` picks the row with the largest possible pivot, which also handles a 0 in the pivot position. The pivot sits in row
+      `col`, column `col`, so that's what we divide by. In back substitution, everything to the right of the pivot `A[r][r]` is
+      already known. For real work, use `np.linalg.solve`.
+      ```
+
+      ```recognize
+      "Is there a unique solution?", "are these features redundant?", "can this target be reached?" → count pivots, that is, look at
+      the rank. Rank smaller than the number of columns means some column is redundant.
+      ```
+
+      ```check
+      Q: A matrix has 5 columns and rank 3. What is the dimension of its null space?
+      - 3
+      * 2
+      - 5
+      - 0
+      > Rank + dimension of the null space = number of columns: 3 + 2 = 5.
+      ```
+
+      ```flashcards
+      Gaussian elimination :: Clear unknowns column by column, then solve from the bottom up
+      Pivot :: The first non-zero number in a row after elimination
+      Span :: Everything reachable by scaling and adding some vectors
+      Linearly independent :: No vector is a combination of the others
+      Basis :: Independent vectors that span the space; their number is the dimension
+      Column space :: Every b that Ax can reach
+      Null space :: Every x with Ax = 0
+      Rank–null space rule :: Rank + dimension of the null space = number of columns
+      Dummy-variable trap :: One-hot columns add up to the intercept column, so the weights aren't unique
+      ```
+    quiz:
+      - q: "How many solutions does the system x + y = 3, 2x + 2y = 8 have?"
+        options: ["Exactly one", "Infinitely many", "None", "Exactly two"]
+        answer: 2
+        explain: "Doubling the first equation gives 2x + 2y = 6, which contradicts 8, so the lines are parallel."
+        working: |
+          1. Row 2 − 2 × row 1: 0x + 0y = 8 − 6 = 2.
+          2. 0 = 2 is impossible → **no solution**.
+      - q: "In the system x + y = 7, 3x + 5y = 27, you subtract 3 × the first equation from the second. What is left?"
+        options: ["2y = 6", "8y = 48", "2y = 20", "5y = 6"]
+        answer: 0
+        explain: "3x cancels, 5y − 3y = 2y and 27 − 21 = 6."
+        working: |
+          1. Left: (3x + 5y) − (3x + 3y) = 2y.
+          2. Right: 27 − 3 × 7 = 6.
+          3. So **2y = 6**, giving y = 3 and x = 4.
+      - q: "During elimination, the number in the pivot position is 0 but a lower row has a 4 in that column. What should you do?"
+        options: ["Stop, because there's no solution", "Replace the 0 with a tiny number", "Skip to the next unknown", "Swap the two rows"]
+        answer: 3
+        explain: "Swapping equations never changes the solutions, and it puts a non-zero pivot in place."
+      - q: "What is the inverse of [[2, 1], [5, 3]]?"
+        options: ["[[3, 1], [5, 2]]", "[[3, −1], [−5, 2]]", "[[−2, 1], [5, −3]]", "[[1/2, 1], [1/5, 1/3]]"]
+        answer: 1
+        explain: "ad − bc = 1, so swap the diagonal and flip the signs of the other two."
+        working: |
+          1. ad − bc = 2·3 − 1·5 = 1.
+          2. Swap 2 and 3, negate 1 and 5: **[[3, −1], [−5, 2]]**, divided by 1.
+      - q: "What is the span of [1, 3] and [2, 6]?"
+        options: ["The whole plane", "Only those two points", "A line through the origin", "Three-dimensional space"]
+        answer: 2
+        explain: "The second vector is twice the first, so combinations never leave that line."
+      - q: "Which set is a basis of the plane?"
+        options: ["[1, 0] and [1, 1]", "[1, 2] and [3, 6]", "[1, 0], [0, 1] and [1, 1]", "[0, 1] alone"]
+        answer: 0
+        explain: "Two independent vectors span the plane; three are one too many and one is too few."
+      - q: "In the basis [1, 1] and [1, −1], what are the coordinates of the point [6, 2]?"
+        options: ["(6, 2)", "(8, 4)", "(2, 4)", "(4, 2)"]
+        answer: 3
+        explain: "4·[1, 1] + 2·[1, −1] = [6, 2]."
+        working: |
+          1. Solve p + q = 6 and p − q = 2.
+          2. Add them: 2p = 8, so p = 4, and q = 2 → **(4, 2)**.
+      - q: "Ax = b has a solution exactly when b is in..."
+        options: ["The null space of A", "The column space of A", "The inverse of A", "The standard basis"]
+        answer: 1
+        explain: "Ax is always a combination of A's columns, so those are the only reachable vectors."
+      - q: "You have found one solution of Ax = b, and the null space of A contains a non-zero vector. How many solutions are there?"
+        options: ["Still exactly one", "None", "Infinitely many", "As many as A has rows"]
+        answer: 2
+        explain: "Adding any multiple of the null-space vector to a solution gives another solution."
+      - q: "A linear model has an intercept and one 0/1 column for each of 4 cities. Why drop one city column?"
+        options: ["The city columns add up to the intercept column, so the weights aren't unique", "A model can hold at most 3 categories", "The dropped city has no effect on the prediction", "It gives every remaining city column the same mean"]
+        answer: 0
+        explain: "Dropping one removes the dependence; the dropped city becomes the baseline inside the intercept."
+
   - slug: transformations-systems
     title: "Transformations, Inverses & Least Squares"
     summary: Matrices as transformations (scale, rotate, shear, project), the determinant as area scaling, inverses and singular matrices, solving Ax = b, rank, and least-squares fitting with the normal equation.
@@ -493,16 +860,17 @@ sections:
       ## Inverses and solving Ax = b
 
       ```definition
-      The **inverse** $$A^{-1}$$ is the matrix that undoes A: $$A^{-1}A = I$$. It exists exactly when $$\det(A) \ne 0$$ (A is
-      **invertible** or non-singular). Then the system $$A\mathbf{x} = \mathbf{b}$$ has the unique solution
-      $$\mathbf{x} = A^{-1}\mathbf{b}$$.
+      The **inverse** $$A^{-1}$$ is the matrix that undoes A: $$A^{-1}A = I$$. For a square matrix it exists
+      exactly when $$\det(A) \ne 0$$ (A is **invertible** or non-singular). Then the system $$A\mathbf{x} = \mathbf{b}$$ has
+      the unique solution $$\mathbf{x} = A^{-1}\mathbf{b}$$.
       ```
 
       ```example
       **Mixing a smoothie budget.** Bananas cost ₹5 and mangoes ₹20; you bought 10 fruits for ₹110. That's
-      $$x + y = 10$$ and $$5x + 20y = 110$$: a 2 × 2 system with solution 6 bananas and 4 mangoes. Real systems —
-      circuit currents, structural loads, the positions in GPS (solved from satellite distances) — have thousands of
-      unknowns, solved by Gaussian elimination ($$O(n^3)$$).
+      $$x + y = 10$$ and $$5x + 20y = 110$$, the system from the last lesson: 6 bananas and 4 mangoes. Real systems —
+      circuit currents, structural loads, weather models — can have thousands or millions of unknowns. Small dense ones are
+      solved by Gaussian elimination ($$O(n^3)$$). Your phone's GPS solves a tiny one again and again: 4 unknowns (three
+      coordinates and its clock error).
       ```
 
       ```python
@@ -517,7 +885,7 @@ sections:
 
       ```definition
       The **rank** is the number of linearly independent rows of a matrix (equivalently, columns) — the dimension of
-      the space its outputs fill. If a feature column is a combination of others (e.g. "price in ₹" and "price in
+      the space its outputs fill (last lesson). If a feature column is a combination of others (e.g. "price in ₹" and "price in
       $" both present), the data matrix is **rank-deficient**, and linear regression can't pin down unique weights
       (*multicollinearity*).
       ```
@@ -532,8 +900,9 @@ sections:
       \mathbf{w} = (X^\top X)^{-1} X^\top \mathbf{y}
       $$
 
-      This is linear regression in closed form (module 8 derives it). For very large data, gradient descent is used
-      instead because inverting $$X^\top X$$ costs $$O(n^3)$$ in the number of features.
+      This is linear regression in closed form (module 8 derives it). It needs the columns of X to be linearly independent;
+      otherwise $$X^\top X$$ has no inverse. With very many features, gradient descent is used instead, because solving with
+      $$X^\top X$$ costs $$O(d^3)$$ for d features.
 
       ```recognize
       "det = 0", "singular", "not invertible", "rank-deficient", "collinear features" all describe the same
@@ -602,6 +971,355 @@ sections:
         answer: 0
         explain: "Cubic in the number of unknowns."
 
+  - slug: eigenvalues-projections
+    title: "Finding Eigenvalues, Projections & Special Matrices"
+    summary: The characteristic equation, trace and determinant checks, diagonalisation and matrix powers, orthogonal matrices, projections and least squares, Gram–Schmidt and QR, positive definite matrices and Cholesky, and how singular values relate to eigenvalues.
+    minutes: 45
+    content: |
+      # Finding eigenvalues, projections & special matrices 🔍
+
+      ```example
+      **Why do Fibonacci numbers grow by about 1.618 each step?** 1, 1, 2, 3, 5, 8, 13, 21… Each step replaces the pair
+      $$[F_{n-1}, F_n]$$ with $$[F_n, F_{n-1} + F_n]$$, which is one multiplication by the matrix
+      $$\begin{bmatrix} 0 & 1 \\ 1 & 1 \end{bmatrix}$$. The growth rate is hidden in that matrix: it is its largest *eigenvalue*,
+      1.618…. The same calculation tells you whether a population grows, a signal fades or a training gradient explodes.
+      ```
+
+      ## What we're looking for
+
+      Most vectors change direction when you multiply them by a matrix. A few don't: they only get longer, shorter or flipped.
+
+      Such a non-zero vector $$\mathbf{v}$$, with $$A\mathbf{v} = \lambda\mathbf{v}$$, is an **eigenvector** of the square
+      matrix A. The number $$\lambda$$ (lambda) is its **eigenvalue**, the stretch factor. Any non-zero multiple of an
+      eigenvector is an eigenvector too, so only its direction matters.
+
+      This lesson shows how to find them. The next one uses them for PageRank, PCA and SVD.
+
+      ## Finding eigenvalues by hand
+
+      Rewrite $$A\mathbf{v} = \lambda\mathbf{v}$$ as $$(A - \lambda I)\mathbf{v} = \mathbf{0}$$. We need a **non-zero** v, so
+      $$A - \lambda I$$ must squash some direction to zero. A square matrix does that exactly when its determinant is 0:
+
+      $$
+      \det(A - \lambda I) = 0 \qquad \text{(the \textbf{characteristic equation})}
+      $$
+
+      Try it on $$A = \begin{bmatrix} 4 & 1 \\ 2 & 3 \end{bmatrix}$$.
+
+      ```steps
+      ## Subtract λ on the diagonal
+      $$A - \lambda I = \begin{bmatrix} 4 - \lambda & 1 \\ 2 & 3 - \lambda \end{bmatrix}$$
+      ## Set the determinant to zero
+      $$(4 - \lambda)(3 - \lambda) - 1 \cdot 2 = \lambda^2 - 7\lambda + 10 = 0$$
+      ## Solve the quadratic
+      $$(\lambda - 5)(\lambda - 2) = 0$$, so the eigenvalues are **5 and 2**.
+      ## Eigenvector for λ = 5
+      $$A - 5I = \begin{bmatrix} -1 & 1 \\ 2 & -2 \end{bmatrix}$$. Both rows say $$v_1 = v_2$$, so take **[1, 1]**.
+      ## Eigenvector for λ = 2
+      $$A - 2I = \begin{bmatrix} 2 & 1 \\ 2 & 1 \end{bmatrix}$$. Both rows say $$v_2 = -2v_1$$, so take **[1, −2]**.
+      ## Check
+      $$A\,[1, 1] = [5, 5]$$ and $$A\,[1, -2] = [2, -4]$$ ✓
+      ```
+
+      If the two rows of $$A - \lambda I$$ are *not* multiples of each other, you've made an arithmetic mistake.
+
+      **Two quick checks.** The **trace** is the sum of the diagonal. For a square matrix of any size:
+
+      - the eigenvalues add up to the trace: 5 + 2 = 4 + 3 = 7 ✓
+      - the eigenvalues multiply to the determinant: 5 × 2 = 4·3 − 1·2 = 10 ✓
+
+      For a 2 × 2 matrix this gives the equation straight away: $$\lambda^2 - (\text{trace})\lambda + \det = 0$$. The Fibonacci
+      matrix has trace 1 and determinant −1, so $$\lambda^2 - \lambda - 1 = 0$$ and
+      $$\lambda = \dfrac{1 \pm \sqrt{5}}{2}$$, about 1.618 and −0.618.
+
+      ```python-run
+      import numpy as np
+      A = np.array([[4, 1], [2, 3]])
+      values, vectors = np.linalg.eig(A)
+      print(values.real)                             # [5. 2.]
+      print(vectors.real.round(3))                   # columns: 0.707, 0.707 and -0.447, 0.894
+      print(np.trace(A), round(np.linalg.det(A)))    # 7 10
+      ```
+
+      NumPy scales every eigenvector to length 1, puts them in the **columns** and may flip their sign: [−0.447, 0.894] is [1, −2]
+      times −0.447. It doesn't promise any order, so sort the eigenvalues yourself. For a symmetric matrix use `np.linalg.eigh`,
+      which returns real numbers, from smallest to largest.
+
+      ```warning
+      **Not every matrix has real eigenvalues.** Rotating the plane by 90° turns every vector, so no real direction survives. The
+      equation becomes $$\lambda^2 + 1 = 0$$, whose solutions are complex numbers (they involve $$\sqrt{-1}$$). That's why `eig`
+      in NumPy 2.5 and later always returns complex numbers, printed like `5.+0.j`. The code above uses `.real` to drop the zero
+      imaginary parts; check that they are zero first. Symmetric matrices always have real eigenvalues.
+      ```
+
+      ## Diagonalisation: fast powers
+
+      ```definition
+      **Diagonalisation** is writing $$A = PDP^{-1}$$, where P has the eigenvectors as columns and D has the matching eigenvalues
+      on its diagonal and zeros elsewhere. It works when an n × n matrix has n linearly independent eigenvectors.
+      ```
+
+      Read it from right to left: switch to the eigenvector basis, stretch each direction, switch back. Repeating A repeats only
+      the stretching, because each $$P^{-1}P$$ in the middle cancels:
+
+      $$
+      A^k = PD^kP^{-1} \qquad D^k = \begin{bmatrix} 5^k & 0 \\ 0 & 2^k \end{bmatrix}
+      $$
+
+      So the eigenvalues decide what happens in the long run:
+
+      | Size of λ | Along that direction, after k steps | Example |
+      |---|---|---|
+      | less than 1 | dies out | $$0.9^{50} \approx 0.005$$ |
+      | exactly 1 | keeps its length | a chain's long-run state (next lesson) |
+      | greater than 1 | explodes | $$1.1^{50} \approx 117$$ |
+
+      This is one reason gradients vanish or explode when a network multiplies by similar matrices many times (module 5).
+
+      ```python-run
+      import numpy as np
+      F = np.array([[0, 1], [1, 1]])
+      values, P = np.linalg.eig(F)
+      values, P = values.real, P.real                          # both eigenvalues are real
+      print(values.round(3))                                   # [-0.618  1.618]
+      F10 = P @ np.diag(values ** 10) @ np.linalg.inv(P)
+      print(F10.round(6))                                      # [[34. 55.] [55. 89.]]
+      print(np.linalg.matrix_power(F, 10))                     # the same, in whole numbers
+      ```
+
+      Some matrices can't be diagonalised: $$\begin{bmatrix} 1 & 1 \\ 0 & 1 \end{bmatrix}$$ has only one eigenvector direction,
+      $$[1, 0]$$. Symmetric matrices always can, with eigenvectors at right angles.
+
+      ## Orthogonal matrices: length-preserving
+
+      ```definition
+      An **orthogonal matrix** is a square matrix Q whose columns have length 1 and are at right angles to each other. In symbols
+      $$Q^\top Q = I$$, so its inverse is simply its transpose: $$Q^{-1} = Q^\top$$.
+      ```
+
+      Rotations, mirrors and combinations of them are orthogonal matrices. They keep every length and every angle, so they never magnify rounding
+      errors, and undoing one costs only a transpose. Vectors with length 1 at right angles to each other are called
+      **orthonormal**.
+
+      ## Projection: the closest point
+
+      ```definition
+      **Projection** gives the closest point: projecting b onto a finds the point on the line through a that is closest to b, like
+      b's shadow when the light falls at a right angle to the line:
+      $$\text{proj}_{\mathbf{a}}(\mathbf{b}) = \dfrac{\mathbf{a} \cdot \mathbf{b}}{\mathbf{a} \cdot \mathbf{a}}\,\mathbf{a}$$
+      ```
+
+      Project $$\mathbf{b} = [3, 4]$$ onto $$\mathbf{a} = [2, 1]$$. Here $$\mathbf{a} \cdot \mathbf{b} = 10$$ and
+      $$\mathbf{a} \cdot \mathbf{a} = 5$$, so the projection is $$2\mathbf{a} = [4, 2]$$. What's left over is
+      $$[3, 4] - [4, 2] = [-1, 2]$$, and its dot product with a is −2 + 2 = 0. The leftover is always at right angles to a.
+
+      **Least squares is a projection.** The predictions $$X\mathbf{w}$$ can only be combinations of X's columns, so they live in
+      its column space. The measured y usually doesn't. The best you can do is the closest point in that space, and there the
+      leftover $$\mathbf{y} - X\mathbf{w}$$ is at right angles to every column:
+
+      $$
+      X^\top(\mathbf{y} - X\mathbf{w}) = \mathbf{0} \quad\Longrightarrow\quad X^\top X\,\mathbf{w} = X^\top\mathbf{y}
+      $$
+
+      That is the normal equation from the last lesson, found with geometry alone. Module 8 finds it again with calculus.
+
+      ## Gram–Schmidt and QR
+
+      ```definition
+      **Gram–Schmidt** is a method that turns independent vectors into orthonormal ones: take each vector, subtract its
+      projections onto the earlier results, and scale what's left to length 1.
+      ```
+
+      ```steps
+      ## First vector
+      $$\mathbf{a}_1 = [3, 4]$$ has length 5, so $$\mathbf{q}_1 = [0.6, 0.8]$$.
+      ## Subtract the shadow from the second
+      $$\mathbf{a}_2 = [5, 0]$$ and $$\mathbf{q}_1 \cdot \mathbf{a}_2 = 3$$. Left over: $$[5, 0] - 3\,[0.6, 0.8] = [3.2, -2.4]$$.
+      ## Scale it
+      Its length is 4, so $$\mathbf{q}_2 = [0.8, -0.6]$$. Check: $$\mathbf{q}_1 \cdot \mathbf{q}_2 = 0.48 - 0.48 = 0$$ ✓
+      ```
+
+      Keep the numbers you used (5, 3 and 4) and you have the **QR decomposition**: $$A = QR$$, with orthonormal columns in Q and
+      zeros below the diagonal in R:
+
+      $$
+      \begin{bmatrix} 3 & 5 \\ 4 & 0 \end{bmatrix} = \begin{bmatrix} 0.6 & 0.8 \\ 0.8 & -0.6 \end{bmatrix}\begin{bmatrix} 5 & 3 \\ 0 & 4 \end{bmatrix}
+      $$
+
+      With $$X = QR$$, least squares becomes $$R\mathbf{w} = Q^\top\mathbf{y}$$, which needs only back substitution. Libraries prefer
+      QR or SVD to the normal equation because computing $$X^\top X$$ squares the numbers and can lose the small ones to rounding:
+
+      ```python-run
+      import numpy as np
+      X = np.array([[1, 1], [1e-8, 0], [0, 1e-8]])       # two almost identical columns
+      y = X @ [1, 2]                                     # so the true weights are 1 and 2
+      print(np.linalg.matrix_rank(X))                    # 2
+      print(np.linalg.matrix_rank(X.T @ X))              # 1  the difference is gone
+      Q, R = np.linalg.qr(X)
+      print(np.linalg.solve(R, Q.T @ y).round(3))        # [1. 2.]
+      print(np.linalg.lstsq(X, y)[0].round(3))           # [1. 2.]  (uses the SVD)
+      ```
+
+      ## Positive definite matrices
+
+      ```definition
+      **Positive definite** describes a symmetric matrix A with $$\mathbf{v}^\top A\mathbf{v} > 0$$ for every non-zero v, which is
+      the same as saying that all its eigenvalues are positive. If only $$\ge 0$$ holds, A is **positive semi-definite**.
+      ```
+
+      - **Covariance matrices** (module 6) are always positive semi-definite, because variances can't be negative.
+      - **Hessians** (module 5): if the gradient is 0 at a point and the Hessian there is positive definite, the surface curves
+        up in every direction, so the point is a local minimum. Eigenvalues of both signs mean a saddle point.
+      - $$X^\top X$$ is always positive semi-definite, and positive definite when X's columns are independent.
+
+      A symmetric positive definite matrix has a kind of square root, the **Cholesky decomposition** $$A = LL^\top$$, with zeros
+      above the diagonal in L. It is about twice as fast as ordinary elimination. In one line:
+
+      ```python-run
+      import numpy as np
+      print(np.linalg.cholesky(np.array([[4, 2], [2, 5]])))      # [[2. 0.] [1. 2.]]
+      print(np.linalg.eigvalsh(np.array([[4, 2], [2, 5]])))      # both positive: about 2.44 and 6.56
+      print(np.linalg.eigvalsh(np.array([[1, 2], [2, 1]])))      # -1 and 3: not positive definite
+      ```
+
+      ## Singular values from eigenvalues
+
+      The next lesson introduces the SVD, which works for a matrix of any shape. Its stretch factors, the **singular values**, are
+      the square roots of the eigenvalues of $$A^\top A$$. For $$A = \begin{bmatrix} 3 & 0 \\ 4 & 5 \end{bmatrix}$$:
+
+      $$
+      A^\top A = \begin{bmatrix} 25 & 20 \\ 20 & 25 \end{bmatrix} \qquad \text{eigenvalues } 45 \text{ and } 5 \qquad \sigma_1 = \sqrt{45} \approx 6.71,\quad \sigma_2 = \sqrt{5} \approx 2.24
+      $$
+
+      A itself has eigenvalues 3 and 5. So singular values and eigenvalues are different things in general; they agree for symmetric
+      positive semi-definite matrices.
+
+      ```warning
+      **Common mistakes.**
+
+      - Giving the zero vector as an eigenvector. It must be non-zero; an eigen*value* may be 0, and then A has no inverse.
+      - Reading NumPy's eigenvectors along the rows. They are the columns: `vectors[:, i]` belongs to `values[i]`.
+      - Using $$Q^\top$$ as the inverse of a matrix that isn't orthogonal.
+      - Row-reducing A first and then reading off eigenvalues. Elimination changes them.
+      ```
+
+      ## Exercise: power iteration
+
+      Multiply any starting vector by A again and again, and the direction with the largest eigenvalue (ignoring signs) takes over.
+      That is **power iteration**, and it finds one eigenvalue without any determinant. Fill in the blanks; the last lines compare the
+      result with `np.linalg.eig`.
+
+      ```fill-blank
+      import numpy as np
+
+      def largest_eigenvalue(A, steps=200):
+          v = np.arange(1.0, len(A) + 1)               # any start with some of the winning direction in it
+          for _ in range(steps):
+              v = A ___ v                              # one more step
+              v = v / np.linalg.___(v)                 # back to length 1, so the numbers don't explode
+          return v @ (___ @ v)                         # for a unit eigenvector, v · Av = λ
+
+      for M in ([[4, 1], [2, 3]], [[0, 1], [1, 1]], [[2, 1, 0], [1, 3, 1], [0, 1, 4]]):
+          M = np.array(M, dtype=float)
+          values = np.linalg.eig(M).eigenvalues
+          assert np.isclose(largest_eigenvalue(M), max(values, key=abs))
+      --- answers
+      @
+      norm
+      A
+      --- explain
+      `@` is the matrix product, and `np.linalg.norm` gives the length. At the end Av = λv and v has length 1, so
+      v · Av = λ (v · v) = λ. The method needs one eigenvalue that is larger in size than all the others: with 5 and −5 the
+      vector would keep jumping.
+      ```
+
+      ```recognize
+      "Find the eigenvalues" → $$\det(A - \lambda I) = 0$$, then check with trace and determinant. "What happens after many steps?" →
+      the size of the largest eigenvalue. "Closest point", "best fit" → a projection. "Fast and stable" → an orthogonal matrix (QR).
+      ```
+
+      ```check
+      Q: A 2 × 2 matrix has trace 9 and determinant 20. What are its eigenvalues?
+      - 9 and 20
+      * 4 and 5
+      - 2 and 10
+      - −4 and −5
+      > They add up to 9 and multiply to 20.
+      ```
+
+      ```flashcards
+      Characteristic equation :: det(A − λI) = 0; its solutions are the eigenvalues
+      Trace :: Sum of the diagonal = sum of the eigenvalues
+      det(A) from eigenvalues :: Their product
+      Diagonalisation :: A = PDP⁻¹, so Aᵏ = PDᵏP⁻¹
+      Orthogonal matrix :: QᵀQ = I; keeps lengths and angles
+      Projection of b onto a :: (a·b / a·a) a, the closest point on the line through a
+      Gram–Schmidt :: Subtract projections, then scale to length 1; gives A = QR
+      Positive definite :: Symmetric with vᵀAv > 0 for v ≠ 0; all eigenvalues positive
+      Cholesky :: A = LLᵀ for a symmetric positive definite A
+      Singular values :: Square roots of the eigenvalues of AᵀA
+      ```
+
+      ```interview
+      **"How do you find the eigenvalues of a 2 × 2 matrix?"** — "I solve det(A − λI) = 0. For 2 × 2 that is λ² − trace·λ + det = 0.
+      Then I check that the two answers add up to the trace and multiply to the determinant, and solve (A − λI)v = 0 for each
+      eigenvector. For large matrices libraries use iterative methods instead, because the polynomial is numerically unstable."
+      ```
+    quiz:
+      - q: "What are the eigenvalues of [[3, 1], [1, 3]]?"
+        options: ["3 and 3", "4 and 2", "3 and 1", "6 and 8"]
+        answer: 1
+        explain: "They add up to the trace, 6, and multiply to the determinant, 8."
+        working: |
+          1. Trace = 6 and det = 3·3 − 1·1 = 8.
+          2. λ² − 6λ + 8 = (λ − 4)(λ − 2) = 0.
+          3. **λ = 4 and 2**.
+      - q: "Why do we solve det(A − λI) = 0 to find eigenvalues?"
+        options: ["The determinant of a matrix is always the sum of its eigenvalues", "An eigenvector must have determinant 0", "It makes A symmetric", "A − λI must send a non-zero vector to zero, so it must be singular"]
+        answer: 3
+        explain: "(A − λI)v = 0 has a non-zero solution exactly when the determinant is 0."
+      - q: "A 3 × 3 matrix has eigenvalues 2, 3 and −1. What is its trace?"
+        options: ["4", "−6", "6", "3"]
+        answer: 0
+        explain: "The trace is the sum of the eigenvalues; −6, their product, is the determinant."
+      - q: "A = PDP⁻¹ with D = diag(0.5, 0.8). What happens to Aᵏx as k grows?"
+        options: ["It grows without limit", "It keeps the same length", "It shrinks towards the zero vector", "It settles at a non-zero vector"]
+        answer: 2
+        explain: "Both eigenvalues are smaller than 1 in size, so 0.5ᵏ and 0.8ᵏ go to 0."
+      - q: "Q is an orthogonal matrix. What is Q⁻¹?"
+        options: ["Q itself", "Qᵀ", "−Q", "It may not exist"]
+        answer: 1
+        explain: "QᵀQ = I, so the transpose undoes Q."
+      - q: "What is the projection of [2, 6] onto [1, 1]?"
+        options: ["[4, 4]", "[2, 6]", "[8, 8]", "[1, 3]"]
+        answer: 0
+        explain: "a·b / a·a = 8/2 = 4, so the projection is 4·[1, 1]."
+        working: |
+          1. a·b = 2 + 6 = 8 and a·a = 1 + 1 = 2.
+          2. 8 / 2 = 4, so the projection is 4 × [1, 1] = **[4, 4]**.
+          3. Check: the leftover [−2, 2] has dot product 0 with [1, 1].
+      - q: "In a least-squares fit, the leftover y − Xw is..."
+        options: ["Always the zero vector", "Parallel to the vector of predictions Xw", "At right angles to every column of X", "Equal to the weights w"]
+        answer: 2
+        explain: "Xw is the projection of y onto the column space, so the leftover is perpendicular to that space."
+      - q: "Why do libraries prefer QR or SVD to the normal equation for least squares?"
+        options: ["They give a zero error even when y is outside the column space", "They need no data in memory", "They work only with whole numbers", "Forming XᵀX can lose small differences to rounding"]
+        answer: 3
+        explain: "With nearly dependent columns, XᵀX can become singular in floating point although X isn't."
+      - q: "Which symmetric matrix is positive definite?"
+        options: ["[[2, 1], [1, 2]]", "[[1, 2], [2, 1]]", "[[1, 1], [1, 1]]", "[[−1, 0], [0, −1]]"]
+        answer: 0
+        explain: "Its eigenvalues are 3 and 1; the others have an eigenvalue that is negative or 0."
+        working: |
+          1. [[2, 1], [1, 2]]: trace 4, det 3 → 3 and 1, both positive ✓.
+          2. [[1, 2], [2, 1]]: trace 2, det −3 → 3 and −1.
+          3. [[1, 1], [1, 1]]: trace 2, det 0 → 2 and 0 (only semi-definite).
+          4. The last one has −1 twice.
+      - q: "AᵀA has eigenvalues 9 and 4. What are the singular values of A?"
+        options: ["9 and 4", "3 and 2", "81 and 16", "4.5 and 2"]
+        answer: 1
+        explain: "Singular values are the square roots of the eigenvalues of AᵀA."
+
   - slug: eigen-pca-svd
     title: "Eigenvectors, PCA & SVD"
     summary: Eigenvalues and eigenvectors, Markov chains and PageRank, principal component analysis and explained variance, the singular value decomposition, low-rank approximation for compression and recommenders, and LoRA fine-tuning.
@@ -620,7 +1338,7 @@ sections:
       ```definition
       An **eigenvector** is a non-zero vector $$\mathbf{v}$$ that a square matrix A only stretches:
       $$A\mathbf{v} = \lambda \mathbf{v}$$. The stretch factor $$\lambda$$ is its **eigenvalue**. Eigenvectors are
-      the directions a transformation leaves pointing the same way.
+      the directions that stay on the same line (a negative λ flips them).
       ```
 
       $$
@@ -630,14 +1348,16 @@ sections:
       $$
 
       This matrix stretches the diagonal direction by 3 and leaves the anti-diagonal unchanged. Symmetric matrices
-      (like covariance matrices) always have real eigenvalues and perpendicular eigenvectors.
+      (like covariance matrices) always have real eigenvalues, and you can choose their eigenvectors perpendicular. The last
+      lesson shows how to find eigenvalues by hand.
 
       ## Markov chains and PageRank
 
       ```example
       **Weather as a Markov chain.** If a sunny day is followed by sun 80% of the time and a rainy day by rain 60%
-      of the time, what fraction of days are sunny in the long run? Repeatedly multiplying by the transition matrix
-      converges to the eigenvector with eigenvalue 1: **two-thirds sunny**. PageRank is the same calculation on a
+      of the time, what fraction of days are sunny in the long run? Repeatedly multiplying by the transition matrix P
+      converges to the vector π with πP = π: **two-thirds sunny**. That's an eigenvector of $$P^\top$$ with eigenvalue 1. (It
+      works if every state can reach every other and the chain doesn't just cycle.) PageRank is the same calculation on a
       matrix with billions of pages (plus a 15% chance of jumping to a random page so the surfer never gets stuck).
       ```
 
@@ -655,8 +1375,9 @@ sections:
 
       ```definition
       **Principal component analysis** is a method that finds the directions in which data varies most. They are the eigenvectors of
-      the data's covariance matrix, ordered by eigenvalue; each eigenvalue is the variance along its direction. The
-      **explained variance ratio** $$\lambda_i / \sum_j \lambda_j$$ says how much information a component keeps.
+      the data's covariance matrix (module 6 computes one by hand), ordered by eigenvalue; each
+      eigenvalue is the variance along its direction. The **explained variance ratio** $$\lambda_i / \sum_j \lambda_j$$ says
+      how much information a component keeps.
       ```
 
       ```example
@@ -710,7 +1431,7 @@ sections:
       ```
 
       ```flashcards
-      Eigenvector :: A direction A only stretches: Av = λv
+      Eigenvector :: A direction A only scales (or flips): Av = λv
       Eigenvalue :: The stretch factor λ
       Stationary distribution :: Eigenvector with eigenvalue 1 of a Markov transition matrix
       PCA :: Eigenvectors of the covariance matrix — directions of most variance
@@ -729,7 +1450,7 @@ sections:
         answer: 0
         explain: "A diagonal matrix's eigenvalues are its diagonal entries."
       - q: "Av = λv means that A..."
-        options: ["Only stretches v by λ without changing its direction", "Rotates v by λ degrees", "Sets v to zero", "Adds λ to every entry of v"]
+        options: ["Only scales v by λ, keeping it on the same line", "Rotates v by λ degrees", "Sets v to zero", "Adds λ to every entry of v"]
         answer: 0
         explain: "The definition of an eigenvector."
       - q: "The long-run distribution of a Markov chain is an eigenvector with eigenvalue..."

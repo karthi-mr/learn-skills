@@ -46,8 +46,9 @@ sections:
       ```example
       **Real choices at real companies.**
       - **Instagram** stores core data in **sharded PostgreSQL** — relational, battle-tested, joins within a shard.
-      - **Amazon** built **DynamoDB** (inspired by its internal Dynamo paper) for the shopping cart: always
-        writable, predictable single-digit-ms latency at any scale. It handles enormous peaks on Prime Day.
+      - **Amazon** built **Dynamo** (2007 paper), an internal, always-writable store for things like the shopping
+        cart. **DynamoDB** (2012) is a separate cloud service that borrows ideas and most of the name, but each
+        partition has a leader. It aims for single-digit-ms latency at any scale and handles huge Prime Day peaks.
       - **Discord** stores trillions of messages in a **wide-column** store (Cassandra, later migrated to
         ScyllaDB), partitioned by channel and time bucket, because messages are written constantly and read by
         channel in time order.
@@ -102,7 +103,7 @@ sections:
         options: ["One DB for everything", "Using different databases for different needs", "Many languages", "Replication"]
         answer: 1
         explain: "Right tool per job."
-      - q: "DynamoDB grew out of Amazon's need for..."
+      - q: "Amazon's original Dynamo store was built to provide..."
         options: ["Video encoding", "An always-writable, predictable-latency store (e.g. the cart)", "Graph queries", "Search"]
         answer: 1
         explain: "Dynamo paper."
@@ -244,8 +245,14 @@ sections:
       |---|---|---|
       | dirty read | read uncommitted data that's later rolled back | Read Committed and above |
       | non-repeatable read | same row read twice gives different values | Repeatable Read / Snapshot |
+      | phantom read | the same search returns new rows the second time | Serializable (PostgreSQL's Repeatable Read also stops it) |
       | **lost update** | two read-modify-writes, one overwrites the other | `SELECT … FOR UPDATE`, atomic `UPDATE x = x - 1`, optimistic version check |
       | **write skew** | two transactions each check a condition, both write, invariant breaks | Serializable, or locking the checked rows |
+
+      **Know your default.** PostgreSQL starts at **Read Committed**. Its **Repeatable Read** is **snapshot
+      isolation**: the transaction reads from one frozen view, made of old row versions (**MVCC**). If another
+      transaction has changed a row and committed, updating that row gives an error and you must retry. Snapshot
+      isolation still allows write skew; Serializable stops it.
 
       ```python-run
       import threading, time
@@ -385,6 +392,16 @@ sections:
           print(f"N={n} R={r} W={w}:", quorum(n, r, w))
       ```
 
+      R + W > N is weaker than it sounds. Two writes at the same time can still conflict, a write that failed on some
+      replicas may still be seen, and a **sloppy quorum** (writing to stand-in nodes) breaks the overlap.
+
+      **How leaderless replicas catch up**
+
+      - **Hinted handoff**: a node is down, so another node keeps its writes and delivers them later.
+      - **Read repair**: a read finds an old copy and updates it.
+      - **Anti-entropy repair**: replicas compare **Merkle trees** (trees of hashes) and copy only the parts that differ.
+      - **Gossip**: nodes regularly tell each other which nodes are up, so everyone knows where to send data.
+
       ## Replication lag problems
 
       | Problem | Example | Fix |
@@ -394,8 +411,9 @@ sections:
       | **failover data loss** | async leader dies before followers got the last writes | semi-sync replication, fencing, careful promotion |
 
       ```example
-      **GitHub's 2018 outage.** A 43-second network partition between GitHub's US East Coast data center and
-      its primary database setup triggered an automated failover across regions. Some writes existed only on
+      **GitHub's 2018 outage.** A 43-second network partition between GitHub's US East Coast network hub
+      and its main US East Coast data center triggered an automated failover across regions.
+      Some writes existed only on
       the old primaries and some only on the new ones, and GitHub ran **degraded for about 24 hours** while
       engineers reconciled data instead of losing it. **Amazon's Dynamo** (and Cassandra after it) chose the
       other path: leaderless replication with **tunable quorums**, so the shopping cart stays writable during
@@ -503,9 +521,9 @@ sections:
       ```diagram
       flowchart LR
         K["user 42"] -->|"42 % 4096 = 42"| LS["logical shard 42"]
-        LS -->|"directory"| P2[("Postgres server 2")]
-        LS2["logical shards 0–1023"] --> P1[("server 1")]
-        LS3["logical shards 1024–2047"] --> P2
+        LS -->|"directory"| P1[("Postgres server 1")]
+        LS2["logical shards 0–1023"] --> P1
+        LS3["logical shards 1024–2047"] --> P2[("server 2")]
         LS4["…"] --> P3[("server 3 (added later)")]
       ```
 
@@ -831,8 +849,8 @@ project:
   brief: |
     ## 🗄️ The mission
 
-    Implement the data-placement and replication mechanics used by Cassandra, DynamoDB, Redis Cluster and
-    Instagram's sharded Postgres:
+    Implement the data-placement and replication mechanics behind Cassandra-style hash rings, and the logical shards
+    used by Redis Cluster (it calls them hash slots) and Instagram's Postgres:
 
     ```python
     ring = ConsistentHashRing(["db1", "db2", "db3"], vnodes=100)

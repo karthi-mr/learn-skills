@@ -88,6 +88,26 @@ sections:
 
       Now tests can override `get_http` with a fake client.
 
+      ## The newer way: lifespan dependencies
+
+      Since FastAPI 0.166 a dependency can live as long as the app. It replaces the lifespan function, `app.state`
+      and the wrapper above, and the FastAPI docs now recommend it for new code:
+
+      ```python
+      async def http_client():
+          async with httpx.AsyncClient(timeout=5) as client:
+              yield client                          # opened once at startup, closed at shutdown
+
+      Http = Annotated[httpx.AsyncClient, Depends(http_client, scope="lifespan")]
+
+      @app.get("/weather")
+      async def weather(http: Http): ...
+      ```
+
+      For a startup job with no result, use `FastAPI(dependencies=[Depends(warm_cache, scope="lifespan")])`.
+      Tests override it like any dependency, and still need `with TestClient(app) as client:`.
+      Most existing code uses `lifespan=`, and it is still supported.
+
       ## Typical lifespan jobs
 
       | Startup | Shutdown |
@@ -125,8 +145,8 @@ sections:
       ```
 
       ```warning
-      `@app.on_event("startup")` / `("shutdown")` still work but are **deprecated**. Don't mix them
-      with `lifespan` — when a lifespan is set, the on_event handlers are ignored.
+      `@app.on_event("startup")` / `("shutdown")` still work but are **deprecated** in favour of
+      lifespan dependencies. Don't mix them with `lifespan=`: when one is set, the on_event handlers are ignored.
       ```
 
       ```info
@@ -149,7 +169,8 @@ sections:
       request.app.state :: Access app state inside a request
       yield {"key": obj} :: Lifespan state exposed as request.state.key
       Fail fast :: An exception during startup stops the server from starting
-      on_event :: Deprecated startup/shutdown hooks — use lifespan
+      on_event :: Deprecated startup/shutdown hooks — use lifespan dependencies (or lifespan=)
+      scope="lifespan" :: Dependency created once at startup and closed at shutdown
       ```
 
     quiz:
@@ -180,7 +201,7 @@ sections:
       - q: "What's the status of @app.on_event('startup')?"
         options: ["Recommended", "Deprecated in favour of lifespan", "Required", "Removed in Python"]
         answer: 1
-        explain: "Use lifespan."
+        explain: "Use lifespan dependencies, or a lifespan function."
       - q: "With 4 worker processes, how many times does lifespan startup run?"
         options: ["Once", "4 — once per worker process", "Per request", "Zero"]
         answer: 1
@@ -762,7 +783,7 @@ sections:
       | Library | Notes |
       |---|---|
       | **RQ** | Redis-only, very simple |
-      | **ARQ** / **Taskiq** | async-native, pair nicely with async FastAPI |
+      | **Taskiq** / **ARQ** | async-native, pair nicely with async FastAPI. ARQ is only maintained now, so prefer Taskiq for a new project |
       | **Dramatiq** | simpler API than Celery, RabbitMQ/Redis |
       | Cloud queues | SQS + Lambda, Cloud Tasks, Azure Service Bus |
 
@@ -830,7 +851,7 @@ sections:
       - q: "Which is an async-native alternative to Celery?"
         options: ["ARQ or Taskiq", "Gunicorn", "Alembic", "Pydantic"]
         answer: 0
-        explain: "They integrate well with async code."
+        explain: "They integrate well with async code. ARQ is in maintenance mode, so choose Taskiq for new projects."
 
   - slug: rate-limiting
     title: Rate Limiting
@@ -870,13 +891,14 @@ sections:
       ---
       429 Too Many Requests
       Retry-After: 42
-      RateLimit-Limit: 5
-      RateLimit-Remaining: 0
+      X-RateLimit-Limit: 5
+      X-RateLimit-Remaining: 0
 
       {"detail": "Rate limit exceeded. Try again in 42 seconds."}
       ```
 
-      `Retry-After` tells well-behaved clients exactly how long to back off.
+      `Retry-After` tells well-behaved clients exactly how long to back off. Only this header is a finished
+      standard; the names of the others differ between APIs.
 
       ## An in-memory sliding-window limiter as a dependency
 

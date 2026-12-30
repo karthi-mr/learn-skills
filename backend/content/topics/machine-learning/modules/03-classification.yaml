@@ -7,12 +7,14 @@ description: >
   Classification answers questions such as "will this loan be repaid?". Two models cover the basics, logistic
   regression and k-nearest neighbours. The rest of the module is about judging them, because accuracy alone can
   hide a useless model, and about turning a probability into a decision when one kind of mistake costs more than
-  the other.
+  the other. It ends with averages over several classes and with reading the ROC and precision–recall curves.
 outcomes:
   - "Train logistic regression and k-nearest neighbours classifiers"
   - "Read a confusion matrix without mixing up its four cells"
   - "Explain precision and recall and choose the one that matters"
   - "Set a decision threshold from the cost of each mistake"
+  - "Choose between macro and weighted averages when there are several classes"
+  - "Read a ROC curve and a precision–recall curve"
 
 sections:
   - slug: logistic-regression
@@ -62,8 +64,14 @@ sections:
       ## Reading the coefficients
 
       A positive coefficient pushes towards class 1, a negative one towards class 0. As with Ridge, the size depends on the
-      unit, so scale first if you want to compare. `LogisticRegression` is regularised by default: `C=1.0` sets the
-      strength, and a **smaller** `C` means a **stronger** charge, the opposite of `alpha`.
+      unit, so scale first if you want to compare. `LogisticRegression` is regularised by default: `alpha=1.0` sets the
+      strength, and a larger `alpha` means a stronger charge, just as in Ridge and Lasso.
+
+      ```tip
+      Older code writes `C` instead of `alpha`. `C` is 1 / `alpha`, so a **smaller** `C` was a **stronger** charge. Since
+      scikit-learn 1.10, `C` gives a warning, and version 1.14 will remove it. `LogisticRegression(C=10)` becomes
+      `LogisticRegression(alpha=0.1)`.
+      ```
 
       ```python-run
       import numpy as np
@@ -118,10 +126,10 @@ sections:
         options: ["Makes class 1 more likely", "Makes class 0 more likely", "Has no effect", "Makes the model less certain"]
         answer: 0
         explain: "It raises the score, and so the probability of class 1."
-      - q: "In LogisticRegression, a smaller C means…"
+      - q: "In LogisticRegression, a larger alpha means…"
         options: ["Stronger regularisation", "Weaker regularisation", "More classes", "A lower threshold"]
         answer: 0
-        explain: "C is the inverse of the strength."
+        explain: "As in Ridge and Lasso. Older code uses C, which is 1 / alpha."
       - q: "What does stratify=y do in train_test_split?"
         options: ["Keeps the class shares the same in both parts", "Sorts the rows by class", "Balances the classes to 50/50", "Removes the rare class"]
         answer: 0
@@ -418,7 +426,9 @@ sections:
       print(classification_report(actual, predicted, target_names=["fine", "fraud"]))
       ```
 
-      `support` in the report is the number of real rows of each class.
+      `support` in the report is the number of real rows of each class. `macro avg` counts every class the same, however rare.
+      `weighted avg` counts each class by its size, so a small class that's served badly hardly shows.
+      The last lesson of this module compares them.
 
       ## Which one matters?
 
@@ -437,7 +447,7 @@ sections:
       F1 of about 0.18.
       ```
 
-      ## Judging the probabilities themselves
+      ## Judging the ranking
 
       **ROC AUC** scores the ranking, whatever the cut-off: pick one positive and one negative at random; how often does the
       positive get the higher probability? 1.0 is a perfect ranking and 0.5 is a coin toss.
@@ -562,7 +572,7 @@ sections:
       ```tip
       If the probabilities are trustworthy, there's a shortcut: act when the probability is above
       `false alarm cost / (false alarm cost + miss cost)`. Here 10 / 110 ≈ 0.09. On small samples like this one, the best
-      threshold found by counting can differ from it a lot.
+      threshold found by counting can differ from it a lot. Module 6 shows how to check and repair probabilities.
       ```
 
       ## Choose it on the right data
@@ -572,7 +582,23 @@ sections:
       test data you'd be choosing by the exam paper.
       ```
 
-      `TunedThresholdClassifierCV` in scikit-learn automates the search. Doing it by hand once shows you what it does.
+      Doing it by hand once shows you how it works. `TunedThresholdClassifierCV` automates it with cross-validation. Give it
+      your own score, here the cost with a minus sign, since higher must be better:
+
+      ```python-run
+      from sklearn.datasets import make_classification
+      from sklearn.linear_model import LogisticRegression
+      from sklearn.metrics import confusion_matrix, make_scorer
+      from sklearn.model_selection import TunedThresholdClassifierCV
+
+      def minus_cost(actual, predicted):
+          tn, fp, fn, tp = confusion_matrix(actual, predicted).ravel()
+          return -(100 * fn + 10 * fp)
+
+      X, y = make_classification(2000, n_features=6, weights=[0.85], class_sep=0.8, random_state=1)
+      model = TunedThresholdClassifierCV(LogisticRegression(), scoring=make_scorer(minus_cost)).fit(X, y)
+      print("threshold:", round(model.best_threshold_, 2))
+      ```
 
       ```fill-blank
       probabilities = model.___(X_val)[:, 1]
@@ -633,6 +659,274 @@ sections:
         options: ["model.predict_proba(X)[:, 1] >= 0.3", "model.predict(X) >= 0.3", "model.predict(X, 0.3)", "model.coef_ >= 0.3"]
         answer: 0
         explain: "predict has already used 0.5, so its output can't be re-cut."
+
+  - slug: several-classes-curves
+    title: "More Than Two Classes, and Reading the Curves"
+    summary: "Average precision and recall over several classes, and read the ROC and precision–recall curves."
+    minutes: 16
+    content: |
+      # More Than Two Classes, and Reading the Curves
+
+      A support desk sorts tickets into billing, delivery and legal. The model is 96% accurate, yet it has never recognised a
+      legal ticket. With several classes a good total can hide a class that fails completely, so you need to know which
+      average you're looking at.
+
+      ## A bigger confusion matrix
+
+      The matrix from earlier grows to one row and one column for each class. Rows are still the truth and columns the
+      predictions.
+
+      ```python-run
+      from sklearn.metrics import classification_report, confusion_matrix
+
+      names = ["billing", "delivery", "legal"]
+      actual    = ["billing"] * 90 + ["delivery"] * 8 + ["legal"] * 2
+      predicted = ["billing"] * 90 + ["billing"] * 2 + ["delivery"] * 6 + ["billing"] * 2
+
+      print(confusion_matrix(actual, predicted, labels=names))
+      print(classification_report(actual, predicted, zero_division=0))
+      ```
+
+      ```steps
+      ## Look at the diagonal: 90, 6 and 0 tickets are right
+      ## Find the largest numbers off the diagonal: they show which classes get mixed up
+      ## Read along that row for the truth: both legal tickets sit in the billing column
+      ```
+
+      `labels=` sets the order of the classes. Without it they're sorted, here by the alphabet.
+
+      ## One class against the rest
+
+      Precision and recall work as before if you take one class at a time and call it "positive". Everything else is
+      "negative".
+
+      | For delivery | Where to look | Result |
+      |---|---|---|
+      | **Recall** | its row: 6 right of 8 real ones | 0.75 |
+      | **Precision** | its column: 6 right of 6 predicted | 1.00 |
+
+      Nothing was predicted as legal, so its precision would be 0 / 0. `zero_division=0` counts that as 0. Without it you get
+      the same 0 and a warning.
+
+      ## Three ways to average
+
+      | Average | How | Use it when |
+      |---|---|---|
+      | **Macro** | the plain average of the classes | small classes matter as much as big ones |
+      | **Weighted** | each class counts by its number of real rows | big classes matter more |
+      | **Micro** | add up all the counts first, then divide once | rows may have several labels |
+
+      When every row has exactly one class, micro precision, recall and F1 are all equal to the accuracy, so micro tells you
+      nothing new.
+
+      ```python-run
+      from sklearn.metrics import accuracy_score, balanced_accuracy_score, f1_score, matthews_corrcoef
+
+      actual    = ["billing"] * 90 + ["delivery"] * 8 + ["legal"] * 2
+      predicted = ["billing"] * 90 + ["billing"] * 2 + ["delivery"] * 6 + ["billing"] * 2
+
+      print("accuracy         ", accuracy_score(actual, predicted))
+      for kind in ("micro", "weighted", "macro"):
+          print(f"{kind + ' F1':<17}", round(f1_score(actual, predicted, average=kind), 2))
+      print("balanced accuracy", round(balanced_accuracy_score(actual, predicted), 2))
+      print("MCC              ", round(matthews_corrcoef(actual, predicted), 2))
+      ```
+
+      Weighted F1 says 0.95 and macro F1 says 0.61. Both are correct. Only macro lets two legal tickets count as much as
+      ninety billing tickets. The last two lines are single numbers that also resist a big class:
+
+      - **Balanced accuracy** is the same as macro recall.
+      - **MCC** (Matthews correlation coefficient) uses every cell of the matrix. 1 is perfect and 0 is no better than chance.
+
+      ```warning
+      `f1_score`, `precision_score` and `recall_score` expect two classes. With three they stop with "Target is multiclass but
+      average='binary'". Choose an `average=` yourself, and always say which one you report.
+      ```
+
+      In functions that take `scoring`, the average is part of the name, such as `"f1_macro"` or `"recall_macro"`:
+
+      ```python-run
+      from sklearn.datasets import make_classification
+      from sklearn.dummy import DummyClassifier
+      from sklearn.linear_model import LogisticRegression
+      from sklearn.model_selection import cross_val_score
+
+      X, y = make_classification(1500, n_features=8, n_informative=5, n_classes=3, weights=[0.8, 0.15, 0.05], random_state=0)
+      for model in (DummyClassifier(), LogisticRegression()):
+          print(type(model).__name__)
+          for name in ("accuracy", "f1_weighted", "f1_macro"):
+              print(f"  {name:<12} {cross_val_score(model, X, y, cv=5, scoring=name).mean():.2f}")
+      ```
+
+      The dummy model always answers with the biggest class. Accuracy gives it 0.80, macro F1 only 0.30. (`cross_val_score`
+      tests a model on five different parts of the data. Module 6 explains it.)
+
+      ## Curves: every threshold at once
+
+      Back to two classes. In the last lesson you read a table with one row per threshold. A curve draws all those rows, and
+      **each point is one threshold**.
+
+      | Curve | Across | Up | Good is | Guessing gives |
+      |---|---|---|---|---|
+      | **ROC** | false positive rate | recall | the top left corner | the diagonal |
+      | **Precision–recall** | recall | precision | the top right corner | a flat line at the share of positives |
+
+      The **false positive rate** is the share of real negatives that get flagged: FP / (FP + TN). Charts often call recall
+      the "true positive rate". ROC AUC, from the lesson on precision and recall, is the area under the ROC curve.
+
+      ```python-run
+      from sklearn.datasets import make_classification
+      from sklearn.linear_model import LogisticRegression
+      from sklearn.metrics import confusion_matrix
+      from sklearn.model_selection import train_test_split
+
+      X, y = make_classification(8000, n_features=8, weights=[0.98], class_sep=0.8, flip_y=0.01, random_state=2)
+      X_train, X_val, y_train, y_val = train_test_split(X, y, stratify=y, random_state=0)
+      p = LogisticRegression().fit(X_train, y_train).predict_proba(X_val)[:, 1]
+
+      print("share of positives:", y_val.mean())
+      print("threshold  false pos. rate  recall  precision")
+      for t in (0.02, 0.05, 0.1, 0.2):
+          tn, fp, fn, tp = confusion_matrix(y_val, p >= t).ravel()
+          print(f"{t:>9} {fp / (fp + tn):>16.2f} {tp / (tp + fn):>7.2f} {tp / (tp + fp):>10.2f}")
+      ```
+
+      Look at the row for 0.1. On the ROC curve it's a fine point: half the positives found, and only 5% of the negatives
+      flagged. On the precision–recall curve the same threshold has a precision of 0.21, so four alarms in five are false. Both
+      are true. There are so many negatives that 5% of them outnumber the positives.
+
+      ```python-run
+      import matplotlib.pyplot as plt
+      from sklearn.datasets import make_classification
+      from sklearn.linear_model import LogisticRegression
+      from sklearn.metrics import PrecisionRecallDisplay, RocCurveDisplay
+      from sklearn.model_selection import train_test_split
+
+      X, y = make_classification(8000, n_features=8, weights=[0.98], class_sep=0.8, flip_y=0.01, random_state=2)
+      X_train, X_val, y_train, y_val = train_test_split(X, y, stratify=y, random_state=0)
+      p = LogisticRegression().fit(X_train, y_train).predict_proba(X_val)[:, 1]
+
+      fig, (left, right) = plt.subplots(1, 2, figsize=(10, 4.5))
+      roc = RocCurveDisplay.from_predictions(y_val, p, ax=left, plot_chance_level=True)
+      pr = PrecisionRecallDisplay.from_predictions(y_val, p, ax=right, plot_chance_level=True)
+      print("area under the ROC curve:", round(roc.roc_auc, 2))
+      print("average precision:       ", round(pr.average_precision, 2))
+      ```
+
+      ```tip
+      Paste that code into the [Python notebook](/playground) to see both curves. The ROC curve bends well away from its
+      diagonal. The precision–recall curve stays low, because positives are rare. **Average precision** sums that second curve
+      up in one number, and module 6 uses it for rare events.
+      ```
+
+      ## Which one to choose
+
+      | Situation | Look at |
+      |---|---|
+      | Two classes, both common | ROC curve and ROC AUC |
+      | Two classes, the one you want is rare | precision–recall curve |
+      | Several classes, all equally important | macro F1 or macro recall |
+      | Several classes, and you care about the typical row | accuracy or weighted F1 |
+      | Any report on several classes | the score of every class next to the average |
+
+      ```warning
+      Don't pick the average that looks best after seeing the results. Decide first whether the small classes matter, and write
+      it down.
+      ```
+
+      ## Your turn
+
+      A camera counts cars, bikes and buses. Rows are the truth. Work out the recall of each class by hand, then their plain
+      average, then the accuracy.
+
+      ```predict-output
+      import numpy as np
+
+      matrix = np.array([[50,  0, 0],      # 50 cars
+                         [ 5, 15, 0],      # 20 bikes
+                         [ 4,  4, 2]])     # 10 buses
+      recall = matrix.diagonal() / matrix.sum(axis=1)
+      print(recall.tolist())
+      print("macro recall:", round(float(recall.mean()), 2))
+      print("accuracy:", round(float(matrix.diagonal().sum() / matrix.sum()), 2))
+      --- output
+      [1.0, 0.75, 0.2]
+      macro recall: 0.65
+      accuracy: 0.84
+      --- explain
+      50 / 50, 15 / 20 and 2 / 10. Their average is 1.95 / 3 = 0.65. The accuracy is 67 right of 80 and hides the buses: 8 of
+      10 are missed.
+      ```
+
+      ```fill-blank
+      score = f1_score(actual, predicted, average="___")            # every class counts the same
+      scores = cross_val_score(model, X, y, cv=5, scoring="___")    # the same average, in cross-validation
+      --- answers
+      macro
+      f1_macro
+      --- explain
+      The metric functions take `average=`. A `scoring` name has the average at its end.
+      ```
+
+      ```check
+      Q: Accuracy is 0.95 and macro recall is 0.55. What's the most likely reason?
+      - The model is too slow
+      * A small class is mostly missed
+      - The classes are all the same size
+      - The threshold is 0.5
+      > The big class carries the accuracy. In the macro average, a small class with poor recall counts just as much.
+      ```
+
+      ```flashcards
+      Macro average :: The plain average of the classes: each one counts the same
+      Weighted average :: Each class counts by its number of real rows
+      Micro average :: Counts added up first; equals accuracy when each row has one class
+      Balanced accuracy :: Macro recall
+      False positive rate :: FP / (FP + TN): the share of real negatives that get flagged
+      A point on a ROC curve :: The false positive rate and recall at one threshold
+      Precision–recall curve :: The better picture when positives are rare
+      ```
+    quiz:
+      - q: "In a 3×3 confusion matrix, where do you find the recall of one class?"
+        options: ["In its column", "In its row: the correct ones divided by the row's total", "On the diagonal alone", "In the bottom right cell"]
+        answer: 1
+        explain: "The row holds all rows that really belong to the class."
+      - q: "Class recalls are 1.0, 0.8 and 0.3. What is the macro recall?"
+        options: ["1.0", "0.8", "0.7", "0.3"]
+        answer: 2
+        explain: "(1.0 + 0.8 + 0.3) / 3 = 0.7."
+      - q: "Which average counts a class of 2 rows as much as a class of 90?"
+        options: ["Macro", "Weighted", "Micro", "None of them"]
+        answer: 0
+        explain: "Macro is the plain average over the classes."
+      - q: "Every row has exactly one class. Micro F1 is then the same as…"
+        options: ["Macro F1", "Balanced accuracy", "ROC AUC", "Accuracy"]
+        answer: 3
+        explain: "Adding up the counts first leaves the share of correct rows."
+      - q: "What happens if you call f1_score on three classes without average=?"
+        options: ["It returns the macro average", "It raises an error", "It scores the first class only", "It returns the accuracy"]
+        answer: 1
+        explain: "The default average='binary' works for two classes only."
+      - q: "Weighted F1 is 0.95 and macro F1 is 0.61. What should you do first?"
+        options: ["Report 0.95 and stop", "Lower the threshold", "Look at the score of each class", "Average the two numbers"]
+        answer: 2
+        explain: "The gap says that a small class is doing badly, and the scores by class show which one."
+      - q: "What does one point on a ROC curve stand for?"
+        options: ["One row of the data", "One feature", "One model", "One threshold"]
+        answer: 3
+        explain: "Each threshold gives one false positive rate and one recall."
+      - q: "There are 1,000 real negatives and 50 of them are flagged. The false positive rate is…"
+        options: ["0.05", "0.5", "0.95", "Unknown without the positives"]
+        answer: 0
+        explain: "50 / 1,000. Only the real negatives count."
+      - q: "1% of payments are fraud. Which picture shows best whether the alarms can be trusted?"
+        options: ["The ROC curve", "The precision–recall curve", "A bar chart of the accuracy", "The S-shaped curve of the model"]
+        answer: 1
+        explain: "Precision is the share of alarms that are right, and the ROC curve doesn't show it."
+      - q: "On a precision–recall curve, random guessing gives…"
+        options: ["A flat line at the share of positives", "The diagonal", "A flat line at 0.5", "The top right corner"]
+        answer: 0
+        explain: "Whatever share you flag at random, about that share of positives is among them."
 
 project:
   title: "Loan Defaults"

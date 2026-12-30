@@ -6,12 +6,14 @@ color: "#a855f7"
 description: >
   One split gives one number, and that number depends partly on luck. Cross-validation gives a steadier score,
   grid and random search use it to choose settings, and learning curves say whether more data would help. The
-  module then takes on rare events such as fraud and ends with how to tell a real improvement from noise.
+  module then takes on rare events such as fraud, checks whether a model's probabilities can be trusted, and ends
+  with how to tell a real improvement from noise.
 outcomes:
   - "Score a model with cross-validation and report its spread"
   - "Search for good settings with GridSearchCV and RandomizedSearchCV"
   - "Read a learning curve to decide between more data and a better model"
   - "Handle rare classes with the right metric, weights and thresholds"
+  - "Check whether probabilities come true, and repair them if they don't"
   - "Compare two models fairly"
 
 sections:
@@ -66,7 +68,8 @@ sections:
       ## Choosing a metric
 
       `scoring` accepts a name: `"accuracy"`, `"roc_auc"`, `"f1"`, `"average_precision"`, `"r2"`,
-      `"neg_mean_absolute_error"`, `"neg_root_mean_squared_error"`.
+      `"neg_mean_absolute_error"`, `"neg_root_mean_squared_error"`. With three or more classes, use `"f1_macro"` instead of
+      `"f1"`.
 
       ```warning
       Error metrics are **negative** here because scikit-learn always treats higher as better. −3.2 means an MAE of 3.2. Put a
@@ -80,7 +83,9 @@ sections:
       | classification | `StratifiedKFold` (the default when `cv` is a number) |
       | regression | `KFold(5, shuffle=True, random_state=0)` |
       | several rows per person | `GroupKFold` |
+      | several rows per person, and a rare class | `StratifiedGroupKFold` |
       | ordered in time | `TimeSeriesSplit` |
+      | ordered in time, and the answer is known a week later | `TimeSeriesSplit(gap=7)` for daily rows |
 
       ```tip
       For regression, `cv=5` cuts the rows in their existing order. If the file is sorted by price, each fold is a different
@@ -216,12 +221,16 @@ sections:
       ```
 
       If several settings are practically equal, take the simplest one. If the best value is at the edge of your list, extend
-      the list.
+      the list. The first example chose 30, its last value. With 45 and 60 added, 45 wins.
 
       ```warning
       `best_score_` is slightly flattering, because it's the best of many tries. The number to report comes from a test set
       that the search never saw.
       ```
+
+      Too little data for a separate test set? Put the whole search inside cross-validation:
+      `cross_val_score(search, X, y, cv=5)`. Each outer fold runs its own search and is scored on rows that search never saw.
+      This is **nested cross-validation**, and it takes about 5 times as long.
 
       ```check
       Q: The grid has 3 values of `alpha` and 4 of `degree`, with cv=5. How many models are trained during the search?
@@ -240,8 +249,8 @@ sections:
         options: ["best_params_", "coef_", "settings_", "cv"]
         answer: 0
         explain: "best_score_ holds their cross-validation score."
-      - q: "How do you name the setting C of a pipeline step called clf?"
-        options: ["clf__C", "clf.C", "C_clf", "clf-C"]
+      - q: "How do you name the setting alpha of a pipeline step called clf?"
+        options: ["clf__alpha", "clf.alpha", "alpha_clf", "clf-alpha"]
         answer: 0
         explain: "Two underscores join the step and the setting."
       - q: "5 values × 4 values with 5 folds trains how many models in the search?"
@@ -439,12 +448,16 @@ sections:
       ```
 
       It catches more, at the price of false alarms. The effect is much like lowering the threshold. It also distorts the
-      probabilities: 0.5 no longer means "one in two".
+      probabilities: 0.5 no longer means "one in two". The next lesson measures that and repairs it.
 
       ```warning
       If you copy rare rows to balance the classes (**oversampling**), do it on the training part only. If you copy before
       splitting, the same row lands on both sides, which is a leak.
       ```
+
+      Two related methods: **undersampling** drops common rows, which saves time on huge tables, and **SMOTE** invents new rare
+      rows between existing ones. SMOTE is in the separate library `imbalanced-learn`. Both distort the probabilities, as
+      balanced weights do. Try a lower threshold first. It's often just as good.
 
       ## 3. The decision
 
@@ -512,6 +525,263 @@ sections:
         options: ["Stratified, so each part has its share", "At random without stratifying", "With all rare rows in the test", "With all rare rows in training"]
         answer: 0
         explain: "Otherwise a part may contain almost none."
+
+  - slug: trusting-probabilities
+    title: "Can You Trust the Probability?"
+    summary: "Check whether 70% really means 70%, and repair a model whose probabilities are off."
+    minutes: 16
+    content: |
+      # Can You Trust the Probability?
+
+      An app says "70% chance of rain" on ten days, and it rains on seven of them. You can plan with that app. If it rained on
+      two of the ten, the number would be useless, even if wet days always got higher numbers than dry ones.
+
+      ```definition
+      A model is **calibrated** when its probabilities come true: of all the cases it gives about 70%, about 70% really happen.
+      ```
+
+      It matters as soon as you calculate with the number. The shortcut for the threshold in module 3 only works with
+      probabilities you can trust, and so does an expected loss such as 0.2 × ₹50,000 = ₹10,000.
+
+      ## ROC AUC can't see it
+
+      ROC AUC judges only the order. Cut every probability in half and the order stays the same:
+
+      ```predict-output
+      from sklearn.metrics import roc_auc_score
+
+      actual      = [0, 0, 1, 1]
+      probability = [0.2, 0.4, 0.6, 0.8]
+      halved      = [p / 2 for p in probability]
+
+      print(roc_auc_score(actual, probability), roc_auc_score(actual, halved))
+      print(sum(actual) / 4, sum(probability) / 4, sum(halved) / 4)
+      --- output
+      1.0 1.0
+      0.5 0.5 0.25
+      --- explain
+      Both rankings are perfect, so both score 1.0. But half of the cases are really positive, and the halved probabilities
+      promise only a quarter.
+      ```
+
+      ## Check 1: the average
+
+      The average probability should be close to the real share of positives. Here are the two models from the last lesson,
+      plain and with balanced weights. A miss costs 100 and a false alarm 10, so the shortcut says to act from 10 / 110 ≈ 0.09.
+
+      ```python-run
+      from sklearn.datasets import make_classification
+      from sklearn.linear_model import LogisticRegression
+      from sklearn.metrics import confusion_matrix, roc_auc_score
+      from sklearn.model_selection import train_test_split
+
+      X, y = make_classification(8000, n_features=8, weights=[0.98], class_sep=0.8, flip_y=0.01, random_state=2)
+      X_train, X_val, y_train, y_val = train_test_split(X, y, stratify=y, random_state=0)
+      print("real share:", y_val.mean())
+      for weight in (None, "balanced"):
+          p = LogisticRegression(class_weight=weight).fit(X_train, y_train).predict_proba(X_val)[:, 1]
+          tn, fp, fn, tp = confusion_matrix(y_val, p >= 10 / 110).ravel()
+          print(f"{str(weight):<9} average {p.mean():.3f}  ROC AUC {roc_auc_score(y_val, p):.3f}  cost {100 * fn + 10 * fp:,}")
+      ```
+
+      The two rank almost equally well. But the balanced model promises 33% on average where 2.5% is true, so the shortcut
+      raises far too many alarms and costs over five times as much.
+
+      ## Check 2: the calibration table
+
+      A good average can still hide errors that cancel out. So put rows with similar probabilities into groups, called **bins**,
+      and compare the two numbers in each one:
+
+      ```python-run
+      from sklearn.calibration import calibration_curve
+      from sklearn.datasets import make_classification
+      from sklearn.linear_model import LogisticRegression
+      from sklearn.model_selection import train_test_split
+
+      X, y = make_classification(8000, n_features=8, weights=[0.98], class_sep=0.8, flip_y=0.01, random_state=2)
+      X_train, X_val, y_train, y_val = train_test_split(X, y, stratify=y, random_state=0)
+      for weight in (None, "balanced"):
+          p = LogisticRegression(class_weight=weight).fit(X_train, y_train).predict_proba(X_val)[:, 1]
+          happened, promised = calibration_curve(y_val, p, n_bins=5, strategy="quantile")
+          print("class_weight =", weight)
+          for a, b in zip(promised, happened):
+              print(f"  promised {a:.3f}  happened {b:.3f}")
+      ```
+
+      For the plain model the two columns are close. In the top bin of the balanced model, 0.73 was promised and about 0.10
+      happened. Drawn as a line, this table is a **calibration curve**, and a perfect model lies on the diagonal.
+
+      | Setting | Meaning |
+      |---|---|
+      | `strategy="quantile"` | the same number of rows in each bin: good when most probabilities are small |
+      | `strategy="uniform"` | bins of equal width, 0 to 0.2, 0.2 to 0.4 and so on: some may be nearly empty |
+      | `n_bins` | 5 to 10 is a good start; more bins need more rows |
+
+      ```tip
+      Write both settings out. scikit-learn 1.10 warns if you don't, because the defaults will change in version 1.12. And don't
+      read too much into a bin with 20 rows: a gap there may be luck.
+      ```
+
+      ## One number: Brier score and log loss
+
+      - The **Brier score** is the average of (probability − result)², where the result is 0 or 1.
+      - **Log loss** also compares each probability with the result, and punishes "99% sure" and wrong very hard.
+
+      For both, **lower is better**, and both react to poor ranking as well as to poor calibration. With rare events they're small
+      for any sensible model, so compare them with a baseline that gives everyone the overall share.
+
+      ## Repair it
+
+      `CalibratedClassifierCV` wraps a model and learns a correction from promised to real. It uses cross-validation, so the
+      correction is always learned on rows that the wrapped model hasn't seen.
+
+      ```python-run
+      import numpy as np
+      from sklearn.calibration import CalibratedClassifierCV
+      from sklearn.datasets import make_classification
+      from sklearn.linear_model import LogisticRegression
+      from sklearn.metrics import brier_score_loss, log_loss, roc_auc_score
+      from sklearn.model_selection import train_test_split
+
+      X, y = make_classification(8000, n_features=8, weights=[0.98], class_sep=0.8, flip_y=0.01, random_state=2)
+      X_train, X_val, y_train, y_val = train_test_split(X, y, stratify=y, random_state=0)
+
+      balanced = LogisticRegression(class_weight="balanced")
+      models = {"plain": LogisticRegression(), "balanced": balanced,
+                "repaired": CalibratedClassifierCV(balanced, method="sigmoid", cv=5)}
+      results = {"baseline": np.full(len(y_val), y_train.mean())}
+      for name, model in models.items():
+          results[name] = model.fit(X_train, y_train).predict_proba(X_val)[:, 1]
+      print("          average   Brier  log loss  ROC AUC")
+      for name, p in results.items():
+          print(f"{name:<9} {p.mean():>7.3f} {brier_score_loss(y_val, p):>7.4f} {log_loss(y_val, p):>9.3f} "
+                f"{roc_auc_score(y_val, p):>8.3f}")
+      ```
+
+      The balanced model is worse than the baseline on both scores. The repair takes its Brier score from 0.1525 to 0.0224, and
+      the ROC AUC stays at 0.869. The plain model needed no repair. Often the simplest cure is to leave the weights out and lower
+      the threshold.
+
+      | `method` | Learns | Choose it when |
+      |---|---|---|
+      | `"sigmoid"` | one S-shaped curve | there's little data; it's the default |
+      | `"isotonic"` | any correction that never goes down | there are well over 1,000 rows to learn it from |
+
+      ```warning
+      Judge the repaired model on rows that neither the model nor the correction has seen. And repair gives honest
+      probabilities, not a better ranking: a model that can't tell the classes apart still can't.
+      ```
+
+      ## What to expect
+
+      | Model | Typical behaviour |
+      |---|---|
+      | Logistic regression | usually close, as long as you leave the classes unweighted |
+      | Random forest | often too careful: it seldom gets near 0 or 1, because all its trees would have to agree |
+      | Naive Bayes (module 8) | too extreme: it counts related features as separate evidence |
+
+      These are tendencies. Your own table decides.
+
+      You need calibration when the number itself is used: in costs, in expected values, or when a person reads "82%". You
+      don't need it to take the 50 riskiest payments, because only the order counts there.
+
+      ## Your turn
+
+      Three models estimate the risk that a loan isn't repaid. A missed default costs 50 and a wrong refusal 8, so the shortcut
+      says to refuse from 8 / 58 ≈ 0.14. Before you run it, decide which column will show you the model to use.
+
+      ```python-run
+      import numpy as np
+      from sklearn.metrics import brier_score_loss, roc_auc_score
+
+      rng = np.random.default_rng(0)
+      risk = rng.beta(1, 6, 20_000)                               # the true risk of 20,000 loans
+      defaulted = (rng.uniform(size=20_000) < risk).astype(int)
+      models = {"A": risk ** 0.5, "B": risk, "C": risk / 2}
+
+      print("real share:", defaulted.mean().round(3))
+      for name, p in models.items():
+          refused = p >= 8 / 58
+          cost = 50 * ((defaulted == 1) & ~refused).sum() + 8 * ((defaulted == 0) & refused).sum()
+          print(f"{name}  ROC AUC {roc_auc_score(defaulted, p):.3f}  average {p.mean():.3f}  "
+                f"Brier {brier_score_loss(defaulted, p):.4f}  cost {cost:,}")
+      ```
+
+      ```check
+      Q: Which model's probabilities can you use with the shortcut?
+      - A, because its average is the highest
+      * B, because its average matches the real share and its Brier score is the lowest
+      - C, because it's the most careful
+      - Any of them, because the ROC AUC is the same
+      > All three rank the loans in the same order. Only B's numbers are true, and its cost is the lowest.
+      ```
+
+      Now repair another model. It's a naive Bayes with 4,500 training rows, so there's enough data for the flexible method.
+
+      ```fill-blank
+      repaired = ___(GaussianNB(), method="___", cv=5).fit(X_train, y_train)
+      p = repaired.___(X_test)[:, 1]
+      print("Brier:", ___(y_test, p))
+      --- answers
+      CalibratedClassifierCV
+      isotonic
+      predict_proba
+      brier_score_loss
+      --- explain
+      Wrap the model, fit the wrapper on the training data, and score the new probabilities on rows it hasn't seen.
+      On a practice dataset of 6,000 rows, this took the Brier score from 0.212 to 0.185.
+      ```
+
+      ```flashcards
+      Calibrated :: Of the cases given 70%, about 70% happen
+      Quick check :: Compare the average probability with the real share
+      Calibration table :: Promised against happened, in 5 to 10 bins
+      Brier score :: Average of (probability − result)²; lower is better
+      Why ROC AUC misses it :: It judges only the order
+      CalibratedClassifierCV :: Learns a correction with cross-validation
+      sigmoid or isotonic :: Sigmoid for little data, isotonic for a lot
+      ```
+    quiz:
+      - q: "A calibrated model gives 200 loans a 10% risk of default. About how many default?"
+        options: ["10", "100", "20", "It can't be said"]
+        answer: 2
+        explain: "10% of 200."
+      - q: "You divide every probability by 2. What happens to the ROC AUC?"
+        options: ["It stays the same", "It halves", "It doubles", "It becomes 0.5"]
+        answer: 0
+        explain: "The order of the rows hasn't changed."
+      - q: "The average probability is 0.30 and 5% of the cases are positive. The model…"
+        options: ["Is well calibrated", "Promises too little", "Must have a poor ranking", "Promises too much"]
+        answer: 3
+        explain: "On average it says 30% where 5% happens. The ranking may still be good."
+      - q: "In a calibration table, one bin says promised 0.80, happened 0.55. In that bin the model is…"
+        options: ["Too careful", "Too sure", "Calibrated", "Always wrong"]
+        answer: 1
+        explain: "Only 55% of the cases it gave about 80% came true."
+      - q: "Most probabilities are close to 0. Which bins keep the same number of rows in each group?"
+        options: ["strategy=\"uniform\"", "strategy=\"sigmoid\"", "strategy=\"quantile\"", "n_bins=1"]
+        answer: 2
+        explain: "Uniform bins have equal width, so the upper ones could be nearly empty."
+      - q: "Two models have Brier scores of 0.12 and 0.18 on the same test data. Which is better?"
+        options: ["The one with 0.12", "The one with 0.18", "They're equal", "Neither, because both are below 0.5"]
+        answer: 0
+        explain: "It's an average squared error, so lower is better."
+      - q: "What does CalibratedClassifierCV learn?"
+        options: ["The cheapest threshold", "A correction from promised to real probabilities", "Which features to drop", "The best number of bins"]
+        answer: 1
+        explain: "It wraps a model and corrects its probabilities."
+      - q: "You have only 300 rows for the correction. Which method is the safer choice?"
+        options: ["isotonic", "quantile", "balanced", "sigmoid"]
+        answer: 3
+        explain: "Isotonic is more flexible and overfits when there's little data."
+      - q: "Which task needs calibrated probabilities?"
+        options: ["Checking the 50 riskiest payments", "Working out the expected loss of each loan in rupees", "Sorting emails from most to least urgent", "Computing the ROC AUC"]
+        answer: 1
+        explain: "There the number itself is multiplied. The other three use only the order."
+      - q: "What does a repair with CalibratedClassifierCV NOT promise?"
+        options: ["A better ranking", "More honest probabilities", "An average closer to the real share", "A shortcut threshold you can use"]
+        answer: 0
+        explain: "It corrects the numbers. It doesn't help the model tell the classes apart."
 
   - slug: comparing-models
     title: "Comparing Models Fairly"
@@ -772,7 +1042,7 @@ project:
           least **0.25**.
         starter: |
           search = ...
-        hint: "Tune logisticregression__C over [0.01, 0.1, 1, 10] and logisticregression__class_weight over [None, 'balanced']."
+        hint: "Tune logisticregression__alpha over [0.1, 1, 10, 100] and logisticregression__class_weight over [None, 'balanced']."
         check: |
           import numpy as np
           import pandas as pd
@@ -795,7 +1065,7 @@ project:
           _a = float(_ap(_new["fraud"], _p))
           assert _a >= 0.25, f"on 12,000 new payments the average precision is {_a:.3f}; it must be at least 0.25"
         solution: |
-          grid = {"logisticregression__C": [0.01, 0.1, 1, 10], "logisticregression__class_weight": [None, "balanced"]}
+          grid = {"logisticregression__alpha": [0.1, 1, 10, 100], "logisticregression__class_weight": [None, "balanced"]}
           search = GridSearchCV(make_pipeline(StandardScaler(), LogisticRegression()), grid, cv=folds,
                                 scoring="average_precision").fit(X_train, y_train)
           search.best_params_, round(search.best_score_, 3)

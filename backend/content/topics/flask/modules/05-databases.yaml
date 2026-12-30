@@ -75,6 +75,10 @@ sections:
       | PostgreSQL | `postgresql+psycopg://user:pass@host:5432/dbname` |
       | MySQL | `mysql+pymysql://user:pass@host/dbname` |
 
+      PostgreSQL needs a driver: `pip install "psycopg[binary]"`. Since SQLAlchemy 2.1, plain `postgresql://` uses it too;
+      before that it meant the older `psycopg2`. In production, `SQLALCHEMY_ENGINE_OPTIONS = {"pool_pre_ping": True}`
+      replaces dead connections. Every worker process has its own pool: 4 workers with 5 connections each can open 20.
+
       ## Typed models (SQLAlchemy 2.0 style)
 
       ```python
@@ -107,7 +111,21 @@ sections:
       ## `mapped_column(...)`
       Extra options: `primary_key`, `unique`, `default`, `index`, a length with `String(120)`.
       ## `ForeignKey("author.id")`
-      This column references `author.id` — the database enforces the link.
+      This column references `author.id`. PostgreSQL and MySQL enforce the link; SQLite only does when you switch it on.
+      ```
+
+      SQLite ignores foreign keys unless you ask, once per connection. Without this, a book with `author_id=999` is saved
+      even if there is no such author:
+
+      ```python
+      # library/extensions.py
+      from sqlalchemy import event
+      from sqlalchemy.engine import Engine
+
+      @event.listens_for(Engine, "connect")
+      def enforce_foreign_keys(connection, record):
+          if type(connection).__module__.startswith("sqlite3"):
+              connection.execute("PRAGMA foreign_keys=ON")
       ```
 
       ## Try it — a real database in memory
@@ -511,6 +529,18 @@ sections:
       #   tags: Mapped[list["Tag"]] = relationship(secondary=book_tags, back_populates="books")
       ```
 
+      ## Eager loading: avoid one query per row
+
+      Looping over authors and reading `author.books` sends one extra query **per author**. Load the books up front:
+
+      ```python
+      from sqlalchemy.orm import selectinload
+
+      stmt = db.select(Author).options(selectinload(Author.books))
+      for author in db.session.scalars(stmt):          # 2 queries in total, however many authors there are
+          print(author.name, len(author.books))
+      ```
+
       ```interview
       "What's the N+1 query problem?" — Loading 100 authors, then touching `author.books` in a loop runs 1 + 100
       queries. Fix it with eager loading: `db.select(Author).options(selectinload(Author.books))` runs 2 queries.
@@ -640,7 +670,7 @@ sections:
       def positive_int(name, default):
           """The query parameter as an int ≥ 1, or None when it's invalid."""
           raw = request.args.get(name, str(default))
-          return int(raw) if raw.isdigit() and int(raw) >= 1 else None
+          return int(raw) if raw.isdecimal() and len(raw) <= 9 and int(raw) >= 1 else None
 
 
       @bp.get("/books")
@@ -768,6 +798,16 @@ sections:
       flask --app library db upgrade
       flask --app library db downgrade                  # undo the last one
       flask --app library db history                    # list revisions
+      flask --app library db current                    # which revision is this database on?
+      flask --app library db check                      # do models and migrations match?
+      ```
+
+      ```warning
+      Remove `db.create_all()` from your factory before the first `db migrate`, and start with an empty database. Otherwise
+      the tables already exist, Alembic says *"No changes in schema detected"*, and your first migration is empty.
+
+      Do you already have a database with data? Generate the first migration against an empty database, then run
+      `flask db stamp head` on the real one: it marks the migration as done without running it.
       ```
 
       A generated script looks like this — **always read it** before applying:
@@ -973,6 +1013,8 @@ project:
     - `create_app(test_config=None)`: set `SQLALCHEMY_DATABASE_URI = "sqlite:///library.db"`, then apply
       `test_config` (it may replace the URI), `db.init_app(app)`, `migrate.init_app(app, db)`, create the tables
       (`db.create_all()` in an app context) and register the blueprint from `library/api.py` (no URL prefix).
+      The grader starts from an empty database, so `create_all()` is right here. In a real app, remove it before your
+      first `flask db migrate`.
 
     ### 2. Models (`library/models.py`)
     | Model | Columns | Relationship |

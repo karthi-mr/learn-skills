@@ -83,6 +83,8 @@ function tokenize(src) {
     if ('+-*/^&=<>%(),;{}:'.includes(c)) { t.push({ type: c === '(' || c === ')' || c === ',' || c === ';' || c === '{' || c === '}' || c === ':' ? c : 'op', v: c }); i++; continue }
     const num = src.slice(i).match(/^\d+(\.\d+)?([eE][-+]?\d+)?|^\.\d+/)
     if (num && !/^\d+[A-Za-z_]/.test(src.slice(i))) { t.push({ type: 'num', v: Number(num[0]) }); i += num[0].length; continue }
+    const wholeCol = src.slice(i).match(/^\$([A-Za-z]{1,3})(?=\s*:|[^\w$(]|$)/)       // $A:$A, $B:B, B:$B
+    if (wholeCol) { t.push({ type: 'id', v: wholeCol[1] }); i += wholeCol[0].length; continue }
     const ref = src.slice(i).match(/^\$?([A-Za-z]{1,3})\$?(\d+)(?![\w(])/)
     if (ref) { t.push({ type: 'ref', col: colIndex(ref[1]), row: Number(ref[2]) - 1, text: ref[0] }); i += ref[0].length; continue }
     const id = src.slice(i).match(/^[A-Za-z_][A-Za-z0-9_.]*/)
@@ -558,6 +560,15 @@ export function formatText(value, fmt) {
   return (x < 0 ? '-' : '') + prefix + body + suffix
 }
 
+// search_mode: 1 first to last (default), -1 last to first; 2 / -2 are binary searches, which find the same item in sorted data
+function lookupWithSearch(value, vector, mode, search) {
+  const from = argNum(search, 1)
+  if (isErr(from)) return from
+  if (![1, -1, 2, -2].includes(from)) return E.VALUE('search_mode must be 1, -1, 2 or -2')
+  if (from !== -1) return lookupIndex(value, vector, mode)
+  const i = lookupIndex(value, [...vector].reverse(), mode)
+  return i < 0 ? i : vector.length - 1 - i
+}
 function lookupIndex(value, vector, mode) {       // mode 0 exact, -1 exact-or-next-smaller, 1 exact-or-next-larger
   const v = scalar(value)
   let best = -1
@@ -574,7 +585,7 @@ function lookupIndex(value, vector, mode) {       // mode 0 exact, -1 exact-or-n
 }
 
 // --------------------------------------------------------------------------------------------- functions
-const LAZY = new Set(['IF', 'IFS', 'IFERROR', 'IFNA', 'SWITCH', 'LET', 'LAMBDA', 'AND', 'OR', 'CHOOSE'])
+const LAZY = new Set(['IF', 'IFS', 'IFERROR', 'IFNA', 'SWITCH', 'LET', 'LAMBDA', 'AND', 'OR', 'CHOOSE', 'ISFORMULA', 'FORMULATEXT'])
 const LIFT = new Set(['ABS', 'INT', 'ROUND', 'ROUNDUP', 'ROUNDDOWN', 'MROUND', 'SQRT', 'POWER', 'MOD', 'LEN', 'UPPER', 'LOWER', 'PROPER', 'TRIM',
   'LEFT', 'RIGHT', 'MID', 'FIND', 'SEARCH', 'SUBSTITUTE', 'VALUE', 'TEXT', 'YEAR', 'MONTH', 'DAY', 'WEEKDAY', 'ISNUMBER', 'ISTEXT', 'ISBLANK', 'ISERROR', 'ISNA', 'NOT', 'REPT', 'EOMONTH', 'EDATE'])
 
@@ -582,7 +593,13 @@ function call(n, ctx) {
   const name = n.name
   if (LAZY.has(name)) return lazyCall(name, n.args, ctx)
   const fn = FN[name]
-  if (!fn) return E.NAME(`Unknown function ${name}()`)
+  if (!fn) {                                                     // a LAMBDA named by LET: =LET(f, LAMBDA(x, x*2), f(3))
+    for (let s = ctx.scope; s; s = s.parent) {
+      const own = s.get?.(name)
+      if (own instanceof Lambda) return applyLambda(own, n.args.map((a) => ev(a, ctx)))
+    }
+    return E.NAME(`Unknown function ${name}()`)
+  }
   const args = n.args.map((a) => ev(a, ctx))
   if (LIFT.has(name) && args.some(isArr)) {
     const [R, C] = args.filter(isArr).reduce(([r, c], a) => { const [ra, ca] = dims(a); return [Math.max(r, ra), Math.max(c, ca)] }, [1, 1])
@@ -638,6 +655,12 @@ function lazyCall(name, args, ctx) {
         scope.set(args[i].v.toUpperCase(), ev(args[i + 1], inner))
       }
       return ev(args[args.length - 1], inner)
+    }
+    case 'ISFORMULA': case 'FORMULATEXT': {                        // look at the cell's text, not its value
+      if (args[0]?.k !== 'ref') return E.VALUE(`${name} needs a cell, e.g. ${name}(A2)`)
+      const raw = (ctx.sheet.raw[args[0].row]?.[args[0].col] ?? '').trim()
+      if (name === 'ISFORMULA') return raw.startsWith('=')
+      return raw.startsWith('=') ? raw : E.NA('That cell has no formula')
     }
     case 'LAMBDA': {
       const params = args.slice(0, -1)
@@ -746,6 +769,17 @@ const FN = {
   TEXTJOIN: (delim, ignoreEmpty, ...a) => { let vs = a.flatMap(flat); const e = anyErr(...vs); if (e) return e; if (toBool(scalar(ignoreEmpty)) === true) vs = vs.filter((v) => v != null && v !== ''); return vs.map(toStr).join(toStr(scalar(delim))) },
   TEXT: (x, fmt) => (isErr(x) ? x : formatText(scalar(x), toStr(scalar(fmt)))),
   VALUE: (x) => { const v = scalar(x); if (isNum(v)) return toNum(v); const n = toNum(toStr(v)); return n },
+  SPLIT: (x, delim, byEach, removeEmpty) => {                      // Google Sheets: every character of the delimiter splits
+    if (isErr(scalar(x))) return scalar(x)
+    const d = toStr(scalar(delim))
+    if (!d) return E.VALUE('SPLIT needs a delimiter')
+    const each = byEach == null || toBool(scalar(byEach)) === true, drop = removeEmpty == null || toBool(scalar(removeEmpty)) === true
+    const parts = toStr(scalar(x)).split(each ? new RegExp(`[${d.replace(/[\\\]^-]/g, '\\$&')}]`) : d)
+    const out = (drop ? parts.filter((s) => s !== '') : parts).map((s) => parseLiteral(s) ?? '')
+    return out.length ? [out] : E.VALUE('Nothing to split')
+  },
+  CHAR: num1((n) => (n >= 1 && n <= 255 ? String.fromCharCode(Math.floor(n)) : E.VALUE('CHAR needs a number from 1 to 255'))),
+  ARRAYFORMULA: (x) => x,                                          // formulas already work on whole ranges here
   TEXTSPLIT: (x, colDelim, rowDelim) => {
     const s = toStr(scalar(x)), cd = toStr(scalar(colDelim)), rd = rowDelim == null ? null : toStr(scalar(rowDelim))
     const rows = rd ? s.split(rd) : [s]
@@ -754,6 +788,7 @@ const FN = {
     return out.map((r) => [...r, ...Array(w - r.length).fill(E.NA())])
   },
   // dates
+  NOW: () => { const d = new Date(); return new DateNum(toSerial(d.getFullYear(), d.getMonth() + 1, d.getDate()) + (d.getHours() * 60 + d.getMinutes()) / 1440) },
   TODAY: () => { const d = new Date(); return new DateNum(toSerial(d.getFullYear(), d.getMonth() + 1, d.getDate())) },
   DATE: (y, m, d) => { const a = toNum(scalar(y)), b = toNum(scalar(m)), c = toNum(scalar(d)); if (anyErr(a, b, c)) return anyErr(a, b, c); const t = new Date(Date.UTC(a, b - 1, c)); return new DateNum(toSerial(t.getUTCFullYear(), t.getUTCMonth() + 1, t.getUTCDate())) },
   YEAR: (x) => { const p = datePart(scalar(x)); return isErr(p) ? p : p.y },
@@ -802,21 +837,23 @@ const FN = {
   // lookups
   VLOOKUP: (v, table, col, approx) => hvlookup(v, table, col, approx, false),
   HLOOKUP: (v, table, row, approx) => hvlookup(v, table, row, approx, true),
-  XLOOKUP: (v, lookArr, retArr, notFound, matchMode) => {
+  XLOOKUP: (v, lookArr, retArr, notFound, matchMode, searchMode) => {
     if (isErr(scalar(v))) return scalar(v)
     const L = as2d(lookArr), R = as2d(retArr)
     const vertical = L.length >= L[0].length
     const vec = vertical ? L.map((r) => r[0]) : L[0]
     const mode = argNum(matchMode, 0)
-    const i = lookupIndex(v, vec, mode)
+    const i = lookupWithSearch(v, vec, mode, searchMode)
+    if (isErr(i)) return i
     if (i < 0) return notFound != null ? notFound : E.NA(`${toStr(scalar(v))} wasn't found`)
     if (vertical) { if (i >= R.length) return E.VALUE('Return array is shorter than the lookup array'); return R[0].length === 1 ? R[i][0] : [R[i]] }
     if (i >= R[0].length) return E.VALUE('Return array is shorter than the lookup array')
     return R.length === 1 ? R[0][i] : R.map((r) => [r[i]])
   },
-  XMATCH: (v, arr, matchMode) => {
+  XMATCH: (v, arr, matchMode, searchMode) => {
     const A = as2d(arr); const vec = A.length >= A[0].length ? A.map((r) => r[0]) : A[0]
-    const i = lookupIndex(v, vec, argNum(matchMode, 0))
+    const i = lookupWithSearch(v, vec, argNum(matchMode, 0), searchMode)
+    if (isErr(i)) return i
     return i < 0 ? E.NA(`${toStr(scalar(v))} wasn't found`) : i + 1
   },
   MATCH: (v, arr, type) => {
@@ -852,6 +889,7 @@ const FN = {
   SORT: (arr, index, order, byCol) => {
     const A = as2d(arr).map((r) => [...r])
     const k = argNum(index, 1) - 1, o = argNum(order, 1)
+    if (typeof scalar(order) === 'boolean' || (o !== 1 && o !== -1)) return E.VALUE('This sheet uses Excel\'s order: 1 = ascending, -1 = descending (TRUE/FALSE is Google Sheets)')
     if (toBool(scalar(byCol)) === true) return FN.TRANSPOSE(FN.SORT(FN.TRANSPOSE(A), index, order))
     return A.sort((x, y) => o * compare(x[k], y[k]))
   },
@@ -864,10 +902,19 @@ const FN = {
     const idx = A.map((_, i) => i).sort((x, y) => { for (const [k, o] of keys) { const c = compare(k[x], k[y]); if (c) return o * c } return x - y })
     return idx.map((i) => A[i])
   },
-  UNIQUE: (arr) => {
-    const A = as2d(arr), seen = new Set(), out = []
-    for (const r of A) { const key = JSON.stringify(r.map((v) => (typeof v === 'string' ? v.toLowerCase() : isDate(v) ? v.v : v))); if (!seen.has(key)) { seen.add(key); out.push(r) } }
-    return out
+  UNIQUE: (arr, byCol, exactlyOnce) => {
+    const cols = toBool(scalar(byCol)), once = toBool(scalar(exactlyOnce))
+    if (anyErr(cols, once)) return anyErr(cols, once)
+    if (cols) { const u = FN.UNIQUE(FN.TRANSPOSE(as2d(arr)), false, once); return isErr(u) ? u : FN.TRANSPOSE(u) }
+    const groups = new Map()
+    for (const r of as2d(arr)) {
+      const key = JSON.stringify(r.map((v) => (typeof v === 'string' ? v.toLowerCase() : isDate(v) ? v.v : v)))
+      const g = groups.get(key)
+      if (g) g.n++
+      else groups.set(key, { r, n: 1 })
+    }
+    const out = [...groups.values()].filter((g) => !once || g.n === 1).map((g) => g.r)
+    return out.length ? out : E.CALC('No value appears exactly once')
   },
   SEQUENCE: (rows, cols, start, step) => {
     const R = argNum(rows, 1), C = argNum(cols, 1), s = argNum(start, 1), st = argNum(step, 1)
@@ -895,7 +942,15 @@ const FN = {
     for (const r of rs.flatMap(flat)) { const n = toNum(r); if (isErr(n)) return n; const i = n < 0 ? A.length + n : n - 1; if (i < 0 || i >= A.length) return E.VALUE(`Row ${n} is outside the array`); out.push(A[i]) }
     return out
   },
-  MAP: (arr, fn) => (fn instanceof Lambda ? as2d(arr).map((r) => r.map((v) => scalar(applyLambda(fn, [v])))) : E.VALUE('MAP needs a LAMBDA')),
+  MAP: (...a) => {
+    const fn = a[a.length - 1], arrs = a.slice(0, -1).map(as2d)
+    if (!(fn instanceof Lambda) || !arrs.length) return E.VALUE('MAP needs a LAMBDA')
+    const R = Math.max(...arrs.map((x) => x.length)), C = Math.max(...arrs.map((x) => x[0].length))
+    return Array.from({ length: R }, (_, i) => Array.from({ length: C }, (__, j) => scalar(applyLambda(fn, arrs.map((x) => {
+      const v = x[i]?.[j]
+      return v === undefined ? E.NA() : v
+    })))))
+  },
   BYROW: (arr, fn) => (fn instanceof Lambda ? as2d(arr).map((r) => [scalar(applyLambda(fn, [[r]]))]) : E.VALUE('BYROW needs a LAMBDA')),
   BYCOL: (arr, fn) => (fn instanceof Lambda ? [as2d(arr)[0].map((_, j) => scalar(applyLambda(fn, [as2d(arr).map((r) => [r[j]])])))] : E.VALUE('BYCOL needs a LAMBDA')),
   // finance
@@ -912,6 +967,16 @@ const FN = {
     if (r === 0) return -(p + m * n)
     const k = (1 + r) ** n
     return -(p * k + m * (1 + r * t) * (k - 1) / r)
+  },
+  IRR: (vals) => {
+    const ns = numbersFrom([vals])
+    if (isErr(ns)) return ns
+    if (!ns.some((v) => v > 0) || !ns.some((v) => v < 0)) return E.NUM('IRR needs at least one negative and one positive cash flow')
+    const npv = (r) => ns.reduce((s, v, i) => s + v / (1 + r) ** i, 0)
+    let lo = -0.99, hi = 10
+    if (npv(lo) * npv(hi) > 0) return E.NUM('No rate found')
+    for (let i = 0; i < 200; i++) { const mid = (lo + hi) / 2; if (npv(lo) * npv(mid) <= 0) hi = mid; else lo = mid }
+    return (lo + hi) / 2
   },
   NPV: (rate, ...vals) => { const r = toNum(scalar(rate)); const ns = numbersFrom(vals); if (anyErr(r) || isErr(ns)) return anyErr(r) || ns; return ns.reduce((s, v, i) => s + v / (1 + r) ** (i + 1), 0) },
 }

@@ -5,6 +5,9 @@
   completes the module.
 * Inside a module, section N is unlocked once section N-1's quiz is passed.
 * The module project unlocks after every section quiz in the module is passed.
+* A lesson added to a course later never closes what a learner had already reached. Its quiz still counts towards
+  completing the module, but lessons and projects they had started stay open, and a module whose project (or module
+  test) they had passed or put off still unlocks the next one.
 * A module is completed when all quizzes AND the project are passed. Modules without a project end in a
   module test instead (a longer quiz, stored as a QuizAttempt with section_slug TEST_SLUG); it unlocks after
   every section quiz and must reach its own pass mark (percent).
@@ -156,6 +159,7 @@ def topic_progress(db: Session, user: User, topic: Topic, activity: Activity | N
         unlocked = prev_complete
         sections = []
         prev_passed = True
+        final_attempts = quiz_best.get((m.slug, TEST_SLUG), (0, 0, 0))[2] if m.test is not None else proj_best.get(m.slug, (0, 0))[1]
         for s in m.sections:
             best, total, attempts = quiz_best.get((m.slug, s.slug), (None, len(s.quiz), 0))
             passed = best is not None and quiz_passed(best, total)
@@ -168,7 +172,7 @@ def topic_progress(db: Session, user: User, topic: Topic, activity: Activity | N
                 "questions": len(s.quiz),
                 "problems_total": len(s.problems),
                 "problems_solved": sum(1 for pr in s.problems if pr["slug"] in solved),
-                "unlocked": unlocked and prev_passed,
+                "unlocked": unlocked and (prev_passed or attempts > 0),
                 "best_score": best,
                 "attempts": attempts,
                 "passed": passed,
@@ -178,6 +182,7 @@ def topic_progress(db: Session, user: User, topic: Topic, activity: Activity | N
             problems_solved += sections[-1]["problems_solved"]
         quizzes_passed = sum(1 for s in sections if s["passed"])
         all_quizzes = quizzes_passed == len(sections)
+        final_open = unlocked and (all_quizzes or final_attempts > 0)      # once opened, it stays open
         test_out = None
         if m.test is not None:
             t_best, t_total, t_attempts = quiz_best.get((m.slug, TEST_SLUG), (None, module_test_size(m), 0))
@@ -188,7 +193,7 @@ def topic_progress(db: Session, user: User, topic: Topic, activity: Activity | N
                 "title": m.test.title,
                 "summary": m.test.summary,
                 "questions": module_test_size(m),
-                "unlocked": unlocked and all_quizzes,
+                "unlocked": final_open,
                 "best_score": t_best,
                 "attempts": t_attempts,
                 "passed": project_passed,
@@ -198,10 +203,10 @@ def topic_progress(db: Session, user: User, topic: Topic, activity: Activity | N
             p_best, p_attempts = proj_best.get(m.slug, (None, 0))
             xp += p_best or 0
             project_passed = p_best is not None and p_best >= m.project.pass_mark
-            project_skipped = all_quizzes and not project_passed and m.slug in skipped
+            project_skipped = not project_passed and m.slug in skipped       # only possible once every quiz was passed
         completed = all_quizzes and project_passed
         module_placed = m.slug in placed and not completed
-        cleared = completed or project_skipped or module_placed     # cleared modules unlock the next one
+        cleared = project_passed or project_skipped or module_placed     # cleared modules unlock the next one
         steps_total = len(sections) + 1
         steps_done = quizzes_passed + (1 if project_passed else 0)
         if completed:
@@ -240,13 +245,13 @@ def topic_progress(db: Session, user: User, topic: Topic, activity: Activity | N
             "project": None if m.test is not None else {
                 "title": m.project.title,
                 "summary": m.project.summary,
-                "unlocked": unlocked and all_quizzes,
+                "unlocked": final_open,
                 "best_score": p_best,
                 "attempts": p_attempts,
                 "passed": project_passed,
                 "pass_mark": m.project.pass_mark,
                 "skipped": project_skipped,
-                "can_skip": unlocked and all_quizzes and not project_passed and not project_skipped,
+                "can_skip": final_open and not project_passed and not project_skipped,
             },
         })
         prev_complete = cleared

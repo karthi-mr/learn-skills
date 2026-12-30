@@ -1,12 +1,13 @@
 slug: async-realtime
 title: Async & Real-time
-subtitle: async/await, background tasks, middleware, CORS, uploads & WebSockets
+subtitle: async/await, background tasks, middleware, CORS, uploads, WebSockets & streaming
 icon: zap
 color: "#ffc43d"
 description: >
   Use async/await properly, run work after the response with background tasks, wrap every
   request with middleware, configure CORS for browser clients, handle file uploads and
-  downloads, and build real-time features with WebSockets.
+  downloads, build real-time features with WebSockets, and stream results with Server-Sent
+  Events and JSON Lines.
 outcomes:
   - Explain the event loop and choose correctly between def and async def
   - Run I/O concurrently with gather/TaskGroup, with timeouts and limits
@@ -14,6 +15,7 @@ outcomes:
   - Write HTTP middleware and configure CORS correctly
   - Accept, validate, stream and serve files safely
   - Build WebSocket endpoints with connection managers, rooms and auth
+  - Stream results with Server-Sent Events and JSON Lines, and resume after a lost connection
 
 sections:
   - slug: async-await
@@ -348,8 +350,9 @@ sections:
       to a queue.
 
       ```warning
-      Don't pass a request-scoped DB session into a background task — the `yield` dependency closes
-      it when the request finishes. Open a fresh session inside the task.
+      Don't pass the request's DB session into a background task. By default it stays open until the task ends,
+      so a slow task holds a database connection the whole time. With `scope="function"` it is already closed.
+      Pass the **id**, and open a fresh session inside the task.
       ```
 
       ```check
@@ -391,9 +394,9 @@ sections:
         answer: 1
         explain: "All tasks are merged and run after the response."
       - q: "Why not pass the request's DB session into a background task?"
-        options: ["Sessions are immutable", "The yield dependency closes it when the request ends", "It's too slow", "SQLAlchemy forbids threads"]
+        options: ["Sessions are immutable", "It ties the task to the request's connection: held too long, or already closed", "It's too slow", "SQLAlchemy forbids threads"]
         answer: 1
-        explain: "Open a fresh session inside the task."
+        explain: "Pass the id and open a fresh session inside the task."
       - q: "How should errors inside a background task be handled?"
         options: ["Ignore them", "Catch and log them inside the task", "Return 500", "Raise HTTPException"]
         answer: 1
@@ -635,6 +638,10 @@ sections:
       | Form fields | `Form()` | HTML `<form>` |
       | Files | `File()` / `UploadFile` | multipart uploads |
 
+      Many fields? Group them in a Pydantic model, as you did with query parameters:
+      `form: Annotated[LoginForm, Form()]`. The same works with `Header()` and `Cookie()`, and `extra="forbid"` in the
+      model rejects unknown fields.
+
       ## Headers & cookies
 
       ```python
@@ -673,10 +680,13 @@ sections:
 
       @app.post("/login")
       def login(response: Response):
-          response.set_cookie("session_id", "abc123", httponly=True)
+          response.set_cookie("session_id", "abc123", httponly=True, secure=True, samesite="lax")
           response.headers["X-Welcome"] = "hi"
           return {"ok": True}
       ```
+
+      For a login cookie, `httponly` hides it from JavaScript and `secure` sends it over HTTPS only.
+      `samesite="lax"` keeps it out of most requests that other sites trigger.
 
       ## Forms
 
@@ -826,6 +836,7 @@ sections:
       `content_type` and `filename` come **from the client** and can lie. For anything risky,
       check the file's magic bytes (e.g. PNG starts with `\x89PNG`) or use a library like
       `python-magic`, and enforce size limits at the proxy too (`client_max_body_size`).
+      FastAPI itself has no overall limit unless you set `max_body_size` (0.164+).
       ```
 
       ## 2. Store safely
@@ -1166,6 +1177,9 @@ sections:
           return StreamingResponse(stream(), media_type="text/event-stream")
       ```
 
+      This is the hand-written form. Newer FastAPI versions build the events for you: see the next lesson,
+      *Streaming: Server-Sent Events & JSON Lines*.
+
       ## Testing
 
       ```python
@@ -1234,6 +1248,450 @@ sections:
         options: ["You can't", "with client.websocket_connect('/ws') as ws: ws.send_text(...); ws.receive_text()", "With curl", "Only manually"]
         answer: 1
         explain: "TestClient supports WebSockets."
+
+  - slug: streaming-sse-jsonl
+    title: "Streaming: Server-Sent Events & JSON Lines"
+    summary: Send results piece by piece with yield — live events for browsers, JSON Lines for programs, resuming and errors.
+    minutes: 28
+    content: |
+      # Streaming: Server-Sent Events & JSON Lines 📡
+
+      A normal endpoint builds the whole answer, then sends it. If that takes 20 seconds, the user stares at a
+      spinner for 20 seconds. A **streaming** endpoint sends each piece as soon as it is ready. This is how chat apps
+      show an AI answer word by word, and how a progress bar moves.
+
+      ## 1. Which one do I need?
+
+      | | Who talks | Best for | Format |
+      |---|---|---|---|
+      | **Server-Sent Events** (SSE) | server → client | a **browser** page: progress, notifications, AI answers | `text/event-stream` |
+      | **JSON Lines** | server → client | a **program**: exports, logs, data feeds | `application/jsonl` |
+      | **WebSocket** (previous lesson) | both ways | chat rooms, games, editing together | its own protocol |
+
+      SSE and JSON Lines are ordinary HTTP responses that take a long time to finish. So your middleware, dependencies
+      and status codes still apply.
+
+      In FastAPI both work the same way: write **`yield`** instead of `return`. Each `yield` sends one item.
+
+      ```info
+      Built-in JSON Lines needs FastAPI **0.134+** and built-in SSE needs **0.135+**. In older code you'll see the
+      hand-written version: a `StreamingResponse` with `f"data: ...\n\n"` strings. It still works.
+      ```
+
+      ## 2. Your first event stream
+
+      Two things turn an endpoint into an SSE stream: `response_class=EventSourceResponse`, and `yield`.
+
+      ```playground
+      GET /orders/7/track
+      ---
+      import asyncio
+      from collections.abc import AsyncIterable
+
+      from fastapi import FastAPI
+      from fastapi.sse import EventSourceResponse
+      from pydantic import BaseModel
+
+      app = FastAPI()
+
+      class OrderStatus(BaseModel):
+          order_id: int
+          status: str
+
+      @app.get("/orders/{order_id}/track", response_class=EventSourceResponse)
+      async def track(order_id: int) -> AsyncIterable[OrderStatus]:
+          for status in ["packed", "shipped", "delivered"]:
+              yield OrderStatus(order_id=order_id, status=status)
+              await asyncio.sleep(0.3)          # pretend to wait for the next update
+      ```
+
+      The body is plain text. Each event is a `data:` line followed by an **empty line**, which means "event finished":
+
+      ```text
+      data: {"order_id":7,"status":"packed"}
+
+      data: {"order_id":7,"status":"shipped"}
+
+      data: {"order_id":7,"status":"delivered"}
+      ```
+
+      The playground waits for the whole response before showing it. To see events arrive one at a time, run the app on
+      your machine and use `curl -N http://127.0.0.1:8000/orders/7/track` (`-N` tells curl not to hold output back).
+
+      What FastAPI did for you:
+
+      - turned each item into JSON, and checked it against `OrderStatus`, the type inside `AsyncIterable[...]`
+      - set `Cache-Control: no-cache`, and `X-Accel-Buffering: no` so that Nginx passes events on at once
+      - when nothing is sent for 15 seconds, it sends a comment line, `: ping`, so that proxies don't close a quiet connection
+
+      `AsyncIterable[X]` means "gives many X, one at a time". In a plain `def` endpoint, use `Iterable[X]`.
+
+      ## 3. Names and ids
+
+      To control more than the data, yield a **`ServerSentEvent`**:
+
+      ```python
+      from fastapi.sse import ServerSentEvent
+
+      yield ServerSentEvent(event="status", id="2", data={"status": "shipped"})
+      ```
+
+      ```text
+      event: status
+      data: {"status": "shipped"}
+      id: 2
+      ```
+
+      | Field | What it does |
+      |---|---|
+      | `data` | the content; always turned into JSON |
+      | `raw_data` | text sent exactly as it is, e.g. `[DONE]`; use it *instead of* `data` |
+      | `event` | a name, so the browser can handle each kind of event separately |
+      | `id` | a bookmark for reconnecting (next section) |
+      | `retry` | how many milliseconds the browser should wait before it reconnects |
+
+      Browsers have a built-in SSE client, **`EventSource`**:
+
+      ```js
+      const source = new EventSource("/orders/7/events");
+      source.addEventListener("status", (e) => console.log(JSON.parse(e.data).status));
+      source.addEventListener("done", () => source.close());   // finished: don't reconnect
+      ```
+
+      Events without a name arrive as `message`.
+
+      ```warning
+      `EventSource` reconnects **whenever the stream ends**, even when your endpoint simply finished. Without the
+      `done` event and `source.close()`, the browser asks again and again. Give `done` some data, even just `{}`:
+      browsers ignore an event that has no data.
+      ```
+
+      ## 4. Reconnecting without losing events
+
+      Phones lose signal. When `EventSource` reconnects, it sends the last `id` it received in a header:
+      **`Last-Event-ID`**. Read the header and continue after that point.
+
+      ```playground
+      GET /orders/7/events
+      Last-Event-ID: 1
+      ---
+      from collections.abc import AsyncIterable
+      from typing import Annotated
+
+      from fastapi import Depends, FastAPI, Header, HTTPException
+      from fastapi.sse import EventSourceResponse, ServerSentEvent
+
+      app = FastAPI()
+      HISTORY = {7: ["packed", "shipped", "delivered"]}      # order id -> its updates, oldest first
+
+      def get_history(order_id: int) -> list[str]:
+          if order_id not in HISTORY:
+              raise HTTPException(404, "Order not found")    # runs before the stream starts
+          return HISTORY[order_id]
+
+      @app.get("/orders/{order_id}/events", response_class=EventSourceResponse)
+      async def order_events(
+          history: Annotated[list[str], Depends(get_history)],
+          last_event_id: Annotated[int, Header()] = 0,       # reads the Last-Event-ID header
+      ) -> AsyncIterable[ServerSentEvent]:
+          for number, status in enumerate(history, start=1):
+              if number > last_event_id:                     # skip what the client already has
+                  yield ServerSentEvent(event="status", id=str(number), data={"status": status})
+          yield ServerSentEvent(event="done", data={})
+      ```
+
+      The client already has event 1, so it receives 2, 3 and `done`. Delete the header and run again: all three come
+      back. Then try `/orders/99/events`: a normal **404**.
+
+      This only works if the server can still find the old events. Keep them somewhere, such as a database table or a
+      Redis Stream. With several workers, a list in memory isn't enough, just like the `ConnectionManager` in the
+      previous lesson.
+
+      ## 5. JSON Lines: streaming to a program
+
+      **JSON Lines** is one JSON value per line. A script can handle line 1 while line 2 is still being made, and neither
+      side holds the full list in memory. It needs no special response class: just `yield`.
+
+      ```playground
+      GET /sales/export
+      ---
+      from collections.abc import Iterable
+
+      from fastapi import FastAPI
+      from pydantic import BaseModel
+
+      app = FastAPI()
+
+      class Sale(BaseModel):
+          id: int
+          city: str
+          amount: float
+
+      ROWS = [
+          {"id": 1, "city": "Chennai", "amount": 450.0, "margin": 0.31},
+          {"id": 2, "city": "Pune", "amount": 1200.5, "margin": 0.28},
+          {"id": 3, "city": "Kochi", "amount": 99.0, "margin": 0.4},
+      ]
+
+      @app.get("/sales/export")
+      def export() -> Iterable[Sale]:
+          for row in ROWS:                 # in a real app: rows read from the database in chunks
+              yield row
+      ```
+
+      ```text
+      {"id":1,"city":"Chennai","amount":450.0}
+      {"id":2,"city":"Pune","amount":1200.5}
+      {"id":3,"city":"Kochi","amount":99.0}
+      ```
+
+      The private `margin` field is gone: the item type filters each row, as a `response_model` does for a normal
+      response. Reading the stream in Python:
+
+      ```python
+      import json
+      import httpx
+
+      with httpx.stream("GET", "http://127.0.0.1:8000/sales/export") as response:
+          response.raise_for_status()
+          for line in response.iter_lines():       # one line at a time, as it arrives
+              sale = json.loads(line)
+              print(sale["city"], sale["amount"])
+      ```
+
+      JSON Lines has no names, ids or automatic reconnecting. If a download breaks, the program must ask again.
+
+      ## 6. Streaming an AI answer, and errors halfway
+
+      An **LLM** (large language model, the kind of AI behind chat apps) produces its answer in small pieces called
+      **tokens**. Your API receives pieces from the model and passes each one on. Here a fake model stands in for the real one:
+
+      ```playground
+      POST /chat
+      {"question": "What is an API?"}
+      ---
+      import asyncio
+      from collections.abc import AsyncIterable
+
+      from fastapi import FastAPI
+      from fastapi.sse import EventSourceResponse, ServerSentEvent
+      from pydantic import BaseModel
+
+      app = FastAPI()
+
+      class Question(BaseModel):
+          question: str
+
+      class ModelError(Exception):
+          pass
+
+      async def fake_model(question: str):
+          for i, piece in enumerate(["An API ", "lets programs ", "talk to ", "each other."]):
+              if "crash" in question and i == 2:
+                  raise ModelError("model server went away")
+              await asyncio.sleep(0.1)
+              yield piece
+
+      @app.post("/chat", response_class=EventSourceResponse)
+      async def chat(body: Question) -> AsyncIterable[ServerSentEvent]:
+          try:
+              async for piece in fake_model(body.question):
+                  yield ServerSentEvent(event="token", data={"text": piece})
+          except ModelError:
+              yield ServerSentEvent(event="failed", data={"message": "The answer stopped early. Please try again."})
+              return
+          yield ServerSentEvent(event="done", data={})
+      ```
+
+      Now change the question to `"please crash"`. You get two tokens and then a `failed` event, but the status is still
+      **200**. The status code travels *first*, before any data, so it can't change later. That gives two rules:
+
+      ```steps
+      ## Before the stream: check in a dependency
+      Not found, not logged in, not allowed: raise `HTTPException` in a dependency, like `get_history` above. The client gets a real 404, 401 or 403.
+      ## During the stream: send an event
+      Catch the error, yield an event that says so, and stop. Keep the details in your logs, not in the message.
+      ```
+
+      `EventSource` can only send **GET** requests, and you can't add headers such as `Authorization` to it. For a GET
+      stream, log in with a cookie. For a `POST` like this one, the page calls `fetch()` and reads the response body as it arrives.
+
+      ## 7. Careful: common mistakes
+
+      - **Raising `HTTPException` inside the streaming function.** Even above the first `yield` it is too late: FastAPI
+        has already started a 200 response, and the connection just breaks. Use a dependency.
+      - **Naming your own event `error`.** `EventSource` uses that name for connection problems. Pick another, like `failed`.
+      - **Blocking in `async def`.** `time.sleep()` or a slow normal database call stops every other request. Use `await`,
+        or a plain `def` endpoint.
+      - **Holding a database session for the whole stream.** A `yield` dependency closes after the response is *sent*.
+        With 50 open streams, that is 50 sessions. For long streams, open a short session for each check instead:
+
+      ```python
+      from fastapi.concurrency import run_in_threadpool
+
+      def read_status(order_id: int) -> str:
+          with SessionLocal() as db:                 # opened and closed on every check
+              return db.get(Order, order_id).status
+
+      @app.get("/orders/{order_id}/live", response_class=EventSourceResponse)
+      async def live(order_id: int) -> AsyncIterable[OrderStatus]:
+          last = None
+          while last != "delivered":
+              status = await run_in_threadpool(read_status, order_id)   # normal code, kept off the event loop
+              if status != last:
+                  yield OrderStatus(order_id=order_id, status=status)
+                  last = status
+              await asyncio.sleep(2)
+      ```
+
+      - **Closing the session too early.** A short export *should* keep its session until the last row. So don't use
+        `Depends(get_session, scope="function")` there: it can close the session before the first row is read.
+
+      If the client leaves, FastAPI stops your async function at its next `await`. Put any cleanup in `finally:`.
+
+      ```tip
+      Over HTTP/1.1, browsers allow only about **6** connections to one site, shared by all its tabs, and every open
+      `EventSource` uses one. HTTP/2 (usually switched on at your proxy) raises that to about 100.
+      ```
+
+      ## 8. Testing a stream
+
+      `TestClient` collects the whole stream, so a stream that ends is easy to test:
+
+      ```python
+      def test_resume():
+          r = client.get("/orders/7/events", headers={"Last-Event-ID": "2"})
+          assert r.headers["content-type"].startswith("text/event-stream")
+          assert "delivered" in r.text and "shipped" not in r.text
+      ```
+
+      ## 9. Your turn: a progress bar that survives a lost connection
+
+      A report job has five steps. The code below sends plain items, so a browser that reconnects starts from the
+      beginning. Change `job_events` so that:
+
+      1. every step is an event named `progress`, with ids `"1"` to `"5"`
+      2. a client that sends `Last-Event-ID: 2` receives only steps 3, 4 and 5
+      3. the stream ends with an event named `done`, with data `{}`
+
+      ```playground
+      GET /jobs/12/events
+      Last-Event-ID: 2
+      ---
+      from collections.abc import AsyncIterable
+      from typing import Annotated
+
+      from fastapi import FastAPI, Header
+      from fastapi.sse import EventSourceResponse, ServerSentEvent
+
+      app = FastAPI()
+      STEPS = ["read data", "clean data", "add totals", "draw charts", "save PDF"]
+
+      @app.get("/jobs/{job_id}/events", response_class=EventSourceResponse)
+      async def job_events(job_id: int) -> AsyncIterable[dict]:
+          for step in STEPS:
+              yield {"step": step}
+      ```
+
+      You're done when the body is exactly this:
+
+      ```text
+      event: progress
+      data: {"step": "add totals", "percent": 60}
+      id: 3
+
+      event: progress
+      data: {"step": "draw charts", "percent": 80}
+      id: 4
+
+      event: progress
+      data: {"step": "save PDF", "percent": 100}
+      id: 5
+
+      event: done
+      data: {}
+      ```
+
+      Each step is worth 20 percent. Try it before you read on.
+
+      **One solution:** replace the endpoint with this.
+
+      ```python
+      @app.get("/jobs/{job_id}/events", response_class=EventSourceResponse)
+      async def job_events(
+          job_id: int,
+          last_event_id: Annotated[int, Header()] = 0,
+      ) -> AsyncIterable[ServerSentEvent]:
+          for number, step in enumerate(STEPS, start=1):
+              if number > last_event_id:
+                  yield ServerSentEvent(event="progress", id=str(number),
+                                        data={"step": step, "percent": number * 20})
+          yield ServerSentEvent(event="done", data={})
+      ```
+
+      Without the header, `last_event_id` is 0, so a new client gets all five steps.
+
+      ```check
+      Q: A progress stream works, but when the job finishes the browser connects again and the bar restarts from 0. What's missing?
+      - A larger `retry` value
+      - `Cache-Control: no-store` on the response
+      * A final event that tells the page to call `source.close()`
+      - A WebSocket instead of SSE
+      > `EventSource` reconnects whenever a stream ends. The page has to be told that this end is the real one.
+      ```
+
+      ```flashcards
+      Server-Sent Events (SSE) :: One-way stream from server to browser over ordinary HTTP
+      JSON Lines :: One JSON value per line — streaming for programs
+      EventSourceResponse :: With `yield`, turns an endpoint into an SSE stream
+      ServerSentEvent :: Yield it to set `event`, `id`, `retry` or `raw_data`
+      Last-Event-ID :: Header a reconnecting browser sends — continue after that id
+      done event + close() :: Stops EventSource from reconnecting to a finished stream
+      Error halfway :: The status is already 200 — send an error event and stop
+      404 for a stream :: Raise it in a dependency, before the stream starts
+      ```
+
+    quiz:
+      - q: "A nightly Python script must read a million sales rows, one at a time, from your API. Which format fits best?"
+        options: ["WebSocket messages in both directions", "One large JSON array", "JSON Lines", "Server-Sent Events with ids"]
+        answer: 2
+        explain: "JSON Lines lets a program handle one line at a time without holding the full list in memory."
+      - q: "What turns a FastAPI endpoint into an SSE stream?"
+        options: ["response_class=EventSourceResponse together with yield", "@app.websocket and accept()", "Returning a list of ServerSentEvent objects", "Setting status_code=101"]
+        answer: 0
+        explain: "The response class picks the SSE format and every yield sends one event."
+      - q: "In the SSE format, what marks the end of one event?"
+        options: ["A closing brace", "The word done", "The id field", "An empty line"]
+        answer: 3
+        explain: "Each event's lines are followed by an empty line."
+      - q: "A browser reconnects after losing signal. How does your endpoint know where to continue?"
+        options: ["From the client's IP address", "From the Last-Event-ID header", "From the X-Accel-Buffering header", "FastAPI resends missed events by itself"]
+        answer: 1
+        explain: "The browser sends back the last id it received, and your code skips everything up to it."
+      - q: "The AI model fails after 30 tokens have been streamed. What should the endpoint do?"
+        options: ["Send an event that reports the failure, then stop", "Raise HTTPException(500) to change the status", "Restart the answer from the first token", "Stop silently, because the status already says 500"]
+        answer: 0
+        explain: "The 200 status was sent before the first token, so only an event can report the failure."
+      - q: "An order doesn't exist and the client of your SSE endpoint should get a 404. Where do you raise it?"
+        options: ["Just above the first yield", "Just after the first yield", "In a dependency", "In a finally block"]
+        answer: 2
+        explain: "Dependencies run before the stream starts; anything raised inside the streaming function comes after the 200."
+      - q: "An endpoint `def export() -> Iterable[Sale]` yields dicts that contain an extra `margin` key. What does the client receive?"
+        options: ["Rows including margin", "Rows without margin", "A 422 response", "An empty stream"]
+        answer: 1
+        explain: "Each item is filtered through the Sale model, like a response_model."
+      - q: "Why does FastAPI send a `: ping` line on a quiet SSE stream?"
+        options: ["To measure the client's speed", "To ask the client for its next message", "To restart the endpoint function", "To keep proxies from closing an idle connection"]
+        answer: 3
+        explain: "It is a comment that clients ignore, sent after 15 quiet seconds to keep the connection open."
+      - q: "What is true about the browser's EventSource?"
+        options: ["It can send POST requests with a JSON body", "It lets you add an Authorization header", "It only makes GET requests", "It gives up after the first lost connection"]
+        answer: 2
+        explain: "EventSource is GET only, without custom headers, so use a cookie for login or fetch() for a POST stream."
+      - q: "Each open stream lasts an hour and uses a session from a `yield` dependency. What goes wrong with many clients?"
+        options: ["Every session stays open for the hour, so the connections run out", "Each session closes before the first event", "Events arrive in the wrong order", "The browser refuses the response type"]
+        answer: 0
+        explain: "A yield dependency closes after the response is sent; for long streams, open a short session per check."
 
 project:
   title: Live Notes API

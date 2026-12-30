@@ -9,6 +9,7 @@ from auth import admin_required, hash_password, login_required, password_problem
 USERS = {}      # username → {"id", "username", "password_hash", "is_admin"}
 ENTRIES = {}    # id → {"id", "text", "owner_id"}
 USERNAME = re.compile(r"^[a-z0-9_]{3,20}$")
+DUMMY_HASH = hash_password("nobody-uses-this")      # checked for unknown users, so timing reveals nothing
 
 app = Flask(__name__)
 app.config.update(SECRET_KEY="dev-only-change-me", SESSION_COOKIE_SAMESITE="Lax")
@@ -23,6 +24,11 @@ def body():
     return data if isinstance(data, dict) else {}
 
 
+def text_field(data, name):
+    value = data.get(name)
+    return value if isinstance(value, str) else ""
+
+
 @app.before_request
 def load_user():
     uid = session.get("user_id")
@@ -32,12 +38,11 @@ def load_user():
 @app.post("/register")
 def register():
     data = body()
-    username = str(data.get("username", "")).strip().lower()
-    password = data.get("password", "")
+    username, password = text_field(data, "username").strip().lower(), text_field(data, "password")
     if not USERNAME.match(username):
         return {"error": "Invalid username"}, 400
-    if not isinstance(password, str) or password_problems(password):
-        return {"error": "Weak password", "problems": password_problems(password if isinstance(password, str) else "")}, 400
+    if problems := password_problems(password):
+        return {"error": "Weak password", "problems": problems}, 400
     if username in USERS:
         return {"error": "Username taken"}, 409
     user = {"id": len(USERS) + 1, "username": username, "password_hash": hash_password(password),
@@ -49,9 +54,9 @@ def register():
 @app.post("/login")
 def login():
     data = body()
-    user = USERS.get(str(data.get("username", "")).strip().lower())
-    password = data.get("password", "")
-    if user is None or not isinstance(password, str) or not verify_password(user["password_hash"], password):
+    user = USERS.get(text_field(data, "username").strip().lower())
+    password_ok = verify_password(user["password_hash"] if user else DUMMY_HASH, text_field(data, "password"))
+    if user is None or not password_ok:
         return {"error": "Invalid username or password"}, 401
     session.clear()
     session["user_id"] = user["id"]

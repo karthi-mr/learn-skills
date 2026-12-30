@@ -94,7 +94,7 @@ sections:
       | `int64`, `float64` | numbers | NumPy-backed |
       | `str` | text | pandas 3 default for strings (older pandas used `object`) |
       | `bool` | True/False | |
-      | `datetime64[ns]` | timestamps | module 4 |
+      | `datetime64[us]` | timestamps | microseconds by default since pandas 3 (older pandas: `ns`); module 4 |
       | `category` | a few repeated labels | saves memory, module 4 |
       | `Int64`, `Float64`, `boolean` | nullable versions | can hold `pd.NA` without becoming float |
 
@@ -183,16 +183,16 @@ sections:
       import pandas as pd
       raw = io.StringIO("""order_id;city;amount;ordered_at;rating
       101;Pune;450;2026-03-01 12:05;5
-      102;Delhi;1290;2026-03-01 12:40;N/A
+      102;Delhi;1290;2026-03-01 12:40;not rated
       103;Pune;310;2026-03-02 19:15;4
       """)
-      orders = pd.read_csv(raw, sep=";", parse_dates=["ordered_at"], na_values=["N/A"])
+      orders = pd.read_csv(raw, sep=";", parse_dates=["ordered_at"], na_values=["not rated"])
       orders.dtypes
       # order_id               int64
       # city                     str
       # amount                 int64
       # ordered_at    datetime64[us]
-      # rating               float64     ← N/A became NaN, so the column is float
+      # rating               float64     ← "not rated" became NaN, so the column is float
       ```
 
       | Option | Use it when… |
@@ -201,7 +201,10 @@ sections:
       | `usecols=["a", "b"]` | you need only some columns — saves memory and time |
       | `dtype={"pincode": "str"}` | IDs and codes with leading zeros (`"040"` would become `40`) |
       | `parse_dates=["ordered_at"]` | date columns should be real datetimes |
-      | `na_values=["N/A", "-"]` | the file uses its own markers for missing data |
+      | `na_values=["not rated", "-"]` | the file has its own missing markers (blank, `NA`, `N/A`, `null`, `NaN` already work) |
+      | `skiprows=1` | there's a title line above the header |
+      | `thousands=","` | numbers are written like `1,299` |
+      | `on_bad_lines="skip"` | a few broken lines stop the load (check how many rows you lose) |
       | `nrows=1000` | peek at a huge file |
       | `chunksize=100_000` | process a file too big for memory, piece by piece |
       | `encoding="latin-1"` | you see a `UnicodeDecodeError` |
@@ -209,6 +212,7 @@ sections:
       ```warning
       **Leading zeros and big IDs.** PIN codes, phone numbers and account numbers aren't numbers you do maths on.
       Read them as strings (`dtype={"phone": "str"}`), or `0405` becomes `405` and long IDs may lose digits.
+      Since pandas 3.1, `dtype="category"` drops the zeros too: read codes as `str`, then convert.
       ```
 
       ## Other formats
@@ -225,6 +229,10 @@ sections:
 
       for chunk in pd.read_csv("huge.csv", chunksize=200_000):         # stream a big file
           process(chunk)
+
+      from pathlib import Path
+      files = sorted(Path("exports").glob("sales_*.csv"))              # many monthly files → one DataFrame
+      year = pd.concat([pd.read_csv(f).assign(source=f.name) for f in files], ignore_index=True)
       ```
 
       | Format | Strengths | Weaknesses |
@@ -276,10 +284,10 @@ sections:
         options: ["usecols=['a', 'b']", "nrows=2", "columns=2", "index_col=['a', 'b']"]
         answer: 0
         explain: "Saves time and memory."
-      - q: "A rating column contains 'N/A' for missing values. To treat it as missing, use..."
-        options: ["na_values=['N/A']", "dtype='str'", "parse_dates=['rating']", "skiprows=1"]
+      - q: "A rating column contains 'not rated' for missing values. To treat it as missing, use..."
+        options: ["na_values=['not rated']", "dtype='str'", "parse_dates=['rating']", "skiprows=1"]
         answer: 0
-        explain: "Custom missing markers."
+        explain: "pandas knows markers like N/A already; na_values adds your own."
       - q: "Why does a column with missing values often become float64 after reading?"
         options: ["NaN is a float, so integers are upcast", "CSV stores floats", "pandas rounds everything", "Because of the separator"]
         answer: 0
@@ -345,6 +353,7 @@ sections:
       | `orders["city"].value_counts()` | how often each value appears |
       | `orders["city"].nunique()` | number of distinct values |
       | `orders.isna().sum()` | missing values per column |
+      | `orders.corr(numeric_only=True)` | how closely each pair of number columns moves together (−1 to 1) |
 
       ```python
       orders["city"].value_counts()
@@ -354,6 +363,7 @@ sections:
       # Chennai    1
       # Name: count, dtype: int64
       orders["amount"].describe()[["mean", "50%", "max"]]    # mean 715.0, median 680.0, max 1290.0
+      orders["amount"].corr(orders["minutes"]).round(2)      # 0.87: bigger orders take longer here (a link, not proof of a cause)
       ```
 
       ## loc and iloc
@@ -520,8 +530,20 @@ sections:
       ```
 
       ```warning
-      Code written for pandas 1.x/2.x that relied on modifying a filtered DataFrame "in place" through chained
-      indexing silently stops working in pandas 3. Always update with a single `df.loc[rows, col] = value`.
+      Older code often picks the column first and then the rows: `df["fee"][df["minutes"] > 45] = 0`. That usually changed
+      `df` in pandas 1 and 2. In pandas 3 it changes nothing; you only get a `ChainedAssignmentError` warning. Always
+      update with a single `df.loc[rows, col] = value`.
+      ```
+
+      Two more places where old code stops working:
+
+      ```python
+      orders["fee"].replace(40, 30, inplace=True)       # ❌ changes a temporary column, not orders
+      orders["fee"] = orders["fee"].replace(40, 30)     # ✅ assign the result
+
+      values = orders["amount"].to_numpy()              # shares memory with orders, so it's read-only
+      # values[0] = 0  → ValueError: assignment destination is read-only
+      values = orders["amount"].to_numpy(copy=True)     # ✅ your own array, safe to change
       ```
 
       ## Renaming, dropping and sorting
@@ -597,10 +619,10 @@ sections:
         options: ["By city A→Z, then amount high→low within each city", "Only by amount", "By amount, then city", "Randomly"]
         answer: 0
         explain: "Multiple sort keys."
-      - q: "Why did some pandas 2 code that edited a filtered DataFrame stop affecting the original in pandas 3?"
-        options: ["Copy-on-write makes filtered results independent copies", "pandas 3 removed filtering", "Filtering became lazy", "loc was removed"]
+      - q: "In pandas 2, `df['fee'][df['minutes'] > 45] = 0` usually changed df. Why doesn't it in pandas 3?"
+        options: ["With copy-on-write, df['fee'] acts as a copy, so the change never reaches df", "pandas 3 removed filtering", "Filtering became lazy", "loc was removed"]
         answer: 0
-        explain: "Update the original with a single loc."
+        explain: "Use one step: df.loc[df['minutes'] > 45, 'fee'] = 0."
       - q: "`(df['amount'] / df['items']).round(2)` computes..."
         options: ["The amount per item for every row, rounded to 2 decimals", "The total amount", "A single number", "An error because of division"]
         answer: 0

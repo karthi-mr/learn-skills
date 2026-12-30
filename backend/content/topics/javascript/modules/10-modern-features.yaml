@@ -1,19 +1,21 @@
 slug: modern-features
 title: "Iterators, Regex, Dates & Intl"
-subtitle: The iteration protocol and generators, lazy sequences, regular expressions with groups and flags, Date pitfalls and time zones, the Intl formatters, and Symbols, Proxy and tagged templates
+subtitle: The iteration protocol and generators, lazy sequences, regular expressions with groups and flags, Date pitfalls and time zones, the Intl formatters, Temporal, and Symbols, Proxy and tagged templates
 icon: puzzle
 color: "#14b8a6"
 description: >
   The parts of the language that turn good JavaScript into great JavaScript. Learn how for...of really works
   (the iteration protocol) and write generators for lazy, even infinite sequences; master regular expressions
   for validation, searching and parsing; handle dates and time zones without bugs and format numbers, dates,
-  lists and plurals for any locale with Intl; and meet the metaprogramming tools — Symbols, Proxy, Reflect and
-  tagged templates — that frameworks are built on.
+  lists and plurals for any locale with Intl; see how Temporal, the modern replacement for Date, makes month ends and
+  clock changes safe; and meet the metaprogramming tools — Symbols, Proxy, Reflect and tagged templates — that
+  frameworks are built on.
 outcomes:
   - Make objects iterable and write generator functions for lazy sequences
   - Write regular expressions with character classes, quantifiers, groups and flags, and use them with match, replace and matchAll
   - Avoid common Date bugs and handle UTC vs local time
   - Format numbers, currencies, dates, relative times, lists and plurals with Intl
+  - Choose the right Temporal type, and calculate with dates across month ends and clock changes
   - Explain Symbols, Proxy/Reflect and tagged template literals and where frameworks use them
 
 sections:
@@ -81,6 +83,18 @@ sections:
       function* fib() { let [a, b] = [0, 1]; while (true) { yield a; [a, b] = [b, a + b]; } }
       console.log([...take(fib(), 10)]);
       ```
+
+      We wrote `take`, `map` and `filter` by hand to show how generators work. **You don't have to any more:** since ES2025, in
+      current browsers and Node 22+ (not this app's Node 20), generators and built-in iterators have `map`, `filter`, `take`,
+      `drop`, `flatMap`, `reduce`, `some`, `every`, `find` and `toArray`:
+
+      ```js
+      naturals().filter((n) => n % 2).map((n) => n * n).take(5).toArray();   // [1, 9, 25, 49, 81]
+      new Map([["a", 1], ["b", 2]]).values().map((v) => v * 10).toArray();   // [10, 20]
+      ```
+
+      `map`, `filter`, `take`, `drop` and `flatMap` stay lazy and build no in-between arrays, so they work on huge or endless
+      sequences. Remember that an iterator can only be used once.
 
       ```js-run
       // Generators can also receive values and return a final result
@@ -202,7 +216,9 @@ sections:
       | `^` `$` `\b` | start, end, word boundary | `/^\w+$/` |
       | `(…)` `(?<name>…)` `(?:…)` | capture, named capture, non-capturing | `/(?<y>\d{4})/` |
       | `a\|b` | alternation | `/cat\|dog/` |
-      | `(?=…)` `(?!…)` `(?<=…)` | lookahead, negative lookahead, lookbehind | `/\d+(?=px)/` |
+      | `(?=…)` `(?!…)` | lookahead: followed by, not followed by | `/\d+(?=px)/` |
+      | `(?<=…)` `(?<!…)` | lookbehind: preceded by, not preceded by | `/(?<=₹)\d+/` |
+      | `\1` `\k<name>` | the same text as an earlier group | `/\b(\w+) \1\b/` finds "the the" |
 
       ```js-run
       console.log(/^\d{6}$/.test("560001"), /^\d{6}$/.test("56001"));          // a PIN code
@@ -248,6 +264,10 @@ sections:
       exponential time on some inputs — a single request can freeze a server (ReDoS). Keep patterns simple, anchor
       them, avoid nested quantifiers, and limit input length before matching.
       ```
+
+      **Putting user input into a pattern?** Escape it first, or a `.` or `(` in it changes the pattern:
+      `new RegExp(RegExp.escape(input), "i")` (ES2025, Node 24+). In older versions, such as this app's Node 20, use
+      `input.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")` instead of `RegExp.escape(input)`.
 
       ```tip
       **Don't validate emails or URLs with a giant regex.** For URLs use `new URL(text)` in a try/catch; for
@@ -359,9 +379,12 @@ sections:
       ```
 
       ```warning
-      **Date-only strings are parsed as UTC, date-time strings as local time.** `new Date("2025-01-15")` is
-      midnight UTC — which is still 14 January in New York. And `new Date(2025, 1, 31)` silently becomes 3 March.
-      For serious date work, libraries such as **date-fns** or **Luxon** (and the upcoming **Temporal** API) help.
+      **Date-only strings are parsed as UTC; date-time strings as local time, unless they end in `Z` or an offset such as
+      `+05:30`.** `new Date("2025-01-15")` is midnight UTC — which is still 14 January in New York. And
+      `new Date(2025, 1, 31)` silently becomes 3 March.
+      For serious date work use **Temporal**, the modern replacement for `Date` and the subject of the next lesson. It's
+      built into the newest browsers and Node 26+, so it doesn't run in this app's Node 20. To support older versions, use a
+      Temporal polyfill or a library such as **date-fns** or **Luxon**.
       ```
 
       ## Intl: formatting for every locale
@@ -481,6 +504,323 @@ sections:
         options: ["A switch on the last digit", "Intl.PluralRules with type 'ordinal'", "toFixed", "Regex only"]
         answer: 1
         explain: "Handles 11th, 12th, 13th correctly."
+
+  - slug: temporal
+    title: "Temporal: Dates Done Right"
+    summary: Why Date causes bugs, choosing between PlainDate, PlainTime, PlainDateTime, ZonedDateTime and Instant, month arithmetic, differences, daylight saving time, comparing and sorting, durations, moving from Date, and where Temporal runs.
+    minutes: 25
+    content: |
+      # Temporal 📅
+
+      ```definition
+      **Temporal** is JavaScript's modern set of date and time tools, built to replace `Date`. It gives you a separate
+      type for each kind of value: a day, a clock time, a moment in a time zone. Its values are **immutable** (they never
+      change): every calculation returns a new value. Months count from **1**, so January is 1.
+      ```
+
+      **Why it matters:** renewals, reminders and meetings all depend on dates, and `Date` makes it easy to get them wrong
+      without any error message. Run this to see three classic traps:
+
+      ```js-run
+      // 1. A Date can be changed by any code that holds it
+      const trialStart = new Date(Date.UTC(2027, 0, 31));
+      const trialEnd = trialStart;                        // not a copy: the same object
+      trialEnd.setUTCDate(trialEnd.getUTCDate() + 7);
+      console.log("start:", trialStart.toISOString().slice(0, 10));      // 2027-02-07: the start moved too!
+
+      // 2. Months start at 0
+      console.log(new Date(Date.UTC(2027, 3, 5)).toISOString().slice(0, 10));   // 2027-04-05: 3 means April
+
+      // 3. "One month later" can skip a month
+      const bill = new Date(Date.UTC(2027, 0, 31));
+      bill.setUTCMonth(bill.getUTCMonth() + 1);           // 31 February doesn't exist, so it rolls on
+      console.log("next bill:", bill.toISOString().slice(0, 10));        // 2027-03-03
+      ```
+
+      ## Can you run it?
+
+      Temporal is new, so check before you use it. In the browser-support data on 30 December 2026, it's in **Chrome and
+      Edge 144+**, **Firefox 139+**, **Safari 27.3+** on the Mac and **Node 26+**. Many people still have older versions, and
+      phones can differ, so look at [caniuse.com/temporal](https://caniuse.com/temporal) before you rely on it.
+
+      ```js-run
+      if (globalThis.Temporal) {
+        console.log("Temporal is here! Today is", Temporal.Now.plainDateISO().toString());
+      } else {
+        console.log("No Temporal here yet, and that's fine. Try the examples in an up-to-date browser's console.");
+      }
+      ```
+
+      ```tip
+      This app's Run button uses Node 20, so you'll see the second message. The Temporal examples below are therefore code to
+      read, with the output in comments. To try one, open the console of an up-to-date browser (F12, or ⌘⌥J in Chrome on a
+      Mac) and paste it in.
+      ```
+
+      ## Choose the right type
+
+      | Type | Holds | Use it for |
+      |---|---|---|
+      | `Temporal.PlainDate` | A calendar day | Birthdays, due dates, holidays |
+      | `Temporal.PlainTime` | A clock time | "The shop opens at 09:00" |
+      | `Temporal.PlainDateTime` | A day and a clock time, no zone | A form value before you know the place |
+      | `Temporal.ZonedDateTime` | A day, a time **and a time zone** | Meetings, flights, reminders |
+      | `Temporal.Instant` | One exact moment, the same worldwide | Logs, `createdAt`, "paid at" |
+
+      **Plain** means "no time zone". A birthday is a plain date: it's 5 April wherever you are.
+
+      Make a value with `from()`, which takes a string or an object. `Temporal.Now` gives you the current one.
+
+      ```js
+      const birthday = Temporal.PlainDate.from("2027-04-05");
+      console.log(birthday.year, birthday.month, birthday.day);      // 2027 4 5   (April is 4)
+      console.log(birthday.dayOfWeek);                               // 1          (Monday is 1, Sunday is 7)
+
+      const opens = Temporal.PlainTime.from({ hour: 9, minute: 30 });
+      console.log(opens.toString());                                 // 09:30:00
+
+      // The part in [brackets] is the time zone's name
+      const call = Temporal.ZonedDateTime.from("2027-04-05T18:00[Asia/Kolkata]");
+      console.log(call.toString());                                  // 2027-04-05T18:00:00+05:30[Asia/Kolkata]
+      console.log(call.toInstant().toString());                      // 2027-04-05T12:30:00Z
+
+      const now = Temporal.Now.zonedDateTimeISO("Asia/Kolkata");     // the time in Kolkata right now
+      ```
+
+      ## Calculate: you always get a new value
+
+      `add()` and `subtract()` take the amount as an object. `with()` replaces one part. None of them changes the original.
+
+      ```js
+      const start = Temporal.PlainDate.from("2027-01-31");
+      console.log(start.add({ months: 1 }).toString());              // 2027-02-28   (the last day that exists)
+      console.log(start.add({ weeks: 2, days: 1 }).toString());      // 2027-02-15
+      console.log(start.with({ day: 1 }).toString());                // 2027-01-01
+      console.log(start.toString());                                 // 2027-01-31   (unchanged)
+      ```
+
+      31 January plus one month is 28 February, not 3 March. Temporal stops at the end of the shorter month.
+
+      To measure the gap between two values, use `until()`. You get a **duration**: a length of time.
+
+      ```js
+      const joined = Temporal.PlainDate.from("2027-01-15");
+      const exam = Temporal.PlainDate.from("2027-04-05");
+
+      console.log(joined.until(exam).days);                          // 80
+      const gap = joined.until(exam, { largestUnit: "month" });
+      console.log(gap.months, "months and", gap.days, "days");       // 2 months and 21 days
+      ```
+
+      Without `largestUnit` ("the biggest unit to use"), the gap between two plain dates is given in days.
+
+      ## Time zones and the clock change
+
+      Many places move their clocks forward in spring and back in autumn. This is **daylight saving time** (DST). In New York the
+      clocks jump forward on 14 March 2027, so that day has only 23 hours. "Tomorrow at the same time" and "24 hours from now"
+      are then two different questions. With `Date` you usually add 24 hours, and the meeting moves:
+
+      ```js-run
+      const showNY = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "America/New_York" });
+      const meeting = new Date("2027-03-13T09:00:00-05:00");         // 09:00 in New York, the day before the change
+      const nextDay = new Date(meeting.getTime() + 24 * 60 * 60 * 1000);
+      console.log(showNY.format(meeting));                           // 13 Mar 2027, 09:00
+      console.log(showNY.format(nextDay));                           // 14 Mar 2027, 10:00: an hour late
+      ```
+
+      `ZonedDateTime` knows the zone's rules, so you can say which one you mean:
+
+      ```js
+      const meeting = Temporal.ZonedDateTime.from("2027-03-13T09:00[America/New_York]");
+      console.log(meeting.add({ days: 1 }).toString());              // 2027-03-14T09:00:00-04:00[America/New_York]
+      console.log(meeting.add({ hours: 24 }).toString());            // 2027-03-14T10:00:00-04:00[America/New_York]
+      ```
+
+      `days` keeps the clock time. `hours` counts real time that passes. To see the same moment somewhere else, use
+      `withTimeZone("Asia/Kolkata")`.
+
+      ## Compare and sort
+
+      ```js
+      const a = Temporal.PlainDate.from("2027-04-05");
+      const b = Temporal.PlainDate.from("2027-01-15");
+
+      console.log(Temporal.PlainDate.compare(a, b));                 // 1    (-1: a is earlier, 0: same, 1: a is later)
+      console.log(a.equals("2027-04-05"));                           // true
+      console.log([a, b].sort(Temporal.PlainDate.compare).join(" "));   // 2027-01-15 2027-04-05
+
+      try {
+        console.log(a < b);
+      } catch (e) {
+        console.log(e.name);                                         // TypeError
+      }
+      ```
+
+      ```warning
+      **Common mistakes:**
+      - **Comparing with `<` or `>`** throws a TypeError. That's on purpose, so that you don't get a wrong answer. Use `compare()`.
+        And `===` only asks "is it the same object?", so use `equals()`.
+      - **Ignoring the result.** `date.add({ days: 1 });` on its own line does nothing useful. Write `const next = date.add({ days: 1 })`.
+      - **Using a plain type for a meeting** between cities. Without a zone, nobody knows which 09:00 you mean.
+      - **Expecting bad dates to be fixed.** The text `"2027-02-31"` throws a RangeError. But the object
+        `{ year: 2027, month: 2, day: 31 }` quietly becomes 28 February, unless you pass `{ overflow: "reject" }` to `from()`.
+      ```
+
+      ## Durations, and text for people
+
+      A `Temporal.Duration` keeps the units you gave it. Ask for one total with `total()`, or tidy it up with `round()`.
+      For people, use `toLocaleString()`, which takes the same options as `Intl.DateTimeFormat`, or `Intl.DurationFormat`.
+
+      ```js
+      const film = Temporal.Duration.from({ minutes: 135 });
+      console.log(film.total("hours"));                              // 2.25
+      const tidy = film.round({ largestUnit: "hour" });
+      console.log(tidy.hours, tidy.minutes);                         // 2 15
+      console.log(new Intl.DurationFormat("en", { style: "long" }).format(tidy));   // 2 hours, 15 minutes
+
+      const due = Temporal.PlainDate.from("2027-04-05");
+      console.log(due.toLocaleString("en-GB", { dateStyle: "long" }));              // 5 April 2027
+      ```
+
+      ## Moving from Date
+
+      You don't have to rewrite everything. Convert where old code meets new code. A `Date` is one moment, so it becomes an
+      `Instant`. Then you choose the zone:
+
+      ```js
+      const oldDate = new Date("2027-04-05T12:30:00Z");
+      const instant = oldDate.toTemporalInstant();
+      console.log(instant.toZonedDateTimeISO("Asia/Kolkata").toPlainTime().toString());   // 18:00:00
+
+      const back = new Date(instant.epochMilliseconds);              // for a library that wants a Date
+      console.log(back.toISOString());                               // 2027-04-05T12:30:00.000Z
+
+      // JSON stores Temporal values as text, so turn them back with from()
+      const saved = JSON.stringify({ due: Temporal.PlainDate.from("2027-04-05") });
+      console.log(saved);                                            // {"due":"2027-04-05"}
+      console.log(Temporal.PlainDate.from(JSON.parse(saved).due).month);                  // 4
+      ```
+
+      For older browsers and Node versions, add a **polyfill**: a package that supplies a missing feature. One comes from
+      members of the group that designed Temporal. Install it with `npm install @js-temporal/polyfill`, then:
+
+      ```js
+      import { Temporal, toTemporalInstant } from "@js-temporal/polyfill";
+      Date.prototype.toTemporalInstant = toTemporalInstant;          // only if you convert from Date
+
+      console.log(Temporal.PlainDate.from("2027-01-31").add({ months: 1 }).toString());   // 2027-02-28
+      ```
+
+      The package makes your page bigger, and its README still lists a "production version" as to do, so read that page and
+      test before you ship it. It doesn't add `Intl.DurationFormat`, which is a separate feature (Node 23+).
+
+      ## Your turn
+
+      **1. Billing dates.** Meera subscribes on 31 January 2027 and pays every month. Fill in the blanks to list her next 12
+      billing dates. Look closely at what is added to what.
+
+      ```fill-blank
+      --- lang javascript
+      const start = Temporal.PlainDate.___("2027-01-31");
+      const dates = [];
+      for (let i = 1; i <= 12; i++) {
+        dates.push(start.add({ ___: i }).toString());
+      }
+      console.log(dates.join(" "));
+      --- answers
+      from
+      months
+      --- explain
+      The list starts `2027-02-28 2027-03-31 2027-04-30` and ends `2028-01-31`. Always count from the **start** date. If you
+      add one month to the previous bill instead, 31 January becomes 28 February, then 28 March, and the 31st is lost for good.
+      ```
+
+      **2. A meeting in two cities.** A New York team meets at 09:00 its time, every Friday. Arjun joins from Kolkata. Fill in the
+      blanks to print his clock time before and after the New York clock change.
+
+      ```fill-blank
+      --- lang javascript
+      const before = Temporal.ZonedDateTime.from("2027-03-12T09:00[America/New_York]");
+      const after = before.add({ ___: 1 });      // the same clock time, one week later
+      for (const meeting of [before, after]) {
+        const inKolkata = meeting.___("Asia/Kolkata");
+        console.log(inKolkata.toPlainTime().toString());
+      }
+      --- answers
+      weeks
+      withTimeZone
+      --- explain
+      It prints `19:30:00`, then `18:30:00`. India doesn't change its clocks, so Arjun's meeting comes an hour earlier. Adding
+      `{ hours: 168 }` would keep his time at 19:30, but New York would then meet at 10:00.
+      ```
+
+      ```interview
+      "What does Temporal fix about Date?" → "Date is mutable, counts months from 0, and uses one type for everything, in UTC or
+      the machine's zone only. Temporal has immutable values, months from 1, separate types for a plain date, a zoned time and an
+      exact instant, and arithmetic that understands month ends and daylight saving."
+      ```
+
+      ```check
+      Q: Which type fits "the team call is at 10:00 in Kolkata on 5 April"?
+      - `Temporal.PlainDate`
+      - `Temporal.PlainTime`
+      * `Temporal.ZonedDateTime`
+      - `Temporal.Duration`
+      > It has a day, a clock time and a place, so it needs the time zone too.
+      ```
+
+      ```flashcards
+      Temporal.PlainDate :: A calendar day with no time and no zone: birthdays, due dates
+      Temporal.ZonedDateTime :: A day, a time and a time zone: meetings and reminders
+      Temporal.Instant :: One exact moment, the same worldwide: logs and createdAt
+      add / subtract / with :: Return a new value; the original never changes
+      31 January + { months: 1 } :: The last day of February, not a day in March
+      { days: 1 } vs { hours: 24 } :: Same clock time tomorrow vs 24 real hours; they differ when the clocks change
+      Temporal.PlainDate.compare(a, b) :: -1, 0 or 1; use it to sort, because `<` throws a TypeError
+      date.toTemporalInstant() :: Turns an old Date into a Temporal.Instant
+      ```
+
+    quiz:
+      - q: "In Temporal, which number is January?"
+        options: ["0", "Either 0 or 1, depending on the locale", "1", "It has a name, not a number"]
+        answer: 2
+        explain: "Temporal counts months from 1, unlike Date, which counts from 0."
+      - q: "Which type is the best fit for a person's birthday?"
+        options: ["Temporal.PlainDate", "Temporal.Instant", "Temporal.ZonedDateTime", "Temporal.Duration"]
+        answer: 0
+        explain: "A birthday is a calendar day, with no clock time and no time zone."
+      - q: "What is `Temporal.PlainDate.from('2027-01-31').add({ months: 1 })`?"
+        options: ["2027-03-03", "2027-03-02", "It throws a RangeError", "2027-02-28"]
+        answer: 3
+        explain: "When the day doesn't exist in the new month, Temporal uses that month's last day."
+      - q: "`date` is a PlainDate for 5 April. What is it after the line `date.add({ days: 1 });`?"
+        options: ["6 April, because add() updates the value", "Still 5 April", "undefined", "4 April"]
+        answer: 1
+        explain: "Temporal values never change; add() returns a new value, and this line throws it away."
+      - q: "What happens when you compare two PlainDates with `a < b`?"
+        options: ["It throws a TypeError", "It's true when a is the earlier date", "It's always false", "It compares only the years"]
+        answer: 0
+        explain: "Temporal refuses `<` on purpose; use Temporal.PlainDate.compare(a, b)."
+      - q: "A New York meeting is at 09:00 the day before the clocks jump forward. What does `.add({ hours: 24 })` give?"
+        options: ["09:00 the next day", "08:00 the next day", "10:00 the next day", "An error, because the day has 23 hours"]
+        answer: 2
+        explain: "24 real hours pass but the clock skips one, so it shows 10:00; `{ days: 1 }` would keep 09:00."
+      - q: "What does `start.until(end, { largestUnit: 'month' })` give you, for two PlainDates?"
+        options: ["The later of the two dates", "The gap as a duration in months and days", "The number of milliseconds between them", "A list of every month between them"]
+        answer: 1
+        explain: "until() returns a duration, and largestUnit sets the biggest unit it uses."
+      - q: "You have a ZonedDateTime in New York. How do you see the same moment on a clock in Kolkata?"
+        options: ["Add 5 hours and 30 minutes", "Use .with({ day: 1 })", "Use .toPlainTime()", "Use .withTimeZone('Asia/Kolkata')"]
+        answer: 3
+        explain: "withTimeZone() keeps the moment and changes the zone it's shown in."
+      - q: "An older library hands you a `Date`. How do you bring it into Temporal?"
+        options: ["Call `date.toTemporalInstant()`", "Call `Temporal.Duration.from(date)`", "Call `date.toISOString()` and compare it with `<`", "You can't; the two can't be mixed"]
+        answer: 0
+        explain: "A Date is one exact moment, so it becomes a Temporal.Instant."
+      - q: "A subscription starts on 31 January. How do you find the bill dates for the next year?"
+        options: ["Add 30 days to the start again and again", "Add one month to the previous bill each time", "Add 1, 2, 3… months to the start date", "Add 31 days to the previous bill each time"]
+        answer: 2
+        explain: "Counting from the start keeps the 31st in long months; counting from the last bill loses it after February."
 
   - slug: metaprogramming
     title: "Symbols, Proxy & Tagged Templates"
@@ -626,7 +966,7 @@ sections:
         options: ["The final string", "The literal string parts and the interpolated values separately", "Only the values", "A DOM node"]
         answer: 1
         explain: "(strings, ...values)."
-      - q: "`String.raw`\\n`` produces..."
+      - q: "``String.raw`\\n` `` produces..."
         options: ["A newline", "The two characters \\ and n", "An empty string", "An error"]
         answer: 1
         explain: "No escape processing."

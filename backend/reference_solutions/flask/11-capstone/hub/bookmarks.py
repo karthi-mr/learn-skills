@@ -69,7 +69,7 @@ def positive_int(name, default, maximum=None):
     raw = request.args.get(name)
     if raw is None:
         return default
-    if not raw.isdigit() or int(raw) < 1 or (maximum is not None and int(raw) > maximum):
+    if not raw.isdecimal() or len(raw) > 9 or int(raw) < 1 or (maximum is not None and int(raw) > maximum):
         abort(400)
     return int(raw)
 

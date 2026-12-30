@@ -43,38 +43,38 @@ cd ../frontend && npm install && npm run dev    # http://localhost:5173
 
 ## 📚 The courses
 
-27 courses, 1,126 lessons, each with a 10-question quiz. A module ends with a graded project or, where marked, a module test.
+27 courses, 1,155 lessons, each with a 10-question quiz. A module ends with a graded project or, where marked, a module test.
 Every course has a final exam and a certificate.
 
 | Area | Course | Modules | Lessons | Each module ends with |
 |---|---|---|---|---|
-| **Programming** | Python | 11 | 47 | project |
-| | JavaScript | 12 | 48 | project |
-| | TypeScript | 12 | 62 | project |
+| **Programming** | Python | 11 | 48 | project |
+| | JavaScript | 12 | 49 | project |
+| | TypeScript | 12 | 63 | project |
 | **Web** | HTML & CSS | 12 | 48 | hands-on skills test |
-| | React | 11 | 68 | project |
-| | FastAPI | 11 | 54 | project |
+| | React | 11 | 69 | project |
+| | FastAPI | 11 | 55 | project |
 | | Flask | 11 | 47 | project |
 | | Django | 8 | 46 | project |
-| **Databases & queues** | SQL & PostgreSQL | 6 | 24 | module test |
-| | MongoDB | 10 | 52 | project |
+| **Databases & queues** | SQL & PostgreSQL | 6 | 25 | module test |
+| | MongoDB | 10 | 53 | project |
 | | Redis | 8 | 32 | project |
-| | Celery & Background Jobs | 8 | 32 | project |
+| | Celery & Background Jobs | 8 | 33 | project |
 | **Data & AI** | Excel & Google Sheets | 6 | 25 | module test |
-| | NumPy & pandas | 6 | 24 | notebook project |
+| | NumPy & pandas | 6 | 26 | notebook project |
 | | Matplotlib & Seaborn | 6 | 24 | notebook project |
 | | Statistics for Data Analysis | 8 | 32 | project |
-| | Maths for AI/ML & DSA | 8 | 40 | module test |
-| | Machine Learning | 10 | 44 | project |
-| | AI & LLM Engineering | 6 | 24 | module test |
-| **Cloud & DevOps** | Linux & Shell Scripting | 10 | 56 | project |
+| | Maths for AI/ML & DSA | 8 | 43 | module test |
+| | Machine Learning | 10 | 46 | project |
+| | AI & LLM Engineering | 6 | 25 | module test |
+| **Cloud & DevOps** | Linux & Shell Scripting | 10 | 58 | project |
 | | Git, Version Control & CI/CD | 12 | 60 | project |
-| | Docker & Kubernetes | 6 | 25 | module test |
-| | Networking & Security | 6 | 25 | module test |
-| | AWS Cloud Fundamentals | 6 | 24 | module test |
+| | Docker & Kubernetes | 6 | 27 | module test |
+| | Networking & Security | 6 | 28 | module test |
+| | AWS Cloud Fundamentals | 6 | 26 | module test |
 | **Interviews** | Data Structures & Algorithms | 9 | 63 | project |
-| | System Design | 12 | 72 | project |
-| | Interview Prep | 7 | 28 | 4 projects, 3 module tests |
+| | System Design | 12 | 73 | project |
+| | Interview Prep | 7 | 31 | 4 projects, 3 module tests |
 
 **Learning paths** (each with its own certificate): Web developer, Backend developer, Python web developer, Data analyst, AI / ML engineer, Coding
 interviews, and Cloud & DevOps. Admins can also [build new courses in the app](#admin--courses-build-a-new-course-in-the-app).
@@ -274,6 +274,7 @@ interviews, and Cloud & DevOps. Admins can also [build new courses in the app](#
 | The module project unlocks when every section quiz is passed | same |
 | A module is complete when all quizzes **and** the project (≥ 70/100) are passed | same |
 | Module N+1 unlocks after module N is complete — **or** once all of module N's quizzes are passed and its project is **skipped for now** | same |
+| A lesson **added later** to a module never closes what a learner had already reached (later modules, the project, the module test, the final exam). It shows as left to do, and a certificate not yet earned needs it | same |
 | **Skip project for now**: available on every topic's project page once all section quizzes pass (`POST …/project/skip`). The project is marked *deferred* (roadmap badge, Insights reminder) and stays open; passing it later completes the module. Deferred projects don't count as completed, so the topic isn't mastered until they're done | `progress.py`, `project_skips` table |
 | Quiz answers never reach the browser before you submit | `routers/learn.py` |
 | **View mode (per topic):** a switch on the topic page and an 👁 button on each card in the Topics tab. While it's on, every lesson in every module of that topic can be read (even locked modules), and section quizzes, module tests, project submissions/skips and the final exam are **blocked by the server** (403). Project briefs stay readable. Turning it off returns to the normal path; progress is never changed | `topic_view_modes` table, `PUT /api/topics/{t}/view-mode` |
@@ -989,7 +990,7 @@ are CSS tokens in `frontend/src/styles.css`; code blocks and playgrounds stay da
 
 ## 🐍 The Python course
 
-11 modules · 47 sections · 470 quiz questions · 11 graded projects · 206 runnable code snippets
+11 modules · 48 sections · 480 quiz questions · 11 graded projects · 216 runnable code snippets
 
 | # | Module | Sections | Project (graded by hidden unit tests) |
 |---|---|---|---|
@@ -1003,7 +1004,7 @@ are CSS tokens in `frontend/src/styles.css`; code blocks and playgrounds stay da
 | 8 | Type Hints, Testing & Quality | type hints & mypy, pytest, debugging & logging, code-quality tooling | Typed & Tested Inventory (`mypy --strict` + your own tests) |
 | 9 | Standard Library Toolkit | collections, datetime & time zones, regular expressions, CLI & OS | Log Analyzer |
 | 10 | Concurrency & Performance | threads & the GIL, processes, asyncio, profiling & optimisation | Concurrency Toolkit (timing-checked) |
-| 11 | Python Internals & Advanced | memory model, attribute access & descriptors, metaprogramming, how Python runs, packaging | Internals Lab |
+| 11 | Python Internals & Advanced | memory model, attribute access & descriptors, metaprogramming, how Python runs, packaging, what's new in 3.14 & 3.15 | Internals Lab |
 
 Python lessons use ` ```python-run ` blocks: an editable snippet with a **Run** button that executes
 it on the server and shows stdout/stderr.
@@ -1049,12 +1050,12 @@ verified in the browser across all 101 challenges and tasks.
 
 ## 🐧 The Linux & Shell Scripting course
 
-10 modules · 56 sections · 560 quiz questions · 10 graded scripting projects · 121 runnable bash examples
+10 modules · 58 sections · 580 quiz questions · 10 graded scripting projects · 129 runnable bash examples
 
 | # | Module | Sections | Project (bash, graded by hidden tests on Linux) |
 |---|---|---|---|
 | 1 | Linux Foundations | what Linux is, terminal & command anatomy, filesystem hierarchy, navigation, getting help | Shell Explorer (`explore.sh`) |
-| 2 | Files & Directories | managing files, viewing files, inodes & links, find, archives & compression | File Wrangler (`files.sh`) |
+| 2 | Files & Directories | managing files, viewing files, inodes & links, find, archives & compression, nano, vim & tmux | File Wrangler (`files.sh`) |
 | 3 | Users, Groups & Permissions | users & groups, rwx & chmod, ownership & umask, setuid/setgid/sticky & ACLs, sudo | Permission Auditor (`perms.sh`) |
 | 4 | Text Processing & Pipelines | redirection & pipes, grep & regex, sed, awk, sort/uniq/cut/tr, xargs | Log Analyzer (`logs.sh`) |
 | 5 | Processes, Services & System | processes, signals & jobs, CPU/memory/disk/load, systemd & journalctl, cron & timers, packages | System Inspector (`sysinfo.sh`) |
@@ -1062,7 +1063,7 @@ verified in the browser across all 101 challenges and tasks.
 | 7 | Bash Scripting Fundamentals | first script, variables & quoting, arguments & exit codes, conditionals, loops, arithmetic | Bash CLI Toolkit (`toolkit.sh`, ShellCheck-clean) |
 | 8 | Functions, Arrays & Robust Scripts | functions, indexed & associative arrays, parameter expansion, read & here-docs, strict mode & trap | Shell Utility Library (`lib.sh`) |
 | 9 | Advanced Scripting & Automation | getopts CLIs, subshells & file descriptors, debugging & ShellCheck, robust patterns, automation, portability | Production Backup Tool (`backup.sh`) |
-| 10 | Linux Administration Essentials | shell environment, disks & mounts, troubleshooting, performance (USE), hardening, containers under the hood | Server Health Check (`healthcheck.sh`) |
+| 10 | Linux Administration Essentials | shell environment, disks & mounts, troubleshooting, performance (USE), hardening, containers under the hood, booting, kernel modules & time | Server Health Check (`healthcheck.sh`) |
 
 Lessons use ` ```bash-run ` blocks: an editable bash snippet with a **Run in bash** button that executes
 it in a throwaway directory inside the backend container (`POST /api/playground/shell`). The backend
@@ -1232,7 +1233,7 @@ code checks look for (`tests/test_project_guide.py`).
 
 ## 🟨 The JavaScript course
 
-12 modules · 48 sections · 480 quiz questions · 12 graded projects (hidden Vitest tests; the DOM project runs on jsdom) · 123 runnable `js-run` examples (10 of them run against a page)
+12 modules · 49 sections · 490 quiz questions · 12 graded projects (hidden Vitest tests; the DOM project runs on jsdom) · 130 runnable `js-run` examples (10 of them run against a page)
 
 | # | Module | Sections | Project |
 |---|---|---|---|
@@ -1246,7 +1247,7 @@ code checks look for (`tests/test_project_guide.py`).
 | 7 | Asynchronous JavaScript | the event loop (tasks vs microtasks), promises, async/await, Promise.all/allSettled/race/any, fetch, AbortController, retries | Async toolkit — withTimeout, retry, mapLimit (`asynckit.js`) |
 | 8 | Modules, npm & Node.js | ES modules and dynamic `import()`, CommonJS, package.json/semver/lockfiles, fs/path/process/EventEmitter, Vite/ESLint/Prettier | CLI & config utilities (`toolbox.js`) |
 | 9 | The DOM & Events | selecting and traversing, changing the page and rendering safely (XSS), events, bubbling and delegation, forms and localStorage | **Todo app** tested on a real DOM (`todo.js`) |
-| 10 | Iterators, Regex, Dates & Intl | iterables and generators, regular expressions, Date pitfalls and time zones, Intl formatters, Symbols/Proxy/tagged templates | Text & data tools (`texttools.js`) |
+| 10 | Iterators, Regex, Dates & Intl | iterables and generators, regular expressions, Date pitfalls and time zones, Intl formatters, Symbols/Proxy/tagged templates, Temporal | Text & data tools (`texttools.js`) |
 | 11 | Patterns, Performance & Interview Prep | design patterns and a Redux-style store, performance and memory leaks, front-end security, classic interview problems | **Capstone** — store, LRU cache, deepEqual, promiseAll, throttle (`capstone.js`) |
 
 Lessons use ` ```js-run ` blocks: an editable snippet with a **Run JavaScript** button, run by Node.js in the sandbox
@@ -1258,7 +1259,7 @@ shortcuts); reference solutions live in `backend/reference_solutions/javascript/
 
 ## 🟦 The TypeScript course
 
-12 modules · 62 sections · 620 quiz questions · 12 graded projects (Vitest tests + `tsc --strict` type-level tests)
+12 modules · 63 sections · 630 quiz questions · 12 graded projects (Vitest tests + `tsc --strict` type-level tests)
 
 | # | Module | Sections | Project |
 |---|---|---|---|
@@ -1270,7 +1271,7 @@ shortcuts); reference solutions live in `backend/reference_solutions/javascript/
 | 5 | Classes & OOP | fields/parameter properties, private vs `#private`, inheritance/override/abstract, statics & custom errors, classes vs functions | Bank accounts (`bank.ts`) |
 | 6 | Generics | why generics, constraints & `keyof`, generic types/classes, real APIs (event maps, repositories), pitfalls & NoInfer | Generic toolkit (`generics.ts`) |
 | 7 | Type Manipulation | typeof/keyof/indexed access, utility types, mapped types, conditional types & infer, template literal types, `satisfies` | Type-level challenges (`types.ts`, exact `Equal<A,B>` tests) |
-| 8 | Modules, Declaration Files & Tooling | ESM & `import type`, `.d.ts` & DefinitelyTyped, global/module augmentation, tsconfig for apps/libs/monorepos, build & lint, TS with React/Node | Type a legacy JS library (zip: `.d.ts`, `globals.d.ts`, `tsconfig.json`, `app.ts`) |
+| 8 | Modules, Declaration Files & Tooling | ESM & `import type`, `.d.ts` & DefinitelyTyped, global/module augmentation, tsconfig for apps/libs/monorepos, build & lint, TS with React/Node, upgrading to TypeScript 6 & 7 | Type a legacy JS library (zip: `.d.ts`, `globals.d.ts`, `tsconfig.json`, `app.ts`) |
 | 9 | Runtime Safety | Zod at the boundaries, validated env config, branded types, Result & typed errors, an honest typed API client | Safe data layer (`safety.ts`) |
 | 10 | Advanced TypeScript | async generators & concurrency, TS 5 decorators, variance, type performance, typed builders | Advanced patterns lab (`advanced.ts`) |
 | 11 | Capstone | type-safe SDK brief, JS→TS migration playbook, testing types, interview prep, keep learning | **Type-safe Task SDK** (`sdk.ts`: route-map typing, Zod validation, Result errors, events, pagination) |
@@ -1348,14 +1349,14 @@ lookup that never breaks, cleaning messy names, a sorted FILTER that spills, a w
 
 ## 🐳 The Docker & Kubernetes course
 
-A short course: 6 modules · 25 sections · 250 quiz questions · **6 module tests** (90 scenario questions) — no projects.
+A short course: 6 modules · 27 sections · 270 quiz questions · **6 module tests** (90 scenario questions) — no projects.
 
 | # | Module | Sections | Module test (15 questions on a scenario) |
 |---|---|---|---|
 | 1 | Containers & Docker Fundamentals | why containers vs VMs, images/layers/tags/registries, run/ps/logs/exec & exit codes, namespaces/cgroups/OCI/containerd | The Web Container (a terminal session) |
 | 2 | Building Images with Dockerfiles | instructions & CMD vs ENTRYPOINT, build cache & .dockerignore, multi-stage & small bases, secure images (non-root, build secrets, scanning) | Review This Dockerfile |
 | 3 | Networking, Storage & Docker Compose | networks & DNS by name, volumes vs bind mounts, compose.yaml, healthchecks/depends_on/restart/env files | The Shop Stack (a compose.yaml) |
-| 4 | Kubernetes Fundamentals | architecture & desired state, Pods & kubectl, Deployments & rolling updates, Services/DNS/Ingress | The API Deployment |
+| 4 | Kubernetes Fundamentals | architecture & desired state, Pods & kubectl, Deployments & rolling updates, Services/DNS/Ingress, Jobs/CronJobs/DaemonSets & sidecars, Gateway API | The API Deployment |
 | 5 | Configuration, Storage, Health & Scaling | ConfigMaps & Secrets, PVCs & StatefulSets, requests/limits & probes, HPA/cluster autoscaling/PDBs | Tuning the API for Production |
 | 6 | Production Kubernetes | Helm/Kustomize/GitOps, RBAC/NetworkPolicies/Pod Security, troubleshooting & observability, managed K8s/cost/alternatives, interview prep | On-Call Night (kubectl output) |
 
@@ -1364,15 +1365,15 @@ removal, the 2018 Tesla cryptojacking via an exposed dashboard and Reddit's 2023
 
 ## 🛡️ The Networking & Security course
 
-A short course: 6 modules · 25 sections · 250 quiz questions · **6 module tests** (90 scenario questions) — no projects.
+A short course: 6 modules · 28 sections · 280 quiz questions · **6 module tests** (90 scenario questions) — no projects.
 
 | # | Module | Sections | Module test (15 questions on a scenario) |
 |---|---|---|---|
 | 1 | Networking Foundations | OSI/TCP-IP layers, IP addressing & CIDR subnetting (live calculator), ARP/switching/routing/VLANs, TCP vs UDP & ports | The Office Network |
 | 2 | Internet Services & Troubleshooting | DNS, HTTP(S) status codes & cookies, DHCP/NAT/BGP, ping/traceroute/dig/curl/ss/tcpdump | Why Is the Shop Slow? (real tool output) |
-| 3 | Security Fundamentals | CIA triad, risk & STRIDE, password hashing & MFA/passkeys (live cracking demo), least privilege & zero trust, phishing & ransomware | A Bad Month at Northwind Logistics |
-| 4 | Cryptography & Secure Communication | symmetric/asymmetric, hashes/HMAC/signatures (live webhook check), TLS & PKI, VPNs & SSH | Inspecting the Shop's HTTPS (openssl output) |
-| 5 | Network & Web Application Defence | firewalls & security groups, DDoS/IDS/IPS/WAF, SQL injection & XSS (live demo), IDOR/CSRF/SSRF | Pen-Test Findings for the Shop |
+| 3 | Security Fundamentals | CIA triad, risk & STRIDE, password hashing & MFA/passkeys (live cracking demo), least privilege & zero trust, phishing & ransomware, sessions, SSO, OAuth & OIDC | A Bad Month at Northwind Logistics |
+| 4 | Cryptography & Secure Communication | symmetric/asymmetric, hashes/HMAC/signatures (live webhook check), TLS & PKI, VPNs & SSH, post-quantum cryptography | Inspecting the Shop's HTTPS (openssl output) |
+| 5 | Network & Web Application Defence | firewalls & security groups, DDoS/IDS/IPS/WAF, SQL injection & XSS (live demo), IDOR/CSRF/SSRF, the OWASP Top 10 (2025) | Pen-Test Findings for the Shop |
 | 6 | Security Operations, Response & Careers | logging/SIEM & ATT&CK (live brute-force detector), incident response, CVSS/KEV & testing, NIST CSF/ISO 27001/SOC 2/PCI DSS/GDPR, interview prep | Night Shift in the SOC (log excerpts) |
 
 Real-world stories include the Facebook 2021 BGP outage, Dyn/Mirai, Equifax, Target, Colonial Pipeline, WannaCry,
@@ -1380,19 +1381,19 @@ NotPetya at Maersk, Heartbleed, DigiNotar, MOVEit, British Airways, Capital One,
 
 ## 🐘 The SQL & PostgreSQL course
 
-A course with a real database in the browser: 6 modules · 24 sections · 240 quiz questions · **6 module tests**
-(90 scenario questions) · **96 runnable SQL blocks** · **37 graded query challenges** — no projects.
+A course with a real database in the browser: 6 modules · 25 sections · 250 quiz questions · **6 module tests**
+(90 scenario questions) · **114 runnable SQL blocks** · **39 graded query challenges** — no projects.
 
 | # | Module | Sections | Module test (15 questions on a scenario) |
 |---|---|---|---|
 | 1 | SQL Foundations | relational model & ShopFlow, WHERE/AND/OR/LIKE/NULL, ORDER BY/LIMIT/DISTINCT ON & evaluation order, types/casting/COALESCE/CASE | The Monday Morning Questions |
 | 2 | Aggregation & Joins | aggregates/GROUP BY/HAVING, INNER JOIN & the fan-out trap, LEFT/FULL/CROSS/self joins & anti-joins, UNION/INTERSECT/EXCEPT & FILTER pivots | The Quarterly Business Review |
 | 3 | Subqueries, CTEs & Window Functions | EXISTS & the NOT IN NULL trap, LATERAL, CTEs & recursive org charts, ranking/running totals/LAG, dates/time zones/gap-free series/text | The Analytics Deep Dive |
-| 4 | Designing Tables & Changing Data | DDL & constraints, normalization & relationships, INSERT/UPDATE/DELETE/RETURNING/upserts, transactions, isolation & row locks | The Checkout Incident Review |
+| 4 | Designing Tables & Changing Data | DDL & constraints, normalization & relationships, INSERT/UPDATE/DELETE/RETURNING/upserts, transactions, isolation & row locks, importing data (COPY, staging tables, MERGE) | The Checkout Incident Review |
 | 5 | Indexes & Query Performance | heap pages & scans, B-tree/composite/partial/expression/covering/GIN, reading EXPLAIN ANALYZE, SARGable filters/keyset pagination/N+1 | The Slow Dashboard (a real plan) |
 | 6 | PostgreSQL Power Features & Production | JSONB/arrays/full-text search, views/materialized views/functions/triggers, roles/RLS/SQL injection, MVCC/VACUUM/backups/replicas/pooling/migrations | Production Readiness Review |
 
-**How the database runs.** Lessons use [PGlite](https://pglite.dev) — real PostgreSQL 18 compiled to WebAssembly —
+**How the database runs.** Lessons use [PGlite](https://pglite.dev) — real PostgreSQL 19 compiled to WebAssembly —
 inside a Web Worker in the learner's browser (`frontend/src/lib/sqlWorker.js`). Nothing reaches the server, so
 learners can DROP, UPDATE and experiment freely; a query running longer than 10 s (15 s in the Playground) is
 stopped by restarting the worker. The ~5 MB engine downloads only when a SQL block is first run. The CSP allows
@@ -1416,7 +1417,7 @@ starter must not already be correct) and every `check_sql` against real PostgreS
 
 ## ☁️ The AWS Cloud Fundamentals course
 
-A short course: 6 modules · 24 sections · 240 quiz questions · **6 module tests** (90 architecture-scenario
+A short course: 6 modules · 26 sections · 260 quiz questions · **6 module tests** (90 architecture-scenario
 questions) — no projects and no playground (nothing here needs an AWS account).
 
 | # | Module | Sections | Module test (15 questions on a scenario) |
@@ -1426,7 +1427,7 @@ questions) — no projects and no playground (nothing here needs an AWS account)
 | 3 | Compute | EC2 (AMIs, families, EBS, user data, IMDSv2), On-Demand/Savings Plans/Spot, ALB/NLB + Auto Scaling, Lambda/ECS/Fargate/EKS | Black Friday at TrendKart |
 | 4 | Storage & Databases | S3 (classes, lifecycle, versioning, presigned URLs), EBS/EFS/FSx/AWS Backup, RDS/Aurora (Multi-AZ vs read replicas), DynamoDB/ElastiCache/Redshift/Athena | The Data Platform at MediSched |
 | 5 | Networking & Content Delivery | VPC/subnets/route tables/IGW/NAT, security groups vs NACLs, endpoints/peering/Transit Gateway/VPN/Direct Connect, Route 53 policies & CloudFront | Network Review for StreamLearn (real route tables) |
-| 6 | Architecture, Operations & Cost | SQS/SNS/EventBridge/API Gateway/Step Functions, CloudWatch/X-Ray/IaC, Well-Architected, RTO/RPO & DR strategies, pricing and cost optimization, certifications | Architecture Review Board (QuickBite) |
+| 6 | Architecture, Operations & Cost | SQS/SNS/EventBridge/API Gateway/Step Functions, CloudWatch/X-Ray/IaC, Well-Architected, RTO/RPO & DR strategies, pricing and cost optimization, certifications, services by need, migration strategies | Architecture Review Board (QuickBite) |
 
 Real-world stories include the leaked-key crypto-mining bill, the 2017 S3 and October 2025 us-east-1 outages,
 Capital One, public-bucket leaks, the surprise NAT Gateway bill and Netflix's Chaos Monkey. It covers the AWS Cloud
@@ -1435,7 +1436,7 @@ relative comparisons ("up to ~90% off") rather than exact figures.
 
 ## 🤖 The AI & LLM Engineering course
 
-A short course: 6 modules · 24 sections · 240 quiz questions · **6 module tests** (90 scenario questions) — no
+A short course: 6 modules · 25 sections · 250 quiz questions · **6 module tests** (90 scenario questions) — no
 projects and no playground (no API key needed to learn).
 
 | # | Module | Sections | Module test (15 questions on a scenario) |
@@ -1445,18 +1446,18 @@ projects and no playground (no API key needed to learn).
 | 3 | Building LLM Applications | Messages API & streaming, tool use and the agent loop, conversation state & memory, caching/batching/retries/rate limits/fallbacks | Scaling TravelMate |
 | 4 | Retrieval-Augmented Generation | embeddings & semantic search, chunking/metadata/pgvector, hybrid search/reranking/query rewriting, grounding, citations & RAG evaluation | The DocsBot Rescue |
 | 5 | Agents, MCP, Fine-Tuning & Open Models | agents vs workflows, workflow patterns & MCP, guardrails/budgets/human approval, fine-tuning vs RAG, LoRA, distillation, self-hosting & quantization | Designing OpsPilot |
-| 6 | Evaluation, Safety & LLMOps | eval sets, code graders & LLM judges, prompt injection & the OWASP LLM Top 10, privacy/fairness/EU AI Act, tracing, cost, model upgrades, incidents, launch checklist | Launch Review for ShopAssist |
+| 6 | Evaluation, Safety & LLMOps | eval sets, code graders & LLM judges, prompt injection & the OWASP LLM Top 10, privacy/fairness/EU AI Act, tracing, cost, model upgrades, incidents, launch checklist, a guided policy-assistant project | Launch Review for ShopAssist |
 
 Real-world stories include *Mata v. Avianca*'s invented court cases, the Air Canada chatbot ruling, the $1 SUV
 chatbot, the Bing "Sydney" prompt leak, Samsung's leaked source code, the "glue on pizza" AI answer and a parcel
-company's swearing support bot. Code examples use Python with the Anthropic SDK (`claude-opus-5-5`,
+company's swearing support bot. Code examples use Python with the Anthropic SDK (`claude-opus-5-6`,
 `messages.parse`, the tool runner, prompt caching, batches) plus `sentence-transformers` and pgvector for RAG; the
 ideas apply to any provider or open model. Prices change, so cost comparisons are relative.
 
 ## ➗ The Maths for AI/ML & DSA course
 
-8 modules · 40 sections · 400 quiz questions · **8 module tests** (160 scenario questions) — no projects and no
-playground. Each module test draws 10 of its 20 scenario questions plus one question from **every** lesson in the
+8 modules · 43 sections · 430 quiz questions · **8 module tests** (160 scenario questions) — no projects; three
+lessons have runnable Python examples. Each module test draws 10 of its 20 scenario questions plus one question from **every** lesson in the
 module, so every attempt covers the whole module (and retakes get a fresh mix).
 
 | # | Module | Sections | Module test (scenario) |
@@ -1464,9 +1465,9 @@ module, so every attempt covers the whole module (and retakes get a fresh mix).
 | 1 | Numbers, Notation, Functions & Logarithms | binary/hex, overflow & floating point (0.1 + 0.2), reading Σ/Π/argmax, function shapes & activations, exponents & logarithms, modular arithmetic & hashing | The ShopFlow Data Bug Hunt |
 | 2 | Logic, Sets, Proofs, Counting & Graphs | Boolean algebra & bit tricks, sets/relations/functions, induction & loop invariants, permutations/combinations/pigeonhole/Catalan, graph theory (trees, DAGs, bipartite, Euler) | Building TravelMate |
 | 3 | The Maths of Algorithm Analysis | formal O/Ω/Θ, arithmetic/geometric/harmonic series, recurrences & the Master theorem, amortised & expected cost and the sorting lower bound, number theory (sieve, GCD, fast power, modular inverse, RSA) | Speeding Up PhotoVault |
-| 4 | Linear Algebra: Vectors, Matrices, PCA & SVD | vectors & embeddings, dot product/norms/cosine similarity, matrix multiplication as neural layers, transformations/determinants/inverses/least squares, eigenvectors, PageRank, PCA, SVD & LoRA | The StreamBox Recommender |
+| 4 | Linear Algebra: Vectors, Matrices, PCA & SVD | vectors & embeddings, dot product/norms/cosine similarity, matrix multiplication as neural layers, transformations/determinants/inverses/least squares, eigenvectors, PageRank, PCA, SVD & LoRA, solving systems, span & rank, finding eigenvalues | The StreamBox Recommender |
 | 5 | Calculus & Optimisation | derivatives & activation slopes, gradients, the chain rule & backpropagation by hand, gradient descent/momentum/Adam, convexity, saddle points & integrals | Training QuickBite's ETA Model |
-| 6 | Probability | rules & the birthday paradox, conditional probability & Bayes, expectation/variance & linearity, distributions (binomial, Poisson, normal…), LLN, CLT & Monte Carlo | Fraud Detection at PayLite |
+| 6 | Probability | rules & the birthday paradox, conditional probability & Bayes, expectation/variance & linearity, distributions (binomial, Poisson, normal…), LLN, CLT & Monte Carlo, joint distributions & covariance matrices | Fraud Detection at PayLite |
 | 7 | Statistics, Information Theory & ML Metrics | describing data & percentiles, A/B testing (p-values, power, peeking), maximum likelihood → MSE & cross-entropy, entropy/KL/perplexity/softmax, precision/recall/ROC-AUC & bias–variance | FitTrack's Onboarding Test & Churn Model |
 | 8 | The Maths Inside ML Models | linear regression end to end, logistic regression & log-odds, a neural network by hand (XOR), attention softmax(QKᵀ/√d)V worked by hand, k-NN, k-means & vector search | Building HelpDesk AI |
 
@@ -1481,7 +1482,7 @@ loaded only on pages that contain maths). A single `$` is never maths, so prices
 
 ## 🐼 The NumPy & pandas course
 
-6 modules · 24 sections · 240 quiz questions · **6 module notebooks** (36 graded tasks) — no playground; each module
+6 modules · 26 sections · 260 quiz questions · **6 module notebooks** (36 graded tasks) — no playground; each module
 ends with an interactive Jupyter-style notebook instead of an upload project.
 
 | # | Module | Sections | Notebook |
@@ -1490,7 +1491,7 @@ ends with an interactive Jupyter-style notebook instead of an upload project.
 | 2 | NumPy Computation | ufuncs & aggregations, broadcasting, random numbers & Monte Carlo, linear algebra, stats & performance | Pricing & Delivery Simulation |
 | 3 | pandas Foundations | Series/DataFrame/Index, reading & writing data, inspecting & selecting (loc/iloc/query), new columns & pandas 3 copy-on-write | Food Delivery Orders |
 | 4 | Cleaning Messy Data | missing data, types/strings/categories, dates & time zones, duplicates, outliers & validation | Cleaning Customer Sign-ups |
-| 5 | Transforming & Combining | groupby (agg/transform/filter), pivot tables & melt, merge/concat with `validate`, np.select, map & method chaining | Retail Chain Sales Report |
+| 5 | Transforming & Combining | groupby (agg/transform/filter), pivot tables & melt, merge/concat with `validate`, np.select, map & method chaining, window calculations & as-of joins, MultiIndex | Retail Chain Sales Report |
 | 6 | Time Series, Performance & Workflow | resample/rolling/shift, memory & speed, charts & reports, an end-to-end workflow and its pitfalls | Ride-Hailing Demand Analysis |
 
 Lessons target **NumPy 2 and pandas 3** (copy-on-write, the `str` dtype, `"ME"`/`"h"` frequency aliases). Every
@@ -1558,7 +1559,7 @@ matplotlib's font cache (`/opt/mplconfig`); each run gets a private copy so plot
 
 ## 🏗️ The System Design course
 
-12 modules · 72 sections · 720 quiz questions · 12 graded projects · every lesson explains ideas through real companies
+12 modules · 73 sections · 730 quiz questions · 12 graded projects · every lesson explains ideas through real companies
 
 | # | Module | Sections | Project |
 |---|---|---|---|
@@ -1568,7 +1569,7 @@ matplotlib's font cache (`/opt/mplconfig`); each run gets a private copy so plot
 | 3 | Caching | layers & hit ratio, cache-aside/write-through/write-behind, LRU/LFU/TTL, invalidation, stampedes & hot keys, Redis vs Memcached | Cache Engine (`cache.py`) |
 | 4 | Databases, Replication & Sharding | SQL vs NoSQL, B-trees vs LSM-trees, ACID & isolation, replication & quorums, sharding & consistent hashing, object storage | Storage Internals Lab (`storage.py`) |
 | 5 | Distributed Systems | CAP/PACELC, consistency models, clocks (Lamport, vector, TrueTime), Raft & fencing tokens, 2PC & sagas, idempotency | Distributed Primitives (`distributed.py`) |
-| 6 | Messaging & Event-Driven Design | sync vs async, queues vs pub/sub, Kafka partitions & consumer groups, retries & DLQs, backpressure, event sourcing & CQRS | Message Broker Lab (`messaging.py`) |
+| 6 | Messaging & Event-Driven Design | sync vs async, queues vs pub/sub, Kafka partitions & consumer groups, retries & DLQs, backpressure, event sourcing & CQRS, batch, streams & analytics | Message Broker Lab (`messaging.py`) |
 | 7 | Reliability & Resilience | failure modes, timeouts/retries/jitter, circuit breakers & bulkheads, rate-limiting algorithms, redundancy & DR, chaos & postmortems | Resilience Toolkit (`resilience.py`) |
 | 8 | Observability, Security & Operations | logs/metrics/traces & percentiles, SLO burn-rate alerting, authn/authz (OIDC, Zanzibar), defence in depth, deployments, cost | Operations Toolkit (`ops.py`) |
 | 9 | Specialised Building Blocks | Snowflake/UUIDv7 IDs, Bloom filters/count-min/HyperLogLog, search & autocomplete, geohash/H3, notifications & scheduling, media pipelines | Building Blocks Lab (`building_blocks.py`) |
@@ -1580,7 +1581,7 @@ and ` ```interview ` (🎤 **In the interview**) — plus Mermaid diagrams, char
 
 ## ⚛️ The React course
 
-11 modules · 68 sections · 680 quiz questions · 11 graded projects (Vitest + React Testing Library, `tsc`)
+11 modules · 69 sections · 690 quiz questions · 11 graded projects (Vitest + React Testing Library, `tsc`)
 
 | # | Module | Sections | Project |
 |---|---|---|---|
@@ -1592,7 +1593,7 @@ and ` ```interview ` (🎤 **In the interview**) — plus Mermaid diagrams, char
 | 5 | Backend Integration | REST APIs, Firebase (Auth, Firestore, Storage), file uploads, pagination & infinite scroll, env vars & CORS, WebSockets/SSE/streaming | Full-Stack Chat & Upload Page (`chat.jsx`) |
 | 6 | TypeScript with React | setup, typing props/state/events/refs, generic components & hooks, typed API responses & reducers, utility types | Typed Component Kit (`typed.tsx`, graded with `tsc --strict` + type tests) |
 | 7 | Performance & Quality | rendering & reconciliation, DevTools & Profiler, lazy & Suspense, virtualization & images, testing, accessibility, ESLint/Prettier/structure | Fast, Accessible & Tested Components (zip incl. your own tests) |
-| 8 | Advanced React | transitions & deferred values, React 19 (Actions, use, useOptimistic, useActionState, Compiler), Server Components & Actions, Next.js (SSR/SSG/ISR), render props/HOCs/portals/refs, design systems, data visualisation | Advanced Component Lab (`advanced.jsx`) |
+| 8 | Advanced React | transitions & deferred values, React 19 (Actions, use, useOptimistic, useActionState, Compiler), Server Components & Actions, Next.js (SSR/SSG/ISR), render props/HOCs/portals/refs, design systems, data visualisation, effect timing, stale closures & the newer hooks | Advanced Component Lab (`advanced.jsx`) |
 | 9 | Production React | bundle analysis, deployment (Vercel/Netlify/Firebase/nginx), GitHub Actions CI/CD, Sentry & analytics, SEO, XSS/token security, i18n | Production Readiness Kit (zip: security, i18n, monitoring, SEO, `ci.yml`, `vite.config.js`) |
 | 10 | Capstone · Build, Ship & Show | planning (analytics dashboard / AI chat / roadmap tracker blueprints), feature-based architecture, study approach, portfolio & interviews | Analytics Dashboard (`dashboard.jsx`: URL filters, KPIs, chart, sortable table, race-safe fetching, auth guard) |
 
@@ -1627,7 +1628,7 @@ topic and dashboard pages).
 
 ## 📚 The FastAPI course
 
-11 modules · 54 sections · 540 quiz questions · 11 graded projects · 48 live code playgrounds
+11 modules · 55 sections · 550 quiz questions · 11 graded projects · 53 live code playgrounds
 
 | # | Module | Sections | Project |
 |---|---|---|---|
@@ -1636,7 +1637,7 @@ topic and dashboard pages).
 | 3 | Structure & Dependency Injection | DI basics, advanced dependencies, APIRouter, settings & config, a layout that scales | Modular Bookmarks Service (zip) |
 | 4 | Databases | SQLAlchemy 2.0, sessions & CRUD, relationships, Alembic migrations, async DB access | Library Database API |
 | 5 | Auth & Security | password hashing, OAuth2 explained, JWT, protecting routes, role-based access, security best practices | Secure Blog API (with admin role) |
-| 6 | Async & Real-time | async/await properly, background tasks, middleware & CORS, uploads/forms, file handling, WebSockets | Live Notes API (WebSocket + concurrency checks) |
+| 6 | Async & Real-time | async/await properly, background tasks, middleware & CORS, uploads/forms, file handling, WebSockets, streaming (SSE & JSON Lines) | Live Notes API (WebSocket + concurrency checks) |
 | 7 | Testing | pytest fundamentals, TestClient, dependency overrides, test databases | Bulletproof the Todo API — your tests must catch 5 planted bugs |
 | 8 | Performance & Scaling | lifespan events, pagination, caching with Redis, Celery task queues, rate limiting | High-Performance Catalog API |
 | 9 | Serving ML & Data APIs | model-serving endpoints, batch inference, data-pipeline APIs, ML in production | Iris Prediction Service (scikit-learn) |
@@ -1683,16 +1684,16 @@ Reference solutions live in `backend/reference_solutions/interview-prep/`. It's 
 
 ## 🤖 The Machine Learning course
 
-10 modules · 44 sections · 440 quiz questions · 10 graded projects · 99 runnable examples (scikit-learn 1.10)
+10 modules · 46 sections · 460 quiz questions · 10 graded projects · 110 runnable examples (scikit-learn 1.10)
 
 | # | Module | Sections cover | Project |
 |---|---|---|---|
 | 1 | Your First Model | what ML is, features & targets, fit & predict, train/test split | Flat Rents (notebook) |
 | 2 | Regression | straight lines, MAE/RMSE/R², curves, overfitting, Ridge & Lasso | House Prices (notebook) |
-| 3 | Classification | logistic regression, k-NN, confusion matrix, precision & recall, thresholds | Loan Defaults (notebook) |
+| 3 | Classification | logistic regression, k-NN, confusion matrix, precision & recall, thresholds, several classes & ROC/PR curves | Loan Defaults (notebook) |
 | 4 | Preparing Data | missing values, encoding, scaling, pipelines, leakage | Messy Sign-ups (notebook) |
 | 5 | Trees & Ensembles | decision trees, random forests, boosting, feature importance | Customer Churn (notebook) |
-| 6 | Testing & Tuning Models | cross-validation, grid & random search, learning curves, imbalanced data, comparing models | Fraud Detection (notebook) |
+| 6 | Testing & Tuning Models | cross-validation, grid & random search, learning curves, imbalanced data, comparing models, trusting probabilities | Fraud Detection (notebook) |
 | 7 | Finding Groups | k-means, choosing k, DBSCAN, PCA | Customer Groups (notebook) |
 | 8 | Working with Text | bag of words, TF-IDF, Naive Bayes, reading mistakes | Support Tickets (notebook) |
 | 9 | From Notebook to Production | saving models, checking inputs, explaining predictions, drift | Prediction Package (files) |
@@ -1744,7 +1745,7 @@ client. Reference solutions are in `backend/reference_solutions/django/`.
 
 ## 🍃 The MongoDB course
 
-10 modules · 52 sections · 520 quiz questions · 10 graded projects · 108 runnable examples (MongoDB 8, PyMongo 4)
+10 modules · 53 sections · 530 quiz questions · 10 graded projects · 112 runnable examples (MongoDB 8, PyMongo 4)
 
 | # | Module | Sections cover | Project |
 |---|---|---|---|
@@ -1754,7 +1755,7 @@ client. Reference solutions are in `backend/reference_solutions/django/`.
 | 4 | Data Modelling | embed or reference, one-to-many, many-to-many, patterns, trees & mixed types, validation & versions | Course Platform |
 | 5 | Aggregation Basics | `$group`, calculated fields, `$unwind`, `$lookup`, dates & buckets | Sales Report |
 | 6 | Advanced Aggregation | `$facet`, window functions, `$graphLookup`, `$merge` & views, fast pipelines | Streaming Dashboard |
-| 7 | Indexes & Speed | how indexes work, ESR, multikey, unique/partial/TTL, `explain()`, covered queries & the profiler | Slow Shop Rescue |
+| 7 | Indexes & Speed | how indexes work, ESR, multikey, unique/partial/TTL, `explain()`, covered queries & the profiler, inside the server (cache, journal, checkpoints) | Slow Shop Rescue |
 | 8 | Text, Places & Time | text search, Atlas Search & vectors, GeoJSON, time series & GridFS | City Guide |
 | 9 | Reliability & Scale | replica sets, write/read concerns, transactions, change streams, sharding | Money Transfer |
 | 10 | Capstone: Real Apps | FastAPI, async & Beanie, testing, security, operations, moving from SQL | **Food Delivery API** (`main.py`) |
@@ -1772,7 +1773,7 @@ Reference solutions are in `backend/reference_solutions/mongodb/`.
 
 ## 🥬 The Celery & Background Jobs course
 
-8 modules · 32 sections · 320 quiz questions · 8 graded projects · 63 runnable examples (Celery 5.7)
+8 modules · 33 sections · 330 quiz questions · 8 graded projects · 66 runnable examples (Celery 5.7)
 
 | # | Module | Sections cover | Project |
 |---|---|---|---|
@@ -1782,7 +1783,7 @@ Reference solutions are in `backend/reference_solutions/mongodb/`.
 | 4 | Safe to Run Twice | acknowledgements, idempotency, locks, queueing after the commit | Wallet Top-Ups |
 | 5 | Workflows | chains, groups & chords, errors, big batches | Book Statistics |
 | 6 | Scheduled Jobs | Beat, crontab, time zones, missed & doubled runs | Library Reminders |
-| 7 | Into Production | brokers & settings, testing, deploying, monitoring | Worker Monitor |
+| 7 | Into Production | brokers & settings, testing, deploying, monitoring, a real project with Redis | Worker Monitor |
 | 8 | Capstone | job APIs, progress & cancelling, files & clean-up, checklist | Export Service (FastAPI) |
 
 Examples and projects use Celery's `memory://` broker and start a real worker with `celery.contrib.testing`, so they need

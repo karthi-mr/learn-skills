@@ -20,14 +20,14 @@ outcomes:
 sections:
   - slug: build-optimization
     title: Build Optimisation & Bundle Analysis
-    summary: What `vite build` produces, analysing bundles, code splitting, manual chunks, tree shaking, compression, images and Core Web Vitals.
+    summary: What `vite build` produces, analysing bundles, code splitting, vendor chunks, tree shaking, compression, images and Core Web Vitals.
     minutes: 22
     content: |
       # Build optimisation & bundle analysis 📦
 
       ```definition
-      `vite build` bundles your app with **Rollup**: it **tree-shakes** unused exports, **minifies**, splits
-      code at dynamic `import()` points into **chunks**, and adds **content hashes** to filenames
+      `vite build` bundles your app with **Rolldown** (**Rollup** in Vite 7 and older): it **tree-shakes** unused
+      exports, **minifies**, splits code at dynamic `import()` points into **chunks**, and adds **content hashes** to filenames
       (`index-3f9a1c.js`) so they can be cached forever. A **bundle analyser** (e.g.
       `rollup-plugin-visualizer`) shows which dependencies take the space so you know what to split or replace.
       ```
@@ -44,17 +44,28 @@ sections:
           sourcemap: 'hidden',                         // upload to Sentry, don't serve publicly
           target: 'es2020',
           chunkSizeWarningLimit: 600,
-          rollupOptions: {
+          rolldownOptions: {                           // Vite 8 and newer
             output: {
-              manualChunks: {
-                react: ['react', 'react-dom', 'react-router-dom'],   // rarely changes → long-lived cache
-                charts: ['recharts'],
+              codeSplitting: {
+                groups: [                              // rarely changes → long-lived cache
+                  { name: 'react', test: /node_modules[\\/](react|react-dom|react-router|scheduler)[\\/]/ },
+                  { name: 'charts', test: /node_modules[\\/]recharts[\\/]/ },
+                ],
               },
             },
           },
         },
       });
       ```
+
+      In **Vite 7 and older**, write the vendor chunks like this instead:
+
+      ```js
+      rollupOptions: { output: { manualChunks: { react: ['react', 'react-dom/client'], charts: ['recharts'] } } }
+      ```
+
+      Don't mix them up. Vite 8 **stops the build** when `manualChunks` is an object (a function still works, but is
+      deprecated). Vite 7 **ignores** `codeSplitting` without a warning, so you get one big file.
 
       ```recognize
       A bundle is too big when: the largest JS chunk on first load is over ~150–200 KB gzipped, Lighthouse
@@ -69,7 +80,7 @@ sections:
       | route-level splitting | `const Reports = lazy(() => import('./Reports'))` |
       | import only what you use | `import debounce from 'lodash/debounce'` or `lodash-es` |
       | replace heavy libs | `date-fns`/`Intl` instead of moment; native `fetch` instead of axios when enough |
-      | vendor chunk | `manualChunks` for stable deps (better caching between deploys) |
+      | vendor chunk | `codeSplitting` groups for stable deps, `manualChunks` before Vite 8 (better caching between deploys) |
       | images | modern formats (WebP/AVIF), `width`/`height`, `loading="lazy"`, responsive `srcset` |
       | fonts | `font-display: swap`, subset, preload the critical one |
       | compression | brotli/gzip at the CDN or server |
@@ -112,10 +123,10 @@ sections:
       ```
 
       ```check
-      Q: Why put react and react-dom in their own manual chunk?
+      Q: Why put react and react-dom in their own vendor chunk?
       - It makes them smaller
       * They change rarely, so browsers keep that chunk cached across your deploys
-      - Rollup requires it
+      - The bundler requires it
       - To enable SSR
       > Your app code changes every deploy; vendor code doesn't.
       ```
@@ -295,15 +306,15 @@ sections:
         check:
           runs-on: ubuntu-latest
           steps:
-            - uses: actions/checkout@v4
-            - uses: actions/setup-node@v4
-              with: { node-version: 20, cache: npm }
+            - uses: actions/checkout@v7
+            - uses: actions/setup-node@v7
+              with: { node-version: 24, cache: npm }
             - run: npm ci                      # reproducible install from the lockfile
             - run: npm run lint
-            - run: npx tsc --noEmit
-            - run: npm test -- --run --coverage
+            - run: npx tsc -b                  # one plain tsconfig.json? then: npx tsc --noEmit
+            - run: npm test -- --run --coverage   # needs: npm i -D @vitest/coverage-v8
             - run: npm run build
-            - uses: actions/upload-artifact@v4
+            - uses: actions/upload-artifact@v7
               with: { name: dist, path: dist }
 
         deploy:
@@ -312,7 +323,7 @@ sections:
           runs-on: ubuntu-latest
           environment: production
           steps:
-            - uses: actions/download-artifact@v4
+            - uses: actions/download-artifact@v8
               with: { name: dist, path: dist }
             - run: npx netlify-cli deploy --dir=dist --prod
               env:
@@ -359,7 +370,7 @@ sections:
         options: ["Always sequentially", "In parallel unless linked with needs:", "On your laptop", "Only once"]
         answer: 1
         explain: "needs: creates order."
-      - q: "`uses: actions/checkout@v4` is..."
+      - q: "`uses: actions/checkout@v7` is..."
         options: ["A shell command", "A reusable action that checks out the repo", "A secret", "A runner"]
         answer: 1
         explain: "Marketplace action."
@@ -372,7 +383,7 @@ sections:
         answer: 0
         explain: "upload/download-artifact."
       - q: "A matrix strategy..."
-        options: ["Runs the job for each combination (e.g. Node 18/20/22)", "Encrypts data", "Deploys", "Caches"]
+        options: ["Runs the job for each combination (e.g. Node 22/24/26)", "Encrypts data", "Deploys", "Caches"]
         answer: 0
         explain: "Coverage across versions."
       - q: "Branch protection with required checks ensures..."
@@ -451,7 +462,9 @@ sections:
         dsn: import.meta.env.VITE_SENTRY_DSN,          // a DSN is public by design
         release: import.meta.env.VITE_RELEASE,
         tracesSampleRate: 0.1,                          // 10% of transactions for performance
-        sendDefaultPii: false,
+        dataCollection: {                               // Sentry 11+: collects personal data unless you turn it off
+          userInfo: false, cookies: false, httpHeaders: false, httpBodies: [], urlQueryParams: false,
+        },                                              // Sentry 10 and older: sendDefaultPii: false
         beforeSend(event) { delete event.user?.email; return event; },
       });
       ```
@@ -938,10 +951,11 @@ project:
     //
     // ── ci.yml ────────────────────────────────────────────────────────────────────────────────────
     // Runs on push and pull_request; uses actions/checkout and actions/setup-node (with npm cache);
-    //   runs npm ci, lint, a type check (tsc --noEmit), tests and the build.
+    //   runs npm ci, lint, a type check (tsc -b or tsc --noEmit), tests and the build.
     //
     // ── vite.config.js ────────────────────────────────────────────────────────────────────────────
-    // Uses @vitejs/plugin-react, sets build.sourcemap to 'hidden', and splits vendor code with manualChunks.
+    // Uses @vitejs/plugin-react, sets build.sourcemap to 'hidden', and puts vendor code in its own chunk:
+    //   output.codeSplitting.groups (Vite 8 and newer) or output.manualChunks (Vite 7 and older).
   brief: |
     ## 🚢 The mission
 
@@ -955,7 +969,7 @@ project:
     | `monitoring.jsx` | `scrubPII` and an `ErrorReporter` boundary that reports scrubbed errors and can reset |
     | `seo.jsx` | `<Seo>` puts title/description/canonical/Open Graph tags into `<head>` |
     | `ci.yml` | a GitHub Actions workflow with install, lint, typecheck, test and build steps |
-    | `vite.config.js` | react plugin, hidden source maps, vendor `manualChunks` |
+    | `vite.config.js` | react plugin, hidden source maps, a vendor chunk: `codeSplitting.groups` (Vite 8+) or `manualChunks` (Vite 7 and older) |
 
     ```jsx
     <I18nProvider messages={messages} locale="fr" fallbackLocale="en">
@@ -1120,11 +1134,14 @@ project:
       category: CI/CD
       file: ci.yml
       points: 7
-      patterns: ['\bnpm ci\b', 'npm run lint|npx eslint', 'tsc\b[^\n]*--noEmit|npm run (typecheck|type-check)', 'npm (run )?test|npx vitest', 'npm run build|npx vite build']
+      patterns: ['\bnpm ci\b', 'npm run lint|npx eslint', '\btsc\b[^\n]*\s(--noEmit|-b|--build)\b|npm run (typecheck|type-check)', 'npm (run )?test|npx vitest', 'npm run build|npx vite build']
     - id: vite-config
-      title: "vite.config.js: react plugin, hidden sourcemaps, manualChunks"
+      title: "vite.config.js: react plugin, hidden sourcemaps, vendor chunk (codeSplitting or manualChunks)"
       type: static
       category: Build
       file: vite.config.js
       points: 5
-      patterns: ['@vitejs/plugin-react', 'react\(\s*\)', 'sourcemap\s*:\s*[''"]hidden[''"]', 'manualChunks']
+      patterns: ['@vitejs/plugin-react', 'react\(\s*\)', 'sourcemap\s*:\s*[''"]hidden[''"]']
+      any:  # a real setting with a value: comments, strings, `false` and empty lists don't count
+        - '\A(?>/\*.*?\*/|//[^\n]*|''[^''\n]*''|"[^"\n]*"|`[^`]*`|.)*?(?<![\w$.])(?:codeSplitting|''codeSplitting''|"codeSplitting")\s*:\s*\{(?>/\*.*?\*/|//[^\n]*|''[^''\n]*''|"[^"\n]*"|`[^`]*`|[^}]){0,1500}?(?<![\w$.])(?:groups|''groups''|"groups")\s*(?:[,}]|:\s*(?!undefined\b|null\b|\[\s*\])\S)'
+        - '\A(?>/\*.*?\*/|//[^\n]*|''[^''\n]*''|"[^"\n]*"|`[^`]*`|.)*?(?<![\w$.])(?:manualChunks|''manualChunks''|"manualChunks")\s*(?:[(,}]|:\s*(?!undefined\b|null\b|false\b|\{\s*\})\S)'

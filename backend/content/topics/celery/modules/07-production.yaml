@@ -1,19 +1,427 @@
 slug: production
 title: "Into Production"
-subtitle: "Choose a broker, test, deploy, and notice trouble first"
+subtitle: "Set up a project, choose a broker, test, deploy, and notice trouble first"
 icon: server
 color: "#6366f1"
 description: >
-  Your tasks work on your computer. Now they have to run for months without you watching. This module covers the
-  choice of a broker, tests that need no server, deployments that lose no jobs, and the few numbers that tell you
-  early that something is wrong.
+  Your tasks work on your computer. Now they have to run for months without you watching. This module starts
+  with a project of several files and a worker of its own. Then it covers the choice of a broker, tests that need no
+  server, deployments that lose no jobs, and the few numbers that tell you early that something is wrong.
 outcomes:
+  - "Lay out a project so that the worker finds every task"
   - "Choose and configure a broker and a result backend"
   - "Test tasks at three levels"
   - "Deploy workers without losing or breaking jobs"
   - "Measure failures, durations and queue lengths"
 
 sections:
+  - slug: real-project
+    title: "From This Page to a Real Project"
+    summary: "Several files, two terminals, and a worker that knows all your tasks."
+    minutes: 25
+    content: |
+      # From This Page to a Real Project
+
+      So far, every example was one file with the worker in a thread. A real project has several files, and the web app and the worker are
+      separate programs. The first problems there are nearly always the same two: `Received unregistered task` and a circular import. A good
+      layout avoids both.
+
+      ## Install and start a broker
+
+      ```bash
+      pip install "celery[redis]" fastapi uvicorn
+      docker run --rm -p 127.0.0.1:6379:6379 redis:8
+      ```
+
+      `celery[redis]` installs Celery together with the Python package for Redis. The second command starts a Redis that only your own
+      computer can reach. Leave it running.
+
+      ## A layout that works
+
+      ```text
+      myproject/              <- run all commands here
+        shop/
+          __init__.py         empty, makes "shop" a package
+          celery_app.py       creates the app
+          celeryconfig.py     settings
+          tasks.py            the tasks
+          api.py              the web app
+      ```
+
+      ```python
+      # shop/celery_app.py
+      from celery import Celery
+
+      app = Celery("shop", include=["shop.tasks"])
+      app.config_from_object("shop.celeryconfig")
+      ```
+
+      ```python
+      # shop/celeryconfig.py
+      import os
+
+      broker_url = os.environ.get("BROKER_URL", "redis://localhost:6379/0")
+      result_backend = os.environ.get("RESULT_BACKEND", "redis://localhost:6379/1")
+      timezone = "Asia/Kolkata"
+      task_time_limit = 300
+      ```
+
+      ```python
+      # shop/tasks.py
+      from celery.utils.log import get_task_logger
+      from shop.celery_app import app
+
+      logger = get_task_logger(__name__)
+
+      @app.task
+      def send_receipt(order_id):
+          logger.info("sending receipt for order %s", order_id)
+          return f"receipt {order_id} sent"
+      ```
+
+      ```python
+      # shop/api.py
+      from fastapi import FastAPI
+      from shop.tasks import send_receipt
+
+      api = FastAPI()
+
+      @api.post("/orders/{order_id}")
+      def place_order(order_id: int):
+          job = send_receipt.delay(order_id)
+          return {"order": order_id, "job": job.id}
+      ```
+
+      Now open two more terminals in `myproject`:
+
+      ```bash
+      celery -A shop.celery_app worker --loglevel=info      # terminal 1: the worker
+      uvicorn shop.api:api                                  # terminal 2: the web app
+      ```
+
+      `-A shop.celery_app` names the module that holds the app. When the worker starts, look for this part of its output:
+
+      ```text
+      [tasks]
+        . shop.tasks.send_receipt
+      ```
+
+      These are the tasks the worker knows. **If your task isn't in this list, the worker can't run it.** Read the list first whenever a job
+      doesn't run.
+
+      ## What include does
+
+      A task is registered when Python runs its file. The web app imports `shop/tasks.py` itself, but the worker only opens
+      `celery_app.py`. `include` lists the modules that the worker must import too. Add every new file with tasks to it.
+
+      Without `include`, the list under `[tasks]` is empty. The web app can still send the job, and the worker answers:
+
+      ```text
+      Received unregistered task of type 'shop.tasks.send_receipt'.
+      The message has been ignored and discarded.
+      ```
+
+      Discarded means that this job is lost. It won't run later, when you have repaired the worker.
+
+      You can watch this here. The program writes two of the files, and then takes the same step as a starting worker:
+
+      ```python-run
+      import sys
+      from pathlib import Path
+
+      sys.path.insert(0, ".")                    # let Python find the package "shop" in this folder
+      files = {
+          "shop/__init__.py": "",
+          "shop/celery_app.py": '''
+      from celery import Celery
+      app = Celery("shop", broker="memory://", include=["shop.tasks"])
+      ''',
+          "shop/tasks.py": '''
+      from shop.celery_app import app
+
+      @app.task
+      def send_receipt(order_id):
+          return f"receipt {order_id} sent"
+      ''',
+      }
+      Path("shop").mkdir()
+      for name, text in files.items():
+          Path(name).write_text(text)
+
+      from shop.celery_app import app
+
+      def known():
+          return [name for name in app.tasks if not name.startswith("celery.")]
+
+      print("before the start:", known())
+      app.loader.import_default_modules()        # a worker does this when it starts: it reads include
+      print("after the start: ", known())
+      ```
+
+      Now delete `, include=["shop.tasks"]` and run it again: the list stays empty.
+
+      ## Why not simply import the tasks?
+
+      It seems natural to write `from shop.tasks import send_receipt` in `celery_app.py`. But `tasks.py` needs `app` from `celery_app.py`. Each
+      file waits for the other. This is a **circular import**, and Python stops with:
+
+      ```text
+      ImportError: cannot import name 'app' from partially initialized module 'shop.celery_app'
+      (most likely due to a circular import)
+      ```
+
+      `include` contains only **text**. Celery imports those modules later, when `app` exists. So keep the arrows in one direction:
+      `api.py` → `tasks.py` → `celery_app.py`. And `celery_app.py` imports none of your other files.
+
+      ```spot-bug
+      # shop/celery_app.py
+      from celery import Celery
+      from shop.tasks import send_receipt
+
+      app = Celery("shop", include=["shop.tasks"])
+      --- bug 3
+      --- explain
+      `shop/tasks.py` imports `app` from this file, but `app` is only created two lines further down. Delete the import. `include` is enough.
+      ```
+
+      ## Settings in their own file
+
+      `config_from_object("shop.celeryconfig")` reads the settings from that module. This is also only text, so there's no circle. The names are
+      the ones you know from `app.conf`. Check your spelling, because Celery doesn't:
+
+      ```predict-output
+      from celery import Celery
+
+      class config:                    # a class works like a module here
+          timezone = "Asia/Kolkata"
+          task_time_limt = 300
+
+      app = Celery("shop")
+      app.config_from_object(config)
+      print(app.conf.timezone)
+      print(app.conf.task_time_limit)
+      --- output
+      Asia/Kolkata
+      None
+      --- explain
+      `task_time_limt` is misspelt. Celery ignores the unknown name without an error, so there's no time limit at all.
+      ```
+
+      ## Logs that name the job
+
+      `get_task_logger(__name__)` gives you a normal Python logger whose lines also carry the task's name and the job's id:
+
+      ```text
+      [2026-12-30 17:50:01,619: INFO/ForkPoolWorker-8] shop.tasks.send_receipt[236c54cf-…]: sending receipt for order 1001
+      [2026-12-30 17:50:01,626: INFO/ForkPoolWorker-8] Task shop.tasks.send_receipt[236c54cf-…] succeeded in 0.007s: 'receipt 1001 sent'
+      ```
+
+      The first line is ours, the second comes from Celery. With the id you can find all lines of one job, even when ten jobs run at once.
+
+      ```warning
+      Look at the end of the second line: Celery also logs what the task **returns**. Don't log or return passwords, email addresses or other
+      personal data. Write the order's number instead. Whoever may see the order can look it up.
+      ```
+
+      ## In a Django project
+
+      Django apps shouldn't depend on one project, so their tasks don't import `app`. They use `@shared_task`, which adds the task to whichever
+      Celery app the project has. Three files are needed. `mysite` is the project and `gym` is one of its apps:
+
+      ```python
+      # mysite/celery.py
+      import os
+      from celery import Celery
+
+      os.environ.setdefault("DJANGO_SETTINGS_MODULE", "mysite.settings")
+      app = Celery("mysite")
+      app.config_from_object("django.conf:settings", namespace="CELERY")
+      app.autodiscover_tasks()
+      ```
+
+      ```python
+      # mysite/__init__.py
+      from .celery import app as celery_app        # so that Django loads the Celery app too
+      ```
+
+      ```python
+      # gym/tasks.py
+      from celery import shared_task
+
+      @shared_task
+      def send_reminder(member_id):
+          return f"reminder for member {member_id}"
+      ```
+
+      - `autodiscover_tasks()` replaces `include`: it looks for a `tasks.py` in every app in `INSTALLED_APPS`.
+      - `namespace="CELERY"` means that the settings live in `settings.py`, in capitals and with the prefix `CELERY_`: `broker_url` becomes
+        `CELERY_BROKER_URL`.
+      - Start the worker with `celery -A mysite worker --loglevel=info`. Celery finds `mysite/celery.py` by itself.
+
+      The prefix works with any object, so you can try it without Django:
+
+      ```python-run
+      from celery import Celery, shared_task
+
+      class settings:                                    # stands in for Django's settings.py
+          DEBUG = True
+          CELERY_BROKER_URL = "memory://"
+          CELERY_TASK_TIME_LIMIT = 120
+
+      @shared_task(name="gym.tasks.send_reminder")       # no app in sight
+      def send_reminder(member_id):
+          return f"reminder for member {member_id}"
+
+      app = Celery("mysite")
+      app.config_from_object(settings, namespace="CELERY")
+      print(app.conf.broker_url, app.conf.task_time_limit)
+      print([name for name in app.tasks if not name.startswith("celery.")])
+      ```
+
+      ## While you're developing
+
+      **Restart the worker after each change.** Unlike many web servers in development mode, it doesn't reload your code. It keeps running the
+      old version, and you wonder why your repair doesn't help. The package `watchfiles` (`pip install watchfiles`) can restart it for you:
+
+      ```bash
+      watchfiles --filter python "celery -A shop.celery_app worker --loglevel=info" shop
+      ```
+
+      It watches the folder `shop` and starts the command again when a Python file changes. Use this only on your own computer.
+
+      Two more commands help:
+
+      ```bash
+      celery -A shop.celery_app inspect registered     # which tasks do the running workers know?
+      celery -A shop.celery_app purge                  # delete all waiting jobs
+      ```
+
+      ```warning
+      `purge` can't be undone, and it deletes the jobs of whichever broker your settings point to. Check `BROKER_URL` before you answer its
+      question with `y`. Jobs that a running worker has already fetched aren't deleted, so stop the workers first.
+      ```
+
+      **Don't run the worker as root**, the administrator account of Linux. A mistake in a task could then change anything on the machine, and
+      Celery prints a `SecurityWarning` at the start. Containers often use root unless you say otherwise. Create a user in the Dockerfile and
+      switch to it with `USER`.
+
+      ## Your turn
+
+      This shop has two files with tasks, and two mistakes. Run it, read the message, and repair `shop/celery_app.py` until the last line shows
+      **both** tasks: `['shop.mail.send_welcome', 'shop.tasks.make_invoice']`.
+
+      ```python-run
+      import sys
+      from pathlib import Path
+
+      sys.path.insert(0, ".")
+      files = {
+          "shop/__init__.py": "",
+          "shop/celery_app.py": '''
+      from celery import Celery
+      from shop.mail import send_welcome
+
+      app = Celery("shop", broker="memory://", include=["shop.tasks"])
+      ''',
+          "shop/tasks.py": '''
+      from shop.celery_app import app
+
+      @app.task
+      def make_invoice(order_id): ...
+      ''',
+          "shop/mail.py": '''
+      from shop.celery_app import app
+
+      @app.task
+      def send_welcome(user_id): ...
+      ''',
+      }
+      Path("shop").mkdir()
+      for name, text in files.items():
+          Path(name).write_text(text)
+
+      try:
+          from shop.celery_app import app
+          app.loader.import_default_modules()
+          print("the worker knows:", sorted(name for name in app.tasks if not name.startswith("celery.")))
+      except ImportError as error:
+          print("ImportError:", error)
+      ```
+
+      Then compare with the solution. This is the whole repaired `shop/celery_app.py`:
+
+      ```fill-blank
+      from celery import Celery
+
+      app = Celery("shop", broker="memory://", ___=["shop.tasks", "___"])
+      --- answers
+      include
+      shop.mail
+      --- explain
+      The import of `shop.mail` had to go, because it made a circle. After that, the worker knew only `make_invoice`, so `shop.mail` has to be in
+      `include` as well.
+      ```
+
+      ```check
+      Q: You add `shop/reports.py` with a new task. The web app sends it, and the worker says `Received unregistered task`. What's missing?
+      - A second broker for the new file
+      - An import of `shop.reports` in `api.py`
+      * `"shop.reports"` in `include`, and a restart of the worker
+      - A longer time limit
+      > The worker imports only what `include` names, and only when it starts.
+      ```
+
+      ```flashcards
+      include :: The modules with tasks that a worker imports when it starts
+      [tasks] in the worker's output :: The tasks this worker knows. Look here first
+      Circular import :: Two files that import each other. celery_app.py should import none of your files
+      config_from_object :: Reads the settings from a module, a class or Django's settings
+      get_task_logger :: A logger whose lines carry the task's name and the job's id
+      @shared_task :: A task that doesn't import an app. Usual in Django
+      celery purge :: Deletes all waiting jobs, for good
+      ```
+    quiz:
+      - q: "What does `include=[\"shop.tasks\"]` do?"
+        options: ["It copies the tasks into the broker", "It limits the worker to one queue", "It tells the worker which modules to import", "It installs the package shop.tasks"]
+        answer: 2
+        explain: "A task is only known after its file has been imported."
+      - q: "Where do you see which tasks a worker knows, right when it starts?"
+        options: ["In the list under [tasks]", "In the result backend's database", "In the settings module", "In the web app's own log"]
+        answer: 0
+        explain: "`celery inspect registered` shows the same for running workers."
+      - q: "`celery_app.py` imports `tasks.py`, and `tasks.py` imports `app` from `celery_app.py`. What happens?"
+        options: ["Both files are loaded twice, which only costs time", "The worker starts, but without any tasks", "Celery sorts the files into the right order", "Python stops with an ImportError"]
+        answer: 3
+        explain: "It's a circular import: one file needs a name that the other hasn't created yet."
+      - q: "Why does `include` not cause a circular import?"
+        options: ["It's read only by the web app", "It holds names as text, and the modules are imported later", "It imports the modules before Celery", "Circular imports are allowed in packages"]
+        answer: 1
+        explain: "When Celery imports them, `app` already exists."
+      - q: "What happens to a job when the worker reports `Received unregistered task`?"
+        options: ["It waits in the queue until the worker is repaired", "It runs in the web app instead", "It moves to a special queue for errors", "It's discarded and doesn't run"]
+        answer: 3
+        explain: "The log says so: ignored and discarded."
+      - q: "`celeryconfig.py` contains the misspelt line `task_time_limt = 300`. What does Celery do?"
+        options: ["It ignores the line without an error", "It refuses to start and names the line", "It corrects the name to task_time_limit", "It stops tasks after 300 ms"]
+        answer: 0
+        explain: "So there's no time limit, and nobody tells you."
+      - q: "What does `get_task_logger(__name__)` add to your log lines?"
+        options: ["The customer's email address", "The task's name and the job's id", "The length of the queue", "The task's source code"]
+        answer: 1
+        explain: "With the id you find all lines of one job."
+      - q: "In Django, `namespace=\"CELERY\"` is set. What's the broker's setting called in `settings.py`?"
+        options: ["broker_url", "BROKER_CELERY", "CELERY_BROKER_URL", "DJANGO_BROKER"]
+        answer: 2
+        explain: "Capital letters and the prefix CELERY_."
+      - q: "You repaired a task, but the running worker still behaves as before. Why?"
+        options: ["The broker keeps a copy of the old code for a day", "The worker needs a restart to load the new code", "A task can't be changed after its first job", "The result backend is full"]
+        answer: 1
+        explain: "It doesn't reload files by itself. `watchfiles` can restart it for you."
+      - q: "What should you check before you run `celery purge`?"
+        options: ["Which broker the settings point to", "Whether Beat still has its schedule file", "How many slots the worker has", "Whether the web app is running"]
+        answer: 0
+        explain: "It deletes that broker's waiting jobs, and there's no undo."
+
   - slug: brokers-settings
     title: "Brokers and Settings"
     summary: "Redis or RabbitMQ? And where do the passwords go?"
@@ -28,9 +436,23 @@ sections:
       | Priorities, per-message rules | limited | good |
       | Special trap | visibility timeout | more to learn |
 
-      For most web projects, Redis is enough. If each lost message costs money, or you need finer control, take RabbitMQ. Amazon SQS works too, with fewer features.
+      For most web projects, Redis is enough. If each lost message costs money, or you need finer control, take RabbitMQ. Amazon SQS works too, but without `inspect` and
+      Flower. Google Pub/Sub and Kafka are supported as experiments, and since version 5.7 a PostgreSQL database with PGMQ can be the broker.
 
       If you use Redis for both a cache and jobs, give them **separate servers**. A full cache throws old keys away, and those could be your jobs.
+
+      ## RabbitMQ on several servers
+
+      There, use **quorum queues**, which keep a copy of each message on several servers:
+
+      ```python
+      app.conf.task_default_queue_type = "quorum"                      # for the default queue
+      app.conf.task_create_missing_queue_type = "quorum"               # for queues from task_routes
+      app.conf.broker_transport_options = {"confirm_publish": True}    # wait until RabbitMQ has the message
+      ```
+
+      An existing queue can't change its type, so do this at the start. RabbitMQ 4 drops a message that came back more than 20 times, unless you set up a
+      dead-letter exchange. `--autoscale` doesn't work with these queues.
 
       ## Settings from the environment
 
@@ -286,19 +708,23 @@ sections:
           stop_grace_period: 2m          # time to finish running jobs
         beat:
           build: .
-          command: celery -A tasks beat --loglevel=info
+          command: celery -A tasks beat -s /beat/schedule --loglevel=info
           restart: unless-stopped
+          volumes: [beat-data:/beat]     # remembers the last runs
         redis:
           image: redis:8
           command: redis-server --appendonly yes
           volumes: [redis-data:/data]
       volumes:
         redis-data:
+        beat-data:
       ```
 
       - Web and worker use the **same image**, so their code matches.
       - `stop_grace_period`: Docker sends TERM, and Celery finishes running jobs. After the time is up, it's killed. Docker's default is only 10 seconds.
       - `--appendonly yes` with a volume lets the queue survive a restart of Redis.
+      - `beat-data` keeps Beat's schedule file. Without it, a new container forgets the last runs and doesn't catch up on a missed one (module 6). If your image
+        has its own user, that user must be allowed to write to `/beat`.
 
       ## Old messages meet new code
 
@@ -451,16 +877,19 @@ sections:
       Celery keeps only **weak** references to signal handlers. A function defined inside another function disappears, and is never called. Use module-level functions, or `connect(handler, weak=False)`.
       ```
 
+      With the default prefork pool, `task_prerun` and `task_postrun` run in the child processes, and each has its own memory. So don't collect the numbers in
+      variables as we do here. Send them to Redis, a database or Prometheus. If a process is killed from outside, `task_postrun` never comes. `task_failure` does.
+
       ## How long is the queue?
 
       ```python-run
       from celery import Celery
       app = Celery("shop", broker="memory://")
 
-      @app.task(queue="mail")
+      @app.task
       def send(n): ...
       for n in range(3):
-          send.delay(n)
+          send.apply_async((n,), queue="mail")
 
       with app.connection_for_read() as connection:
           print("mail:", connection.default_channel.queue_declare("mail", passive=True).message_count)

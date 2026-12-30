@@ -1,14 +1,14 @@
 slug: messaging
 title: "Messaging, Queues & Event-Driven Design"
-subtitle: Why go async, queues vs pub/sub, Kafka logs/partitions/consumer groups, acks, retries and dead-letter queues, backpressure, event sourcing and CQRS
+subtitle: Why go async, queues vs pub/sub, Kafka logs/partitions/consumer groups, acks, retries and dead-letter queues, backpressure, event sourcing and CQRS, batch and stream processing
 icon: layers
 color: "#00d4ff"
 description: >
   Queues turn fragile chains of synchronous calls into resilient systems that absorb spikes and survive
   failures. Learn when to go asynchronous, the difference between work queues and pub/sub, how Kafka's
   partitioned log, offsets and consumer groups work, how to handle retries, poison messages and dead-letter
-  queues, how backpressure keeps systems from drowning, and how event sourcing and CQRS model state as a
-  stream of facts — with examples from LinkedIn, Amazon, Uber and Ticketmaster.
+  queues, how backpressure keeps systems from drowning, how event sourcing and CQRS model state as a
+  stream of facts, and how batch and stream jobs turn events into reports and live counts — with examples from LinkedIn, Amazon, Uber and Ticketmaster.
 outcomes:
   - Decide between synchronous calls and asynchronous messaging
   - Choose a work queue (SQS, RabbitMQ) or pub/sub / log (SNS, Kafka) for a use case
@@ -16,6 +16,7 @@ outcomes:
   - Design retries with backoff, visibility timeouts and dead-letter queues
   - Apply backpressure, load shedding and waiting rooms
   - Model state with event sourcing and separate reads with CQRS
+  - Choose batch or stream processing, and handle windows, late events and re-runs
 
 sections:
   - slug: why-async
@@ -164,6 +165,8 @@ sections:
       | scaling | add competing consumers | add subscribers independently |
       | typical | background jobs, task distribution | domain events, notifications, cache invalidation |
 
+      **Claim check:** keep big payloads out of the queue. Put the file in object storage and send only its key.
+
       ```example
       **The AWS "fan-out" pattern.** A very common architecture: publish `OrderPlaced` to an **SNS topic**; each
       interested team subscribes its own **SQS queue**. Each queue is a durable buffer for that team's
@@ -261,7 +264,7 @@ sections:
       for event in ["u1:login", "u2:login", "u1:add_to_cart", "u3:login", "u1:checkout", "u2:logout"]:
           user, action = event.split(":")
           p = zlib.crc32(user.encode()) % partitions          # same key → same partition
-          log[p].append(action)
+          log[p].append((user, action))
           print(f"{event:18} → partition {p}, offset {len(log[p]) - 1}")
 
       def assign(members, parts):                              # Kafka's range assignor
@@ -273,21 +276,24 @@ sections:
               out[m] = parts[i:i + take]; i += take
           return out
       print(assign(["c1", "c2", "c3"], list(range(8))))
-      print("u1's events stay ordered:", [a for p in log for a in log[p] if a in ("login", "add_to_cart", "checkout")][:3])
+      print("u1's events stay ordered:", [a for p in log for u, a in log[p] if u == "u1"])
       ```
 
       ```recognize
       - Need **ordering** per entity (account, order, chat) → use that entity's id as the **key**.
-      - Max parallelism of a consumer group = **number of partitions** (extra consumers sit idle).
+      - Max parallelism of a consumer group = **number of partitions** (extra consumers sit idle; share groups don't have this limit).
       - Need to **reprocess history** (new service, bug fix) → reset offsets and replay.
-      - Kafka is a **log**, not a job queue: no per-message acks or delays — that's SQS/RabbitMQ territory.
+      - A normal consumer group treats Kafka as a **log**, not a job queue: you commit a position, not single messages.
+        **Share groups** (ready for production since Kafka 4.2, 2026) add queue-style reading: many consumers share
+        one partition and acknowledge each message, but you lose strict order. Per-message delays are still
+        SQS/RabbitMQ territory.
       ```
 
       ```example
       **LinkedIn → everyone.** Kafka was created at **LinkedIn** to move activity data (page views, searches,
       profile updates) between systems; LinkedIn has reported processing **trillions of messages per day**.
       Uber, Netflix and most large companies use Kafka as the backbone for events, logs, change-data-capture
-      and stream processing — e.g. every ride event flows through Kafka to pricing, ETA models, fraud
+      and stream processing (last lesson of this module) — e.g. every ride event flows through Kafka to pricing, ETA models, fraud
       detection and analytics, each in its own consumer group.
       ```
 
@@ -337,7 +343,7 @@ sections:
         options: ["Google", "LinkedIn", "Netflix", "Amazon"]
         answer: 1
         explain: "Activity streams."
-      - q: "For per-message delays and acks of individual jobs, prefer..."
+      - q: "To delay individual jobs by different amounts of time, prefer..."
         options: ["Kafka", "A job queue like SQS or RabbitMQ", "DNS", "A CDN"]
         answer: 1
         explain: "Different tools."
@@ -553,7 +559,18 @@ sections:
     summary: Event notification vs event-carried state, storing state as a sequence of events, rebuilding and time travel, and separating read models with CQRS.
     minutes: 22
     content: |
-      # Event sourcing & CQRS 📜
+      # Event-driven architecture, event sourcing & CQRS 📜
+
+      ## Two ways to write an event
+
+      | | Event notification | Event-carried state |
+      |---|---|---|
+      | message | `OrderPlaced {id: 42}` | `OrderPlaced {id: 42, items, total, address}` |
+      | the receiver | calls the order service for details | already has all it needs |
+      | good | small; the details fetched are the latest | works even if the order service is down |
+      | cost | extra calls, and a burst of them after each event | bigger messages, and copies that can be out of date |
+
+      ## Event sourcing & CQRS
 
       ```definition
       **Event sourcing** stores **every change as an immutable event** (`AccountOpened`, `MoneyDeposited`,
@@ -605,6 +622,15 @@ sections:
       (money, compliance, collaboration), not for every CRUD screen.
       ```
 
+      ## Changing an event without breaking readers
+
+      Old and new code run side by side, and old events stay in the log, so the format must change carefully.
+
+      - **Backward compatible**: new code can read old events. **Forward compatible**: old code can read new events.
+      - Usually safe: add an optional field with a default. Unsafe: rename a JSON field, change a field's type, or reuse
+        a Protobuf field number.
+      - A **schema registry** stores the Avro, Protobuf or JSON schemas and rejects a change that breaks the rule you set.
+
       ```check
       Q: A regulator asks for every customer's balance as of the last day of each month for 3 years. Which design answers this most directly?
       - CRUD table with only the current balance
@@ -655,6 +681,553 @@ sections:
         options: ["A blog's about page", "Financial ledgers and audit-heavy domains", "Static content", "Caches"]
         answer: 1
         explain: "History matters."
+
+  - slug: batch-stream-analytics
+    title: "Batch, Streams & Analytics"
+    summary: OLTP vs OLAP, column storage, warehouses and lakes, map-shuffle-reduce, windows, watermarks and late events, checkpoints, and a worked ad-click counter.
+    minutes: 45
+    content: |
+      # Batch, streams & analytics 🌊
+
+      Your app has a database full of orders. One morning the manager asks: "How much did we sell per city, per day, this
+      year?" An advertiser asks: "How many clicks did my ad get in the last minute?" Both questions read a lot of data and
+      return a small answer. The systems built for them are different from the ones that take an order.
+
+      ```definition
+      - **Batch processing** — a job reads a fixed pile of stored data, computes an answer and stops. Example: every night,
+        add up yesterday's sales.
+      - **Stream processing** — a job never stops. It handles each event soon after it arrives. Example: clicks per minute, live.
+      - **Analytics** — answering questions about many records at once: totals, averages, trends.
+      ```
+
+      ## 1. Two kinds of database work
+
+      | | **OLTP** (online transaction processing) | **OLAP** (online analytical processing) |
+      |---|---|---|
+      | typical question | "show order 42", "mark it paid" | "sales per city for the last 12 months" |
+      | rows per query | a few | millions or billions |
+      | queries | thousands per second, small | few, huge |
+      | who waits | a customer | an analyst or a dashboard |
+      | examples | PostgreSQL, MySQL, DynamoDB | ClickHouse, BigQuery, Snowflake |
+
+      Don't run big reports on the main (primary) database. One report can keep the disks and CPUs busy for minutes and push
+      useful data out of memory. Checkout gets slow because somebody opened a dashboard.
+
+      When you are small, a **read replica** (Module 4) is enough for reports. Move to an analytics system when reports get too
+      slow there, or when you need to combine data from many systems.
+
+      ## 2. Row storage vs column storage
+
+      A table can be laid out on disk in two ways:
+
+      ```text
+      row storage      [1, Asha, Pune, 250] [2, Ravi, Delhi, 90] [3, Meena, Pune, 400]     whole rows together
+      column storage   [1, 2, 3] [Asha, Ravi, Meena] [Pune, Delhi, Pune] [250, 90, 400]    each column together
+      ```
+
+      OLTP databases usually store rows: "show order 42" finds everything in one place. But a sum over the whole table then
+      reads every name and address too. OLAP databases store **columns**: `SUM(amount)` reads only the amounts. Let's count the bytes for 100,000 orders of 100 bytes each.
+
+      ```python-run
+      import random, struct, zlib
+      random.seed(1)
+
+      ROW = struct.Struct("<qqqq12s56s")          # order_id, user_id, created_at, amount, city, address
+      CITIES = [b"Pune", b"Delhi", b"Chennai", b"Kolkata"]
+      rows = [(i, random.randrange(50_000), 1_790_000_000 + i, random.randrange(50, 5000), random.choice(CITIES), b"some address")
+              for i in range(100_000)]
+
+      row_file = b"".join(ROW.pack(*r) for r in rows)
+      amount_file = b"".join(struct.pack("<q", r[3]) for r in rows)
+      city_file = b"".join(struct.pack("12s", r[4]) for r in rows)
+
+      from_rows = sum(fields[3] for fields in ROW.iter_unpack(row_file))
+      from_column = sum(value for (value,) in struct.iter_unpack("<q", amount_file))
+      print("same total:", from_rows == from_column)
+      print(f"row storage reads    {len(row_file):>10,} bytes")
+      print(f"column storage reads {len(amount_file):>10,} bytes, {len(row_file) / len(amount_file):.1f} times less")
+      print(f"city column: {len(city_file):,} bytes, compressed: {len(zlib.compress(city_file)):,}")
+      ```
+
+      At one billion orders that is **100 GB** against **8 GB**. The last line shows a second win: a column holds similar
+      values, so it **compresses** very well. That means even fewer bytes to read.
+
+      The price: reading or changing one whole row now touches many places. So analytics databases like data that arrives in
+      large groups of rows, not one small update at a time.
+
+      ## 3. Where the analytics data lives
+
+      | Place | What it is | Good for |
+      |---|---|---|
+      | **Data warehouse** | an OLAP database with clean tables, designed before loading | reports everybody trusts |
+      | **Data lake** | cheap object storage (such as S3) full of files in any format | keeping raw data for later, machine learning |
+      | **Lakehouse** | a lake plus a **table format** (Apache Iceberg, Delta Lake) that adds transactions and schemas to the files | one copy of the data for both uses |
+
+      Files in a lake are often in **Parquet**, an open file format that stores data by column.
+
+      Data must be cleaned on the way. The order of the steps gives two names:
+
+      - **ETL** — *extract, transform, load*: clean the data first, then load the clean tables.
+      - **ELT** — *extract, load, transform*: load the raw data first, then clean it inside the warehouse. You keep the raw data,
+        so you can fix a wrong rule and transform again.
+
+      How does the data leave the main database? Either a job copies it, say every night, or **change data capture (CDC)** does.
+      CDC reads the database's own change log (you met it in Module 3) and sends every insert, update **and delete** on as an event.
+
+      ```diagram
+      flowchart LR
+        DB[("Orders DB (OLTP)")] -->|"CDC"| K[["Kafka"]]
+        APP["App: clicks, page views"] --> K
+        K --> L[("Data lake: raw files")]
+        L -->|"batch jobs"| W[("Warehouse (OLAP)")]
+        K -->|"stream job"| W
+        W --> D["Reports and dashboards"]
+      ```
+
+      ## 4. Batch: map, shuffle, reduce
+
+      One machine can't read 100 TB in reasonable time, so a batch job splits the work. Google's **MapReduce** paper (2004) made
+      three steps famous. Apache **Spark** and data warehouses still work in a similar way.
+
+      ```steps
+      ## 1 · Map
+      Many workers (programs on different machines) each read one piece of the input and output `(key, value)` pairs, like `("Pune", 250)`.
+      ## 2 · Shuffle
+      The pairs travel over the network so that all pairs with the same key reach the same worker.
+      ## 3 · Reduce
+      Each worker combines the values of its keys, for example adds them up.
+      ```
+
+      ```python-run
+      import zlib
+      from collections import defaultdict
+
+      pieces = [                                              # the input file, cut in 3 pieces
+          [("Pune", 250), ("Delhi", 90), ("Pune", 400)],
+          [("Chennai", 120), ("Delhi", 300)],
+          [("Pune", 50), ("Chennai", 80)],
+      ]
+      REDUCERS = 2
+
+      def map_piece(piece):                                   # add up inside the piece first: less data to send
+          totals = defaultdict(int)
+          for city, amount in piece:
+              totals[city] += amount
+          return list(totals.items())
+
+      inbox = [defaultdict(list) for _ in range(REDUCERS)]
+      for piece in pieces:
+          for city, amount in map_piece(piece):               # shuffle: same city, same reducer
+              inbox[zlib.crc32(city.encode()) % REDUCERS][city].append(amount)
+
+      for n, groups in enumerate(inbox):
+          for city, amounts in sorted(groups.items()):        # reduce
+              print(f"reducer {n}: {city:8} {amounts} -> {sum(amounts)}")
+      ```
+
+      The shuffle is usually the slow part, because it moves data between machines. That is why each map worker adds up its own
+      piece first: Pune appears twice in piece 1, but only one pair (`650`) is sent.
+
+      ### Make every batch job safe to run again
+
+      Jobs fail halfway, and people find bugs in old results. So you will run jobs twice. Split the output into **partitions**
+      (here: one folder or table part per day) and let each run **replace its whole partition**:
+
+      ```python-run
+      sales = [("2026-12-29", 250), ("2026-12-29", 90), ("2026-12-30", 400)]
+      appended, by_day = [], {}
+
+      def daily_job(day):
+          total = sum(amount for d, amount in sales if d == day)
+          appended.append((day, total))                       # unsafe: adds another row on every run
+          by_day[day] = total                                 # safe: replaces the whole day
+
+      daily_job("2026-12-29")
+      daily_job("2026-12-29")                                 # the scheduler retried it
+      print("append:   ", sum(total for _, total in appended))
+      print("overwrite:", sum(by_day.values()))
+      ```
+
+      The right total is 340. Two rules make this work:
+
+      - The job takes the **day as an input**. It must not ask "what is today?", or a re-run next week computes the wrong day.
+      - Swap the new partition in **as one step**, so nobody reads a half-written day. Table formats like Iceberg can do this.
+
+      Running a job again for many old days is called a **backfill**.
+
+      ## 5. Streams: cut time into windows
+
+      A stream has no end, so "count all clicks" never finishes. Count per **window**, a piece of time.
+
+      | Window | How it cuts time | Example |
+      |---|---|---|
+      | **Tumbling** | fixed size, no overlap; each event is in exactly one window | clicks per minute, for a bill or a chart |
+      | **Sliding** | fixed size, a new one starts every *slide*; windows can overlap | "last 10 minutes, updated every 5" |
+      | **Session** | grows while events keep coming, ends after a quiet gap | one visit of one user to a website |
+
+      ```python-run
+      clicks = [11, 14, 17, 22, 41]                           # minutes at which one user clicked
+
+      def tumbling(t, size):
+          return t // size * size                             # start of the only window that holds t
+
+      def sliding(t, size, slide):
+          last = t // slide * slide                           # latest window start that is not after t
+          return [s for s in range(last, t - size, -slide)][::-1]
+
+      def sessions(times, gap):
+          out = []
+          for t in sorted(times):
+              if out and t - out[-1][-1] < gap:
+                  out[-1].append(t)                           # quiet for less than `gap`: same visit
+              else:
+                  out.append([t])
+          return out
+
+      for t in clicks:
+          print(f"minute {t}: tumbling window {tumbling(t, 10)}-{tumbling(t, 10) + 10}, "
+                f"sliding windows {[f'{s}-{s + 10}' for s in sliding(t, 10, 5)]}")
+      print("sessions with a 10-minute gap:", sessions(clicks, 10))
+      ```
+
+      The start is included and the end is not: minute 20 belongs to window 20-30, not to 10-20.
+
+      ## 6. Event time, watermarks and late events
+
+      Ravi taps an ad at 12:00:45 while his train enters a tunnel. His phone sends the click at 12:03.
+
+      - **Event time** — when it happened: 12:00:45.
+      - **Processing time** — when your system handles it: 12:03.
+
+      Count by processing time, and the click lands in the wrong minute. Worse, if your job is down for an hour and then catches
+      up, it shows an hour of silence and then a huge false spike. For correct counts, use **event time**.
+
+      But then, when is the 12:00 window complete? You can never be sure. A **watermark** is the system's estimate: "I believe all
+      events before time T have arrived." A common rule is *the highest event time seen, minus a fixed delay*. When the watermark
+      passes the end of a window, the window closes and its result goes out. An event for a window that has already closed is
+      **late**.
+
+      ```python-run
+      SIZE, DELAY = 60, 10                                    # one-minute windows; wait 10 s for slow events
+
+      def clock(s):
+          return f"12:{s // 60:02}:{s % 60:02}"
+
+      arrivals = [20, 50, 65, 58, 72, 45]                     # event times, in the order they ARRIVE
+      open_windows, watermark, highest = {}, 0, 0
+      for t in arrivals:
+          start = t // SIZE * SIZE
+          if start + SIZE <= watermark:
+              print(f"{clock(t)} LATE: window {clock(start)} is already closed")
+              continue
+          open_windows[start] = open_windows.get(start, 0) + 1
+          highest = max(highest, t)
+          watermark = max(watermark, highest - DELAY)
+          print(f"{clock(t)} counted in {clock(start)}, watermark {clock(watermark)}")
+          for s in sorted(w for w in open_windows if w + SIZE <= watermark):
+              print(f"         window {clock(s)} closes with {open_windows.pop(s)} clicks")
+      ```
+
+      Follow two events. `12:00:58` arrives after `12:01:05`, out of order, but the watermark is still `12:00:55`, so it counts.
+      `12:00:45` arrives after the watermark reached `12:01:02`, so it is late.
+
+      The delay is a **trade-off**: a longer delay catches more slow events, but every result comes out later.
+
+      For late events you have three choices:
+
+      - **Drop** them, and count how many you dropped. An alert on that number tells you when the delay is too short.
+      - Allow some extra time (**allowed lateness**): keep the window's data a bit longer and send out a corrected result.
+      - Send them to a **side output** (a separate stream), and let a later batch job add them.
+
+      ```warning
+      **Two ways a watermark goes wrong.** (1) A source that sends nothing can hold the watermark still, so no window closes. A
+      job that reads many partitions uses the *slowest* one; engines let you mark a quiet partition as **idle**. (2) One phone
+      with its clock set to next year pushes a "highest time seen" watermark far ahead, and then every normal event is late.
+      Reject times that lie in the future.
+      ```
+
+      ## 7. State, checkpoints and "exactly once"
+
+      The open counts are the job's **state**. If the machine dies, they are gone. So a stream engine such as **Apache Flink**
+      regularly saves a **checkpoint** to durable storage: the state **and** the position in the input (the Kafka offsets), taken
+      together. After a crash it loads the last checkpoint, goes back to that position and reads on from there.
+
+      Some events are then processed twice. But the state went back too, so each event **affects the state once**. That is what
+      "exactly once" means inside the engine. It says nothing yet about the place you write results to, called the **sink**:
+
+      ```python-run
+      clicks = [0, 0, 0, 1, 1, 2]                             # the minute of each click; list position = offset
+      append_sink, upsert_sink = [], {}
+
+      def run(state, offset, crash_at=None):
+          saved = (dict(state), offset)
+          while offset < len(clicks):
+              if offset == crash_at:
+                  return saved                                # memory is lost; only the checkpoint is left
+              minute = clicks[offset]
+              for done in [m for m in state if m < minute]:   # a newer minute began: send out the old one
+                  count = state.pop(done)
+                  append_sink.append((done, count))
+                  upsert_sink[done] = count                   # the key is the minute, so a repeat replaces it
+              state[minute] = state.get(minute, 0) + 1
+              offset += 1
+              if offset == 2:
+                  saved = (dict(state), offset)               # checkpoint: state and offset together
+          return state, offset
+
+      checkpoint = run({}, 0, crash_at=4)
+      print("restart from checkpoint:", checkpoint)
+      run(*checkpoint)
+      print("append sink:", append_sink)
+      print("upsert sink:", upsert_sink)
+      ```
+
+      Minute 0 was sent out before the crash and again after it. The count (3) is right both times, but the append sink now has
+      two rows. To be exactly once **from end to end** you need all three:
+
+      1. a source you can **replay** (Kafka can, a plain web request can't)
+      2. checkpoints of state and position together
+      3. a sink that is **idempotent** (Module 5; for example an *upsert*: insert, or replace the row with the same key) or
+         **transactional** (results become visible only when the checkpoint completes)
+
+      An email or a payment call inside the job is not covered. It can happen twice.
+
+      ## 8. Worked design: counting ad clicks
+
+      **The question:** show each advertiser the clicks per ad per minute, about a minute behind. The daily totals are used for
+      bills, so they must be right.
+
+      **Numbers first:**
+
+      - 10,000 clicks per second on average is 10,000 × 86,400 = **864 million clicks a day**. At 100 bytes each: **86.4 GB a day**.
+      - Say the peak is 5 times higher: **50,000 per second**.
+      - If 100,000 different ads get a click in each minute, that is 100,000 × 1,440 = **144 million result rows a day**.
+
+      ```diagram
+      flowchart LR
+        B["Browser or app"] --> C["Click service"] --> K[["Kafka: raw clicks"]]
+        K --> S["Stream job: dedupe, 1-minute windows"] -->|"upsert"| O[("OLAP store")]
+        K --> L[("Data lake: raw clicks")]
+        L --> J["Daily batch job"] -->|"replace the whole day"| O
+        O --> D["Advertiser dashboard"]
+      ```
+
+      **Step 1 — Count each click once.** Networks retry, so the same click can arrive twice. Give it a `click_id` before it is
+      sent, and skip IDs you have already seen. You can't remember every ID forever: 10 minutes at peak is
+      50,000 × 600 = 30 million IDs. At about 100 bytes each in memory, that is **3 GB**, shared between the workers. A
+      duplicate that comes after 10 minutes slips through; the daily job removes it.
+
+      **Step 2 — One-minute tumbling windows** by event time. The key is `(ad_id, minute)`, and the result is upserted.
+
+      **Step 3 — Split the hot ad.** All clicks of one ad go to one worker. During a cricket final, one ad can get most of the
+      clicks, and its worker can't keep up. Cut the hot key into **sub-keys** (`ad#0`, `ad#1`, …), count each one on a different
+      worker, then add the parts.
+
+      ```python-run
+      import random, zlib
+      from collections import Counter
+      random.seed(7)
+      WORKERS = 8
+
+      def h(text):
+          return zlib.crc32(text.encode())
+
+      clicks = [(f"c{i}", "final" if random.random() < 0.6 else f"ad{random.randrange(500)}") for i in range(10_000)]
+      sent = clicks + random.sample(clicks, 500)              # 500 clicks are delivered twice
+
+      def count_clicks(hot):
+          load, seen, parts = Counter(), [set() for _ in range(WORKERS)], Counter()
+          for click_id, ad in sent:
+              sub = h(click_id) % WORKERS if ad in hot else 0 # the same click always gets the same sub-key
+              worker = (h(ad) + sub) % WORKERS
+              load[worker] += 1
+              if click_id not in seen[worker]:                # so its duplicate meets the same `seen` set
+                  seen[worker].add(click_id)
+                  parts[ad, sub] += 1
+          totals = Counter()
+          for (ad, _), n in parts.items():                    # second step: add the parts of each ad
+              totals[ad] += n
+          return max(load.values()), totals
+
+      for hot in (set(), {"final"}):
+          busiest, totals = count_clicks(hot)
+          print(f"split {sorted(hot)}: busiest worker handles {busiest:,} of {len(sent):,}; "
+                f"final = {totals['final']:,}, all ads = {sum(totals.values()):,}")
+      print("true count for final:", f"{sum(ad == 'final' for _, ad in clicks):,}")
+      ```
+
+      The sub-key comes from the `click_id`, not from a random number. With a random one, the two copies of a click could reach
+      different workers, and both would be counted.
+
+      **Step 4 — Correct the day.** A few hours after midnight, a batch job reads the raw clicks of the whole day, removes all
+      duplicates, includes the events that came late and **replaces** that day's rows. The dashboard is fast; the bill is right.
+
+      ### Lambda or Kappa?
+
+      | | **Lambda** architecture | **Kappa** architecture |
+      |---|---|---|
+      | paths | a stream path for speed and a batch path for correct results | one stream path |
+      | fixing old results | run the batch job again | replay the stored events through the stream job |
+      | cost | the same logic written twice, and the two can disagree | needs events kept long enough, and enough power to replay them |
+
+      The design above is Lambda. If your stream engine can also read the lake, you can run *the same code* over old data and get
+      close to Kappa. (This "Lambda" has nothing to do with AWS Lambda.)
+
+      ```recognize
+      - "Daily report", "end of month", "train on last year's data" → **batch**.
+      - "Live dashboard", "alert within a minute", "trending now" → **stream**.
+      - "Live, but we also bill from it" → stream for the screen, plus a **recount** from the raw events.
+      - An hour's delay is fine → a small batch job every hour is much simpler than a stream job.
+      ```
+
+      ```warning
+      **Common mistakes.** Running reports on the primary database. Counting by arrival time. Appending results in a job that can
+      be retried. Dropping late events without counting them. Saying "Flink is exactly once" and forgetting the sink. Throwing
+      away the raw events: without them you can't fix anything later.
+      ```
+
+      ## 9. Your turn: a tumbling window with lateness
+
+      Write the class at the heart of a stream job. Times are whole seconds.
+
+      1. `add(event_time, key)` counts the event in its window. If that window has already closed, don't count it: add 1 to
+         `dropped`.
+      2. `advance_watermark(t)` moves the watermark to `t`. It never moves back.
+      3. A window closes when the watermark reaches **its end plus `allowed_lateness`**. `advance_watermark` returns the windows that
+         close now, oldest first, as `(start, {key: count})`. Each window is returned once.
+
+      To keep it short, a window sends one result, after the extra time. (Flink sends a first result at the window's end and a
+      corrected one for each late event.)
+
+      ```python-run
+      class TumblingWindow:
+          def __init__(self, size, allowed_lateness=0):
+              self.size = size
+              self.allowed_lateness = allowed_lateness
+              self.watermark = 0
+              self.dropped = 0
+              self.windows = {}                               # start -> {key: count}
+
+          def add(self, event_time, key):
+              pass                                            # your code
+
+          def advance_watermark(self, t):
+              return []                                       # your code
+
+
+      w = TumblingWindow(size=60, allowed_lateness=10)
+      for event_time, key in [(5, "ad1"), (59, "ad1"), (30, "ad2"), (60, "ad1")]:
+          w.add(event_time, key)
+      checks = [
+          ("nothing closes at 69", w.advance_watermark(69), []),
+          ("a slow event still counts", (w.add(40, "ad2"), w.dropped)[1], 0),
+          ("first window closes at 70", w.advance_watermark(70), [(0, {"ad1": 2, "ad2": 2})]),
+          ("now it is too late", (w.add(50, "ad1"), w.dropped)[1], 1),
+          ("the watermark never goes back", (w.advance_watermark(10), w.watermark), ([], 70)),
+          ("an empty closed window drops too", (w.add(0, "ad9"), w.dropped)[1], 2),
+          ("two windows, oldest first", (w.add(130, "ad3"), w.advance_watermark(500))[1], [(60, {"ad1": 1}), (120, {"ad3": 1})]),
+          ("each window is returned once", w.advance_watermark(600), []),
+      ]
+      for name, got, want in checks:
+          print("PASS" if got == want else "FAIL", "-", name, "" if got == want else f"(got {got}, want {want})")
+      ```
+
+      You're done when all eight lines say PASS. Try it before you read on.
+
+      **One solution:** replace the two methods, and add the small helper.
+
+      ```python
+          def _is_closed(self, start):
+              return start + self.size + self.allowed_lateness <= self.watermark
+
+          def add(self, event_time, key):
+              start = event_time // self.size * self.size
+              if self._is_closed(start):
+                  self.dropped += 1
+                  return
+              counts = self.windows.setdefault(start, {})
+              counts[key] = counts.get(key, 0) + 1
+
+          def advance_watermark(self, t):
+              self.watermark = max(self.watermark, t)
+              ready = sorted(start for start in self.windows if self._is_closed(start))
+              return [(start, self.windows.pop(start)) for start in ready]
+      ```
+
+      `_is_closed` looks only at the times, not at `self.windows`. That matters: after a window closes, its entry is gone, and a
+      late event would otherwise open it again and send out a second, wrong result.
+
+      ```interview
+      For "count clicks", "top songs" or "live dashboard" questions, say these in order: event time and window size, how you
+      dedupe, what happens to late events, how you split a hot key, and how you recount from the raw events. Then ask: "How
+      wrong may the live number be, and for how long?" The answer decides whether you need the batch path at all.
+      ```
+
+      ```check
+      Q: A nightly job adds yesterday's totals to a table. It crashed after writing, and the scheduler ran it again. What stops the totals from being doubled?
+      - Running it on a faster machine
+      - Switching the table to column storage
+      * Each run replaces yesterday's whole partition
+      - Using a longer watermark delay
+      > A run that replaces its own partition gives the same result however often it runs.
+      ```
+
+      ```flashcards
+      OLTP vs OLAP :: Many small reads and writes for users vs a few huge scans for reports
+      Column storage :: Keeps each column together: `SUM(amount)` reads one column, and similar values compress well
+      ELT :: Load the raw data first, then transform it inside the warehouse
+      Shuffle :: Sends all pairs with the same key to the same worker; often the slowest part of a batch job
+      Safe batch re-run :: Replace the whole partition (for example one day), never append
+      Tumbling / sliding / session :: Fixed without overlap / fixed and can overlap / ends after a quiet gap
+      Event time vs processing time :: When it happened vs when your system handled it
+      Watermark :: Estimate that all events before time T have arrived; it closes windows
+      Checkpoint :: State and input position saved together
+      Exactly once, end to end :: Replayable source + checkpoints + idempotent or transactional sink
+      Hot key :: Split it into sub-keys on several workers, then add the parts
+      Lambda vs Kappa :: Stream plus batch path vs one stream path that replays old events
+      ```
+
+    quiz:
+      - q: "A yearly sales report makes checkout slow, because both use the primary database. What is the best first fix for a small shop?"
+        options: ["Run the report on a read replica", "Store the orders in session windows instead", "Add a watermark to the report", "Move checkout to a data lake"]
+        answer: 0
+        explain: "A replica takes the heavy read away from the database that serves customers."
+      - q: "A table has 50 columns. Why does `SUM(amount)` read far less data in a column database?"
+        options: ["It keeps the sum of every column ready", "It skips rows with small amounts", "It reads only the `amount` column", "It keeps the whole table in memory"]
+        answer: 2
+        explain: "Each column is stored together, so the other 49 columns are never read."
+      - q: "What does the shuffle step of a batch job do?"
+        options: ["Puts the input in random order", "Brings all pairs with the same key to the same worker", "Removes duplicate rows", "Saves the state so the job can restart after a crash"]
+        answer: 1
+        explain: "A reducer can only add up a key if it receives all of that key's pairs."
+      - q: "You found a bug in a cleaning rule. Why is this easier to repair with ELT than with ETL?"
+        options: ["ELT needs no transformations, so it has no rules", "ELT checks every rule before it loads the data", "ELT runs inside the primary database", "You still have the raw data to transform again"]
+        answer: 3
+        explain: "ELT keeps the raw data in the warehouse, so the corrected rule can run over it."
+      - q: "You want the number of page views in the last 10 minutes, updated every minute. Which window fits?"
+        options: ["Sliding, size 10 minutes, slide 1 minute", "Tumbling, size 10 minutes", "Session, gap 10 minutes", "Tumbling, size 1 minute, delay 10 minutes"]
+        answer: 0
+        explain: "A sliding window has a fixed size, and a new one starts at every slide."
+      - q: "A stream job was down for an hour and is now catching up. Its chart shows an hour of silence, then a huge spike. What went wrong?"
+        options: ["The job used session windows", "The watermark delay was too long", "It counted by processing time, not event time", "The sink was idempotent"]
+        answer: 2
+        explain: "By processing time, all the old events belong to the minutes in which the job caught up."
+      - q: "The watermark is the highest event time seen minus 10 seconds, with no allowed lateness. The highest time seen is 12:05:08. What happens to a new event from 12:04:59?"
+        options: ["It is late, because 12:05:08 has already been seen", "It counts, because the watermark is only 12:04:58", "It is counted in the 12:05 window", "It moves the watermark back to 12:04:49"]
+        answer: 1
+        explain: "The 12:04 window ends at 12:05:00, and the watermark 12:04:58 has not reached that yet."
+      - q: "A Flink job with checkpoints appends its results to a plain table. After a crash, some rows appear twice. Why?"
+        options: ["The checkpoint saved the state but not the input position", "Kafka deleted the events after the first read", "Event time was used instead of processing time", "Exactly-once state does not cover a plain append"]
+        answer: 3
+        explain: "The replay sends the same results again; only an idempotent or transactional sink hides that."
+      - q: "You split a hot ad into 8 sub-keys and also remove duplicate clicks. How should you choose the sub-key?"
+        options: ["From a hash of the click ID", "At random for each message", "From the arrival time", "From the ad ID"]
+        answer: 0
+        explain: "Both copies of a click then reach the same worker, which can see the duplicate."
+      - q: "What is the main drawback of the Lambda architecture?"
+        options: ["It can't correct old results after a bug is found", "It works only on AWS", "The same logic is written twice, in two paths", "It can't show live numbers"]
+        answer: 2
+        explain: "The stream path and the batch path compute the same thing in two places, and they can disagree."
 
 project:
   title: Message Broker Lab

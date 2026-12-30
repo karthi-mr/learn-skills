@@ -46,8 +46,10 @@ sections:
       ```definition
       pandas marks missing values as **NaN** (a float) in NumPy-backed columns, **NaT** in datetimes, and **pd.NA** in
       nullable dtypes (`Int64`, `string`, `boolean`). `isna()` / `notna()` detect all of them. Python's `None` is
-      converted to one of these when it enters a column.
+      converted to one of these in number, text and date columns; an `object` column keeps it as `None`.
       ```
+
+      Two names are easy to mix up: `str`, the default text dtype, marks missing values as NaN; `string` uses pd.NA.
 
       ## Dropping
 
@@ -178,6 +180,14 @@ sections:
       `isna()` shows exactly which raw values were bad.
       ```
 
+      ```warning
+      A column keeps its dtype when you change a few values. Putting `1.5` into an `int64` column raises
+      `TypeError: Invalid value '1.5' for dtype 'int64'`, and so does a number in a `str` column. Convert first:
+      `df["n"] = df["n"].astype("float64")`. For the same reason, don't fill a number column with "Unknown".
+
+      Older code that finds text columns with `dtype == object` misses `str` columns; use `df.select_dtypes("str")`.
+      ```
+
       ## The .str accessor
 
       | Method | Example result |
@@ -186,6 +196,7 @@ sections:
       | `.str.lower()` / `.upper()` / `.title()` | `"asha RAO"` → `"Asha Rao"` with `.title()` |
       | `.str.contains("biryani", case=False)` | boolean mask for filtering |
       | `.str.replace(",", "")` | remove thousands separators |
+      | `.str.replace(r"[^\d]", "", regex=True)` | keep only digits: `"₹1,299 only"` → `"1299"` (needs `regex=True`) |
       | `.str.split("@").str[1]` | the domain of an email |
       | `.str.extract(r"(\d{6})")` | the first 6-digit PIN code in an address |
       | `.str.len()` | length of each string |
@@ -224,6 +235,16 @@ sections:
       ```tip
       Use `category` for columns with few distinct values repeated many times (city, plan, status, size). It saves
       memory, speeds up groupby, and an **ordered** category sorts in business order (S < M < L).
+      ```
+
+      To make categories from numbers, `pd.cut` uses the limits you give. `pd.qcut` picks limits so that each group gets about
+      the same number of rows, for example "top third of customers". `pd.get_dummies` turns categories into 0/1 columns, which
+      many ML models need:
+
+      ```python
+      spend = pd.Series([120, 250, 300, 480, 900, 5200])
+      pd.qcut(spend, 3, labels=["low", "mid", "high"]).tolist()   # ['low', 'low', 'mid', 'mid', 'high', 'high']
+      pd.get_dummies(pd.Series(["Basic", "Pro", "Basic"]), dtype=int)["Pro"].tolist()   # [0, 1, 0]
       ```
 
       ```recognize
@@ -316,10 +337,14 @@ sections:
       | Option | Use |
       |---|---|
       | `format="%d/%m/%Y"` | state the exact format — fastest and unambiguous |
-      | `dayfirst=True` | day-first dates when the format varies |
+      | `dayfirst=True` | day-first dates that all share one format, if you'd rather not write it out |
+      | `format="mixed", dayfirst=True` | the format changes from row to row; a last resort, so check the result |
       | `errors="coerce"` | invalid dates become `NaT` instead of raising |
       | `unit="s"` | Unix timestamps in seconds |
       | `utc=True` | parse into UTC (for mixed time zones) |
+
+      Careful: `dayfirst=True` also swaps year-first dates, so `"2026-04-03"` is read as **4 March**. And to get Unix seconds, set
+      the unit first: `s.dt.as_unit("s").astype("int64")`. Without it you get microseconds in pandas 3 (nanoseconds in pandas 2).
 
       ## The .dt accessor
 
@@ -333,6 +358,7 @@ sections:
       (took.dt.total_seconds() / 60).tolist()                    # [35.0, 52.0, 26.0] minutes
       orders["placed"].dt.floor("h")                             # round down to the hour
       orders["placed"].dt.to_period("M").astype(str).tolist()    # ['2026-04', '2026-04', '2026-04']
+      orders["placed"].dt.strftime("%d %b %Y").tolist()          # ['03 Apr 2026', '04 Apr 2026', '06 Apr 2026'] text for a report
       ```
 
       ## Date arithmetic and filtering
@@ -340,9 +366,15 @@ sections:
       ```python
       cutoff = pd.Timestamp("2026-04-04")
       orders[orders["placed"] >= cutoff]                      # on or after 4 April
-      orders[orders["placed"].between("2026-04-03", "2026-04-05")]
+      orders[(orders["placed"] >= "2026-04-03") & (orders["placed"] < "2026-04-05")]   # all of 3 and 4 April
       orders["placed"] + pd.Timedelta(days=7)                 # a week later
       orders["placed"] + pd.DateOffset(months=1)              # same day next month (calendar-aware)
+      ```
+
+      ```warning
+      A date without a time means **midnight**. `between("2026-04-03", "2026-04-04")` drops the order placed at 20:10 on
+      4 April. For whole days, use "before the next day", as above. Slicing a DatetimeIndex with `loc` is different: it
+      includes the whole last day.
       ```
 
       ## Time zones
@@ -350,17 +382,26 @@ sections:
       ```python
       utc = pd.Series(pd.to_datetime(["2026-04-03 18:30"])).dt.tz_localize("UTC")
       utc.dt.tz_convert("Asia/Kolkata").tolist()     # [Timestamp('2026-04-04 00:00:00+0530', tz='Asia/Kolkata')]
+
+      # two orders placed in India: 11 pm on 3 April, and half past midnight on 4 April
+      placed = pd.Series(pd.to_datetime(["2026-04-03 23:00", "2026-04-04 00:30"])).dt.tz_localize("Asia/Kolkata")
+      placed.dt.tz_convert("UTC").dt.strftime("%d %b %H:%M").tolist()   # ['03 Apr 17:30', '03 Apr 19:00']
       ```
 
       ```warning
-      Store timestamps in **UTC** and convert for display. A server log in UTC says 18:30 on 3 April — in India that
-      was midnight on the **4th**. Daily reports grouped by UTC date put late-evening Indian orders on the wrong day.
+      Store timestamps in **UTC**, and convert to local time before you show them or group them by day. India is 5½ hours
+      ahead of UTC, so an Indian order placed between midnight and 05:30 still has the **previous** day's date in UTC. A
+      daily report grouped by UTC date counts it a day early.
       ```
 
       ```tip
       `tz_localize` **labels** naive times with a zone (no clock change); `tz_convert` **converts** an aware time to
       another zone (the clock changes). Localise first, then convert.
       ```
+
+      India doesn't change its clocks, but the US and most of Europe do. Localising a time that was skipped in spring raises an
+      error; choose what to do with `tz_localize("US/Eastern", nonexistent="shift_forward")`. For the hour that happens twice in
+      autumn, use `ambiguous=`. Storing UTC from the start avoids both.
 
       ```check
       Q: Which call parses "07/08/2026" as 7 August 2026?
@@ -387,7 +428,7 @@ sections:
       - q: "Which gives the weekday name of each timestamp?"
         options: [".dt.day_name()", ".dt.weekday_name", ".str.day()", ".dt.days"]
         answer: 0
-        explain: ".dt.dayofweek gives 0–6."
+        explain: ".dt.day_of_week gives 0–6 (Monday is 0)."
       - q: "Subtracting two datetime columns gives..."
         options: ["Timedelta values (durations)", "Integers of days", "Strings", "Datetimes"]
         answer: 0
@@ -401,7 +442,7 @@ sections:
         answer: 0
         explain: "Calendar-aware: clipped to the month's last day."
       - q: "Why store timestamps in UTC?"
-        options: ["One unambiguous reference; convert to local time only for display", "UTC is faster", "pandas requires UTC", "To save memory"]
+        options: ["One unambiguous reference; convert to local time for display and daily reports", "UTC is faster", "pandas requires UTC", "To save memory"]
         answer: 0
         explain: "Avoids DST and zone mix-ups."
       - q: "18:30 UTC on 3 April is what time in India (UTC+5:30)?"
@@ -416,10 +457,10 @@ sections:
         options: ["2026-04", "2026-04-01", "April", "4"]
         answer: 0
         explain: "A monthly period."
-      - q: "Which filters orders placed in the first week of April 2026?"
-        options: ["df[df['placed'].between('2026-04-01', '2026-04-07')]", "df[df['placed'] == 'April']", "df.loc['2026-04']", "df[df['placed'].dt.week == 1]"]
+      - q: "`placed` holds dates with times. Which keeps every order from 1 to 7 April 2026?"
+        options: ["df[(df['placed'] >= '2026-04-01') & (df['placed'] < '2026-04-08')]", "df[df['placed'].between('2026-04-01', '2026-04-07')]", "df[df['placed'] == 'April']", "df[df['placed'].dt.month == 4]"]
         answer: 0
-        explain: "between works on datetimes with string bounds."
+        explain: "'2026-04-07' means midnight, so between() drops the rest of 7 April. Use 'before 8 April'."
 
   - slug: duplicates-outliers-validation
     title: "Duplicates, Outliers & Validation"

@@ -464,6 +464,9 @@ sections:
       | rate limits | `429` + `Retry-After`; `X-RateLimit-Remaining` headers |
       | caching | `Cache-Control: max-age=60`, `ETag` + `If-None-Match` → `304 Not Modified` |
 
+      **Slow work** (a video export, a big report): answer `202 Accepted` at once with a status URL. The client polls that
+      URL, or gets a webhook, until the job is done.
+
       ## Pagination: offset vs cursor
 
       ```python-run
@@ -507,14 +510,19 @@ sections:
         participant A as API
         participant S as Idempotency store
         C->>A: POST /charges (Key: abc, $20)
-        A->>S: key abc? → none
+        A->>S: claim key abc → new
         A->>A: charge card
         A->>S: save abc → 201 {id: ch_1}
         A--xC: response lost (timeout)
         C->>A: retry POST /charges (Key: abc, $20)
-        A->>S: key abc? → found
+        A->>S: claim key abc → already done
         A-->>C: 201 {id: ch_1} (no second charge)
       ```
+
+      **Two retries at the same moment** could both see "no such key" and both charge. So the server first **claims**
+      the key with one atomic insert (`INSERT … ON CONFLICT DO NOTHING`), then charges, then saves the result. A
+      request that finds a claimed but unfinished key gets `409` and tries again later. Decide what to do with errors
+      too: Stripe's v1 API returns the saved first result even if it was a 500.
 
       ```interview
       Whenever money, orders or messages are created, say: "POST is not idempotent, so the client sends an

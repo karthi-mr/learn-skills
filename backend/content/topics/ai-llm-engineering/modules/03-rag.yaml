@@ -50,9 +50,9 @@ sections:
       print(docs[int(np.argmax(scores))])       # → the refund sentence
       ```
 
-      Embedding models come from API providers (for example Voyage AI — the provider Anthropic recommends — OpenAI,
-      Google, Cohere) or open-source projects you can run yourself. Always embed the question with the **same model**
-      as the documents.
+      Embedding models come from API providers (for example Voyage AI, OpenAI, Google, Cohere) or open-source projects
+      you can run yourself. Compare a few on your own questions. Always embed the question with the **same model** as
+      the documents.
 
       ## The RAG flow
 
@@ -146,6 +146,17 @@ sections:
       even able to see.
       ```
 
+      ## First, get clean text out
+
+      Chunking can't repair a badly read document. Check the extracted text by eye before you embed it.
+
+      | Source | What goes wrong | What helps |
+      |---|---|---|
+      | PDF with real text | columns mixed up, headers and footers in every chunk | a layout-aware parser; remove repeated lines |
+      | scanned PDF or photo | there is no text at all | OCR, or a model that reads images |
+      | tables | rows lose their column names | keep small tables whole; for big ones, repeat the header in each chunk |
+      | web pages | menus and cookie banners | extract only the main content |
+
       ## Chunking strategies
 
       | Strategy | How | Good for |
@@ -157,22 +168,44 @@ sections:
       | **contextual chunks** | prepend a short summary of the document/section to each chunk before embedding | chunks that make no sense alone ("It applies from May") |
 
       ```python
-      def chunk_markdown(doc: str, source: str, max_chars: int = 2000):
+      import re
+      FENCE = "`" * 3
+
+      def chunk_markdown(doc: str, source: str, max_chars: int = 1000):
           """Split on headings; keep the heading path with each chunk so it stands on its own."""
-          chunks, heading, buf = [], "", []
+          chunks, path, buf, in_code = [], [], [], False       # path: [(level, title), ...]
+
+          def flush():
+              text = "\n".join(buf).strip()
+              if text:
+                  section = " > ".join(title for _, title in path)
+                  chunks.append({"text": f"{section}\n{text}".strip(), "source": source, "section": section})
+
           for line in doc.splitlines():
-              if line.startswith("#"):
-                  if buf:
-                      chunks.append({"text": f"{heading}\n" + "\n".join(buf), "source": source, "section": heading})
-                  heading, buf = line.lstrip("# "), []
-              else:
-                  buf.append(line)
-                  if sum(len(l) for l in buf) > max_chars:
-                      chunks.append({"text": f"{heading}\n" + "\n".join(buf), "source": source, "section": heading})
-                      buf = buf[-3:]                     # small overlap
-          if buf:
-              chunks.append({"text": f"{heading}\n" + "\n".join(buf), "source": source, "section": heading})
+              if line.lstrip().startswith(FENCE):
+                  in_code = not in_code                        # "# a comment" inside code is not a heading
+              heading = None if in_code else re.match(r"(#{1,6})\s+(.+)", line)
+              if heading:
+                  flush()
+                  level = len(heading[1])
+                  path = [p for p in path if p[0] < level] + [(level, heading[2])]
+                  buf = []
+                  continue
+              if line.strip() and len("\n".join(buf + [line])) > max_chars:
+                  flush()
+                  last = next((l for l in reversed(buf) if l.strip()), "")
+                  buf = [last] if len(last) < max_chars // 4 else []    # small overlap: repeat a short last line
+              buf.append(line)
+          flush()
           return chunks
+      ```
+
+      A single paragraph longer than `max_chars` stays whole here; split those by sentence if your documents have them.
+
+      ```warning
+      **Check your embedding model's input limit.** `all-MiniLM-L6-v2` reads only the first 256 word pieces (very roughly
+      1,000 characters of English) and silently ignores the rest, so its chunks must be small. Models with long inputs can
+      take the 500–1,000-token chunks from the table.
       ```
 
       ## Keep metadata with every chunk
@@ -206,6 +239,13 @@ sections:
       SELECT content, section, 1 - (embedding <=> $1) AS similarity
       FROM chunks WHERE tenant_id = $2
       ORDER BY embedding <=> $1 LIMIT 5;
+      ```
+
+      ```warning
+      **Got 2 rows instead of 5?** Before pgvector 1.0, the approximate index picks its candidates first and the filter is
+      applied afterwards, so a small tenant can get too few results. On 0.8, run `SET hnsw.iterative_scan = strict_order;`
+      so it keeps looking; 1.0 does this by default. An ordinary index on `tenant_id` helps too, and with many tenants
+      consider partitioning the table by tenant. An HNSW index on a `vector` column allows at most 2,000 dimensions.
       ```
 
       **ANN indexes** (HNSW, IVF) find *approximately* nearest vectors very fast over millions of rows — trading a

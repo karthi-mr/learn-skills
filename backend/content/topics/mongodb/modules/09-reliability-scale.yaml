@@ -148,6 +148,8 @@ sections:
       reports = client.get_database("shop", read_preference=ReadPreference.SECONDARY_PREFERRED)
       ```
 
+      The five choices are `primary` (default), `primaryPreferred`, `secondary`, `secondaryPreferred` and `nearest`.
+
       They may lag behind a little. Good for reports, bad for "your order has been saved" right after saving.
 
       ```check
@@ -165,7 +167,21 @@ sections:
 
       - `"local"` (default): the newest that this server has. After a failure it could be rolled back.
       - `"majority"`: only what's safe on more than half.
-      - `"snapshot"`: everything as of one moment, in transactions.
+      - `"snapshot"`: everything as of one moment. Mostly for transactions, but it works for single reads too.
+      - `"linearizable"`: the strictest and slowest. You see every `"majority"` write that was confirmed before.
+
+      ## Reading your own writes
+
+      Since MongoDB 8.0, a `"majority"` write is confirmed as soon as more than half of the servers have it **in their log**. A read from a secondary right
+      afterwards may still show the old value. In a session with *causal consistency*, the secondary catches up before it answers:
+
+      ```python
+      with client.start_session(causal_consistency=True) as session:
+          shop = client.get_database("shop", read_concern=ReadConcern("majority"), write_concern=WriteConcern("majority"),
+                                     read_preference=ReadPreference.SECONDARY_PREFERRED)
+          shop.users.update_one({"_id": 1}, {"$set": {"name": "Asha"}}, session=session)
+          shop.users.find_one({"_id": 1}, session=session)      # sees the change
+      ```
 
       ```tip
       For most apps the defaults are right: `w: "majority"` and reading from the primary. Change them for one collection with a reason, not for everything because it sounds faster.
@@ -177,7 +193,7 @@ sections:
       db.accounts.find({ _id: "asha" }).readConcern("majority")
       ```
 
-      `j: true` also waits until the change is in the **journal** on the disk. With `"majority"` that's normally the case anyway.
+      `j: true` also waits until the change is in the **journal** on the disk (module 7, "Inside the Server"). With `"majority"` that's normally the case anyway.
     quiz:
       - q: "What does `w: \"majority\"` wait for?"
         options: ["More than half of the servers have the write", "All servers have it", "The primary has it", "Nothing"]
@@ -389,6 +405,9 @@ sections:
               notify(change["fullDocument"])
       ```
 
+      Do you need the **old** values too, for a price history for example? Create the collection with `changeStreamPreAndPostImages={"enabled": True}`, and
+      watch it with `full_document_before_change="whenAvailable"`. The old version is then in `change["fullDocumentBeforeChange"]`. It takes extra space.
+
       ## Going on after a break
 
       Your program restarts. What did it miss? Each change has a **resume token** in `_id`. Store it, and continue there:
@@ -509,9 +528,13 @@ sections:
       | `_id` hashed | writes well spread, but "orders of a customer" asks everyone |
       | `customer_id, created_at` | good: spread, and a customer's orders are together |
 
+      Inside a sharded collection, the data is divided into *chunks*, which are ranges of the key. A *balancer* moves them until all shards hold about the
+      same amount.
+
       ## Before you do it
 
-      Sharding means at least two replica sets, config servers and routers, so ten or more machines. Many companies never need it. First:
+      Sharding usually means two or more replica sets, config servers and routers: quickly ten machines. Since MongoDB 8.0, one shard can also do the work of
+      the config servers (a *config shard*), which saves three. It's still a lot to look after, and many companies never need it. First:
 
       1. indexes and data model (modules 4 and 7)
       2. a bigger server, which today means terabytes of memory

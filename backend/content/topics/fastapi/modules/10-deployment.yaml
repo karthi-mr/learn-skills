@@ -113,7 +113,7 @@ sections:
 
       In production, a reverse proxy (Nginx, Traefik, a cloud load balancer) terminates HTTPS and
       forwards to Uvicorn. Run with `--proxy-headers` so FastAPI sees the real client scheme/IP,
-      and set `root_path` if the API is served under a sub-path.
+      and add `--root-path /api` if the proxy serves the API under a sub-path and strips it.
 
       ## Health checks
 
@@ -228,7 +228,7 @@ sections:
       import multiprocessing
 
       bind = "0.0.0.0:8000"
-      worker_class = "uvicorn.workers.UvicornWorker"    # or uvicorn_worker.UvicornWorker (newer package)
+      worker_class = "uvicorn_worker.UvicornWorker"      # pip install uvicorn-worker
       workers = multiprocessing.cpu_count() * 2 + 1      # classic rule; tune with load tests
       timeout = 60                                       # kill workers stuck longer than 60s
       graceful_timeout = 30                              # time to finish in-flight requests on shutdown
@@ -241,6 +241,8 @@ sections:
       ```bash
       gunicorn app.main:app -c gunicorn.conf.py
       ```
+
+      Older code uses `uvicorn.workers.UvicornWorker`. That module is deprecated: use the `uvicorn-worker` package.
 
       ## How many workers?
 
@@ -282,7 +284,8 @@ sections:
       ```
 
       Now `request.client.host` and `request.url.scheme` reflect the real client and `https`.
-      If the API is served under a path prefix (`/api`), set `root_path="/api"` so docs URLs work.
+      If the proxy serves the API under a path prefix (`/api`) and strips it, start the server with
+      `--root-path /api` so the docs URLs work. (The older `FastAPI(root_path=...)` is deprecated.)
 
       ```check
       Q: You run 2 containers × 4 workers, each with a SQLAlchemy pool_size=10 (+ overflow 10). How many DB connections can you hit?
@@ -308,7 +311,7 @@ sections:
         answer: 0
         explain: "One event loop per process per core."
       - q: "Which worker class lets Gunicorn run a FastAPI app?"
-        options: ["sync", "gevent", "uvicorn.workers.UvicornWorker", "eventlet"]
+        options: ["sync", "gevent", "uvicorn_worker.UvicornWorker", "eventlet"]
         answer: 2
         explain: "ASGI apps need an ASGI worker."
       - q: "What's the recommendation in Kubernetes?"
@@ -339,8 +342,8 @@ sections:
         options: ["Guess", "Start from a rule of thumb, then load test", "Always 1", "Always 64"]
         answer: 1
         explain: "Measure with k6/Locust."
-      - q: "Which setting is needed if the API is served under /api by the proxy?"
-        options: ["root_path='/api'", "prefix='/api' in Gunicorn", "docs_url=None", "port=80"]
+      - q: "The proxy serves the API under /api and strips that prefix. Which setting keeps the docs working?"
+        options: ["--root-path /api on the server", "prefix='/api' in Gunicorn", "docs_url=None", "port=80"]
         answer: 0
         explain: "Makes generated URLs (docs, redirects) correct."
 
@@ -394,8 +397,8 @@ sections:
           env:
             DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/postgres
           steps:
-            - uses: actions/checkout@v4
-            - uses: actions/setup-python@v5
+            - uses: actions/checkout@v7
+            - uses: actions/setup-python@v7
               with:
                 python-version: "3.12"
                 cache: pip
@@ -411,13 +414,13 @@ sections:
             contents: read
             packages: write
           steps:
-            - uses: actions/checkout@v4
-            - uses: docker/login-action@v3
+            - uses: actions/checkout@v7
+            - uses: docker/login-action@v4
               with:
                 registry: ghcr.io
                 username: ${{ github.actor }}
                 password: ${{ secrets.GITHUB_TOKEN }}
-            - uses: docker/build-push-action@v6
+            - uses: docker/build-push-action@v7
               with:
                 push: true
                 tags: ghcr.io/${{ github.repository }}:${{ github.sha }}
@@ -796,12 +799,21 @@ sections:
       REQUESTS = Counter("http_requests_total", "Total HTTP requests", ["method", "path", "status"])
       LATENCY = Histogram("http_request_duration_seconds", "Request latency", ["method", "path"])
 
+      def route_template(request: Request) -> str:
+          """/api/v1/items/42 -> /api/v1/items/{item_id}, so the label stays low cardinality"""
+          if request.scope.get("route") is None:                   # no route matched
+              return "unmatched"
+          path = request.scope["path"] + "/"
+          for name, value in reversed(request.path_params.items()):     # last parameter first
+              head, _, tail = path.rpartition(f"/{value}/")
+              path = f"{head}/{{{name}}}/{tail}"
+          return path[:-1]
+
       @app.middleware("http")
       async def metrics_middleware(request: Request, call_next):
           start = time.perf_counter()
           response = await call_next(request)
-          route = request.scope.get("route")                       # set by routing
-          path = route.path if route else "unmatched"              # low cardinality: /items/{item_id}
+          path = route_template(request)
           LATENCY.labels(request.method, path).observe(time.perf_counter() - start)
           REQUESTS.labels(request.method, path, str(response.status_code)).inc()
           return response
@@ -810,6 +822,11 @@ sections:
       def metrics():
           return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
       ```
+
+      Why not just `request.scope["route"].path`? For a route in an included router it leaves out the prefix of
+      `include_router`, so `/api/v1/items/{item_id}` and `/api/v2/items/{item_id}` would be counted together. The
+      helper expects each parameter to fill a whole path segment. In the playground all routes sit directly on
+      `app`, so `route.path` is enough there.
 
       ```playground
       GET /metrics
@@ -870,8 +887,11 @@ sections:
 
       ## Tracing & error tracking
 
-      - **OpenTelemetry**: `opentelemetry-instrumentation-fastapi` auto-creates spans for every
-        request, DB query and outgoing HTTP call; view the waterfall in Jaeger/Tempo/Honeycomb.
+      - **OpenTelemetry**: FastAPI (0.142+) creates request traces and metrics by itself. With `fastapi[standard]`,
+        set `FASTAPI_OTEL_AUTO_CONFIGURE=true`, `OTEL_SERVICE_NAME=my-api` and
+        `OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example.com` to send them out. For spans of SQL queries and
+        outgoing calls, add `opentelemetry-instrumentation-sqlalchemy` and `opentelemetry-instrumentation-httpx`.
+        View the waterfall in Jaeger, Tempo or Honeycomb.
       - **Sentry** (or similar) captures exceptions with stack traces, request data and release
         version: `sentry_sdk.init(dsn=..., traces_sample_rate=0.1)`.
 
@@ -947,11 +967,15 @@ sections:
 
       | Option | Examples | You manage | Great for |
       |---|---|---|---|
-      | **PaaS** | Render, Railway, Fly.io, Heroku | almost nothing | side projects, startups, small teams |
-      | **Serverless containers** | Google Cloud Run, AWS App Runner, Azure Container Apps | image + config | most APIs: autoscaling, pay per use |
+      | **PaaS** | FastAPI Cloud (`fastapi deploy`), Render, Railway, Fly.io, Heroku | almost nothing | side projects, startups, small teams |
+      | **Serverless containers** | Google Cloud Run, Azure Container Apps, AWS ECS Express Mode | image + config | most APIs: autoscaling, little to manage |
       | **Container orchestration** | AWS ECS/Fargate, Kubernetes (EKS, GKE, AKS) | services, networking, scaling rules | larger systems, many services |
       | **Functions** | AWS Lambda (+ Mangum adapter) | functions | spiky, low-traffic APIs |
       | **VMs** | EC2, Droplets | everything | full control, legacy |
+
+      AWS App Runner did a similar job, but it no longer accepts new customers. AWS recommends **ECS Express Mode**: you
+      give it an image and it sets up Fargate, a load balancer and autoscaling. You pay for those resources while they
+      run, so it doesn't drop to zero cost the way Cloud Run can.
 
       ## A typical production architecture
 
@@ -1047,8 +1071,8 @@ sections:
         options: ["Kubernetes", "PaaS like Render or Fly.io", "VMs", "Bare metal"]
         answer: 1
         explain: "The platform handles most ops."
-      - q: "What's Cloud Run / App Runner?"
-        options: ["A database", "Serverless containers: run images with autoscaling", "A CI tool", "A log viewer"]
+      - q: "What are Cloud Run and Azure Container Apps?"
+        options: ["Databases", "Serverless containers: run images with autoscaling", "CI tools", "Log viewers"]
         answer: 1
         explain: "Pay per use, scale to zero (or a minimum)."
       - q: "Where should production secrets live?"

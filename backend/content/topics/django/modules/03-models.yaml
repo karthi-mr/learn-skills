@@ -444,6 +444,11 @@ sections:
       | `CASCADE` | are deleted too |
       | `PROTECT` | stop you: `ProtectedError` |
       | `SET_NULL` | stay, without an author (needs `null=True`) |
+      | `RESTRICT` | stop you too, unless they're being deleted in the same step for another reason |
+
+      With these, Django finds the books itself and then deletes or changes them. Since Django 6.1, the database can do it: `DB_CASCADE` and
+      `DB_SET_NULL`. That's quicker for many rows, but no delete signals are sent for the books. Don't mix the two kinds in tables that hang
+      together: `manage.py check` refuses it.
 
       Choose on purpose. Orders shouldn't vanish because a customer closes an account.
 
@@ -675,6 +680,23 @@ sections:
       | a ForeignKey, to **one** object | `select_related("author")` | one query with a join |
       | to **many** objects | `prefetch_related("books")` | one extra query for all of them |
 
+      Always name what you want: `select_related()` with empty brackets is deprecated.
+
+      Since Django 6.1, a queryset can also make up for a forgotten `select_related`:
+
+      ```python
+      for book in Book.objects.fetch_mode(models.FETCH_PEERS):
+          print(book.author.name)          # the first author fetches all the others too: 2 queries, not 21
+      ```
+
+      | Fetch mode | When something wasn't loaded |
+      |---|---|
+      | `FETCH_ONE` (the default) | ask for this one object |
+      | `FETCH_PEERS` | ask once, for all objects of the same queryset |
+      | `FETCH_RAISE` | stop with `FieldFetchBlocked`. Good in tests and on important pages |
+
+      This works for a `ForeignKey`, and for fields left out with `defer`. For the "many" side, you still need `prefetch_related`.
+
       ```fill-blank
       authors = Author.objects.___("books")
       for author in authors:
@@ -692,6 +714,22 @@ sections:
       - `exists()` when you only want to know *whether*, and `count()` for *how many*. Don't load all rows for that.
       - `db_index=True` on columns you often filter or sort by. ForeignKeys and unique fields have an index already.
       - Show long lists in pages: `Paginator(books, 20)`.
+
+      In a view, `get_page` also copes with nonsense such as `?page=abc`:
+
+      ```python
+      page = Paginator(Book.objects.order_by("title"), 20).get_page(request.GET.get("page"))
+      return render(request, "shop/list.html", {"page": page})
+      ```
+
+      ```html
+      {% for book in page %}<li>{{ book.title }}</li>{% endfor %}
+      {% if page.has_previous %}<a href="{% querystring page=page.previous_page_number %}">Back</a>{% endif %}
+      Page {{ page.number }} of {{ page.paginator.num_pages }}
+      {% if page.has_next %}<a href="{% querystring page=page.next_page_number %}">Next</a>{% endif %}
+      ```
+
+      `{% querystring %}` changes one value and keeps the others, so a search for `?q=du` survives the click.
 
       ```check
       Q: A page lists 200 orders with their customer's name and needs 201 queries. What's the remedy?
@@ -841,8 +879,7 @@ sections:
           db.create_model(Offer)
 
       lamp = Offer.objects.create(name="Lamp", price=40, sale_price=25)
-      lamp.refresh_from_db()
-      print("saving:", lamp.saving)
+      print("saving:", lamp.saving)                          # since Django 6.0, it's there right after saving
       print("best first:", list(Offer.objects.order_by("-saving").values_list("name", "saving")))
       try:
           with transaction.atomic():

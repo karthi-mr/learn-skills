@@ -26,7 +26,7 @@ def health():
 @app.get("/quotes")
 def list_quotes():
     raw = request.args.get("limit", "10")
-    if not raw.isdigit() or not 1 <= int(raw) <= 50:
+    if not raw.isdecimal() or len(raw) > 9 or not 1 <= int(raw) <= 50:
         return {"error": "limit must be an integer between 1 and 50"}, 400
     author = request.args.get("author")
     tag = request.args.get("tag")

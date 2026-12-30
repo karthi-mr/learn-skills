@@ -6,7 +6,7 @@ export function Modal({ open, onClose, title, children }) {
   const dialogRef = useRef(null);
   const titleId = useId();
   const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  useEffect(() => { onCloseRef.current = onClose; });   // refs are written in effects, not during render
 
   useEffect(() => {
     if (!open) return undefined;

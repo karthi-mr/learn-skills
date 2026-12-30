@@ -89,7 +89,7 @@ sections:
               "ENGINE": "django.db.backends.postgresql",
               "NAME": os.environ["DB_NAME"], "USER": os.environ["DB_USER"],
               "PASSWORD": os.environ["DB_PASSWORD"], "HOST": os.environ["DB_HOST"],
-              "CONN_MAX_AGE": 60,                     # keep connections open for a minute
+              "CONN_MAX_AGE": 60,                     # keep connections open for a minute (not with a pool, see lesson 4)
           }
       }
       ```
@@ -281,7 +281,10 @@ sections:
       ```
 
       The **nonce** is new for every answer, so an attacker can't guess it. In templates it's `{{ csp_nonce }}`, once you add the context processor
-      `django.template.context_processors.csp`.
+      `django.template.context_processors.csp`. Since Django 6.1, `check --deploy` warns you if you forget it, and
+      `<script src="…" {% csp_nonce_attr %}></script>` writes the whole attribute.
+
+      Never put such a page into `@cache_page`: everybody would get the same nonce, and it's no secret any more.
 
       Start with `SECURE_CSP_REPORT_ONLY`. The browser then only reports what it *would* block, and you find the forgotten script before your visitors do.
 
@@ -295,7 +298,21 @@ sections:
 
       - Updates: `pip list --outdated`, and tools such as `pip-audit`. Django announces security releases on its blog.
       - The admin: few accounts, long passwords, a second factor.
+      - The sign-in page: Django lets anybody try as many passwords as they like. Limit it, with a package such as `django-axes` or a rule in the
+        proxy.
       - **Your own permission checks**, from module 5. No setting finds a missing `request.user.entries`.
+
+      ## A new Django version
+
+      Each version gets security fixes for a limited time: Django 6.1 until December 2027, and 5.2, a version with **long-term support** (LTS),
+      until April 2028. From 2028 on, there's one version a year, named after the year, and each gets fixes for three years.
+
+      Upgrade in small steps:
+
+      1. Take the newest patch first, such as 6.1.3 to 6.1.4. It only repairs mistakes.
+      2. Run `python -Wd manage.py test`. The warnings (`RemovedInDjango…`) say what will disappear.
+      3. Repair those, read the release notes, then go up **one** feature version at a time.
+      4. Check that your other packages support it.
 
       ```check
       Q: `check --deploy` reports nothing. Is the site secure?
@@ -387,6 +404,17 @@ sections:
       ]
       ```
 
+      Browsers keep CSS for a long time. So that visitors get the new one after a release, let `collectstatic` put a code into the file name:
+
+      ```python
+      STORAGES = {
+          "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+          "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
+      }
+      ```
+
+      `site.css` becomes something like `site.b05dff2bb378.css`, and `{% static %}` writes the right name.
+
       Visitors' uploads (`MEDIA_ROOT`) are something else. They're data, so they need a place that survives a new release, and a backup.
 
       ## In a container
@@ -397,7 +425,9 @@ sections:
       COPY requirements.txt .
       RUN pip install --no-cache-dir -r requirements.txt
       COPY . .
-      RUN DJANGO_SECRET_KEY=build-only python manage.py collectstatic --noinput
+      # collectstatic loads settings.py, so every variable it insists on must exist. The values don't matter: nothing connects.
+      RUN DJANGO_SECRET_KEY=build DB_NAME=build DB_USER=build DB_PASSWORD=build DB_HOST=build \
+          python manage.py collectstatic --noinput
       USER nobody
       CMD ["gunicorn", "config.wsgi", "--bind", "0.0.0.0:8000", "--workers", "3"]
       ```
@@ -558,8 +588,10 @@ sections:
       Article.objects.annotate(rank=SearchRank(SearchVector("title", "text"), SearchQuery("solar energy"))).order_by("-rank")
       ```
 
-      That's a real text search: it finds "energies" too, and puts the best match first. You often don't need a separate search server. There are also `ArrayField`, and a
-      connection pool, `"OPTIONS": {"pool": True}`, so not every request has to connect anew.
+      That's a real text search: it finds "energies" too, and puts the best match first. You often don't need a separate search server. There's also `ArrayField`.
+
+      With a **connection pool**, not every request has to connect anew: install `psycopg[pool]` and set `"OPTIONS": {"pool": True}`. Then
+      remove `CONN_MAX_AGE` (lesson 1), because Django refuses to use both. Under an ASGI server, take the pool, not `CONN_MAX_AGE`.
 
       A second database for reading? Django knows several `DATABASES`, `.using("replica")`, and a *database router* that decides by itself. That's a step for big sites.
       First use indexes and the cache.
@@ -1115,7 +1147,7 @@ project:
       STATIC_URL = "static/"
       TIME_ZONE = "Asia/Kolkata"
       USE_TZ = True
-      EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"      # prints emails, sends nothing
+      MAILERS = {"default": {"BACKEND": "django.core.mail.backends.console.EmailBackend"}}      # prints emails, sends nothing
       LOGIN_URL = "login"
       LOGIN_REDIRECT_URL = "desk:list"
       LOGOUT_REDIRECT_URL = "login"

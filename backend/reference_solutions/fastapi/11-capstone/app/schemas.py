@@ -1,8 +1,8 @@
 import datetime as dt
 from enum import Enum
-from typing import Generic, TypeVar
+from typing import Annotated, Generic, TypeVar
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field
 
 T = TypeVar("T")
 
@@ -26,10 +26,19 @@ class Page(BaseModel, Generic[T]):
     offset: int
 
 
+def fits_bcrypt(password: str) -> str:
+    if len(password.encode()) > 72:  # bytes, not characters: bcrypt raises ValueError above this
+        raise ValueError("password is too long (72 bytes at most)")
+    return password
+
+
+Password = Annotated[str, Field(min_length=8), AfterValidator(fits_bcrypt)]
+
+
 class RegisterIn(BaseModel):
     username: str = Field(min_length=3, max_length=30)
     email: EmailStr
-    password: str = Field(min_length=8)
+    password: Password
 
 
 class UserOut(BaseModel):

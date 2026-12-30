@@ -72,7 +72,7 @@ sections:
       | | **Flask** | **FastAPI** | **Django** |
       |---|---|---|---|
       | Style | micro, pick your tools | API-first, type-hint driven | batteries included |
-      | Interface | WSGI (sync, `async def` views supported) | ASGI (async) | WSGI + ASGI |
+      | Interface | WSGI (sync; `async def` views with `flask[async]`) | ASGI (async) | WSGI + ASGI |
       | Templates/HTML | first-class (Jinja) | possible | first-class |
       | Validation | your choice (WTForms, marshmallow, pydantic) | Pydantic built in | forms & DRF serializers |
       | ORM | your choice (usually SQLAlchemy) | your choice | Django ORM built in |
@@ -100,6 +100,14 @@ sections:
       flask --app hello run --debug      # finds `app` in hello.py, auto-reloads, shows the debugger
       flask --app hello run --port 8000  # another port
       ```
+
+      ```bash
+      flask --app hello routes           # list every URL rule with its endpoint and methods
+      flask --app hello shell            # a Python shell with your app ready
+      ```
+
+      Tired of typing `--app hello`? Install `python-dotenv` and put `FLASK_APP=hello` and `FLASK_DEBUG=1` in a file
+      called `.flaskenv`. Keep secrets in a separate `.env` file, and never commit that one.
 
       `--app hello` means *"import the module `hello` and find the Flask application in it"* (a variable called `app`
       or `application`, or a factory called `create_app` / `make_app`).
@@ -496,7 +504,7 @@ sections:
 
       `url_for` escapes special characters, adds unknown arguments as a query string, respects the app's mount point
       and keeps working when you rename a URL rule. (We need `test_request_context()` here because `url_for` needs a
-      request or app context — inside a view you already have one.)
+      request. Inside a view you already have one. With only an app context you must also set `SERVER_NAME`.)
 
       ```check
       Q: The rule is `/orders/<int:order_id>`. What does `GET /orders/-3` return?
@@ -621,10 +629,13 @@ sections:
 
       ```python
       raw = request.args.get("limit", "10")
-      if not raw.isdigit() or not 1 <= int(raw) <= 50:
+      if not raw.isdecimal() or len(raw) > 9 or not 1 <= int(raw) <= 50:
           return {"error": "limit must be an integer between 1 and 50"}, 400
       limit = int(raw)
       ```
+
+      Use `isdecimal()`, not `isdigit()`: `"²".isdigit()` is `True`, but `int("²")` raises an error, and your API would
+      answer 500. The length check is there because Python refuses to convert numbers with thousands of digits.
 
       ## JSON bodies: `request.get_json()`
 
@@ -833,7 +844,7 @@ sections:
 
       @app.get("/old-page")
       def old_page():
-          return redirect(url_for("new_page"))           # 302 Found by default
+          return redirect(url_for("new_page"))           # 302 Found by default (303 from Flask 3.2)
 
       @app.get("/docs")
       def docs():
@@ -868,6 +879,26 @@ sections:
       ```
 
       Module 8 shows how to turn *every* error into JSON with `@app.errorhandler`.
+
+      ## Downloads and streaming
+
+      `send_file(path, as_attachment=True)` sends one file as a download. For a big export, `yield` it piece by piece, so
+      the whole file never sits in memory:
+
+      ```python
+      from flask import Response, stream_with_context
+
+      @app.get("/books.csv")
+      def export():
+          def rows():
+              yield "id,title\n"
+              for book_id, title in BOOKS.items():
+                  yield f"{book_id},{title}\n"        # real data: use the csv module, titles may contain commas
+          return Response(stream_with_context(rows()), mimetype="text/csv",
+                          headers={"Content-Disposition": "attachment; filename=books.csv"})
+      ```
+
+      `stream_with_context` keeps `request` available while the rows are being sent.
 
       ```example
       A typical **create** endpoint: validate → 400 with a message; save; answer **201** with the new resource and a

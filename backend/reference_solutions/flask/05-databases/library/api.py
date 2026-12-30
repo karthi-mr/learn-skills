@@ -16,7 +16,7 @@ def json_body():
 
 def positive_int(name, default):
     raw = request.args.get(name, str(default))
-    return int(raw) if raw.isdigit() and int(raw) >= 1 else None
+    return int(raw) if raw.isdecimal() and len(raw) <= 9 and int(raw) >= 1 else None
 
 
 @bp.post("/authors")
@@ -107,7 +107,7 @@ def list_books():
     stmt = db.select(Book).order_by(Book.title)
     author_id = request.args.get("author_id")
     if author_id is not None:
-        if not author_id.isdigit():
+        if not author_id.isdecimal() or len(author_id) > 9:
             return {"error": "author_id must be an integer"}, 400
         stmt = stmt.where(Book.author_id == int(author_id))
     available = request.args.get("available")

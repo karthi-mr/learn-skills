@@ -219,7 +219,7 @@ export default function SqlPlayground({ onShareData }) {
       <HandoffBanner info={handoff} onClose={close} onRestore={backup?.code && backup.code !== handoff?.payload.code ? () => { setCode(backup.code); setOut(null) } : null} />
       <div className="sqlpg-head">
         <div>
-          <p className="eyebrow"><Database size={14} /> Real PostgreSQL 18, running in your browser</p>
+          <p className="eyebrow"><Database size={14} /> Real PostgreSQL 19, running in your browser</p>
           <p className="muted">Your own private database with the ShopFlow sample data: changes stay until you reset it, and nothing you run touches anyone else's data.</p>
         </div>
         <div className="row gap-sm wrap">

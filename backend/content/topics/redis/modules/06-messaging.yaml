@@ -44,6 +44,13 @@ sections:
       print("queue empty — BLPOP returned None after the timeout")
       ```
 
+      ```warning
+      On a real server, redis-py 8 stops waiting for a reply after its `socket_timeout`, **5 seconds** by default. A `BLPOP`
+      that blocks for 5 seconds or more, or forever with `timeout=0`, then ends in a `TimeoutError`. Use a short timeout in
+      a loop (`timeout=2`), or give workers their own client with `socket_timeout=None`. The same goes for `block=` on
+      streams. fakeredis doesn't show this.
+      ```
+
       ## The reliability problem
 
       ```warning
@@ -73,6 +80,25 @@ sections:
       r.lrem("queue:emails:processing:w1", 1, job)      # done
       print("left in queue:", r.lrange("queue:emails", 0, -1))
       ```
+
+      ## Jobs for later, and priorities
+
+      Put delayed jobs in a sorted set with the due time as the score. A worker takes what's due; `ZREM` returns 1 for only
+      one worker, so two workers never take the same job. (A worker that crashes right after `ZREM` loses it, so for important
+      jobs let the scheduler move due jobs into a stream.)
+
+      ```python-run
+      import time
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+      now = time.time()
+      r.zadd("jobs:delayed", {"send-reminder": now - 5, "send-report": now + 60})
+      due = r.zrange("jobs:delayed", "-inf", now, byscore=True)
+      print([job for job in due if r.zrem("jobs:delayed", job)])      # ['send-reminder']
+      ```
+
+      For **priorities**, use one list per level: `BLPOP queue:high queue:low 1` always looks in the first list first.
 
       ```tip
       This pattern works, but you're building acknowledgements and recovery yourself. **Streams with consumer groups**
@@ -131,7 +157,7 @@ sections:
       - q: "What does BLPOP's timeout of 0 mean?"
         options: ["Block forever", "Don't block", "One second", "Error"]
         answer: 0
-        explain: "Wait indefinitely."
+        explain: "The server waits forever, but the client's socket_timeout must allow it."
       - q: "How many idle blocked workers can Redis handle?"
         options: ["Many — blocked clients cost almost nothing", "Only one", "Ten", "None"]
         answer: 0
@@ -181,9 +207,15 @@ sections:
       ```
 
       ```warning
-      A subscribed connection can't run normal commands — redis-py's `pubsub()` uses its own connection. And a slow
-      subscriber builds up an output buffer in Redis; past the limit, Redis disconnects it.
+      With the older **RESP2** protocol, a subscribed connection can't run normal commands; **RESP3** (redis-py 8's
+      default) allows it. Either way redis-py's `pubsub()` uses its own connection, so use `r` for everything else. And a
+      slow subscriber builds up an output buffer in Redis; past the limit, Redis disconnects it.
       ```
+
+      Redis can publish **its own events** too. After `CONFIG SET notify-keyspace-events Ex`, subscribing to
+      `__keyevent@0__:expired` tells you which keys expire. It's still at most once, and the event comes when Redis *deletes*
+      the key, which can be later than its TTL. In Cluster, sharded pub/sub (`SSUBSCRIBE` / `SPUBLISH`, Redis 7+) keeps each
+      channel's messages on one shard.
 
       ```check
       Q: An order service publishes "order paid" on a channel while the email worker is restarting. What happens?
@@ -231,10 +263,10 @@ sections:
         options: ["Its output buffer grows and Redis may disconnect it", "Nothing", "Messages are dropped silently for others", "Redis blocks publishers"]
         answer: 0
         explain: "Buffer limits."
-      - q: "Can a subscribed connection run GET?"
+      - q: "With the older RESP2 protocol, can a subscribed connection run GET?"
         options: ["No — it's in subscriber mode", "Yes", "Only on Sundays", "Only with Lua"]
         answer: 0
-        explain: "Use another connection."
+        explain: "RESP3 lifts this limit."
       - q: "What should you use instead when messages must not be lost?"
         options: ["Streams", "More channels", "Bigger buffers", "Pattern subscriptions"]
         answer: 0
@@ -264,7 +296,7 @@ sections:
       | `XLEN s` | `r.xlen(s)` | number of entries |
       | `XRANGE s - +` | `r.xrange(s, "-", "+", count=10)` | read by ID range, oldest first |
       | `XREVRANGE s + -` | `r.xrevrange(s, count=5)` | newest first |
-      | `XREAD STREAMS s $` | `r.xread({s: last_id}, block=ms)` | entries after an ID; can block |
+      | `XREAD STREAMS s $` | `r.xread({s: last_id}, block=ms)` | entries after an ID; can block (for less than the client's `socket_timeout`) |
 
       ```python-run
       import json
@@ -361,8 +393,8 @@ sections:
 
       ```definition
       A **consumer group** lets several workers share one stream: each entry goes to **one** consumer in the group.
-      Delivered entries sit in the group's **Pending Entries List (PEL)** until the consumer `XACK`s them — so a crash
-      never loses a job; it just stays pending.
+      Delivered entries sit in the group's **Pending Entries List (PEL)** until the consumer `XACK`s them — so a
+      **worker** crash doesn't lose the job; it just stays pending.
       ```
 
       ```python-run
@@ -395,6 +427,9 @@ sections:
       alert a human.
       ```
 
+      Newer servers save you steps: since Redis 8.4, `XREADGROUP … CLAIM <min-idle-ms>` returns stuck entries together with
+      new ones, and since 8.8 a worker can hand an entry back with `XNACK`.
+
       ```python-run
       import time
       import fakeredis
@@ -417,6 +452,12 @@ sections:
       | `>` in XREADGROUP | give me entries never delivered to this group |
       | an ID (e.g. `0`) in XREADGROUP | re-read **my own** pending entries |
       | at-least-once | a job can run twice (crash after work, before ack) — make handlers **idempotent** |
+
+      ```warning
+      Two things can still lose jobs. One is a **Redis** crash or failover (Module 7). The other is **trimming**: `MAXLEN`
+      also removes entries nobody has acknowledged yet. Keep the limit far above your backlog and watch `lag` and `pending`
+      in `XINFO GROUPS`. Redis 8.2+ can trim only what every group has acknowledged (`XADD … MAXLEN ~ N ACKED`).
+      ```
 
       ```check
       Q: A worker processes a job, then crashes just before XACK. What happens next?

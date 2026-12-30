@@ -1,3 +1,6 @@
+import pytest
+
+
 def test_health(client):
     assert client.get("/health").json() == {"status": "ok"}
 
@@ -29,3 +32,11 @@ def test_validation_envelope(client, login):
     r = client.post(f"/projects/{pid}/tasks", json={"title": "x", "priority": "urgent"}, headers=h)
     assert r.status_code == 422
     assert r.json()["error"] == "validation_error"
+
+
+@pytest.mark.parametrize("password, status", [("a" * 72, 201), ("a" * 73, 422), ("é" * 36, 201), ("é" * 36 + "a", 422)])
+def test_password_limit_is_72_bytes(client, password, status):
+    r = client.post("/auth/register", json={"username": "erin", "email": "erin@example.com", "password": password})
+    assert r.status_code == status
+    r = client.post("/auth/token", data={"username": "erin", "password": password})
+    assert r.status_code == (200 if status == 201 else 401)

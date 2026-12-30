@@ -1,19 +1,21 @@
 slug: advanced
 title: "Phase 8 · Advanced React"
-subtitle: Concurrent features, React 19 (Actions, use, useOptimistic, the Compiler), Server Components, Next.js, advanced patterns, design systems and data visualisation (≈2–3 weeks)
+subtitle: Concurrent features, effects in depth, React 19 (Actions, use, useOptimistic, the Compiler), Server Components, Next.js, advanced patterns, design systems and data visualisation (≈2–3 weeks)
 icon: rocket
 color: "#c084fc"
 description: >
-  The modern edge of React. Keep UIs responsive with transitions and deferred values, use React 19's
-  Actions, use(), useOptimistic, useActionState and useFormStatus, understand Server Components and
-  Server Actions, build with the Next.js App Router (SSR, SSG, ISR, route handlers, middleware), master
+  The modern edge of React. Keep UIs responsive with transitions and deferred values, understand effect
+  timing and stale closures (with useLayoutEffect, useSyncExternalStore, useEffectEvent, Activity and
+  ViewTransition), use React 19's Actions, use(), useOptimistic, useActionState and useFormStatus, understand Server Components and
+  Server Actions, build with the Next.js App Router (SSR, SSG, ISR, route handlers, proxy), master
   advanced component patterns, work with design systems and headless UI libraries, and visualise data
   for dashboards.
 outcomes:
   - Keep input responsive with useTransition and useDeferredValue; suspend on data with use()
+  - Fix stale closures and choose between useEffect, useLayoutEffect, useSyncExternalStore and useEffectEvent
   - Build forms and mutations with React 19 Actions, useActionState, useFormStatus and useOptimistic
   - Explain Server Components vs Client Components and Server Actions
-  - Choose SSR, SSG or ISR in Next.js and use route handlers and middleware
+  - Choose SSR, SSG or ISR in Next.js and use route handlers and `proxy.js` (formerly middleware)
   - Apply render props, HOCs, portals, refs and useImperativeHandle appropriately
   - Use design-system libraries and build charts with SVG, Recharts or D3
 
@@ -158,6 +160,461 @@ sections:
         answer: 1
         explain: "Same thread, interruptible."
 
+  - slug: effects-in-depth
+    title: "Effects in Depth: Timing, Stale Closures & Newer Hooks"
+    summary: Why effects see old values, when layout effects run, useSyncExternalStore for outside stores, and the newer useEffectEvent, Activity and ViewTransition.
+    minutes: 30
+    content: |
+      # Effects in depth ⏱️
+
+      You know `useEffect` from Phase 2. Some effect bugs only make sense once you know **which values** an effect
+      sees and **when** it runs: a timer stuck at 1, a tooltip that jumps, a chat that reconnects when you change the
+      theme. Interviewers like these questions too. This lesson explains both ideas, then the tools built on them.
+
+      ```definition
+      A **closure** is a function together with the variables it could see when it was created. Every render creates
+      new functions, and they see **that render's** props and state. A **stale closure** is a function from an old
+      render that is still in use, so it still sees the old values.
+      ```
+
+      ## Stale closures
+
+      Both counters below tick once a second. Run it and wait three seconds.
+
+      ```jsx-run
+      import { useEffect, useState } from 'react';
+
+      function Stale() {
+        const [n, setN] = useState(0);
+        useEffect(() => {
+          const id = setInterval(() => setN(n + 1), 1000);    // n is 0 here, for ever
+          return () => clearInterval(id);
+        }, []);                                               // the linter warns: n is missing
+        return <p>setN(n + 1): {n}</p>;
+      }
+
+      function Fixed() {
+        const [n, setN] = useState(0);
+        useEffect(() => {
+          const id = setInterval(() => setN((c) => c + 1), 1000);   // React passes in the current value
+          return () => clearInterval(id);
+        }, []);
+        return <p>setN((c) =&gt; c + 1): {n}</p>;
+      }
+
+      export default function App() {
+        return <div><Stale /><Fixed /></div>;
+      }
+      ```
+
+      After three ticks the first shows **1** and the second shows **3**. With `[]` the effect ran once, so the first
+      timer keeps the function from the first render. There `n` is 0, and every tick sets 0 + 1.
+
+      Pick the fix by asking what the effect needs:
+
+      | The effect… | Fix |
+      |---|---|
+      | only needs the old state to work out the new one | the updater form, `setN((c) => c + 1)` |
+      | should start again when the value changes | put the value in the dependency array |
+      | needs the latest value but must **not** start again | `useEffectEvent`, below |
+
+      ## When each piece runs
+
+      The browser **paints** when it draws the page's pixels on the screen. After a state change, the usual order is:
+
+      1. React **renders**: it calls your component.
+      2. React changes the **DOM**.
+      3. **`useLayoutEffect`** runs. The new DOM is there, but the user hasn't seen it yet.
+      4. The browser paints.
+      5. **`useEffect`** runs.
+
+      Press the button and read the console output under the preview:
+
+      ```jsx-run
+      import { useEffect, useLayoutEffect, useState } from 'react';
+
+      export default function App() {
+        const [n, setN] = useState(0);
+        console.log('render', n);
+        useEffect(() => {
+          console.log('effect', n);
+          return () => console.log('effect cleanup', n);
+        }, [n]);
+        useLayoutEffect(() => {
+          console.log('layout effect', n);
+          return () => console.log('layout cleanup', n);
+        }, [n]);
+        return <button onClick={() => setN(n + 1)}>n is {n}</button>;
+      }
+      ```
+
+      The first click adds these lines:
+
+      ```text
+      render 1
+      layout cleanup 0
+      layout effect 1
+      effect cleanup 0
+      effect 1
+      ```
+
+      The layout effect runs first although it is written second. Each cleanup prints the **old** `n`: it is a closure too.
+
+      ```tip
+      Step 5 is not a promise. When a click caused the update, React may run `useEffect` **before** the paint. If
+      something must happen before the user sees the page, say so with `useLayoutEffect`.
+      ```
+
+      ## useLayoutEffect: measure before the user sees it
+
+      A tooltip should sit above its button, or below it when there is no room. You only know its height once it is in
+      the DOM. With `useEffect` the user may see it in the wrong place for a moment: a **flicker**. A layout effect
+      measures and corrects the position before the paint. Hover over (or Tab to) each button:
+
+      ```jsx-run
+      import { useLayoutEffect, useRef, useState } from 'react';
+
+      function Tooltip({ anchor, text }) {
+        const ref = useRef(null);
+        const [height, setHeight] = useState(0);
+        useLayoutEffect(() => {
+          setHeight(ref.current.getBoundingClientRect().height);   // renders again before the paint
+        }, [text]);
+        const fitsAbove = anchor.top >= height;
+        const top = fitsAbove ? anchor.top - height : anchor.bottom;
+        return (
+          <div ref={ref} role="tooltip" style={{ position: 'fixed', left: anchor.left, top, padding: 8, background: '#333', color: '#fff' }}>
+            {text} ({fitsAbove ? 'above' : 'below'})
+          </div>
+        );
+      }
+
+      function Hint({ label, text }) {
+        const [anchor, setAnchor] = useState(null);                // the button's position, or null when hidden
+        const show = (e) => setAnchor(e.currentTarget.getBoundingClientRect());
+        const hide = () => setAnchor(null);
+        return (
+          <>
+            <button onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide}>{label}</button>
+            {anchor && <Tooltip anchor={anchor} text={text} />}
+          </>
+        );
+      }
+
+      export default function App() {
+        return (
+          <div>
+            <Hint label="Top button" text="No room above me" />
+            <div style={{ height: 90 }} />
+            <Hint label="Lower button" text="Plenty of room" />
+          </div>
+        );
+      }
+      ```
+
+      The top button's tooltip opens below, the lower button's above.
+
+      ```warning
+      The browser can't paint until your layout effect, and any render it triggers, is finished. Slow work there
+      freezes the page. Start with `useEffect`, and change to `useLayoutEffect` only when you see a flicker.
+      Neither runs on the server, so a measurement is never part of server-rendered HTML.
+      ```
+
+      ## useSyncExternalStore: read data that lives outside React
+
+      An **external store** is any changing data that React doesn't hold: a plain JavaScript object, or something the
+      browser knows, such as whether it is online. React can't see it change, so you give the hook two functions:
+
+      - **`subscribe(callback)`**: start listening, call `callback` on every change, and return a function that stops listening.
+      - **`getSnapshot()`**: return the current value.
+
+      ```jsx-run
+      import { useSyncExternalStore } from 'react';
+
+      // the store: no React in here
+      let count = 0;
+      const listeners = new Set();
+      const cart = {
+        add() { count += 1; listeners.forEach((tell) => tell()); },
+        subscribe(callback) { listeners.add(callback); return () => listeners.delete(callback); },
+        getSnapshot() { return count; },
+      };
+
+      const useCartCount = () => useSyncExternalStore(cart.subscribe, cart.getSnapshot);
+
+      function Badge() { return <strong>🛒 {useCartCount()}</strong>; }
+      function Summary() { return <p>You have {useCartCount()} item(s).</p>; }
+
+      export default function App() {
+        return <div><Badge /> <button onClick={cart.add}>Add rice</button><Summary /></div>;
+      }
+      ```
+
+      Both components change together. You could write this with `useState` and an effect, but a slow transition can be
+      interrupted, and the store may change in the middle. Two components could then show different values, which is
+      called **tearing**. This hook prevents it. Zustand (Phase 4) uses it inside, so you'll mostly write it for
+      browser values and small stores of your own.
+
+      Two rules keep it working:
+
+      - `getSnapshot` must return the **same** value until the data changes. Building a new object or array on every call
+        makes React render again and again, until it stops with an error.
+      - Define `subscribe` **outside** the component. A new function on each render means a new subscription each time.
+
+      If you render on the server, pass a third function, `getServerSnapshot`, with the value to use there and for the
+      first render in the browser. Without it, rendering the component on the server throws an error.
+
+      ## Newer than this page: useEffectEvent, Activity, ViewTransition
+
+      The examples on this page run React **19.1**. The next three need a newer version, so they have no Run button. Check
+      your own project with `npm ls react`. A new Vite project gets the latest version, which was 19.3 in December 2026.
+
+      ### useEffectEvent (React 19.2)
+
+      This chat should reconnect when the **room** changes. The greeting uses the **theme**, but a new theme is no reason
+      to reconnect. With `theme` in the dependency array it would. Without it, the greeting shows a stale theme.
+
+      ```jsx
+      // needs React 19.2 or newer
+      import { useEffect, useEffectEvent } from 'react';
+
+      function ChatRoom({ roomId, theme }) {
+        const onConnected = useEffectEvent(() => {
+          showToast(`Welcome to ${roomId}`, theme);          // always the latest theme
+        });
+
+        useEffect(() => {
+          const connection = createConnection(roomId);       // your own chat code
+          connection.on('connected', () => onConnected());
+          connection.connect();
+          return () => connection.disconnect();
+        }, [roomId]);                                        // no theme, no onConnected
+
+        return <h2>Room: {roomId}</h2>;
+      }
+      ```
+
+      An **Effect Event** is a function that belongs to an effect but always reads the latest props and state. The rules:
+
+      - Call it only from effects or other Effect Events in the same component, never while rendering.
+      - Don't list it as a dependency, and don't pass it to other components or hooks. Use a current
+        `eslint-plugin-react-hooks`, or the linter asks you to add it.
+      - Don't use it just to silence the linter. If a change **should** run the effect again, it is a dependency.
+
+      ### Activity (React 19.2)
+
+      `{tab === 'notes' && <Notes />}` removes `Notes` when you leave the tab, and a half-written note is lost.
+      `<Activity>` hides it instead:
+
+      ```jsx
+      // needs React 19.2 or newer
+      import { Activity, useState } from 'react';
+
+      export default function App() {
+        const [tab, setTab] = useState('notes');
+        return (
+          <div>
+            <button onClick={() => setTab('notes')}>Notes</button>
+            <button onClick={() => setTab('photos')}>Photos</button>
+            <Activity mode={tab === 'notes' ? 'visible' : 'hidden'}>
+              <textarea aria-label="Note" placeholder="Type, switch tab, come back" />
+            </Activity>
+            {tab === 'photos' && <p>Photos of Priya's trip</p>}
+          </div>
+        );
+      }
+      ```
+
+      | While hidden | `&&` | CSS `display: none` | `<Activity mode="hidden">` |
+      |---|---|---|---|
+      | state and DOM | lost | kept | kept |
+      | effects | cleaned up | **still running** | cleaned up, and run again when shown |
+
+      Hidden children still render when their props change, but with low priority. A playing `<video>` stays in the DOM and
+      keeps its sound, so pause it in the cleanup of a `useLayoutEffect`.
+
+      ### ViewTransition (React 19.3)
+
+      `<ViewTransition>` animates its content when it appears, disappears or changes. The default is a soft cross-fade.
+      It only reacts to updates that aren't urgent: a transition, `useDeferredValue` or `<Suspense>` (all in the previous
+      lesson). A plain `setOpen(true)` doesn't animate. In a browser without view transitions the update still happens,
+      just without the animation.
+
+      ```jsx
+      // needs React 19.3 or newer
+      import { startTransition, useState, ViewTransition } from 'react';
+
+      export default function Details() {
+        const [open, setOpen] = useState(false);
+        return (
+          <div>
+            <button onClick={() => startTransition(() => setOpen((o) => !o))}>{open ? 'Hide' : 'Show'} details</button>
+            {open && <ViewTransition><p>Delivery to Pune in two days.</p></ViewTransition>}
+          </div>
+        );
+      }
+      ```
+
+      Some people feel unwell when things move, and tell their system to reduce motion. React doesn't switch the
+      animation off for them. Do it in your CSS:
+
+      ```css
+      @media (prefers-reduced-motion: reduce) {
+        ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
+      }
+      ```
+
+      ## Which one do I need?
+
+      | Job | Tool |
+      |---|---|
+      | connect to something outside React (timer, socket) | `useEffect` |
+      | measure or move something before the user sees it | `useLayoutEffect` |
+      | show a value from a store or the browser | `useSyncExternalStore` |
+      | read the latest value in an effect without running it again | `useEffectEvent` (19.2) |
+      | hide a part and keep what the user typed | `<Activity>` (19.2) |
+      | animate a part when it appears, leaves or changes | `<ViewTransition>` (19.3) |
+
+      ## Exercise 1: the stopwatch that stops at 1
+
+      Press Start: this stopwatch reaches 1 and stays there. Fix it so that it keeps counting, and so that Pause then Start
+      continues from the same number. Don't add `seconds` to the dependency array.
+
+      ```jsx-run
+      import { useEffect, useState } from 'react';
+
+      export default function Stopwatch() {
+        const [seconds, setSeconds] = useState(0);
+        const [running, setRunning] = useState(false);
+        useEffect(() => {
+          if (!running) return;
+          const id = setInterval(() => setSeconds(seconds + 1), 1000);
+          return () => clearInterval(id);
+        }, [running]);
+        return (
+          <div>
+            <p>{seconds} s</p>
+            <button onClick={() => setRunning((r) => !r)}>{running ? 'Pause' : 'Start'}</button>
+          </div>
+        );
+      }
+      ```
+
+      Try it yourself first. **Solution:** the timer only needs the old state, so use the updater form. Change one line:
+
+      ```jsx
+      const id = setInterval(() => setSeconds((s) => s + 1), 1000);
+      ```
+
+      Adding `seconds` to the array would also count, but it would clear the timer and start a new one every second.
+
+      ## Exercise 2: online or offline, without an effect
+
+      In Phase 3 you wrote `useOnlineStatus` with `useState` and `useEffect`. Write it with `useSyncExternalStore`. The
+      browser tells you the value in `navigator.onLine`, and sends `online` and `offline` events to `window`.
+
+      ```jsx-run
+      import { useSyncExternalStore } from 'react';
+
+      function subscribe(callback) {
+        // TODO: listen for both events, and return a function that stops listening
+        return () => {};
+      }
+
+      function useOnlineStatus() {
+        return true;   // TODO: useSyncExternalStore(…)
+      }
+
+      export default function App() {
+        return <p>{useOnlineStatus() ? '🟢 online' : '🔴 offline'}</p>;
+      }
+      ```
+
+      To test it, open the browser's developer tools and choose **Offline** in the Network tab after pressing Run. The text
+      should change by itself. Switch back afterwards.
+
+      Try it yourself first. **Solution:**
+
+      ```jsx
+      function subscribe(callback) {
+        window.addEventListener('online', callback);
+        window.addEventListener('offline', callback);
+        return () => {
+          window.removeEventListener('online', callback);
+          window.removeEventListener('offline', callback);
+        };
+      }
+
+      function useOnlineStatus() {
+        return useSyncExternalStore(
+          subscribe,
+          () => navigator.onLine,   // the value in the browser
+          () => true,               // the value on the server, which has no navigator.onLine
+        );
+      }
+      ```
+
+      ```check
+      Q: An effect opens a socket for `roomId` and shows a message in the current `language`. Changing the language must not reopen the socket. What do you do?
+      - Leave `language` out of the array and silence the linter
+      - Move the whole effect into useLayoutEffect
+      * Read `language` in an Effect Event, and keep only `roomId` as a dependency
+      - Add `language` to the dependency array
+      > The Effect Event always reads the latest language, and the socket only follows the room.
+      ```
+
+      ```flashcards
+      Stale closure :: A function from an old render that still sees that render's props and state
+      useLayoutEffect :: Runs after the DOM changes and before the browser paints; for measuring
+      useSyncExternalStore :: Reads a value that lives outside React and renders again when it changes
+      Tearing :: Two components showing different values of the same store at the same time
+      useEffectEvent :: A function called from an effect that always reads the latest props and state (19.2)
+      Activity :: Hides children but keeps their state and DOM; their effects are cleaned up (19.2)
+      ViewTransition :: Animates content when a transition shows, hides or changes it (19.3)
+      ```
+
+    quiz:
+      - q: "`setInterval(() => setN(n + 1), 1000)` runs in an effect with `[]`, and n starts at 0. What is on screen after 5 seconds?"
+        options: ["5", "0", "1", "NaN"]
+        answer: 2
+        explain: "The timer keeps the first render's function, where n is 0, so every tick sets 1."
+      - q: "Which change makes that counter count correctly without restarting the timer?"
+        options: ["setN((c) => c + 1)", "Adding n to the dependency array", "Changing to useLayoutEffect", "Removing the dependency array"]
+        answer: 0
+        explain: "The updater form gets the current value from React; the other ways restart the timer or keep the stale n."
+      - q: "After a state change, when does useLayoutEffect run?"
+        options: ["While the component renders", "Before the DOM is changed", "Always after useEffect", "After the DOM is changed, before the browser paints"]
+        answer: 3
+        explain: "That is why it can measure the new DOM before the user sees it."
+      - q: "Why shouldn't every effect be a layout effect?"
+        options: ["They can't return a cleanup function like useEffect does", "They delay the paint, so slow work freezes the page", "They run once and ignore the dependency array", "They run before the new DOM is there"]
+        answer: 1
+        explain: "The browser waits until the layout effect and any render it triggers are finished."
+      - q: "What must the subscribe function of useSyncExternalStore return?"
+        options: ["A function that stops listening", "The current value of the store", "A promise of the next value", "A list of all the listeners"]
+        answer: 0
+        explain: "React calls it when the component leaves the page or subscribe changes; getSnapshot gives the value."
+      - q: "A component renders again and again until React stops with an error. Which getSnapshot causes that?"
+        options: ["() => count", "() => window.navigator.onLine", "() => ({ total: count })", "() => store.customer.name"]
+        answer: 2
+        explain: "It builds a new object on every call, so React believes the store changed each time."
+      - q: "Two components show different values of the same store after an interrupted render. What is this called?"
+        options: ["Flicker", "Tearing", "Cleanup", "Cross-fade"]
+        answer: 1
+        explain: "useSyncExternalStore exists to prevent it."
+      - q: "Where may you call a function made by useEffectEvent?"
+        options: ["Anywhere in the component's JSX", "In a child component that gets it as a prop", "In the component's body while it renders", "In effects of the same component"]
+        answer: 3
+        explain: "Effect Events are only for effects and other Effect Events in the same component."
+      - q: "What happens to a component when its `<Activity>` changes to hidden?"
+        options: ["It loses its state and its DOM", "Its effects keep running in the background", "It keeps its state, but its effects are cleaned up", "It is created again from scratch when it is next shown"]
+        answer: 2
+        explain: "State and DOM stay, and the effects run again when it becomes visible."
+      - q: "`<ViewTransition>` wraps a panel, but `onClick={() => setOpen(true)}` shows it without animation. Why?"
+        options: ["The update isn't in a transition such as startTransition", "ViewTransition only animates when things disappear", "The panel has to be measured in useLayoutEffect first", "The cross-fade only works after you write CSS keyframes"]
+        answer: 0
+        explain: "A plain state update is urgent and isn't animated; the default cross-fade needs no CSS."
+
   - slug: react19
     title: "React 19: Actions, useOptimistic, useActionState & the Compiler"
     summary: Async transitions as Actions, form actions, useActionState, useFormStatus, useOptimistic, ref as a prop, document metadata, and the React Compiler.
@@ -220,6 +677,12 @@ sections:
       }
       ```
 
+      ```warning
+      React resets the form's uncontrolled fields when the action finishes **without throwing**, and returning
+      `{ ok: false }` counts as finishing. Here the input goes back to `ada@example.com`. To keep what the user
+      typed, return it (`{ ok: false, message, email }`) and use `defaultValue={state.email ?? ''}`.
+      ```
+
       ## Other React 19 features
 
       | Feature | What it does |
@@ -239,10 +702,26 @@ sections:
       code following the **Rules of React** (pure rendering, no mutation of props/state, hooks at top level).
       ```
 
-      ```js
-      // vite.config.js
-      react({ babel: { plugins: [['babel-plugin-react-compiler', {}]] } })
+      ```bash
+      npm i -D babel-plugin-react-compiler @rolldown/plugin-babel @babel/core
       ```
+
+      ```js
+      // vite.config.js (@vitejs/plugin-react 6 or newer)
+      import { defineConfig } from 'vite';
+      import react, { reactCompilerPreset } from '@vitejs/plugin-react';
+      import babel from '@rolldown/plugin-babel';
+
+      export default defineConfig({
+        plugins: [react(), babel({ presets: [reactCompilerPreset()] })],
+      });
+      // plugin-react 5 and older: react({ babel: { plugins: ['babel-plugin-react-compiler'] } })
+      // version 6 ignores that old option without a warning
+      ```
+
+      The compiler is stable (1.0). Let it do the memoising in new code, and keep `useMemo`/`useCallback` for precise
+      control, such as a value used as an effect dependency. It skips components that break the Rules of React. Put
+      `'use no memo'` at the top of a function to switch it off there while you debug.
 
       ```check
       Q: A submit button needs to show "Saving…" while its form's action runs. Which hook reads that without props?
@@ -261,7 +740,7 @@ sections:
       - q: "`<form action={fn}>` calls fn with..."
         options: ["The event", "A FormData object", "JSON", "Nothing"]
         answer: 1
-        explain: "And resets uncontrolled fields on success."
+        explain: "And resets uncontrolled fields when fn finishes without throwing."
       - q: "useActionState returns..."
         options: ["[state, formAction, isPending]", "[value, setValue]", "A promise", "A ref"]
         answer: 0
@@ -306,8 +785,8 @@ sections:
       **React Server Components (RSC)** run **only on the server** (at build or request time): they can read
       databases and secrets directly, and their code is **never sent** to the browser. **Client Components**
       (marked with **`'use client'`** at the top of a file) run in the browser and can use state, effects and
-      event handlers. **Server Actions** (`'use server'` functions) are server functions that client code — e.g.
-      a `<form action>` — can call like a normal async function.
+      event handlers. **Server Functions** (marked `'use server'`) run on the server, but client code can call
+      them like a normal async function. One used as an action, e.g. in `<form action>`, is a **Server Action**.
       ```
 
       ```diagram
@@ -369,11 +848,19 @@ sections:
       | `useState`, effects, handlers | ❌ | ✅ |
       | `async`/`await` data, DB, secrets | ✅ | ❌ (use APIs) |
       | ships JS to the browser | ❌ | ✅ |
-      | props passed to it from the other side | — | must be **serialisable** (no functions except Server Actions) |
+      | props passed to it from the other side | — | must be **serialisable** (no functions except Server Functions) |
 
       ```warning
-      Server Actions are **public HTTP endpoints** under the hood — validate input and check permissions in
-      every one, exactly like an API route.
+      Server Functions are **public HTTP endpoints** under the hood — validate input and check permissions in
+      every one, exactly like an API route. (Older articles call all of them "Server Actions".)
+      ```
+
+      ```warning
+      **Keep the framework patched.** Server Components had two critical holes that let an attacker run code on the
+      server without logging in: **CVE-2025-55182** (December 2025) and **CVE-2026-126187** (October 2026). An app can
+      be at risk even if you wrote no Server Functions, because the framework handles the requests. The
+      `react-server-dom-*` packages are fixed for both in **19.0.9, 19.1.10, 19.2.9 and 19.3.1**. Update Next.js (or
+      your framework) as soon as a security release appears. A client-only app with no server is not affected.
       ```
 
       ```check
@@ -395,15 +882,15 @@ sections:
         answer: 1
         explain: "Boundary directive."
       - q: "Props passed from a Server to a Client Component must be..."
-        options: ["Functions", "Serialisable (plus Server Actions)", "Classes", "DOM nodes"]
+        options: ["Functions", "Serialisable (plus Server Functions)", "Classes", "DOM nodes"]
         answer: 1
         explain: "They cross the network."
       - q: "A Server Action is..."
         options: ["A Redux action", "A server function callable from client code/forms", "A cron job", "A webhook"]
         answer: 1
         explain: "'use server'."
-      - q: "Security of Server Actions..."
-        options: ["Automatic", "Must validate input and authorise inside each action", "Handled by React", "Not needed"]
+      - q: "Security of Server Functions and Actions..."
+        options: ["Automatic", "Must validate input and authorise inside each one", "Handled by React", "Not needed"]
         answer: 1
         explain: "They're endpoints."
       - q: "Benefit of RSC for bundle size..."
@@ -429,7 +916,7 @@ sections:
 
   - slug: nextjs
     title: "Next.js: App Router, SSR, SSG, ISR & More"
-    summary: File-based routing, layouts and loading/error files, rendering strategies, caching, route handlers, middleware, and metadata.
+    summary: File-based routing, layouts and loading/error files, rendering strategies, caching, hydration, route handlers, proxy (formerly middleware), and metadata.
     minutes: 26
     content: |
       # Next.js: App Router, SSR, SSG, ISR & more ▲
@@ -439,7 +926,8 @@ sections:
       (`app/blog/[slug]/page.jsx` → `/blog/:slug`), with nested **layouts**, `loading.jsx` (Suspense) and
       `error.jsx` (error boundary) files. Pages can be rendered as **SSG** (at build time), **SSR** (per request)
       or **ISR** (static, re-generated in the background after N seconds). **Route handlers** (`route.js`) are
-      API endpoints and **middleware** runs before requests (auth redirects, locale detection).
+      API endpoints and **`proxy.js`** (`middleware.js` before Next.js 16) runs before requests (auth redirects,
+      locale detection).
       ```
 
       ```text
@@ -453,7 +941,7 @@ sections:
       │   └── page.jsx               # /dashboard
       ├── blog/[slug]/page.jsx       # /blog/:slug   (dynamic segment)
       └── api/health/route.js        # GET /api/health (route handler)
-      middleware.js                  # runs before matching requests
+      proxy.js                       # runs before matching requests (middleware.js before v16)
       ```
 
       ## Rendering strategies
@@ -464,6 +952,21 @@ sections:
       | **ISR** | at build, then regenerated every N s | `export const revalidate = 60` or `fetch(url, { next: { revalidate: 60 } })` | catalogues, news |
       | **SSR** | on every request | `cookies()`/`headers()` use, or `export const dynamic = 'force-dynamic'` | personalised pages, dashboards |
       | **CSR** | in the browser | `'use client'` + fetch in effects/React Query | highly interactive widgets |
+
+      This is the classic model, still the default. Next.js 16 adds an opt-in, **Cache Components**
+      (`cacheComponents: true`): pages are dynamic unless you mark a function, component or page with **`'use cache'`**,
+      and `cacheLife()` replaces `revalidate`.
+
+      ## Hydration
+
+      The server sends finished HTML, so the page is visible at once but doesn't react to clicks yet. Then the
+      JavaScript loads and React **hydrates** the page: it attaches event handlers and state to the existing DOM
+      (`hydrateRoot` instead of `createRoot`; Next.js does this for you).
+
+      The first client render must give the **same output** as the server. If not, you get a **hydration mismatch**
+      error, and React may have to render that part again in the browser. Usual causes: `Date.now()`, `Math.random()`,
+      `toLocaleString()` with another locale, or checking `window`/`localStorage` during render. Read those in an
+      effect or a click handler instead.
 
       ```jsx
       // app/blog/[slug]/page.jsx
@@ -494,13 +997,16 @@ sections:
         return Response.json({ status: 'ok', time: Date.now() });
       }
 
-      // middleware.js — protect /dashboard
+      // proxy.js — redirect visitors with no session cookie
       import { NextResponse } from 'next/server';
-      export function middleware(request) {
+      export function proxy(request) {
         if (!request.cookies.get('session')) return NextResponse.redirect(new URL('/login', request.url));
       }
       export const config = { matcher: ['/dashboard/:path*'] };
       ```
+
+      The proxy is only a quick first check: it sees that a cookie exists, not that it's valid. The page and every
+      Server Function must check the session again.
 
       ```tip
       Start every page as a **Server Component** and add `'use client'` only to the interactive leaves.
@@ -541,10 +1047,10 @@ sections:
         options: ["pages/api only", "route.js files (route handlers)", "middleware.js", "next.config.js"]
         answer: 1
         explain: "GET/POST exports."
-      - q: "Middleware runs..."
+      - q: "proxy.js (formerly middleware.js) runs..."
         options: ["After rendering", "Before matching requests (e.g. auth redirects)", "In the browser", "At build only"]
         answer: 1
-        explain: "Edge/runtime before routing."
+        explain: "On the server, before the route renders."
       - q: "generateStaticParams is used to..."
         options: ["Validate params", "Pre-render dynamic routes at build time", "Parse cookies", "Redirect"]
         answer: 1
@@ -646,6 +1152,21 @@ sections:
       | `useImperativeHandle` | — | exposing a minimal imperative API (focus, scroll, play) |
       | portals | — | modals, tooltips, toasts escaping `overflow: hidden` / z-index stacks |
 
+      ## Reading older code
+
+      | You see | Today |
+      |---|---|
+      | `class X extends Component` with `this.state` | a function with `useState` |
+      | `componentDidMount` / `componentWillUnmount` | `useEffect(…, [])` and its cleanup |
+      | `componentDidUpdate(prevProps)` | `useEffect` with dependencies |
+      | `PureComponent`, `shouldComponentUpdate` | `memo` |
+      | `X.propTypes`, `X.defaultProps` on functions | ignored since React 19: use TypeScript and default parameters |
+      | `cloneElement`, `Children.map` | context or a render prop |
+
+      Classes still work, and error boundaries still need one, so don't rewrite working code just for style.
+      **Fiber** is React's internal engine since version 16. It splits rendering into small units of work, which lets
+      React pause, resume or drop a render.
+
       ```warning
       Imperative handles are an **escape hatch** — prefer props and state. Expose only what's needed (`focus`),
       not the whole DOM node.
@@ -704,7 +1225,7 @@ sections:
 
   - slug: design-systems
     title: Design Systems & Component Libraries
-    summary: Design tokens, variants, headless primitives (Radix), copy-in components (shadcn/ui), full libraries (MUI), and building your own.
+    summary: Design tokens, variants, headless primitives (Radix, Base UI), copy-in components (shadcn/ui), full libraries (MUI), and building your own.
     minutes: 18
     content: |
       # Design systems & component libraries 🎨
@@ -712,8 +1233,9 @@ sections:
       ```definition
       A **design system** is a shared set of **tokens** (colours, spacing, radii, typography), **components**
       (Button, Dialog, Select) with consistent **variants**, and usage guidelines. Libraries help: **Radix UI**
-      provides accessible **headless primitives** (behaviour, no styles); **shadcn/ui** copies Radix-based,
-      Tailwind-styled components **into your repo** so you own the code; **MUI** (Material UI) is a complete,
+      provides accessible **headless primitives** (behaviour, no styles); **shadcn/ui** copies
+      Tailwind-styled components **into your repo** so you own the code. They're built on **Base UI** (the
+      default since July 2026) or Radix; **MUI** (Material UI) is a complete,
       themeable component library.
       ```
 
@@ -749,7 +1271,7 @@ sections:
 
       ```jsx
       // Radix primitive (headless, accessible): you style it
-      import * as Dialog from '@radix-ui/react-dialog';
+      import { Dialog } from 'radix-ui';
       <Dialog.Root><Dialog.Trigger>Open</Dialog.Trigger>
         <Dialog.Portal><Dialog.Overlay className="overlay" /><Dialog.Content className="dialog"><Dialog.Title>Edit</Dialog.Title>…</Dialog.Content></Dialog.Portal>
       </Dialog.Root>
@@ -766,7 +1288,7 @@ sections:
       | | Radix (headless) | shadcn/ui | MUI |
       |---|---|---|---|
       | styling | yours | Tailwind, in your repo | built-in theme |
-      | accessibility | ✅ built in | ✅ (Radix) | ✅ |
+      | accessibility | ✅ built in | ✅ (Base UI or Radix) | ✅ |
       | customisation | total | total (you own the code) | via theme/sx |
       | speed to start | slower | fast | fastest |
       | bundle | small | small | larger |
