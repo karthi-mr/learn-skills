@@ -735,7 +735,7 @@ export async function serve(socketPath, root) {
   };
   const options = {
     bundle: true, format: 'esm', platform: 'node', packages: 'external', write: true, splitting: true,
-    jsx: 'automatic', absWorkingDir: root, logLevel: 'silent', sourcemap: 'inline', target: 'node20',
+    jsx: 'automatic', absWorkingDir: root, logLevel: 'silent', sourcemap: 'inline', target: 'node26',
     loader: { '.js': 'jsx', '.mjs': 'js' },
   };
   peer.onRequest = async (s, file) => {

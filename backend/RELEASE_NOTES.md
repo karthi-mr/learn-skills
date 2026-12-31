@@ -8,6 +8,12 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.191 — 31 Dec 2026
+
+- **Node.js 26 for JavaScript, TypeScript and React:** learners' code now runs on the current long-term version, supported until April 2029. The old version, Node 20, stopped getting security fixes in April 2026.
+- **More examples you can run:** Temporal dates, `using`, set operations, iterator helpers and the newer promise helpers used to be for reading only. Now they have a Run button.
+- **Updates** to the code editor, SQL playground, formulas and icons.
+
 ## 1.0.190 — 31 Dec 2026
 
 - **Security update for a development tool:** `js-yaml`, which the code checker uses, moves to a version without a newly reported flaw. It was never part of the app itself.

@@ -1,6 +1,10 @@
 # The MongoDB course and playground run real MongoDB: every run starts a private server for a moment (grader/mongo_run.py)
 FROM mongo:8 AS mongo
 
+# Node.js runs the JavaScript, TypeScript and React courses. Debian's own package is Node 20, which no longer gets security
+# fixes, so the long-term version comes from the official image (same Debian release as python:3.13-slim).
+FROM node:26-slim AS node
+
 FROM python:3.13-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -19,8 +23,13 @@ WORKDIR /code
 ARG SECURITY_UPDATES=
 RUN echo "security updates: ${SECURITY_UPDATES:-cached}" && apt-get update \
  && apt-get upgrade -y \
- && apt-get install -y --no-install-recommends tini iptables git nodejs npm procps shellcheck bc jq file tree zip unzip less psmisc iproute2 gawk curl rsync openssh-client bsdextrautils bzip2 xz-utils zstd shfmt \
+ && apt-get install -y --no-install-recommends tini iptables git libatomic1 libstdc++6 procps shellcheck bc jq file tree zip unzip less psmisc iproute2 gawk curl rsync openssh-client bsdextrautils bzip2 xz-utils zstd shfmt \
  && rm -rf /var/lib/apt/lists/*
+
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+ && node -v && npm -v
 
 # requirements.lock: the exact versions (scripts/lock-backend.sh makes it from requirements.txt), so every build is the same
 COPY requirements.txt requirements.lock ./

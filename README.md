@@ -431,7 +431,7 @@ A scratchpad for trying code outside the lessons (`/playground`, tab in the top 
 | Tab | Runs where | Notes |
 |---|---|---|
 | **Python** | server sandbox (`POST /api/playground/python`) | Python 3.13 with the backend's libraries (numpy, pandas…), stdin box, 10 s limit |
-| **JavaScript** | server sandbox, Node.js (`POST /api/playground/javascript`) | ES modules, top-level `await`, `node:` built-ins, stdin, 10 s limit; optional `html` runs the code against that page with jsdom and returns `page` |
+| **JavaScript** | server sandbox, Node.js 26 (`POST /api/playground/javascript`) | ES modules, top-level `await`, `node:` built-ins, stdin, 10 s limit; optional `html` runs the code against that page with jsdom and returns `page` |
 | **TypeScript** | server sandbox (`POST /api/playground/typescript`) | `tsc --strict` type check + run with Node.js; type errors shown, code still runs; stdin |
 | **React** | compiled with esbuild in the server sandbox (`POST /api/playground/react`), rendered in an isolated iframe | editor and live preview side by side, auto-run as you type, JSX or TSX, console panel, open the preview in a new tab |
 | **Spreadsheet** | the learner's browser (the course's formula engine, `src/lib/formula.js`) | Excel / Google Sheets-style grid: formulas in cells, dynamic arrays that spill, formula bar with function suggestions, paste from Excel, undo, CSV import/export |

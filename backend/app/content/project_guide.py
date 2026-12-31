@@ -20,7 +20,7 @@ LOCAL = {
     ".py": "Run `python {file}` for anything it prints, or `python -i {file}` and call your functions by hand "
            "(e.g. `>>> my_function(...)`). Turn the examples in the brief into `assert` lines to test them quickly.",
     ".js": "Make a scratch file `try.mjs` next to it with `import {{ … }} from \"./{file}\";` and some `console.log(...)` "
-           "calls, then run `node try.mjs` (Node 20 or newer).",
+           "calls, then run `node try.mjs` (Node 22 or newer).",
     ".ts": "Run it with `npx tsx {file}` and type-check it with `npx tsc --strict --noEmit {file}`.",
     ".jsx": "Paste the component into the Playground's React tab to see it, or run it in a Vite app (`npm create vite@latest`).",
     ".tsx": "Paste the component into the Playground's React tab to see it, or run it in a Vite + TypeScript app.",

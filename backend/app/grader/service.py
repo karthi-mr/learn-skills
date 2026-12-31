@@ -19,6 +19,7 @@ tsc     – strict TypeScript type-check of the submission (`files:` optional li
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import logging
 import os
@@ -463,6 +464,23 @@ def _sandbox_env(home: Path) -> dict[str, str]:
         "OMP_NUM_THREADS": "2",
         "MKL_NUM_THREADS": "2",
     }
+
+
+@functools.lru_cache(maxsize=1)
+def _node_options() -> str:
+    """Node 25+ has a `localStorage` of its own that stays undefined without a file to store it in. It would hide jsdom's,
+    so projects and DOM lessons that use localStorage would fail. (Older versions don't know the switch.)"""
+    try:
+        major = subprocess.run(["node", "-p", "process.versions.node.split('.')[0]"], capture_output=True, text=True, timeout=20).stdout
+        return "--no-experimental-webstorage" if int(major) >= 25 else ""
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+
+
+def _node_env(home: Path) -> dict[str, str]:
+    """The sandbox's environment for running learner JavaScript."""
+    options = _node_options()
+    return {**_sandbox_env(home), **({"NODE_OPTIONS": options} if options else {})}
 
 
 def run_http_checks(root: Path, module: str, checks: list[dict], tmp: Path) -> dict[str, Any]:
@@ -1063,7 +1081,7 @@ def _vitest_in_process(root: Path, tmp: Path, criteria: list[dict]) -> dict[str,
     try:
         proc = _run(
             ["node", str(vitest), "run", "--config", str(tmp / "vitest.config.mjs")],
-            cwd=tmp, env={**_sandbox_env(tmp), "CI": "1", "NODE_ENV": "test"}, input=nonce + "\n", timeout=180,
+            cwd=tmp, env={**_node_env(tmp), "CI": "1", "NODE_ENV": "test"}, input=nonce + "\n", timeout=180,
         )
     except subprocess.TimeoutExpired:
         return {cid: (False, "The tests timed out — infinite loop or a promise that never resolves?") for cid in files.values()}
@@ -1102,7 +1120,7 @@ def _vitest_separate(root: Path, tmp: Path, criteria: list[dict], timeout: float
             tmp, private, tmp,
             ["node", "--enable-source-maps", str(tmp / ".sf_js_{token}.mjs"), "serve", str(socket_path), str(root)],
             ["node", str(kit_node / "vitest" / "vitest.mjs"), "run", "--config", "{kit}/vitest.config.mjs"],
-            timeout, {**_sandbox_env(tmp), "CI": "1", "NODE_ENV": "test"},
+            timeout, {**_node_env(tmp), "CI": "1", "NODE_ENV": "test"},
             {"js_rpc.mjs": rpc_source, "plugin.mjs": VITEST_PLUGIN, "vitest.config.mjs": config,
              "reporter.mjs": VITEST_REPORTER % {"out": "process.env.SF_OUT"}},
             {".sf_js_{token}.mjs": rpc_source},
@@ -1427,7 +1445,7 @@ def trace_javascript(code: str, stdin: str = "", files: list[dict[str, str]] | N
         (tmp / main).write_text(code, encoding="utf-8")
         extra = write_project_files(tmp, files)
         (tmp / ".tracer.mjs").write_text(TRACER_JS, encoding="utf-8")
-        env = _sandbox_env(tmp)
+        env = _node_env(tmp)
         source_map = ""
         if typescript:
             _link_react_kit(tmp)
@@ -1629,7 +1647,7 @@ def run_typescript(code: str, stdin: str = "", files: list[dict[str, str]] | Non
             return {"stdout": "", "stderr": err.strip()[-4000:] or "Syntax error", "exit_code": 1, "type_errors": errors,
                     "typecheck_ms": typecheck_ms, "duration_ms": round((_time.perf_counter() - started) * 1000)}
         try:
-            run = _run(["node", "out.mjs"], cwd=tmp, env=_sandbox_env(tmp), input=stdin, timeout=10)
+            run = _run(["node", "out.mjs"], cwd=tmp, env=_node_env(tmp), input=stdin, timeout=10)
             out, err, code_ = run.stdout, run.stderr, run.returncode
         except subprocess.TimeoutExpired as exc:
             out = (exc.stdout or b"").decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")
@@ -1682,7 +1700,7 @@ def run_javascript(code: str, stdin: str = "", html: str | None = None, files: l
             entry = "dom.mjs"
         started = _time.perf_counter()
         try:
-            proc = _run(["node", entry], cwd=tmp, env=_sandbox_env(tmp), input=stdin, timeout=10)
+            proc = _run(["node", entry], cwd=tmp, env=_node_env(tmp), input=stdin, timeout=10)
             out, err, code_ = proc.stdout, proc.stderr, proc.returncode
         except subprocess.TimeoutExpired as exc:
             out = (exc.stdout or b"").decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")
