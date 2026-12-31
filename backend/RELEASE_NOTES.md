@@ -8,6 +8,10 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.190 — 31 Dec 2026
+
+- **Security update for a development tool:** `js-yaml`, which the code checker uses, moves to a version without a newly reported flaw. It was never part of the app itself.
+
 ## 1.0.189 — 30 Dec 2026
 
 - **All 27 courses checked against their official sources**, lesson by lesson, and corrected: wrong explanations and quiz answers, examples that didn't behave as described, out-of-date versions and commands, and small missing topics.
