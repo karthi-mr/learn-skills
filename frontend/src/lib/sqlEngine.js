@@ -184,7 +184,8 @@ export async function checkScript(db, sql) {
         offset = start - 'EXPLAIN '.length
       } else if (SCHEMA.has(word)) {
         // CREATE TABLE … AS SELECT / CREATE MATERIALIZED VIEW: create it empty — the query is checked, not run
-        if (/^create\s+(?:(?:global\s+|local\s+)?(?:temp|temporary|unlogged)\s+)?(?:table|materialized\s+view)\b[\s\S]*?\bas\b/i.test(plain) && !/\bas\s+execute\b/i.test(plain)) {
+        // (a query must follow AS: GENERATED ALWAYS AS IDENTITY and AS (price * 2) STORED are ordinary columns)
+        if (/^create\s+(?:(?:global\s+|local\s+)?(?:temp|temporary|unlogged)\s+)?(?:table|materialized\s+view)\b[\s\S]*?\bas\s*[\s(]\s*(?:select|with|values|table)\b/i.test(plain)) {
           sent = `${text.replace(/;\s*$/, '').replace(/\bwith\s+(no\s+)?data\s*$/i, '')}\nWITH NO DATA`
         }
       } else break                                     // DO, CALL, COPY, PREPARE, GRANT…: stop here

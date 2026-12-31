@@ -108,6 +108,10 @@ test('engine: checking as you type finds errors without changing anything', asyn
   // later statements see the tables made before them; CREATE TABLE … AS is checked without copying rows
   assert.equal((await one('CREATE TABLE t (id int);\nINSERT INTO t VALUES (1);\nSELECT x FROM t;')).line, 3)
   assert.deepEqual(await checkScript(db, 'CREATE TABLE t2 AS SELECT * FROM customers;\nSELECT name FROM t2;'), [])
+  assert.deepEqual(await checkScript(db, 'CREATE TABLE t3 AS (SELECT id FROM customers);\nSELECT id FROM t3;'), [])
+  assert.deepEqual(await checkScript(db, 'CREATE MATERIALIZED VIEW v AS WITH c AS (SELECT 1 AS n) SELECT n FROM c;\nSELECT 1;'), [])
+  // AS inside a column definition isn't CREATE TABLE … AS
+  assert.deepEqual(await checkScript(db, 'CREATE TABLE t4 (id int GENERATED ALWAYS AS IDENTITY, a int, b int GENERATED ALWAYS AS (a * 2) STORED);\nSELECT b FROM t4;'), [])
   assert.deepEqual(await checkScript(db, 'DELETE FROM customers; DROP TABLE orders CASCADE;'), [])
   assert.deepEqual(await checkScript(db, 'DO $$ BEGIN END $$; SELECT nope FROM nowhere;'), [], 'stops at what it cannot check')
   const left = await db.query("SELECT (SELECT count(*) FROM customers) AS n, to_regclass('t') AS t, to_regclass('orders') AS o")

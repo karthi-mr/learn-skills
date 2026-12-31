@@ -1,17 +1,19 @@
 slug: advanced-queries
 title: "Subqueries, CTEs & Window Functions"
-subtitle: Scalar, IN, EXISTS and correlated subqueries, the NOT IN NULL trap, LATERAL, CTEs and recursive CTEs, window functions (ranking, running totals, LAG/LEAD, top-N per group), dates, intervals, time series and text functions
+subtitle: Scalar, IN, EXISTS and correlated subqueries, the NOT IN NULL trap, LATERAL, CTEs and recursive CTEs, window functions (ranking, running totals, LAG/LEAD, top-N per group), dates, intervals, time series and text functions, and classic patterns (Nth highest, duplicates, streaks, unpivot)
 icon: sigma
 color: "#7c5cff"
 description: >
   This is where SQL becomes an analytics superpower. Break hard questions into readable steps with CTEs, walk trees
   like an org chart with recursion, and use window functions to rank, compare with the previous row and compute
   running totals without losing detail — then master dates and text, the two data types every real report fights with.
+  The last lesson combines it all into the patterns that interviews ask for.
 outcomes:
   - Use scalar, IN, EXISTS and correlated subqueries — and avoid the NOT IN NULL trap
   - Structure complex queries with CTEs and walk hierarchies with WITH RECURSIVE
   - Rank, number, compare and accumulate with window functions (OVER, PARTITION BY, frames)
   - Work with timestamps, intervals, time zones, gap-free time series and text functions
+  - "Solve classic problems: Nth highest with ties, duplicates, streaks, percent change, unpivot and \"bought every item\""
 
 sections:
   - slug: subqueries
@@ -734,6 +736,388 @@ sections:
         options: ["Sunday", "Monday", "January", "Midnight"]
         answer: 0
         explain: "isodow gives Monday = 1 … Sunday = 7."
+
+  - slug: classic-patterns
+    title: "Classic SQL Patterns & Interview Questions"
+    summary: Nth highest value with ties, finding and deleting duplicates, streaks (gaps and islands), share of total and percent change, pivot and unpivot, customers who bought every book, and how to explain a query aloud.
+    minutes: 27
+    content: |
+      # Classic SQL patterns 🧩
+
+      ```example
+      **"Find the second-highest salary."** Ravi writes `ORDER BY salary DESC LIMIT 1 OFFSET 1` in ten seconds. Then the interviewer
+      asks: "And if two people share the top salary?" His query now returns the *highest* salary. The question was never about
+      syntax. It was about **ties**, and about asking before writing.
+      ```
+
+      Reports and interviews keep asking the same handful of questions in different clothes. You already know the building blocks:
+      GROUP BY, CTEs and window functions. This lesson combines them into six patterns worth knowing by heart.
+
+      ## 1. The Nth highest value
+
+      Sort all salaries from high to low. Raj and Zoe both earn 110,000, so they are the 7th **and** 8th rows. What is "the 8th
+      highest salary"?
+
+      ```sql-run
+      -- the 8th ROW: 110000 again
+      SELECT salary FROM employees ORDER BY salary DESC LIMIT 1 OFFSET 7;
+
+      -- the 8th different VALUE: 90000
+      SELECT DISTINCT salary FROM employees ORDER BY salary DESC LIMIT 1 OFFSET 7;
+
+      -- who earns the 7th different value? Everyone who does, not just one of them
+      SELECT name, salary
+      FROM (SELECT name, salary, dense_rank() OVER (ORDER BY salary DESC) AS place FROM employees) AS ranked
+      WHERE place = 7;
+      ```
+
+      Choose the function by what should happen with ties:
+
+      | The question means | Use |
+      |---|---|
+      | exactly N rows, ties broken by a rule you name | `row_number()` with a tie-breaker, such as `ORDER BY salary DESC, id` |
+      | the Nth different value, and everyone who has it | `dense_rank()` |
+      | places as in sports: two winners, then nobody is second | `rank()` |
+
+      "Per department" or "per category" only adds `PARTITION BY`:
+
+      ```sql-run
+      SELECT department, name, salary
+      FROM (
+        SELECT department, name, salary,
+               dense_rank() OVER (PARTITION BY department ORDER BY salary DESC) AS place
+        FROM employees
+      ) AS ranked
+      WHERE place = 2
+      ORDER BY department;
+      ```
+
+      Executive is missing: it has one person, so there is no second salary. Say so aloud, and ask whether the report should show
+      an empty line instead.
+
+      ```warning
+      `ORDER BY salary DESC` puts `NULL` **first**. One employee without a salary would take place 1. Filter them out with
+      `WHERE salary IS NOT NULL`, or write `ORDER BY salary DESC NULLS LAST`.
+      ```
+
+      ## 2. Find duplicates, then delete all but one
+
+      Finding them is one GROUP BY: group by what must be unique, and keep the groups with more than one row. To delete the extra
+      copies you need to tell them apart, so **number** the rows inside each group. Number 1 stays, the rest goes:
+
+      ```sql-run
+      CREATE TABLE subscribers (id int PRIMARY KEY, email text, joined_on date);
+      INSERT INTO subscribers VALUES
+        (1, 'meera@example.com', '2025-01-10'), (2, 'arjun@example.com', '2025-01-12'),
+        (3, 'Meera@example.com', '2025-02-01'), (4, 'meera@example.com', '2025-03-05');
+
+      -- find: which addresses are there more than once?
+      SELECT lower(email) AS email, count(*) AS times
+      FROM subscribers GROUP BY lower(email) HAVING count(*) > 1;
+
+      -- check first: which rows would go?
+      SELECT id, email, joined_on,
+             row_number() OVER (PARTITION BY lower(email) ORDER BY joined_on, id) AS copy_no
+      FROM subscribers ORDER BY id;
+
+      -- delete every copy except number 1, the oldest
+      DELETE FROM subscribers WHERE id IN (
+        SELECT id FROM (
+          SELECT id, row_number() OVER (PARTITION BY lower(email) ORDER BY joined_on, id) AS copy_no
+          FROM subscribers
+        ) AS numbered
+        WHERE copy_no > 1
+      );
+      SELECT * FROM subscribers ORDER BY id;
+      ```
+
+      `DELETE` gets a full lesson in the next module. The part that matters here is the `ORDER BY` inside `OVER`: it decides **which**
+      copy survives. `joined_on` keeps the oldest, `joined_on DESC` would keep the newest, and `id` breaks a tie.
+
+      ```warning
+      `PARTITION BY` puts all `NULL`s in **one** group. If three subscribers have no email, they look like three copies, and two
+      real people get deleted. Add `WHERE email IS NOT NULL` to the numbered query. And afterwards, add a unique rule (Module 4),
+      or the duplicates will be back next week.
+      ```
+
+      ## 3. Streaks: gaps and islands
+
+      "What is each learner's longest run of days in a row?" An unbroken run is called an **island**, the hole between two runs a
+      **gap**. The trick fits in one sentence: **a date minus its row number stays the same as long as no day is missing.**
+
+      | day | row number | day − row number |
+      |---|---|---|
+      | 2 June | 1 | 1 June |
+      | 3 June | 2 | 1 June |
+      | 4 June | 3 | 1 June |
+      | 7 June | 4 | **3 June** |
+      | 8 June | 5 | **3 June** |
+
+      Both columns go up by one each day, so the difference doesn't move. After a gap, the day jumps and the row number doesn't.
+      The difference itself means nothing; it is only a label for the island. Group by it:
+
+      ```sql-run
+      WITH visits (learner, day) AS (VALUES
+        ('Anil', date '2025-06-02'), ('Anil', '2025-06-03'), ('Anil', '2025-06-03'), ('Anil', '2025-06-04'),
+        ('Anil', '2025-06-07'), ('Anil', '2025-06-08'), ('Sana', '2025-06-05'), ('Sana', '2025-06-06')
+      ),
+      days AS (                                   -- one row per learner and day
+        SELECT DISTINCT learner, day FROM visits
+      ),
+      marked AS (
+        SELECT learner, day,
+               day - row_number() OVER (PARTITION BY learner ORDER BY day)::int AS island
+        FROM days
+      )
+      SELECT learner, min(day) AS from_day, max(day) AS to_day, count(*) AS days_in_a_row
+      FROM marked
+      GROUP BY learner, island
+      ORDER BY learner, from_day;
+      ```
+
+      - **Remove duplicates first.** Anil came twice on 3 June. Without `DISTINCT`, that day takes two row numbers and his streak
+        breaks in two.
+      - `::int` is needed because `row_number()` returns a `bigint`, and PostgreSQL only subtracts an `int` from a date.
+      - For **weeks**, take the start of each week and subtract seven days per row: `week - 7 * row_number() OVER (…)::int`.
+
+      ## 4. Share of total, and change since last month
+
+      Both need another row next to the current one: all rows for the share, the row before for the change.
+
+      ```sql-run
+      WITH monthly AS (
+        SELECT date_trunc('month', o.ordered_at)::date AS month, sum(oi.quantity * oi.unit_price) AS revenue
+        FROM orders o JOIN order_items oi ON oi.order_id = o.id
+        WHERE o.status <> 'cancelled'
+        GROUP BY 1
+      )
+      SELECT month, revenue,
+             round(100 * revenue / sum(revenue) OVER (), 1) AS percent_of_total,
+             lag(revenue) OVER (ORDER BY month)             AS month_before,
+             round(100 * (revenue - lag(revenue) OVER (ORDER BY month))
+                       / nullif(lag(revenue) OVER (ORDER BY month), 0), 1) AS percent_change
+      FROM monthly
+      ORDER BY month;
+      ```
+
+      January has no month before it, so its change is `NULL`. That's correct: "0% change" would be a lie. `nullif(…, 0)` turns a
+      month with zero revenue into `NULL` too, instead of stopping with "division by zero".
+
+      ```warning
+      `lag` takes the previous **row**, not the previous **month**. If March had no orders, April would be compared with February.
+      When months can be missing, build the full list with `generate_series` first, as in the last lesson.
+      ```
+
+      ## 5. Pivot and unpivot
+
+      A **pivot** turns rows into columns: one column per status, month or size. You did this in Module 2 with `FILTER`.
+      **Unpivot** goes the other way. Spreadsheets often arrive with one column per month, which is awkward to sum or chart:
+
+      ```sql-run
+      WITH sheet (shop, jan, feb, mar) AS (VALUES ('Pune', 120, 90, 150), ('Kochi', 80, NULL, 95))
+      SELECT s.shop, m.month, m.sales
+      FROM sheet AS s
+      CROSS JOIN LATERAL (VALUES (1, 'jan', s.jan), (2, 'feb', s.feb), (3, 'mar', s.mar)) AS m (month_no, month, sales)
+      ORDER BY s.shop, m.month_no;
+
+      -- and back again: a pivot
+      WITH sales (shop, month, amount) AS (VALUES ('Pune', 'jan', 120), ('Pune', 'feb', 90), ('Kochi', 'jan', 80))
+      SELECT shop,
+             sum(amount) FILTER (WHERE month = 'jan') AS jan,
+             sum(amount) FILTER (WHERE month = 'feb') AS feb
+      FROM sales GROUP BY shop ORDER BY shop;
+      ```
+
+      For each row of the sheet, `VALUES` builds a small table of three rows, and `LATERAL` lets it read that row's columns. Kochi's
+      empty February stays as a row with `NULL`; add `WHERE m.sales IS NOT NULL` if you don't want it.
+
+      ## 6. Who bought **every** book?
+
+      "Bought a book" is a join. "Bought *every* programming book" is harder: no single row can prove it. The textbook name is
+      **relational division**. The simple way is to count: how many **different** books did this customer buy, and is that all of them?
+
+      ```sql-run
+      -- count: as many different programming books as exist
+      SELECT c.name
+      FROM customers c
+      JOIN orders o       ON o.customer_id = c.id AND o.status <> 'cancelled'
+      JOIN order_items oi ON oi.order_id = o.id
+      JOIN products p     ON p.id = oi.product_id AND p.category_id = 8
+      GROUP BY c.id, c.name
+      HAVING count(DISTINCT p.id) = (SELECT count(*) FROM products WHERE category_id = 8)
+      ORDER BY c.name;
+
+      -- the same question turned around: there is NO book that this customer did NOT buy
+      SELECT c.name
+      FROM customers c
+      WHERE NOT EXISTS (
+        SELECT 1 FROM products p
+        WHERE p.category_id = 8 AND NOT EXISTS (
+          SELECT 1 FROM orders o JOIN order_items oi ON oi.order_id = o.id
+          WHERE o.customer_id = c.id AND oi.product_id = p.id AND o.status <> 'cancelled'
+        )
+      )
+      ORDER BY c.name;
+      ```
+
+      Both return Ben and Hiro. `DISTINCT` matters: someone who buys the same book twice has two rows but only one book.
+      The two versions differ in one case: if the category had **no** books, the first returns nobody and the second returns everybody.
+
+      ## Explaining your query aloud
+
+      In an interview, and in a code review, the talking counts as much as the SQL. Work through this list:
+
+      ```steps
+      ## 1. What is one row?
+      Say what one row of the input and one row of the result stand for: "one row per customer and week".
+      ## 2. Ask about ties and duplicates
+      "If two people share second place, do you want both?" "Can a customer order twice in one week?"
+      ## 3. Ask about missing values
+      Which columns can be NULL? What should a customer without orders show: 0, NULL or no row?
+      ## 4. Build it in steps
+      Write one CTE per step, give each a clear name, and say what it holds before you write the next one.
+      ## 5. Test it on small data
+      Try a tie, a NULL, a single row and an empty table. Then say which index would help if the table were large.
+      ```
+
+      ```sql-challenge
+      title: Second most expensive
+      task: |
+        For every category, return the **category_id**, **name** and **price** of the product with the **second-highest price**. If
+        several products share that price, return all of them. Leave out categories that have no second price.
+      hint: Put the starter in a subquery (or CTE) and keep place = 2 in the outer query.
+      ---
+      SELECT category_id, name, price,
+             dense_rank() OVER (PARTITION BY category_id ORDER BY price DESC) AS place
+      FROM products;
+      ---
+      SELECT category_id, name, price
+      FROM (SELECT category_id, name, price, dense_rank() OVER (PARTITION BY category_id ORDER BY price DESC) AS place FROM products) AS ranked
+      WHERE place = 2;
+      ```
+
+      ```sql-challenge
+      title: The longest run of weeks
+      task: |
+        In which period did ShopFlow have an order **every week** for the longest time? Ignore cancelled orders. Return one row:
+        the first week (**from_week**), the last week (**to_week**) and the number of **weeks**. The starter lists the weeks that
+        had an order.
+      hint: Label each week with week - 7 * row_number() OVER (ORDER BY week)::int, group by that label, then keep the largest group.
+      ---
+      WITH weeks AS (
+        SELECT DISTINCT date_trunc('week', ordered_at)::date AS week
+        FROM orders WHERE status <> 'cancelled'
+      )
+      SELECT week FROM weeks ORDER BY week;
+      ---
+      WITH weeks AS (
+        SELECT DISTINCT date_trunc('week', ordered_at)::date AS week
+        FROM orders WHERE status <> 'cancelled'
+      ),
+      marked AS (
+        SELECT week, week - 7 * row_number() OVER (ORDER BY week)::int AS island FROM weeks
+      )
+      SELECT min(week) AS from_week, max(week) AS to_week, count(*) AS weeks
+      FROM marked GROUP BY island ORDER BY weeks DESC LIMIT 1;
+      ```
+
+      ```sql-challenge
+      title: Clean up the mailing list
+      task: |
+        Delete the duplicate subscribers and keep the **oldest** row (`joined_on`) for each address. Capital letters don't count:
+        `Meera@…` and `meera@…` are the same address. Rows **without** an email are different people, so keep them all. End with
+        the remaining **id** and **email**, as in the starter.
+      hint: Number the rows with PARTITION BY lower(email) ORDER BY joined_on, only WHERE email IS NOT NULL, and delete the ids whose number is above 1.
+      ---
+      CREATE TABLE subscribers (id int PRIMARY KEY, email text, joined_on date);
+      INSERT INTO subscribers VALUES
+        (1, 'meera@example.com', '2025-03-05'), (2, 'arjun@example.com', '2025-01-12'), (3, 'Meera@example.com', '2025-01-10'),
+        (4, NULL, '2025-02-01'), (5, NULL, '2025-02-02'), (6, 'arjun@example.com', '2025-04-20');
+      -- your DELETE here
+
+      SELECT id, email FROM subscribers;
+      ---
+      CREATE TABLE subscribers (id int PRIMARY KEY, email text, joined_on date);
+      INSERT INTO subscribers VALUES
+        (1, 'meera@example.com', '2025-03-05'), (2, 'arjun@example.com', '2025-01-12'), (3, 'Meera@example.com', '2025-01-10'),
+        (4, NULL, '2025-02-01'), (5, NULL, '2025-02-02'), (6, 'arjun@example.com', '2025-04-20');
+      DELETE FROM subscribers WHERE id IN (
+        SELECT id FROM (
+          SELECT id, row_number() OVER (PARTITION BY lower(email) ORDER BY joined_on, id) AS copy_no
+          FROM subscribers WHERE email IS NOT NULL
+        ) AS numbered
+        WHERE copy_no > 1
+      );
+      SELECT id, email FROM subscribers;
+      ```
+
+      ```check
+      Q: Days 10, 11, 12 and 15 have row numbers 1, 2, 3 and 4. Which islands does "day − row number" give?
+      - One island: 9
+      * Two islands: 9 (three days) and 11 (one day)
+      - Three islands: 9, 10 and 11
+      - Four islands, one per day
+      > 10−1, 11−2 and 12−3 are all 9. Then 15−4 is 11, so a new island starts.
+      ```
+
+      ```flashcards
+      Nth highest, with ties :: dense_rank() in a subquery, then keep place = N
+      Find duplicates :: GROUP BY what must be unique, HAVING count(*) > 1
+      Delete all but one copy :: row_number() per group; delete the rows with a number above 1
+      Island :: An unbroken run of days, weeks or numbers
+      Streak trick :: day − row_number() stays the same until a day is missing
+      Percent of total :: 100 * x / sum(x) OVER ()
+      Unpivot :: CROSS JOIN LATERAL (VALUES …) turns columns into rows
+      Bought every book :: count(DISTINCT book) equals the number of books
+      ```
+
+      ```interview
+      **"Find users who were active three days in a row."** — "First I reduce the data to one row per user and day, because two visits
+      on one day would break the numbering. Then I subtract row_number() per user from the date: consecutive days get the same result.
+      I group by user and that value and keep the groups with count(*) >= 3. If users are in different time zones, I'd ask whose day
+      counts."
+      ```
+    quiz:
+      - q: "Salaries are 90, 90, 80 and 70. What does `SELECT salary … ORDER BY salary DESC LIMIT 1 OFFSET 1` return?"
+        options: ["80", "90", "70", "Two rows with 90"]
+        answer: 1
+        explain: "OFFSET counts rows, not different values, and the second row is 90 again."
+      - q: "You want **everyone** who earns the third-highest different salary. Which function fits?"
+        options: ["`row_number()`", "`rank()`", "`lag()`", "`dense_rank()`"]
+        answer: 3
+        explain: "dense_rank() counts different values without gaps, and people with the same salary share a place."
+      - q: "You delete duplicates with `row_number() OVER (PARTITION BY email ORDER BY joined_on DESC)` and remove every number above 1. Which copy stays?"
+        options: ["The newest one", "The oldest one", "The one with the lowest id", "None of them"]
+        answer: 0
+        explain: "With DESC the latest date gets number 1, and number 1 stays."
+      - q: "Five subscribers have no email (`NULL`). You number with `PARTITION BY email` and delete every row above 1, without a filter. What happens to the five?"
+        options: ["All five stay", "The query stops with an error", "Four of them are deleted", "All five are deleted"]
+        answer: 2
+        explain: "PARTITION BY puts all NULLs in one group, so they count as copies of each other."
+      - q: "Why does `day - row_number()` find streaks?"
+        options: ["It counts the days in each streak", "The result stays the same until a day is missing", "It is 0 for every day in a streak", "It returns NULL at each gap"]
+        answer: 1
+        explain: "Inside a run, both numbers go up by one per row, so their difference doesn't move."
+      - q: "A learner visited twice on 3 June. What should you do before you number the days?"
+        options: ["Sort by the time of the visit", "Delete the learner's first visit", "Use dense_rank() on the learner's name", "Keep one row per learner and day"]
+        answer: 3
+        explain: "Otherwise one day takes two row numbers and the streak breaks."
+      - q: "Which expression gives each row's percentage of the grand total?"
+        options: ["`100 * x / sum(x) OVER (ORDER BY x)`", "`100 * x / lag(x) OVER ()`", "`100 * x / sum(x) OVER ()`", "`100 * sum(x) / count(*)`"]
+        answer: 2
+        explain: "An empty OVER () sums all rows; with ORDER BY inside it, the sum would be a running total."
+      - q: "ShopFlow had no orders in March. What does `lag(revenue) OVER (ORDER BY month)` give for April?"
+        options: ["February's revenue", "0", "NULL", "March's revenue, estimated"]
+        answer: 0
+        explain: "lag looks at the previous row, and without a March row that is February."
+      - q: "A sheet has the columns `jan`, `feb` and `mar`. What does `CROSS JOIN LATERAL (VALUES …)` with these three do?"
+        options: ["Adds the three columns together", "Turns each sheet row into three rows", "Turns three rows into one", "Removes the empty months"]
+        answer: 1
+        explain: "That's an unpivot: one output row for each listed column."
+      - q: "To find customers who bought **every** book in a category, why `count(DISTINCT p.id)` and not `count(*)`?"
+        options: ["count(*) ignores repeated rows", "DISTINCT makes the join faster", "Someone may have bought the same book twice", "HAVING doesn't accept count(*)"]
+        answer: 2
+        explain: "Two purchases of one book are two rows, but still only one of the books."
 
 test:
   title: "Module 3 test: The Analytics Deep Dive"

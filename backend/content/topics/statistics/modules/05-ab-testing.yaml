@@ -6,12 +6,13 @@ color: "#ef4444"
 description: >
   An A/B test is the most reliable way to learn whether a change works, and one of the easiest to get wrong. This
   module covers the plan, the analysis of conversion rates, the traps that produce false winners, and how to turn
-  the numbers into a decision.
+  the numbers into a decision. It ends with the Bayesian way to read the same test.
 outcomes:
   - "Plan a test with one main measure and a sample size"
   - "Compare two conversion rates with an interval and a p-value"
   - "Recognise peeking, uneven splits and novelty effects"
   - "Turn a result into launch, stop or keep testing"
+  - "Say how likely it is that B is better, with a prior, a credible interval and the expected loss"
 
 sections:
   - slug: planning-a-test
@@ -526,6 +527,270 @@ sections:
         options: ["For the lower and upper end of the interval", "Only for the upper end", "Without the interval", "Only as a percentage"]
         answer: 0
         explain: "It shows how uncertain the gain is."
+
+  - slug: bayesian-ab-testing
+    title: "How Likely Is It That B Is Better?"
+    summary: "The Bayesian way to read an A/B test: a prior, a posterior, credible intervals and expected loss."
+    minutes: 30
+    content: |
+      # How Likely Is It That B Is Better?
+
+      You report "p = 0.02". Your manager asks: "So how likely is it that B is better?" It's a fair question, and the p-value
+      doesn't answer it. In particular, the answer **isn't** 98%. A p-value starts from "A and B are equal" and says how
+      surprising the data would be. The manager wants the opposite direction: from the data to the versions.
+
+      **Bayesian** statistics goes in that direction. Many test tools use it, so you should be able to read their numbers.
+
+      ## Prior, data, posterior
+
+      ```definition
+      The **prior** describes what you believe about a rate before the test, as a spread of plausible values. The **posterior** is the same
+      after the data has been taken into account: values that fit the data well gain weight, the others lose it.
+      ```
+
+      The rule for this update is Bayes' theorem, which Maths for AI & DSA explains. For a share such as a conversion rate, you
+      only need to add. The spread is described by a **beta distribution**, a curve between 0 and 1 with two numbers:
+
+      | | First number | Second number |
+      |---|---|---|
+      | prior | a | b |
+      | posterior | a + orders | b + visitors without an order |
+
+      Beta(1, 1) is flat: every rate from 0% to 100% is equally plausible beforehand. Watch it narrow:
+
+      ```python-run
+      from scipy.stats import beta
+
+      for orders, visitors in [(0, 0), (4, 50), (40, 500), (400, 5000)]:
+          posterior = beta(1 + orders, 1 + visitors - orders)
+          low, high = posterior.ppf([0.025, 0.975])
+          print(f"{orders:>3} orders from {visitors:>4}: 95% of the weight is between {low:.1%} and {high:.1%}")
+      ```
+
+      With no data, you know nothing. With 5,000 visitors, the rate of A is quite clear.
+
+      ## Compare A and B by drawing
+
+      Now the test from "Comparing Two Rates": 400 orders from 5,000 visitors for A, 465 from 5,000 for B. Draw 100,000
+      plausible rates for each version from its posterior, subtract, and count:
+
+      ```python-run
+      import numpy as np
+
+      rng = np.random.default_rng(0)
+      a = rng.beta(1 + 400, 1 + 5000 - 400, 100_000)
+      b = rng.beta(1 + 465, 1 + 5000 - 465, 100_000)
+      lift = (b - a) * 100                                         # in percentage points
+
+      low, high = np.percentile(lift, [2.5, 97.5])
+      print(f"B is better:              {(lift > 0).mean():.0%}")
+      print(f"better by over 0.5 points: {(lift > 0.5).mean():.0%}")
+      print(f"95% credible interval:    {low:.1f} to {high:.1f} points")
+      print(f"expected loss, launch B:  {np.maximum(-lift, 0).mean():.3f} points")
+      print(f"expected loss, keep A:    {np.maximum(lift, 0).mean():.3f} points")
+      ```
+
+      So here's an answer for the manager: "Given the data and our starting assumptions, B is better with a probability of about
+      99%." The second line is even more useful. If half a point is the smallest lift worth having, B delivers that with about
+      92%.
+
+      ## Credible or confidence interval?
+
+      Both run from about 0.2 to 2.4 points here. They don't say the same thing:
+
+      | | 95% **credible** interval | 95% **confidence** interval |
+      |---|---|---|
+      | You may say | "given our prior and the data, the lift is in here with 95% probability" | "a method that catches the true lift in about 95% of tests gave this interval" |
+      | The 95% belongs to | the lift in **this** test | the **method**, over many tests |
+      | Needs a prior | yes | no |
+
+      With a flat prior and many visitors, the numbers nearly agree. With little data or a strong prior, they don't.
+
+      The same goes for the p-value. Half of the two-sided p, about 0.01, is nearly 1 minus the 99% above. That's a coincidence
+      of flat priors and large samples, not a translation you can rely on. **1 − p isn't the probability that B is better.**
+
+      ## Expected loss: what if we're wrong?
+
+      A probability doesn't say how much a mistake would cost. "99% likely better" could come with a disaster in the last 1%.
+
+      ```definition
+      The **expected loss** of launching B is the average of what you'd give up: A − B in the draws where A is better, and 0 in the others.
+      ```
+
+      Launching B costs 0.002 points on average, and keeping A costs about 1.3 points. Many teams launch once the expected loss
+      is below a limit that they set **before** the test, for example 0.05 points.
+
+      ## What the prior does
+
+      Suppose earlier tests on this page always gave rates near 8%. The prior Beta(80, 920) says so, with about the weight of
+      1,000 visitors. Compare it with the flat one, for a tiny test and a large one:
+
+      ```python-run
+      import numpy as np
+
+      def prob_better(orders_a, n_a, orders_b, n_b, prior):
+          rng = np.random.default_rng(0)
+          a = rng.beta(prior[0] + orders_a, prior[1] + n_a - orders_a, 200_000)
+          b = rng.beta(prior[0] + orders_b, prior[1] + n_b - orders_b, 200_000)
+          return (b > a).mean()
+
+      for name, test in [("40 visitors each", (2, 40, 6, 40)), ("40,000 visitors each", (3200, 40_000, 3300, 40_000))]:
+          print(f"{name:<21} flat prior {prob_better(*test, (1, 1)):.0%}, informed prior {prob_better(*test, (80, 920)):.0%}")
+      ```
+
+      With 40 visitors, the prior decides. 2 against 6 orders look like 92% if you believe that rates of 5% and 60% are equally
+      plausible, and like 63% if you know the page. With 40,000 visitors, the data decides, and the prior hardly matters.
+
+      ```warning
+      **Choose the prior before you see the result, and report it.** Take it from earlier data, never from the test itself, and never because it
+      gives a nicer answer. If two reasonable priors lead to different decisions, you need more data.
+      ```
+
+      ## Peeking still needs care
+
+      You'll read that Bayesian tests let you look and stop whenever you like. Test it. A and B are **identical** here, and we
+      launch B as soon as it's "95% likely to be better":
+
+      ```python-run
+      import numpy as np
+      from scipy.stats import norm
+
+      rng = np.random.default_rng(0)
+      tests, days, daily = 2_000, 20, 500
+      n = daily * np.arange(1, days + 1)
+
+      def posterior(orders):                                       # mean and variance of Beta(1 + orders, 1 + n - orders)
+          mean = (1 + orders) / (2 + n)
+          return mean, mean * (1 - mean) / (3 + n)
+
+      mean_a, var_a = posterior(rng.binomial(daily, 0.1, (tests, days)).cumsum(axis=1))
+      mean_b, var_b = posterior(rng.binomial(daily, 0.1, (tests, days)).cumsum(axis=1))
+      better = norm.cdf((mean_b - mean_a) / np.sqrt(var_a + var_b))      # a normal curve is close enough for 500 visitors and more
+      print("look once, at the end:  ", f"{(better[:, -1] > 0.95).mean():.0%} launches of a useless B")
+      print("look daily, stop at 95%:", f"{(better > 0.95).any(axis=1).mean():.0%} launches of a useless B")
+      ```
+
+      Both sides have a point:
+
+      - The posterior doesn't depend on **why** you stopped. The same counts and the same prior give the same posterior. If the prior
+        matches how large real effects tend to be, "95% likely" stays right on average, even with daily looks.
+      - But a flat prior doesn't match. It treats huge differences between A and B as normal, while most real changes do little. And whatever the
+        prior, more looks mean more launches of versions that do nothing.
+
+      So keep the habits from this module: fix the number of visitors or full weeks and the rule beforehand. If you want to stop
+      early, simulate your rule first, as above, and see how often it goes wrong. A limit on the expected loss keeps the
+      **size** of mistakes small, not their number.
+
+      ```tip
+      No prior repairs a broken test. Check the split first, keep one main measure, and look at the guardrails, exactly as before.
+      ```
+
+      ## Which one should you use?
+
+      | | p-value and confidence interval | Bayesian |
+      |---|---|---|
+      | Answers | "how surprising is this data if A and B are equal?" | "how likely is it that B is better, given the data and the prior?" |
+      | You must defend | the plan: sample size, number of looks | the prior, **and** the plan if false launches matter |
+      | Strength | a known rate of false alarms | speaks directly to the decision |
+
+      Either is fine. Choosing the one with the nicer result afterwards isn't.
+
+      ## Your turn
+
+      ```predict-output
+      a, b = 1, 1                            # flat prior
+      orders, visitors = 3, 10
+      a, b = a + orders, b + visitors - orders
+      print(a, b)
+      print(f"{a / (a + b):.2f}")            # the mean of a beta distribution
+      --- output
+      4 8
+      0.33
+      --- explain
+      3 orders go to the first number and 7 visitors without an order to the second. The mean is 4 / 12, slightly nearer to 50% than the raw
+      30%, because the flat prior has its mean there.
+      ```
+
+      Write the function for your next test. It should return the probability that B is better, with a flat prior:
+
+      ```fill-blank
+      import numpy as np
+
+      def prob_better(orders_a, n_a, orders_b, n_b, seed):
+          rng = np.random.default_rng(seed)
+          a = rng.beta(1 + orders_a, 1 + ___, 100_000)
+          b = rng.beta(1 + ___, 1 + n_b - orders_b, 100_000)
+          return (___).mean()
+
+      print(f"{prob_better(80, 1000, 100, 1000, 0):.0%}")
+      --- answers
+      n_a - orders_a
+      orders_b
+      b > a | a < b
+      --- explain
+      It prints 94%. The first number counts orders, the second visitors without an order, and the mean of True and False is a share. The
+      two-sided p-value of the same test is 0.12. Neither number is wrong: they answer different questions.
+      ```
+
+      ```check
+      Q: A tool says "B is 96% likely to be better", after 2 days of a planned 14. What do you do?
+      - Launch: Bayesian results are safe at any time
+      - Launch, because the p-value must be 0.04
+      * Continue as planned, unless you agreed beforehand on an early stop and checked how often it goes wrong
+      - Change the prior until it says 99%
+      > Stopping at the first good-looking number raises the share of useless launches, whichever statistic you watch.
+      ```
+
+      ```flashcards
+      Prior :: What you believe about a rate before the data, as a spread of values
+      Posterior :: The same after the data: here Beta(a + orders, b + visitors without an order)
+      Beta(1, 1) :: A flat prior: every rate from 0 to 1 is equally plausible
+      P(B > A) :: Draw from both posteriors and count how often B is higher
+      95% credible interval :: Contains the value with 95% probability, given the prior and the data
+      Expected loss of B :: Average of A − B where A is better, and 0 elsewhere
+      1 − p :: NOT the probability that B is better
+      ```
+    quiz:
+      - q: "Which question does a p-value answer?"
+        options: ["How likely is it that B is better?", "How likely is it that A and B are equal?", "How surprising would this data be if A and B were equal?", "How much would a wrong launch cost?"]
+        answer: 2
+        explain: "It assumes equality and looks at the data, not the other way round."
+      - q: "What is a posterior?"
+        options: ["Your belief after the data has been taken into account", "Your belief before any of the test's data was seen", "The result of the second test", "The p-value of the last day"]
+        answer: 0
+        explain: "Prior plus data gives the posterior."
+      - q: "Prior Beta(1, 1), then 20 orders from 100 visitors. The posterior is…"
+        options: ["Beta(20, 100)", "Beta(21, 101)", "Beta(20, 80)", "Beta(21, 81)"]
+        answer: 3
+        explain: "Add the orders to the first number and the 80 visitors without an order to the second."
+      - q: "You have 100,000 draws from each posterior. How do you get the probability that B is better?"
+        options: ["Subtract the p-value from 1", "Count how often B is higher", "Divide the mean of B by the mean of A", "Take the largest draw of B"]
+        answer: 1
+        explain: "Each pair of draws is one plausible state of the world."
+      - q: "\"The lift is between 0.2 and 2.4 points with 95% probability, given our prior and the data.\" This describes…"
+        options: ["A confidence interval", "A p-value", "A credible interval", "An expected loss"]
+        answer: 2
+        explain: "For a confidence interval, the 95% belongs to the method, not to this one interval."
+      - q: "What does the expected loss of launching B measure?"
+        options: ["What you'd give up on average if A is really better", "The probability that A is better, measured in percentage points", "The cost of running the test", "The lower end of the interval"]
+        answer: 0
+        explain: "Draws in which B is better count as 0, so it combines how likely a mistake is with its cost."
+      - q: "When does the prior matter most?"
+        options: ["When there are very many visitors", "When A and B have the same number of visitors", "Never, if it's flat", "When there's little data"]
+        answer: 3
+        explain: "With 40,000 visitors per group, both priors gave almost the same answer."
+      - q: "Where should an informed prior come from?"
+        options: ["From the results of the same test", "From earlier data, chosen before the test", "From the value that makes B win", "From the p-value"]
+        answer: 1
+        explain: "Using the test's own data twice, or choosing afterwards, bends the result."
+      - q: "A and B are identical. You look daily and launch at \"95% likely better\", with flat priors. What happens?"
+        options: ["More launches of a useless B", "Nothing changes, because Bayesian results don't depend on looks", "B is never launched", "The credible interval becomes a confidence interval"]
+        answer: 0
+        explain: "In the simulation it rose from about 6% to about 20%."
+      - q: "A test gives p = 0.12 and a 94% probability that B is better. This is…"
+        options: ["A mistake in one of the two", "Proof that B is better", "Possible: they're different questions", "Impossible, because the two must add up to 100%"]
+        answer: 2
+        explain: "One assumes that the versions are equal; the other weighs all plausible rates."
 
 project:
   title: "Did the New Checkout Work?"

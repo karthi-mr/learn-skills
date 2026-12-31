@@ -6,15 +6,18 @@ color: "#a855f7"
 description: >
   One split gives one number, and that number depends partly on luck. Cross-validation gives a steadier score,
   grid and random search use it to choose settings, and learning curves say whether more data would help. The
-  module then takes on rare events such as fraud, checks whether a model's probabilities can be trusted, and ends
-  with how to tell a real improvement from noise.
+  module then takes on rare events such as fraud and checks whether a model's probabilities can be trusted. You put it
+  all to work on support vector machines, learn how to tell a real improvement from noise, and end with data ordered in
+  time: forecasts that are tested honestly and come with a range.
 outcomes:
   - "Score a model with cross-validation and report its spread"
   - "Search for good settings with GridSearchCV and RandomizedSearchCV"
   - "Read a learning curve to decide between more data and a better model"
   - "Handle rare classes with the right metric, weights and thresholds"
   - "Check whether probabilities come true, and repair them if they don't"
+  - "Tune a support vector machine and explain C, gamma and the kernel"
   - "Compare two models fairly"
+  - "Forecast from earlier values and check how often the truth falls inside your range"
 
 sections:
   - slug: cross-validation
@@ -783,6 +786,312 @@ sections:
         answer: 0
         explain: "It corrects the numbers. It doesn't help the model tell the classes apart."
 
+  - slug: support-vector-machines
+    title: "Support Vector Machines"
+    summary: "The widest street between two classes, and two settings worth tuning together."
+    minutes: 16
+    content: |
+      # Support Vector Machines
+
+      Many lines can separate two classes. Which one would you trust with a new row? A **support vector machine** (SVM) picks
+      the line that stays as far as possible from both sides.
+
+      It's a strong choice for small and medium tables, and it comes up often in interviews. It also needs everything you've
+      just practised: scaling, a pipeline, a grid search, and care with probabilities.
+
+      ## The widest street
+
+      Picture the border as the middle of a street. The street is made as wide as it can be before it touches a row:
+
+      ```
+         o    o     |     :     |      x
+       o     o      o     :     x    x     x
+          o    o    |     :     x   x
+                    o     :     |       x  x
+                  edge  middle edge
+      ```
+
+      A new row that lands a little off still falls on the right side. The rows that touch the street hold it in place. They're
+      called the **support vectors**.
+
+      ```python-run
+      from sklearn.datasets import make_blobs
+      from sklearn.svm import SVC
+
+      X, y = make_blobs(100, centers=[[0, 0], [5, 5]], cluster_std=1.0, random_state=0)
+      model = SVC(kernel="linear").fit(X, y)
+      print("support vectors:", len(model.support_), "of", len(X), "rows")
+
+      only_them = SVC(kernel="linear").fit(X[model.support_], y[model.support_])
+      print("same answers without the other rows:", (only_them.predict(X) == model.predict(X)).all())
+      ```
+
+      `SVC` stands for support vector **classifier**. Three rows decide everything here. The other 97 could be deleted and the
+      border would stay where it is. Logistic regression is different: every row pulls on its border a little.
+
+      ## C: the price of a violation
+
+      Real classes overlap, so some rows end up on the street, or even on the wrong side. `C` is the price the model pays for
+      each such row.
+
+      ```python-run
+      import numpy as np
+      from sklearn.datasets import make_blobs
+      from sklearn.svm import SVC
+
+      X, y = make_blobs(200, centers=[[0, 0], [3, 3]], cluster_std=1.2, random_state=0)
+      print("    C  street width  support vectors")
+      for C in (0.01, 0.1, 1):
+          model = SVC(kernel="linear", C=C).fit(X, y)
+          width = 2 / np.linalg.norm(model.coef_)              # the formula for the width of the street
+          print(f"{C:>5} {width:>13.1f} {len(model.support_):>16}")
+      ```
+
+      | | Small `C` | Large `C` |
+      |---|---|---|
+      | A violation is | cheap | expensive |
+      | The street is | wide, with many rows on it | narrow |
+      | The risk is | underfitting | overfitting: it bends to please single rows |
+
+      A row on the street also counts as a support vector. That's why there are more of them when the street is wide.
+
+      ```tip
+      Logistic regression now uses `alpha`, where a larger value means **more** restraint. In `SVC` the setting is still called
+      `C`, and a larger value means **less** restraint. The two run in opposite directions.
+      ```
+
+      ## Kernels: borders that bend
+
+      Suppose a machine works well only near its normal temperature. No single cut separates "good" from "bad":
+
+      ```
+      degrees from normal   −3    −2    −1     0     1     2     3
+      result                bad   bad   good  good  good  bad   bad
+      ```
+
+      Add a second column, the square: 9, 4, 1, 0, 1, 4, 9. Now one cut does it: "is the square below 2.5?". With more
+      columns, a straight border can do what a curve did before.
+
+      ```definition
+      A **kernel** is a function that says how similar two rows are. An SVM needs only these similarities, so it can work as if
+      many extra columns existed, without ever building them. This shortcut is called the **kernel trick**.
+      ```
+
+      The default kernel is `"rbf"`. Two identical rows have a similarity of 1, and it falls towards 0 with distance. `gamma`
+      says how fast:
+
+      ```predict-output
+      import math
+
+      gamma = 1
+      for distance in (0, 1, 2):
+          print(round(math.exp(-gamma * distance ** 2), 2))
+      --- output
+      1.0
+      0.37
+      0.02
+      --- explain
+      At distance 0 the rows are equal. At distance 2, a row has almost no influence left. With a smaller gamma it would reach
+      further.
+      ```
+
+      Here are the two interlocking curves you met in the lesson on trees:
+
+      ```python-run
+      from sklearn.datasets import make_moons
+      from sklearn.model_selection import cross_val_score
+      from sklearn.pipeline import make_pipeline
+      from sklearn.preprocessing import StandardScaler
+      from sklearn.svm import SVC
+
+      X, y = make_moons(400, noise=0.2, random_state=0)
+      for kernel in ("linear", "rbf"):
+          model = make_pipeline(StandardScaler(), SVC(kernel=kernel))
+          print(f"{kernel:<6} {cross_val_score(model, X, y, cv=5).mean():.2f}")
+      ```
+
+      The straight border can't follow the curves. The RBF kernel can.
+
+      ## gamma: how far one row reaches
+
+      ```python-run
+      from sklearn.datasets import make_moons
+      from sklearn.model_selection import train_test_split
+      from sklearn.pipeline import make_pipeline
+      from sklearn.preprocessing import StandardScaler
+      from sklearn.svm import SVC
+
+      X, y = make_moons(400, noise=0.2, random_state=0)
+      X_train, X_val, y_train, y_val = train_test_split(X, y, random_state=0)
+      print("gamma  training  validation")
+      for gamma in (0.01, 1, 1000):
+          model = make_pipeline(StandardScaler(), SVC(gamma=gamma)).fit(X_train, y_train)
+          print(f"{gamma:>5} {model.score(X_train, y_train):>9.2f} {model.score(X_val, y_val):>11.2f}")
+      ```
+
+      - **Too small:** every row reaches everywhere, and the border is nearly straight. That's underfitting.
+      - **Too large:** each row is an island. The model remembers the training rows and is lost anywhere else.
+
+      The default, `gamma="scale"`, works it out from the number of columns and their spread. It's a sensible start.
+
+      ## Scale first, always
+
+      The street's width and the kernel are both distances. A column with large numbers would decide them alone:
+
+      ```python-run
+      from sklearn.datasets import load_wine
+      from sklearn.model_selection import cross_val_score
+      from sklearn.pipeline import make_pipeline
+      from sklearn.preprocessing import StandardScaler
+      from sklearn.svm import SVC
+
+      X, y = load_wine(return_X_y=True)
+      print("raw columns:", round(cross_val_score(SVC(), X, y, cv=5).mean(), 2))
+      print("scaled:     ", round(cross_val_score(make_pipeline(StandardScaler(), SVC()), X, y, cv=5).mean(), 2))
+      ```
+
+      One of the 13 columns runs into the thousands, and it drowns the rest. The wines come in three kinds, by the way. `SVC`
+      handles that by itself: it trains one model for each pair of classes and lets them vote.
+
+      ## Two limits
+
+      **Many rows.** Training time grows at least with the square of the number of rows: ten times the rows takes a hundred times
+      as long, or more. The documentation calls `SVC` impractical beyond tens of thousands of rows. `LinearSVC` copes with far
+      more, but draws only straight borders. For large tables, gradient boosting is usually the better plan.
+
+      **No probabilities.** An SVM gives a score, `decision_function`: its sign is the side of the street, and its size says how
+      far from the middle. That's enough for a ranking. If you need a probability, wrap the model in the tool from the last lesson:
+
+      ```python-run
+      from sklearn.calibration import CalibratedClassifierCV
+      from sklearn.datasets import make_moons
+      from sklearn.pipeline import make_pipeline
+      from sklearn.preprocessing import StandardScaler
+      from sklearn.svm import SVC
+
+      X, y = make_moons(400, noise=0.2, random_state=0)
+      svm = make_pipeline(StandardScaler(), SVC())
+      new = [[0.0, 1.0], [0.5, 0.25], [1.0, -0.5]]               # one curve, in between, the other curve
+      print("scores:       ", svm.fit(X, y).decision_function(new).round(1))
+      calibrated = CalibratedClassifierCV(svm, ensemble=False).fit(X, y)
+      print("probabilities:", calibrated.predict_proba(new)[:, 1].round(1))
+      ```
+
+      ```warning
+      Older tutorials write `SVC(probability=True)`. That's deprecated since scikit-learn 1.9 and is due to be removed in 1.11.
+      ```
+
+      ## Common mistakes
+
+      | Mistake | Do this instead |
+      |---|---|
+      | no scaling, or scaling before the split | put `StandardScaler` and `SVC` in one pipeline |
+      | tuning `C` first and `gamma` afterwards | search both together: the best `C` changes with `gamma` |
+      | a list such as 1, 2, 3, 4 | steps of ten: 0.1, 1, 10, 100 |
+
+      ## Your turn
+
+      These are 300 small pictures of handwritten digits. Each has 64 columns, one for each dot. Tune an SVM and compare it with a
+      forest on the same folds. First work out how many models the search trains.
+
+      ```python-run
+      from sklearn.datasets import load_digits
+      from sklearn.ensemble import RandomForestClassifier
+      from sklearn.model_selection import GridSearchCV, StratifiedKFold, cross_val_score
+      from sklearn.pipeline import make_pipeline
+      from sklearn.preprocessing import StandardScaler
+      from sklearn.svm import SVC
+
+      X, y = load_digits(return_X_y=True)
+      X, y = X[:300], y[:300]
+      folds = StratifiedKFold(5, shuffle=True, random_state=0)
+      grid = {"svc__C": [0.1, 1, 10], "svc__gamma": [0.0001, 0.001, 0.01, 0.1]}
+      search = GridSearchCV(make_pipeline(StandardScaler(), SVC()), grid, cv=folds).fit(X, y)
+      forest = cross_val_score(RandomForestClassifier(100, random_state=0), X, y, cv=folds)
+      print("best gamma:", search.best_params_["svc__gamma"])
+      print(f"SVM {search.best_score_:.2f}   forest {forest.mean():.2f}")
+      ```
+
+      ```check
+      Q: How many models did the search train, before the last fit on all the rows?
+      - 12
+      - 35
+      * 60
+      - 300
+      > 3 values of `C` × 4 of `gamma` × 5 folds.
+      ```
+
+      The SVM is ahead by about 2 points here. But a fold has only 60 rows, so that's about one picture per fold, and the search
+      had 12 tries. Is that a real advantage? The next lesson shows how to judge it.
+
+      Now fill in the search for another dataset:
+
+      ```fill-blank
+      model = make_pipeline(___(), SVC())
+      grid = {"svc__C": [0.1, 1, 10], "___": [0.01, 0.1, 1]}
+      search = ___(model, grid, cv=5).fit(X_train, y_train)
+      print("test score:", search.___(X_test, y_test))
+      --- answers
+      StandardScaler
+      svc__gamma
+      GridSearchCV
+      score
+      --- explain
+      The scaler goes first, inside the pipeline. The step is called `svc`, and two underscores join it to its setting.
+      ```
+
+      ```flashcards
+      SVM :: Picks the border with the widest street between the classes
+      Support vectors :: The rows on or inside the street; only they fix the border
+      Small `C` :: Cheap violations, a wide street, more restraint
+      Large `C` :: Expensive violations, a narrow street, a risk of overfitting
+      Kernel :: How similar two rows are; it lets the border bend
+      Large `gamma` :: Each row reaches only its closest neighbours: overfitting
+      Before every SVM :: Scale the columns, in the pipeline
+      Many thousands of rows :: `LinearSVC`, or gradient boosting
+      ```
+    quiz:
+      - q: "Several lines separate two classes perfectly. Which one does an SVM choose?"
+        options: ["The one through the average of all rows", "The one with the widest street to both classes", "The first one it finds", "The steepest one"]
+        answer: 1
+        explain: "A wide street leaves room for new rows that land a little off."
+      - q: "You delete a row far from the street, one that isn't a support vector. What happens to the border?"
+        options: ["Nothing", "It moves towards the deleted row", "It moves away from the deleted row", "It becomes a curve"]
+        answer: 0
+        explain: "Only the support vectors hold the border in place."
+      - q: "What does a very small C lead to?"
+        options: ["A narrow street that bends to please single rows", "A street without any support vectors", "An error, because violations aren't allowed", "A wide street with many rows on it"]
+        answer: 3
+        explain: "Violations are cheap, so the model accepts them."
+      - q: "An SVM scores 1.00 in training and 0.57 in validation. Which setting is a likely cause?"
+        options: ["A gamma that's far too small", "A C that's far too small", "A gamma that's far too large", "A linear kernel"]
+        answer: 2
+        explain: "Each row is an island then, and the model only remembers."
+      - q: "What does the kernel trick avoid?"
+        options: ["Building the extra columns", "Scaling the data", "Choosing C", "Labelling the rows"]
+        answer: 0
+        explain: "The model needs only similarities between rows, not the columns themselves."
+      - q: "Why does an SVM need scaled columns?"
+        options: ["It accepts only values between 0 and 1", "It can't read whole numbers", "Its street and kernel are measured as distances", "Scaling creates the support vectors"]
+        answer: 2
+        explain: "Without scaling, the column with the largest numbers decides them."
+      - q: "The classes form two interlocking curves. Which choice fits best?"
+        options: ["LinearSVC", "SVC with the RBF kernel", "SVC with a linear kernel", "SVC with a linear kernel and a larger C"]
+        answer: 1
+        explain: "The other three draw a straight border."
+      - q: "You have 2 million rows. Why is SVC a poor choice?"
+        options: ["It can't handle two classes", "It gives no score", "It needs more columns than rows", "Its training time grows at least with the square of the rows"]
+        answer: 3
+        explain: "It becomes impractical beyond tens of thousands of rows."
+      - q: "In scikit-learn 1.10, how should you get probabilities from an SVC?"
+        options: ["Wrap it in CalibratedClassifierCV", "Set probability=True", "Read support_vectors_", "Divide decision_function by 100"]
+        answer: 0
+        explain: "probability=True is deprecated. The scores of an SVM aren't probabilities."
+      - q: "How should you tune C and gamma?"
+        options: ["C first, then gamma with that C", "Together, in steps such as 0.1, 1, 10", "Together, in steps such as 1, 2, 3", "Only gamma, since C hardly matters"]
+        answer: 1
+        explain: "The best C changes with gamma, and both matter over a wide range."
+
   - slug: comparing-models
     title: "Comparing Models Fairly"
     summary: "Is the new model better, or just luckier?"
@@ -911,6 +1220,345 @@ sections:
         options: ["Slightly too good, because the test set influenced a decision", "More honest than before", "Not allowed by scikit-learn", "Always lower"]
         answer: 0
         explain: "The test set has become part of the tuning."
+
+  - slug: forecasting-ranges
+    title: "Predicting the Future: Lag Features and Ranges"
+    summary: "Turn a list of dates into a table, beat \"same as last week\", and give an honest range."
+    minutes: 19
+    content: |
+      # Predicting the Future: Lag Features and Ranges
+
+      Meera runs a kitchen that delivers lunch boxes. She orders vegetables a week ahead, so she needs to know how many boxes
+      she'll sell next Saturday. Too few vegetables and customers go hungry. Too many and she throws them away.
+
+      Predicting later values from earlier ones is called **forecasting**. You already have the models for it. What's new is how
+      you build the table, how you test, and how you say "about 150, give or take".
+
+      ## Start with a rule anyone could use
+
+      Before any model, find out how good a simple guess is. Here are two years of orders and three such guesses:
+
+      ```python-run
+      import numpy as np
+      import pandas as pd
+
+      rng = np.random.default_rng(4)
+      days = pd.date_range("2024-01-01", periods=730)
+      usual = np.array([100, 96, 98, 104, 125, 160, 150])[days.day_of_week]          # Monday to Sunday
+      season = 1 + 0.12 * np.sin(2 * np.pi * np.arange(730) / 365)
+      orders = pd.Series(rng.normal(usual * season, 0.09 * usual).round(), index=days)
+      guesses = {
+          "same as yesterday": orders.shift(1),
+          "same day last week": orders.shift(7),
+          "average of 28 days": orders.shift(1).rolling(28).mean(),
+      }
+      for name, guess in guesses.items():
+          print(f"{name:<19} average miss {(orders - guess).abs().iloc[35:].mean():.0f} boxes")
+      ```
+
+      Weekends are busy, so "same day last week" wins easily. This is the **baseline**: a model that can't beat it isn't worth
+      running. For her order a week ahead, Meera couldn't use "yesterday" anyway.
+
+      ## Lag features: the past as columns
+
+      A model needs a table. A **lag feature** is an earlier value placed in today's row. `shift(1)` moves the column down by one
+      row, so each day sees the day before. `rolling(3)` takes the last 3 rows, **including the current one**:
+
+      ```python-run
+      import pandas as pd
+
+      days = pd.date_range("2026-01-05", periods=6)
+      table = pd.DataFrame({"orders": [10, 20, 30, 40, 50, 90]}, index=days.strftime("%a"))
+      table["yesterday"] = table["orders"].shift(1)
+      table["wrong_avg"] = table["orders"].rolling(3).mean()                 # contains today's answer
+      table["right_avg"] = table["orders"].shift(1).rolling(3).mean()        # ends yesterday
+      print(table)
+      ```
+
+      Look at Saturday. The wrong average is 60 because it already contains the 90 you want to predict. The right one is 40, from
+      Wednesday to Friday. **Shift first, then roll.** The first rows are blank because they have no past; leave them out.
+
+      ## What will you know on that day?
+
+      Ask this of every column. If Meera orders 7 days ahead, then on the day she decides, the newest number she has is 7 days
+      older than the day she's predicting.
+
+      | Column | Forecast for tomorrow | Forecast 7 days ahead |
+      |---|---|---|
+      | orders 1 day before | yes | **no** |
+      | orders 7 and 14 days before | yes | yes |
+      | average of the 28 days up to 7 days before | yes | yes |
+      | weekday, month, public holiday | yes | yes: calendars are known in advance |
+      | that day's real rainfall | no | no: only a weather forecast from the day you decide |
+
+      If every column is at least 7 days old, one model can fill in the whole coming week.
+
+      ```tip
+      Festivals such as Diwali or Eid move from year to year, so the month alone can't find them. Add a column that says whether
+      the day is a festival, or how many days are left until one.
+      ```
+
+      ## Test it as time runs
+
+      A shuffled split would let the model learn from March to predict February. `TimeSeriesSplit` always trains on the past and
+      tests on the days that follow. One detail remains: when Meera decides about a Saturday, the 6 days just before it haven't
+      happened yet. `gap=6` leaves them out of the training.
+
+      ```
+      training days ............ | 6 days left out | 28 test days
+      ```
+
+      This assumes that she decides in the evening, when the day's own orders are in. If they aren't, use `shift(8)` and `gap=7`.
+
+      ```python-run
+      import numpy as np
+      import pandas as pd
+      from sklearn.ensemble import HistGradientBoostingRegressor
+      from sklearn.metrics import mean_absolute_error
+      from sklearn.model_selection import TimeSeriesSplit
+
+      rng = np.random.default_rng(4)
+      days = pd.date_range("2024-01-01", periods=730)
+      usual = np.array([100, 96, 98, 104, 125, 160, 150])[days.day_of_week]          # Monday to Sunday
+      season = 1 + 0.12 * np.sin(2 * np.pi * np.arange(730) / 365)
+      orders = pd.Series(rng.normal(usual * season, 0.09 * usual).round(), index=days)
+      X = pd.DataFrame({"last_week": orders.shift(7), "two_weeks": orders.shift(14),
+                        "month_avg": orders.shift(7).rolling(28).mean(), "weekday": days.day_of_week}).iloc[35:]
+      y = orders.iloc[35:]
+      model = HistGradientBoostingRegressor(max_iter=60, max_leaf_nodes=8, random_state=0)
+      rule_miss, model_miss = [], []
+      for train, test in TimeSeriesSplit(5, test_size=28, gap=6).split(X):
+          model.fit(X.iloc[train], y.iloc[train])
+          rule_miss.append(mean_absolute_error(y.iloc[test], X["last_week"].iloc[test]))
+          model_miss.append(mean_absolute_error(y.iloc[test], model.predict(X.iloc[test])))
+      print("same day last week:", round(np.mean(rule_miss), 1))
+      print("model:             ", round(np.mean(model_miss), 1))
+      ```
+
+      The model misses by about 10 boxes, the rule by between 12 and 13. Why? One Saturday is partly luck. The model combines two
+      earlier weeks, the level of the whole month and the weekday, and part of the luck cancels out.
+
+      ## A range instead of one number
+
+      "150 boxes" sounds certain, and it isn't. Meera can plan better with "between 130 and 170, four times out of five".
+
+      In module 2 you could say "the prediction plus or minus the RMSE". That gives every day the same width. But a busy Saturday
+      varies by more boxes than a quiet Tuesday. **Quantile regression** can learn that.
+
+      ```definition
+      The 0.9 **quantile** is the value that 90% of cases stay below. A model for the 0.1 quantile and one for the 0.9 quantile
+      give the two ends of an 80% **prediction interval**: 10% should fall below it and 10% above.
+      ```
+
+      How does a model learn a quantile? The loss changes. For the 0.9 quantile, guessing too low costs 9 times as much as
+      guessing too high, so the model moves up until only about 1 case in 10 lies above it.
+
+      The share of real values inside the range is its **coverage**. Always check it on days the model hasn't seen:
+
+      ```python-run
+      import numpy as np
+      import pandas as pd
+      from sklearn.ensemble import HistGradientBoostingRegressor
+
+      rng = np.random.default_rng(4)
+      days = pd.date_range("2024-01-01", periods=730)
+      usual = np.array([100, 96, 98, 104, 125, 160, 150])[days.day_of_week]          # Monday to Sunday
+      season = 1 + 0.12 * np.sin(2 * np.pi * np.arange(730) / 365)
+      orders = pd.Series(rng.normal(usual * season, 0.09 * usual).round(), index=days)
+      X = pd.DataFrame({"last_week": orders.shift(7), "two_weeks": orders.shift(14),
+                        "month_avg": orders.shift(7).rolling(28).mean(), "weekday": days.day_of_week}).iloc[35:]
+      y = orders.iloc[35:]
+      old, new = slice(0, -126), slice(-120, None)                    # the last 120 days are the test, after a gap of 6
+      ends = [HistGradientBoostingRegressor(loss="quantile", quantile=q, max_iter=60, max_leaf_nodes=8, random_state=0)
+              .fit(X.iloc[old], y.iloc[old]) for q in (0.1, 0.9)]
+      for name, part in [("training days", old), ("new days", new)]:
+          low, high = [end.predict(X.iloc[part]) for end in ends]
+          print(f"{name:<14} {((y.iloc[part] >= low) & (y.iloc[part] <= high)).mean():.0%} inside")
+
+      width, weekend = high - low, X["weekday"].iloc[new] >= 5
+      print(f"average width: weekdays {width[~weekend].mean():.0f}, weekends {width[weekend].mean():.0f} boxes")
+      ```
+
+      The range is wider at weekends, as it should be. But look at the coverage: 80% was promised, the training days deliver it,
+      and the new days don't. This is overfitting again, this time in the width of the range. It happens often.
+
+      ## Repair the range
+
+      The idea is the same as for probabilities: measure the error on fresh rows, then correct it.
+
+      ```steps
+      ## Train the two models on the oldest part
+      ## On a recent part, measure how far each real value lies outside the range (below zero if it's inside)
+      ## Take the 0.8 quantile of these distances: widening both ends by it would have covered 80%
+      ## Widen every future range by that amount, and test on the newest part
+      ```
+
+      ```python-run
+      import numpy as np
+      import pandas as pd
+      from sklearn.ensemble import HistGradientBoostingRegressor
+
+      rng = np.random.default_rng(4)
+      days = pd.date_range("2024-01-01", periods=730)
+      usual = np.array([100, 96, 98, 104, 125, 160, 150])[days.day_of_week]          # Monday to Sunday
+      season = 1 + 0.12 * np.sin(2 * np.pi * np.arange(730) / 365)
+      orders = pd.Series(rng.normal(usual * season, 0.09 * usual).round(), index=days)
+      X = pd.DataFrame({"last_week": orders.shift(7), "two_weeks": orders.shift(14),
+                        "month_avg": orders.shift(7).rolling(28).mean(), "weekday": days.day_of_week}).iloc[35:]
+      y = orders.iloc[35:]
+      past, recent, new = slice(0, -252), slice(-246, -126), slice(-120, None)
+      ends = [HistGradientBoostingRegressor(loss="quantile", quantile=q, max_iter=60, max_leaf_nodes=8, random_state=0)
+              .fit(X.iloc[past], y.iloc[past]) for q in (0.1, 0.9)]
+
+      low, high = [end.predict(X.iloc[recent]) for end in ends]
+      outside = np.maximum(low - y.iloc[recent], y.iloc[recent] - high)
+      extra = np.quantile(outside, 0.8)
+      print(f"widen both ends by {extra:.0f} boxes")
+
+      low, high = [end.predict(X.iloc[new]) for end in ends]
+      for name, w in [("before", 0), ("after", extra)]:
+          print(f"{name:<7} {((y.iloc[new] >= low - w) & (y.iloc[new] <= high + w)).mean():.0%} inside")
+      ```
+
+      This method is known as **conformal prediction**. It isn't magic: with other random data, the repaired range
+      covered between 72% and 86% in our trials. It also assumes that the near future resembles the recent past. So keep
+      measuring the coverage once the model is in use.
+
+      ## Trees can't follow a trend
+
+      Remember that a leaf predicts an average of training rows. A tree model can't go past the values it has seen. For a business
+      that keeps growing, that's a problem:
+
+      ```python-run
+      import numpy as np
+      from sklearn.ensemble import HistGradientBoostingRegressor
+
+      day = np.arange(400)
+      sales = 100 + 0.5 * day                                         # half a box more every day
+      train, later = day[7:300], np.array([320, 399])
+      print("truth:            ", sales[later].round().tolist())
+
+      direct = HistGradientBoostingRegressor(random_state=0).fit(train[:, None], sales[train])
+      print("predict the level:", direct.predict(later[:, None]).round().tolist())
+
+      change = HistGradientBoostingRegressor(random_state=0).fit(train[:, None], sales[train] - sales[train - 7])
+      print("predict the change:", (sales[later - 7] + change.predict(later[:, None])).round().tolist())
+      ```
+
+      The first model stays flat where the training ended. The second learns the **change since last week**, which doesn't grow, and
+      adds it to last week's value. A linear model with the day number as a column is another way out.
+
+      ## Common mistakes
+
+      - **No baseline.** "We miss by 10 boxes" means nothing until you know that a simple rule misses by 12 or 13.
+      - **A rolling average that includes today**, or any column that arrives too late.
+      - **Missing days.** `shift(7)` counts rows, not days. Give every day a row, also the days with 0 orders.
+      - **A shuffled split**, which tests the past with knowledge of the future.
+      - **A range nobody checked.** "80%" is a promise by the model, not a measurement.
+
+      ## Your turn
+
+      A colleague sends Meera two sets of columns and says: "Set B is far better, use it." She still orders 7 days ahead. Run it,
+      and decide before you read on.
+
+      ```python-run
+      import numpy as np
+      import pandas as pd
+      from sklearn.ensemble import HistGradientBoostingRegressor
+      from sklearn.model_selection import TimeSeriesSplit, cross_val_score
+
+      rng = np.random.default_rng(4)
+      days = pd.date_range("2024-01-01", periods=730)
+      usual = np.array([100, 96, 98, 104, 125, 160, 150])[days.day_of_week]          # Monday to Sunday
+      season = 1 + 0.12 * np.sin(2 * np.pi * np.arange(730) / 365)
+      orders = pd.Series(rng.normal(usual * season, 0.09 * usual).round(), index=days)
+      X = pd.DataFrame({"last_week": orders.shift(7), "two_weeks": orders.shift(14),
+                        "month_avg": orders.shift(7).rolling(28).mean(), "weekday": days.day_of_week}).iloc[35:]
+      y = orders.iloc[35:]
+      sets = {"A": X, "B": X.assign(yesterday=orders.shift(1), week_avg=orders.rolling(7).mean())}
+      model = HistGradientBoostingRegressor(max_iter=60, max_leaf_nodes=8, random_state=0)
+      for name, columns in sets.items():
+          scores = cross_val_score(model, columns, y, cv=TimeSeriesSplit(5, test_size=28, gap=6),
+                                   scoring="neg_mean_absolute_error")
+          print(name, "average miss", round(-scores.mean(), 1))
+      ```
+
+      ```check
+      Q: Which set should Meera use?
+      - B, because its average miss is the lowest
+      - B, but without `gap=6`
+      * A, because both extra columns in B use numbers she won't have
+      - Neither, because lag features always leak
+      > `yesterday` is known only 1 day ahead, and `week_avg` even contains the day itself. The good score is a leak.
+      ```
+
+      Now write a weekly average she **can** use, and the test that goes with it:
+
+      ```fill-blank
+      X["week_avg"] = orders.___(7).___(7).mean()
+      folds = ___(5, test_size=28, gap=___)
+      top = HistGradientBoostingRegressor(loss="___", quantile=0.9)
+      --- answers
+      shift
+      rolling
+      TimeSeriesSplit
+      6
+      quantile
+      --- explain
+      Shift by 7 first, so that the 7-day window ends a week before the day you predict. The gap leaves out the 6 days in between.
+      The last line is the upper end of an 80% range.
+      ```
+
+      ```flashcards
+      Baseline for weekly data :: Same day last week
+      Lag feature :: An earlier value placed in today's row, made with `shift`
+      Shift first, then roll :: Otherwise the average contains the answer
+      The question for every column :: Will I know this on the day I decide?
+      Prediction interval :: A low and a high end, for example the 0.1 and 0.9 quantiles
+      Coverage :: The share of real values inside the range, measured on new data
+      Trend and trees :: Predict the change, because trees can't pass the values they've seen
+      ```
+    quiz:
+      - q: "Which is the best first baseline for a shop that's always busiest at weekends?"
+        options: ["The average of the whole year", "Same as yesterday", "The highest day so far", "Same day last week"]
+        answer: 3
+        explain: "It carries the weekly pattern without any model."
+      - q: "What does orders.shift(1) put in Friday's row of a daily table?"
+        options: ["Thursday's orders", "Saturday's orders", "Friday's orders plus 1", "The average up to Friday"]
+        answer: 0
+        explain: "Every value moves down one row, so each day sees the day before."
+      - q: "What's wrong with orders.rolling(7).mean() as a feature for the same day's orders?"
+        options: ["It covers too few days", "It can't be computed for weekends", "It contains the value you want to predict", "It needs scaled data"]
+        answer: 2
+        explain: "The window includes the current row. Shift first, then roll."
+      - q: "Orders are 10, 20, 30 and 40 on Monday to Thursday. What is shift(1).rolling(2).mean() on Thursday?"
+        options: ["35", "25", "30", "15"]
+        answer: 1
+        explain: "Ending yesterday, the last two values are 20 and 30."
+      - q: "You forecast 7 days ahead. Which column can you use?"
+        options: ["Whether the day is a public holiday", "The orders of the day before", "The real rainfall on that day", "The average of the 3 days before"]
+        answer: 0
+        explain: "The calendar is known in advance. The others aren't known yet when you decide."
+      - q: "Why does the example use TimeSeriesSplit with gap=6?"
+        options: ["To get six folds", "To skip weekends", "To make the training faster", "To leave out days that haven't happened yet when the forecast is made"]
+        answer: 3
+        explain: "At 7 days ahead, the 6 days before the target day are still in the future."
+      - q: "Which two quantiles are the ends of an 80% prediction interval?"
+        options: ["0.2 and 0.8", "0.1 and 0.9", "0 and 0.8", "0.4 and 0.6"]
+        answer: 1
+        explain: "10% should fall below and 10% above, which leaves 80% inside."
+      - q: "An 80% range covers 80% of the training days and 70% of the new days. What do you conclude?"
+        options: ["The range is fine, because training counts most", "The range is too wide", "The range is too narrow for new data", "The model needs a shuffled split"]
+        answer: 2
+        explain: "Coverage counts on unseen days. You can widen the range with a recent part of the data."
+      - q: "What does quantile regression offer over \"prediction ± RMSE\"?"
+        options: ["Certainty about the result", "A width that can differ from day to day", "A range that never needs checking", "Training without a target"]
+        answer: 1
+        explain: "A busy Saturday can get a wider range than a quiet Tuesday."
+      - q: "Sales grow steadily and a tree model's forecasts stay flat. What helps?"
+        options: ["Predict the change since last week and add it to last week's value", "Use more trees", "Shuffle the rows", "Let every leaf hold a single row"]
+        answer: 0
+        explain: "The change stays within values seen in training, but the level doesn't."
 
 project:
   title: "Fraud Detection"

@@ -43,7 +43,7 @@ cd ../frontend && npm install && npm run dev    # http://localhost:5173
 
 ## 📚 The courses
 
-27 courses, 1,168 lessons, each with a 10-question quiz. A module ends with a graded project or, where marked, a module test.
+27 courses, 1,182 lessons, each with a 10-question quiz. A module ends with a graded project or, where marked, a module test.
 Every course has a final exam and a certificate.
 
 | Area | Course | Modules | Lessons | Each module ends with |
@@ -56,16 +56,16 @@ Every course has a final exam and a certificate.
 | | FastAPI | 11 | 56 | project |
 | | Flask | 11 | 49 | project |
 | | Django | 8 | 48 | project |
-| **Databases & queues** | SQL & PostgreSQL | 6 | 25 | module test |
-| | MongoDB | 10 | 53 | project |
-| | Redis | 8 | 32 | project |
+| **Databases & queues** | SQL & PostgreSQL | 6 | 27 | module test |
+| | MongoDB | 10 | 54 | project |
+| | Redis | 8 | 33 | project |
 | | Celery & Background Jobs | 8 | 33 | project |
-| **Data & AI** | Excel & Google Sheets | 6 | 25 | module test |
+| **Data & AI** | Excel & Google Sheets | 6 | 29 | module test |
 | | NumPy & pandas | 6 | 26 | notebook project |
 | | Matplotlib & Seaborn | 6 | 24 | notebook project |
-| | Statistics for Data Analysis | 8 | 32 | project |
-| | Maths for AI/ML & DSA | 8 | 43 | module test |
-| | Machine Learning | 10 | 46 | project |
+| | Statistics for Data Analysis | 8 | 34 | project |
+| | Maths for AI/ML & DSA | 8 | 44 | module test |
+| | Machine Learning | 10 | 49 | project |
 | | AI & LLM Engineering | 6 | 25 | module test |
 | **Cloud & DevOps** | Linux & Shell Scripting | 10 | 58 | project |
 | | Git, Version Control & CI/CD | 12 | 60 | project |
@@ -1323,23 +1323,24 @@ How they work:
 
 ## 📊 The Excel & Google Sheets course
 
-A short course: 6 modules · 25 sections · 250 quiz questions · **6 module tests** (90 scenario questions) — no projects.
+A short course: 6 modules · 29 sections · 290 quiz questions · **6 module tests** (90 scenario questions) — no projects.
 
 | # | Module | Sections | Module test (15 questions on a dataset) |
 |---|---|---|---|
-| 1 | Spreadsheet Foundations | the grid & ranges, data types & formats (dates are numbers), formulas & precedence, relative/absolute/mixed references | The Grocery Order Sheet |
-| 2 | Essential Functions | SUM/AVERAGE/COUNT/ROUND, IF/AND/OR/IFS/IFERROR, text (TRIM, PROPER, LEFT/MID/FIND, TEXTJOIN, TEXT), dates (EOMONTH, NETWORKDAYS, DATEDIF) | March Sales Team Sheet |
+| 1 | Spreadsheet Foundations | the grid & ranges, everyday skills (fill, paste special, freeze, print), data types & formats (dates are numbers), formulas & precedence, relative/absolute/mixed references | The Grocery Order Sheet |
+| 2 | Essential Functions | SUM/AVERAGE/COUNT/ROUND, ranking & basic statistics, IF/AND/OR/IFS/IFERROR, text (TRIM, PROPER, LEFT/MID/FIND, TEXTJOIN, TEXT), dates (EOMONTH, NETWORKDAYS, DATEDIF) | March Sales Team Sheet |
 | 3 | Lookups & Conditional Totals | SUMIFS/COUNTIFS/AVERAGEIFS, VLOOKUP and its traps, XLOOKUP & INDEX/MATCH (tiers, two-way), dropdowns & validation | Stationery Orders |
 | 4 | Clean, Organise & Analyse | tables, sort/filter & SUBTOTAL, cleaning messy data, PivotTables, conditional formatting | Electronics Sales Log |
-| 5 | Modern Formulas & Automation | FILTER/SORT/UNIQUE/SEQUENCE, LET & LAMBDA, Sheets QUERY/IMPORTRANGE/ARRAYFORMULA, macros/Apps Script/Power Query/AI | Class Scores Dashboard |
+| 5 | Modern Formulas & Automation | FILTER/SORT/UNIQUE/SEQUENCE, LET & LAMBDA, newer functions (GROUPBY, TAKE, VSTACK), Sheets QUERY/IMPORTRANGE/ARRAYFORMULA, macros/Apps Script/AI, Power Query step by step | Class Scores Dashboard |
 | 6 | Charts, Models, Collaboration & Best Practices | choosing charts & dashboards, PMT/NPV/Goal Seek/data tables, sharing & protection, modelling habits & famous errors (London Whale, Reinhart–Rogoff, UK COVID .xls), interview prep | Growth Report & Loan Model |
 
 Lessons use ` ```excel ` code blocks (Excel-formula highlighting; aliases `formula`, `sheets`). Every formula
 works in Excel 365 and Google Sheets, with differences called out.
 
-**Spreadsheet challenges** (` ```sheet-challenge ` blocks): ten exercises where you write one formula — tax with an
+**Spreadsheet challenges** (` ```sheet-challenge ` blocks): 13 exercises where you write one formula — tax with an
 absolute reference, pass/fail with IF, build an email address, end-of-month due dates, a two-condition SUMIFS, a
-lookup that never breaks, cleaning messy names, a sorted FILTER that spills, a word count, and an EMI with PMT.
+lookup that never breaks, cleaning messy names, a sorted FILTER that spills, a word count, an EMI with PMT,
+  a weighted grade, a rank with ties, and the top three of two months.
 - Your formula and the reference solution both run on the data shown **and on hidden variations** (`--- variants`:
   cells changed, such as another SKU, a different rate, an empty cell). Typing the answer in, or a formula that only
   works for the visible numbers, fails. Any correct approach passes.
@@ -1381,16 +1382,16 @@ NotPetya at Maersk, Heartbleed, DigiNotar, MOVEit, British Airways, Capital One,
 
 ## 🐘 The SQL & PostgreSQL course
 
-A course with a real database in the browser: 6 modules · 25 sections · 250 quiz questions · **6 module tests**
-(90 scenario questions) · **114 runnable SQL blocks** · **39 graded query challenges** — no projects.
+A course with a real database in the browser: 6 modules · 27 sections · 270 quiz questions · **6 module tests**
+(90 scenario questions) · **131 runnable SQL blocks** · **44 graded query challenges** — no projects.
 
 | # | Module | Sections | Module test (15 questions on a scenario) |
 |---|---|---|---|
 | 1 | SQL Foundations | relational model & ShopFlow, WHERE/AND/OR/LIKE/NULL, ORDER BY/LIMIT/DISTINCT ON & evaluation order, types/casting/COALESCE/CASE | The Monday Morning Questions |
 | 2 | Aggregation & Joins | aggregates/GROUP BY/HAVING, INNER JOIN & the fan-out trap, LEFT/FULL/CROSS/self joins & anti-joins, UNION/INTERSECT/EXCEPT & FILTER pivots | The Quarterly Business Review |
-| 3 | Subqueries, CTEs & Window Functions | EXISTS & the NOT IN NULL trap, LATERAL, CTEs & recursive org charts, ranking/running totals/LAG, dates/time zones/gap-free series/text | The Analytics Deep Dive |
+| 3 | Subqueries, CTEs & Window Functions | EXISTS & the NOT IN NULL trap, LATERAL, CTEs & recursive org charts, ranking/running totals/LAG, dates/time zones/gap-free series/text, classic patterns (Nth highest, duplicates, streaks, unpivot) | The Analytics Deep Dive |
 | 4 | Designing Tables & Changing Data | DDL & constraints, normalization & relationships, INSERT/UPDATE/DELETE/RETURNING/upserts, transactions, isolation & row locks, importing data (COPY, staging tables, MERGE) | The Checkout Incident Review |
-| 5 | Indexes & Query Performance | heap pages & scans, B-tree/composite/partial/expression/covering/GIN, reading EXPLAIN ANALYZE, SARGable filters/keyset pagination/N+1 | The Slow Dashboard (a real plan) |
+| 5 | Indexes & Query Performance | heap pages & scans, B-tree/composite/partial/expression/covering/GIN, reading EXPLAIN ANALYZE, SARGable filters/keyset pagination/N+1, partitioning | The Slow Dashboard (a real plan) |
 | 6 | PostgreSQL Power Features & Production | JSONB/arrays/full-text search, views/materialized views/functions/triggers, roles/RLS/SQL injection, MVCC/VACUUM/backups/replicas/pooling/migrations | Production Readiness Review |
 
 **How the database runs.** Lessons use [PGlite](https://pglite.dev) — real PostgreSQL 19 compiled to WebAssembly —
@@ -1456,7 +1457,7 @@ ideas apply to any provider or open model. Prices change, so cost comparisons ar
 
 ## ➗ The Maths for AI/ML & DSA course
 
-8 modules · 43 sections · 430 quiz questions · **8 module tests** (160 scenario questions) — no projects; three
+8 modules · 44 sections · 440 quiz questions · **8 module tests** (160 scenario questions) — no projects; four
 lessons have runnable Python examples. Each module test draws 10 of its 20 scenario questions plus one question from **every** lesson in the
 module, so every attempt covers the whole module (and retakes get a fresh mix).
 
@@ -1466,7 +1467,7 @@ module, so every attempt covers the whole module (and retakes get a fresh mix).
 | 2 | Logic, Sets, Proofs, Counting & Graphs | Boolean algebra & bit tricks, sets/relations/functions, induction & loop invariants, permutations/combinations/pigeonhole/Catalan, graph theory (trees, DAGs, bipartite, Euler) | Building TravelMate |
 | 3 | The Maths of Algorithm Analysis | formal O/Ω/Θ, arithmetic/geometric/harmonic series, recurrences & the Master theorem, amortised & expected cost and the sorting lower bound, number theory (sieve, GCD, fast power, modular inverse, RSA) | Speeding Up PhotoVault |
 | 4 | Linear Algebra: Vectors, Matrices, PCA & SVD | vectors & embeddings, dot product/norms/cosine similarity, matrix multiplication as neural layers, transformations/determinants/inverses/least squares, eigenvectors, PageRank, PCA, SVD & LoRA, solving systems, span & rank, finding eigenvalues | The StreamBox Recommender |
-| 5 | Calculus & Optimisation | derivatives & activation slopes, gradients, the chain rule & backpropagation by hand, gradient descent/momentum/Adam, convexity, saddle points & integrals | Training QuickBite's ETA Model |
+| 5 | Calculus & Optimisation | derivatives & activation slopes, gradients, the chain rule & backpropagation by hand, gradient descent/momentum/Adam, convexity, saddle points & integrals, matrix gradients, Taylor & Newton's method | Training QuickBite's ETA Model |
 | 6 | Probability | rules & the birthday paradox, conditional probability & Bayes, expectation/variance & linearity, distributions (binomial, Poisson, normal…), LLN, CLT & Monte Carlo, joint distributions & covariance matrices | Fraud Detection at PayLite |
 | 7 | Statistics, Information Theory & ML Metrics | describing data & percentiles, A/B testing (p-values, power, peeking), maximum likelihood → MSE & cross-entropy, entropy/KL/perplexity/softmax, precision/recall/ROC-AUC & bias–variance | FitTrack's Onboarding Test & Churn Model |
 | 8 | The Maths Inside ML Models | linear regression end to end, logistic regression & log-odds, a neural network by hand (XOR), attention softmax(QKᵀ/√d)V worked by hand, k-NN, k-means & vector search | Building HelpDesk AI |
@@ -1684,7 +1685,7 @@ Reference solutions live in `backend/reference_solutions/interview-prep/`. It's 
 
 ## 🤖 The Machine Learning course
 
-10 modules · 46 sections · 460 quiz questions · 10 graded projects · 110 runnable examples (scikit-learn 1.10)
+10 modules · 49 sections · 490 quiz questions · 10 graded projects · 132 runnable examples (scikit-learn 1.10)
 
 | # | Module | Sections cover | Project |
 |---|---|---|---|
@@ -1693,8 +1694,8 @@ Reference solutions live in `backend/reference_solutions/interview-prep/`. It's 
 | 3 | Classification | logistic regression, k-NN, confusion matrix, precision & recall, thresholds, several classes & ROC/PR curves | Loan Defaults (notebook) |
 | 4 | Preparing Data | missing values, encoding, scaling, pipelines, leakage | Messy Sign-ups (notebook) |
 | 5 | Trees & Ensembles | decision trees, random forests, boosting, feature importance | Customer Churn (notebook) |
-| 6 | Testing & Tuning Models | cross-validation, grid & random search, learning curves, imbalanced data, comparing models, trusting probabilities | Fraud Detection (notebook) |
-| 7 | Finding Groups | k-means, choosing k, DBSCAN, PCA | Customer Groups (notebook) |
+| 6 | Testing & Tuning Models | cross-validation, grid & random search, learning curves, imbalanced data, trusting probabilities, support vector machines, comparing models, forecasting with ranges | Fraud Detection (notebook) |
+| 7 | Finding Groups | k-means, choosing k, DBSCAN, PCA, odd rows, hierarchical clustering, Gaussian mixtures & t-SNE | Customer Groups (notebook) |
 | 8 | Working with Text | bag of words, TF-IDF, Naive Bayes, reading mistakes | Support Tickets (notebook) |
 | 9 | From Notebook to Production | saving models, checking inputs, explaining predictions, drift | Prediction Package (files) |
 | 10 | Capstone | framing, planning, choosing a model, reporting | Delivery Times (files) |
@@ -1706,7 +1707,7 @@ those of the notebooks are in the course files.
 
 ## 📐 The Statistics for Data Analysis course
 
-8 modules · 32 sections · 320 quiz questions · 8 graded projects · 73 runnable examples (SciPy 1.18)
+8 modules · 34 sections · 340 quiz questions · 8 graded projects · 83 runnable examples (SciPy 1.18)
 
 | # | Module | Sections cover | Project |
 |---|---|---|---|
@@ -1714,9 +1715,9 @@ those of the notebooks are in the course files.
 | 2 | Chance and Distributions | probability from data, normal, binomial/Poisson/log-normal, simulation | Call Centre Planning (notebook) |
 | 3 | From Sample to Population | bias & weighting, standard error, confidence intervals, bootstrap | Customer Survey (notebook) |
 | 4 | Testing Ideas | p-values, t-tests, power & sample size, multiple testing | Did the Training Work? (notebook) |
-| 5 | A/B Testing | planning, comparing rates, peeking & broken splits, deciding | Did the New Checkout Work? (notebook) |
+| 5 | A/B Testing | planning, comparing rates, peeking & broken splits, deciding, the Bayesian way | Did the New Checkout Work? (notebook) |
 | 6 | Comparing Groups and Categories | ANOVA & pairs, chi-square, rank tests, effect sizes | Three Shops Compared (notebook) |
-| 7 | Relationships and Causes | correlation, regression, confounding & Simpson's paradox, causation | What Really Drives Sales? (notebook) |
+| 7 | Relationships and Causes | correlation, regression, reading a regression table, confounding & Simpson's paradox, causation | What Really Drives Sales? (notebook) |
 | 8 | Capstone | question & plan, honest cleaning, choosing a method, reporting | The Discount Trial (files) |
 
 It's part of the **Data analyst** path, between Matplotlib & Seaborn and SQL. The datasets are made up and live in
@@ -1745,7 +1746,7 @@ client. Reference solutions are in `backend/reference_solutions/django/`.
 
 ## 🍃 The MongoDB course
 
-10 modules · 53 sections · 530 quiz questions · 10 graded projects · 112 runnable examples (MongoDB 8, PyMongo 4)
+10 modules · 54 sections · 540 quiz questions · 10 graded projects · 118 runnable examples (MongoDB 8, PyMongo 4)
 
 | # | Module | Sections cover | Project |
 |---|---|---|---|
@@ -1754,7 +1755,7 @@ client. Reference solutions are in `backend/reference_solutions/django/`.
 | 3 | Changing Data | update operators, lists, single elements, upserts & find-and-update, bulk writes & deleting | Shopping Basket |
 | 4 | Data Modelling | embed or reference, one-to-many, many-to-many, patterns, trees & mixed types, validation & versions | Course Platform |
 | 5 | Aggregation Basics | `$group`, calculated fields, `$unwind`, `$lookup`, dates & buckets | Sales Report |
-| 6 | Advanced Aggregation | `$facet`, window functions, `$graphLookup`, `$merge` & views, fast pipelines | Streaming Dashboard |
+| 6 | Advanced Aggregation | `$facet`, window functions, `$graphLookup`, `$merge` & views, `$unionWith`, `$topN`, medians & dates, fast pipelines | Streaming Dashboard |
 | 7 | Indexes & Speed | how indexes work, ESR, multikey, unique/partial/TTL, `explain()`, covered queries & the profiler, inside the server (cache, journal, checkpoints) | Slow Shop Rescue |
 | 8 | Text, Places & Time | text search, Atlas Search & vectors, GeoJSON, time series & GridFS | City Guide |
 | 9 | Reliability & Scale | replica sets, write/read concerns, transactions, change streams, sharding | Money Transfer |
@@ -1792,7 +1793,7 @@ the same helpers. Reference solutions are in `backend/reference_solutions/celery
 
 ## 🟥 The Redis course
 
-`backend/content/topics/redis/` teaches Redis from first commands to production: 8 modules, 32 sections, each with a
+`backend/content/topics/redis/` teaches Redis from first commands to production: 8 modules, 33 sections, each with a
 lesson, flashcards and a 10-question quiz, and a graded project at the end of every module. Everything runs on
 **fakeredis**, so learners need no Redis server; every project ships a `conn.py` whose `get_client()` the hidden tests
 share, and its docstring shows how to switch to a real server.
@@ -1800,7 +1801,7 @@ share, and its docstring shows how to switch to a real server.
 | # | Module | Project |
 |---|---|---|
 | 1 | Fundamentals — keys, strings, counters, expiry | Short-Links Store (`links.py`) |
-| 2 | Data Structures — lists, hashes, sets, sorted sets | Multi-Board Game Leaderboard (`leaderboard.py`) |
+| 2 | Data Structures — lists, hashes, sets, sorted sets, bitmaps, HyperLogLog, locations | Multi-Board Game Leaderboard (`leaderboard.py`) |
 | 3 | Caching — cache-aside, invalidation, stampedes, eviction | Product Catalogue Cache (`cache.py` + given `db.py`) |
 | 4 | Atomicity — pipelines, MULTI/EXEC, WATCH, Lua | Concert Ticket Booking (`booking.py`, 30-thread no-oversell test) |
 | 5 | Rate Limits & Locks | API Guard (`guard.py`: fixed window, sliding log, token bucket, locks) |

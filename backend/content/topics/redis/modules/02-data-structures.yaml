@@ -6,12 +6,14 @@ color: "#f97316"
 description: >
   Redis is a data structure server: choosing the right structure turns hard problems into single commands. Learn lists
   for ordered sequences and capped feeds, hashes for objects, sets for membership and set maths, and sorted sets for
-  rankings and time-ordered data — then build a multi-board game leaderboard that uses all four.
+  rankings and time-ordered data. Then meet the special types, such as bitmaps, HyperLogLog and geospatial, and build a
+  multi-board game leaderboard that uses the four core structures.
 outcomes:
   - Use lists as stacks, queues and capped "latest N" feeds
   - Store objects as hashes and update single fields atomically
   - Use sets for unique membership, tags and intersections
   - Build rankings with sorted sets — scores, ranks and ranges
+  - Count, estimate and search by distance with bitmaps, HyperLogLog and geospatial commands
   - Pick the right structure for a requirement and name its keys well
 
 sections:
@@ -280,8 +282,8 @@ sections:
 
       ```tip
       Counting **unique** things for millions of items? A set stores every member. **HyperLogLog** (`PFADD`,
-      `PFCOUNT`) estimates the count within ~0.8% using only 12 KB per key. And since Redis 8.12, single set **members**
-      can expire (`SEXPIRE`); fakeredis doesn't support that yet.
+      `PFCOUNT`) estimates the count within ~0.8% using only 12 KB per key; the last lesson of this module shows how. And
+      since Redis 8.12, single set **members** can expire (`SEXPIRE`); fakeredis doesn't support that yet.
       ```
 
       ```check
@@ -472,6 +474,331 @@ sections:
         options: ["Which tags does this post have, unordered?", "Top 10", "My rank", "Events between t1 and t2"]
         answer: 0
         explain: "That's a plain set."
+
+  - slug: beyond-core-types
+    title: Beyond the Core Types
+    summary: Bitmaps, bitfields, HyperLogLog and geospatial, plus a short tour of JSON, search, Bloom filters and newer types.
+    minutes: 32
+    content: |
+      # Beyond the core types 🧰
+
+      Strings, lists, hashes, sets and sorted sets do most of the work. But some jobs fit them badly. Counting ten million
+      visitors in a set takes a lot of memory, and none of them knows what "within 5 km" means. Redis has special types for
+      such jobs, and "which data types does Redis have?" is a common interview question.
+
+      The first four below run right here. The later ones need a real Redis 8 server.
+
+      ## Bitmaps: one yes or no per user
+
+      A **bit** is a 0 or a 1. A **bitmap** is a long row of bits, numbered from 0. If your users have number ids, let bit 7
+      mean "user 7 was here today". One million users then need one million bits, which is only 125 KB.
+
+      | Command | redis-py | Meaning |
+      |---|---|---|
+      | `SETBIT k n 1` | `r.setbit(k, n, 1)` | set bit `n`; returns the **old** value |
+      | `GETBIT k n` | `r.getbit(k, n)` | read bit `n` (0 if it was never set) |
+      | `BITCOUNT k` | `r.bitcount(k)` | how many bits are 1 |
+      | `BITOP AND dest a b` | `r.bitop("AND", dest, a, b)` | combine bitmaps and store the result in `dest` |
+
+      ```python-run
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+      for user_id in [3, 7, 12, 40]:
+          r.setbit("active:mon", user_id, 1)
+      for user_id in [7, 12, 55]:
+          r.setbit("active:tue", user_id, 1)
+
+      print(r.getbit("active:mon", 7), r.getbit("active:mon", 8))      # 1 0
+      print("Monday:", r.bitcount("active:mon"))                       # 4 users
+
+      r.bitop("AND", "active:both", "active:mon", "active:tue")        # 1 only where both days have a 1
+      r.bitop("OR", "active:any", "active:mon", "active:tue")          # 1 where at least one day has a 1
+      print("both days:", r.bitcount("active:both"))                   # users 7 and 12
+      print("any day:", r.bitcount("active:any"))                      # 3, 7, 12, 40 and 55
+      print(r.type("active:mon"))                                      # string
+      ```
+
+      The last line shows the trick: a bitmap is an ordinary **string**, and these commands work on its bits. `BITOP` writes a
+      new key, so give that key a TTL if you need the result only for a while.
+
+      ```warning
+      The string must reach as far as the highest bit you set. One user with the id 4,000,000,000 makes a key of about 500 MB,
+      even if every other bit is 0. Use bitmaps for ids that count up from 1, not for huge or random ids. Redis 8.12 can
+      store such mostly empty bitmaps in a compressed form, but that is switched off by default (`bitmap-default-roaring`).
+      ```
+
+      ## Bitfields: small counters side by side
+
+      A **bitfield** also lives inside a string, but it holds small whole numbers. You choose the size: `u8` is an unsigned
+      (never negative) number of 8 bits, so 0 to 255. `#0` is the first such number, `#1` the second.
+
+      ```python-run
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+      # player 7:  #0 = wins, #1 = losses
+      print(r.bitfield("stats:7").incrby("u8", "#0", 1).incrby("u8", "#1", 2).execute())    # [1, 2]
+      print(r.strlen("stats:7"), "bytes")                                                   # 2 bytes
+
+      print(r.bitfield("stats:7").incrby("u8", "#0", 255).execute())         # [0]: 1 + 255 doesn't fit, so it wrapped
+      print(r.bitfield("stats:7", "SAT").incrby("u8", "#1", 255).execute())  # [255]: SAT stops at the limit
+      ```
+
+      By default a number that gets too big starts again from 0. That is called **overflow**. `SAT` (saturate) stops at the
+      largest value instead. Use bitfields when you have millions of tiny counters. Otherwise a hash is easier to read.
+
+      ## HyperLogLog: count unique things, roughly
+
+      How many different people visited? A set gives the exact answer, but it stores every name. A **HyperLogLog** stores no
+      names, only a small summary that is enough to **estimate** how many different values it has seen. It needs at most about
+      12 KB, whether you count a thousand visitors or a billion. The price is a typical error of 0.81%.
+
+      ```python-run
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+      r.pfadd("visitors:mon", "asha", "ravi", "meera", "asha")          # asha twice: counted once
+      r.pfadd("visitors:tue", "ravi", "john")
+
+      print("Monday:", r.pfcount("visitors:mon"))                       # 3
+      print("both days:", r.pfcount("visitors:mon", "visitors:tue"))    # 4: ravi is counted once
+
+      r.pfmerge("visitors:week", "visitors:mon", "visitors:tue")        # store the combined summary
+      print("week:", r.pfcount("visitors:week"))                        # 4
+      ```
+
+      Don't add up the days yourself: 3 + 2 = 5 would count Ravi twice. `PFCOUNT` with several keys, or `PFMERGE`, combines
+      them correctly.
+
+      ```warning
+      The numbers above are exact only because they are tiny. fakeredis also cheats: it keeps a normal set, so it's always
+      exact. A real server estimates. In one test with 100,000 different visitors, Redis 8 answered about 99,500. It used less
+      than 15 KB, while a set of the same names took over 4 MB. Never use a HyperLogLog for money, votes or anything that must
+      be exact. You also can't ask it *who* visited, or remove one visitor.
+      ```
+
+      ## Geospatial: what is near me?
+
+      A position on Earth is two numbers. **Longitude** is east-west and **latitude** is north-south. Redis stores places by
+      name and finds those within a distance of a point.
+
+      ```python-run
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+      # longitude first, then latitude, then the name
+      r.geoadd("cafes", (77.6067, 12.9755, "MG Road"))
+      r.geoadd("cafes", (77.6408, 12.9784, "Indiranagar"))
+      r.geoadd("cafes", (77.6245, 12.9352, "Koramangala"))
+      r.geoadd("cafes", (77.7500, 12.9698, "Whitefield"))
+
+      near = r.geosearch("cafes", longitude=77.5929, latitude=12.9763,      # Asha is in Cubbon Park, Bengaluru
+                         radius=6, unit="km", sort="ASC", withdist=True)    # nearest first, with the distance
+      for name, km in near:
+          print(name, round(float(km), 1), "km")
+
+      print(round(float(r.geodist("cafes", "MG Road", "Whitefield", unit="km")), 1), "km apart")
+      print(r.type("cafes"))                                                # zset
+      ```
+
+      It prints MG Road (1.5 km), Indiranagar (5.2 km) and Koramangala (5.7 km). Whitefield is too far away. The two cafes in
+      the next line are 15.5 km apart.
+
+      The key is a **sorted set**: Redis packs both numbers into the score. So the sorted-set commands work too, and
+      `r.zrem("cafes", "Whitefield")` removes a place. Distances are straight lines, not roads, and can be off by up to 0.5%
+      because Redis treats the Earth as a perfect ball. Older code uses `GEORADIUS`, which `GEOSEARCH` (Redis 6.2) replaced.
+
+      ```warning
+      Maps and people usually say latitude first. Redis wants **longitude first**. For Bengaluru, swapping them gives no
+      error, just a point far away in the Arctic, and your search finds nothing.
+      ```
+
+      ## JSON: change one part of a document
+
+      The hashes lesson compared two ways to store an object. A hash is flat, and a JSON string must be read and written as a
+      whole. The **JSON** type is the third way: nested data, where one command changes one part, with no race.
+
+      This needs a real server, because fakeredis doesn't have these commands in this app. The first lesson of the course
+      shows how to start one with Docker. Then:
+
+      ```python
+      import redis
+
+      r = redis.Redis(host="localhost", port=6379, decode_responses=True)      # a real Redis 8 server
+      r.json().set("order:7", "$", {"customer": "Asha", "items": [{"name": "tea", "qty": 1}]})
+      print(r.json().numincrby("order:7", "$.items[0].qty", 2))      # [3]
+      print(r.json().get("order:7", "$.items[0]"))                   # [{'name': 'tea', 'qty': 3}]
+      ```
+
+      `$` is the whole document, and `$.items[0].qty` is a path into it. A path can match several places, so you get a list.
+
+      ## Bloom filters: "no" or "probably"
+
+      A **Bloom filter** remembers a large group of values in little memory. Ask whether it has seen a value, and it says
+      either **definitely not** or **probably yes**. A "no" is always right. A "yes" is sometimes wrong, and you choose how often.
+
+      ```python
+      # the same real server as above
+      r.bf().reserve("products:known", 0.01, 10_000)                 # room for 10,000; a wrong yes for about 1 in 100 others
+      r.bf().madd("products:known", "tea", "cake", "lassi")
+      print(r.bf().exists("products:known", "tea"))                  # True: probably there
+      ```
+
+      This protects a database. Someone asks for thousands of products that don't exist. If the filter says no, you answer
+      "not found" without asking the database. If it says yes, you look it up as usual, so a wrong "yes" only costs one extra
+      query. The caching module calls this problem **penetration**. You can't delete a value from a Bloom filter.
+
+      ## The rest in one table
+
+      | Type | What it does | Built in since |
+      |---|---|---|
+      | bitmap, HyperLogLog | see above | long before Redis 6 |
+      | bitfield, geospatial | see above | 3.2 (`GEOSEARCH`: 6.2) |
+      | JSON, Bloom filter | see above | 8.0 |
+      | search | an index over hashes or JSON: find them by word, number or tag | 8.0 |
+      | time series | measurements with a time, such as a temperature every minute, with averages per hour | 8.0 |
+      | cuckoo filter, count-min sketch, top-k, t-digest | more estimates: a filter you can delete from, how often, the most common, percentiles | 8.0 |
+      | vector set | items as lists of numbers (**vectors**) that describe their meaning; finds the most similar | 8.0 |
+      | array | values at number positions, with cheap gaps; can keep just the last N | 8.8 |
+
+      Before Redis 8, JSON, search, time series and the filters were add-ons, or came in a bundle called **Redis Stack**.
+      Streams are a type too; the messaging module teaches them.
+
+      ```tip
+      Check what your server has before you design around a type: `redis-cli INFO server` shows the version. Hosting services
+      and Valkey have their own version numbers and may leave some types out, so look in their documentation.
+      ```
+
+      ## Which one?
+
+      ```recognize
+      **Active on both days**, ids that count up → bitmap · **how many different**, roughly is fine → HyperLogLog · **how many
+      different**, exactly → set · **near me** → geospatial · **seen this before?**, a rare wrong yes is fine → Bloom filter ·
+      **nested object, change one part** → JSON · **similar in meaning** → vector set
+      ```
+
+      ## Exercise: a day at the tea shops
+
+      A chain of tea shops has an app. Finish three functions:
+
+      1. `active_both(day1, day2)` returns how many users were active on both days. The bitmaps are `active:<day>`.
+      2. `visitors(*days)` returns about how many different people visited on those days together. The HyperLogLogs are
+         `visitors:<day>`.
+      3. `shops_near(lon, lat, km)` returns the names of the shops within `km` kilometres, nearest first. The key is `shops`.
+
+      ```python-run
+      import fakeredis
+
+      r = fakeredis.FakeRedis(decode_responses=True)
+
+      # --- your part ---
+      def active_both(day1, day2):
+          return 0
+
+      def visitors(*days):
+          return 0
+
+      def shops_near(lon, lat, km):
+          return []
+
+      # --- checks: leave these lines as they are ---
+      for day, ids in {"fri": [1, 4, 9, 30], "sat": [4, 9, 31], "sun": [2]}.items():
+          for i in ids:
+              r.setbit(f"active:{day}", i, 1)
+      r.pfadd("visitors:fri", "asha", "ravi", "sara")
+      r.pfadd("visitors:sat", "sara", "john")
+      r.geoadd("shops", (77.6408, 12.9784, "Indiranagar"))
+      r.geoadd("shops", (77.6067, 12.9755, "MG Road"))
+      r.geoadd("shops", (77.7500, 12.9698, "Whitefield"))
+
+      ok = [active_both("fri", "sat"), active_both("fri", "sun")] == [2, 0]
+      print("active_both:", "correct" if ok else "not yet")
+      ok = [visitors("fri"), visitors("fri", "sat")] == [3, 4]
+      print("visitors:", "correct" if ok else "not yet")
+      ok = [shops_near(77.5929, 12.9763, 6), shops_near(77.5929, 12.9763, 2)] == [["MG Road", "Indiranagar"], ["MG Road"]]
+      print("shops_near:", "correct" if ok else "not yet")
+      ```
+
+      If `visitors` gives 5 instead of 4, you added the days up and counted Sara twice. **Solution** (replace your part, above
+      the checks):
+
+      ```python
+      def active_both(day1, day2):
+          dest = f"active:{day1}:{day2}"
+          r.bitop("AND", dest, f"active:{day1}", f"active:{day2}")
+          r.expire(dest, 60)                                   # the result is only needed for a moment
+          return r.bitcount(dest)
+
+      def visitors(*days):
+          return r.pfcount(*[f"visitors:{day}" for day in days])
+
+      def shops_near(lon, lat, km):
+          return r.geosearch("shops", longitude=lon, latitude=lat, radius=km, unit="km", sort="ASC")
+      ```
+
+      ```check
+      Q: A news site wants "different readers this month" on a dashboard. A small error is fine. What fits?
+      - A set with every reader's id
+      * One HyperLogLog per day, combined with PFCOUNT
+      - A counter with INCR on every page view
+      - A Bloom filter
+      > Tiny memory, and readers who come back are counted once. INCR would count views, not people.
+      ```
+
+      ```flashcards
+      Bitmap :: One bit per number id, stored in a string
+      BITCOUNT :: How many bits are 1
+      BITOP AND dest a b :: Stores the bits that are 1 in both
+      Bitfield :: Small whole numbers packed into a string
+      HyperLogLog :: Estimates how many different values, in about 12 KB
+      PFMERGE :: Combines HyperLogLogs without counting anyone twice
+      GEOADD order :: Longitude first, then latitude
+      GEOSEARCH :: Places within a distance, nearest first with ASC
+      Bloom filter :: "Definitely not" or "probably yes"
+      JSON type :: Change one part of a nested document (Redis 8)
+      ```
+    quiz:
+      - q: "What is a Redis bitmap stored in?"
+        options: ["A set of numbers", "A list of zeros and ones", "An ordinary string", "A hash with one field per bit"]
+        answer: 2
+        explain: "TYPE says string; the bit commands work on its bits."
+      - q: "You have one bitmap of active users per day. How do you count the users who were active on both days?"
+        options: ["BITOP AND into a new key, then BITCOUNT", "BITOP OR into a new key, then BITCOUNT", "Add the two BITCOUNT results", "GETBIT on both keys"]
+        answer: 0
+        explain: "AND keeps a 1 only where both bitmaps have a 1."
+      - q: "Why is a bitmap a poor choice for random ids such as 3,918,204,771?"
+        options: ["Bit numbers may only go up to 255", "SETBIT refuses ids that don't arrive in increasing order", "BITCOUNT ignores the high bits", "The string must reach the highest bit"]
+        answer: 3
+        explain: "The empty space before that bit takes memory too, so the key gets huge."
+      - q: "A `u8` counter in a bitfield holds 255, and you add 1 with the default settings. What happens?"
+        options: ["It stays at 255", "It starts again from 0", "It becomes 256", "Redis deletes the key"]
+        answer: 1
+        explain: "8 bits hold 0 to 255. With SAT it would stop at 255."
+      - q: "What do you give up when you count with a HyperLogLog instead of a set?"
+        options: ["Speed: counting takes minutes for a large number of visitors", "The exact number and the list of members", "The ability to combine two days", "The ability to ignore duplicates"]
+        answer: 1
+        explain: "It keeps only a small summary, so it estimates the count and can't name anyone."
+      - q: "Monday's HyperLogLog says 300 and Tuesday's says 200. How do you get the number of different visitors over both days?"
+        options: ["300 + 200", "The larger of the two numbers", "PFCOUNT with both keys", "BITOP AND on both keys"]
+        answer: 2
+        explain: "It counts people who came on both days once; adding would count them twice."
+      - q: "In which order does GEOADD take a position?"
+        options: ["Longitude, latitude, name", "Latitude, longitude, name", "Name, latitude, longitude", "Any order, because Redis detects it"]
+        answer: 0
+        explain: "Longitude comes first, unlike on most maps."
+      - q: "How do you remove one place from a geospatial key?"
+        options: ["GEOREM", "SREM, because the key is a set", "You must delete the whole key and add the others again", "ZREM, because the key is a sorted set"]
+        answer: 3
+        explain: "The positions are stored as scores, so the sorted-set commands work."
+      - q: "A Bloom filter says it has seen `tea`. What do you know?"
+        options: ["`tea` was certainly added, and exactly once", "`tea` was certainly added, but the filter may have lost it since", "`tea` was probably added, but it isn't certain", "`tea` was added more than once"]
+        answer: 2
+        explain: "Only a \"no\" is certain."
+      - q: "Your server runs Redis 7.2 with no add-ons. Which of these can you use?"
+        options: ["The JSON type", "GEOSEARCH", "Vector sets", "Arrays"]
+        answer: 1
+        explain: "GEOSEARCH came in 6.2. JSON and vector sets are built in since 8.0, arrays since 8.8."
 
 project:
   title: Multi-Board Game Leaderboard

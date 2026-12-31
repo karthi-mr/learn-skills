@@ -5,11 +5,13 @@ icon: layers
 color: "#ec4899"
 description: >
   Some reports need more than groups: several answers at once, a comparison with the row before, everyone below a
-  manager. You'll learn the stages for that, store finished results, and keep long pipelines fast.
+  manager. You'll learn the stages for that, store finished results, meet more tools for lists, dates and medians, and keep
+  long pipelines fast.
 outcomes:
   - "Answer several questions with one pipeline using `$facet`"
   - "Calculate running totals, ranks and changes with window functions"
   - "Follow chains and trees with `$graphLookup`"
+  - "Combine collections with `$unionWith`, take the best few per group with `$topN`, and look at medians instead of averages"
   - "Store results with `$merge`, and order stages so that pipelines stay fast"
 
 sections:
@@ -179,7 +181,8 @@ sections:
 
       Two people share first place. `$rank` then continues with 3, `$denseRank` with 2. `$documentNumber` counts 1, 2, 3, 4 without looking at ties.
 
-      The best of **each** group is a rank with `partitionBy`, followed by `{ $match: { rank: 1 } }`.
+      The best of **each** group is a rank with `partitionBy`, followed by `{ $match: { rank: 1 } }`. If ties don't matter, `$topN` is shorter: see
+      "More Tools for Pipelines", later in this module.
 
       ```check
       Q: What's the difference between `$group` and `$setWindowFields`?
@@ -460,6 +463,277 @@ sections:
         options: ["No, only after the next run", "Yes, always", "Yes, if it has an index", "Only in mongosh"]
         answer: 0
         explain: "Show the time of the last run next to it."
+
+  - slug: more-pipeline-tools
+    title: "More Tools for Pipelines"
+    summary: "Two collections in one report, the best few of each group, medians, samples, and more for lists and dates."
+    minutes: 17
+    content: |
+      # More Tools for Pipelines
+
+      Real reports ask awkward questions. Last year's orders are in another collection. The average looks fine, but customers complain. Half of the documents
+      lack a field. For each of these, MongoDB has a ready-made stage or expression, so you needn't load everything into your program.
+
+      You don't have to learn them by heart. Try each one once, and use the table at the end to find it again.
+
+      ## Two collections, one result: `$unionWith`
+
+      A shop moves old orders into an archive. **`$unionWith`** puts the documents of a second collection **below** the first ones, like `UNION ALL` in SQL.
+      (`$lookup` from module 5 is different: it puts matching documents *inside* each other.)
+
+      ```mongo-run
+      use shop
+      db.orders.insertMany([{ who: "Asha", total: 40 }, { who: "Ben", total: 90 }, { who: "Asha", total: 75 }])
+      db.archive.insertMany([{ who: "Asha", total: 60, test: false }, { who: "Ben", total: 20, test: false }, { who: "Ben", total: 999, test: true }])
+
+      db.orders.aggregate([
+        { $unionWith: { coll: "archive", pipeline: [{ $match: { test: false } }] } },
+        { $group: { _id: "$who", orders: { $sum: 1 }, best: { $topN: { n: 2, sortBy: { total: -1 }, output: "$total" } } } },
+        { $sort: { _id: 1 } }
+      ])
+      ```
+
+      Asha has three orders now, from both collections. The archive's own `pipeline` left out the test order.
+      If you want everything from the archive, `{ $unionWith: "archive" }` is enough.
+
+      ```warning
+      A stage **before** `$unionWith` works on the first collection only. If you filter by date there, the archive still comes in completely. Put the filter into its `pipeline` too, where it can use the archive's index. Equal documents aren't removed, and the order isn't fixed, so sort afterwards.
+      ```
+
+      ## The best few of each group: `$topN`
+
+      You saw it above: inside `$group`, **`$topN`** keeps the `n` best of each group. `sortBy` says what's best, and `output` what you want to see of it. That can
+      also be a small document, such as `{ total: "$total", at: "$at" }`.
+
+      - **`$firstN: { n: 2, input: "$total" }`** takes the first two *as they arrive*. That only makes sense after a `$sort`.
+      - **`$bottomN`** takes the other end, and **`$top`** and **`$bottom`** give a single one.
+      - `$topN` always stops at `n`. If two people share third place and both should appear, use `$rank` from "Running Totals and Ranks".
+
+      ## A new document: `$replaceWith` and `$mergeObjects`
+
+      Customers have an inner document with settings, but not everyone has filled it in. We want complete settings, and nothing else:
+
+      ```mongo-run
+      use shop
+      db.customers.insertMany([
+        { name: "Asha", settings: { language: "hi" } },
+        { name: "Ben" }
+      ])
+
+      db.customers.aggregate([
+        { $sort: { name: 1 } },
+        { $replaceWith: { $mergeObjects: [{ language: "en", news: true }, "$settings", { name: "$name" }] } }
+      ])
+      ```
+
+      - **`$mergeObjects`** lays documents on top of each other. If a field appears twice, the **last** one wins. So the defaults come first.
+      - A missing document, like Ben's settings, is simply skipped.
+      - **`$replaceWith`** makes the result the whole new document. Everything you don't put in is gone, even `_id`.
+
+      `{ $replaceWith: "$settings" }` alone would lift the inner document up. But at Ben, who has none, the whole pipeline would stop with an **error**.
+      In old code you'll see `{ $replaceRoot: { newRoot: … } }`. It does the same.
+
+      ## More for lists
+
+      Module 5 showed `$map` and `$filter`. Here are three more:
+
+      ```mongo-run
+      use shop
+      db.products.insertOne({
+        _id: "mug", tags: ["blue", "gift", "sale"],
+        reviews: [{ by: "Ben", stars: 3 }, { by: "Asha", stars: 5 }, { by: "Chen", stars: 4 }]
+      })
+
+      db.products.aggregate([
+        { $set: { reviews: { $sortArray: { input: "$reviews", sortBy: { stars: -1 } } } } },
+        { $project: {
+            best: { $arrayElemAt: ["$reviews", 0] },
+            lastTag: { $arrayElemAt: ["$tags", -1] },
+            text: { $reduce: { input: "$tags", initialValue: "Tags:", in: { $concat: ["$$value", " ", "$$this"] } } }
+        } }
+      ])
+      ```
+
+      - **`$sortArray`** sorts a list inside its document. For a list of plain numbers, write `sortBy: 1` or `sortBy: -1`.
+      - **`$arrayElemAt`** picks one element by its position. It counts from 0, and `-1` is the last. If there's no such position, the field is left out.
+      - **`$reduce`** turns a list into **one** value, step by step. `$$this` is the current element, and `$$value` is what you have so far.
+        Here it grows from `Tags:` to `Tags: blue`, then to `Tags: blue gift`, and so on.
+
+      For a plain sum you don't need `$reduce`: `$sum` is shorter.
+
+      ## Calculating with dates
+
+      **`$dateAdd`** moves a date, and **`$dateDiff`** tells how far two dates are apart. An order was placed late in the evening and arrived eight hours later:
+
+      ```python-run
+      import os
+      from datetime import datetime
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+      db.orders.insert_one({"_id": 1, "placed": datetime(2026, 1, 5, 22), "arrived": datetime(2026, 1, 6, 6)})
+
+      def apart(unit, **more):
+          return {"$dateDiff": {"startDate": "$placed", "endDate": "$arrived", "unit": unit, **more}}
+
+      [row] = db.orders.aggregate([{"$project": {
+          "return_by": {"$dateAdd": {"startDate": "$arrived", "unit": "day", "amount": 14}},
+          "hours": apart("hour"),
+          "days": apart("day"),
+          "days_india": apart("day", timezone="Asia/Kolkata"),
+      }}])
+      for name, value in row.items():
+          print(name, "=", value)
+      ```
+
+      Eight hours, and yet `days` is 1? `$dateDiff` counts the **boundaries** in between, here one midnight. It doesn't count full days. In India it was already
+      half past three in the morning when the order was placed, so there's no midnight in between, and the answer is 0.
+
+      ```warning
+      Don't work out an age with `unit: "year"`. From 31 December to 1 January it's already one year. If the real length matters, take a smaller unit, such as hours, and set the `timezone` when you count days.
+      ```
+
+      `$dateSubtract` goes backwards. Adding a month to 31 January gives 28 February (29 in a leap year), not a day in March.
+
+      ## When the average lies: `$median` and `$percentile`
+
+      A page answers 90 visitors in 100 milliseconds, but 10 have to wait 3 seconds:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+      db.requests.insert_many([{"ms": 100} for _ in range(90)] + [{"ms": 3000} for _ in range(10)])
+
+      [row] = db.requests.aggregate([{"$group": {
+          "_id": None,
+          "average": {"$avg": "$ms"},
+          "median": {"$median": {"input": "$ms", "method": "approximate"}},
+          "p95": {"$percentile": {"input": "$ms", "p": [0.95], "method": "approximate"}},
+      }}])
+      print(row)
+      ```
+
+      Nobody waited 390 milliseconds, yet that's the average.
+
+      - The **median** is the value in the middle: half of the visitors waited no longer than that. A few extreme values hardly move it.
+      - The **95th percentile** (p95): 95 of 100 visitors waited no longer than that. It shows the slow visits that the median hides.
+      - `p` is a list, for example `[0.5, 0.95, 0.99]`, so `$percentile` returns a list too.
+
+      `method: "approximate"` is required, and it's meant honestly: in `$group`, MongoDB **estimates** these values to save memory. They can be slightly off, and even
+      differ from run to run on the same data. Our example has only two different values, so there's little to get wrong. That's fine for response times,
+      but not for an amount on a bill.
+
+      ## A few at random: `$sample`
+
+      Before you write a pipeline for a million documents, look at a handful of them:
+
+      ```python-run
+      import os
+      from pymongo import MongoClient
+
+      db = MongoClient(os.environ["MONGODB_URI"]).shop
+      db.items.insert_many([{"_id": n} for n in range(1, 21)])
+
+      rows = list(db.items.aggregate([{"$sample": {"size": 3}}]))
+      print("how many:", len(rows))
+      print("all from the collection:", all(1 <= r["_id"] <= 20 for r in rows))
+      ```
+
+      **Which** three you get changes with each run, so the program doesn't print them. Add `print(rows)` and run it a few times. And don't write a test that
+      expects certain ones.
+
+      ```tip
+      `$sample` is quick as the first stage of a pipeline, if you take less than 5 % of a collection with more than 100 documents. But then the choice isn't perfectly even: some documents can have a better chance than others. For a look around that's fine, for a fair prize draw it isn't. After another stage, such as `$match`, the choice is even, but MongoDB has to read all documents that arrive there.
+      ```
+
+      ## Old code: `mapReduce`
+
+      In older projects you may find `db.orders.mapReduce(…)`, with functions in JavaScript. It has been *deprecated* since MongoDB 5.0: it still exists, but you
+      shouldn't use it for anything new. A pipeline with `$group` is faster and easier to read.
+
+      ## Your turn
+
+      Fill the gaps. The report needs the orders from **both** collections, and for each customer the **two largest** totals and the date of the last order
+      **plus 30 days**:
+
+      ```fill-blank
+      pipeline = [
+          {"___": {"coll": "archive"}},
+          {"$group": {
+              "_id": "$who",
+              "largest": {"$topN": {"n": ___, "sortBy": {"total": ___}, "output": "$total"}},
+              "last": {"$max": "$at"},
+          }},
+          {"$set": {"remind": {"___": {"startDate": "$last", "unit": "day", "amount": 30}}}},
+          {"$sort": {"_id": 1}},
+      ]
+      --- answers
+      $unionWith
+      2
+      -1
+      $dateAdd
+      --- explain
+      The two collections come together first, so that `$group` sees all orders. `-1` sorts from large to small, so "top" means the largest. With `1`, you'd get the two smallest.
+      ```
+
+      ## Find it again
+
+      | You want | Use | Needs MongoDB |
+      |---|---|---|
+      | a second collection below the first | `$unionWith` | any current one |
+      | the best few per group | `$topN`, `$firstN` | 5.2 |
+      | defaults, or an inner document as the result | `$mergeObjects`, `$replaceWith` | any current one |
+      | a sorted list | `$sortArray` | 5.2 |
+      | one element, or one value from a list | `$arrayElemAt`, `$reduce` | any current one |
+      | to move or compare dates | `$dateAdd`, `$dateDiff` | 5.0 |
+      | the middle, or the slow end | `$median`, `$percentile` | 7.0 |
+      | a few random documents | `$sample` | any current one |
+
+      At work you may get an error such as `Unrecognized pipeline stage name` or `Unknown expression`. If there's no typing mistake, the server is probably too old
+      for it. `db.version()` shows its version.
+    quiz:
+      - q: "What does `$unionWith: \"archive\"` do?"
+        options: ["It moves the documents into `archive`", "It adds the archive's documents to those already in the pipeline", "It puts matching archive documents into each document", "It keeps only documents that are in both"]
+        answer: 1
+        explain: "They come one below the other, like `UNION ALL`."
+      - q: "A `$match` for 2026 stands before `$unionWith: \"archive\"`. What happens to old orders in the archive?"
+        options: ["They're filtered too", "They cause an error", "They come last, sorted by date", "They all come in"]
+        answer: 3
+        explain: "Stages before `$unionWith` only work on the first collection, so the archive needs its own `pipeline`."
+      - q: "What do you get from `$topN` with `n: 3` in a `$group`?"
+        options: ["Up to three values for each group", "The three largest groups", "Three documents in all", "Every value that's larger than 3"]
+        answer: 0
+        explain: "`sortBy` decides what's best within each group."
+      - q: "Why does `$firstN` usually need a `$sort` in front?"
+        options: ["Otherwise it's an error", "It needs an index", "It takes elements in the order they arrive", "It only works with numbers"]
+        answer: 2
+        explain: "`$topN` has its own `sortBy`, `$firstN` hasn't."
+      - q: "`{ $mergeObjects: [{ a: 1, b: 1 }, { b: 2 }] }` gives…"
+        options: ["`{ a: 1, b: 1 }`", "`{ a: 1, b: 2 }`", "`{ b: 2 }`", "`{ a: 1, b: 3 }`"]
+        answer: 1
+        explain: "The last document wins, so defaults go first."
+      - q: "Some customers have no `settings`. What does `{ $replaceWith: \"$settings\" }` do?"
+        options: ["The pipeline stops with an error", "It leaves those customers out", "It returns `{}` for them", "It keeps those customers as they are"]
+        answer: 0
+        explain: "The new document must exist, and `$mergeObjects` with defaults takes care of that."
+      - q: "What's `$$value` in `$reduce`?"
+        options: ["The current element", "The length of the list", "The first element", "The result so far"]
+        answer: 3
+        explain: "The current element is `$$this`."
+      - q: "Placed on 31 December at 23:00, arrived on 1 January at 01:00 (all in UTC). What does `$dateDiff` with `unit: \"year\"` give?"
+        options: ["0", "An error", "1", "2"]
+        answer: 2
+        explain: "It counts the boundaries in between, and there's one New Year."
+      - q: "Most pages load quickly, a few take very long. Which figure shows the slow ones best?"
+        options: ["The 95th percentile", "The median", "The number of requests", "The smallest value"]
+        answer: 0
+        explain: "The median describes the visitor in the middle, who notices nothing."
+      - q: "You run the same `$group` with `$median` twice on a large collection. The results differ a little. Why?"
+        options: ["Documents were lost", "In `$group`, `$median` is an estimate", "The index is broken", "The median picks a random document"]
+        answer: 1
+        explain: "That's what `method: \"approximate\"` says."
 
   - slug: fast-pipelines
     title: "Fast Pipelines"

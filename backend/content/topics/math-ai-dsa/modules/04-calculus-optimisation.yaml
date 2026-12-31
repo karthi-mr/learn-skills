@@ -1,19 +1,21 @@
 slug: calculus-optimisation
 title: "Calculus & Optimisation"
-subtitle: Derivatives and the rules for computing them, partial derivatives and gradients, the chain rule and backpropagation, gradient descent with momentum and Adam, convexity, local minima and saddle points, and integrals as accumulated area
+subtitle: Derivatives and the rules for computing them, partial derivatives and gradients, the chain rule and backpropagation, gradient descent with momentum and Adam, convexity, local minima and saddle points, integrals as accumulated area, and matrix gradients, Taylor approximations and Newton's method
 icon: target
 color: "#ff4d8d"
 description: >
   Training a model means "adjust millions of numbers until the error is as small as possible". Calculus tells you
   which way to adjust each number and by how much. This module covers exactly the calculus ML uses — derivatives,
   gradients, the chain rule that powers backpropagation, the gradient-descent family of optimisers, the shape of
-  loss landscapes, and integrals for areas and probabilities — with numbers you can follow by hand.
+  loss landscapes, integrals for areas and probabilities, and finally matrix gradients, curvature and Newton's
+  method — with numbers you can follow by hand.
 outcomes:
   - Compute derivatives with the power, product, quotient and chain rules, including for sigmoid and ReLU
   - Compute partial derivatives and gradients, and explain the gradient as the direction of steepest ascent
   - Apply the chain rule on a computational graph to backpropagate a gradient by hand
   - Run gradient descent, choose a learning rate, and explain SGD, mini-batches, momentum and Adam
   - Recognise convex functions, local minima and saddle points, and interpret integrals as area under a curve
+  - Differentiate vector and matrix formulas, build second-order Taylor approximations, and use curvature to classify critical points, take Newton steps and explain learning-rate limits
 
 sections:
   - slug: derivatives
@@ -228,6 +230,8 @@ sections:
       derivatives; it describes curvature (bowl, dome or saddle). Second-order optimisers use it, but for millions of
       parameters it's too big to store, so deep learning sticks to first-order (gradient) methods.
       ```
+
+      The last lesson of this module works out a Hessian by hand and puts it to use.
 
       ```recognize
       "∇", "grad", "∂L/∂w", "backward()", "the gradient of the loss with respect to the weights" — all the same
@@ -794,6 +798,558 @@ sections:
         options: ["Adding penalty terms to the loss", "Ignoring them", "Using a bigger GPU", "Deleting the data that violates them"]
         answer: 0
         explain: "Or Lagrange multipliers in classical optimisation."
+
+  - slug: matrix-gradients-taylor-newton
+    title: "Matrix Gradients, Taylor Approximations & Newton's Method"
+    summary: The shape of a gradient, five matrix-gradient rules with small numbers, the normal equation and ridge from calculus, second derivatives and curvature, second-order Taylor approximations, the second-derivative test, Newton's method, and why curvature limits the learning rate.
+    minutes: 65
+    content: |
+      # Matrix gradients, Taylor approximations & Newton's method 🔭
+
+      ```example
+      **Walking downhill in fog, with one more sense.** Gradient descent feels only the *slope* under its feet, so it takes a small
+      careful step each time. Now suppose you could also feel how the ground *bends*. In a tight dip you'd step carefully; in a wide,
+      gentle bowl you'd stride out, and you could even guess where the bottom is. That bend is called **curvature**, and it explains
+      why one learning rate works and another blows up.
+      ```
+
+      This lesson has two halves. First you'll find gradients of whole formulas such as $$\lVert X\mathbf{w} - \mathbf{y} \rVert^2$$
+      without treating the weights one at a time; machine-learning papers do this all the time. Then you'll use the second
+      derivative to approximate functions, to classify flat points and to take smarter steps.
+
+      ## Shapes first
+
+      ```definition
+      The **gradient of a number with respect to a vector or matrix** has the **same shape** as that vector or matrix. Each entry
+      answers one question: how fast does the number change if I nudge *this* parameter?
+      ```
+
+      | Parameter | Shape | Gradient of the loss L |
+      |---|---|---|
+      | weight vector $$\mathbf{w}$$ | 3 numbers | 3 numbers |
+      | weight matrix $$W$$ | 2 × 3 | 2 × 3 |
+
+      That's why the update $$W \leftarrow W - \eta\,\partial L/\partial W$$ makes sense: you can only subtract matrices of the same
+      shape. It is also the quickest check of any formula you derive.
+
+      ```tip
+      Some books write the gradient as a row, so their formulas are the transposes of ours. If a formula looks "flipped", compare the
+      shapes before you suspect a mistake.
+      ```
+
+      ## Rule 1: a dot product
+
+      Let $$\mathbf{a} = [3, 2]$$. Then $$\mathbf{a}^\top\mathbf{x} = 3x_1 + 2x_2$$. The two partial derivatives are 3 and 2, which
+      is $$\mathbf{a}$$ itself. The same happens for any length:
+
+      $$
+      \nabla(\mathbf{a}^\top\mathbf{x}) = \mathbf{a} \qquad \text{like } \frac{d}{dx}(ax) = a
+      $$
+
+      ## Rule 2: a squared length
+
+      $$\lVert \mathbf{x} \rVert^2 = x_1^2 + x_2^2$$ has partial derivatives $$2x_1$$ and $$2x_2$$. At $$\mathbf{x} = [3, 4]$$ the
+      gradient is $$[6, 8]$$. In general:
+
+      $$
+      \nabla \lVert \mathbf{x} \rVert^2 = 2\mathbf{x} \qquad \text{like } \frac{d}{dx}x^2 = 2x
+      $$
+
+      ## Rule 3: a quadratic form
+
+      A **quadratic form** is $$\mathbf{x}^\top A\mathbf{x}$$ with a square matrix A: a number made of squares and products of the
+      entries of x. Take $$A = \begin{bmatrix} 1 & 4 \\ 2 & 3 \end{bmatrix}$$.
+
+      ```steps
+      ## Multiply it out
+      $$A\mathbf{x} = [x_1 + 4x_2,\; 2x_1 + 3x_2]$$, so $$\mathbf{x}^\top A\mathbf{x} = x_1^2 + 4x_1x_2 + 2x_1x_2 + 3x_2^2 = x_1^2 + 6x_1x_2 + 3x_2^2$$.
+      ## Take the partial derivatives
+      $$[2x_1 + 6x_2,\; 6x_1 + 6x_2]$$.
+      ## Read off the matrix
+      $$\begin{bmatrix} 2 & 6 \\ 6 & 6 \end{bmatrix}\mathbf{x}$$, and that matrix is exactly $$A + A^\top$$.
+      ## Put in numbers
+      At $$\mathbf{x} = [1, 2]$$ the gradient is $$[2 + 12,\; 6 + 12] = [14, 18]$$.
+      ```
+
+      $$
+      \nabla(\mathbf{x}^\top A\mathbf{x}) = (A + A^\top)\,\mathbf{x} \qquad \text{and if A is symmetric: } 2A\mathbf{x}
+      $$
+
+      Why both A and its transpose? The 4 and the 2 multiply the same product $$x_1x_2$$, so only their sum, 6, matters. The rule
+      for a symmetric A is the matrix version of $$\frac{d}{dx}ax^2 = 2ax$$.
+
+      ## Rule 4: squared errors
+
+      Three days of an umbrella stall: after 0, 1 and 2 hours of rain it sold 2, 1 and 6 umbrellas. The model is
+      sales = b + s × hours, so $$\mathbf{w} = [b, s]$$ and
+
+      $$
+      X = \begin{bmatrix} 1 & 0 \\ 1 & 1 \\ 1 & 2 \end{bmatrix} \qquad \mathbf{y} = \begin{bmatrix} 2 \\ 1 \\ 6 \end{bmatrix} \qquad L(\mathbf{w}) = \lVert X\mathbf{w} - \mathbf{y} \rVert^2
+      $$
+
+      ```steps
+      ## Predict
+      Start with $$\mathbf{w} = [1, 1]$$. The predictions $$X\mathbf{w}$$ are 1, 2 and 3.
+      ## Find the errors
+      Prediction minus truth: $$\mathbf{e} = X\mathbf{w} - \mathbf{y} = [-1, 1, -3]$$. The loss is 1 + 1 + 9 = 11.
+      ## Nudge b
+      b is added to every prediction, so the chain rule gives 2 × (−1 + 1 − 3) = **−6**.
+      ## Nudge s
+      s is multiplied by the hours 0, 1 and 2, so the slope is 2 × (−1·0 + 1·1 − 3·2) = **−10**.
+      ```
+
+      Each slope is 2 × (a column of X) · (the errors). Doing that for all columns at once is a multiplication by $$X^\top$$:
+
+      $$
+      \nabla \lVert X\mathbf{w} - \mathbf{y} \rVert^2 = 2X^\top(X\mathbf{w} - \mathbf{y})
+      $$
+
+      Check the shapes: $$X^\top$$ is 2 × 3 and the errors are 3 numbers, so you get 2 numbers, the shape of $$\mathbf{w}$$ ✓.
+      Both slopes are negative, so gradient descent will increase b and s.
+
+      ## Rule 5: a weight matrix
+
+      Inside a network a layer computes $$\mathbf{z} = W\mathbf{x}$$. Suppose backpropagation has already found
+      $$\boldsymbol\delta = \partial L/\partial \mathbf{z}$$. What is the gradient for W?
+
+      The weight $$W_{ij}$$ (row i, column j) is used in one place only: it multiplies $$x_j$$ and adds the result to $$z_i$$. So by the
+      chain rule its slope is $$\delta_i\,x_j$$. A table of every $$\delta_i x_j$$ is the outer product from module 4:
+
+      $$
+      \frac{\partial L}{\partial W} = \boldsymbol\delta\,\mathbf{x}^\top \qquad\quad
+      \begin{bmatrix} 10 \\ -1 \end{bmatrix}\begin{bmatrix} 1 & 2 & 3 \end{bmatrix} = \begin{bmatrix} 10 & 20 & 30 \\ -1 & -2 & -3 \end{bmatrix}
+      $$
+
+      With two outputs and three inputs, W is 2 × 3, and so is its gradient ✓. Module 8 uses this rule to train a network by hand.
+
+      ## Never trust a formula you haven't nudged
+
+      The central difference from the first lesson checks any of these rules. Nudge one parameter at a time and compare:
+
+      ```python-run
+      import numpy as np
+
+      def numerical_gradient(f, v, h=1e-5):
+          v = np.array(v, dtype=float)
+          g = np.zeros_like(v)
+          for i in range(len(v)):
+              e = np.zeros_like(v); e[i] = h
+              g[i] = (f(v + e) - f(v - e)) / (2 * h)
+          return g
+
+      A = np.array([[1, 4], [2, 3]])
+      x = np.array([1, 2])
+      print((A + A.T) @ x)                                             # [14 18]
+      print(numerical_gradient(lambda v: v @ A @ v, x).round(4))       # [14. 18.]
+
+      X = np.array([[1, 0], [1, 1], [1, 2]]); y = np.array([2, 1, 6])
+      w = np.array([1, 1])
+      print(2 * X.T @ (X @ w - y))                                     # [ -6 -10]
+      print(numerical_gradient(lambda v: np.sum((X @ v - y) ** 2), w).round(4))     # [ -6. -10.]
+      ```
+
+      ## What you get for free: the normal equation and ridge
+
+      At the lowest point the gradient is zero. Set rule 4 to zero and divide by 2:
+
+      $$
+      X^\top(X\mathbf{w} - \mathbf{y}) = \mathbf{0} \quad\Longrightarrow\quad X^\top X\,\mathbf{w} = X^\top\mathbf{y}
+      $$
+
+      That is the normal equation, which module 4 found with geometry. For the umbrellas:
+
+      $$
+      \begin{bmatrix} 3 & 3 \\ 3 & 5 \end{bmatrix}\begin{bmatrix} b \\ s \end{bmatrix} = \begin{bmatrix} 9 \\ 13 \end{bmatrix}
+      $$
+
+      Subtract the first row from the second: 2s = 4, so **s = 2**. Then 3b + 6 = 9, so **b = 1**: one umbrella on a dry day, plus two
+      for each hour of rain.
+
+      **Ridge regression** adds a penalty for large weights, $$\lambda\lVert\mathbf{w}\rVert^2$$, where λ (lambda) is a positive number
+      you choose. Rule 2 gives the extra gradient $$2\lambda\mathbf{w}$$:
+
+      $$
+      2X^\top(X\mathbf{w} - \mathbf{y}) + 2\lambda\mathbf{w} = \mathbf{0} \quad\Longrightarrow\quad (X^\top X + \lambda I)\,\mathbf{w} = X^\top\mathbf{y}
+      $$
+
+      The identity matrix I appears because $$\lambda\mathbf{w} = \lambda I\mathbf{w}$$; you can't add a plain number to a matrix here.
+      With λ = 1 the umbrella answer becomes b = 1 and s ≈ 1.67, so the slope has shrunk. (This small example penalises b too; in
+      practice the intercept is normally left out.) Module 8 shows when to use both formulas.
+
+      ## The second derivative is curvature
+
+      ```definition
+      The **second derivative** $$f''(x)$$ is the derivative of the derivative: how fast the *slope* changes. Positive means the
+      graph bends upwards like a cup, negative means it bends downwards like a cap. Its size is the **curvature**: how sharply it bends.
+      ```
+
+      For $$f(x) = x^3$$: the slope is $$f'(x) = 3x^2$$, and the slope of the slope is $$f''(x) = 6x$$. At x = 2 the value is 8, the
+      slope is 12 and the second derivative is 12.
+
+      ## Taylor: from a line to a parabola
+
+      The first lesson of this module replaced a curve by its tangent line: $$f(x + h) \approx f(x) + f'(x)\,h$$. Try it for
+      $$2.1^3$$, from x = 2 with h = 0.1:
+
+      | Approximation | Calculation | Result | Error |
+      |---|---|---|---|
+      | value only | 8 | 8 | 1.261 |
+      | plus the slope | 8 + 12 × 0.1 | 9.2 | 0.061 |
+      | plus the bend | 8 + 12 × 0.1 + ½ × 12 × 0.1² | 9.26 | 0.001 |
+      | exact | 2.1³ | 9.261 | |
+
+      ```definition
+      The **second-order Taylor approximation** replaces a smooth curve near x by the parabola with the same value, the same slope
+      and the same second derivative:
+      $$f(x + h) \approx f(x) + f'(x)\,h + \tfrac12 f''(x)\,h^2$$.
+      ```
+
+      **Why the ½?** Differentiate $$\tfrac12 c\,h^2$$ twice with respect to h: first $$c\,h$$, then $$c$$. The ½ cancels the 2 from
+      the power rule, so the parabola's second derivative is exactly c.
+
+      The function $$e^x$$ is its own slope, so at x = 0 its value, slope and second derivative are all 1. That gives
+      $$e^h \approx 1 + h + \tfrac12 h^2$$:
+
+      | h | Line | Parabola | Exact |
+      |---|---|---|---|
+      | 0.1 | 1.1 | 1.105 | 1.1052 |
+      | 0.5 | 1.5 | 1.625 | 1.6487 |
+      | 1 | 2 | 2.5 | 2.7183 |
+      | 2 | 3 | 5 | 7.3891 |
+
+      ```warning
+      **A Taylor approximation is local.** It is excellent for small steps and can be useless for large ones, as the last row shows.
+      Every method built on it, gradient descent included, has the same weakness.
+      ```
+
+      ## With several variables, the Hessian does the bending
+
+      The lesson on gradients used $$f(x, y) = x^2 + 3xy + y^3$$, with $$\nabla f = [2x + 3y,\; 3x + 3y^2]$$. Differentiate each entry
+      again, by x and by y, and you have its Hessian:
+
+      $$
+      H = \begin{bmatrix} \partial^2 f/\partial x^2 & \partial^2 f/\partial x\,\partial y \\ \partial^2 f/\partial y\,\partial x & \partial^2 f/\partial y^2 \end{bmatrix} = \begin{bmatrix} 2 & 3 \\ 3 & 6y \end{bmatrix}
+      $$
+
+      The two 3s agree, and that's no accident: for smooth functions the order of differentiation doesn't matter, so a Hessian is
+      symmetric. The Taylor formula keeps its form, with the gradient as slope and the Hessian as bend. The step
+      $$\mathbf{h}$$ is now a vector:
+
+      $$
+      f(\mathbf{x} + \mathbf{h}) \approx f(\mathbf{x}) + \nabla f \cdot \mathbf{h} + \tfrac12\,\mathbf{h}^\top H\,\mathbf{h}
+      $$
+
+      ```steps
+      ## Start at (1, 2)
+      f = 1 + 6 + 8 = 15, $$\nabla f = [8, 15]$$ and $$H = \begin{bmatrix} 2 & 3 \\ 3 & 12 \end{bmatrix}$$.
+      ## Step by h = [0.1, 0.1]
+      The slope part is 8 × 0.1 + 15 × 0.1 = 2.3, which gives 17.3.
+      ## Add the bend
+      $$\mathbf{h}^\top H\,\mathbf{h}$$ = 0.01 × (2 + 3 + 3 + 12) = 0.2, and half of it is 0.1. New estimate: **17.4**.
+      ## Compare
+      The exact value f(1.1, 2.1) is 1.21 + 6.93 + 9.261 = **17.401** ✓
+      ```
+
+      ## Minimum, maximum or saddle?
+
+      At a critical point the gradient is zero, so the slope part vanishes and only the bend is left. The signs of the Hessian's
+      eigenvalues say which way it bends. For two variables you don't even need the eigenvalues: their product is the determinant
+      and their sum is the trace (module 4).
+
+      | Determinant | Trace | Eigenvalues | The point is a |
+      |---|---|---|---|
+      | positive | positive | both positive | **local minimum** |
+      | positive | negative | both negative | **local maximum** |
+      | negative | any | one of each sign | **saddle point** |
+      | zero | any | at least one is 0 | the test can't decide |
+
+      ```steps
+      ## Find the critical points
+      2x + 3y = 0 gives x = −1.5y, and 3x + 3y² = 0 gives x = −y². So y² = 1.5y, which means y = 0 or y = 1.5. The points are (0, 0) and (−2.25, 1.5).
+      ## Test (0, 0)
+      $$H = \begin{bmatrix} 2 & 3 \\ 3 & 0 \end{bmatrix}$$ has determinant 0 − 9 = −9: a **saddle point**.
+      ## Test (−2.25, 1.5)
+      $$H = \begin{bmatrix} 2 & 3 \\ 3 & 9 \end{bmatrix}$$ has determinant 18 − 9 = 9 and trace 11: a **local minimum**.
+      ```
+
+      It is only a *local* minimum. There f = −1.6875, but f(0, −10) = −1000: the function has no lowest point at all.
+
+      ```python-run
+      import numpy as np
+
+      def hessian(x, y):
+          return np.array([[2, 3], [3, 6 * y]])
+
+      for point in ((0, 0), (-2.25, 1.5)):
+          values = np.linalg.eigvalsh(hessian(*point))
+          kind = "minimum" if values.min() > 0 else "maximum" if values.max() < 0 else "saddle" if values.min() * values.max() < 0 else "undecided"
+          print(point, values.round(2), kind)      # [-2.16  4.16] saddle, then [ 0.89 10.11] minimum
+      ```
+
+      ## Newton's method: jump to where the line hits zero
+
+      **Newton's method** solves $$g(x) = 0$$. Replace g by its tangent line, go to where the *line* is zero, and repeat. The line is
+      $$g(x) + g'(x)\,h$$, which is zero for $$h = -g(x)/g'(x)$$:
+
+      $$
+      x \leftarrow x - \frac{g(x)}{g'(x)}
+      $$
+
+      To find √2, solve $$g(x) = x^2 - 2 = 0$$, with $$g'(x) = 2x$$. Start at x = 1:
+
+      | Step | x | $$x^2 - 2$$ | $$2x$$ | Next x |
+      |---|---|---|---|---|
+      | 1 | 1 | −1 | 2 | 1 + 0.5 = 1.5 |
+      | 2 | 1.5 | 0.25 | 3 | 1.5 − 0.08333 = 1.41667 |
+      | 3 | 1.41667 | 0.00694 | 2.83333 | 1.41667 − 0.00245 = 1.41422 |
+
+      The true value is 1.414214…, so three steps give five correct digits. Near the answer, the number of correct digits roughly
+      doubles with every step.
+
+      ## The same idea finds a minimum
+
+      A minimum is a place where the *slope* is zero. So use Newton's method with $$g = f'$$, whose derivative is $$f''$$:
+
+      $$
+      x \leftarrow x - \frac{f'(x)}{f''(x)} \qquad\qquad \mathbf{w} \leftarrow \mathbf{w} - H^{-1}\,\nabla L(\mathbf{w})
+      $$
+
+      Compare the left formula with gradient descent, $$x \leftarrow x - \eta f'(x)$$. Newton's method is gradient descent that
+      chooses its own learning rate, $$1/f''(x)$$: short steps where the ground bends sharply, long steps where it bends gently.
+      In other words, it jumps to the bottom of the Taylor parabola.
+
+      **The umbrella loss in one jump.** Multiply out rule 4 and the gradient is $$2X^\top X\mathbf{w} - 2X^\top\mathbf{y}$$, so the
+      Hessian is $$2X^\top X$$, the same everywhere. From $$\mathbf{w} = [0, 0]$$ the gradient is $$[-18, -26]$$. The step
+      $$\mathbf{d}$$ solves $$H\mathbf{d} = -\nabla L$$:
+
+      $$
+      \begin{bmatrix} 6 & 6 \\ 6 & 10 \end{bmatrix}\mathbf{d} = \begin{bmatrix} 18 \\ 26 \end{bmatrix} \quad\Longrightarrow\quad \mathbf{d} = \begin{bmatrix} 1 \\ 2 \end{bmatrix}
+      $$
+
+      One step lands exactly on b = 1, s = 2. This loss *is* a quadratic, so its Taylor parabola has no error. Other losses need
+      several steps.
+
+      In the code, the function to minimise is $$\tfrac13x^3 - 2x$$. Its slope is $$x^2 - 2$$, so its minimum for positive x is at √2:
+
+      ```python-run
+      import numpy as np
+
+      def steps_needed(update, x=1.0):
+          n = 0
+          while abs(x - 2 ** 0.5) > 1e-6:
+              x = update(x)
+              n += 1
+          return n
+
+      print(steps_needed(lambda x: x - (x**2 - 2) / (2 * x)))      # 4   Newton: divide the slope by the curvature
+      print(steps_needed(lambda x: x - 0.1 * (x**2 - 2)))          # 40  gradient descent with learning rate 0.1
+
+      X = np.array([[1, 0], [1, 1], [1, 2]]); y = np.array([2, 1, 6])
+      w = np.zeros(2)
+      gradient = 2 * X.T @ (X @ w - y)
+      print((w - np.linalg.solve(2 * X.T @ X, gradient)).round(6))      # [1. 2.]  one step (solve, don't invert)
+      ```
+
+      A better learning rate would need fewer than 40 steps here, but you'd have to find it first.
+
+      ```warning
+      **Newton's method can go wrong.**
+
+      - *It looks for any flat point, not for a minimum.* Start it near (0, 0) on $$x^2 + 3xy + y^3$$ and it walks straight to the
+        saddle point. Where f'' is negative, it climbs towards a maximum.
+      - *A second derivative near 0 gives an enormous jump*, because you divide by it. For √2, the start x = 0 fails completely.
+      - *Far from the answer the parabola may be a poor fit.* Real implementations shorten the step or add λI to the Hessian.
+      ```
+
+      ## Why curvature limits the learning rate
+
+      Take the simplest bowl, $$f(x) = \tfrac12 c\,x^2$$. Its slope is $$c\,x$$ and its curvature is c. One gradient-descent step is
+
+      $$
+      x \leftarrow x - \eta\,c\,x = (1 - \eta c)\,x
+      $$
+
+      So every step multiplies x by $$1 - \eta c$$. It shrinks towards 0 only if that factor lies between −1 and 1, which means
+
+      $$
+      0 < \eta < \frac{2}{c}
+      $$
+
+      Now look back at $$(x - 3)^2$$ in the gradient-descent lesson. Its curvature is c = 2, so the limit is η = 1:
+
+      | η | Factor 1 − 2η | What you saw |
+      |---|---|---|
+      | 0.1 | 0.8 | slow and steady |
+      | 0.5 = 1/c | 0 | lands exactly, a Newton step |
+      | 0.9 | −0.8 | jumps from side to side, but gets closer |
+      | 1.05 | −1.1 | overshoots more each time and diverges |
+
+      **With many weights**, each eigenvector direction of the Hessian has its own curvature: its eigenvalue. The *sharpest* direction
+      sets the limit, $$\eta < 2/\lambda_{\max}$$, and the *flattest* one then crawls. The ratio of the largest to the smallest
+      eigenvalue is the **condition number**. (This λ is an eigenvalue, not the ridge penalty from above.) For the umbrella loss the eigenvalues are about 1.68 and 14.32, so the limit is
+      2 / 14.32 ≈ 0.14:
+
+      ```python-run
+      import numpy as np
+      X = np.array([[1, 0], [1, 1], [1, 2]]); y = np.array([2, 1, 6])
+      values = np.linalg.eigvalsh(2 * X.T @ X)
+      print(values.round(2), round(float(2 / values.max()), 3))      # [ 1.68 14.32] 0.14
+
+      for lr in (0.13, 0.15):
+          w = np.zeros(2)
+          for _ in range(60):
+              w = w - lr * 2 * X.T @ (X @ w - y)
+          print(lr, w.round(2))                                      # 0.13 reaches [1. 2.]; 0.15 has blown up into the thousands
+      ```
+
+      A large condition number means a long, narrow valley, where gradient descent zig-zags. Scaling features to a similar range
+      (module 4) often makes the valley rounder, and that's why it speeds up training.
+
+      ## Why deep learning doesn't use the full Newton step
+
+      | Problem | How big it is |
+      |---|---|
+      | **Size** | a million weights give a Hessian of 10¹² entries: about 4 TB at 4 bytes each |
+      | **Time** | solving with an n × n matrix takes about $$O(n^3)$$ work, at every step |
+      | **Shape** | the loss isn't convex, so a plain Newton step may head for a saddle point |
+      | **Noise** | a mini-batch gives a noisy gradient, and an even less reliable picture of the curvature |
+
+      So people approximate. **L-BFGS** estimates the curvature from the last few gradients and suits smaller, smooth problems; it's
+      what scikit-learn 1.10 uses for logistic regression by default. **Adam** gives each weight its own step size, based on the size
+      of its recent gradients. That isn't the true second derivative, but it helps with the same problem: weights that need
+      different step sizes.
+
+      ## Exercise: Newton's square root and a gradient check
+
+      Fill in the blanks. The first function finds a square root with Newton's method. The other two compute the same gradient in
+      two ways: with rule 4 and by nudging.
+
+      ```fill-blank
+      import numpy as np
+
+      def newton_sqrt(a, x=1.0, steps=20):
+          for _ in range(steps):
+              x = x - (x**2 - a) / (___)                       # g(x) divided by its slope
+          return x
+
+      def loss(w, X, y):
+          return np.sum((X @ w - y) ** 2)
+
+      def loss_gradient(w, X, y):
+          return 2 * X.___ @ (X @ w - ___)                     # rule 4
+
+      def nudged_gradient(w, X, y, h=1e-5):
+          g = np.zeros_like(w)
+          for i in range(len(w)):
+              e = np.zeros_like(w); e[i] = h
+              g[i] = (loss(w + e, X, y) - loss(w - e, X, y)) / (___)
+          return g
+
+      for a in (2, 9, 0.25, 1000):
+          assert np.isclose(newton_sqrt(a), a ** 0.5)
+
+      rng = np.random.default_rng(0)
+      X, y, w = rng.normal(size=(6, 3)), rng.normal(size=6), rng.normal(size=3)
+      assert loss_gradient(w, X, y).shape == w.shape
+      assert np.allclose(loss_gradient(w, X, y), nudged_gradient(w, X, y), atol=1e-6)
+      --- answers
+      2 * x|x * 2
+      T
+      y
+      2 * h|h * 2
+      --- explain
+      The slope of x² − a is 2x. In rule 4 the errors are multiplied by the transpose of X, which gives one number per weight. The two
+      nudged points are 2h apart, so the difference is divided by 2h. If the two gradients disagree, look for a missing 2 or a
+      missing transpose first.
+      ```
+
+      ```recognize
+      "Differentiate with respect to a matrix" → write down the shape first, then use a rule. "Is this flat point a minimum?" → the signs
+      of the Hessian's eigenvalues. "Estimate f nearby" → Taylor. "The loss explodes above some learning rate" → η is more than
+      2 / the largest curvature.
+      ```
+
+      ```check
+      Q: f(1) = 4, f'(1) = −2 and f''(1) = 10. Where does one Newton step from x = 1 take you?
+      - x = 0.8
+      * x = 1.2
+      - x = 3
+      - x = 6
+      > Subtract slope divided by curvature: 1 − (−2)/10 = 1.2.
+      ```
+
+      ```flashcards
+      Shape of ∂L/∂W :: The same shape as W
+      ∇(aᵀx) :: a
+      ∇‖x‖² :: 2x
+      ∇(xᵀAx) :: (A + Aᵀ)x, or 2Ax if A is symmetric
+      ∇‖Xw − y‖² :: 2Xᵀ(Xw − y)
+      ∂L/∂W for z = Wx :: δxᵀ, with δ = ∂L/∂z
+      Second-order Taylor :: f(x + h) ≈ f(x) + f'(x)h + ½f''(x)h²
+      Critical point with a negative 2 × 2 Hessian determinant :: A saddle point
+      Newton's method for g(x) = 0 :: x ← x − g(x)/g'(x)
+      Newton's method for a minimum :: x ← x − f'(x)/f''(x); with many weights, w ← w − H⁻¹∇L
+      Learning-rate limit on a quadratic bowl :: η < 2 / (largest curvature)
+      ```
+
+      ```interview
+      **"Why don't we train neural networks with Newton's method?"** — "It uses the Hessian to choose each step, so it needs few steps
+      near a minimum. But the Hessian has n² entries, and solving with it costs about n³, which is impossible for millions of weights. The
+      loss isn't convex, so a plain Newton step can also go to a saddle point, and mini-batches make the curvature noisy. So we use
+      gradients with cheap per-weight scaling, such as Adam."
+      ```
+    quiz:
+      - q: "A layer computes z = Wx with a 4 × 3 matrix W, and the loss L is one number. What shape is ∂L/∂W?"
+        options: ["3 × 4", "One number", "4 × 3", "4 × 4"]
+        answer: 2
+        explain: "The gradient of a number always has the same shape as the parameter."
+      - q: "What is the gradient of ‖x‖² at x = [2, −5]?"
+        options: ["[4, −10]", "29", "[2, −5]", "[4, 25]"]
+        answer: 0
+        explain: "The rule is 2x; 29 is the value of ‖x‖², not its gradient."
+      - q: "A = [[2, 1], [5, 0]]. What is the gradient of xᵀAx at x = [1, 1]?"
+        options: ["[6, 10]", "[3, 5]", "[14, 2]", "[10, 6]"]
+        answer: 3
+        explain: "A isn't symmetric, so use (A + Aᵀ)x; 2Ax would wrongly give [6, 10]."
+        working: |
+          1. A + Aᵀ = [[4, 6], [6, 0]].
+          2. Times [1, 1]: [4 + 6, 6 + 0] = **[10, 6]**.
+          3. Check: xᵀAx = 2x₁² + 6x₁x₂, with partial derivatives 4x₁ + 6x₂ = 10 and 6x₁ = 6 ✓
+      - q: "Which equation do you get by setting the gradient of ‖Xw − y‖² + λ‖w‖² to zero?"
+        options: ["XᵀXw = Xᵀy + λ", "(XᵀX + λI)w = Xᵀy", "(X + λI)w = y", "XᵀXw = λXᵀy"]
+        answer: 1
+        explain: "The penalty adds 2λw to the gradient, which joins XᵀXw as λIw."
+      - q: "f(2) = 5, f'(2) = 3 and f''(2) = 4. What is the second-order Taylor estimate of f(2.1)?"
+        options: ["5.32", "5.30", "5.34", "5.70"]
+        answer: 0
+        explain: "5.30 is the tangent line alone, and 5.34 forgets the ½."
+        working: |
+          1. Slope part: 3 × 0.1 = 0.3.
+          2. Bend part: ½ × 4 × 0.1² = 0.02.
+          3. 5 + 0.3 + 0.02 = **5.32**.
+      - q: "The gradient is zero at a point, and the Hessian there is [[1, 2], [2, 1]]. The point is..."
+        options: ["A local minimum, because the diagonal is positive", "A local maximum", "A saddle point", "Impossible to classify with this test"]
+        answer: 2
+        explain: "The determinant is 1 − 4 = −3, so the eigenvalues (3 and −1) have different signs."
+      - q: "You look for √10 with Newton's method on x² − 10 = 0, starting at x = 3. What is x after one step?"
+        options: ["3.3333", "3.1667", "2.8333", "3.5000"]
+        answer: 1
+        explain: "3 − (−1)/6 ≈ 3.1667, already close to √10 ≈ 3.1623."
+        working: |
+          1. g(3) = 9 − 10 = −1 and g'(3) = 2 × 3 = 6.
+          2. 3 − (−1)/6 = 3 + 0.1667 = **3.1667**.
+      - q: "Why does Newton's method reach the minimum of the umbrella loss ‖Xw − y‖² in one step?"
+        options: ["The starting point was already the minimum", "Its Hessian is the zero matrix", "Newton's method always needs one step", "The loss is quadratic, so its second-order Taylor approximation is exact"]
+        answer: 3
+        explain: "The method jumps to the bottom of the Taylor parabola, and here that is the loss itself."
+      - q: "On a quadratic loss the curvature in the sharpest direction is 50. Above which learning rate does gradient descent diverge?"
+        options: ["0.04", "0.02", "0.5", "25"]
+        answer: 0
+        explain: "The limit is 2/50; 0.02 = 1/50 is the step that lands exactly in that direction."
+      - q: "You use Newton's method to minimise a function and start close to a saddle point. What can happen?"
+        options: ["It always turns into gradient descent", "It always escapes, because it follows the slope downhill", "It can settle at the saddle, because it only looks for a zero gradient", "It can't start, because no Hessian exists near a saddle"]
+        answer: 2
+        explain: "Newton's method solves ∇f = 0, and a saddle point satisfies that too."
 
 test:
   title: "Module 5 test: Training QuickBite's ETA Model"

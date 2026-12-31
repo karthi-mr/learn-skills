@@ -5,11 +5,12 @@ icon: layers
 color: "#6366f1"
 description: >
   Correlation is easy to calculate and easy to misread. This module measures relationships, uses regression to
-  compare like with like, and explains confounding, the reason why so many plausible conclusions are wrong. You'll
+  compare like with like, reads the tables that statistics tools print, and explains confounding, the reason why so many plausible conclusions are wrong. You'll
   finish by separating the effect of advertising from the effect of a festival season.
 outcomes:
   - "Calculate and interpret Pearson and Spearman correlations"
   - "Read regression coefficients and their uncertainty"
+  - "Explain a full regression table, and check whether you can trust it"
   - "Recognise confounding, colliders and Simpson's paradox"
   - "State carefully what observational data can show"
 
@@ -214,7 +215,7 @@ sections:
 
       ```tip
       Prediction and explanation are different goals. For prediction, only the error on new data counts, as in the Machine
-      Learning course. For explanation, it matters **which** inputs you include, and that's the next lesson.
+      Learning course. For explanation, it matters **which** inputs you include. "Confounding and Simpson's Paradox" is about that.
       ```
 
       ```check
@@ -266,6 +267,334 @@ sections:
         options: ["Without practical meaning, as nobody is 0 cm tall", "An error in the data", "The lightest person", "The slope"]
         answer: 0
         explain: "It only positions the line."
+
+  - slug: regression-table
+    title: "Reading a Regression Table"
+    summary: "Coefficients, standard errors, t, p, intervals and R²: what each number says, and what it doesn't."
+    minutes: 35
+    content: |
+      # Reading a Regression Table
+
+      Statistics tools answer a regression with a table full of numbers. Colleagues paste it into slides, and interviewers put
+      it in front of you. You need only a few of the numbers, but you must know exactly what each one claims.
+
+      ## Build one yourself
+
+      60 flats: size in hundred square feet, distance to the metro in km, the floor, and the rent in thousand rupees. We make up
+      the data, so we know the truth: rent = 6 + 2.5 × size − 1.2 × metro + 0.15 × floor, plus random noise.
+
+      ```python-run
+      import numpy as np
+      from scipy import stats
+
+      rng = np.random.default_rng(4)
+      n = 60
+      size = rng.uniform(4, 14, n).round(1)
+      metro = rng.uniform(0.2, 8, n).round(1)
+      floor = rng.integers(0, 11, n)
+      rent = (6 + 2.5 * size - 1.2 * metro + 0.15 * floor + rng.normal(0, 4, n)).round(1)
+
+      X = np.column_stack([np.ones(n), size, metro, floor])
+      coef = np.linalg.lstsq(X, rent, rcond=None)[0]
+      residuals = rent - X @ coef
+      df = n - X.shape[1]                                          # 60 flats − 4 coefficients
+      s2 = (residuals ** 2).sum() / df                             # variance of the noise
+      se = np.sqrt(s2 * np.diag(np.linalg.inv(X.T @ X)))
+      t = coef / se
+      p = 2 * stats.t.sf(np.abs(t), df)
+      half = stats.t.ppf(0.975, df) * se
+
+      print(f"{'':<6}{'coef':>9}{'std err':>9}{'t':>9}{'p':>8}{'low':>9}{'high':>9}")
+      for i, name in enumerate(["const", "size", "metro", "floor"]):
+          print(f"{name:<6}{coef[i]:9.4f}{se[i]:9.3f}{t[i]:9.3f}{p[i]:8.3f}{coef[i] - half[i]:9.3f}{coef[i] + half[i]:9.3f}")
+
+      r2 = 1 - (residuals ** 2).sum() / ((rent - rent.mean()) ** 2).sum()
+      print(f"R² {r2:.3f}, adjusted R² {1 - (1 - r2) * (n - 1) / df:.3f}, typical miss {np.sqrt(s2):.1f}")
+      ```
+
+      The formula for the standard errors comes from linear algebra. You don't need to remember it: tools do this part.
+
+      In practice you'd use the library **statsmodels**. It isn't installed in this app, so the next block **can't run here**.
+      On your own computer, `sm` is `import statsmodels.api as sm`, and `X` already has its column of ones:
+
+      ```python
+      print(sm.OLS(rent, X).fit().summary(xname=["const", "size", "metro", "floor"]))
+      ```
+
+      This is the shape of its answer for the same 60 flats, shortened, with the numbers from our own calculation:
+
+      ```text
+      No. Observations:      60        R-squared:            0.766
+      Df Residuals:          56        Adj. R-squared:       0.754
+      Df Model:               3        F-statistic:          61.22
+      Covariance Type: nonrobust       Prob (F-statistic):   1.11e-17
+      ==============================================================================
+                       coef    std err          t      P>|t|      [0.025      0.975]
+      ------------------------------------------------------------------------------
+      const          8.4655      2.473      3.423      0.001       3.511      13.420
+      size           2.3745      0.191     12.449      0.000       1.992       2.757
+      metro         -1.3224      0.248     -5.324      0.000      -1.820      -0.825
+      floor          0.0705      0.160      0.439      0.662      -0.251       0.392
+      ==============================================================================
+      ```
+
+      ## One row, from left to right
+
+      | Column | For `size` | What it says |
+      |---|---|---|
+      | `coef` | 2.37 | at equal distance and floor, 100 sq ft more goes with about ₹2,370 more rent, on average |
+      | `std err` | 0.19 | the **standard error**: how much this coefficient would typically vary from sample to sample |
+      | `t` | 12.4 | coef ÷ std err: how many standard errors the coefficient is away from 0 |
+      | `P>\|t\|` | 0.000 | the p-value for "the true coefficient is 0, with the other inputs in the model" |
+      | `[0.025` and `0.975]` | 1.99 and 2.76 | the lower and upper end of the 95% confidence interval |
+
+      `0.000` is rounding, not zero. Write "p < 0.001".
+
+      The row `const` is the intercept: the fitted rent for size 0, right at the metro, on the ground floor. No such flat
+      exists, so its p-value is rarely of interest.
+
+      ## What p and the interval really claim
+
+      The row `floor` has p = 0.66 and an interval from −0.25 to 0.39.
+
+      | Tempting | Correct |
+      |---|---|
+      | "There's a 66% chance that the floor has no effect" | **if** the true coefficient were 0, a t at least this far from 0 would turn up in about 66% of samples |
+      | "The floor doesn't matter" | this data can't tell: from ₹250 less to ₹390 more per floor all fit |
+      | "95% probability that the true value is in this interval" | the **method** is right for about 95% of samples; this one interval contains the true value or it doesn't |
+      | "`size` has the smallest p, so it matters most" | p mixes the size of the effect with how precisely it was measured |
+
+      We know the truth here: each floor adds 0.15. "No effect" would have been wrong. 60 flats are simply too few to see it.
+
+      All these statements also assume that the model itself is right. More on that below.
+
+      ```warning
+      **Don't rank inputs by their coefficients.** A coefficient depends on the unit. With metro distance in metres instead of km, −1.32
+      becomes −0.00132. The model, t and p stay the same.
+      ```
+
+      ## R² and adjusted R²
+
+      **R²** is the share of the variation in the target that the model explains in this data: here 77%. It has a weakness. Add
+      any column, even random numbers, and R² never goes down:
+
+      ```python-run
+      import numpy as np
+
+      rng = np.random.default_rng(4)
+      n = 60
+      size = rng.uniform(4, 14, n).round(1)
+      metro = rng.uniform(0.2, 8, n).round(1)
+      floor = rng.integers(0, 11, n)
+      rent = (6 + 2.5 * size - 1.2 * metro + 0.15 * floor + rng.normal(0, 4, n)).round(1)
+      X = np.column_stack([np.ones(n), size, metro, floor])
+      noise = np.random.default_rng(3).normal(size=(n, 20))        # 20 columns of pure chance
+
+      for extra in (0, 5, 10, 20):
+          Z = np.column_stack([X, noise[:, :extra]])
+          residuals = rent - Z @ np.linalg.lstsq(Z, rent, rcond=None)[0]
+          r2 = 1 - (residuals ** 2).sum() / ((rent - rent.mean()) ** 2).sum()
+          adjusted = 1 - (1 - r2) * (n - 1) / (n - Z.shape[1])
+          print(f"{extra:>2} useless columns: R² {r2:.3f}, adjusted {adjusted:.3f}")
+      ```
+
+      R² climbs from 0.77 to 0.84 on pure chance. Adjusted R² doesn't fall for it: it drops from 0.75 to 0.73.
+
+      ```definition
+      **Adjusted R²** = 1 − (1 − R²) × (n − 1) / (n − k − 1), with n rows and k inputs. It charges a price for every input, so it rises only if
+      a new one explains more than a random column would on average.
+      ```
+
+      Neither one tells you whether the model is right, whether an input is a cause, or how well it predicts new data. And
+      there's no "good" value: 0.2 can be useful for the behaviour of people, and 0.95 poor for a machine.
+
+      The lines at the top right, `F-statistic` and `Prob (F-statistic)`, test all inputs together: how surprising would this
+      data be if **every** coefficient except the intercept were 0?
+
+      ## Two inputs that say the same thing
+
+      Each coefficient compares cases that are equal in the other inputs. If two inputs always move together, there are hardly
+      any such cases. This is **collinearity**. Here TV spending has a true effect of 3, and online spending has none, but it
+      almost copies TV:
+
+      ```python-run
+      import numpy as np
+
+      def fit(y, *cols):
+          X = np.column_stack([np.ones(len(y)), *cols])
+          coef = np.linalg.lstsq(X, y, rcond=None)[0]
+          s2 = ((y - X @ coef) ** 2).sum() / (len(y) - X.shape[1])
+          return coef[1:], np.sqrt(s2 * np.diag(np.linalg.inv(X.T @ X)))[1:]
+
+      for seed in (0, 1, 2):
+          rng = np.random.default_rng(seed)
+          tv = rng.uniform(10, 60, 80)
+          online = tv + rng.normal(0, 1.5, 80)                     # nearly the same numbers
+          sales = 50 + 3 * tv + rng.normal(0, 20, 80)
+          (alone,), (se_alone,) = fit(sales, tv)
+          both, se = fit(sales, tv, online)
+          print(f"tv alone {alone:.1f} (±{se_alone:.1f})   together: tv {both[0]:.1f} (±{se[0]:.1f}), online {both[1]:.1f} (±{se[1]:.1f})")
+      ```
+
+      The number after ± is the standard error. Alone, TV is steady near 3. Together, the two share the effect differently in
+      every sample, and the standard errors are about ten times as large. The sum of the two stays near 3.
+
+      The signs in a table: large standard errors, a surprising minus, or a high R² although no single input has a small p.
+      Predictions suffer little. For explanation, keep one of the two, combine them, or admit that this data can't separate
+      them.
+
+      ## Check the residuals before you trust the table
+
+      Standard errors, p-values and intervals are only as good as the assumptions behind them. In order of importance:
+
+      ```steps
+      ## The right shape
+      The target follows the inputs in a straight line. If it doesn't, the coefficients describe the wrong thing.
+      ## Independent rows
+      Ten rows from the same person aren't ten people. The standard errors usually come out too small. Residuals
+      rarely show it, so ask how the data was collected.
+      ## Even scatter
+      The residuals spread equally widely everywhere. With a funnel, the coefficients are still fine, but the usual standard errors aren't.
+      ## Normal residuals
+      This matters least, and mainly in small samples. The **inputs** don't have to be normal at all.
+      ```
+
+      Usually you'd plot the residuals against the fitted values. Numbers work too. Sort by fitted value, cut into three parts,
+      and compare:
+
+      ```python-run
+      import numpy as np
+
+      rng = np.random.default_rng(0)
+      x = rng.uniform(1, 10, 300)
+      noise = rng.normal(0, 1, 300)
+      targets = {"fine": 5 + 2 * x + 2 * noise, "curve": 5 + 0.5 * x ** 2 + 2 * noise, "funnel": 5 + 2 * x + 0.6 * x * noise}
+
+      X = np.column_stack([np.ones(300), x])
+      for name, y in targets.items():
+          fitted = X @ np.linalg.lstsq(X, y, rcond=None)[0]
+          parts = np.array_split((y - fitted)[np.argsort(fitted)], 3)
+          print(f"{name:<7} mean:", *[f"{part.mean():5.1f}" for part in parts], "  spread:", *[f"{part.std():4.1f}" for part in parts])
+      ```
+
+      - **fine**: the means are near 0 and the spreads are alike.
+      - **curve**: plus, minus, plus. The line runs too low at both ends and too high in the middle.
+      - **funnel**: the spread grows from left to right. Use the bootstrap of rows from the last lesson, or **robust standard errors**, which allow for
+        uneven scatter: `.fit(cov_type="HC3")` in statsmodels. That's what `Covariance Type: nonrobust` in the table refers to.
+
+      ## Rows you'll also meet
+
+      | Row or term | How to read it |
+      |---|---|
+      | `city[Pune]` | a dummy variable: the difference from the city that was left out, at equal other inputs |
+      | `ads × weekend` | an **interaction**: how much **more** (or less) one unit of ads brings on weekends than on other days |
+      | **odds ratio** | from a logistic regression, for yes/no targets: 1.5 means that the **odds** are 1.5 times as high, not the probability |
+
+      Machine Learning teaches how to fit a logistic regression.
+
+      ## Explain it to others
+
+      Nobody outside your team wants to see the table. Turn it into sentences:
+
+      > We compared the rents of 60 flats. At the same distance from the metro and on the same floor, 100 square feet more go with about ₹2,400
+      > more rent a month (95% interval ₹2,000 to ₹2,800). Each km further from the metro goes with about ₹1,300 less (₹800 to ₹1,800).
+      > For the floor, we can't tell yet. Single flats are typically about ₹4,000 off from what the model says.
+
+      It has the effect in real units, a range, what was held equal, and what's still open. The words are "goes with", not
+      "causes": the table can't show causes. The next two lessons explain why.
+
+      ## Your turn
+
+      ```predict-output
+      r2, n, k = 0.75, 25, 4                 # 25 rows, 4 inputs
+      adjusted = 1 - (1 - r2) * (n - 1) / (n - k - 1)
+      print(f"{adjusted:.2f}")
+      --- output
+      0.70
+      --- explain
+      1 − 0.25 × 24 / 20 = 1 − 0.30 = 0.70. With few rows and several inputs, the price is noticeable.
+      ```
+
+      A colleague sends you only a coefficient and its standard error, from 30 rows and 2 inputs. Work out the rest:
+
+      ```fill-blank
+      from scipy import stats
+      coef, se = 1.8, 0.6
+      n, k = 30, 2
+      df = n - k - ___                       # the intercept counts too
+      t = coef / ___
+      p = 2 * stats.t.sf(abs(t), df)
+      half = stats.t.ppf(___, df) * se
+      print(f"t = {t:.1f}, p = {p:.3f}, interval {coef - half:.2f} to {coef + half:.2f}")
+      --- answers
+      1
+      se
+      0.975
+      --- explain
+      It prints t = 3.0, p = 0.006, interval 0.57 to 3.03. 27 degrees of freedom are left, t is the coefficient in standard errors, and
+      a 95% interval leaves out 2.5% on each side.
+      ```
+
+      ```check
+      Q: Delivery time in minutes, from a regression: rain 6.0, std err 4.0, p = 0.14, interval −2 to 14. What do you report?
+      - Rain has no effect on delivery time
+      - There's a 14% chance that rain has no effect
+      * At equal other inputs, rain goes with about 6 minutes more, but anything from 2 less to 14 more fits the data
+      - Rain makes deliveries 6 minutes slower for certain
+      > The estimate and the interval say both what you found and how little you know. A large p-value isn't proof of "no effect".
+      ```
+
+      ```flashcards
+      Coefficient :: Average difference in the target for one unit more, at equal other inputs
+      Standard error :: How much the coefficient would typically vary from sample to sample
+      t :: Coefficient ÷ standard error
+      p in a regression row :: How often a t at least this extreme would come up if the true coefficient were 0
+      95% confidence interval :: Made by a method that catches the true value in about 95% of samples
+      R² :: Share of the variation explained in this data; never falls when you add a column
+      Adjusted R² :: R² with a price for every input; can fall
+      Collinearity :: Inputs that move together: large standard errors, unstable coefficients
+      ```
+    quiz:
+      - q: "A row shows coef 4.0 and std err 2.0. What is t?"
+        options: ["8.0", "2.0", "0.5", "6.0"]
+        answer: 1
+        explain: "t is the coefficient divided by its standard error."
+      - q: "An input has p = 0.03. This means that…"
+        options: ["There's a 3% probability that the true coefficient is 0, given the data in the table and all of the other inputs", "The input explains 3% of the variation", "If the true coefficient were 0, a t at least this extreme would come up in about 3% of samples", "3% of the rows don't fit the model"]
+        answer: 2
+        explain: "A p-value is calculated assuming that the coefficient is 0, so it can't be the probability of that."
+      - q: "What does the 95% in a 95% confidence interval describe?"
+        options: ["How often the method catches the true value over many samples", "The probability that the true value lies in this one interval", "The share of the rows inside the interval", "The share of the variation explained"]
+        answer: 0
+        explain: "One calculated interval contains the true value or it doesn't; the 95% belongs to the method."
+      - q: "The table shows 0.000 under P>|t|. How do you report it?"
+        options: ["p = 0", "The effect is certain", "The effect is large", "p < 0.001"]
+        answer: 3
+        explain: "The value is rounded, never exactly zero, and says nothing about the size."
+      - q: "You add a column of random numbers to a regression. R²…"
+        options: ["Always falls", "Becomes 0", "Never falls", "Becomes the adjusted R²"]
+        answer: 2
+        explain: "The fit can always ignore the column or use it to match some noise."
+      - q: "A distance is changed from km to metres. What happens in its row?"
+        options: ["The coefficient is 1,000 times smaller; t and p stay the same", "The p-value becomes 1,000 times smaller", "Everything in the row stays the same", "The coefficient stays the same, and t becomes 1,000 times larger"]
+        answer: 0
+        explain: "One metre is a thousandth of a km; the evidence hasn't changed."
+      - q: "Two inputs are almost copies of each other. What's typical in the table?"
+        options: ["Both have very small p-values", "Large standard errors", "R² drops to 0", "The intercept is missing"]
+        answer: 1
+        explain: "Hardly any rows differ in one input and not in the other, so the effect can't be divided reliably."
+      - q: "The mean residual is +4 for low, −5 for middle and +4 for high fitted values. What's wrong?"
+        options: ["Nothing, since they roughly cancel out", "The scatter is uneven", "The rows aren't independent", "The straight line"]
+        answer: 3
+        explain: "Plus, minus, plus is the pattern of a curve."
+      - q: "The residuals form a funnel. What's affected most?"
+        options: ["The number of rows", "The usual standard errors", "The unit in which the coefficients are measured", "The column of ones"]
+        answer: 1
+        explain: "The coefficients remain usable, but p and the intervals rely on the standard errors; use robust standard errors or the bootstrap."
+      - q: "Which sentence reports `size` (coef 2.4, interval 2.0 to 2.8, observed data) best?"
+        options: ["At equal other inputs, one unit more goes with 2.4 more on average (2.0 to 2.8)", "One unit more causes exactly 2.4 more", "Size is significant", "95% of flats cost 2.0 to 2.8 more per unit"]
+        answer: 0
+        explain: "It gives the size, the range and what was held equal, without claiming a cause."
 
   - slug: confounding
     title: "Confounding and Simpson's Paradox"

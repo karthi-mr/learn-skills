@@ -23,7 +23,8 @@ export default function SheetChallenge({ source }) {
 
   const target = cellPos(ch.cell)
   const sheet = useMemo(() => new GridSheet(gridFor(ch)).computeAll(), [ch])
-  const live = useMemo(() => { try { return preview(ch, formula) } catch { return null } }, [ch, formula])
+  // Nothing typed yet (only the =) isn't a mistake: the cell shows ? instead of an error.
+  const live = useMemo(() => { if (!formula.trim().replace(/^=/, '').trim()) return null; try { return preview(ch, formula) } catch { return null } }, [ch, formula])
   const rows = sheet.raw.length
   const cols = sheet.raw[0]?.length || 1
 

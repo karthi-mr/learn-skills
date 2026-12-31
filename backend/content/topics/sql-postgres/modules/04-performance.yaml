@@ -1,17 +1,18 @@
 slug: performance
 title: "Indexes & Query Performance"
-subtitle: How PostgreSQL stores rows in pages, sequential vs index scans, B-tree, composite, partial, expression, covering and GIN indexes, reading EXPLAIN ANALYZE, join algorithms, and fixing slow queries (SARGable filters, keyset pagination, N+1, statistics, VACUUM)
+subtitle: How PostgreSQL stores rows in pages, sequential vs index scans, B-tree, composite, partial, expression, covering and GIN indexes, reading EXPLAIN ANALYZE, join algorithms, and fixing slow queries (SARGable filters, keyset pagination, N+1, statistics, VACUUM), and partitioning very large tables
 icon: gauge
 color: "#f59e0b"
 description: >
   A query that takes 3 ms on your laptop can take 30 seconds on a production table with 50 million rows. Learn what
   Postgres actually does to answer a query, how indexes change that, how to read a query plan like a detective, and
-  the handful of fixes that solve most real slow-query incidents.
+  the handful of fixes that solve most real slow-query incidents. The last lesson splits very large tables into partitions.
 outcomes:
   - Explain heap pages, sequential scans and why index lookups are fast
   - Choose B-tree, composite, partial, expression, covering and GIN indexes — and know their write cost
   - Read EXPLAIN / EXPLAIN ANALYZE output and spot bad estimates and expensive nodes
   - Fix slow queries with SARGable predicates, keyset pagination, fewer round trips and fresh statistics
+  - Partition very large tables by range, list or hash, check pruning in a plan and remove old data without a huge DELETE
 
 sections:
   - slug: storage
@@ -679,6 +680,402 @@ sections:
         options: ["Measure and look at EXPLAIN (ANALYZE, BUFFERS)", "Add indexes on every column", "Upgrade hardware", "Rewrite the app"]
         answer: 0
         explain: "Diagnose before fixing."
+
+  - slug: partitioning
+    title: "Partitioning Very Large Tables"
+    summary: When splitting a table pays off, range, list and hash partitions, pruning in EXPLAIN, keys and indexes, removing old months in an instant with DETACH and DROP, the DEFAULT partition and its trap, and attaching a loaded table.
+    minutes: 27
+    content: |
+      # Partitioning very large tables 🗄️
+
+      ```example
+      **The delete that ran all night.** ShopFlow logs every page view and keeps a year of them. On the first of each month a job runs
+      `DELETE FROM page_views WHERE viewed_at < …` on a table with two billion rows. It takes hours, leaves millions of dead rows, and
+      the table never gets smaller. After Arjun splits the table by month, the same clean-up is one `DROP TABLE` and takes a moment.
+      ```
+
+      ```definition
+      A **partitioned table** looks like one table, but its rows live in several smaller tables, called **partitions**. The
+      **partition key** is the column (or columns) that decides which partition a row belongs to. The partitioned table itself, the
+      **parent**, holds no rows. Your queries and INSERTs use the parent; PostgreSQL finds the right partitions.
+      ```
+
+      ```diagram
+      flowchart LR
+        Q["INSERT / SELECT"] --> P["page_views<br/>(parent, no rows)"]
+        P --> A[("page_views_2025_05")]
+        P --> B[("page_views_2025_06")]
+        P --> C[("page_views_2025_07")]
+      ```
+
+      ## When it helps, and when it doesn't
+
+      | Good reasons | Not a reason |
+      |---|---|
+      | You delete old data by date, one month or day at a time | "The table has a million rows": a good index is enough |
+      | The table is huge, and most queries want one slice of it | Queries that look up single rows by id: an index does that already |
+      | VACUUM or index builds on the one big table take too long | "Partitions are always faster": a query that must look into all of them can be slower |
+
+      The PostgreSQL documentation gives a rule of thumb: think about it when the table is bigger than the server's memory. Decide
+      early, though: an ordinary table can't be switched to a partitioned one. You create a new partitioned table, then move the rows
+      over or attach the old table as one of its partitions.
+
+      ## Range partitions: one per month
+
+      `PARTITION BY RANGE` names the key. Each partition then says which values it takes:
+
+      ```sql-run
+      CREATE TABLE page_views (
+        viewed_at timestamptz NOT NULL,
+        path      text NOT NULL
+      ) PARTITION BY RANGE (viewed_at);
+
+      CREATE TABLE page_views_2025_05 PARTITION OF page_views FOR VALUES FROM ('2025-05-01') TO ('2025-06-01');
+      CREATE TABLE page_views_2025_06 PARTITION OF page_views FOR VALUES FROM ('2025-06-01') TO ('2025-07-01');
+      CREATE TABLE page_views_2025_07 PARTITION OF page_views FOR VALUES FROM ('2025-07-01') TO ('2025-08-01');
+
+      -- one view per minute for three months, always into the parent
+      INSERT INTO page_views
+      SELECT timestamptz '2025-05-01' + g * interval '1 minute', '/products/' || 1 + g % 14
+      FROM generate_series(0, 132479) AS g;
+
+      -- tableoid::regclass is the name of the table a row really lives in
+      SELECT tableoid::regclass AS lives_in, count(*), min(viewed_at), max(viewed_at)
+      FROM page_views GROUP BY 1 ORDER BY min(viewed_at);
+      ```
+
+      `FROM` is **included** and `TO` is **not**, so neighbours share a border without overlapping. Writing `TO ('2025-05-31')` is a
+      classic slip: the whole of 31 May then has no home.
+
+      ```tip
+      For a `timestamptz` key, `'2025-06-01'` means midnight in the time zone of the session that creates the partition. If your
+      servers use different time zones, write the offset too: `'2025-06-01 00:00+00'`.
+      ```
+
+      ## Pruning: reading only the right partition
+
+      **Pruning** means PostgreSQL compares your `WHERE` with the borders and skips the partitions that can't match. You see it in
+      EXPLAIN by looking at which tables are named:
+
+      ```sql-run
+      CREATE TABLE page_views (viewed_at timestamptz NOT NULL, path text NOT NULL) PARTITION BY RANGE (viewed_at);
+      CREATE TABLE page_views_2025_05 PARTITION OF page_views FOR VALUES FROM ('2025-05-01') TO ('2025-06-01');
+      CREATE TABLE page_views_2025_06 PARTITION OF page_views FOR VALUES FROM ('2025-06-01') TO ('2025-07-01');
+      CREATE TABLE page_views_2025_07 PARTITION OF page_views FOR VALUES FROM ('2025-07-01') TO ('2025-08-01');
+      INSERT INTO page_views
+      SELECT timestamptz '2025-05-01' + g * interval '1 minute', '/products/' || 1 + g % 14 FROM generate_series(0, 132479) AS g;
+      ANALYZE page_views;
+
+      -- ✅ the key stands alone: only June is in the plan
+      EXPLAIN SELECT count(*) FROM page_views WHERE viewed_at >= '2025-06-10' AND viewed_at < '2025-06-11';
+      -- ❌ no condition on the key: all three
+      EXPLAIN SELECT count(*) FROM page_views WHERE path = '/products/9';
+      -- ❌ the key is wrapped in a cast: all three again
+      EXPLAIN SELECT count(*) FROM page_views WHERE viewed_at::date = '2025-06-10';
+      ```
+
+      The first plan names only `page_views_2025_06`. The other two show an `Append` node, which puts the results of several scans
+      together, with all three partitions below it. So the rule from the last lesson counts twice here: keep the key **bare**.
+
+      The partitions still get read with a Seq Scan or an index, as any table does. Pruning needs no index: it only uses the borders.
+
+      With a value that isn't known while planning, such as `now()` or a parameter, pruning can happen when the query starts. The plan
+      then has a line such as `Subplans Removed: 2`, which counts the skipped partitions.
+
+      ## List and hash partitions
+
+      | Method | Each partition takes | Good for |
+      |---|---|---|
+      | `RANGE` | a stretch of values | dates, and removing old data |
+      | `LIST` | the values you name | countries, tenants (customers of a shared app), statuses |
+      | `HASH` | an even share, chosen by a calculation on the key | spreading a big table evenly when there is no natural split |
+
+      ```sql-run
+      CREATE TABLE parcels (id int, country text NOT NULL) PARTITION BY LIST (country);
+      CREATE TABLE parcels_asia   PARTITION OF parcels FOR VALUES IN ('India', 'Japan', 'Singapore');
+      CREATE TABLE parcels_europe PARTITION OF parcels FOR VALUES IN ('France', 'Germany', 'Spain');
+      INSERT INTO parcels VALUES (1, 'India'), (2, 'Spain'), (3, 'Japan');
+      UPDATE parcels SET country = 'France' WHERE id = 3;             -- the row moves to the other partition
+      SELECT tableoid::regclass AS lives_in, id, country FROM parcels ORDER BY id;
+
+      CREATE TABLE clicks (user_id int NOT NULL) PARTITION BY HASH (user_id);
+      CREATE TABLE clicks_0 PARTITION OF clicks FOR VALUES WITH (MODULUS 4, REMAINDER 0);
+      CREATE TABLE clicks_1 PARTITION OF clicks FOR VALUES WITH (MODULUS 4, REMAINDER 1);
+      CREATE TABLE clicks_2 PARTITION OF clicks FOR VALUES WITH (MODULUS 4, REMAINDER 2);
+      CREATE TABLE clicks_3 PARTITION OF clicks FOR VALUES WITH (MODULUS 4, REMAINDER 3);
+      INSERT INTO clicks SELECT g FROM generate_series(1, 10000) AS g;
+      SELECT tableoid::regclass AS lives_in, count(*) FROM clicks GROUP BY 1 ORDER BY 1;
+      ```
+
+      `MODULUS 4` means "divide the hash by 4", and each partition takes one possible remainder. All four get roughly 2,500 rows. Hash
+      partitions don't help you remove old data, because every partition holds rows of all ages.
+
+      ## Keys and indexes
+
+      Each partition has its own indexes, and a unique index can only watch its own partition. So PostgreSQL insists that a primary
+      key or unique rule **contains the partition key**:
+
+      ```sql-run
+      -- @expect error
+      CREATE TABLE page_views (
+        id        bigint PRIMARY KEY,
+        viewed_at timestamptz NOT NULL
+      ) PARTITION BY RANGE (viewed_at);
+      ```
+
+      `PRIMARY KEY (id, viewed_at)` works, but read it carefully: it allows the same `id` twice with different times. If you need "one
+      row per email" over the whole table, partitioning by date can't promise that.
+
+      An index you create on the parent appears on every partition, also on those you add later:
+
+      ```sql-run
+      CREATE TABLE page_views (
+        id        bigint NOT NULL,
+        viewed_at timestamptz NOT NULL,
+        path      text NOT NULL,
+        PRIMARY KEY (id, viewed_at)
+      ) PARTITION BY RANGE (viewed_at);
+      CREATE TABLE page_views_2025_05 PARTITION OF page_views FOR VALUES FROM ('2025-05-01') TO ('2025-06-01');
+      CREATE INDEX page_views_path_idx ON page_views (path);
+      CREATE TABLE page_views_2025_06 PARTITION OF page_views FOR VALUES FROM ('2025-06-01') TO ('2025-07-01');   -- added later
+
+      SELECT tablename, indexname FROM pg_indexes WHERE tablename LIKE 'page_views%' ORDER BY 1, 2;
+      ```
+
+      `CREATE INDEX CONCURRENTLY` doesn't work on the parent. On a live system, build the index on each partition with `CONCURRENTLY`
+      and then attach those indexes to the parent's; the documentation shows the steps. For logs that arrive in time order, a tiny
+      **BRIN** index on the time column is often enough inside a partition.
+
+      ## Removing a month: DETACH, then DROP
+
+      ```sql-run
+      CREATE TABLE page_views (viewed_at timestamptz NOT NULL, path text NOT NULL) PARTITION BY RANGE (viewed_at);
+      CREATE TABLE page_views_2025_05 PARTITION OF page_views FOR VALUES FROM ('2025-05-01') TO ('2025-06-01');
+      CREATE TABLE page_views_2025_06 PARTITION OF page_views FOR VALUES FROM ('2025-06-01') TO ('2025-07-01');
+      INSERT INTO page_views SELECT timestamptz '2025-05-01' + g * interval '1 minute', '/' FROM generate_series(0, 87839) AS g;
+
+      -- the slow way: every row is marked as deleted, and the file stays as big as it was
+      BEGIN;
+      SELECT pg_size_pretty(pg_relation_size('page_views_2025_05')) AS may_before;
+      DELETE FROM page_views WHERE viewed_at < '2025-06-01';
+      SELECT pg_size_pretty(pg_relation_size('page_views_2025_05')) AS may_after_delete;
+      ROLLBACK;
+
+      -- the fast way: May becomes a table of its own...
+      ALTER TABLE page_views DETACH PARTITION page_views_2025_05;
+      SELECT (SELECT count(*) FROM page_views) AS in_parent, (SELECT count(*) FROM page_views_2025_05) AS in_may;
+      -- ...which you can export, keep or drop
+      DROP TABLE page_views_2025_05;
+      ```
+
+      `DROP TABLE` removes the file. There are no dead rows, so there is nothing for VACUUM to clean up.
+
+      A plain `DETACH` briefly locks the parent against all reads and writes, and has to wait for running queries first. On a busy table
+      use `ALTER TABLE page_views DETACH PARTITION page_views_2025_05 CONCURRENTLY;`. It can't run inside `BEGIN … COMMIT`, and not on
+      a table that has a DEFAULT partition, which comes next.
+
+      ## A row with no home, and the DEFAULT partition
+
+      The first of August arrives, and nobody has created August:
+
+      ```sql-run
+      -- @expect error
+      CREATE TABLE page_views (viewed_at timestamptz NOT NULL, path text NOT NULL) PARTITION BY RANGE (viewed_at);
+      CREATE TABLE page_views_2025_07 PARTITION OF page_views FOR VALUES FROM ('2025-07-01') TO ('2025-08-01');
+      INSERT INTO page_views VALUES ('2025-08-01 00:00+00', '/');
+      ```
+
+      `no partition of relation "page_views" found for row`: every INSERT fails until someone creates the partition. A **DEFAULT**
+      partition catches rows that fit nowhere else. (Range and list tables can have one; hash tables can't, and don't need it.) But it
+      has a trap. Once August rows are sitting in it, you can't simply create August:
+
+      ```sql-run
+      -- @expect error
+      CREATE TABLE page_views (viewed_at timestamptz NOT NULL, path text NOT NULL) PARTITION BY RANGE (viewed_at);
+      CREATE TABLE page_views_2025_07 PARTITION OF page_views FOR VALUES FROM ('2025-07-01') TO ('2025-08-01');
+      CREATE TABLE page_views_other   PARTITION OF page_views DEFAULT;
+      INSERT INTO page_views VALUES ('2025-07-31 23:59+00', '/'), ('2025-08-01 00:00+00', '/'), ('2025-08-02 09:30+00', '/products/9');
+      SELECT tableoid::regclass AS lives_in, viewed_at FROM page_views ORDER BY viewed_at;
+
+      CREATE TABLE page_views_2025_08 PARTITION OF page_views FOR VALUES FROM ('2025-08-01') TO ('2025-09-01');
+      ```
+
+      Those rows would now belong to August, so PostgreSQL refuses. Take the default partition off, create August, move the rows, and
+      put the default back, all in one transaction:
+
+      ```sql-run
+      CREATE TABLE page_views (viewed_at timestamptz NOT NULL, path text NOT NULL) PARTITION BY RANGE (viewed_at);
+      CREATE TABLE page_views_2025_07 PARTITION OF page_views FOR VALUES FROM ('2025-07-01') TO ('2025-08-01');
+      CREATE TABLE page_views_other   PARTITION OF page_views DEFAULT;
+      INSERT INTO page_views VALUES ('2025-07-31 23:59+00', '/'), ('2025-08-01 00:00+00', '/'), ('2025-08-02 09:30+00', '/products/9');
+
+      BEGIN;
+      ALTER TABLE page_views DETACH PARTITION page_views_other;
+      CREATE TABLE page_views_2025_08 PARTITION OF page_views FOR VALUES FROM ('2025-08-01') TO ('2025-09-01');
+      WITH moved AS (
+        DELETE FROM page_views_other WHERE viewed_at >= '2025-08-01' AND viewed_at < '2025-09-01' RETURNING *
+      )
+      INSERT INTO page_views SELECT * FROM moved;
+      ALTER TABLE page_views ATTACH PARTITION page_views_other DEFAULT;
+      COMMIT;
+
+      SELECT tableoid::regclass AS lives_in, viewed_at FROM page_views ORDER BY viewed_at;
+      ```
+
+      While this runs, nobody else can use `page_views`, and moving many rows takes time. Better: never get there. Create partitions
+      **ahead of time**, for example three months, with a scheduled job, and raise an alarm when the default partition isn't empty.
+      The extension **pg_partman** does the creating and the removing of old partitions for you.
+
+      ## Attaching a table you filled separately
+
+      You can load a month into an ordinary table, check it, and then attach it in one step:
+
+      ```sql-run
+      CREATE TABLE page_views (viewed_at timestamptz NOT NULL, path text NOT NULL) PARTITION BY RANGE (viewed_at);
+
+      CREATE TABLE page_views_2025_04 (LIKE page_views INCLUDING DEFAULTS INCLUDING CONSTRAINTS);
+      INSERT INTO page_views_2025_04 SELECT timestamptz '2025-04-01' + g * interval '1 hour', '/' FROM generate_series(0, 719) AS g;
+
+      -- prove the borders now, so that ATTACH doesn't have to read the whole table
+      ALTER TABLE page_views_2025_04 ADD CONSTRAINT only_april
+        CHECK (viewed_at >= '2025-04-01' AND viewed_at < '2025-05-01');
+      ALTER TABLE page_views ATTACH PARTITION page_views_2025_04 FOR VALUES FROM ('2025-04-01') TO ('2025-05-01');
+      ALTER TABLE page_views_2025_04 DROP CONSTRAINT only_april;      -- the partition's borders now say the same
+
+      SELECT count(*) FROM page_views;
+      ```
+
+      `ATTACH` also locks less: other sessions can keep reading and writing the parent, while `CREATE TABLE … PARTITION OF` needs a
+      short moment with nobody else on it.
+
+      ```warning
+      **Four mistakes to avoid**
+
+      - **Queries without the key.** If most of your queries don't filter on the partition key, you picked the wrong key.
+      - **Too many partitions.** Planning gets slower and takes more memory with each one it can't prune. One per month for ten years is
+        120 and fine; one per customer can be thousands.
+      - **Forgetting ANALYZE on the parent.** Autovacuum looks after each partition, but it doesn't collect the statistics of the
+        parent. Run `ANALYZE page_views;` after big changes.
+      - **Mixing it up with sharding.** Partitions sit on **one** server. **Sharding** spreads data over several servers, which is much
+        harder; the System Design course covers it in "Partitioning & Sharding".
+      ```
+
+      ```sql-challenge
+      title: August has no home
+      db: none
+      task: |
+        The INSERT in the starter fails. Create the missing partition **page_views_2025_08** for the whole of August, so that all three
+        rows are stored. Keep the SELECT at the end: it returns each row's partition and its time.
+      hint: FOR VALUES FROM ('2025-08-01') TO ('2025-09-01'). The upper border isn't included.
+      ---
+      CREATE TABLE page_views (viewed_at timestamptz NOT NULL, path text NOT NULL) PARTITION BY RANGE (viewed_at);
+      CREATE TABLE page_views_2025_07 PARTITION OF page_views FOR VALUES FROM ('2025-07-01') TO ('2025-08-01');
+      -- add August here
+
+      INSERT INTO page_views VALUES ('2025-07-15 10:00+00', '/'), ('2025-08-01 00:00+00', '/'), ('2025-08-31 23:59+00', '/');
+      SELECT tableoid::regclass AS lives_in, viewed_at FROM page_views;
+      ---
+      CREATE TABLE page_views (viewed_at timestamptz NOT NULL, path text NOT NULL) PARTITION BY RANGE (viewed_at);
+      CREATE TABLE page_views_2025_07 PARTITION OF page_views FOR VALUES FROM ('2025-07-01') TO ('2025-08-01');
+      CREATE TABLE page_views_2025_08 PARTITION OF page_views FOR VALUES FROM ('2025-08-01') TO ('2025-09-01');
+      INSERT INTO page_views VALUES ('2025-07-15 10:00+00', '/'), ('2025-08-01 00:00+00', '/'), ('2025-08-31 23:59+00', '/');
+      SELECT tableoid::regclass AS lives_in, viewed_at FROM page_views;
+      ```
+
+      ```sql-challenge
+      title: Retire May, but keep it
+      db: none
+      task: |
+        May should no longer be part of `page_views`, but the accountant still wants the rows. Take the May partition off **without
+        deleting anything**. The final SELECT then shows 1 row in the parent, 2 rows in the May table, and 1 remaining partition.
+      hint: ALTER TABLE page_views DETACH PARTITION …;
+      ---
+      CREATE TABLE page_views (viewed_at timestamptz NOT NULL, path text NOT NULL) PARTITION BY RANGE (viewed_at);
+      CREATE TABLE page_views_2025_05 PARTITION OF page_views FOR VALUES FROM ('2025-05-01') TO ('2025-06-01');
+      CREATE TABLE page_views_2025_06 PARTITION OF page_views FOR VALUES FROM ('2025-06-01') TO ('2025-07-01');
+      INSERT INTO page_views VALUES ('2025-05-03 10:00+00', '/'), ('2025-05-20 11:00+00', '/'), ('2025-06-02 12:00+00', '/');
+      -- your statement here
+
+      SELECT (SELECT count(*) FROM page_views)         AS in_parent,
+             (SELECT count(*) FROM page_views_2025_05) AS in_may,
+             (SELECT count(*) FROM pg_partition_tree('page_views') WHERE isleaf) AS partitions;
+      ---
+      CREATE TABLE page_views (viewed_at timestamptz NOT NULL, path text NOT NULL) PARTITION BY RANGE (viewed_at);
+      CREATE TABLE page_views_2025_05 PARTITION OF page_views FOR VALUES FROM ('2025-05-01') TO ('2025-06-01');
+      CREATE TABLE page_views_2025_06 PARTITION OF page_views FOR VALUES FROM ('2025-06-01') TO ('2025-07-01');
+      INSERT INTO page_views VALUES ('2025-05-03 10:00+00', '/'), ('2025-05-20 11:00+00', '/'), ('2025-06-02 12:00+00', '/');
+      ALTER TABLE page_views DETACH PARTITION page_views_2025_05;
+      SELECT (SELECT count(*) FROM page_views)         AS in_parent,
+             (SELECT count(*) FROM page_views_2025_05) AS in_may,
+             (SELECT count(*) FROM pg_partition_tree('page_views') WHERE isleaf) AS partitions;
+      ```
+
+      ```check
+      Q: page_views has one partition per month on viewed_at. Which query reads only one partition?
+      - WHERE path = '/products/9'
+      - WHERE extract(month FROM viewed_at) = 6
+      * WHERE viewed_at >= '2025-06-01' AND viewed_at < '2025-06-08'
+      - WHERE viewed_at::date = '2025-06-01'
+      > Pruning compares the bare key with the borders. A function or cast around the key hides it.
+      ```
+
+      ```flashcards
+      Partition key :: The column that decides which partition a row goes to
+      FROM … TO … :: FROM is included, TO is not
+      Pruning :: Skipping partitions whose borders can't match the WHERE
+      DETACH PARTITION :: Turns a partition into an ordinary table of its own
+      DEFAULT partition :: Catches rows that fit no other partition
+      Primary key on a partitioned table :: Must contain the partition key
+      Partitioning or sharding :: One server, or several servers
+      ```
+
+      ```interview
+      **"How would you handle a log table with billions of rows?"** — "Partition it by range on the timestamp, monthly or daily, so old
+      data goes away with DETACH and DROP instead of a huge DELETE. Queries must filter on the timestamp to be pruned, and I'd check that
+      in EXPLAIN. I'd create partitions ahead with pg_partman or a scheduled job, and watch the default partition. The price is that
+      unique keys must include the timestamp."
+      ```
+    quiz:
+      - q: "Which job gains the most from partitioning a log table by month?"
+        options: ["Finding one row by its id", "Sorting a small table", "Removing the oldest month", "Making emails unique"]
+        answer: 2
+        explain: "Dropping one partition replaces a huge DELETE and leaves no dead rows."
+      - q: "A partition is defined `FROM ('2025-05-01') TO ('2025-05-31')`. What about a row from 31 May, 10:00?"
+        options: ["It doesn't fit in this partition", "It goes in, because TO is included", "It is stored as 30 May", "It goes into both May and June"]
+        answer: 0
+        explain: "TO is not included. The border should be 2025-06-01."
+      - q: "How do you see in EXPLAIN that pruning worked?"
+        options: ["The word `Pruned` appears", "The total cost is 0", "There is no Seq Scan anywhere in the plan", "Only partitions that can match appear"]
+        answer: 3
+        explain: "The others are missing from the plan, or counted under `Subplans Removed`."
+      - q: "The table is partitioned by `viewed_at`. Which condition stops pruning?"
+        options: ["`viewed_at >= '2025-06-01'`", "`viewed_at::date = '2025-06-10'`", "`viewed_at < '2025-06-01'`", "`viewed_at = '2025-06-10 08:00+00'`"]
+        answer: 1
+        explain: "The cast hides the key, so its borders can't be compared."
+      - q: "Why is `PRIMARY KEY (id)` refused on a table partitioned by `viewed_at`?"
+        options: ["Partitioned tables can't have a primary key", "The id must be a uuid", "The key must contain `viewed_at`", "Primary keys need a DEFAULT partition"]
+        answer: 2
+        explain: "Each unique index watches one partition only; `PRIMARY KEY (id, viewed_at)` is accepted."
+      - q: "What does `ALTER TABLE page_views DETACH PARTITION page_views_2025_05` do to May's rows?"
+        options: ["They stay, in a separate ordinary table", "They are deleted", "They move to the DEFAULT partition", "They move to June"]
+        answer: 0
+        explain: "You can then export, keep or drop that table."
+      - q: "There is no partition for August and no DEFAULT partition. What happens to an INSERT for 1 August?"
+        options: ["The row goes into July", "It fails with an error", "PostgreSQL creates August", "The row is stored in the parent"]
+        answer: 1
+        explain: "PostgreSQL doesn't create partitions by itself, and the parent holds no rows."
+      - q: "August rows have piled up in the DEFAULT partition. What happens if you now create the August partition?"
+        options: ["The rows move to August by themselves", "The rows are deleted", "Both partitions show the rows", "It fails until you move those rows out"]
+        answer: 3
+        explain: "The rows would belong in August, so they must leave the DEFAULT partition first."
+      - q: "Why add a matching `CHECK` constraint before `ATTACH PARTITION`?"
+        options: ["ATTACH can then skip reading the whole table", "ATTACH refuses tables without one", "It creates the indexes", "It becomes the primary key"]
+        answer: 0
+        explain: "The constraint already proves that every row is inside the borders."
+      - q: "What is the difference between partitioning and sharding?"
+        options: ["None, they are two names for one PostgreSQL command", "Partitioning only works for dates, while sharding works for any column", "Sharding uses several servers, partitioning one", "Sharding works without a key"]
+        answer: 2
+        explain: "Partitions are smaller tables inside one PostgreSQL database."
 
 test:
   title: "Module 5 test: The Slow Dashboard"

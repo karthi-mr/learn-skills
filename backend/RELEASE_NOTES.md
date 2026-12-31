@@ -8,6 +8,23 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.194 — 31 Dec 2026
+
+- **14 new lessons in the seven data and maths courses**, each with worked examples, an exercise and a 10-question quiz:
+  - **Excel & Google Sheets:** everyday sheet skills; ranking and basic statistics; newer Excel functions and their Sheets versions; Power Query, step by step.
+  - **Machine Learning:** support vector machines; forecasting with lag features and ranges; other ways to group and to find oddities.
+  - **SQL & PostgreSQL:** classic patterns and interview questions; partitioning very large tables.
+  - **Statistics for Data Analysis:** reading a regression table; how likely it is that B is better.
+  - **Maths for AI/ML & DSA:** matrix gradients, Taylor approximations and Newton's method.
+  - **MongoDB:** more tools for pipelines.
+  - **Redis:** bitmaps, HyperLogLog, locations and other types.
+- **Seven more functions in live sheets:** `RANK.EQ`, `RANK`, `PERCENTILE.INC`, `QUARTILE.INC`, `STDEV.S`, `STDEV.P` and `CORREL`.
+- **Fix: live sheets** now divide by 1,000 for formats such as `0,"k"`, accept negative columns in `CHOOSECOLS`, and return several values from `LARGE` and `SMALL` when you give them a list.
+- **Fix: formula cells** in neighbouring columns no longer stack on top of each other in lesson sheets and the spreadsheet playground.
+- **Fix: spreadsheet challenges** no longer show an error before you've typed anything.
+- **Fix: SQL challenges** with a longer task no longer start with a stray `|`.
+- **Fix: the SQL editor** no longer shows a false syntax error for `GENERATED ALWAYS AS` columns.
+
 ## 1.0.193 — 31 Dec 2026
 
 - **13 new lessons in six courses**, each with examples to run, an exercise and a 10-question quiz:

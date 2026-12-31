@@ -516,6 +516,19 @@ function numbersFrom(args, { countText = false } = {}) {
   }
   return out
 }
+const mean = (ns) => ns.reduce((s, x) => s + x, 0) / ns.length
+const squaredDeviations = (ns) => { const m = mean(ns); return ns.reduce((s, x) => s + (x - m) ** 2, 0) }
+function percentile(ns, p) {                      // the "inclusive" method: 0 = smallest, 1 = largest, straight lines between
+  if (!ns.length || p < 0 || p > 1) return E.NUM(ns.length ? 'Must be from 0 to 1 (quartiles: 0 to 4)' : 'No numbers')
+  const s = [...ns].sort((a, b) => a - b), at = p * (s.length - 1), i = Math.floor(at)
+  return i + 1 < s.length ? s[i] + (at - i) * (s[i + 1] - s[i]) : s[i]
+}
+function kth(arr, k, order) {                     // LARGE and SMALL; k may be a list: LARGE(A1:A9, {1,2,3})
+  const ns = numbersFrom([arr])
+  if (isErr(ns)) return ns
+  const s = [...ns].sort(order)
+  return lift1(k, (v) => { const n = toNum(v); return isErr(n) ? n : n >= 1 && n <= s.length ? s[Math.floor(n) - 1] : E.NUM(`k must be between 1 and ${s.length}`) })
+}
 const roundTo = (x, d) => { const f = 10 ** d; return Math.round((x + Math.sign(x) * Number.EPSILON) * f) / f }
 function datePart(v) { const n = toNum(v); return isErr(n) ? n : fromSerial(n) }
 function eomonth(serial, months) { const { y, m } = fromSerial(serial); const t = new Date(Date.UTC(y, m - 1 + months + 1, 0)); return toSerial(t.getUTCFullYear(), t.getUTCMonth() + 1, t.getUTCDate()) }
@@ -548,15 +561,16 @@ export function formatText(value, fmt) {
     })
   }
   const pct = fmt.includes('%')
-  const x = pct ? n * 100 : n
-  const core = fmt.match(/[#0,]*\.?0*/g).find((s) => /[#0]/.test(s)) || '0'
+  const run = fmt.match(/[#0,]*\.?0*,*/g).find((s) => /[#0]/.test(s)) || '0'
+  const core = run.replace(/,+$/, '')                 // each comma at the end divides by 1,000: 0,"k" shows 1234567 as 1235k
+  const x = (pct ? n * 100 : n) / 1000 ** (run.length - core.length)
   const decimals = core.includes('.') ? core.split('.')[1].length : 0
   const grouped = core.includes(',')
   let body = Math.abs(roundTo(x, decimals)).toFixed(decimals)
   if (grouped) { const [i, f] = body.split('.'); body = i.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (f ? `.${f}` : '') }
-  const start = fmt.indexOf(core)
+  const start = fmt.indexOf(run)
   const prefix = fmt.slice(0, start).replace(/"/g, '')
-  const suffix = fmt.slice(start + core.length).replace(/"/g, '')
+  const suffix = fmt.slice(start + run.length).replace(/"/g, '')
   return (x < 0 ? '-' : '') + prefix + body + suffix
 }
 
@@ -832,8 +846,31 @@ const FN = {
   AVERAGEIFS: (avgRange, ...rest) => { return pairsOrErr(rest, (p) => aggregateIfs('avg', avgRange, p)) },
   MAXIFS: (maxRange, ...rest) => { return pairsOrErr(rest, (p) => aggregateIfs('max', maxRange, p)) },
   MINIFS: (minRange, ...rest) => { return pairsOrErr(rest, (p) => aggregateIfs('min', minRange, p)) },
-  LARGE: (arr, k) => { const ns = numbersFrom([arr]); const n = toNum(scalar(k)); if (anyErr(ns, n)) return anyErr(ns, n); const s = [...ns].sort((a, b) => b - a); return n >= 1 && n <= s.length ? s[Math.floor(n) - 1] : E.NUM(`k must be between 1 and ${s.length}`) },
-  SMALL: (arr, k) => { const ns = numbersFrom([arr]); const n = toNum(scalar(k)); if (anyErr(ns, n)) return anyErr(ns, n); const s = [...ns].sort((a, b) => a - b); return n >= 1 && n <= s.length ? s[Math.floor(n) - 1] : E.NUM(`k must be between 1 and ${s.length}`) },
+  LARGE: (arr, k) => kth(arr, k, (a, b) => b - a),
+  SMALL: (arr, k) => kth(arr, k, (a, b) => a - b),
+  'RANK.EQ': (x, ref, order) => {                                  // ties share the best rank; the next rank is skipped
+    const ns = numbersFrom([ref]), o = argNum(order, 0)
+    return anyErr(ns, o) || lift1(x, (v) => {
+      const n = toNum(v)
+      if (isErr(n)) return n
+      return ns.includes(n) ? 1 + ns.filter((y) => (o === 0 ? y > n : y < n)).length : E.NA(`${toStr(v)} isn't in the list`)
+    })
+  },
+  RANK: (...a) => FN['RANK.EQ'](...a),
+  'PERCENTILE.INC': (arr, k) => { const ns = numbersFrom([arr]); return isErr(ns) ? ns : lift1(k, (v) => { const p = toNum(v); return isErr(p) ? p : percentile(ns, p) }) },
+  'QUARTILE.INC': (arr, q) => { const ns = numbersFrom([arr]); return isErr(ns) ? ns : lift1(q, (v) => { const n = toNum(v); return isErr(n) ? n : percentile(ns, Math.trunc(n) / 4) }) },
+  'STDEV.S': (...a) => { const ns = numbersFrom(a); return isErr(ns) ? ns : ns.length > 1 ? Math.sqrt(squaredDeviations(ns) / (ns.length - 1)) : E.DIV0('STDEV.S needs at least two numbers') },
+  'STDEV.P': (...a) => { const ns = numbersFrom(a); return isErr(ns) ? ns : ns.length ? Math.sqrt(squaredDeviations(ns) / ns.length) : E.DIV0('No numbers') },
+  CORREL: (xs, ys) => {
+    const X = flat(xs), Y = flat(ys), bad = anyErr(...X, ...Y)
+    if (bad) return bad
+    if (X.length !== Y.length) return E.NA('CORREL needs two ranges of the same size')
+    const pairs = X.map((x, i) => [x, Y[i]]).filter((p) => p.every(isNum)).map((p) => p.map(toNum))   // a pair with a blank or text is skipped
+    const x = pairs.map((p) => p[0]), y = pairs.map((p) => p[1])
+    if (x.every((v) => v === x[0]) || y.every((v) => v === y[0])) return E.DIV0('CORREL needs values that differ')
+    const mx = mean(x), my = mean(y)
+    return pairs.reduce((s, [a, b]) => s + (a - mx) * (b - my), 0) / Math.sqrt(squaredDeviations(x) * squaredDeviations(y))
+  },
   // lookups
   VLOOKUP: (v, table, col, approx) => hvlookup(v, table, col, approx, false),
   HLOOKUP: (v, table, row, approx) => hvlookup(v, table, row, approx, true),
@@ -923,7 +960,11 @@ const FN = {
     return Array.from({ length: R }, (_, i) => Array.from({ length: C }, (__, j) => s + st * (i * C + j)))
   },
   TAKE: (arr, rows, cols) => { let A = as2d(arr); const r = argNum(rows, A.length), c = argNum(cols, A[0].length); A = r >= 0 ? A.slice(0, r) : A.slice(r); return A.map((x) => (c >= 0 ? x.slice(0, c) : x.slice(c))) },
-  CHOOSECOLS: (arr, ...cs) => { const A = as2d(arr); return A.map((r) => cs.map((c) => r[toNum(scalar(c)) - 1])) },
+  CHOOSECOLS: (arr, ...cs) => {
+    const A = as2d(arr), cols = []
+    for (const c of cs.flatMap(flat)) { const n = toNum(c); if (isErr(n)) return n; const i = n < 0 ? A[0].length + n : n - 1; if (i < 0 || i >= A[0].length) return E.VALUE(`Column ${n} is outside the array`); cols.push(i) }
+    return A.map((r) => cols.map((i) => r[i]))
+  },
   VSTACK: (...a) => { return a.flatMap(as2d) },
   HSTACK: (...a) => {
     const parts = a.map(as2d); const rows = Math.max(...parts.map((p) => p.length))

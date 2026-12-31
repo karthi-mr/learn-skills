@@ -6,12 +6,15 @@ color: "#ec4899"
 description: >
   So far every example came with its answer. Often there are none: just customers, songs or sensors, and the
   question "what kinds are there?". This module groups similar rows with k-means and DBSCAN, helps you decide how
-  many groups to use, and squeezes many columns into a few with PCA so you can see the result.
+  many groups to use, and squeezes many columns into a few with PCA so you can see the result. It ends with tools made
+  for finding odd rows, two more ways to group, and t-SNE pictures.
 outcomes:
   - "Group rows with k-means and describe each group"
   - "Choose a number of groups with inertia and silhouette scores"
   - "Use DBSCAN for odd shapes and outliers"
   - "Reduce many columns to a few with PCA"
+  - "Rank odd rows with an isolation forest or the local outlier factor"
+  - "Read a dendrogram, use a Gaussian mixture, and know what a t-SNE picture can't tell you"
 
 sections:
   - slug: k-means
@@ -288,7 +291,8 @@ sections:
       print("noise rows:", np.where(labels == -1)[0].tolist())
       ```
 
-      The two lonely points, rows 100 and 101, don't get forced into a group.
+      The two lonely points, rows 100 and 101, don't get forced into a group. The last lesson of this module adds two tools
+      made for finding odd rows.
 
       ## Setting eps
 
@@ -504,6 +508,357 @@ sections:
         options: ["Drawing data that has many columns", "Filling blanks", "Encoding text", "Choosing a threshold"]
         answer: 0
         explain: "A screen has two dimensions."
+
+  - slug: other-groups-oddities
+    title: "Other Ways to Group and to Find Oddities"
+    summary: "Two tools for odd rows, two more ways to group, and a picture you shouldn't measure."
+    minutes: 18
+    content: |
+      # Other Ways to Group and to Find Oddities
+
+      A taxi trip of 4 km for ₹600. A machine that suddenly runs hot. Nobody has labelled such rows, and nobody can list
+      every kind of fault in advance. Finding them is called **anomaly detection** or **outlier detection**, and it's common
+      at work.
+
+      DBSCAN already gave you a first tool: its noise. This lesson adds two that are made for the job. Then come two more
+      ways to group, and a way to draw many columns that's easy to misread.
+
+      ## Isolation forest: odd rows are quick to separate
+
+      Play a game: cut the data at a random place, again and again, until one row is alone. A row in the crowd needs many
+      cuts. A row far from the others is alone after a few. An **isolation forest** plays this with 100 random trees and
+      averages the number of cuts.
+
+      ```python-run
+      import numpy as np
+      from sklearn.ensemble import IsolationForest
+
+      rng = np.random.default_rng(0)
+      km = rng.uniform(2, 15, 300)
+      fare = 30 + 15 * km + rng.normal(0, 12, 300)
+      trips = np.vstack([np.column_stack([km, fare]), [[4, 600], [40, 320]]])        # rows 300 and 301 are odd
+
+      forest = IsolationForest(random_state=0).fit(trips)
+      score = forest.score_samples(trips)                              # the lower, the odder
+      for row in np.argsort(score)[:4]:
+          print(f"row {row:>3}  {trips[row, 0]:>4.0f} km  ₹{trips[row, 1]:>3.0f}  score {score[row]:.2f}")
+      ```
+
+      The two planted trips come first, with a clear gap to the third. The forest needs no scaling, since a random cut works
+      in any unit.
+
+      ## contamination is your guess
+
+      `predict` turns the scores into labels: −1 for odd and 1 for normal. The line between them is set by `contamination`,
+      the share of odd rows that **you** expect:
+
+      ```python-run
+      import numpy as np
+      from sklearn.ensemble import IsolationForest
+
+      rng = np.random.default_rng(0)
+      km = rng.uniform(2, 15, 300)
+      fare = 30 + 15 * km + rng.normal(0, 12, 300)
+      trips = np.vstack([np.column_stack([km, fare]), [[4, 600], [40, 320]]])
+
+      for share in ("auto", 0.01, 0.05):
+          labels = IsolationForest(contamination=share, random_state=0).fit_predict(trips)
+          print(f"contamination={share}: {(labels == -1).sum()} odd rows")
+      ```
+
+      Same data, same 2 odd trips, and three very different counts. With 0.05 you get 5% of the rows, whatever is in them.
+
+      ```warning
+      Never report "the model found 5% fraud" when 5% was your own setting. Rank by score instead, let a person check the top of the
+      list, and stop where the finds stop being interesting.
+      ```
+
+      ## Local outlier factor: odd for its neighbourhood
+
+      Some rows are odd only next to their neighbours. Here are 150 old houses with all sorts of sizes and rents, and 150
+      nearly identical flats in one tower. One more flat has the tower's size, but a rent of ₹16,000 instead of about
+      ₹12,000. In the whole town that's an ordinary rent.
+
+      The **local outlier factor** (LOF) compares how crowded it is around a row with how crowded it is around its
+      neighbours. About 1 is normal. A much larger value means that the row is lonely while its neighbours aren't.
+
+      ```python-run
+      import numpy as np
+      from sklearn.ensemble import IsolationForest
+      from sklearn.neighbors import LocalOutlierFactor
+      from sklearn.preprocessing import StandardScaler
+
+      rng = np.random.default_rng(0)
+      size = rng.uniform(40, 160, 150)                                 # square metres
+      houses = np.column_stack([size, 10 + 0.3 * size + rng.normal(0, 3, 150)])            # rent in thousands
+      tower = rng.normal([100, 12], [1, 0.3], (150, 2))
+      X = StandardScaler().fit_transform(np.vstack([houses, tower, [[100, 16]]]))          # the last row is odd
+
+      forest = IsolationForest(random_state=0).fit(X).score_samples(X)
+      lof = LocalOutlierFactor(n_neighbors=20).fit(X).negative_outlier_factor_
+      print("place in the list of the isolation forest:", (forest < forest[-1]).sum() + 1)
+      print("place in the list of LOF:                 ", (lof < lof[-1]).sum() + 1)
+      print("its LOF:", round(-lof[-1]), " the next highest:", round(-np.sort(lof)[1]))
+      ```
+
+      The forest finds dozens of rows odder than this flat. LOF puts it first. scikit-learn stores the factor with a minus
+      sign, so that lower means odder there too.
+
+      | | Isolation forest | LOF |
+      |---|---|---|
+      | Finds rows that are | far from everything | lonely compared with their neighbours |
+      | Scaling | not needed | needed: it measures distances |
+      | Main setting | `contamination`, for labels | `n_neighbors`; 20 is a good start |
+      | New rows | `predict` | only if you set `novelty=True` and train on clean data |
+
+      ## Hierarchical clustering: a tree of groups
+
+      **Hierarchical clustering** starts with every row as its own group. It joins the two closest groups, then the next two,
+      until one is left. You get the whole family tree, not just one answer. Here are five villages along a road:
+
+      ```python-run
+      import numpy as np
+      from scipy.cluster.hierarchy import linkage
+
+      villages = {"Asha": 1, "Bela": 2, "Chand": 9, "Devi": 10, "Eklavya": 30}         # km along the road
+      groups = [[name] for name in villages]
+      for a, b, distance, size in linkage(np.array(list(villages.values()))[:, None], method="average"):
+          groups.append(groups[int(a)] + groups[int(b)])
+          print(f"at {distance:>4.1f} km: {' + '.join(groups[-1])}")
+      ```
+
+      Drawn as a tree, this is a **dendrogram**. The height of each joint is the distance at which two groups became one:
+
+      ```
+      24.5 km         ┌──────┴──────┐
+         8 km      ┌──┴──┐          │
+         1 km     ┌┴┐   ┌┴┐         │
+                  A B   C D         E
+      ```
+
+      Now cut the tree at a height, and you have groups. A cut at 5 km gives three: Asha and Bela, Chand and Devi, and
+      Eklavya. A cut at 10 km gives two. A long stretch without joints is a good place to cut.
+
+      ```python-run
+      import numpy as np
+      from sklearn.cluster import AgglomerativeClustering
+
+      km = np.array([[1], [2], [9], [10], [30]])
+      for height in (5, 10):
+          model = AgglomerativeClustering(n_clusters=None, distance_threshold=height, linkage="average").fit(km)
+          print(f"cut at {height:>2} km: {model.n_clusters_} groups")
+      ```
+
+      `linkage` says how the distance between two **groups** is measured:
+
+      | `linkage` | Distance between two groups | Tends to give |
+      |---|---|---|
+      | `"ward"` (the default) | how much the spread inside the groups grows by joining them | round groups of similar size |
+      | `"average"` | the average over all pairs | something in between |
+      | `"complete"` | the farthest pair | compact groups |
+      | `"single"` | the closest pair | long chains, easily misled by noise |
+
+      It suits a few hundred rows whose tree you want to look at. With many rows it gets slow, and there's no `predict` for
+      new ones.
+
+      ## Gaussian mixtures: ovals and shares
+
+      k-means draws round groups and gives one answer per row. A **Gaussian mixture** describes each group as a cloud with
+      its own centre, size and tilt, so its groups can be ovals. And for each row it gives a **probability for every group**.
+
+      A delivery firm has recorded distance and time for 400 trips. Half were by bicycle and half by scooter, but nobody
+      wrote down which:
+
+      ```python-run
+      import numpy as np
+      from sklearn.cluster import KMeans
+      from sklearn.metrics import adjusted_rand_score
+      from sklearn.mixture import GaussianMixture
+      from sklearn.preprocessing import StandardScaler
+
+      rng = np.random.default_rng(0)
+      km = rng.normal(6, 1.8, 400)
+      bicycle = np.arange(400) < 200
+      minutes = np.where(bicycle, 8 + 5 * km, 4 + 2 * km) + rng.normal(0, 2.5, 400)
+      scaler = StandardScaler().fit(np.column_stack([km, minutes]))
+      X = scaler.transform(np.column_stack([km, minutes]))
+
+      mixture = GaussianMixture(2, n_init=5, random_state=0).fit(X)
+      k_means = KMeans(2, n_init=10, random_state=0).fit_predict(X)
+      print("agreement with the truth: k-means", round(adjusted_rand_score(bicycle, k_means), 1),
+            " mixture", round(adjusted_rand_score(bicycle, mixture.predict(X)), 1))
+
+      trips = scaler.transform([[6, 38], [1, 9]])                      # a typical bicycle trip, a very short trip
+      print("highest probability:", mixture.predict_proba(trips).max(axis=1).round(1))
+      print("BIC:", {k: round(GaussianMixture(k, n_init=5, random_state=0).fit(X).bic(X)) for k in (1, 2, 3)})
+      ```
+
+      The two clouds are long and tilted. k-means cuts across them, and the mixture finds them. For a very short trip it isn't
+      sure, and it says so. That's more honest than a hard label.
+
+      You choose the number of groups. **BIC** helps: it rewards a good fit and charges for every extra group. **Lower is
+      better**, and 2 wins here.
+
+      ## t-SNE: a picture, not a map
+
+      PCA shows data from its widest side, but two directions aren't always enough. **t-SNE** makes a flat picture with
+      another aim: rows that are close neighbours in the full data should be neighbours in the picture. It often separates
+      groups beautifully.
+
+      The price is that everything else may be wrong. Here are three groups in 10 columns. The third is about 8 times as far
+      from the second as the second is from the first, and it's 5 times as wide:
+
+      ```python-run
+      import numpy as np
+      from sklearn.manifold import TSNE
+
+      rng = np.random.default_rng(0)
+      centres = np.zeros((3, 10))
+      centres[:, 0] = [0, 10, 90]
+      groups = [rng.normal(centre, width, (60, 10)) for centre, width in zip(centres, [1, 1, 5])]
+      X = np.vstack(groups)
+
+      def describe(points):
+          parts = [points[i * 60:(i + 1) * 60] for i in range(3)]
+          middle = [p.mean(axis=0) for p in parts]
+          width = [np.linalg.norm(p - m, axis=1).mean() for p, m in zip(parts, middle)]
+          gap = np.linalg.norm(middle[2] - middle[1]) / np.linalg.norm(middle[1] - middle[0])
+          return f"second gap / first gap = {gap:.0f}, third width / first width = {width[2] / width[0]:.0f}"
+
+      print("real data:    ", describe(X))
+      print("t-SNE picture:", describe(TSNE(perplexity=30, random_state=0).fit_transform(X)))
+      ```
+
+      In the picture, both gaps look alike and all three groups look equally wide.
+
+      | You see in a t-SNE picture | Can you believe it? |
+      |---|---|
+      | rows sitting together | mostly: they're probably similar |
+      | one group larger than another | no |
+      | two groups far apart, a third one near | no |
+      | small clumps | careful: even random numbers can form them |
+
+      `perplexity` is roughly the number of neighbours each row cares about, usually 5 to 50. Try several values and trust
+      only what appears in all of them. Scale the columns first. There's no `transform` for new rows, so don't build a model
+      on the picture.
+
+      **UMAP** has the same purpose and tries harder to keep the distances between groups. It's a separate library, `umap-learn`.
+      Treat its pictures with the same care.
+
+      ```tip
+      To see such a picture, open the scatter plot from the PCA lesson in the [Python notebook](/playground) and replace `PCA(2)`
+      with `TSNE(random_state=0)`.
+      ```
+
+      ## Which one when
+
+      | You want | Use |
+      |---|---|
+      | odd rows in the whole table | `IsolationForest` |
+      | rows that are odd among their neighbours | `LocalOutlierFactor` |
+      | to see how groups join, for a small table | hierarchical clustering |
+      | oval groups, or a probability for each group | `GaussianMixture` |
+      | a picture of many columns | PCA first, then t-SNE |
+
+      ## Your turn
+
+      A factory has 302 readings of a machine: its temperature and its vibration. Two faults are hidden in the last two rows.
+      Compare the isolation forest with DBSCAN. Before you run it: which one needs a setting that decides everything?
+
+      ```python-run
+      import numpy as np
+      from sklearn.cluster import DBSCAN
+      from sklearn.ensemble import IsolationForest
+      from sklearn.preprocessing import StandardScaler
+
+      rng = np.random.default_rng(1)
+      normal = np.column_stack([rng.normal(62, 3, 300), rng.normal(2, 0.25, 300)])
+      readings = np.vstack([normal, [[88, 2.1], [63, 5.0]]])            # too hot; shaking
+
+      score = IsolationForest(random_state=0).fit(readings).score_samples(readings)
+      print("forest, the two oddest rows:", sorted(np.argsort(score)[:2].tolist()))
+      scaled = StandardScaler().fit_transform(readings)
+      for eps in (0.3, 0.5, 1.0):
+          noise = np.where(DBSCAN(eps=eps, min_samples=5).fit_predict(scaled) == -1)[0]
+          print(f"DBSCAN eps={eps}: {len(noise)} noise rows, both faults among them:", {300, 301} <= set(noise.tolist()))
+      ```
+
+      ```check
+      Q: The factory can check two readings a day. What's the most practical choice?
+      - DBSCAN with eps=0.3, because it reports the most rows
+      * The isolation forest, checking the two rows with the lowest scores
+      - k-means with 2 groups
+      - The isolation forest with contamination=0.5
+      > A ranking fits "check the top two" directly. DBSCAN finds both faults too, but it says how many rows are odd only after you
+      > found the right `eps`.
+      ```
+
+      Now fill in the four tools:
+
+      ```fill-blank
+      odd = ___(random_state=0).fit(X).score_samples(X)          # far from everything
+      local = ___(n_neighbors=20).fit(X).negative_outlier_factor_          # odd among its neighbours
+      tree = AgglomerativeClustering(n_clusters=None, ___=5).fit(X)          # cut the tree at height 5
+      shares = GaussianMixture(3, random_state=0).fit(X).___(X)          # a probability for each group
+      --- answers
+      IsolationForest
+      LocalOutlierFactor
+      distance_threshold
+      predict_proba
+      --- explain
+      For both scores, lower means odder. The tree needs either a number of groups or a height, so one of the two is `None`.
+      ```
+
+      ```flashcards
+      Isolation forest :: Random cuts; odd rows are alone after a few
+      `contamination` :: The share of odd rows you expect: a setting, not a finding
+      LOF :: Compares the crowding around a row with that around its neighbours
+      Dendrogram :: The tree of joins; cut it at a height to get groups
+      Gaussian mixture :: Oval groups, and a probability for each group
+      BIC :: Good fit minus a charge for extra groups; lower is better
+      t-SNE :: Keeps neighbours together; distances and sizes between groups mean little
+      ```
+    quiz:
+      - q: "Why does an isolation forest call a row odd?"
+        options: ["It has a missing value", "Few random cuts are enough to leave it alone", "It lies close to a group's centre", "Its label differs from its neighbours' labels"]
+        answer: 1
+        explain: "Rows in a crowd need many cuts."
+      - q: "You set contamination=0.05 on 1,000 rows, and about 50 are marked as odd. What have you learned?"
+        options: ["That 5% of the rows are faulty", "That the data has 50 groups", "That the model is 95% accurate", "Which 50 rows score oddest, but not how many are really odd"]
+        answer: 3
+        explain: "The 5% was your own setting."
+      - q: "A flat's rent is ordinary for the town but far from that of the identical flats around it. Which tool is made for this?"
+        options: ["LocalOutlierFactor", "k-means", "PCA", "TSNE"]
+        answer: 0
+        explain: "It compares each row with its own neighbourhood."
+      - q: "What do the labels −1 and 1 mean in IsolationForest.predict?"
+        options: ["Group 1 and group 2", "Below and above the average", "Odd and normal", "Training row and new row"]
+        answer: 2
+        explain: "The line between them follows from contamination."
+      - q: "How does hierarchical clustering begin?"
+        options: ["With every row as its own group", "With k random centres", "With one oval cloud", "With the densest area"]
+        answer: 0
+        explain: "Then it joins the two closest groups, again and again."
+      - q: "Joins happen at heights 1, 1, 8 and 24.5 for five rows. You cut at 10. How many groups are there?"
+        options: ["1", "3", "2", "5"]
+        answer: 2
+        explain: "Three joins lie below the cut: 5 − 3 = 2."
+      - q: "What does a Gaussian mixture give you that k-means doesn't?"
+        options: ["A group for every row", "A probability for each group", "A centre for each group", "A number of groups found without your help"]
+        answer: 1
+        explain: "Its groups can also be ovals. You still choose how many there are."
+      - q: "The BIC is 900 for 1 group, 640 for 2 and 655 for 3. Which number of groups do you choose?"
+        options: ["1", "3", "Any, because BIC only measures speed", "2"]
+        answer: 3
+        explain: "The lowest BIC wins."
+      - q: "In a t-SNE picture, group A looks twice as wide as group B. What follows?"
+        options: ["A has twice as many rows", "Nothing certain, because sizes in the picture mean little", "A varies twice as much in the real data", "A should be split in two"]
+        answer: 1
+        explain: "t-SNE evens out how wide groups look."
+      - q: "What is a sensible use of t-SNE?"
+        options: ["Measuring how far apart two groups are", "Placing new customers in a group", "Drawing data with many columns to look for groups", "Preparing features for a model in production"]
+        answer: 2
+        explain: "It's for pictures only. It has no transform for new rows."
 
 project:
   title: "Customer Groups"

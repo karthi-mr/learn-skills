@@ -392,3 +392,66 @@ test('functions the lessons show', () => {
   assert.equal(run('=FORMULATEXT(B1)', s).text, '=A1*2')
   assert.equal(run('=FORMULATEXT(A1)', s).text, '#N/A')
 })
+
+// Expected values: the examples on Microsoft's help pages for these functions, and small sets worked out by hand.
+test('ranking: ties share a rank, order, missing values', () => {
+  const s = new Sheet([['Data'], ['7'], ['3.5'], ['3.5'], ['1'], ['2'], ['n/a'], ['']])
+  assert.equal(val(s, '=RANK.EQ(A2,A2:A6,1)'), '5')
+  assert.equal(val(s, '=RANK.EQ(A6,A2:A6)'), '4')
+  assert.equal(val(s, '=RANK.EQ(A3,A2:A6,1)'), '3')
+  assert.deepEqual(val(s, '=RANK.EQ(A2:A6,A2:A6)'), [['1'], ['2'], ['2'], ['5'], ['4']])   // no rank 3 after the tie
+  assert.equal(val(s, '=RANK(A6,A2:A8)'), '4')                  // text and blanks are ignored
+  assert.equal(val(s, '=rank.eq(A4,$A$2:$A$6,0)'), '2')
+  assert.equal(val(s, '=RANK.EQ(99,A2:A6)'), '#N/A')
+  assert.equal(val(s, '=RANK.EQ(A7,A2:A6)'), '#VALUE!')
+  assert.equal(val(new Sheet([['5', '=1/0']]), '=RANK.EQ(A1,A1:B1)'), '#DIV/0!')
+})
+test('PERCENTILE.INC and QUARTILE.INC', () => {
+  assert.equal(val(grocery, '=PERCENTILE.INC({1;3;2;4},0.3)'), '1.9')
+  assert.equal(val(grocery, '=PERCENTILE.INC({10;20;30;40;50},0.9)'), '46')     // position 3.6: 40 + 0.6 × 10
+  assert.equal(val(grocery, '=PERCENTILE.INC({10;20;30},0)'), '10')
+  assert.equal(val(grocery, '=PERCENTILE.INC({10;20;30},1)'), '30')
+  assert.equal(val(grocery, '=PERCENTILE.INC({10;20;30},1.1)'), '#NUM!')
+  assert.equal(val(grocery, '=PERCENTILE.INC({10;20;30},-0.1)'), '#NUM!')
+  assert.equal(val(grocery, '=PERCENTILE.INC({10;20;30},"high")'), '#VALUE!')
+  assert.equal(val(grocery, '=PERCENTILE.INC(E1:E5,0.5)'), '#NUM!')            // an empty range
+  assert.equal(val(grocery, '=QUARTILE.INC({1;2;4;7;8;9;10;12},1)'), '3.5')
+  assert.equal(val(grocery, '=QUARTILE.INC({1;2;4;7;8;9;10;12},2)'), '7.5')
+  assert.equal(val(grocery, '=QUARTILE.INC({1;2;4;7;8;9;10;12},3.9)'), '9.25')  // cut to 3: position 5.25
+  assert.equal(val(grocery, '=QUARTILE.INC({1;2;4},5)'), '#NUM!')
+})
+test('STDEV.S and STDEV.P', () => {
+  const strength = '{1345;1301;1368;1322;1310;1370;1318;1350;1303;1299}'
+  assert.equal(val(grocery, `=ROUND(STDEV.S(${strength}),8)`), '27.46391572')
+  assert.equal(val(grocery, `=ROUND(STDEV.P(${strength}),8)`), '26.05455814')
+  assert.equal(val(grocery, '=STDEV.P(2,4,4,4,5,5,7,9)'), '2')                   // squared deviations 32 / 8
+  assert.equal(val(grocery, '=STDEV.S({10;20;30})'), '10')                       // 200 / 2
+  assert.equal(val(grocery, '=STDEV.S(5)'), '#DIV/0!')
+  assert.equal(val(grocery, '=STDEV.P(5)'), '0')
+  assert.equal(val(grocery, '=STDEV.P(E1:E5)'), '#DIV/0!')
+  assert.equal(val(grocery, '=STDEV.P(A1:B3)'), '1')                             // only the numbers 4 and 2 count
+})
+test('CORREL', () => {
+  assert.equal(val(grocery, '=CORREL({1;2;3},{2;4;6})'), '1')
+  assert.equal(val(grocery, '=CORREL({1;2;3},{6;4;2})'), '-1')
+  assert.equal(val(grocery, '=CORREL({1;2;3;4},{1;3;2;4})'), '0.8')              // 4 / √(5 × 5)
+  assert.equal(val(grocery, '=CORREL({1;2;3},{1;2})'), '#N/A')
+  assert.equal(val(grocery, '=CORREL({1;2;3},{5;5;5})'), '#DIV/0!')
+  const s = new Sheet([['1', '1'], ['2', '3'], ['', '50'], ['3', '2'], ['4', '4'], ['9', 'n/a']])
+  assert.equal(val(s, '=CORREL(A1:A6,B1:B6)'), '0.8')                           // rows with a blank or text are skipped
+})
+test('format codes with a comma at the end, lists for k, columns from the end', () => {
+  const text = (n, code) => val(new Sheet([[String(n), code]]), '=TEXT(A1,B1)')
+  assert.equal(text(1234567, '0,"k"'), '1235k')
+  assert.equal(text(1234567, '#,##0,"k"'), '1,235k')
+  assert.equal(text(1234567, '0.0,,"M"'), '1.2M')
+  assert.equal(text(-4800, '0,"k"'), '-5k')
+  assert.equal(text(1234567, '#,##0'), '1,234,567')
+  const s = new Sheet([['5', '1', '9'], ['8', '2', '7'], ['6', '3', '4']])
+  assert.equal(val(s, '=SUM(LARGE(A1:C3,{1,2,3}))'), '24')
+  assert.deepEqual(val(s, '=SMALL(A1:C3,{1;2})'), [['1'], ['2']])
+  assert.equal(val(s, '=LARGE(A1:C3,10)'), '#NUM!')
+  assert.deepEqual(val(s, '=CHOOSECOLS(A1:C3,-1)'), [['9'], ['7'], ['4']])
+  assert.deepEqual(val(s, '=CHOOSECOLS(A1:C2,3,1)'), [['9', '5'], ['7', '8']])
+  assert.equal(val(s, '=CHOOSECOLS(A1:C3,4)'), '#VALUE!')
+})

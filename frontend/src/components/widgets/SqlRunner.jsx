@@ -151,7 +151,7 @@ export default function SqlRunner({ source }) {
 }
 
 /* ---------------------------------------------------------------- ```sql-challenge
-   title: …            (header lines: title / ordered: true / hint: … / task: … (task may span lines))
+   title: …            (header lines: title / ordered: true / hint: … / task: … (task may span lines, also as `task: |`))
    ---
    starter SQL
    ---
@@ -164,8 +164,9 @@ export function parseChallenge(source) {
   let last = null
   for (const line of head.split('\n')) {
     const m = /^(title|ordered|hint|task|db):\s*(.*)$/.exec(line)
-    if (m) { last = m[1]; meta[last] = m[2] } else if (last && line.trim()) meta[last] += `\n${line}`
+    if (m) { last = m[1]; meta[last] = m[2].trim() === '|' ? '' : m[2] } else if (last && line.trim()) meta[last] += `\n${line}`
   }
+  meta.task = meta.task.trim()
   meta.ordered = String(meta.ordered).trim() === 'true'
   return { ...meta, starter: starter.replace(/^\n/, ''), solution: solution.trim() }
 }
