@@ -6,7 +6,7 @@ color: "#06b6d4"
 description: >
   Design resource-oriented JSON APIs: REST conventions, idempotency and status codes, class-based MethodView
   resources, validating JSON payloads with consistent error bodies, filtering, sorting and pagination with
-  allow-lists, API-key authentication and CORS for browser clients.
+  allow-lists, API-key authentication, CORS for browser clients, and logging people in with JWTs.
 outcomes:
   - Design REST endpoints with the right methods, status codes and Location headers
   - Implement resources as MethodView classes registered with add_url_rule
@@ -14,6 +14,7 @@ outcomes:
   - Filter, sort (with an allow-list) and paginate collections
   - Protect writes with an API key compared in constant time
   - Explain CORS and preflight requests and answer them correctly
+  - Issue, check, refresh and revoke short-lived JWTs, and say when a session cookie is the better choice
 
 sections:
   - slug: rest-design
@@ -810,6 +811,480 @@ sections:
         options: ["400", "401", "404", "422"]
         answer: 1
         explain: "Missing/invalid credentials → 401."
+  - slug: jwt-login
+    title: Log In to an API with JWT
+    summary: Signed tokens with PyJWT, short expiry, refresh and logout, and where a browser should keep a token.
+    minutes: 30
+    content: |
+      # Log in to an API with JWT 🎟️
+
+      A mobile app wants to use your API as *Asha*, not as "some machine with an API key". Asha logs in once, and every
+      later request must prove who she is. A **token** can do that: the server hands it out at login, and the app sends it
+      back in a header each time.
+
+      ## Session cookie, API key or token?
+
+      | Use | When |
+      |---|---|
+      | **Session cookie** (Module 6) | people use your own website in a browser; the simplest safe choice |
+      | **API key** (previous lesson) | a script or a server calls you, and no person logs in |
+      | **Token** | a mobile app logs people in, or several services must recognise the same user |
+
+      Don't choose tokens only because they sound modern. For a normal website, OWASP (a well-known security project) also
+      recommends sessions unless you have a real need for JWTs.
+
+      ## What is inside a JWT
+
+      ```definition
+      A **JWT** (JSON Web Token, say "jot") is a short text with three parts and dots between them:
+      `header.payload.signature`. The **payload** holds **claims**, which are facts such as "this is user 1". The
+      **signature** is calculated from the first two parts and a secret key, so any change to them makes it wrong.
+      ```
+
+      Let's make a token with **PyJWT** (`pip install pyjwt`, but `import jwt`), and then read it *without* the key:
+
+      ```python-run
+      import base64
+      import json
+      import secrets
+      import jwt
+
+      key = secrets.token_hex(32)                      # a random key, new for each run
+      token = jwt.encode({"sub": "1", "city": "Pune"}, key, algorithm="HS256")
+      print("parts:", len(token.split(".")))
+
+      payload = token.split(".")[1]
+      payload += "=" * (-len(payload) % 4)             # put back the padding that JWTs leave out
+      print("read without the key:", json.loads(base64.urlsafe_b64decode(payload)))
+      ```
+
+      ```warning
+      A JWT is **signed, not encrypted**. Whoever holds it can read it. Never put a password, a card number or other private
+      data in the payload.
+      ```
+
+      Some claim names have a fixed meaning:
+
+      | Claim | Meaning |
+      |---|---|
+      | `sub` | subject: whom the token is about. Must be text, so use `str(user.id)` |
+      | `exp` | expiry: the token is refused from this time on |
+      | `iat` | issued at: when it was made |
+      | `jti` | the token's own id, useful for refusing this one token later |
+      | `iss`, `aud` | who issued it, and which service it is for. Check both when several services share tokens |
+
+      ## Checking a token
+
+      `jwt.decode` checks the signature and the expiry. Two arguments make it strict:
+
+      - **`algorithms=["HS256"]`** is a fixed list in *your* code. The token's header also names an algorithm, but an
+        attacker can write anything there, even `none` (no signature). Never copy the algorithm from the token.
+      - **`require`** lists the claims that must exist. Without it, a token that has no `exp` is accepted, and it lives
+        forever.
+
+      ```python-run
+      import secrets
+      import time
+      import jwt
+
+      KEY = secrets.token_hex(32)
+
+      def check(token):
+          try:
+              claims = jwt.decode(token, KEY, algorithms=["HS256"], options={"require": ["exp", "sub"]})
+              return f"ok, user {claims['sub']}"
+          except jwt.InvalidTokenError as error:       # the parent class of all these errors
+              return f"refused: {type(error).__name__}"
+
+      now = int(time.time())
+      good = {"sub": "1", "exp": now + 900}            # 900 seconds = 15 minutes
+
+      print("good token  ", check(jwt.encode(good, KEY, algorithm="HS256")))
+      print("wrong key   ", check(jwt.encode(good, secrets.token_hex(32), algorithm="HS256")))
+      print("expired     ", check(jwt.encode({"sub": "1", "exp": now - 1}, KEY, algorithm="HS256")))
+      print("no expiry   ", check(jwt.encode({"sub": "1"}, KEY, algorithm="HS256")))
+      print("not signed  ", check(jwt.encode(good, None, algorithm="none")))
+      print("not a token ", check("hello"))
+      ```
+
+      ## The key
+
+      With `HS256`, the same key signs and checks. Whoever knows it can make a token for **any** user. So:
+
+      - Make it random and at least **32 bytes** long: `python -c "import secrets; print(secrets.token_hex(32))"`. A
+        password or a word can be guessed, offline and without your server noticing.
+      - Read it from the environment, and let the app stop if it's missing: `os.environ["JWT_SECRET_KEY"]`. Never commit it
+        to git.
+      - Don't share it with other services. If they must check your tokens, use a key pair (for example `ES256`): the
+        private key signs and stays with you, and the public key can only check.
+
+      ## Two tokens: access and refresh
+
+      A stolen token works until it expires, so it should expire soon. But nobody wants to log in every 15 minutes. The usual
+      answer is two tokens:
+
+      | Token | Lives for | Sent to |
+      |---|---|---|
+      | **access token** | minutes | every protected address |
+      | **refresh token** | days | only `/refresh`, to get a new pair |
+
+      ```diagram
+      sequenceDiagram
+        participant App
+        participant API
+        App->>API: POST /login (name, password)
+        API-->>App: access token + refresh token
+        App->>API: GET /notes (access token)
+        API-->>App: 200
+        Note over App,API: 15 minutes later
+        App->>API: GET /notes (old access token)
+        API-->>App: 401
+        App->>API: POST /refresh (refresh token)
+        API-->>App: a new pair
+      ```
+
+      Mark each token with its kind and check it. Otherwise the refresh token would also open `/notes`, and your short expiry
+      would be worth nothing.
+
+      ## Logging out
+
+      A server can't delete a token from someone's phone. A copy stays valid until `exp`. To refuse it earlier, the server
+      keeps a **blocklist**: the ids of refused tokens. Each entry can go when the token would have expired anyway.
+
+      Yes, this means a lookup for each request, which a plain JWT doesn't need. That is the price of a logout that works at
+      once. Some APIs check the list only in `/refresh`; then an access token still works for a few minutes after the
+      logout.
+
+      ## A complete login
+
+      Here is all of it. Each login gets an id, `sid`, that both tokens carry, so one entry in the blocklist ends both.
+
+      ```python-run
+      import functools
+      import secrets
+      import time
+      import jwt
+      from flask import Flask, g, request
+      from werkzeug.security import check_password_hash, generate_password_hash
+
+      app = Flask(__name__)
+      # In a real app: app.config["JWT_SECRET_KEY"] = os.environ["JWT_SECRET_KEY"]
+      app.config["JWT_SECRET_KEY"] = secrets.token_hex(32)
+      LIFETIME = {"access": 15 * 60, "refresh": 7 * 24 * 3600}     # seconds
+      USERS = {"1": {"name": "asha", "password_hash": generate_password_hash("mango-tree-river-42")}}
+      DUMMY_HASH = generate_password_hash("nobody-uses-this")
+      BLOCKED = {}                   # id → when the entry can go. In production: Redis or a table
+
+
+      def make_token(kind, user_id, sid):
+          now = int(time.time())
+          claims = {"sub": user_id, "type": kind, "sid": sid, "jti": secrets.token_hex(16),
+                    "iat": now, "exp": now + LIFETIME[kind]}
+          return jwt.encode(claims, app.config["JWT_SECRET_KEY"], algorithm="HS256")
+
+
+      def make_pair(user_id, sid):
+          return {"access_token": make_token("access", user_id, sid),
+                  "refresh_token": make_token("refresh", user_id, sid), "token_type": "Bearer"}
+
+
+      def unauthorized(message):
+          return {"error": message}, 401, {"WWW-Authenticate": "Bearer"}
+
+
+      def token_required(kind="access"):
+          def decorator(view):
+              @functools.wraps(view)
+              def wrapped(*args, **kwargs):
+                  auth = request.authorization             # reads "Authorization: Bearer <token>"
+                  if auth is None or auth.type != "bearer" or not auth.token:
+                      return unauthorized("Token missing")
+                  try:
+                      claims = jwt.decode(auth.token, app.config["JWT_SECRET_KEY"], algorithms=["HS256"],
+                                          options={"require": ["exp", "sub", "type", "sid", "jti"]})
+                  except jwt.ExpiredSignatureError:
+                      return unauthorized("Token expired")
+                  except jwt.InvalidTokenError:
+                      return unauthorized("Invalid token")
+                  if claims["type"] != kind or claims["sub"] not in USERS:
+                      return unauthorized("Invalid token")
+                  if claims["jti"] in BLOCKED or claims["sid"] in BLOCKED:
+                      if kind == "refresh":                # a used refresh token came back: end this login
+                          block_login(claims)
+                      return unauthorized("Token revoked")
+                  g.claims = claims
+                  return view(*args, **kwargs)
+              return wrapped
+          return decorator
+
+
+      def block_login(claims):
+          BLOCKED[claims["sid"]] = time.time() + LIFETIME["refresh"]
+
+
+      @app.post("/login")
+      def login():
+          data = request.get_json(silent=True)
+          name = data.get("username") if isinstance(data, dict) else None
+          password = data.get("password") if isinstance(data, dict) else None
+          if not isinstance(name, str) or not isinstance(password, str):
+              return {"error": "username and password are required"}, 400
+          user_id = next((uid for uid, user in USERS.items() if user["name"] == name), None)
+          stored = USERS[user_id]["password_hash"] if user_id else DUMMY_HASH
+          if not check_password_hash(stored, password) or user_id is None:
+              return unauthorized("Invalid username or password")
+          return make_pair(user_id, sid=secrets.token_hex(16))
+
+
+      @app.get("/notes")
+      @token_required()
+      def notes():
+          return {"owner": USERS[g.claims["sub"]]["name"], "notes": ["buy rice"]}
+
+
+      @app.post("/refresh")
+      @token_required("refresh")
+      def refresh():
+          BLOCKED[g.claims["jti"]] = g.claims["exp"]       # each refresh token works once
+          return make_pair(g.claims["sub"], g.claims["sid"])
+
+
+      @app.post("/logout")
+      @token_required()
+      def logout():
+          block_login(g.claims)
+          return "", 204
+
+
+      c = app.test_client()
+
+      def call(method, path, token=None):
+          answer = c.open(path, method=method, headers={"Authorization": f"Bearer {token}"} if token else {})
+          return answer.status_code, answer.get_json(silent=True)
+
+      first = c.post("/login", json={"username": "asha", "password": "mango-tree-river-42"}).get_json()
+      print("no token:       ", call("GET", "/notes"))
+      print("access token:   ", call("GET", "/notes", first["access_token"]))
+      print("refresh token:  ", call("GET", "/notes", first["refresh_token"]))
+      status, second = call("POST", "/refresh", first["refresh_token"])
+      print("refresh:        ", status, sorted(second))
+      print("log out:        ", call("POST", "/logout", second["access_token"]))
+      print("after logout:   ", call("GET", "/notes", second["access_token"]))
+      print("refresh again:  ", call("POST", "/refresh", second["refresh_token"]))
+      ```
+
+      Look at three details:
+
+      1. **`/refresh` gives a new pair and blocks the old refresh token.** This is called **rotation**. If the old one shows
+         up again, two people have it: Asha and a thief. The server can't tell who is who, so it ends the whole login.
+      2. **The user is looked up again.** A deleted account stops working at once, although its token is still signed
+         correctly. After a password change, end the user's other logins too.
+      3. **`request.authorization`** splits the header for you. `type` is always in small letters.
+
+      ```tip
+      A dictionary is fine here, but Gunicorn's workers don't share memory (Module 10), and a restart empties it. Keep the
+      blocklist in a database or in Redis, where entries can delete themselves (the Redis course shows expiring keys).
+      There, block the old refresh token and check it in **one** step, or two requests at the same moment could both use it.
+      ```
+
+      ## 401 or 403?
+
+      Missing, expired, changed or revoked token: **401**, "log in or refresh first". A valid token, but this user may not
+      do this: **403**. A refresh doesn't help there. And a valid token only says *who* it is. You still check that the note
+      belongs to that user.
+
+      ## Where does the client keep it?
+
+      | Client | Place |
+      |---|---|
+      | mobile app | the phone's protected storage: Keychain on iOS; on Android, encrypted with a key from the Keystore |
+      | script or server | memory, or a secret store |
+      | web page | a cookie with `HttpOnly`, `Secure` and `SameSite` |
+
+      Many tutorials put the token in the browser's `localStorage`. OWASP advises against that, and against
+      `sessionStorage`: any JavaScript on the page can read them. One XSS hole (a stranger's script running in your page,
+      Module 2) and all tokens are gone. JavaScript can't read an `HttpOnly` cookie.
+
+      The cookie has its own price: the browser sends it by itself, so you need **CSRF protection** again (Module 3). And
+      while a stranger's script runs in the page, it can still send requests as the user. So XSS must be prevented either
+      way.
+
+      ## With an extension
+
+      Writing it once shows how it works. In a real project, **Flask-JWT-Extended** saves you most of the code. It isn't
+      installed on this page, so this block has no Run button:
+
+      ```python
+      # pip install flask-jwt-extended
+      import os
+      from datetime import timedelta
+      from flask_jwt_extended import (JWTManager, create_access_token, create_refresh_token, get_jwt,
+                                      get_jwt_identity, jwt_required)
+
+      app.config["JWT_SECRET_KEY"] = os.environ["JWT_SECRET_KEY"]
+      app.config["JWT_ACCESS_TOKEN_EXPIRES"] = timedelta(minutes=15)
+      jwt = JWTManager(app)
+
+      @jwt.token_in_blocklist_loader               # runs for every valid token; True means: refuse it
+      def is_blocked(header, payload):
+          return payload["jti"] in BLOCKED
+
+      # in the login view, after the password check:
+      #     create_access_token(identity=str(user.id)), create_refresh_token(identity=str(user.id))
+
+      @app.get("/notes")
+      @jwt_required()                              # access tokens only
+      def notes():
+          return {"user": get_jwt_identity()}
+
+      @app.post("/refresh")
+      @jwt_required(refresh=True)                  # refresh tokens only
+      def refresh():
+          return {"access_token": create_access_token(identity=get_jwt_identity())}
+
+      @app.delete("/logout")
+      @jwt_required(verify_type=False)             # takes either token: the app calls it once with each
+      def logout():
+          BLOCKED[get_jwt()["jti"]] = get_jwt()["exp"]
+          return "", 204
+      ```
+
+      Two differences from our version: it answers **422**, not 401, when a token is damaged or of the wrong kind, and it
+      doesn't rotate refresh tokens by itself. It can also keep tokens in cookies, with CSRF protection switched on. Then
+      set `JWT_COOKIE_SECURE = True`, because the default is `False`.
+
+      ```warning
+      **Common mistakes:** private data in the payload; no `exp`, or one that is weeks away for an access token; a short key
+      such as `"secret"`; the key in git; taking the algorithm from the token; accepting a refresh token as an access token;
+      a logout that only deletes the token in the app; tokens in URLs or logs.
+      ```
+
+      ## Your turn
+
+      This API has a `read_token` function that trusts too much. Run it: three of the five lines say `NOT YET`. Repair
+      **only** `read_token` until all five say `ok`. It should return the claims of a good access token, and `None` for
+      everything else.
+
+      ```python-run
+      import secrets
+      import time
+      import jwt
+      from flask import Flask, request
+
+      app = Flask(__name__)
+      KEY = secrets.token_hex(32)
+      BLOCKED = {"stolen-1"}                       # the jti of revoked tokens
+
+      def read_token(token):
+          try:
+              return jwt.decode(token, KEY, algorithms=["HS256"])
+          except jwt.InvalidTokenError:
+              return None
+
+      @app.get("/notes")
+      def notes():
+          auth = request.authorization
+          claims = read_token(auth.token) if auth and auth.type == "bearer" and auth.token else None
+          if claims is None:
+              return {"error": "Invalid or missing token"}, 401
+          return {"user": claims["sub"]}
+
+      def test(title, expected, **changes):
+          claims = {"sub": "1", "type": "access", "jti": "a1", "exp": int(time.time()) + 900} | changes
+          claims = {name: value for name, value in claims.items() if value is not None}
+          token = jwt.encode(claims, KEY, algorithm="HS256")
+          status = app.test_client().get("/notes", headers={"Authorization": f"Bearer {token}"}).status_code
+          print("ok     " if status == expected else "NOT YET", title, status)
+
+      test("good token", 200)
+      test("expired token", 401, exp=int(time.time()) - 5)
+      test("token without exp", 401, exp=None)
+      test("refresh token", 401, type="refresh")
+      test("revoked token", 401, jti="stolen-1")
+      ```
+
+      Tried it? Then compare with this solution:
+
+      ```python
+      def read_token(token):
+          try:
+              claims = jwt.decode(token, KEY, algorithms=["HS256"],
+                                  options={"require": ["exp", "sub", "type", "jti"]})
+          except jwt.InvalidTokenError:
+              return None
+          if claims["type"] != "access" or claims["jti"] in BLOCKED:
+              return None
+          return claims
+      ```
+
+      ```check
+      Q: A user logs out, and the app deletes its tokens. The server has no blocklist. What happens to a stolen copy?
+      - The copy stops working at once
+      * The copy works until its `exp`
+      - The copy works forever
+      - The server can delete the copy
+      > The server checks only signature and expiry, and both are still fine. Keep the expiry short, and add a blocklist.
+      ```
+
+      ```interview
+      Q: How do you log a user out when you use JWTs?
+      A: Deleting the token in the client isn't enough, because a copy stays valid until it expires. I keep access tokens
+      short, and store the revoked ids on the server until the tokens would have expired. Logout must also end the refresh
+      token, or it could simply fetch a new access token.
+      ```
+
+      ```flashcards
+      JWT :: header.payload.signature: signed, so it can't be changed; not encrypted, so anyone can read it
+      algorithms=["HS256"] :: A fixed list in your code; never trust the algorithm named in the token
+      options={"require": ["exp"]} :: Refuse a token that has no expiry
+      Access token :: Lives minutes, sent with every request
+      Refresh token :: Lives days, sent only to /refresh
+      Rotation :: Each refresh token works once; if a used one comes back, end the login
+      Blocklist :: Ids of revoked tokens, kept until the tokens would have expired
+      HttpOnly cookie :: Where a web page keeps a token: scripts can't read it, but it needs CSRF protection
+      ```
+
+    quiz:
+      - q: "Someone finds one of your users' JWTs in a log file. What can they do without knowing your key?"
+        options: ["Read the claims, and use the token until it expires", "Nothing at all, because the payload of a JWT is encrypted", "Change `sub` to another user's id", "Work out your key from the signature, if it is random and 32 bytes long"]
+        answer: 0
+        explain: "The payload is only encoded, and whoever holds a valid token can send it; changing it would break the signature."
+      - q: "Why pass `algorithms=[\"HS256\"]` to `jwt.decode`?"
+        options: ["It makes the check faster, because PyJWT needn't try every algorithm", "It encrypts the payload", "The accepted algorithm must come from your code, not from the token", "It sets the length of the key"]
+        answer: 2
+        explain: "An attacker controls the token's header and could write another algorithm there, or `none`."
+      - q: "A token has a correct signature but no `exp` claim. What does `jwt.decode` do without the `require` option?"
+        options: ["Raises ExpiredSignatureError", "Adds an expiry of 15 minutes", "Raises MissingRequiredClaimError", "Accepts it"]
+        answer: 3
+        explain: "`exp` is only checked if it exists, so require it."
+      - q: "Which is a good key for HS256?"
+        options: ["The name of your app", "32 random bytes, read from the environment", "A long sentence that is easy to remember, kept in git", "The user's password"]
+        answer: 1
+        explain: "The key must be random, at least 32 bytes long, and kept out of the code."
+      - q: "What is a refresh token for?"
+        options: ["Getting a new access token without logging in again", "Opening every protected address after the access token has expired", "Encrypting the access token", "Protecting forms against CSRF"]
+        answer: 0
+        explain: "It lives longer and is sent only to the refresh address."
+      - q: "With rotation, a refresh token that was already used arrives again. What should the server do?"
+        options: ["Give out a new pair as usual, because the signature is correct", "Answer 403 and change nothing", "Make the token valid for another week", "End the whole login, because the token may be stolen"]
+        answer: 3
+        explain: "Two parties hold the same token and the server can't tell them apart, so both must log in again."
+      - q: "How can a server refuse an access token before it expires?"
+        options: ["Delete it from the user's phone", "Wait for the next restart", "Keep its id in a blocklist and check that for each request", "Send the client a new `exp`"]
+        answer: 2
+        explain: "A signed token stays valid by itself, so the server has to remember which ids it refuses."
+      - q: "Where should a web page keep a token, according to OWASP?"
+        options: ["In `localStorage`, so that it survives a restart", "In an HttpOnly, Secure, SameSite cookie", "In the address of the page", "In `sessionStorage`, because it ends with the tab"]
+        answer: 1
+        explain: "Any script in the page can read both storages, but not an HttpOnly cookie."
+      - q: "Bob's token is valid, but he asks for an admin page and isn't an admin. Which status fits?"
+        options: ["403", "401", "422", "409"]
+        answer: 0
+        explain: "The server knows who he is, and he may not do this; a new token wouldn't help."
+      - q: "You build a normal website with Flask templates, used only in the browser. What is the simplest safe way to log people in?"
+        options: ["A JWT in `localStorage`", "One API key that all visitors share", "Flask's session cookie", "A JWT without expiry"]
+        answer: 2
+        explain: "Tokens pay off for mobile apps and several services; a website works well with a session."
 
 project:
   title: Task Tracker REST API

@@ -1,17 +1,19 @@
 slug: stdlib
 title: Standard Library Toolkit
-subtitle: collections, datetime & time zones, regular expressions and the OS
+subtitle: collections, datetime & time zones, regular expressions, the OS, secrets and SQLite
 icon: server
 color: "#00b8d9"
 description: >
   "Batteries included": master the standard-library modules you'll reach for every week —
-  specialised containers in collections, dates and time zones, regular expressions, and talking to
-  the operating system with argparse, os, shutil and subprocess.
+  specialised containers in collections, dates and time zones, regular expressions, talking to
+  the operating system with argparse, os, shutil and subprocess, and smaller helpers such as secrets,
+  hashlib, heapq, sqlite3 and tomllib.
 outcomes:
   - Use Counter, defaultdict, deque, namedtuple and ChainMap
   - Work with dates, datetimes, timedeltas and time zones correctly
   - Parse, search and transform text with regular expressions
   - Build command-line tools with argparse and interact with the OS safely
+  - Create safe tokens, store data in SQLite, read TOML settings and know when pickle is dangerous
 
 sections:
   - slug: collections
@@ -686,6 +688,390 @@ sections:
         options: ["os.listdir", "os.walk", "shutil.walk", "Path.iter"]
         answer: 1
         explain: "Path.walk() (Python 3.12+) does the same with Path objects. Use rglob when you only need matching files."
+
+  - slug: more-stdlib
+    title: More of the Standard Library
+    summary: random and secrets, hashlib, uuid, heapq and bisect, sqlite3, tomllib, pickle and tempfile.
+    minutes: 32
+    content: |
+      # More of the standard library 🎒
+
+      These modules come with Python, so there is nothing to install. You won't need them every day. But if you don't know
+      they exist, you may write a worse version yourself, or use one in an unsafe way. Two of them, `secrets` and `pickle`,
+      matter for security.
+
+      | You need... | Use |
+      |---|---|
+      | a dice roll, a shuffled quiz | `random` |
+      | a password, a reset link, a key | `secrets` |
+      | a fingerprint of a file | `hashlib` |
+      | an id that nobody else has | `uuid` |
+      | the 3 cheapest, or always the next most urgent | `heapq` |
+      | a place in a sorted list | `bisect` |
+      | a small database | `sqlite3` |
+      | settings in a file | `tomllib` |
+      | a scratch file or folder | `tempfile` |
+
+      ## random: games, samples and tests
+
+      ```python-run
+      import random
+
+      random.seed(7)                               # same seed, same "random" results: useful in tests
+      names = ["Asha", "Ravi", "Meera", "John", "Sara"]
+
+      print(random.randint(1, 6))                  # 1 to 6, and both ends are possible
+      print(random.choice(names))                  # one item
+      print(random.sample(names, 2))               # two different items
+      random.shuffle(names)                        # mixes the list itself and returns None
+      print(names)
+      ```
+
+      Remove the `seed` line and you get something new on every run.
+
+      ## secrets: anything nobody may guess
+
+      `random` calculates its numbers from a starting point. Someone who sees enough of them can work out the next ones.
+      `secrets` uses the operating system's secure source, which can't be predicted that way.
+
+      ```python-run
+      import secrets, string
+
+      print(secrets.token_urlsafe(32))             # for a link: 32 random bytes, written as safe characters
+      print(secrets.randbelow(1_000_000))          # 0 to 999999, for example for a login code
+
+      letters = string.ascii_letters + string.digits
+      print("".join(secrets.choice(letters) for _ in range(16)))      # a password
+
+      saved, given = "k3y-from-the-database", "k3y-from-the-visitor"
+      print(secrets.compare_digest(saved, given))  # compares without giving hints through its timing
+      ```
+
+      The rule is short: if a stranger could gain something by guessing the value, use `secrets`.
+
+      ## hashlib: a fingerprint of data
+
+      A **hash function** turns any amount of data into a short value of fixed length. The same data always gives the same
+      value, and one changed letter gives a completely different one. Download pages often show a **SHA-256** value, so that
+      you can check that your copy arrived complete.
+
+      ```python-run
+      import hashlib
+      from pathlib import Path
+
+      print(hashlib.sha256(b"Pay Asha 100").hexdigest())
+      print(hashlib.sha256(b"Pay Asha 900").hexdigest())
+
+      Path("report.txt").write_text("Sales in May: 120\n", encoding="utf-8")
+      with open("report.txt", "rb") as f:                        # bytes, not text
+          print(hashlib.file_digest(f, "sha256").hexdigest())    # fine for huge files too (3.11+)
+      ```
+
+      ```warning
+      Don't store passwords as plain SHA-256. It is made to be fast, so an attacker who steals the values can try huge
+      numbers of guesses. Passwords need a slow function made for the job, such as **Argon2id**, with a different random
+      **salt** (extra data) for each user. The FastAPI course shows how. Also avoid MD5 and SHA-1 for security: people
+      can make two different files with the same value.
+      ```
+
+      ## uuid: an id without asking anyone
+
+      A database can count 1, 2, 3. But what if five computers create orders at the same time? A **UUID** is a 128-bit
+      number. `uuid4()` makes a random one, and the chance of getting the same one twice is so small that you can ignore it.
+
+      ```python-run
+      import uuid
+
+      order_id = uuid.uuid4()
+      print(order_id, len(str(order_id)))
+      print(uuid.UUID(str(order_id)) == order_id)            # text back to a UUID
+      ```
+
+      Python 3.14 adds `uuid.uuid7()`. It starts with the time, so ids made later sort after earlier ones. That suits
+      database indexes.
+
+      ## heapq and bisect: keep things in order
+
+      Sorting a whole list just to see the first three items is extra work. `heapq.nsmallest` and `heapq.nlargest` skip most
+      of it. A **heap** is a list arranged so that the smallest item is always at index 0. Adding an item and taking the
+      smallest one are both fast, so it makes a good to-do list by priority:
+
+      ```python-run
+      import heapq
+
+      prices = [("tea", 20), ("cake", 80), ("samosa", 15), ("lassi", 50)]
+      print(heapq.nsmallest(2, prices, key=lambda p: p[1]))
+
+      todo = []
+      heapq.heappush(todo, (2, "answer emails"))             # (priority, task): 1 is the most urgent
+      heapq.heappush(todo, (1, "fix the website"))
+      heapq.heappush(todo, (3, "clean the desk"))
+      while todo:
+          print(heapq.heappop(todo))                         # always the smallest one left
+      ```
+
+      `bisect` works on a list that is **already sorted**. It finds a position by halving the list again and again, so even a
+      million items need only about 20 steps:
+
+      ```python-run
+      import bisect
+
+      scores = [40, 55, 70, 90]
+      bisect.insort(scores, 60)                    # put it in the right place
+      print(scores)
+
+      limits, grades = [40, 60, 80], ["D", "C", "B", "A"]
+      for mark in (35, 60, 95):
+          print(mark, grades[bisect.bisect_right(limits, mark)])     # how many limits did this mark reach?
+      ```
+
+      ## sqlite3: a database in one file
+
+      **SQLite** is a complete database without a server. Everything is in one file. It suits small apps, tools and tests.
+      You talk to it in **SQL**, the language of most databases. Three commands are enough to start: `CREATE TABLE`, `INSERT`
+      (add rows) and `SELECT` (read rows). The SQL & PostgreSQL course teaches the rest.
+
+      ```python-run
+      import sqlite3
+      from contextlib import closing
+
+      with closing(sqlite3.connect("shop.db")) as con:       # creates the file if it is missing
+          with con:                                          # saves at the end, or undoes everything on an error
+              con.execute("CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, name TEXT, price REAL)")
+              con.execute("INSERT INTO items (name, price) VALUES (?, ?)", ("tea", 20))
+              con.executemany("INSERT INTO items (name, price) VALUES (?, ?)", [("cake", 80), ("lassi", 50)])
+
+          for row in con.execute("SELECT id, name, price FROM items WHERE price < ? ORDER BY price", (60,)):
+              print(row)
+      ```
+
+      There are two `with` lines because they do different jobs. `with con:` saves your changes, but it does **not** close
+      the connection. `closing(...)` does that.
+
+      Each `?` is a **placeholder**. The values go in a separate tuple, so `(60,)` needs its comma. Never put values into the
+      SQL text with an f-string. Look what a visitor could type:
+
+      ```python-run
+      import sqlite3
+      from contextlib import closing
+
+      with closing(sqlite3.connect(":memory:")) as con:      # :memory: is a database that is never saved
+          con.execute("CREATE TABLE users (name TEXT, phone TEXT)")
+          con.executemany("INSERT INTO users VALUES (?, ?)", [("Asha", "111"), ("Ravi", "222")])
+
+          typed = "nobody' OR 'a' = 'a"
+          bad = con.execute(f"SELECT * FROM users WHERE name = '{typed}'").fetchall()
+          good = con.execute("SELECT * FROM users WHERE name = ?", (typed,)).fetchall()
+          print("f-string:   ", bad)                         # every phone number!
+          print("placeholder:", good)                        # nobody has that name
+      ```
+
+      This attack is called **SQL injection**. With a placeholder, the typed text is only ever a value, never part of the
+      command.
+
+      ## tomllib: read settings
+
+      **TOML** is a file format for settings that people edit by hand. Python projects use it for `pyproject.toml`. `tomllib`
+      (3.11+) turns it into a dictionary, with real numbers, booleans and dates:
+
+      ```python-run
+      import tomllib
+      from pathlib import Path
+
+      Path("app.toml").write_text('''
+      title = "Tea shop"
+
+      [server]
+      port = 8000
+      debug = false
+      hosts = ["localhost", "127.0.0.1"]
+      ''', encoding="utf-8")
+
+      with open("app.toml", "rb") as f:                      # "rb": tomllib wants bytes
+          settings = tomllib.load(f)
+      print(settings["title"], settings["server"]["port"], settings["server"]["debug"])
+      print(settings["server"].get("timeout", 30))           # not in the file, so use a default
+      ```
+
+      `tomllib` only reads. To write TOML from Python, you need a package such as `tomli-w`.
+
+      ## pickle: only for data you made yourself
+
+      `pickle` saves almost any Python object as bytes and loads it back. That is handy for a quick cache on your own
+      computer. But a pickle can also contain instructions, and loading it **runs** them:
+
+      ```python-run
+      import pickle
+
+      saved = pickle.dumps({"scores": {1, 2, 3}})
+      print(pickle.loads(saved))                             # fine: we made it
+
+      class Trap:
+          def __reduce__(self):                              # tells pickle how to rebuild this object
+              return (print, ("this code ran while loading!",))
+
+      from_a_stranger = pickle.dumps(Trap())
+      pickle.loads(from_a_stranger)                          # could just as well delete your files
+      ```
+
+      ```warning
+      Never call `pickle.load` or `pickle.loads` on data that came from another person, a website or an upload. There is no
+      safe setting to switch on. Use JSON, which can only hold data. Some machine learning model files are pickles too, so
+      load those only from a source you trust.
+      ```
+
+      ## tempfile: scratch files that clean up
+
+      If two copies of your program both write to `out.txt`, they destroy each other's work. `tempfile` picks a name that is
+      free and removes the files afterwards:
+
+      ```python-run
+      import tempfile
+      from pathlib import Path
+
+      with tempfile.TemporaryDirectory() as folder:
+          path = Path(folder) / "draft.txt"
+          path.write_text("only needed for a moment", encoding="utf-8")
+          print(path.exists())
+      print(path.exists())                                   # the folder and its files are gone
+      ```
+
+      ## Exercise: a small notes tool
+
+      Finish three functions. The notes are stored in SQLite, and the settings come from a TOML file.
+
+      1. `load_settings(path)` returns the `[notes]` part of the file as a dictionary. If `limit` is missing, it is 10.
+      2. `add_note(con, text)` saves a note and returns its id. `con.execute(...)` returns a **cursor**, an object that holds
+         the result. Its `lastrowid` is the id of the new row.
+      3. `find_notes(con, word, limit)` returns a list of the texts that contain `word`, newest first, at most `limit` of
+         them. In SQL: `WHERE text LIKE ?` with `%word%` as the value (`%` means "anything"), then `ORDER BY id DESC`
+         and `LIMIT ?`.
+
+      ```python-run
+      import sqlite3, tempfile, tomllib
+      from contextlib import closing
+      from pathlib import Path
+
+      # --- your part ---
+      def load_settings(path):
+          return {"database": "notes.db"}
+
+      def add_note(con, text):
+          return 0
+
+      def find_notes(con, word, limit):
+          return []
+
+      # --- checks: leave these lines as they are ---
+      def open_notes(path):
+          con = sqlite3.connect(path)
+          con.execute("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, text TEXT)")
+          return con
+
+      with tempfile.TemporaryDirectory() as folder:
+          file = Path(folder) / "settings.toml"
+          file.write_text('[notes]\ndatabase = "my.db"\n', encoding="utf-8")
+          no_limit = load_settings(file)
+          file.write_text('[notes]\ndatabase = "my.db"\nlimit = 2\n', encoding="utf-8")
+          settings = load_settings(file)
+          ok = no_limit == {"database": "my.db", "limit": 10} and settings == {"database": "my.db", "limit": 2}
+          print("load_settings:", "correct" if ok else "not yet")
+
+          db = Path(folder) / "my.db"
+          with closing(open_notes(db)) as con:
+              ids = [add_note(con, t) for t in ("buy tea", "call Ravi", "buy Meera's gift", "buy milk")]
+          print("add_note:", "correct" if ids == [1, 2, 3, 4] else "not yet")
+
+          with closing(open_notes(db)) as con:               # opened again: only saved notes are still there
+              found = [find_notes(con, "buy", 2), find_notes(con, "Meera's", 5), find_notes(con, "' OR 1=1 --", 5)]
+          ok = found == [["buy milk", "buy Meera's gift"], ["buy Meera's gift"], []]
+          print("find_notes:", "correct" if ok else "not yet")
+      ```
+
+      If `add_note` is correct but `find_notes` finds nothing, the notes were probably never saved: look for a missing
+      `with con:`. **Solution** (replace your part, above the checks):
+
+      ```python
+      def load_settings(path):
+          with open(path, "rb") as f:
+              notes = tomllib.load(f)["notes"]
+          return {"limit": 10} | notes                       # the file's values win over the default
+
+      def add_note(con, text):
+          with con:
+              return con.execute("INSERT INTO notes (text) VALUES (?)", (text,)).lastrowid
+
+      def find_notes(con, word, limit):
+          sql = "SELECT text FROM notes WHERE text LIKE ? ORDER BY id DESC LIMIT ?"
+          return [text for (text,) in con.execute(sql, (f"%{word}%", limit))]
+      ```
+
+      The f-string here is fine. It builds the *value*, and that still goes in through a `?`.
+
+      ```check
+      Q: You need a token for a "reset my password" link. What do you use?
+      - `random.randint(0, 999999)`
+      - `hashlib.sha256(email.encode()).hexdigest()`
+      * `secrets.token_urlsafe(32)`
+      - `random.choice` with a seed
+      > `random` can be predicted, and anyone who knows the email address can calculate its hash.
+      ```
+
+      ```flashcards
+      random :: Games, samples and tests. Never for security
+      secrets.token_urlsafe(32) :: A token nobody can guess, safe to put in a link
+      hashlib.sha256(data).hexdigest() :: A fingerprint of bytes. Too fast for passwords
+      uuid.uuid4() :: A random id that needs no central counter
+      heapq.nsmallest(3, items) :: The 3 smallest, without sorting everything
+      heappush / heappop :: Add an item / take the smallest one
+      bisect.insort(list, x) :: Put x in the right place in a sorted list
+      con.execute(sql, (a, b)) :: Values go in through ? placeholders
+      with con: :: Save the changes, or undo them on an error. Does not close
+      tomllib.load(f) :: Read a TOML file, opened with "rb"
+      pickle.loads(data) :: Can run code. Only for data you made yourself
+      ```
+
+    quiz:
+      - q: "What does `random.seed(7)` do?"
+        options: ["Makes the numbers safe for passwords", "Makes the same results come out on every run", "Limits the numbers to 0 to 7", "Creates seven random numbers"]
+        answer: 1
+        explain: "The same starting point gives the same sequence, which is useful in tests."
+      - q: "Which module should create a key that protects customer data?"
+        options: ["random", "hashlib", "bisect", "secrets"]
+        answer: 3
+        explain: "secrets uses the operating system's secure random source."
+      - q: "Why is plain SHA-256 a bad way to store passwords?"
+        options: ["It is so fast that an attacker can try huge numbers of guesses", "It gives a different value each time, so you can't check a login", "It only works on files", "Its values are too long for a database"]
+        answer: 0
+        explain: "Password functions such as Argon2id are slow on purpose and use a salt."
+      - q: "Five servers create orders at the same time, without a shared counter. What makes a good order id?"
+        options: ["random.randint(1, 1000)", "len(orders) + 1", "uuid.uuid4()", "The customer's name"]
+        answer: 2
+        explain: "A random UUID is practically never made twice, even on different computers."
+      - q: "You push (2, 'b'), (1, 'a') and (3, 'c') onto an empty heap. What does `heapq.heappop` return?"
+        options: ["(1, 'a')", "(2, 'b')", "(3, 'c')", "All three, sorted"]
+        answer: 0
+        explain: "A heap always gives you the smallest item first."
+      - q: "What must be true before you use `bisect` on a list?"
+        options: ["It has no duplicates", "It has at least 20 items", "It holds only whole numbers", "It is sorted"]
+        answer: 3
+        explain: "Halving the list only works when the items are in order."
+      - q: "How do you put a visitor's text into a SQL command safely?"
+        options: ["With an f-string and quotes around it", "With a ? placeholder and a separate tuple", "With str.format()", "By removing all spaces from it first"]
+        answer: 1
+        explain: "The text is then only a value and can't change the command."
+      - q: "What does `with con:` do for a sqlite3 connection?"
+        options: ["Closes the connection at the end", "Deletes the file at the end", "Saves the changes, or undoes them after an error", "Makes the database read-only"]
+        answer: 2
+        explain: "It does not close the connection; use `closing()` for that."
+      - q: "A website lets people upload pickle files, and your code loads them. What is the danger?"
+        options: ["Loading can run code that the sender chose", "The numbers in the file may be rounded when loaded", "Pickle files are always too big to upload", "The files can be opened only once"]
+        answer: 0
+        explain: "Loading a pickle follows the instructions in it, so accept JSON instead."
+      - q: "How do you open a file for `tomllib.load`?"
+        options: ["open(path)", "open(path, \"w\")", "open(path, \"rb\")", "open(path, encoding=\"toml\")"]
+        answer: 2
+        explain: "tomllib.load reads bytes, so the mode is binary."
 
 project:
   title: Log Analyzer

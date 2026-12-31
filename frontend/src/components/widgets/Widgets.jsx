@@ -4,6 +4,7 @@ import { AlertTriangle, BookMarked, Brain, CheckCircle2, ChevronRight, Compass, 
 import Markdown from '../Markdown'
 import Working from '../Working'
 import CodeBlock from '../CodeBlock'
+import { parseSteps } from '../../lib/steps'
 
 /* ---------------------------------------------------------------- Callout */
 const CALLOUT_META = {
@@ -111,15 +112,7 @@ export function Flashcards({ source }) {
 
 /* ---------------------------------------------------------------- Steps */
 export function Steps({ source }) {
-  const steps = useMemo(() => {
-    const parts = []
-    let cur = null
-    for (const line of source.split('\n')) {
-      if (line.startsWith('## ')) { cur = { title: line.slice(3), body: '' }; parts.push(cur) }
-      else if (cur) cur.body += line + '\n'
-    }
-    return parts
-  }, [source])
+  const steps = useMemo(() => parseSteps(source), [source])
   const [shown, setShown] = useState(1)
   return (
     <div className="steps">
@@ -127,7 +120,7 @@ export function Steps({ source }) {
         <motion.div key={i} className="step" initial={{ opacity: 0, x: -12 }} animate={{ opacity: 1, x: 0 }}>
           <div className="step-num">{i + 1}</div>
           <div className="step-body">
-            <div className="step-title"><Markdown className="inline-md">{s.title}</Markdown></div>
+            {s.title && <div className="step-title"><Markdown className="inline-md">{s.title}</Markdown></div>}
             <Markdown>{s.body}</Markdown>
           </div>
         </motion.div>

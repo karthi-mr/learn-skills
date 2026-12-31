@@ -6,12 +6,14 @@ color: "#eab308"
 description: >
   Bring the whole course together: plan a multi-user JSON API, structure it with an application factory and
   blueprints, store data with Flask-SQLAlchemy, protect it with session login and per-user ownership, return
-  consistent errors, and prove it works with your own pytest suite.
+  consistent errors, and prove it works with your own pytest suite. One lesson looks further: background jobs, caching
+  and signals, for the day when your app gets slow work or many visitors.
 outcomes:
   - Plan resources, routes, status codes and ownership rules before writing code
   - Structure a multi-blueprint app around a factory and shared extensions
   - Enforce per-user ownership on every query
   - Review an app against a production checklist
+  - Move slow work to a Celery worker, cache an expensive answer safely, and observe an app with signals
 
 sections:
   - slug: planning
@@ -146,6 +148,530 @@ sections:
         options: ["One per endpoint", "One consistent JSON shape", "HTML and JSON mixed", "None"]
         answer: 1
         explain: "Clients parse errors once."
+  - slug: beyond-the-request
+    title: "Beyond the Request: Jobs, Caching & Signals"
+    summary: Move slow work to Celery, keep expensive answers in a cache, and watch your app with signals.
+    minutes: 30
+    content: |
+      # Beyond the request: jobs, caching & signals ⏳
+
+      Asha clicks "Create report" and your view works for 40 seconds. She sees a blank page and clicks again. Meanwhile, one
+      Gunicorn worker can't serve anyone else, and after 30 seconds Gunicorn's default timeout stops it anyway.
+
+      A view should answer fast. This lesson shows three tools that help, and only how they connect to **Flask**:
+
+      | Problem | Tool |
+      |---|---|
+      | the work is slow, and the user can wait for the result | a **background job** |
+      | the same answer is calculated again and again | a **cache** |
+      | other code wants to know that something happened | a **signal** |
+
+      The capstone project needs none of them. They are the usual next step after it.
+
+      ## Background jobs with Celery
+
+      ```definition
+      A **background job** is work that a separate program does after your view has answered. **Celery** is a popular tool
+      for it. A job function is called a **task**, and the separate program is a **worker**. Messages wait in a **broker**,
+      often Redis.
+      ```
+
+      Good candidates: sending email, building a PDF, resizing images, calling a slow service.
+
+      ### Connect it to the factory
+
+      Flask's documentation suggests this small function. It reads the settings from `app.config` and stores the Celery app
+      in `app.extensions`:
+
+      ```python
+      # shop/celery_setup.py
+      from celery import Celery, Task
+
+      def celery_init_app(app):
+          class FlaskTask(Task):
+              def __call__(self, *args, **kwargs):
+                  with app.app_context():              # so that current_app and db work inside a task
+                      return self.run(*args, **kwargs)
+
+          celery_app = Celery(app.name, task_cls=FlaskTask)
+          celery_app.config_from_object(app.config["CELERY"])
+          celery_app.set_default()
+          app.extensions["celery"] = celery_app
+          return celery_app
+      ```
+
+      A worker has no request, so nobody pushes an application context for it (Module 4). `FlaskTask` does that around each
+      task.
+
+      In `create_app()`, set the configuration and call it, like any extension:
+
+      ```python
+      app.config.from_mapping(CELERY={"broker_url": os.environ["BROKER_URL"], "task_ignore_result": True})
+      celery_init_app(app)
+      ```
+
+      The worker needs a file in which it finds the Celery app:
+
+      ```python
+      # make_celery.py
+      from shop import create_app
+
+      flask_app = create_app()
+      celery_app = flask_app.extensions["celery"]
+      ```
+
+      ```bash
+      flask --app shop run                              # terminal 1: the web app
+      celery -A make_celery worker --loglevel INFO      # terminal 2: the worker
+      ```
+
+      Decorate your tasks with `@shared_task`, not `@celery_app.task`. With a factory there's no global `celery_app` to
+      import, just as there's no global `app`. The worker knows a task only if `create_app()` imports its module. A
+      blueprint that uses the task does that for you.
+
+      ### Answer 202 and give an address
+
+      The view can't return the report, because it doesn't exist yet. It answers **202 Accepted** with an address where the
+      client can ask for the state. On this page the broker is the program's memory and the worker runs in a thread. The
+      rest is real:
+
+      ```python-run
+      import time
+      from uuid import uuid4
+      from celery import Celery, Task, shared_task
+      from celery.contrib.testing.worker import start_worker
+      from flask import Flask, current_app, url_for
+
+      REPORTS = {}                                     # in a real app: a database table
+
+
+      def celery_init_app(app):
+          class FlaskTask(Task):
+              def __call__(self, *args, **kwargs):
+                  with app.app_context():
+                      return self.run(*args, **kwargs)
+
+          celery_app = Celery(app.name, task_cls=FlaskTask)
+          celery_app.config_from_object(app.config["CELERY"])
+          celery_app.set_default()
+          app.extensions["celery"] = celery_app
+          return celery_app
+
+
+      @shared_task
+      def build_report(report_id):                     # gets the id, not the report itself
+          report = REPORTS[report_id]
+          try:
+              time.sleep(0.3)                          # the slow part
+              report["text"] = f"Sales of {current_app.config['SHOP_NAME']}"
+              report["status"] = "done"
+          except Exception:
+              report["status"] = "failed"              # otherwise the client would ask forever
+              raise
+
+
+      def create_app():
+          app = Flask(__name__)
+          app.config.from_mapping(SHOP_NAME="Chai Corner",
+                                  CELERY={"broker_url": "memory://", "task_ignore_result": True})
+          celery_init_app(app)
+
+          @app.post("/reports")
+          def start_report():
+              report_id = str(uuid4())
+              REPORTS[report_id] = {"status": "queued"}
+              build_report.delay(report_id)            # puts a message into the queue and returns at once
+              return {"status_url": url_for("report_status", report_id=report_id)}, 202
+
+          @app.get("/reports/<report_id>")
+          def report_status(report_id):
+              if report_id not in REPORTS:
+                  return {"error": "No such report"}, 404
+              return REPORTS[report_id]
+
+          return app
+
+
+      app = create_app()
+      c = app.test_client()
+      answer = c.post("/reports")
+      url = answer.get_json()["status_url"]
+      print("start:  ", answer.status_code)
+      print("ask:    ", c.get(url).get_json())
+
+      with start_worker(app.extensions["celery"], perform_ping_check=False, pool="threads", concurrency=1,
+                        loglevel="CRITICAL"):
+          while c.get(url).get_json()["status"] == "queued":
+              time.sleep(0.1)
+      print("later:  ", c.get(url).get_json())
+      print("unknown:", c.get("/reports/123").status_code)
+      ```
+
+      ### Three rules for tasks
+
+      ```steps
+      ## Pass ids, not objects
+      The arguments travel as text (JSON). A model object can't, and it would be out of date when the job starts. Pass
+      `report.id`, and load the row inside the task.
+      ## Commit first, then call `.delay()`
+      The worker may be faster than your view. If the row isn't committed yet, the worker doesn't find it.
+      ## Check the owner
+      The status address belongs to one user. Compare the report's owner with `g.user`, as with every other object (Module
+      6).
+      ```
+
+      ```warning
+      Don't start a `threading.Thread` in the view instead. The job is lost when Gunicorn restarts its worker, nobody
+      retries it, and it has no application context.
+      ```
+
+      Retries, schedules, workflows and running workers in production are taught step by step in the **Celery** course.
+
+      ## Caching
+
+      ```definition
+      A **cache** keeps a result for a while, so that the next request can use it without the work. The time it may be kept
+      is the **timeout**. Removing it earlier is called **invalidating** the cache.
+      ```
+
+      First ask whether old data is acceptable. A list of the ten best-selling books may be a minute old. An account balance
+      may not.
+
+      The pattern is always the same: look in the cache, and if nothing is there, do the work and store the result. When the
+      data changes, delete the entry. This tiny cache has the same `get`, `set` and `delete` methods as the extension below:
+
+      ```python-run
+      import time
+      from flask import Flask, request
+
+      class TinyCache:
+          def __init__(self):
+              self.data = {}
+
+          def get(self, key):                          # the value, or None if missing or too old
+              value, until = self.data.get(key, (None, 0))
+              return value if time.monotonic() < until else None
+
+          def set(self, key, value, timeout):
+              self.data[key] = (value, time.monotonic() + timeout)
+
+          def delete(self, key):
+              self.data.pop(key, None)
+
+
+      app = Flask(__name__)
+      cache = TinyCache()
+      BOOKS = ["Malgudi Days"]
+      queries = 0
+
+      def slow_query():
+          global queries
+          queries += 1
+          return sorted(BOOKS)
+
+      @app.get("/books")
+      def list_books():
+          books = cache.get("books")
+          if books is None:
+              books = slow_query()
+              cache.set("books", books, timeout=60)
+          return {"books": books}
+
+      @app.post("/books")
+      def add_book():
+          BOOKS.append(request.get_json()["title"])
+          cache.delete("books")                        # the stored list is now wrong
+          return {"ok": True}, 201
+
+      c = app.test_client()
+      for _ in range(3):
+          c.get("/books")
+      print("3 requests, queries:", queries)
+      c.post("/books", json={"title": "Godan"})
+      print(c.get("/books").get_json(), "queries:", queries)
+      ```
+
+      Delete the line with `cache.delete` and run it again: for up to a minute, the new book is missing.
+
+      ### Flask-Caching
+
+      In a real project use the extension **Flask-Caching**. It isn't installed on this page, so this block has no Run
+      button:
+
+      ```python
+      # pip install flask-caching
+      from flask_caching import Cache
+
+      cache = Cache()                                  # in extensions.py
+      # in create_app():
+      #     app.config["CACHE_TYPE"] = "RedisCache"
+      #     app.config["CACHE_REDIS_URL"] = os.environ["REDIS_URL"]
+      #     cache.init_app(app)
+
+      @bp.get("/books")
+      @cache.cached(timeout=60, query_string=True)     # below the route decorator
+      def list_books():
+          ...
+
+      @cache.cached(timeout=300, key_prefix="top-books")      # works for a helper function too
+      def top_books():
+          ...
+
+      cache.delete("top-books")                        # after a change
+      ```
+
+      `CACHE_TYPE = "SimpleCache"` needs no server, but it lives in the memory of one process. With several Gunicorn
+      workers, each has its own copy, and `delete` clears only one of them. Use it for development, and Redis for
+      production.
+
+      ### What is the key?
+
+      Every entry has a **key**, its name in the cache. `@cache.cached()` uses only the **path** as the key. That has
+      surprising effects:
+
+      - `/books?page=2` gets the stored answer for page 1, unless you write `query_string=True`.
+      - If one view handles GET and POST, a POST can get the stored GET answer. Cache only views that just read.
+      - A stored error is an answer too. If a view returns `{"error": ...}, 500`, everybody sees it until the timeout.
+
+      ```warning
+      **Never cache a page that depends on the user with a key that doesn't name the user.** Asha opens `/me/orders`, her
+      page is stored under its path, and Bilal, who comes next, sees Asha's orders. Put the user's id into the key, for
+      example `f"orders:{g.user.id}"`, or don't cache the page.
+      ```
+
+      ## Signals
+
+      ```definition
+      A **signal** is an announcement inside your program: "this just happened". Any function can **subscribe** to it. The
+      sender doesn't know who listens. Flask uses the package **Blinker** for this and installs it for you.
+      ```
+
+      Flask sends some signals itself, such as `request_finished` and `got_request_exception`. You can add your own:
+
+      ```python-run
+      from blinker import Namespace
+      from flask import Flask, got_request_exception
+
+      signals = Namespace()
+      order_placed = signals.signal("order-placed")
+
+      app = Flask(__name__)
+      app.logger.disabled = True                       # hide the traceback, to keep the output short
+      stats = {"orders": 0}
+
+      @order_placed.connect_via(app)
+      def count_order(sender, **extra):
+          stats["orders"] += 1
+
+      @order_placed.connect_via(app)
+      def write_audit(sender, order_id, **extra):
+          print("audit: order", order_id)
+
+      @got_request_exception.connect_via(app)
+      def report_crash(sender, exception, **extra):
+          print("crash:", type(exception).__name__)
+
+      @app.post("/orders/<int:order_id>")
+      def place_order(order_id):
+          order_placed.send(app, order_id=order_id)
+          return {"order": order_id}, 201
+
+      @app.get("/boom")
+      def boom():
+          return {"x": 1 / 0}
+
+      c = app.test_client()
+      c.post("/orders/7")
+      c.post("/orders/8")
+      print(stats, "| status of /boom:", c.get("/boom").status_code)
+      ```
+
+      In a blueprint you have only `current_app`, which is a stand-in for the app. As the sender, pass the real object:
+      `current_app._get_current_object()`. Always accept `**extra`, so that a new argument doesn't break your function.
+
+      ### Signal or hook?
+
+      | | Hook (`after_request`, Module 8) | Signal (`request_finished`) |
+      |---|---|---|
+      | Purpose | take part in the request | observe it |
+      | Can replace the response | yes | no, the return value is ignored |
+      | Good for | headers, login checks | counting, auditing, tests |
+
+      Two things to be careful about:
+
+      - **A signal isn't a background job.** The subscribers run at once, one after the other, inside the request. A slow
+        one makes the user wait, and an error in one can turn the answer into a 500. For slow work, let the subscriber call
+        `.delay()`.
+      - **`got_request_exception` stays silent for errors that have a handler.** With the `@app.errorhandler(Exception)`
+        from Module 8, no crash reaches it. Log in that handler, or register it for `500` instead of `Exception`. Then the
+        signal is sent too.
+
+      ## Your turn
+
+      This shop has three mistakes, and four of the five checks say `NOT YET`. Repair the three views until all five say
+      `ok`:
+
+      1. `POST /reports` does the slow work itself. Queue it, and answer 202.
+      2. A new order doesn't appear in the list.
+      3. Bilal sees Asha's orders. (The header `X-User` stands in for a real login here.)
+
+      ```python-run
+      import time
+      from celery import Celery, shared_task
+      from celery.contrib.testing.worker import start_worker
+      from flask import Flask, request
+
+      class TinyCache(dict):                           # no timeouts, to keep it short
+          def set(self, key, value, timeout):
+              self[key] = value
+
+          def delete(self, key):
+              self.pop(key, None)
+
+      app = Flask(__name__)
+      celery_app = Celery("shop", broker="memory://")
+      celery_app.set_default()
+      cache = TinyCache()
+      ORDERS = {"asha": ["tea"], "bilal": ["rice"]}
+      REPORTS = {}
+
+      @shared_task(ignore_result=True)
+      def build_report(report_id):
+          time.sleep(0.3)
+          REPORTS[report_id] = "done"
+
+      @app.post("/reports")
+      def start_report():
+          report_id = len(REPORTS) + 1
+          REPORTS[report_id] = "queued"
+          build_report(report_id)
+          return {"status_url": f"/reports/{report_id}"}, 201
+
+      @app.get("/orders")
+      def list_orders():
+          user = request.headers["X-User"]
+          orders = cache.get("orders")
+          if orders is None:
+              orders = list(ORDERS[user])
+              cache.set("orders", orders, timeout=60)
+          return {"orders": orders}
+
+      @app.post("/orders")
+      def add_order():
+          user = request.headers["X-User"]
+          ORDERS[user].append(request.get_json()["item"])
+          return {"ok": True}, 201
+
+      # ---- the checks: leave them as they are ----
+      c = app.test_client()
+      asha, bilal = {"X-User": "asha"}, {"X-User": "bilal"}
+
+      def check(title, good):
+          print("ok     " if good else "NOT YET", title)
+
+      status = c.post("/reports").status_code
+      check("the view answers 202", status == 202)
+      check("the report is still queued", REPORTS[1] == "queued")
+      with start_worker(celery_app, perform_ping_check=False, pool="threads", concurrency=1, loglevel="CRITICAL"):
+          end = time.monotonic() + 5
+          while REPORTS[1] != "done" and time.monotonic() < end:
+              time.sleep(0.1)
+      check("the worker finishes it", REPORTS[1] == "done")
+      c.get("/orders", headers=asha)
+      c.post("/orders", json={"item": "milk"}, headers=asha)
+      check("Asha sees her new order", c.get("/orders", headers=asha).get_json() == {"orders": ["tea", "milk"]})
+      check("Bilal sees only his own", c.get("/orders", headers=bilal).get_json() == {"orders": ["rice"]})
+      ```
+
+      Tried it? Then compare with this solution:
+
+      ```python
+      @app.post("/reports")
+      def start_report():
+          report_id = len(REPORTS) + 1
+          REPORTS[report_id] = "queued"
+          build_report.delay(report_id)
+          return {"status_url": f"/reports/{report_id}"}, 202
+
+      @app.get("/orders")
+      def list_orders():
+          user = request.headers["X-User"]
+          orders = cache.get(f"orders:{user}")
+          if orders is None:
+              orders = list(ORDERS[user])
+              cache.set(f"orders:{user}", orders, timeout=60)
+          return {"orders": orders}
+
+      @app.post("/orders")
+      def add_order():
+          user = request.headers["X-User"]
+          ORDERS[user].append(request.get_json()["item"])
+          cache.delete(f"orders:{user}")
+          return {"ok": True}, 201
+      ```
+
+      ```check
+      Q: You send a welcome email in a subscriber of your own signal `user_registered`. The mail server needs 5 seconds. What happens?
+      - The user notices nothing, because signals run in the background
+      * The registration takes 5 seconds longer
+      - The email arrives before the account exists
+      - Flask cancels the email when the view returns
+      > Subscribers run inside the request. Let the subscriber queue a Celery task instead.
+      ```
+
+      ```flashcards
+      202 Accepted :: The work is queued, not done; the answer gives an address to ask at
+      FlaskTask :: Runs each Celery task inside app.app_context()
+      @shared_task :: A task that needs no global Celery app; fits the factory
+      task.delay(id) :: Queue the task and return at once; pass ids, not model objects
+      @cache.cached(timeout=60) :: Stores a view's answer; the key is only the path
+      Invalidate :: Delete a cache entry when its data has changed
+      SimpleCache :: One copy per process, for development; use Redis in production
+      Signal :: Tells subscribers that something happened, at once and inside the request
+      got_request_exception :: Sent for unhandled errors, but not if a handler for Exception exists
+      ```
+
+    quiz:
+      - q: "What should `POST /reports` answer when the report will be built by a Celery worker?"
+        options: ["200 with an empty report, which the client fills in later", "404 until the report is ready", "202 with an address to ask at", "Nothing until the worker has finished"]
+        answer: 2
+        explain: "202 Accepted says that the work was taken on but isn't done yet."
+      - q: "Why does `FlaskTask` wrap each task in `app.app_context()`?"
+        options: ["`current_app` and `db` wouldn't work without it", "It makes the task run faster", "It sends the result back to the browser", "Celery refuses to start tasks that have no context"]
+        answer: 0
+        explain: "Flask pushes the context for requests only, so in a worker someone else must do it."
+      - q: "A task should email the owner of an order. What do you pass to `.delay()`?"
+        options: ["The SQLAlchemy `Order` object", "The current `request`", "The open database session", "The order's id"]
+        answer: 3
+        explain: "Arguments travel as JSON, and with the id the task loads fresh data."
+      - q: "The view adds a row, calls `.delay(row.id)` and commits afterwards. What can go wrong?"
+        options: ["The commit deletes the message from the queue again", "The worker may not find the row yet", "The task runs twice", "Nothing, the order doesn't matter"]
+        answer: 1
+        explain: "The worker can be faster than your view, so commit first."
+      - q: "A view has `@cache.cached(timeout=60)` without other arguments. A client asks for `/books` and then `/books?page=2`. What does it get?"
+        options: ["Page 1 twice, because the key is only the path", "Page 1 and then page 2", "An error, because the key exists already", "Page 2 twice, because the newest request wins"]
+        answer: 0
+        explain: "The query string is part of the key only with `query_string=True`."
+      - q: "`/me/orders` is cached with its path as the key. What is the danger?"
+        options: ["The page can never be cached again", "Each user gets a separate copy, which soon fills the memory", "Only administrators can open it", "One user can see another user's orders"]
+        answer: 3
+        explain: "All users share the path, so they'd share the stored page; put the user's id into the key."
+      - q: "Your app runs with four Gunicorn workers and `SimpleCache`. You call `cache.delete(\"books\")`. What happens?"
+        options: ["All four workers forget the list", "Gunicorn restarts the workers, which empties every cache", "Only the current worker forgets it", "The list is deleted from the database"]
+        answer: 2
+        explain: "SimpleCache lives in the memory of one process; a shared store such as Redis avoids this."
+      - q: "You want to add a header to every response. What do you use?"
+        options: ["A Celery task", "An `after_request` hook", "The `request_finished` signal", "A cache with a timeout of 0"]
+        answer: 1
+        explain: "Hooks take part in the request and can change the response; signals are for observing."
+      - q: "When do the subscribers of a signal run?"
+        options: ["Later, in a Celery worker", "After the response has reached the browser", "At once, inside the request that sent the signal", "Once per minute"]
+        answer: 2
+        explain: "They are ordinary function calls, so slow subscribers make the user wait."
+      - q: "Your app has `@app.errorhandler(Exception)`. A view crashes. What does a subscriber of `got_request_exception` see?"
+        options: ["Nothing, because the error has a handler", "The crash, as always", "The crash, but only when debugging is on", "Only the status code 500"]
+        answer: 0
+        explain: "The signal is sent for unhandled errors, and a handler for Exception handles them all."
 
   - slug: review
     title: Production Review
@@ -197,8 +723,8 @@ sections:
       ```
 
       ```tip
-      Where to go next: Flask-Login and Flask-WTF for server-rendered apps, Flask-Migrate for schema changes,
-      Celery or RQ for background jobs, and Flask-Caching. If most of your app waits on I/O, look at Quart or FastAPI.
+      Where to go next: Flask-Login and Flask-WTF for server-rendered apps, Flask-Migrate for schema changes, and Celery and
+      Flask-Caching (the previous lesson connects them). If most of your app waits on I/O, look at Quart or FastAPI.
       ```
 
       ## Async views: what they do and don't do

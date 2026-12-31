@@ -73,6 +73,8 @@ def encode(value, heap, seen_order):
         return {"p": f"module {value.__name__}", "f": 1}
     if type(value).__module__.partition(".")[0] in OPAQUE:
         return {"p": short(repr_safe(value)) if type(value).__name__ in BSON else type(value).__name__}
+    if type(value).__module__ == "werkzeug.local":            # Flask's request, g, session…: they stand in for an object
+        return {"p": short(repr_safe(value))}                 # that exists only during a request; "unbound" outside one
     if id(value) not in numbers:
         numbers[id(value)] = len(numbers) + 1
         keep.append(value)
@@ -108,7 +110,10 @@ def describe(value, heap, seen_order):
     if is_a(value, dict):
         pairs = [[enc(k), enc(v)] for k, v in list(value.items())[:MAX_ITEMS]]
         return {"type": kind, "pairs": pairs, "more": max(0, len(value) - MAX_ITEMS)}
-    attrs = getattr(value, "__dict__", None)
+    try:
+        attrs = getattr(value, "__dict__", None)
+    except Exception:                                          # a stand-in object with nothing behind it yet
+        attrs = None
     if is_a(attrs, dict) and not is_a(value, type):
         pairs = [[{"p": k, "s": 0}, enc(v)] for k, v in list(attrs.items())[:MAX_ITEMS]
                  if not k.startswith("__") and type(v).__name__ != "ModelState"]                # Django's bookkeeping

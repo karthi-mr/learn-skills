@@ -70,6 +70,8 @@ RUNNER_JS = r"""
     send({ type: 'link', href: href, target: a.getAttribute('target') || '' });
   }, true);
   window.addEventListener('submit', function (e) {
+    var by = e.submitter, how = (by && by.getAttribute('formmethod')) || e.target.getAttribute('method') || '';
+    if (how.toLowerCase() === 'dialog') return;        // <form method="dialog"> sends nothing: it closes its dialog
     e.preventDefault();
     var fields = [];
     try { new FormData(e.target).forEach(function (v, k) { fields.push([k, typeof v === 'string' ? v : (v && v.name) || '']); }); } catch (err) { /* ignore */ }

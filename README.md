@@ -43,19 +43,19 @@ cd ../frontend && npm install && npm run dev    # http://localhost:5173
 
 ## 📚 The courses
 
-27 courses, 1,155 lessons, each with a 10-question quiz. A module ends with a graded project or, where marked, a module test.
+27 courses, 1,168 lessons, each with a 10-question quiz. A module ends with a graded project or, where marked, a module test.
 Every course has a final exam and a certificate.
 
 | Area | Course | Modules | Lessons | Each module ends with |
 |---|---|---|---|---|
-| **Programming** | Python | 11 | 48 | project |
-| | JavaScript | 12 | 49 | project |
+| **Programming** | Python | 11 | 52 | project |
+| | JavaScript | 12 | 51 | project |
 | | TypeScript | 12 | 63 | project |
-| **Web** | HTML & CSS | 12 | 48 | hands-on skills test |
+| **Web** | HTML & CSS | 12 | 50 | hands-on skills test |
 | | React | 11 | 69 | project |
-| | FastAPI | 11 | 55 | project |
-| | Flask | 11 | 47 | project |
-| | Django | 8 | 46 | project |
+| | FastAPI | 11 | 56 | project |
+| | Flask | 11 | 49 | project |
+| | Django | 8 | 48 | project |
 | **Databases & queues** | SQL & PostgreSQL | 6 | 25 | module test |
 | | MongoDB | 10 | 53 | project |
 | | Redis | 8 | 32 | project |
@@ -990,20 +990,20 @@ are CSS tokens in `frontend/src/styles.css`; code blocks and playgrounds stay da
 
 ## 🐍 The Python course
 
-11 modules · 48 sections · 480 quiz questions · 11 graded projects · 216 runnable code snippets
+11 modules · 52 sections · 520 quiz questions · 11 graded projects · 251 runnable code snippets
 
 | # | Module | Sections | Project (graded by hidden unit tests) |
 |---|---|---|---|
-| 1 | Python Basics | getting started, variables & types, operators, strings | Text Toolkit |
+| 1 | Python Basics | getting started, variables & types, operators, strings, bytes & text encoding | Text Toolkit |
 | 2 | Control Flow | conditionals & truthiness, loops, match/case, problem-solving patterns | Control Flow Challenges |
 | 3 | Data Structures | lists, tuples & unpacking, dictionaries, sets, comprehensions | Data Wrangler |
 | 4 | Functions | parameters (*args, **kwargs, keyword-only), scope & closures, functional tools, recursion | Function Toolkit |
 | 5 | Modules, Errors & Files | modules/packages/venv, exceptions, files & pathlib, JSON & CSV | Expense Tracker I/O |
 | 6 | Object-Oriented Programming | classes, inheritance & composition, dunder methods, properties/classmethods, dataclasses & enums | Library System |
 | 7 | Iterators, Generators & Decorators | iterators & generators, itertools, decorators, context managers | Pythonic Toolkit |
-| 8 | Type Hints, Testing & Quality | type hints & mypy, pytest, debugging & logging, code-quality tooling | Typed & Tested Inventory (`mypy --strict` + your own tests) |
-| 9 | Standard Library Toolkit | collections, datetime & time zones, regular expressions, CLI & OS | Log Analyzer |
-| 10 | Concurrency & Performance | threads & the GIL, processes, asyncio, profiling & optimisation | Concurrency Toolkit (timing-checked) |
+| 8 | Type Hints, Testing & Quality | type hints & mypy (two lessons), pytest, debugging & logging, code-quality tooling | Typed & Tested Inventory (`mypy --strict` + your own tests) |
+| 9 | Standard Library Toolkit | collections, datetime & time zones, regular expressions, CLI & OS, secrets/SQLite/TOML & more | Log Analyzer |
+| 10 | Concurrency & Performance | threads & the GIL, processes, asyncio (two lessons), profiling & optimisation | Concurrency Toolkit (timing-checked) |
 | 11 | Python Internals & Advanced | memory model, attribute access & descriptors, metaprogramming, how Python runs, packaging, what's new in 3.14 & 3.15 | Internals Lab |
 
 Python lessons use ` ```python-run ` blocks: an editable snippet with a **Run** button that executes
@@ -1011,7 +1011,7 @@ it on the server and shows stdout/stderr.
 
 ## 🌐 The HTML & CSS course
 
-12 modules · 48 sections · 480 quiz questions · 41 lesson challenges · 12 hands-on skills tests (60 tasks) — every
+12 modules · 50 sections · 500 quiz questions · 43 lesson challenges · 12 hands-on skills tests (60 tasks) — every
 lesson has editable ` ```web-run ` examples, and every module ends with an HTML & CSS skills test.
 
 | # | Module | Sections | Skills test |
@@ -1025,8 +1025,8 @@ lesson has editable ` ```web-run ` examples, and every module ends with an HTML 
 | 7 | Positioning & Flexbox | positioning & stacking, floats, the flex container, flex items & patterns | Navbar & Feature Row |
 | 8 | CSS Grid Layout | tracks & fr, placement & areas, responsive grids & alignment, grid vs flex layouts | A Dashboard Layout |
 | 9 | Responsive Design | mobile-first, media queries & preferences, fluid type & logical properties, container queries | A Responsive Product Page |
-| 10 | Transforms, Transitions & Animation | transforms, transitions, keyframes & reduced motion, filters/clip-path/scroll snap | Interactive Buttons & a Loader |
-| 11 | Modern CSS & Architecture | :is/:where/:has & nesting, @layer/@supports/new functions, BEM/tokens/theming, Sass/PostCSS/Tailwind | A Themeable Component Library |
+| 10 | Transforms, Transitions & Animation | transforms, transitions, keyframes & reduced motion, scroll-driven animations & view transitions, filters/clip-path/scroll snap | Interactive Buttons & a Loader |
+| 11 | Modern CSS & Architecture | :is/:where/:has & nesting, @layer/@supports/new functions, popovers/dialogs/anchor positioning, BEM/tokens/theming, Sass/PostCSS/Tailwind | A Themeable Component Library |
 | 12 | Accessibility, SEO, Performance & Publishing | accessibility in practice, SEO & metadata, Core Web Vitals, debugging & deploying | Capstone: an accessible, responsive landing page |
 
 **How pages are checked.** Learner HTML and CSS render in a sandboxed runner page served by the backend
@@ -1233,7 +1233,7 @@ code checks look for (`tests/test_project_guide.py`).
 
 ## 🟨 The JavaScript course
 
-12 modules · 49 sections · 490 quiz questions · 12 graded projects (hidden Vitest tests; the DOM project runs on jsdom) · 130 runnable `js-run` examples (10 of them run against a page)
+12 modules · 51 sections · 510 quiz questions · 12 graded projects (hidden Vitest tests; the DOM project runs on jsdom) · 158 runnable `js-run` examples (21 of them run against a page)
 
 | # | Module | Sections | Project |
 |---|---|---|---|
@@ -1246,7 +1246,7 @@ code checks look for (`tests/test_project_guide.py`).
 | 6 | Errors, Debugging & Testing | try/catch/finally and error types, custom errors with codes and `cause`, debugging and stack traces, unit tests with Vitest | Sign-up validation (`validate.js`) |
 | 7 | Asynchronous JavaScript | the event loop (tasks vs microtasks), promises, async/await, Promise.all/allSettled/race/any, fetch, AbortController, retries | Async toolkit — withTimeout, retry, mapLimit (`asynckit.js`) |
 | 8 | Modules, npm & Node.js | ES modules and dynamic `import()`, CommonJS, package.json/semver/lockfiles, fs/path/process/EventEmitter, Vite/ESLint/Prettier | CLI & config utilities (`toolbox.js`) |
-| 9 | The DOM & Events | selecting and traversing, changing the page and rendering safely (XSS), events, bubbling and delegation, forms and localStorage | **Todo app** tested on a real DOM (`todo.js`) |
+| 9 | The DOM & Events | selecting and traversing, changing the page and rendering safely (XSS), events, bubbling and delegation, forms and localStorage, everyday browser APIs, files and binary data | **Todo app** tested on a real DOM (`todo.js`) |
 | 10 | Iterators, Regex, Dates & Intl | iterables and generators, regular expressions, Date pitfalls and time zones, Intl formatters, Symbols/Proxy/tagged templates, Temporal | Text & data tools (`texttools.js`) |
 | 11 | Patterns, Performance & Interview Prep | design patterns and a Redux-style store, performance and memory leaks, front-end security, classic interview problems | **Capstone** — store, LRU cache, deepEqual, promiseAll, throttle (`capstone.js`) |
 
@@ -1628,7 +1628,7 @@ topic and dashboard pages).
 
 ## 📚 The FastAPI course
 
-11 modules · 55 sections · 550 quiz questions · 11 graded projects · 53 live code playgrounds
+11 modules · 56 sections · 560 quiz questions · 11 graded projects · 60 live code playgrounds
 
 | # | Module | Sections | Project |
 |---|---|---|---|
@@ -1637,7 +1637,7 @@ topic and dashboard pages).
 | 3 | Structure & Dependency Injection | DI basics, advanced dependencies, APIRouter, settings & config, a layout that scales | Modular Bookmarks Service (zip) |
 | 4 | Databases | SQLAlchemy 2.0, sessions & CRUD, relationships, Alembic migrations, async DB access | Library Database API |
 | 5 | Auth & Security | password hashing, OAuth2 explained, JWT, protecting routes, role-based access, security best practices | Secure Blog API (with admin role) |
-| 6 | Async & Real-time | async/await properly, background tasks, middleware & CORS, uploads/forms, file handling, WebSockets, streaming (SSE & JSON Lines) | Live Notes API (WebSocket + concurrency checks) |
+| 6 | Async & Real-time | async/await properly, background tasks, middleware & CORS, uploads/forms, file handling, HTML pages & static files, WebSockets, streaming (SSE & JSON Lines) | Live Notes API (WebSocket + concurrency checks) |
 | 7 | Testing | pytest fundamentals, TestClient, dependency overrides, test databases | Bulletproof the Todo API — your tests must catch 5 planted bugs |
 | 8 | Performance & Scaling | lifespan events, pagination, caching with Redis, Celery task queues, rate limiting | High-Performance Catalog API |
 | 9 | Serving ML & Data APIs | model-serving endpoints, batch inference, data-pipeline APIs, ML in production | Iris Prediction Service (scikit-learn) |
@@ -1646,7 +1646,7 @@ topic and dashboard pages).
 
 ## 🧪 The Flask course
 
-11 modules · 47 sections · 470 quiz questions · 11 graded projects · 57 runnable examples (`python-run` and Flask playgrounds)
+11 modules · 49 sections · 490 quiz questions · 11 graded projects · 65 runnable examples (`python-run` and Flask playgrounds)
 
 | # | Module | Sections | Project |
 |---|---|---|---|
@@ -1656,11 +1656,11 @@ topic and dashboard pages).
 | 4 | Blueprints & the App Factory | create_app, blueprints, application & request contexts, configuration & the extension pattern | Modular Notes Service (zip) |
 | 5 | Databases with Flask-SQLAlchemy | models, sessions & CRUD, relationships & queries, pagination, Flask-Migrate & CLI commands | Library Database API (zip) |
 | 6 | Authentication & Sessions | cookies & the session, password hashing, login/logout & protecting routes, Flask-Login, auth security checklist | Members' Journal (admin role) |
-| 7 | REST APIs & JSON | REST design, MethodView, validating JSON, filtering/sorting/pagination, API keys & CORS | Task Tracker REST API |
+| 7 | REST APIs & JSON | REST design, MethodView, validating JSON, filtering/sorting/pagination, API keys & CORS, JWT login | Task Tracker REST API |
 | 8 | Error Handling & Logging | HTTP exceptions & error handlers, custom exceptions & safe 500s, request hooks, request IDs & timing, logging | Resilient Inventory API |
 | 9 | Testing with pytest | pytest basics, the test client & fixtures, testing logins/errors/external services, coverage & mutation testing | Bulletproof the Shop — your tests must catch 5 planted bugs |
 | 10 | Configuration & Deployment | config per environment, Gunicorn, Docker & health checks, ProxyFix & security headers | Ship It — config, Gunicorn, Dockerfile, ProxyFix (zip) |
-| 11 | Capstone | planning a service, production review | **Bookmarks Hub** — factory, blueprints, DB, auth, ownership, errors and your own tests, /100 |
+| 11 | Capstone | planning a service, background jobs/caching/signals, production review | **Bookmarks Hub** — factory, blueprints, DB, auth, ownership, errors and your own tests, /100 |
 
 Flask apps are WSGI apps: the grader drives them through `httpx.WSGITransport` (`backend/app/grader/runner.py`), so
 HTTP checks, playgrounds and **Run / Open app** work the same way as for FastAPI. Reference solutions live in
@@ -1725,16 +1725,16 @@ reference solution is in `backend/reference_solutions/statistics/`; those of the
 
 ## 🟩 The Django course
 
-8 modules · 46 sections · 460 quiz questions · 8 graded projects · 81 runnable examples (Django 6.1, DRF 3.18)
+8 modules · 48 sections · 480 quiz questions · 8 graded projects · 92 runnable examples (Django 6.1, DRF 3.18)
 
 | # | Module | Sections cover | Project |
 |---|---|---|---|
 | 1 | Your First Django Site | what Django does, projects & apps, URLs & views, requests & responses, own commands & error pages | Study Rooms |
 | 2 | Templates | context, tags & filters, inheritance, links & static files, own tags & partials | Recipe Book |
-| 3 | Models & the Database | models & migrations, queries, relationships, counting & N+1, richer models, subqueries & windows, data migrations | Community Library |
+| 3 | Models & the Database | models & migrations, queries, relationships, counting & N+1, richer models, field kinds, keys & inheritance, subqueries & windows, data migrations | Community Library |
 | 4 | Forms & the Admin | forms, model forms, validation & CSRF, the admin, file uploads, formsets & admin actions | Event Sign-Up |
 | 5 | Users & Permissions | passwords, login/logout, ownership checks, groups & custom users, email & password reset, sessions & middleware | Private Journal |
-| 6 | REST APIs | class-based views, serializers, viewsets & routers, tokens & paging, search, OpenAPI & CORS | Task API (DRF) |
+| 6 | REST APIs | class-based views, serializers, viewsets & routers, tokens & paging, nested data & API tests, search, OpenAPI & CORS | Task API (DRF) |
 | 7 | Testing & Reliability | test client, database tests, transactions, caching & signals, background tasks, async & streaming | Ticket Office — your tests must catch 4 planted bugs |
 | 8 | Capstone | settings & secrets, security checks & CSP, deploying, slow queries, languages & time zones, planning | **Help Desk** — pages, API, roles and tests |
 

@@ -10,6 +10,7 @@ description: >
 outcomes:
   - Annotate functions and classes with modern type hints, generics, Protocols and TypedDicts
   - Type-check code with mypy --strict
+  - Use Self, @override, assert_never, TypeIs and ParamSpec, and know when to silence the checker
   - Test with pytest fixtures, parametrize, monkeypatch and unittest.mock
   - Debug with breakpoint()/pdb and instrument code with the logging module
   - Use ruff, formatters, pre-commit and pyproject.toml for consistent quality
@@ -182,6 +183,8 @@ sections:
       mypy --strict :: The strictest common type-checking mode
       ```
 
+      The next lesson goes on with type aliases, `Self`, `@override` and typed decorators.
+
     quiz:
       - q: "Does Python enforce type hints at runtime?"
         options: ["Yes", "No — tools like mypy check them statically", "Only for int", "Only in strict mode"]
@@ -223,6 +226,454 @@ sections:
         options: ["Nothing extra", "Complete annotations and no implicit Any, among other checks", "Python 2 syntax", "Unit tests"]
         answer: 1
         explain: "The strictest common configuration."
+
+  - slug: type-hints-2
+    title: "Type Hints, Part 2: Modern Tools"
+    summary: Type aliases, Self, @override, assert_never, TypeIs, typed decorators, Annotated, and when to silence the checker.
+    minutes: 32
+    content: |
+      # Type hints, part 2: modern tools 🧰
+
+      The last lesson covered the hints you write every day. This one covers the hints you meet when you open a modern
+      library, and a few that catch mistakes no test may notice: a misspelled method, a forgotten case, a decorator that
+      hides what a function accepts. Everything here runs on Python 3.13.
+
+      ## Running mypy from here
+
+      Python ignores type mistakes, so we need mypy to see them. The app saves your code as `main.py` and has mypy
+      installed. So the blocks below end with two lines that run mypy on the block itself. On your own computer, type
+      `mypy --strict main.py` in a terminal instead.
+
+      ## Give a type a name
+
+      The `type` statement (Python 3.12) makes a **type alias**: a second, shorter name for a type.
+
+      ```python-run
+      import subprocess, sys
+
+      type Marks = dict[str, list[int]]           # a name for a long type
+      type Pair[T] = tuple[T, T]                  # a generic alias: two of the same type
+
+      def best(marks: Marks, name: str) -> int:
+          return max(marks[name])
+
+      def swap[T](pair: Pair[T]) -> Pair[T]:
+          return pair[1], pair[0]
+
+      print(best({"Asha": [71, 88], "Ravi": [64]}, "Asha"))
+      print(swap((1, 2)), swap(("a", "b")))
+      size: Pair[int] = (1, 2, 3)                 # a mistake: three items. It runs, but see mypy below
+
+      mypy = [sys.executable, "-m", "mypy", "--strict", "main.py"]
+      print(subprocess.run(mypy, capture_output=True, text=True).stdout)
+      ```
+
+      In older code you'll see `Marks = dict[str, list[int]]`, without `type`. That still works.
+
+      An alias is only another name. With `type UserId = int`, every `int` is still a valid `UserId`. If you want mypy to
+      keep user numbers and order numbers apart, use `NewType`:
+
+      ```python
+      from typing import NewType
+
+      UserId = NewType("UserId", int)
+
+      def load_user(user_id: UserId) -> None: ...
+
+      load_user(UserId(7))     # fine
+      load_user(7)             # mypy: Argument 1 to "load_user" has incompatible type "int"; expected "UserId"
+      ```
+
+      ## Self: "the same class as me"
+
+      Some methods return the object itself, so that calls can be chained: `order.add("tea").add("cake")`. What should the
+      return hint be? If you write the class name, subclasses have a problem. `Self` means "whatever class this object has":
+
+      ```python-run
+      from typing import Self
+      import subprocess, sys
+
+      class Order:
+          def __init__(self) -> None:
+              self.items: list[str] = []
+
+          def add(self, item: str) -> Self:
+              self.items.append(item)
+              return self
+
+      class GiftOrder(Order):
+          def wrap(self) -> Self:
+              self.items.append("gift paper")
+              return self
+
+      print(GiftOrder().add("tea").wrap().add("card").items)
+
+      mypy = [sys.executable, "-m", "mypy", "--strict", "main.py"]
+      print(subprocess.run(mypy, capture_output=True, text=True).stdout)
+      ```
+
+      Change `add` to return `"Order"` and run it again. The program still works, but mypy now says
+      `"Order" has no attribute "wrap"`: after `add`, it only knows that it has an `Order`.
+
+      ## @override: catch a misspelled method
+
+      When a subclass replaces a method of its parent, one wrong letter makes a *new* method instead. Nothing fails. The
+      parent's version simply keeps running. `@override` (Python 3.12) says "this must replace a parent method":
+
+      ```python-run
+      from typing import override
+      import subprocess, sys
+
+      class Report:
+          def title(self) -> str:
+              return "Report"
+
+      class SalesReport(Report):
+          @override
+          def titel(self) -> str:                 # a typing mistake
+              return "Sales in May"
+
+      print(SalesReport().title())                # the parent's title
+
+      mypy = [sys.executable, "-m", "mypy", "--strict", "main.py"]
+      print(subprocess.run(mypy, capture_output=True, text=True).stdout)
+      ```
+
+      It also helps later: if someone renames `title` in `Report`, mypy shows every subclass that must change. To make
+      `@override` a rule everywhere, add `--enable-error-code explicit-override`.
+
+      ## assert_never: no case forgotten
+
+      Suppose an order can be `"paid"`, `"sent"` or `"cancelled"`. You handle each one with `match`. Next year someone adds a
+      fourth. How do you find every `match` that needs a new case? End each one with `assert_never`:
+
+      ```python-run
+      from typing import Literal, assert_never
+      import subprocess, sys
+
+      type Status = Literal["paid", "sent", "cancelled"]
+
+      def message(status: Status) -> str:
+          match status:
+              case "paid":
+                  return "We are packing your order"
+              case "sent":
+                  return "It is on the way"
+              case _:
+                  assert_never(status)            # "cancelled" can still get here
+
+      print(message("sent"))
+
+      mypy = [sys.executable, "-m", "mypy", "--strict", "main.py"]
+      print(subprocess.run(mypy, capture_output=True, text=True).stdout)
+      ```
+
+      After each `case`, mypy removes that value from the possible ones. `Never` is the type with no values at all. So the
+      last line is fine only when nothing is left. The error names what you forgot. Add a `case "cancelled":` and it goes
+      away. This works with enums and unions of classes too. If the line is ever reached at run time, it raises an
+      `AssertionError`.
+
+      ## TypeIs: your own check
+
+      mypy understands checks such as `isinstance(x, str)` and `x is None`. It doesn't look inside your own checking
+      functions, unless you tell it what they prove. That is what `TypeIs` (Python 3.13) is for:
+
+      ```python-run
+      from typing import Literal, TypeIs
+      import subprocess, sys
+
+      type Size = Literal["S", "M", "L"]
+
+      def is_size(text: str) -> TypeIs[Size]:     # returns a bool. True means: text is a Size
+          return text in ("S", "M", "L")
+
+      def price(size: Size) -> int:
+          return {"S": 300, "M": 350, "L": 400}[size]
+
+      def answer(typed: str) -> str:
+          if is_size(typed):
+              return f"Rs {price(typed)}"         # here mypy knows that typed is a Size
+          return f"We don't have {typed}"
+
+      print(answer("M"), "|", answer("XXL"))
+
+      mypy = [sys.executable, "-m", "mypy", "--strict", "main.py"]
+      print(subprocess.run(mypy, capture_output=True, text=True).stdout)
+      ```
+
+      With `-> bool` instead, mypy would refuse `price(typed)`. But be careful: mypy trusts you. If the body of `is_size` is
+      wrong, mypy believes it anyway. In older code you'll meet `TypeGuard`, which tells mypy something only when the answer
+      is `True`.
+
+      ## Decorators that keep the signature
+
+      A decorator takes a function and returns another one. If you type it as `Callable[..., Any]`, mypy forgets what the
+      function accepts, and wrong calls are no longer found. You need a way to say "the same parameters as before":
+
+      - `**P` in the square brackets stands for **all the parameters** of a function. It is called a **ParamSpec**.
+      - `R` is an ordinary type variable, used here for the return type.
+      - Inside, the wrapper takes `*args: P.args, **kwargs: P.kwargs`.
+
+      ```python-run
+      from collections.abc import Callable
+      from functools import wraps
+      import subprocess, sys
+
+      def announce[**P, R](func: Callable[P, R]) -> Callable[P, R]:
+          @wraps(func)
+          def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+              print("calling", func.__name__)
+              return func(*args, **kwargs)
+          return wrapper
+
+      @announce
+      def repeat(word: str, times: int) -> str:
+          return word * times
+
+      print(repeat("ha", 3))
+      print(repeat(3, times=2))                   # a mistake: word should be a str
+
+      mypy = [sys.executable, "-m", "mypy", "--strict", "main.py"]
+      print(subprocess.run(mypy, capture_output=True, text=True).stdout)
+      ```
+
+      The second call runs and prints 6, a wrong answer without any error. mypy finds it, because `announce` kept the
+      signature. Before 3.12 you had to write `P = ParamSpec("P")` and `R = TypeVar("R")` first.
+
+      ## Annotated: a type plus extra information
+
+      `Annotated[int, something]` means "an `int`, with a note attached". Python stores the note, and mypy ignores it. A
+      library can read it and act on it:
+
+      ```python-run
+      from typing import Annotated, get_type_hints
+
+      class AtMost:
+          def __init__(self, limit: int) -> None:
+              self.limit = limit
+
+      def book(name: str, seats: Annotated[int, AtMost(6)]) -> None: ...
+
+      hint = get_type_hints(book, include_extras=True)["seats"]
+      print(hint.__origin__)                      # the real type
+      print(hint.__metadata__[0].limit)           # the note, for a library to use
+      ```
+
+      Nothing stops `book("Asha", 50)` here, because no library reads the note. FastAPI and Pydantic do read it. This is why
+      you see lines like this in the FastAPI course:
+
+      ```python
+      # needs FastAPI
+      @app.get("/seats")
+      def seats(count: Annotated[int, Query(ge=1, le=6)]) -> dict[str, int]:     # FastAPI refuses 50
+          return {"count": count}
+      ```
+
+      ## When the checker is in your way
+
+      Sometimes you know more than mypy. There are three ways to tell it. Use them rarely, because each one turns off some
+      protection.
+
+      | Tool | What it does | Use it when |
+      |---|---|---|
+      | `if TYPE_CHECKING:` | mypy reads this block, Python skips it | an import is needed only for hints, or two modules import each other |
+      | `cast(User, data)` | tells mypy "this is a `User`". Checks and changes nothing | you already checked it in a way mypy can't follow |
+      | `# type: ignore[code]` | hides one kind of error on one line | a library has wrong or missing hints |
+
+      ```python-run
+      from typing import TYPE_CHECKING, cast
+
+      if TYPE_CHECKING:                           # False when the program runs
+          from decimal import Decimal
+
+      def show(amount: "Decimal") -> str:         # in quotes, because Python never imported Decimal
+          return f"Rs {amount}"
+
+      print(show.__annotations__["amount"], TYPE_CHECKING)
+
+      age = cast(int, "twelve")                   # no error, and no conversion
+      print(repr(age))
+      ```
+
+      ```warning
+      - `cast` is not a conversion. `cast(int, "12")` is still the text `"12"`. Use `int("12")` to convert, or `isinstance`
+        to check.
+      - Always name the error in an ignore, such as `# type: ignore[arg-type]`. A bare `# type: ignore` also hides mistakes
+        you make on that line later. With `--strict`, mypy tells you when an ignore is no longer needed.
+      - A `type` alias can't be used with `isinstance`. With `type UserId = int`, write `isinstance(x, int)`.
+      ```
+
+      ## Exercise: type it until mypy is happy
+
+      The code below works, but it has no hints. Add them, without changing what it does:
+
+      1. `retry(times)` makes a decorator. The decorated function must keep its parameters and return type. Its own return
+         type is long: it takes a function and returns the same kind of function.
+      2. `Query` builds a search text step by step. `where` must also work in a chain on a `UserQuery`.
+      3. `UserQuery.text` replaces the parent's method. Mark it.
+
+      The checks call `fetch` and `where` in a wrong way on purpose. mypy must notice both, so `Any` won't help you.
+
+      ```python-run
+      from collections.abc import Callable
+      from functools import wraps
+      from typing import TYPE_CHECKING, Self, override
+      import subprocess, sys
+
+      # --- your part ---
+      def retry(times):
+          def decorator(func):
+              @wraps(func)
+              def wrapper(*args, **kwargs):
+                  for _ in range(times - 1):
+                      try:
+                          return func(*args, **kwargs)
+                      except ConnectionError:
+                          print("trying again")
+                  return func(*args, **kwargs)    # the last try: let an error through
+              return wrapper
+          return decorator
+
+      class Query:
+          def __init__(self, table):
+              self.table = table
+              self.rules = []
+
+          def where(self, rule):
+              self.rules.append(rule)
+              return self
+
+          def text(self):
+              return f"{self.table}: " + " and ".join(self.rules)
+
+      class UserQuery(Query):
+          def adults(self):
+              return self.where("age >= 18")
+
+          def text(self):
+              return super().text().upper()
+
+      # --- checks: leave these lines as they are ---
+      tries: list[str] = []
+
+      @retry(3)
+      def fetch(city: str) -> int:
+          tries.append(city)
+          if len(tries) < 3:
+              raise ConnectionError
+          return 31
+
+      print(fetch("Pune"), UserQuery("users").where("city = Pune").adults().text())
+
+      if TYPE_CHECKING:
+          fetch(5)                 # type: ignore[arg-type]
+          Query("users").where(5)  # type: ignore[arg-type]
+
+      mypy = [sys.executable, "-m", "mypy", "--strict", "--enable-error-code", "explicit-override", "main.py"]
+      print(subprocess.run(mypy, capture_output=True, text=True).stdout)
+      ```
+
+      Work through the errors from the top. You are done when mypy prints `Success`. **Solution** (replace your part, above
+      the checks):
+
+      ```python
+      def retry[**P, R](times: int) -> Callable[[Callable[P, R]], Callable[P, R]]:
+          def decorator(func: Callable[P, R]) -> Callable[P, R]:
+              @wraps(func)
+              def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+                  for _ in range(times - 1):
+                      try:
+                          return func(*args, **kwargs)
+                      except ConnectionError:
+                          print("trying again")
+                  return func(*args, **kwargs)
+              return wrapper
+          return decorator
+
+      class Query:
+          def __init__(self, table: str) -> None:
+              self.table = table
+              self.rules: list[str] = []
+
+          def where(self, rule: str) -> Self:
+              self.rules.append(rule)
+              return self
+
+          def text(self) -> str:
+              return f"{self.table}: " + " and ".join(self.rules)
+
+      class UserQuery(Query):
+          def adults(self) -> Self:
+              return self.where("age >= 18")
+
+          @override
+          def text(self) -> str:
+              return super().text().upper()
+      ```
+
+      ```check
+      Q: A decorator is typed `def log(func: Callable[..., Any]) -> Callable[..., Any]`. What do you lose?
+      - The decorated function no longer runs
+      * mypy no longer checks the arguments of the decorated function
+      - The decorated function loses its name
+      - Nothing, it is the same as using `**P` and `R`
+      > `...` accepts any arguments, so mypy has nothing left to compare a call with.
+      ```
+
+      ```flashcards
+      type Marks = dict[str, list[int]] :: A type alias: a second name for the same type (3.12)
+      NewType("UserId", int) :: A separate type for the checker, so a plain int is refused
+      Self :: The class of this object, also in subclasses
+      @override :: This method must replace one in a parent class
+      assert_never(x) :: mypy complains if any case can still get here
+      TypeIs[Size] :: Return hint of a check: True means the value is a Size (3.13)
+      def deco[**P, R](f: Callable[P, R]) -> Callable[P, R] :: A decorator that keeps the signature
+      Annotated[int, note] :: An int with a note that a library may read
+      cast(T, x) :: Only tells the checker. Converts and checks nothing
+      `# type: ignore[code]` :: Hide one kind of error on one line
+      ```
+
+    quiz:
+      - q: "With `type UserId = int`, what does mypy say about `load_user(7)` when the parameter is a `UserId`?"
+        options: ["Nothing, because UserId is just another name for int", "An error, because 7 must be wrapped as UserId(7)", "An error, because aliases are only for strings", "A warning that the alias is unused"]
+        answer: 0
+        explain: "An alias doesn't make a new type; `NewType` does."
+      - q: "Why should a chained method like `add` return `Self` and not its own class name?"
+        options: ["It makes the call faster", "Python raises an error for the class name", "On a subclass, the checker then still knows the subclass", "Self copies the object before it is returned"]
+        answer: 2
+        explain: "With the class name, the checker forgets the subclass and its extra methods after the first call."
+      - q: "A subclass has a misspelled method with no `@override`. What happens?"
+        options: ["Python raises a NameError", "The parent's method keeps running, with no error", "mypy --strict always finds it", "The class can't be created"]
+        answer: 1
+        explain: "Python sees a new method with another name, so nothing looks wrong without `@override`."
+      - q: "What does `assert_never(status)` in the last case give you?"
+        options: ["The program never stops at that line", "The value of status is never printed", "Python skips the match when no case fits", "mypy reports a value that has no case yet"]
+        answer: 3
+        explain: "The call is fine only when no value is left, so mypy names the one you forgot."
+      - q: "`def is_size(text: str) -> TypeIs[Size]` has a bug and returns True for \"XXL\". What does mypy do?"
+        options: ["It reports the bug in is_size", "It changes the hint to bool", "It believes the function and treats the text as a Size", "It checks the value when the program runs"]
+        answer: 2
+        explain: "mypy trusts your check, so test such functions well."
+      - q: "In `def announce[**P, R](func: Callable[P, R]) -> Callable[P, R]`, what does `P` stand for?"
+        options: ["All the parameters of the function", "The first parameter only", "The name of the function", "The type that the function returns"]
+        answer: 0
+        explain: "`P` is a ParamSpec; `R` is the return type."
+      - q: "What does plain Python do with `seats: Annotated[int, AtMost(6)]` when you pass 50?"
+        options: ["It raises a ValueError", "It changes 50 to 6", "It prints a warning", "It accepts 50"]
+        answer: 3
+        explain: "The note is only stored; a library such as Pydantic must read it and check."
+      - q: "What is the value of `cast(int, \"12\")` at run time?"
+        options: ["12", "\"12\"", "None", "It raises a TypeError"]
+        answer: 1
+        explain: "cast returns the value unchanged; it only speaks to the type checker."
+      - q: "Which line hides the least while silencing a wrong hint in a library?"
+        options: ["# type: ignore[arg-type]", "# type: ignore", "Turning off --strict", "Changing the parameter to Any"]
+        answer: 0
+        explain: "It hides one kind of error on one line, and other mistakes there are still found."
+      - q: "What is `if TYPE_CHECKING:` good for?"
+        options: ["Running mypy each time the program starts", "Checking the types of arguments at run time", "Imports that are needed only for type hints", "Skipping type checks in slow functions"]
+        answer: 2
+        explain: "It is False at run time, so Python skips the import, but the checker reads it."
 
   - slug: testing-pytest
     title: Testing with pytest

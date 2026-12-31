@@ -120,6 +120,17 @@ def _vars(step):
     return dict(step["frames"][-1]["vars"])
 
 
+def test_flask_names_that_only_exist_during_a_request():
+    code = ("from flask import Flask, current_app, g, request, session\n"
+            "app = Flask(__name__)\n"
+            "@app.get('/hi')\ndef hi():\n    name = request.args['name']\n    return {'hello': name}\n"
+            "print(app.test_client().get('/hi?name=Asha').get_json())\n")
+    r = trace_python(code)
+    assert r["error"] is None and r["stdout"] == "{'hello': 'Asha'}\n"
+    assert "hi" in {s["frames"][-1]["name"] for s in r["steps"]}         # stepped into the view
+    assert "unbound" in dict(r["steps"][-1]["frames"][0]["vars"])["request"]["p"]
+
+
 def test_javascript_steps_into_functions_with_objects_and_return_values():
     from app.grader.service import trace_javascript
 

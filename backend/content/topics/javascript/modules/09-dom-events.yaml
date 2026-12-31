@@ -1,20 +1,23 @@
 slug: dom-events
 title: "The DOM & Events"
-subtitle: Selecting and traversing elements, changing content, classes, attributes and styles, creating elements and rendering lists safely, events with bubbling and delegation, forms, and localStorage
+subtitle: Selecting and traversing elements, changing content, classes, attributes and styles, creating elements and rendering lists safely, events with bubbling and delegation, forms, localStorage, everyday browser APIs, and files and binary data
 icon: pointer
 color: "#0ea5e9"
 description: >
   The DOM is the live object model of a web page — JavaScript's way to read and change what's on screen.
   Learn to select and traverse elements, change text, classes, attributes and styles, build elements and render
   lists without opening XSS holes, react to clicks, keys and form submissions with event listeners, use
-  bubbling and event delegation, read forms with FormData, and remember things with localStorage. The examples
-  here run your script against a real page and show you the result.
+  bubbling and event delegation, read forms with FormData, and remember things with localStorage. Then meet the
+  browser APIs behind lazy loading, smooth animation, working Back buttons and pages that don't freeze, and read,
+  preview and create files. The examples here run your script against a real page and show you the result.
 outcomes:
   - Select elements with querySelector/querySelectorAll and move around the DOM tree
   - Change text, HTML, classes, attributes, data-* values and styles
   - Create, insert and remove elements and render lists safely with textContent
   - Handle events with addEventListener, understand bubbling, and use event delegation
   - Handle forms with submit events, FormData and validation, and persist state in localStorage
+  - Pick the right browser API for lazy loading, animation, history, background work and larger storage
+  - Read files the user picks, preview them, offer downloads, and tell bytes from text
 
 sections:
   - slug: selecting
@@ -665,7 +668,7 @@ sections:
 
       ```example
       **Forms and storage in the wild.** GitHub saves your unfinished comment drafts in localStorage so a refresh
-      doesn't lose them; Google Docs and Notion queue offline edits in IndexedDB; and checkout forms on Shopify
+      doesn't lose them; Google Docs and Notion queue offline edits in IndexedDB (next lesson); and checkout forms on Shopify
       stores validate as you type with `input` events while still validating everything again on the server.
       ```
 
@@ -734,6 +737,885 @@ sections:
         options: ["It's too small", "Any script on the page (e.g. via XSS) can read it", "It expires", "It's slow"]
         answer: 1
         explain: "HttpOnly cookies can't be read by JS."
+
+  - slug: browser-apis
+    title: "Browser APIs You'll Actually Use"
+    summary: IntersectionObserver for lazy loading and infinite scroll, ResizeObserver and MutationObserver, requestAnimationFrame, the History API, Web Workers, breaking up long tasks, IndexedDB, and how to choose between them.
+    minutes: 30
+    content: |
+      # Browser APIs 🧰
+
+      ```definition
+      An **API** is a set of functions someone else wrote for you to call. A **browser API** comes with the browser itself, so
+      there's nothing to install. You've already used three: the DOM, events and `localStorage`. This lesson adds the ones
+      behind endless feeds, smooth animations, working Back buttons and pages that don't freeze.
+      ```
+
+      **Why it matters:** each of these jobs can be done by hand with scroll events and timers, but slowly and with bugs. The
+      browser already knows what's on screen, when it's about to draw and which page you came from. Ask it.
+
+      ```tip
+      The Run button uses a practice page with no screen, so some of these APIs are missing there. Where that matters, the lesson
+      uses a small, labelled **stand-in**, or a block without a Run button for you to try in your own page.
+      ```
+
+      ## IntersectionObserver: "tell me when it's on screen"
+
+      An **observer** is an object that watches something and calls your function when it changes. `IntersectionObserver` watches
+      whether an element is inside the visible area. Before it existed, pages measured every image on every scroll event.
+
+      Its classic job is **lazy loading**: fetch a picture only when the reader gets near it.
+
+      ```js-run
+      --- html
+      <img data-src="tea.jpg" alt="Tea" width="300" height="200">
+      <img data-src="coffee.jpg" alt="Coffee" width="300" height="200">
+      --- js
+      // STAND-IN: nothing can scroll into view here, so pretendVisible() plays the reader. Leave this class out of a real page.
+      class IntersectionObserver {
+        constructor(callback) { this.callback = callback; this.targets = new Set(); }
+        observe(el) { this.targets.add(el); }
+        unobserve(el) { this.targets.delete(el); }
+        pretendVisible(el) { if (this.targets.has(el)) this.callback([{ target: el, isIntersecting: true }]); }
+      }
+
+      const observer = new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;             // it left the screen, or isn't there yet
+          entry.target.src = entry.target.dataset.src;     // now the browser fetches the picture
+          observer.unobserve(entry.target);                // once is enough
+          console.log("loading", entry.target.alt);
+        }
+      }, { rootMargin: "200px" });                         // real browsers: start 200px early
+
+      const [tea, coffee] = document.querySelectorAll("img");
+      observer.observe(tea);
+      observer.observe(coffee);
+
+      observer.pretendVisible(tea);                        // loading Tea
+      observer.pretendVisible(tea);                        // nothing: we stopped watching it
+      console.log(coffee.hasAttribute("src"));             // false: nobody has scrolled that far
+      ```
+
+      Your function gets a list of **entries**, one per change. `entry.target` is the element, and `entry.isIntersecting` says
+      whether it's visible now. The real observer also reports once soon after you call `observe()`, **even if the element is off
+      screen**. That's why the `isIntersecting` check matters.
+
+      ```tip
+      For plain images you don't need any JavaScript: `<img src="tea.jpg" loading="lazy" alt="Tea">`. Use the observer for
+      everything else, such as charts, videos, "seen" counters and endless lists.
+      ```
+
+      **Infinite scroll** uses the same idea. Put an empty element, called a **sentinel**, after the list. When it appears, the
+      reader has reached the end, so load more. Here, `loadNextPage` is your own function; it returns `false` when nothing is left:
+
+      ```js
+      const sentinel = document.querySelector("#sentinel");
+      const feed = new IntersectionObserver(async ([entry]) => {
+        if (!entry.isIntersecting) return;
+        feed.unobserve(sentinel);                          // no second load while this one runs
+        const more = await loadNextPage();
+        if (more) feed.observe(sentinel);                  // watch again: this also reports if it's STILL visible
+      });
+      feed.observe(sentinel);
+      ```
+
+      ## ResizeObserver and MutationObserver
+
+      `ResizeObserver` reports when **an element's size** changes, for any reason: the window, a sidebar opening, new text. Use
+      it when JavaScript needs the number, for example to redraw a chart. If only the styling changes, CSS container queries do it
+      without code.
+
+      ```js
+      const sizes = new ResizeObserver((entries) => {
+        for (const entry of entries) drawChart(entry.target, entry.contentRect.width);   // drawChart is your own function
+      });
+      sizes.observe(document.querySelector("#chart"));
+      // later, when the chart is removed:
+      sizes.disconnect();
+      ```
+
+      `MutationObserver` reports when **the DOM** changes: elements added or removed, attributes or text edited. You choose what to
+      watch. It's for changes made by code you don't control, such as a chat widget. This one runs for real:
+
+      ```js-run
+      --- html
+      <ul id="chat"><li>Hi!</li></ul>
+      --- js
+      const chat = document.querySelector("#chat");
+      const watcher = new MutationObserver((changes) => {
+        for (const change of changes) {
+          for (const node of change.addedNodes) console.log("new message:", node.textContent);
+        }
+      });
+      watcher.observe(chat, { childList: true });          // direct children only; add subtree: true to go deeper
+
+      function say(text) {
+        const li = document.createElement("li");
+        li.textContent = text;
+        chat.append(li);
+      }
+      say("Is Meera here?");
+      say("Yes!");
+      console.log("both added");                           // prints FIRST: the callback waits for this code to finish
+
+      await Promise.resolve();                             // let the observer run
+      watcher.disconnect();                                // stop watching
+      say("Anyone?");                                      // not reported
+      ```
+
+      The observer collects changes and reports them together, as a microtask, once the current code ends.
+
+      ```warning
+      **Observers keep working until you stop them.** Call `unobserve(element)` for one element, or `disconnect()` for all of them,
+      when that part of the page goes away. Also, don't change the thing you're watching inside its own callback without a
+      check: a MutationObserver that adds an element to the list it watches calls itself forever.
+      ```
+
+      ## requestAnimationFrame: smooth movement
+
+      A screen redraws many times a second, often 60, and 120 or more on some laptops. Each redraw is a **frame**.
+      `requestAnimationFrame(fn)` runs `fn` once, just before the next frame. To keep moving, ask again inside `fn`.
+
+      ```js-run
+      --- html
+      <div id="bar" style="width: 0%">.</div>
+      --- js
+      const bar = document.querySelector("#bar");
+      const DURATION = 300;                                // milliseconds
+      let start, frames = 0;
+
+      function step(now) {                                 // the browser passes the time in milliseconds
+        start ??= now;
+        const progress = Math.min((now - start) / DURATION, 1);   // 0 → 1, from TIME, not from counting frames
+        bar.style.width = `${Math.round(progress * 100)}%`;
+        frames++;
+        if (progress < 1) requestAnimationFrame(step);     // not finished: ask for one more frame
+        else console.log("done at", bar.style.width, "with several frames:", frames > 5);
+      }
+      requestAnimationFrame(step);
+      ```
+
+      **Why not `setInterval(step, 16)`?** A timer doesn't know when the screen redraws, so some steps are wasted and others come
+      late, which looks jerky. Most browsers also pause `requestAnimationFrame` in a hidden tab, which saves battery.
+
+      Work out the position from the **time**. If you add "2 pixels per frame", the animation runs twice as fast on a 120 Hz screen
+      as on a 60 Hz one. To stop early, keep the number that `requestAnimationFrame` returns and pass it to
+      `cancelAnimationFrame(id)`. For simple fades and slides, a CSS transition is still easier.
+
+      ## The History API: a Back button that works
+
+      In a **single-page app**, JavaScript swaps the content without loading a new page. So the address bar doesn't change, Back
+      leaves the whole app, and nobody can share a link to what they see. Two tools fix that:
+
+      - `history.pushState(state, "", url)` changes the URL and adds a step to the history, **without loading anything**. The
+        second argument is unused, so pass `""`. The new URL must be on your own site.
+      - The **`popstate`** event fires on `window` when the user moves with Back or Forward. Read the URL and draw that view.
+
+      ```js-run
+      --- html
+      <h1 id="title"></h1>
+      --- js
+      function render() {                                  // the URL decides what's on screen
+        const tab = new URLSearchParams(location.search).get("tab") ?? "home";
+        document.querySelector("#title").textContent = tab;
+        console.log(location.search || "(no query)", "→", tab);
+      }
+      function goTo(tab) {
+        history.pushState({}, "", `?tab=${encodeURIComponent(tab)}`);
+        render();                                          // pushState does NOT fire popstate, so draw it yourself
+      }
+      window.addEventListener("popstate", render);         // Back and Forward
+
+      render();                                            // (no query) → home
+      goTo("orders");                                      // ?tab=orders → orders
+      goTo("profile");                                     // ?tab=profile → profile
+      history.back();                                      // a moment later: ?tab=orders → orders
+      ```
+
+      `URLSearchParams` reads the part after `?`. Use `history.replaceState(...)` when a change shouldn't become a Back step, such
+      as each letter typed in a search box.
+
+      ```warning
+      **Refresh asks the server.** If you push a path such as `/orders/42`, a refresh or a shared link makes a real request for it.
+      The server must answer that path with your app's page, or people get a 404. With `?tab=orders` the path stays the same.
+      ```
+
+      Routers such as React Router do this work for you. Browsers now also have a newer **Navigation API** (Chrome 102+, Firefox
+      147+, Safari 26.2+), built for single-page apps. `pushState` works in older browsers too, and you'll meet it in existing code.
+
+      ## Web Workers: a second thread
+
+      The event loop lesson said it: a long calculation freezes the page. A **Web Worker** runs a separate file on another
+      **thread** (another line of work, running at the same time), so clicks and scrolling keep working. The two sides send
+      messages:
+
+      ```js
+      // main.js — the page
+      const worker = new Worker(new URL("./primes.worker.js", import.meta.url), { type: "module" });
+      worker.addEventListener("message", (event) => {
+        document.querySelector("#result").textContent = event.data;
+        worker.terminate();                                // finished with it
+      });
+      worker.addEventListener("error", (event) => console.error("worker failed:", event.message));
+      worker.postMessage({ limit: 5_000_000 });
+
+      // primes.worker.js — a separate file
+      import { countPrimes } from "./primes.js";
+      self.addEventListener("message", (event) => {        // self is the worker; there is no window here
+        self.postMessage(countPrimes(event.data.limit));
+      });
+      ```
+
+      `{ type: "module" }` lets the worker use `import`. `new URL(…, import.meta.url)` means "next to this file", and build tools
+      such as Vite understand it. The worker's file must come from your own site.
+
+      Node has the same idea in `worker_threads`, with slightly different names. So you can run a real second thread here:
+
+      ```js-run
+      import { Worker } from "node:worker_threads";        // Node's version; in a browser, Worker is already there
+
+      const workerCode = `
+        const { parentPort } = require("node:worker_threads");
+        parentPort.on("message", ({ limit }) => {
+          let count = 0;
+          for (let n = 2; n < limit; n++) {
+            let prime = true;
+            for (let d = 2; d * d <= n; d++) if (n % d === 0) { prime = false; break; }
+            if (prime) count++;
+          }
+          parentPort.postMessage(count);
+        });`;
+
+      const worker = new Worker(workerCode, { eval: true });   // eval: true means "this is code, not a file name"
+      worker.on("message", (count) => {
+        console.log("primes below 200,000:", count);       // 17984
+        worker.terminate();
+      });
+      worker.postMessage({ limit: 200_000 });
+      setTimeout(() => console.log("the main thread is still free"), 0);   // prints first
+      ```
+
+      **What a worker can't touch:** `document`, `window` and anything else in the page. It *can* use `fetch`, timers and
+      IndexedDB. It sends its result back, and the main thread updates the DOM.
+
+      Messages are **copied**, like `structuredClone`, so changing the copy doesn't change the original. Functions and DOM elements
+      can't be sent. Starting a worker and copying data take time, so use one for heavy work, not for adding up 100 numbers.
+
+      ## Breaking up a long task
+
+      Sometimes a worker is too much, or the work needs the DOM. Then do a little, let the browser breathe, and go on. Work
+      that holds the main thread for more than **50 ms** is called a **long task**. `scheduler.yield()` gives a promise: `await` it,
+      and the browser can handle a click before your code continues.
+
+      On 31 December 2026, MDN's data lists it in Chrome and Edge 129+ and Firefox 142+, but **not in Safari**. So check first,
+      and use `setTimeout` elsewhere:
+
+      ```js-run
+      function pause() {
+        if (globalThis.scheduler?.yield) return scheduler.yield();
+        return new Promise((resolve) => setTimeout(resolve, 0));   // Safari, older browsers, and Node here
+      }
+
+      async function processAll(items, work) {
+        let lastPause = performance.now();
+        for (const item of items) {
+          work(item);
+          if (performance.now() - lastPause > 50) {        // not after every item: pausing has a cost too
+            await pause();
+            lastPause = performance.now();
+          }
+        }
+      }
+
+      const slowWork = () => { const t = performance.now(); while (performance.now() - t < 5); };   // about 5 ms each
+      setTimeout(() => console.log("click handled"), 0);   // pretend the user clicked
+      await processAll(Array.from({ length: 40 }), slowWork);
+      console.log("all 40 done");                          // prints second
+      ```
+
+      Without the pauses, "click handled" would have to wait until all 40 were done. An `await` on an already finished promise is
+      *not* a pause: it's a microtask, and those run before the browser gets a turn.
+
+      ## IndexedDB: when localStorage is too small
+
+      `localStorage` holds about 5 MB of strings, and it blocks the page while it reads. **IndexedDB** is a real database inside
+      the browser. It stores objects and files, holds far more, and doesn't block. Its own API is old and long-winded, so most
+      people use a small wrapper such as [idb](https://github.com/jakearchibald/idb) (`npm install idb`):
+
+      ```js
+      import { openDB } from "idb";
+
+      const db = await openDB("notes-app", 1, {
+        upgrade(db) { db.createObjectStore("notes", { keyPath: "id" }); },   // runs once, to create the "table"
+      });
+      await db.put("notes", { id: 1, text: "Call Arjun", tags: ["work"] });  // an object, no JSON.stringify
+      console.log(await db.get("notes", 1));
+      console.log(await db.getAll("notes"));
+      ```
+
+      Browsers may delete stored data when the disk is full, and users can clear it. Keep the important copy on a server. As with
+      `localStorage`, any script on the page can read it, so it's no place for secrets.
+
+      ## Which one do I need?
+
+      | You want to… | Use |
+      |---|---|
+      | Load something when it comes into view | `IntersectionObserver` (images: `loading="lazy"`) |
+      | Redraw when an element's size changes | `ResizeObserver` (styles only: CSS container queries) |
+      | React to DOM changes made by other code | `MutationObserver` |
+      | Animate from JavaScript | `requestAnimationFrame` (simple effects: CSS) |
+      | Keep the view in the URL and make Back work | `pushState` + `popstate` |
+      | Do heavy calculation without freezing | Web Worker |
+      | Split up work that must stay on the main thread | `scheduler.yield()`, or `setTimeout` |
+      | Remember a small setting | `localStorage` |
+      | Store lots of data or files in the browser | IndexedDB with a wrapper |
+
+      ## Your turn
+
+      Ravi's shop shows two products at a time. Finish the three TODOs so that the filter lives in the URL, Back restores it, and
+      more products load when the sentinel appears. Until then, the output shows the wrong lists.
+
+      ```js-run
+      --- html
+      <ul id="list"></ul>
+      <div id="sentinel"></div>
+      --- js
+      // STAND-IN, as before: pretendVisible() plays the reader who scrolls down
+      class IntersectionObserver {
+        constructor(callback) { this.callback = callback; this.targets = new Set(); }
+        observe(el) { this.targets.add(el); }
+        pretendVisible(el) { if (this.targets.has(el)) this.callback([{ target: el, isIntersecting: true }]); }
+      }
+      const products = [
+        { name: "Blue pen", type: "pen" }, { name: "Diary", type: "book" }, { name: "Red pen", type: "pen" },
+        { name: "Atlas", type: "book" }, { name: "Gel pen", type: "pen" }, { name: "Novel", type: "book" },
+      ];
+      const PAGE_SIZE = 2;
+      const sentinel = document.querySelector("#sentinel");
+      let shown = PAGE_SIZE;
+
+      function render() {
+        const type = "all";                                // TODO 1: read "type" from the URL; use "all" if it's missing
+        const items = products.filter((p) => type === "all" || p.type === type).slice(0, shown);
+        document.querySelector("#list").replaceChildren(...items.map((p) => {
+          const li = document.createElement("li");
+          li.textContent = p.name;
+          return li;
+        }));
+        console.log(`${type}:`, items.map((p) => p.name).join(", "));
+      }
+      function choose(type) {
+        // TODO 2: put ?type=… in the URL as a new history step
+        shown = PAGE_SIZE;
+        render();
+      }
+      // TODO 3: on Back or Forward, start again at PAGE_SIZE and render
+
+      const observer = new IntersectionObserver(([entry]) => {
+        if (!entry.isIntersecting) return;
+        shown += PAGE_SIZE;
+        render();
+      });
+      observer.observe(sentinel);
+
+      // A pretend visitor
+      render();
+      choose("pen");
+      observer.pretendVisible(sentinel);
+      choose("book");
+      history.back();
+      ```
+
+      The finished page prints these five lines:
+
+      ```text
+      all: Blue pen, Diary
+      pen: Blue pen, Red pen
+      pen: Blue pen, Red pen, Gel pen
+      book: Diary, Atlas
+      pen: Blue pen, Red pen
+      ```
+
+      Try it yourself first. **Solution:** the three TODOs become
+
+      ```js
+      // 1. in render()
+      const type = new URLSearchParams(location.search).get("type") ?? "all";
+
+      // 2. in choose()
+      history.pushState({}, "", `?type=${encodeURIComponent(type)}`);
+
+      // 3. below choose()
+      window.addEventListener("popstate", () => { shown = PAGE_SIZE; render(); });
+      ```
+
+      The URL is the only place that remembers the filter. So a refresh, a shared link and the Back button all go through the
+      same `render()`.
+
+      ```interview
+      "How would you keep a page responsive during heavy work?" → "Measure first. If it's pure calculation, move it to a Web
+      Worker and post the result back, because a worker has no DOM. If it needs the DOM, split it into chunks and yield between
+      them with `scheduler.yield()` or `setTimeout`, so clicks and rendering get a turn."
+      ```
+
+      ```check
+      Q: Your app calls `history.pushState({}, "", "?tab=orders")`, but the page still shows the old tab. Why?
+      * pushState only changes the URL and the history; your code must draw the new view
+      - The server hasn't answered yet
+      - popstate fired before the listener was added
+      - pushState needs the full address
+      > `popstate` fires for Back and Forward, not for `pushState` itself.
+      ```
+
+      ```flashcards
+      IntersectionObserver :: Calls you when an element enters or leaves the visible area: lazy loading, infinite scroll
+      ResizeObserver :: Calls you when an element's size changes
+      MutationObserver :: Calls you when the DOM changes, once the current code has finished
+      observer.disconnect() :: Stop watching everything; do it when that part of the page goes away
+      requestAnimationFrame(fn) :: Run fn once before the next frame; work out progress from the time it receives
+      history.pushState(state, "", url) :: Change the URL and add a Back step, without loading or firing popstate
+      popstate :: Fires on window when the user goes Back or Forward
+      Web Worker :: Code on a second thread; no DOM, talks with postMessage, messages are copied
+      scheduler.yield() :: Pause a long task so clicks get a turn; use setTimeout where it's missing
+      IndexedDB :: The browser's own database, for lots of data or files
+      ```
+
+    quiz:
+      - q: "What is the main advantage of IntersectionObserver over measuring elements in a scroll listener?"
+        options: ["It also works in Node.js", "It loads images in a better quality", "The browser tells you when visibility changes, so you don't measure on every scroll", "It stops the page from scrolling too fast"]
+        answer: 2
+        explain: "The browser already knows what's visible, and calls you only when that changes."
+      - q: "You observe an image far below the screen, and your callback runs at once. What should it check?"
+        options: ["entry.isIntersecting", "entry.target.src", "document.readyState", "Nothing; the image must be visible"]
+        answer: 0
+        explain: "The observer reports once soon after observe(), even for an element that's off screen."
+      - q: "A third-party widget adds items to a list, and you can't change its code. How do you notice new items?"
+        options: ["ResizeObserver on the window", "IndexedDB", "requestAnimationFrame", "MutationObserver with `{ childList: true }`"]
+        answer: 3
+        explain: "childList reports elements added to or removed from the one you watch."
+      - q: "An animation adds 2 pixels per frame. What goes wrong on a 120 Hz screen?"
+        options: ["Nothing; every screen draws 60 frames a second", "It runs twice as fast as on a 60 Hz screen", "It stops after one second", "It runs half as fast as on a 60 Hz screen"]
+        answer: 1
+        explain: "There are twice as many frames, so work out the position from the time instead."
+      - q: "What does `history.pushState({}, '', '?page=2')` do?"
+        options: ["Loads the new URL from the server", "Fires a popstate event", "Changes the URL and adds a history step, without loading a page", "Replaces the current step, so Back skips it"]
+        answer: 2
+        explain: "You draw the new view yourself; replaceState is the one that adds no step."
+      - q: "When does `popstate` fire?"
+        options: ["When the user goes Back or Forward", "After every pushState call", "When the page first loads its images", "When localStorage changes"]
+        answer: 0
+        explain: "It tells you the user moved through the history, so you can draw the matching view."
+      - q: "Your Web Worker has finished a calculation. How does the result get onto the page?"
+        options: ["The worker sets `document.querySelector('#out').textContent`", "The worker sends it with postMessage, and the main thread updates the DOM", "The worker returns it from the file with `return`", "The page reads the worker's variables directly"]
+        answer: 1
+        explain: "A worker has no document, so the two sides exchange messages."
+      - q: "You post an object to a worker, and the worker changes one of its fields. What happens to your original?"
+        options: ["It changes too, because both share it", "It becomes frozen", "It turns into a JSON string", "Nothing; the worker received a copy"]
+        answer: 3
+        explain: "Messages are copied, much like structuredClone."
+      - q: "Which code gives the browser a chance to handle a click in the middle of a long loop?"
+        options: ["`await Promise.resolve()`", "`await scheduler.yield()`, or a promise around setTimeout where it's missing", "`queueMicrotask(next)`", "`console.log('pause')`"]
+        answer: 1
+        explain: "Microtasks run before the browser gets a turn; yield() and setTimeout really let go."
+      - q: "A notes app must keep thousands of notes with photos for offline use. Where should it store them?"
+        options: ["localStorage", "sessionStorage", "In the URL, with pushState", "IndexedDB"]
+        answer: 3
+        explain: "IndexedDB holds objects and files, and far more than localStorage's 5 MB or so."
+
+  - slug: files-binary-data
+    title: "Files & Binary Data"
+    summary: Bytes vs text, Uint8Array, TextEncoder and TextDecoder, Blob and File, reading files a user picks, checking what a file really is, previews with object URLs, downloads, uploads, and Node's Buffer.
+    minutes: 25
+    content: |
+      # Files & binary data 📁
+
+      ```definition
+      A **byte** is a number from 0 to 255. Every file is a row of bytes. **Text** is what you get when you agree which bytes
+      mean which letters; that agreement is an **encoding**, and the web's usual one is **UTF-8**. Data that isn't text, such as a
+      photo or a PDF, is called **binary data**.
+      ```
+
+      **Why it matters:** "upload your photo", "import this CSV" and "download the report" are everyday features. They all move
+      bytes, and most of the bugs come from mixing up bytes and text.
+
+      ## Bytes and Uint8Array
+
+      A normal array can hold anything. A **`Uint8Array`** holds only bytes: its length is fixed, and each item is a whole number
+      from 0 to 255. (The name means "unsigned 8-bit integers": no minus sign, 8 bits each.)
+
+      ```js-run
+      const bytes = new Uint8Array([72, 105, 33]);
+      console.log(bytes.length, bytes[0]);                 // 3 72
+      console.log(new TextDecoder().decode(bytes));        // Hi!
+
+      const small = new Uint8Array(2);                     // two bytes, both 0
+      small[0] = 255;
+      small[1] = 256;                                      // too big: it wraps round to 0, with no error
+      console.log(small[0], small[1]);                     // 255 0
+      ```
+
+      `Uint8Array` is one of several **typed arrays**. The memory behind it is an **`ArrayBuffer`**: bytes you can't read directly,
+      only through a typed array. If a function gives you an `ArrayBuffer`, wrap it: `new Uint8Array(buffer)`.
+
+      ## Text to bytes, and back
+
+      `TextEncoder` turns a string into UTF-8 bytes. `TextDecoder` turns bytes into a string.
+
+      ```js-run
+      const encoder = new TextEncoder();
+      for (const text of ["hello", "héllo", "₹", "🎉"]) {
+        console.log(text, "length", text.length, "bytes", encoder.encode(text).length);
+      }
+      // hello length 5 bytes 5
+      // héllo length 5 bytes 6
+      // ₹ length 1 bytes 3
+      // 🎉 length 2 bytes 4
+      ```
+
+      Plain English letters take one byte in UTF-8, `é` takes two, `₹` three and an emoji usually four or more. So
+      **`text.length` isn't the size of the file**. If a server allows 100 bytes, count the bytes.
+
+      Two things go wrong when you decode: the wrong encoding, and cutting a character in half.
+
+      ```js-run
+      const bytes = new TextEncoder().encode("héllo");
+
+      // 1. Wrong encoding: é's two bytes are read as two letters
+      console.log(new TextDecoder("windows-1252").decode(bytes));        // hÃ©llo
+
+      // 2. The data arrives in pieces, and the cut falls inside é
+      const first = bytes.slice(0, 2), rest = bytes.slice(2);
+      console.log(new TextDecoder().decode(first) + new TextDecoder().decode(rest));   // h��llo
+
+      const decoder = new TextDecoder();                                 // one decoder, told that more is coming
+      console.log(decoder.decode(first, { stream: true }) + decoder.decode(rest));     // héllo
+      ```
+
+      If you ever see `Ã©` on a page, you now know why: UTF-8 bytes were read with an older encoding.
+
+      ## Blob and File
+
+      A **`Blob`** is a piece of file-like data that never changes: some bytes, plus a **type** such as `image/png`. A **`File`**
+      is a Blob with a name and a date. Reading takes time, so the methods return promises.
+
+      ```js-run
+      const file = new File(["name,marks\nAsha,81\n"], "marks.csv", { type: "text/csv" });   // a list of parts, a name, options
+      console.log(file.name, file.size, file.type);        // marks.csv 19 text/csv
+
+      console.log((await file.text()).split("\n")[1]);     // Asha,81
+      const buffer = await file.arrayBuffer();             // for binary data
+      console.log(new Uint8Array(buffer).slice(0, 4).join(" "));   // 110 97 109 101   ("name")
+
+      const start = file.slice(0, 4);                      // a new Blob; the rest of the file isn't read
+      console.log(await start.text(), file instanceof Blob);       // name true
+      ```
+
+      `text()` always reads the bytes as UTF-8. For another encoding, use `arrayBuffer()` and a `TextDecoder`. You'll also see
+      the older `FileReader`, which does the same job with events instead of promises.
+
+      ## A file the user picks
+
+      JavaScript on a page can't open files by itself. The user must choose them, with `<input type="file">` or by dropping them
+      on the page. Then `input.files` is a list of `File` objects. Add `multiple` to the input to allow more than one.
+
+      ```js-run
+      --- html
+      <label>Notes <input type="file" id="pick" accept=".txt,text/plain"></label>
+      <p id="info"></p>
+      <pre id="content"></pre>
+      --- js
+      const input = document.querySelector("#pick");
+      const MAX = 1024 * 1024;                             // 1 MB
+
+      input.addEventListener("change", async () => {
+        const file = input.files[0];
+        if (!file) return;                                 // the user cancelled
+        if (file.size > MAX) {
+          document.querySelector("#info").textContent = "Please choose a file under 1 MB";
+          return;
+        }
+        document.querySelector("#info").textContent = `${file.name}: ${file.size} bytes`;
+        document.querySelector("#content").textContent = await file.text();   // textContent, so HTML inside stays text
+        console.log("showing", file.name);
+      });
+
+      // PRACTICE ONLY: there's no file window here, so we put a file into the input ourselves
+      const notes = new File(["Buy tea\nCall Meera"], "notes.txt", { type: "text/plain" });
+      Object.defineProperty(input, "files", { value: [notes] });
+      input.dispatchEvent(new Event("change"));
+      ```
+
+      For drag and drop, listen for `dragover` and `drop` on an element. Call `preventDefault()` in both, or the browser opens the
+      file instead. The files are in `event.dataTransfer.files`.
+
+      ## Is it really a picture?
+
+      `accept` only suggests what to show in the file window; people can still pick anything. And `file.type` comes from the file's
+      **name**, not its contents. Rename `virus.exe` to `cat.png`, and it says `image/png`. The first bytes tell you more, because
+      many formats start with a fixed **signature**:
+
+      ```js-run
+      const PNG = [0x89, 0x50, 0x4e, 0x47];                // 0x means hexadecimal; the last three spell "PNG"
+
+      async function looksLikePng(file) {
+        const start = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+        return PNG.every((byte, i) => start[i] === byte);
+      }
+
+      const real = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a])], "logo.png", { type: "image/png" });
+      const fake = new File(["just some text"], "cat.png", { type: "image/png" });
+      console.log(real.type, await looksLikePng(real));    // image/png true
+      console.log(fake.type, await looksLikePng(fake));    // image/png false
+      ```
+
+      This helps honest users who picked the wrong file. It isn't security: anyone can skip your page and call the server, so the
+      server must check size and content again.
+
+      ## Previews: object URLs
+
+      An **object URL** is a temporary address, starting with `blob:`, for data in the page's memory. Use it wherever a URL fits,
+      such as `img.src`. The picture shows at once, before any upload.
+
+      ```js
+      const input = document.querySelector("#photo");
+      const img = document.querySelector("#preview");
+      let url;
+
+      input.addEventListener("change", () => {
+        if (url) URL.revokeObjectURL(url);                 // let go of the previous picture
+        url = undefined;
+        img.removeAttribute("src");
+        const file = input.files[0];
+        if (!file) return;
+        url = URL.createObjectURL(file);
+        img.src = url;
+      });
+      ```
+
+      The browser keeps the data in memory until you **revoke** (cancel) the URL or the page closes. Watch it happen:
+
+      ```js-run
+      --- html
+      <p id="out"></p>
+      --- js
+      const blob = new Blob(["Hello from memory"], { type: "text/plain" });
+      const url = URL.createObjectURL(blob);
+      console.log(url.startsWith("blob:"));                // true
+      document.querySelector("#out").textContent = await (await fetch(url)).text();   // Hello from memory
+
+      URL.revokeObjectURL(url);
+      try {
+        await fetch(url);
+      } catch {
+        console.log("the address no longer works");
+      }
+      ```
+
+      ## Offer a download
+
+      Build the text, put it in a Blob, and point a link at it. The `download` attribute gives the file its name.
+
+      ```js-run
+      --- html
+      <a id="save">Download report</a>
+      --- js
+      const rows = [["name", "marks"], ["Asha", 81], ["Arjun", 74]];
+      const csv = rows.map((row) => row.join(",")).join("\n");
+
+      const link = document.querySelector("#save");
+      link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+      link.download = "report.csv";
+
+      console.log(link.download);                          // report.csv
+      console.log(await (await fetch(link.href)).text());  // the file's three lines
+      ```
+
+      In a browser, a click on that link saves `report.csv`. Revoke the URL when you replace the link or remove it, not before the
+      user has clicked.
+
+      ```warning
+      **Common mistakes:**
+      - **Reading binary data with `text()`.** Bytes that aren't valid UTF-8 become `�`, and can't be turned back. Use
+        `arrayBuffer()`.
+      - **Forgetting `await`.** `file.text()` is a promise, so without `await` your page shows `[object Promise]`.
+      - **Splitting any CSV on commas.** Real files have values such as `"Pune, India"` in quotes. `split(",")` is fine for simple
+        data you control; for other people's files use a CSV library such as [Papa Parse](https://www.papaparse.com/).
+      - **Never revoking object URLs** in a page that stays open all day: each one keeps its file in memory.
+      ```
+
+      ## Send it to a server
+
+      Put the file in a `FormData` and pass that as the body. **Don't set the `Content-Type` header yourself.** The browser adds it,
+      with a marker that tells the server where each part begins.
+
+      ```js
+      const form = new FormData();
+      form.append("photo", input.files[0]);
+      const response = await fetch("/api/photos", { method: "POST", body: form });
+      if (!response.ok) throw new Error(`Upload failed: ${response.status}`);
+      ```
+
+      Sometimes bytes must travel inside JSON, which holds only text. **Base64** writes them with 64 safe characters, and makes them
+      about a third bigger. `bytes.toBase64()` and `Uint8Array.fromBase64(text)` are quite new: Chrome and Edge 140+, Firefox 133+,
+      Safari 18.2+ and Node 25+. For whole files, `FormData` is the better choice.
+
+      ## In Node: Buffer
+
+      Node had its own byte type before JavaScript did: **`Buffer`**. Today it's a `Uint8Array` with extra methods. `readFile`
+      without an encoding gives you one, which is what you want for pictures.
+
+      ```js-run
+      import { readFile, writeFile } from "node:fs/promises";
+
+      await writeFile("price.txt", "₹50");
+      const raw = await readFile("price.txt");             // no encoding → a Buffer
+      console.log(raw instanceof Uint8Array, raw.length);  // true 5
+      console.log(await readFile("price.txt", "utf8"));    // ₹50   (with an encoding → a string)
+
+      console.log(raw.toString("hex"));                    // e282b93530
+      console.log(raw.toString("base64"));                 // 4oK5NTA=
+      console.log(raw.toBase64());                         // 4oK5NTA=   (the newer way, for any Uint8Array)
+      ```
+
+      Browsers have no `Buffer`. In code for both places, use `Uint8Array`, `TextEncoder` and `TextDecoder`.
+
+      ## Your turn
+
+      Meera wants to pick a CSV of her shop's orders, see the total, and download it. Finish the three TODOs.
+
+      ```js-run
+      --- html
+      <input type="file" id="orders" accept=".csv">
+      <p id="total"></p>
+      <a id="save" hidden>Download total</a>
+      --- js
+      const input = document.querySelector("#orders");
+      const link = document.querySelector("#save");
+      let url;
+
+      function sumColumn(csv, column) {
+        const [header, ...lines] = csv.trim().split(/\r?\n/);      // some files end lines with \r\n
+        const index = header.split(",").indexOf(column);
+        if (index === -1) throw new Error(`No column called ${column}`);
+        return 0;                                          // TODO 1: add up that column of every line, as numbers
+      }
+
+      input.addEventListener("change", async () => {
+        const file = input.files[0];
+        if (!file) return;
+        const csv = "item,amount";                         // TODO 2: read the text of the chosen file
+        const total = sumColumn(csv, "amount");
+        document.querySelector("#total").textContent = `Total: ₹${total}`;
+
+        if (url) URL.revokeObjectURL(url);
+        const result = new Blob([]);                       // TODO 3: a text/csv Blob: "file,total", then the name and total
+        url = URL.createObjectURL(result);
+        link.href = url;
+        link.download = "total.csv";
+        link.hidden = false;
+
+        console.log(document.querySelector("#total").textContent);
+        console.log(result.type, "|", (await result.text()).replace("\n", " / "));
+      });
+
+      // PRACTICE ONLY: pretend that Meera picked a file
+      const orders = new File(["item,amount\r\nTea,120\r\nRice,450\r\nSoap,85\r\n"], "orders.csv", { type: "text/csv" });
+      Object.defineProperty(input, "files", { value: [orders] });
+      input.dispatchEvent(new Event("change"));
+      ```
+
+      The finished page prints:
+
+      ```text
+      Total: ₹655
+      text/csv | file,total / orders.csv,655
+      ```
+
+      Try it yourself first. **Solution:** the three TODOs become
+
+      ```js
+      // 1. in sumColumn()
+      return lines.reduce((sum, line) => sum + Number(line.split(",")[index]), 0);
+
+      // 2. in the change listener
+      const csv = await file.text();
+
+      // 3. below it
+      const result = new Blob([`file,total\n${file.name},${total}`], { type: "text/csv" });
+      ```
+
+      Without `Number(...)`, the `+` would join text: `012045085`.
+
+      ```interview
+      "How do you show a preview of an image before it's uploaded?" → "Take the File from the input's `files`, make a URL with
+      `URL.createObjectURL(file)`, and set it as the image's `src`. Revoke the URL when the picture is replaced, so the memory
+      can be freed. The server still validates the upload."
+      ```
+
+      ```check
+      Q: A name field allows 20 bytes. Which check is right?
+      - `name.length <= 20`
+      * `new TextEncoder().encode(name).length <= 20`
+      - `name.split("").length <= 20`
+      - `new Blob([name]).type <= 20`
+      > `length` counts UTF-16 units, not bytes: "é" has length 1 but takes 2 bytes in UTF-8.
+      ```
+
+      ```flashcards
+      Uint8Array :: A fixed-length list of bytes, each 0 to 255
+      ArrayBuffer :: Raw memory; read it through a typed array such as Uint8Array
+      TextEncoder / TextDecoder :: String → UTF-8 bytes, and bytes → string
+      Blob vs File :: File-like data with a type, vs a Blob that also has a name and a date
+      await file.text() / file.arrayBuffer() :: Read a file as UTF-8 text, or as raw bytes
+      accept and file.type :: Hints only; the server must check size and content
+      URL.createObjectURL(blob) :: A temporary blob: address for previews and downloads
+      URL.revokeObjectURL(url) :: Cancel that address, so the memory can be freed
+      Uploading a file :: Append it to FormData, and don't set Content-Type yourself
+      Buffer :: Node's byte type; a Uint8Array with extra methods
+      ```
+
+    quiz:
+      - q: "What can one item of a Uint8Array hold?"
+        options: ["Any JavaScript value", "A single character", "A whole number from -128 to 127", "A whole number from 0 to 255"]
+        answer: 3
+        explain: "It's a list of unsigned bytes."
+      - q: "`'héllo'.length` is 5. How many bytes is it in UTF-8?"
+        options: ["5", "6", "10", "1"]
+        answer: 1
+        explain: "The é takes two bytes; the other four letters take one each."
+      - q: "A page shows `cafÃ©` instead of `café`. What most likely happened?"
+        options: ["UTF-8 bytes were read with an older encoding", "The file was too large, so the end was cut off", "The object URL was revoked too early", "The text was encoded as Base64"]
+        answer: 0
+        explain: "The two bytes of é were read as two separate letters."
+      - q: "How do you read a chosen CSV file as text?"
+        options: ["`input.value`", "`JSON.parse(input.files)`", "`await input.files[0].text()`", "`input.files[0].name`"]
+        answer: 2
+        explain: "input.files holds File objects, and text() returns a promise of the content."
+      - q: "An input has `accept=\"image/png\"`. What does that guarantee about the file you get?"
+        options: ["It's a real PNG", "It's smaller than the server's limit", "It has been scanned for viruses", "Nothing; it's only a hint"]
+        answer: 3
+        explain: "Users can pick any file, so check the content, and check it again on the server."
+      - q: "Where does the browser get `file.type` from?"
+        options: ["The file's extension", "The first bytes of the file", "The server's reply", "The encoding of the text"]
+        answer: 0
+        explain: "A renamed file therefore reports the wrong type."
+      - q: "Why call `URL.revokeObjectURL(url)`?"
+        options: ["To delete the file from the user's disk", "To start the download", "To let the browser free the memory behind the URL", "To hide the URL from other websites"]
+        answer: 2
+        explain: "Until then, or until the page closes, the browser keeps the data."
+      - q: "You upload a file with `fetch` and FormData. What should you do about the `Content-Type` header?"
+        options: ["Set it to `application/json`", "Leave it out", "Set it to `multipart/form-data`", "Set it to the file's own type"]
+        answer: 1
+        explain: "The browser sets it. Doing it by hand leaves out the marker that separates the parts, so the server can't read the body."
+      - q: "What does Node's `await readFile('photo.png')` return, with no encoding?"
+        options: ["A string of UTF-8 text", "A File with a name and a type", "A Buffer", "A temporary blob: URL"]
+        answer: 2
+        explain: "A Buffer is a kind of Uint8Array; pass 'utf8' only when you want text."
+      - q: "Text arrives in pieces, and a cut can fall inside a character. How do you decode it correctly?"
+        options: ["Decode each piece with a new TextDecoder", "Use one TextDecoder and pass `{ stream: true }` while more is coming", "Call `toBase64()` on every piece", "Decode every piece as `windows-1252`, then join the results with `+`"]
+        answer: 1
+        explain: "The decoder keeps the half character until the next piece arrives."
 
 project:
   title: "Todo App"

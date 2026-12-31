@@ -6,12 +6,13 @@ color: "#0c7a4d"
 description: >
   A phone app or a React page doesn't want HTML, it wants JSON. Django REST Framework (DRF) is the usual tool for
   that. You'll meet class-based views first, then serializers that check and convert data, viewsets that turn a
-  model into a complete API, and the rules for who may call it.
+  model into a complete API, and the rules for who may call it. Then come nested answers that stay fast, and tests for them.
 outcomes:
   - "Read and write class-based views"
   - "Convert and check data with serializers"
   - "Build a complete API with a viewset and a router"
   - "Protect an API with tokens, permissions and paging"
+  - "Put objects inside objects without extra queries, take uploads, and test it all"
   - "Offer search and documentation, and open the API to other websites"
 
 sections:
@@ -685,7 +686,8 @@ sections:
       {"count": 23, "next": "http://…/api/tasks/?page=2", "previous": None, "results": [...]}
       ```
 
-      Paging needs a fixed order. Without `order_by`, a row can appear on two pages, or on none.
+      Paging needs a fixed order. Without `order_by`, a row can appear on two pages, or on none. For lists that grow while
+      somebody reads them, the next lesson has a better kind of paging.
 
       ## Not too often
 
@@ -751,6 +753,559 @@ sections:
         options: ["In a protected place, like a password", "In the address, for sharing", "In a public repository", "In the page's HTML"]
         answer: 0
         explain: "Whoever has it can act as that user."
+
+  - slug: nested-fast-tested-apis
+    title: "APIs for Real Data: Nested, Fast, Tested"
+    summary: "Objects inside objects without a flood of queries, lists that grow, uploads, and tests for all of it."
+    minutes: 18
+    content: |
+      # APIs for Real Data: Nested, Fast, Tested
+
+      An app wants to show authors **with** their books. If the API sends only authors, the app needs one more request per author. So
+      you put the books inside the author. That's a **nested** answer: one object inside another. In DRF, a serializer can be a field
+      of another serializer.
+
+      It's comfortable, and it has a trap. Watch the number of queries:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", ALLOWED_HOSTS=["*"], SECRET_KEY="demo",
+          INSTALLED_APPS=["django.contrib.auth", "django.contrib.contenttypes", "django.contrib.sessions", "rest_framework", "shop"],
+          MIDDLEWARE=["django.contrib.sessions.middleware.SessionMiddleware",
+                      "django.contrib.auth.middleware.AuthenticationMiddleware"],
+          REST_FRAMEWORK={"DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"], "TEST_REQUEST_DEFAULT_FORMAT": "json"},
+          DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.core.management import call_command
+      from django.db import connection, models
+      call_command("migrate", verbosity=0)                       # the tables for users, groups and sessions
+      from django.test.utils import CaptureQueriesContext
+      from rest_framework import routers, serializers, viewsets
+      from rest_framework.test import APIClient
+
+      class Author(models.Model):
+          name = models.CharField(max_length=40)
+
+      class Book(models.Model):
+          author = models.ForeignKey(Author, on_delete=models.CASCADE, related_name="books")
+          title = models.CharField(max_length=60)
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Author)
+          db.create_model(Book)
+
+      class BookSerializer(serializers.ModelSerializer):
+          class Meta:
+              model = Book
+              fields = ["id", "title"]
+
+      class AuthorSerializer(serializers.ModelSerializer):
+          books = BookSerializer(many=True, read_only=True)           # the name must match related_name
+          class Meta:
+              model = Author
+              fields = ["id", "name", "books"]
+
+      class SlowAuthors(viewsets.ReadOnlyModelViewSet):
+          queryset = Author.objects.order_by("id")
+          serializer_class = AuthorSerializer
+
+      class FastAuthors(SlowAuthors):
+          queryset = Author.objects.prefetch_related("books").order_by("id")
+
+      router = routers.DefaultRouter()
+      router.register("slow", SlowAuthors, basename="slow")
+      router.register("fast", FastAuthors, basename="fast")
+      urlpatterns = router.urls
+
+      for name in ("Asha", "Ben", "Chitra", "Dev", "Esha"):
+          author = Author.objects.create(name=name)
+          Book.objects.create(author=author, title=f"{name}'s first book")
+
+      c = APIClient()
+      print(c.get("/fast/1/").json())
+      for url in ("/slow/", "/fast/"):
+          with CaptureQueriesContext(connection) as asked:
+              c.get(url)
+          print(url, len(asked), "queries for 5 authors")
+      ```
+
+      The slow version asks once for the authors, and then once **per author** for the books: 1 + 5 = 6. With 100 authors it's 101.
+      This is the N+1 problem from the module on models, but better hidden: no loop is in sight, because the serializer does the
+      looping. DRF never adds the `prefetch_related` for you. (With page numbers it's one query more, for the `count`.)
+
+      - A **list** inside (`many=True`, an author's books): `prefetch_related("books")`.
+      - **One** object inside (a book's author): `select_related("author")`.
+
+      ```warning
+      In a `SerializerMethodField`, `author.books.filter(…)` is a new question for each author, even after `prefetch_related`. Use
+      `author.books.all()` there and filter in Python, or prepare the right list with `Prefetch`.
+      ```
+
+      ## Writing nested data
+
+      `read_only=True` means that `books` in a POST is ignored, without a message. Leave it out, and DRF checks the nested books too.
+      But saving them is your job, in `create()`:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", ALLOWED_HOSTS=["*"], SECRET_KEY="demo",
+          INSTALLED_APPS=["django.contrib.auth", "django.contrib.contenttypes", "django.contrib.sessions", "rest_framework", "shop"],
+          MIDDLEWARE=["django.contrib.sessions.middleware.SessionMiddleware",
+                      "django.contrib.auth.middleware.AuthenticationMiddleware"],
+          REST_FRAMEWORK={"DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"], "TEST_REQUEST_DEFAULT_FORMAT": "json"},
+          DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.core.management import call_command
+      from django.db import connection, models
+      call_command("migrate", verbosity=0)                       # the tables for users, groups and sessions
+      from django.contrib.auth.models import User
+      from django.db import transaction
+      from rest_framework import permissions, routers, serializers, viewsets
+      from rest_framework.test import APIClient
+
+      class Author(models.Model):
+          name = models.CharField(max_length=40)
+
+      class Book(models.Model):
+          author = models.ForeignKey(Author, on_delete=models.CASCADE, related_name="books")
+          title = models.CharField(max_length=60)
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Author)
+          db.create_model(Book)
+
+      class BookSerializer(serializers.ModelSerializer):
+          class Meta:
+              model = Book
+              fields = ["id", "title"]
+
+      class AuthorListSerializer(serializers.ModelSerializer):        # short, for the list
+          class Meta:
+              model = Author
+              fields = ["id", "name"]
+
+      class AuthorSerializer(serializers.ModelSerializer):            # complete, for one author and for writing
+          books = BookSerializer(many=True)
+          class Meta:
+              model = Author
+              fields = ["id", "name", "books"]
+
+          def create(self, validated_data):
+              books = validated_data.pop("books")
+              with transaction.atomic():                              # all of it, or nothing
+                  author = Author.objects.create(**validated_data)
+                  for book in books:
+                      Book.objects.create(author=author, **book)
+              return author
+
+      class AuthorViewSet(viewsets.ModelViewSet):
+          queryset = Author.objects.order_by("id")                    # the list shows no books, so no prefetch
+          http_method_names = ["get", "post", "delete", "head", "options"]      # no PUT or PATCH: there's no update()
+
+          def get_serializer_class(self):
+              return AuthorListSerializer if self.action == "list" else AuthorSerializer
+
+          def get_permissions(self):
+              if self.action in ("list", "retrieve"):
+                  return [permissions.AllowAny()]
+              return [permissions.IsAuthenticated()]                  # everything else, also what you add later
+
+      router = routers.DefaultRouter()
+      router.register("authors", AuthorViewSet)
+      urlpatterns = router.urls
+
+      import logging
+      logging.disable(logging.CRITICAL)
+      stranger, asha = APIClient(), APIClient()
+      asha.force_authenticate(User.objects.create_user("asha"))
+      new = {"name": "Meera", "books": [{"title": "Rain"}, {"title": "Mangoes"}]}
+
+      print("stranger writes:", stranger.post("/authors/", new).status_code)
+      print("Asha writes:    ", asha.post("/authors/", new).json())
+      print("a wrong book:   ", asha.post("/authors/", {"name": "Ben", "books": [{"title": ""}]}).json())
+      print("the list:       ", stranger.get("/authors/").json())
+      print("one author:     ", stranger.get("/authors/1/").json())
+      ```
+
+      Three things to take along:
+
+      - Without your own `create()`, DRF stops with an `AssertionError`. It can't know how the parts belong together. For PUT and
+        PATCH the same is true of `update()`, and there you must also decide what happens to books that are missing from the request.
+      - `self.action` is the name of the viewset's method that's running: `"list"`, `"retrieve"`, `"create"`, or one of your own
+        actions.
+      - `get_serializer_class()` and `get_permissions()` use it. So one viewset has a short list and a complete detail page, and
+        reading is open while writing needs a sign-in. Name what's **open**, and lock the rest. Note the brackets in `AllowAny()`:
+        this method returns objects, not classes.
+
+      ## A list that grows while you read
+
+      You know paging by page number. DRF has two more kinds:
+
+      | Class | The client asks | Good for |
+      |---|---|---|
+      | `PageNumberPagination` | `?page=3` | tables with page buttons |
+      | `LimitOffsetPagination` | `?limit=20&offset=40` | clients that choose how many, and where to start |
+      | `CursorPagination` | `?cursor=…`, taken from `next` | long lists that grow, such as news or messages |
+
+      A **cursor** is a bookmark: "continue after this row". The first two count rows from the start instead. See what happens when a
+      message arrives between page 1 and page 2:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", ALLOWED_HOSTS=["*"], SECRET_KEY="demo",
+          INSTALLED_APPS=["django.contrib.auth", "django.contrib.contenttypes", "django.contrib.sessions", "rest_framework", "shop"],
+          MIDDLEWARE=["django.contrib.sessions.middleware.SessionMiddleware",
+                      "django.contrib.auth.middleware.AuthenticationMiddleware"],
+          REST_FRAMEWORK={"DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"], "TEST_REQUEST_DEFAULT_FORMAT": "json"},
+          DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.core.management import call_command
+      from django.db import connection, models
+      call_command("migrate", verbosity=0)                       # the tables for users, groups and sessions
+      from rest_framework import pagination, routers, serializers, viewsets
+      from rest_framework.test import APIClient
+
+      class Message(models.Model):
+          text = models.CharField(max_length=40)
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Message)
+
+      class MessageSerializer(serializers.ModelSerializer):
+          class Meta:
+              model = Message
+              fields = ["text"]
+
+      class NumberPages(pagination.PageNumberPagination):
+          page_size = 2
+
+      class CursorPages(pagination.CursorPagination):
+          page_size = 2
+          ordering = "-id"                                     # newest first. The default is "-created"
+
+      class ByNumber(viewsets.ReadOnlyModelViewSet):
+          queryset = Message.objects.order_by("-id")
+          serializer_class = MessageSerializer
+          pagination_class = NumberPages
+
+      class ByCursor(ByNumber):
+          pagination_class = CursorPages
+
+      router = routers.DefaultRouter()
+      router.register("number", ByNumber, basename="number")
+      router.register("cursor", ByCursor, basename="cursor")
+      urlpatterns = router.urls
+
+      c = APIClient()
+      for url in ("/number/", "/cursor/"):
+          Message.objects.all().delete()
+          for n in range(1, 6):
+              Message.objects.create(text=f"message {n}")
+          first = c.get(url).json()
+          Message.objects.create(text="brand new")             # somebody writes while you read page 1
+          second = c.get(first["next"]).json()
+          print(url, [m["text"] for m in first["results"]], "then", [m["text"] for m in second["results"]])
+          print("   the frame:", list(first))
+      ```
+
+      With page numbers, `message 4` comes twice, because the new message pushed everything down by one. The cursor isn't disturbed.
+      Its price: no `count`, and no jump to page 7, only forward and back. It needs an order that never changes and has no doubles,
+      such as `-id`.
+
+      ```tip
+      `LimitOffsetPagination` has no upper limit by default, so `?limit=1000000` is allowed. Make your own class with
+      `max_limit = 100`.
+      ```
+
+      ## Pictures through the API
+
+      JSON is text, so files usually travel as `multipart/form-data`, the same format as in an HTML form. A **parser** is the part of
+      DRF that reads the request's body:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", ALLOWED_HOSTS=["*"], SECRET_KEY="demo", MEDIA_URL="/media/",
+          INSTALLED_APPS=["django.contrib.auth", "django.contrib.contenttypes", "rest_framework", "shop"],
+          REST_FRAMEWORK={"DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"], "DEFAULT_AUTHENTICATION_CLASSES": []},
+          STORAGES={"default": {"BACKEND": "django.core.files.storage.InMemoryStorage"}},      # keeps files in memory, for this demo
+          DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      import io, logging
+      from django.core.files.uploadedfile import SimpleUploadedFile
+      from django.db import connection, models
+      from PIL import Image
+      from rest_framework import routers, serializers, viewsets
+      from rest_framework.parsers import MultiPartParser
+      from rest_framework.test import APIClient
+
+      class Photo(models.Model):
+          title = models.CharField(max_length=40)
+          picture = models.ImageField(upload_to="photos/")
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Photo)
+
+      class PhotoSerializer(serializers.ModelSerializer):     # the ImageField comes from the model
+          class Meta:
+              model = Photo
+              fields = ["title", "picture"]
+
+      class PhotoViewSet(viewsets.ModelViewSet):
+          queryset = Photo.objects.order_by("id")
+          serializer_class = PhotoSerializer
+          parser_classes = [MultiPartParser]                  # this address takes nothing else
+
+      router = routers.DefaultRouter()
+      router.register("photos", PhotoViewSet)
+      urlpatterns = router.urls
+
+      data = io.BytesIO()
+      Image.new("RGB", (40, 30), "green").save(data, "PNG")
+      leaf = SimpleUploadedFile("leaf.png", data.getvalue())
+      fake = SimpleUploadedFile("fake.png", b"I'm no picture")
+
+      logging.disable(logging.CRITICAL)
+      c = APIClient()
+      tries = [({"title": "Leaf", "picture": leaf}, "multipart"),
+               ({"title": "Fake", "picture": fake}, "multipart"),
+               ({"title": "Leaf"}, "json")]
+      for body, kind in tries:
+          answer = c.post("/photos/", body, format=kind)
+          print(answer.status_code, answer.json())
+      ```
+
+      DRF's standard parsers read JSON, simple forms and multipart, so uploads work without `parser_classes`. The line only says:
+      here, nothing else. Status **415** means "I don't read this format". The rules for size and file type from "Files and Images"
+      are just as important here.
+
+      ## The page you see in the browser
+
+      Open an API address of your own project in a browser, and DRF shows a page with the answer and a form for trying things out: the
+      **browsable API**. It's handy while you build. On the server, you can leave only JSON:
+
+      ```python
+      # settings.py
+      REST_FRAMEWORK = {...}
+      if not DEBUG:
+          REST_FRAMEWORK["DEFAULT_RENDERER_CLASSES"] = ["rest_framework.renderers.JSONRenderer"]
+      ```
+
+      A **renderer** is the opposite of a parser: it writes the answer. Removing the page doesn't protect anything by itself.
+      Permissions do.
+
+      ## Tests for an API
+
+      `APITestCase` is Django's `TestCase` with DRF's `APIClient` as `self.client`. It sends JSON if you say `format="json"`, and
+      `self.client.force_authenticate(user)` signs somebody in without a password or token:
+
+      ```python
+      class AuthorTests(APITestCase):
+          @classmethod
+          def setUpTestData(cls):
+              cls.asha = User.objects.create_user("asha")
+              for n in range(5):
+                  Book.objects.create(author=Author.objects.create(name=f"Author {n}"), title="A book")
+
+          def test_stranger_cant_write(self):
+              answer = self.client.post("/authors/", {"name": "Meera", "books": []}, format="json")
+              self.assertIn(answer.status_code, (401, 403))
+
+          def test_member_can_write(self):
+              self.client.force_authenticate(self.asha)
+              answer = self.client.post("/authors/", {"name": "Meera", "books": []}, format="json")
+              self.assertEqual(answer.status_code, 201)
+
+          def test_list_stays_fast(self):
+              with self.assertNumQueries(2):
+                  self.client.get("/authors/")
+      ```
+
+      `force_authenticate` jumps over the token check. So write one more test that sends a real token in the header, or a broken
+      sign-in will go unnoticed.
+
+      ```warning
+      Test the number of queries with **several** authors. With only one, the slow version needs 1 + 1 = 2 queries too, and the test
+      passes although the N+1 is there.
+      ```
+
+      ## Your turn
+
+      Repair this author API. Its list must contain each author's books, and it must need **2 queries**. Then write the test that
+      proves it. There are three places marked `TODO`. At the end, the program runs your test twice: with your code, and with the slow
+      queryset from above. A good test passes the first time and **fails** the second time.
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", ALLOWED_HOSTS=["*"], SECRET_KEY="demo",
+          INSTALLED_APPS=["django.contrib.auth", "django.contrib.contenttypes", "django.contrib.sessions", "rest_framework", "shop"],
+          MIDDLEWARE=["django.contrib.sessions.middleware.SessionMiddleware",
+                      "django.contrib.auth.middleware.AuthenticationMiddleware"],
+          REST_FRAMEWORK={"DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"], "TEST_REQUEST_DEFAULT_FORMAT": "json"},
+          DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.core.management import call_command
+      from django.db import connection, models
+      call_command("migrate", verbosity=0)                       # the tables for users, groups and sessions
+      import unittest
+      from unittest import mock
+      from rest_framework import routers, serializers, viewsets
+      from rest_framework.test import APIClient, APITestCase
+
+      class Author(models.Model):
+          name = models.CharField(max_length=40)
+
+      class Book(models.Model):
+          author = models.ForeignKey(Author, on_delete=models.CASCADE, related_name="books")
+          title = models.CharField(max_length=60)
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Author)
+          db.create_model(Book)
+
+      class BookSerializer(serializers.ModelSerializer):
+          class Meta:
+              model = Book
+              fields = ["title"]
+
+      class AuthorSerializer(serializers.ModelSerializer):
+          # TODO 1: the books, nested
+          class Meta:
+              model = Author
+              fields = ["name"]
+
+      class AuthorViewSet(viewsets.ReadOnlyModelViewSet):
+          queryset = Author.objects.order_by("id")            # TODO 2: two queries, however many authors
+          serializer_class = AuthorSerializer
+
+      router = routers.DefaultRouter()
+      router.register("authors", AuthorViewSet)
+      urlpatterns = router.urls
+
+      class AuthorTests(APITestCase):
+          @classmethod
+          def setUpTestData(cls):
+              for name in ("Asha", "Ben", "Chitra"):
+                  Book.objects.create(author=Author.objects.create(name=name), title=f"{name}'s book")
+
+          def test_list_needs_two_queries(self):
+              self.client.get("/authors/")                    # TODO 3: allow exactly 2 queries here
+
+      def passes():
+          suite = unittest.defaultTestLoader.loadTestsFromTestCase(AuthorTests)
+          return unittest.TextTestRunner(stream=open("/dev/null", "w")).run(suite).wasSuccessful()
+
+      Book.objects.create(author=Author.objects.create(name="Dev"), title="Kites")
+      nested = APIClient().get("/authors/").json() == [{"name": "Dev", "books": [{"title": "Kites"}]}]
+      good = passes()
+      with mock.patch.object(AuthorViewSet, "queryset", Author.objects.order_by("id")):      # the slow version again
+          slow = passes()
+      print("the books are inside:      ", nested)
+      print("test passes with your code:", good)
+      print("test catches slow code:    ", not slow)
+      print("Correct!" if nested and good and not slow else "Not yet.")
+      ```
+
+      **Solution**
+
+      ```python
+      class AuthorSerializer(serializers.ModelSerializer):
+          books = BookSerializer(many=True, read_only=True)           # 1
+          class Meta:
+              model = Author
+              fields = ["name", "books"]                              # 1: a declared field must be listed too
+
+      class AuthorViewSet(viewsets.ReadOnlyModelViewSet):
+          queryset = Author.objects.prefetch_related("books").order_by("id")      # 2
+          serializer_class = AuthorSerializer
+
+      class AuthorTests(APITestCase):                                 # setUpTestData stays as it is
+          def test_list_needs_two_queries(self):
+              with self.assertNumQueries(2):                          # 3
+                  self.client.get("/authors/")
+      ```
+
+      DRF isn't the only way. **Django Ninja** is a package that builds APIs from Python's type hints, much like FastAPI does.
+
+      ```check
+      Q: A list of books shows each book's author, nested. 50 books need 51 queries. What helps?
+      - `many=True` on the author
+      - `CursorPagination`
+      * `select_related("author")` in the viewset's queryset
+      - `read_only=True` on the author
+      > Each book has one author, so a join brings both in a single query.
+      ```
+
+      ```flashcards
+      Nested serializer :: A serializer used as a field of another one, for objects inside objects
+      prefetch_related in a viewset :: Loads the nested lists of all rows with one extra query
+      Writable nested serializer :: Needs your own create() and update(), best inside transaction.atomic()
+      self.action :: The running method of the viewset: list, retrieve, create, …
+      CursorPagination :: Continues after a certain row, so new rows cause no doubles. No count, no jumping
+      MultiPartParser :: Reads multipart/form-data, the format for uploads
+      Browsable API :: DRF's page for people. Can be switched off on the server
+      force_authenticate(user) :: Signs a user in for a test, without checking a token
+      ```
+    quiz:
+      - q: "Five authors, each with nested books, and a plain `Author.objects.order_by(\"id\")`. How many queries does the list need?"
+        options: ["1", "2", "6", "10"]
+        answer: 2
+        explain: "One for the authors, and then one per author for the books."
+      - q: "Which queryset repairs that list?"
+        options: ["`Author.objects.prefetch_related(\"books\")`", "`Author.objects.select_related(\"books\")`", "`Author.objects.distinct()`", "`Author.objects.filter(books=True)`"]
+        answer: 0
+        explain: "All the books come with one second query; `select_related` is for single objects."
+      - q: "A client POSTs an author with `books`, and the field is `BookSerializer(many=True, read_only=True)`. What happens to the books?"
+        options: ["They're saved with the author", "The answer is 400, with a message about books", "They replace all other books", "They're ignored, without a message"]
+        answer: 3
+        explain: "Read-only fields are left out of the input, so nothing warns the client."
+      - q: "Books should be saved together with a new author. What do you write?"
+        options: ["A second router for the books", "Your own `create()` in the author's serializer", "`many=True` in the router", "Nothing, DRF saves nested data by itself"]
+        answer: 1
+        explain: "DRF can't know how the parts belong together, and stops with an AssertionError."
+      - q: "The list should show short authors, the detail page complete ones. Where do you decide that?"
+        options: ["In the model's `Meta`", "In `urls.py`, with two routers", "In `get_queryset()`, with `many`", "In `get_serializer_class()`, with `self.action`"]
+        answer: 3
+        explain: "`self.action` is \"list\" for the list and \"retrieve\" for one object."
+      - q: "Why does `get_permissions()` name the open actions and lock the rest?"
+        options: ["DRF can only compare reading actions", "An action added later is then protected from the start", "Locked actions need fewer queries", "`self.action` is empty for writing"]
+        answer: 1
+        explain: "If you forget something, it's closed instead of public."
+      - q: "New messages arrive while a client reads page after page. Which class avoids doubles?"
+        options: ["`CursorPagination`", "`PageNumberPagination`", "`LimitOffsetPagination`", "Any of them, if `page_size` is small"]
+        answer: 0
+        explain: "It continues after a certain row, while the others count from the start."
+      - q: "What do you give up with `CursorPagination`?"
+        options: ["The `next` link", "A fixed order", "The total `count` and jumping to any page", "Lists with more than 1,000 rows"]
+        answer: 2
+        explain: "The client can only move forward and back."
+      - q: "An address has `parser_classes = [MultiPartParser]`, and a client sends JSON. What's the answer?"
+        options: ["201, the JSON is converted", "415, this format isn't read here", "401, no token was sent", "404, the address is unknown"]
+        answer: 1
+        explain: "Only `multipart/form-data` is accepted there."
+      - q: "A test creates **one** author and allows 2 queries for the list. Why is it a weak test?"
+        options: ["`assertNumQueries` needs a signed-in user", "One author can't have books in a test", "It always fails in memory", "The slow version also needs only 2 queries then"]
+        answer: 3
+        explain: "1 + 1 is 2 as well, so you need several authors to notice an N+1."
 
   - slug: search-docs-and-other-sites
     title: "Search, Docs and Other Websites"

@@ -6,12 +6,13 @@ color: "#ff6b3d"
 description: >
   Make programs do more at once and run faster. Understand concurrency vs parallelism and the
   GIL, use threads and thread pools for I/O, processes for CPU work, asyncio for massive I/O
-  concurrency — and measure before you optimise.
+  concurrency that also stops cleanly — and measure before you optimise.
 outcomes:
   - Explain concurrency vs parallelism and how the GIL affects threads
   - Use threading, locks, queues and ThreadPoolExecutor safely
   - Speed up CPU-bound work with ProcessPoolExecutor
   - Write asyncio code with gather, TaskGroup, timeouts and semaphores
+  - Cancel, retry and shut down async tasks cleanly, and share work through an asyncio.Queue
   - Profile with timeit and cProfile and choose efficient data structures
 
 sections:
@@ -491,7 +492,7 @@ sections:
       ```
 
       Real async code uses async libraries: **httpx/aiohttp** (HTTP), **asyncpg** (Postgres),
-      **redis.asyncio**, and frameworks like **FastAPI**.
+      **redis.asyncio**, and frameworks like **FastAPI**. The next lesson shows how to cancel, retry and stop such code.
 
       ```check
       Q: An async function calls `time.sleep(2)`. What happens to other coroutines?
@@ -554,6 +555,442 @@ sections:
         options: ["CPU-heavy maths", "Very many concurrent I/O operations", "Image processing", "Sorting"]
         answer: 1
         explain: "Thousands of sockets on one thread."
+
+  - slug: async-real-programs
+    title: Async in Real Programs
+    summary: Cancellation and clean-up, asyncio.Queue with workers, async context managers, contextvars, retries, and stopping cleanly.
+    minutes: 34
+    content: |
+      # Async in real programs 🏗️
+
+      The last lesson started tasks and waited for them. Real programs also have to **stop** them: a user closes the page,
+      a server is too slow, someone presses Ctrl+C. If that goes wrong, files stay open and work is lost. This lesson builds
+      the habits that prevent it. Everything uses plain `asyncio`. Web requests are in the FastAPI course.
+
+      ## Cancelling a task
+
+      `task.cancel()` is a **request**, not a kill switch. At the `await` where the task is waiting, Python raises an
+      exception called `CancelledError` inside it. So the task gets a chance to tidy up:
+
+      ```python-run
+      import asyncio
+
+      async def download(name: str) -> None:
+          print(name, "started")
+          try:
+              await asyncio.sleep(10)                  # the exception is raised here
+              print(name, "finished")                  # never printed
+          except asyncio.CancelledError:
+              print(name, "cancelled")
+              raise                                    # important: pass it on
+          finally:
+              print(name, "connection closed")         # runs in every case
+
+      async def main():
+          task = asyncio.create_task(download("photo"))
+          await asyncio.sleep(0.1)                     # let it start
+          task.cancel()
+          try:
+              await task                               # wait until it has really stopped
+          except asyncio.CancelledError:
+              print("main: it has stopped,", task.cancelled())
+
+      asyncio.run(main())
+      ```
+
+      ```steps
+      ## Put clean-up in finally
+      It runs after success, after an error and after a cancel. Most tasks need only this, and no `except` at all.
+      ## If you catch CancelledError, raise it again
+      `asyncio.timeout` and `TaskGroup` stop tasks by cancelling them. A task that swallows the exception goes on running,
+      and both of them stop working properly.
+      ## Wait for the task after you cancel it
+      `cancel()` returns at once. The clean-up happens a little later, while you `await task`.
+      ```
+
+      `except Exception:` does not catch a cancel, because `CancelledError` is not a kind of `Exception`. A bare `except:`
+      does catch it, which is one more reason not to write one.
+
+      ```spot-bug
+      async def poll():
+          while True:
+              try:
+                  await check_orders()
+                  await asyncio.sleep(5)
+              except asyncio.CancelledError:
+                  print("stopping")
+      --- bug 6, 7
+      --- explain
+      The loop catches the cancel, prints "stopping" and then goes round again, so the task never stops. Add `raise` after
+      the `print`, or put the clean-up in a `finally` outside the loop.
+      ```
+
+      ## A queue and a few workers
+
+      With 10,000 pages to fetch, `gather` would create 10,000 tasks at once. A calmer plan: put the work in an
+      `asyncio.Queue`, and let a few **workers** take from it. It is like the counter in a bank: one line, three clerks.
+
+      ```python-run
+      import asyncio
+
+      async def worker(name: str, queue: asyncio.Queue, done: list) -> None:
+          while True:
+              page = await queue.get()                 # waits while the queue is empty
+              try:
+                  await asyncio.sleep(0.1)             # a real program would fetch the page here
+                  done.append((name, page))
+              finally:
+                  queue.task_done()                    # "this item is finished", also after an error
+
+      async def main():
+          queue = asyncio.Queue(maxsize=2)             # at most 2 items may wait in line
+          done = []
+          workers = [asyncio.create_task(worker(f"w{n}", queue, done)) for n in (1, 2, 3)]
+
+          for page in range(1, 7):
+              await queue.put(page)                    # waits while the queue is full
+          await queue.join()                           # waits until every item is task_done
+
+          for w in workers:                            # they wait for more work forever, so stop them
+              w.cancel()
+          await asyncio.gather(*workers, return_exceptions=True)
+          print(len(done), "pages by", sorted({name for name, _ in done}))
+
+      asyncio.run(main())
+      ```
+
+      `maxsize` matters when work arrives faster than you can do it. Without a limit, the queue grows until the memory is
+      full. With one, `put` waits, so the fast side slows down. This is called **backpressure**.
+
+      ```tip
+      Python 3.13 has a shorter way to stop workers: `queue.shutdown()`. Items already in the queue are still handed out.
+      After that, `get()` raises `asyncio.QueueShutDown`, and each worker can leave its loop. The exercise uses it.
+      ```
+
+      ## async with, and writing your own
+
+      You know `with` for things that must be closed. `async with` is the same, but opening and closing may `await`, as a
+      database connection has to. The easy way to write one is `@asynccontextmanager`. It works like `@contextmanager`:
+
+      ```python-run
+      import asyncio
+      from contextlib import asynccontextmanager
+
+      @asynccontextmanager
+      async def connection(name: str):
+          await asyncio.sleep(0.05)                    # connecting takes time
+          print("open", name)
+          try:
+              yield name.upper()                       # the value after "as"
+          finally:
+              await asyncio.sleep(0.05)                # so does closing
+              print("close", name)
+
+      async def main():
+          try:
+              async with asyncio.timeout(0.2):
+                  async with connection("orders-db") as con:
+                      print("using", con)
+                      await asyncio.sleep(5)           # too slow: the timeout cancels us here
+          except TimeoutError:
+              print("too slow, but the connection was closed")
+
+      asyncio.run(main())
+      ```
+
+      ## contextvars: data that belongs to one task
+
+      A server handles many requests at once, and every log line should say which request it belongs to. Passing
+      `request_id` to every function is tiring. A global variable is wrong, because all tasks share it. A **ContextVar** looks
+      like a global variable, but each task has its own value:
+
+      ```python-run
+      import asyncio
+      from contextvars import ContextVar
+
+      request_id: ContextVar[str] = ContextVar("request_id", default="-")
+      shared = "-"
+
+      def log(text: str) -> None:                      # no request_id parameter needed
+          print(f"[{request_id.get()}] {text}   (global says {shared})")
+
+      async def handle(number: str) -> None:
+          global shared
+          request_id.set(number)
+          shared = number
+          await asyncio.sleep(0.05)                    # another request runs in the meantime
+          log("saved")
+
+      async def main():
+          await asyncio.gather(handle("A1"), handle("B2"))
+          log("all done")
+
+      asyncio.run(main())
+      ```
+
+      The global says B2 for both, because the second request changed it while the first one was waiting. A new task starts
+      with a **copy** of the values at that moment, so a change inside a task never reaches the others, or `main`.
+
+      ## Try again, with a longer wait each time
+
+      Networks fail for a moment all the time, so trying again often works. Three rules keep it polite and safe:
+
+      - Give every try its own **timeout**.
+      - Double the wait after each failure. This is called **backoff**. Add a small random part (**jitter**), so that a
+        thousand programs don't all come back in the same second.
+      - Give up after a few tries, and only retry errors that may go away. A wrong password stays wrong.
+
+      ```python-run
+      import asyncio, random
+
+      async def with_retry(func, tries: int = 4, timeout: float = 0.2, wait: float = 0.05):
+          for attempt in range(1, tries + 1):
+              try:
+                  async with asyncio.timeout(timeout):
+                      return await func()
+              except (ConnectionError, TimeoutError) as e:
+                  print(f"try {attempt}: {type(e).__name__}")
+                  if attempt == tries:
+                      raise                            # give up: the caller must know
+              await asyncio.sleep(wait * 2 ** (attempt - 1) * random.uniform(1, 1.5))      # 0.05, 0.1, 0.2 ...
+
+      calls = 0
+
+      async def price() -> int:
+          global calls
+          calls += 1
+          if calls == 1:
+              raise ConnectionError("network is down")
+          if calls == 2:
+              await asyncio.sleep(5)                   # hangs, so the timeout stops it
+          return 120
+
+      async def main():
+          print("price:", await with_retry(price))
+
+      asyncio.run(main())
+      ```
+
+      ```warning
+      Only repeat what is safe to do twice. If "pay 500 rupees" times out, the payment may still have gone through, and a
+      second try pays again. Services often accept an **idempotency key** for this: an id you send with each try, so
+      that they can recognise a repeat.
+      ```
+
+      ## Stopping the whole program
+
+      When someone presses Ctrl+C, `asyncio.run` cancels `main`. When `main` ends, it cancels every task that is still
+      running and waits for them. So if your clean-up is in `finally` and `async with`, it runs. For planned stops, use an
+      `asyncio.Event`, a flag that tasks can wait for:
+
+      ```python-run
+      import asyncio
+
+      async def save_every(seconds: float, stop: asyncio.Event) -> None:
+          while not stop.is_set():
+              print("saved")
+              try:
+                  async with asyncio.timeout(seconds):
+                      await stop.wait()                # wakes up at once when we stop
+              except TimeoutError:
+                  pass                                 # the time is up: save again
+          print("last save, then goodbye")
+
+      async def main():
+          stop = asyncio.Event()
+          async with asyncio.TaskGroup() as tg:        # waits for the task to end
+              tg.create_task(save_every(0.1, stop))
+              await asyncio.sleep(0.25)
+              stop.set()                               # a server would do this when it is told to stop
+
+      asyncio.run(main())
+      ```
+
+      Unlike a cancel, an event lets each task finish the step it is in. Servers often use both: first ask politely with an
+      event, then cancel whatever is still running after some seconds.
+
+      ## Newer tools: 3.14 and 3.15
+
+      A program hangs, and you don't know where. In Python 3.14 you can look into it from another terminal, without changing
+      or stopping it. You need its process id (PID), and your system may ask for administrator rights:
+
+      ```bash
+      # Python 3.14+, not available in this app
+      python -m asyncio ps 12345          # a table of all tasks, and where each one is waiting
+      python -m asyncio pstree 12345      # the same as a tree: who waits for whom
+      ```
+
+      Python 3.15 adds `TaskGroup.cancel()`. It stops all tasks of a group without an error, for example when the first
+      answer is enough:
+
+      ```python
+      # Python 3.15+
+      async with asyncio.TaskGroup() as tg:
+          for server in servers:
+              tg.create_task(ask(server, tg))          # the first one with an answer calls tg.cancel()
+      ```
+
+      More from these versions is in What's New in Python 3.14 & 3.15, in the next module.
+
+      ## Exercise: a crawler that stops in time
+
+      A **crawler** visits pages and follows their links. Here the "web" is a dictionary, and each visit takes 0.1 s. Write
+      `worker` and `crawl` so that:
+
+      1. Three workers share one queue, starting with the page `start`.
+      2. A page is visited only once, even if many pages link to it. Put new links in `seen` and in the queue.
+      3. `crawl` ends when no work is left, **or** when `limit` seconds are over. Both ways it returns the sorted list of
+         visited pages, and no worker is still running.
+
+      Hints: `queue.join()` waits for the end of the work. `asyncio.timeout(limit)` around it handles the time.
+      `queue.shutdown(immediate=True)` empties the queue and wakes the waiting workers with `asyncio.QueueShutDown`. A worker
+      in the middle of a page may finish it.
+
+      ```python-run
+      import asyncio
+
+      WEB = {"home": ["news", "shop", "help"], "news": ["home", "may", "june"], "shop": ["tea", "cake", "home"],
+             "help": ["home"], "may": ["news"], "june": ["news"], "tea": ["cake"], "cake": ["tea", "shop"]}
+      active = 0
+      peak = 0
+
+      async def visit(page):                           # returns the links on the page
+          global active, peak
+          active += 1
+          peak = max(peak, active)
+          try:
+              await asyncio.sleep(0.1)
+              return WEB[page]
+          finally:
+              active -= 1
+
+      # --- your part ---
+      async def worker(queue, seen, visited):
+          pass
+
+      async def crawl(start, limit):
+          return []
+
+      # --- checks: leave these lines as they are ---
+      async def main():
+          global peak
+          everything = await crawl("home", limit=3)
+          left = len(asyncio.all_tasks()) - 1          # main itself is a task too
+          print("all pages:", "correct" if everything == sorted(WEB) else f"not yet: {everything}")
+          print("three at a time:", "correct" if peak == 3 else f"not yet: {peak}")
+
+          some = await crawl("home", limit=0.15)
+          left += len(asyncio.all_tasks()) - 1
+          print("stops in time:", "correct" if some and len(some) < len(WEB) else f"not yet: {some}")
+          print("no task left:", "correct" if everything and left == 0 else "not yet")
+
+      try:
+          asyncio.run(asyncio.wait_for(main(), 5))
+      except TimeoutError:
+          print("not yet: your crawler never ends")
+      ```
+
+      Try it yourself first. **Solution** (replace your part, above the checks):
+
+      ```python
+      async def worker(queue, seen, visited):
+          while True:
+              try:
+                  page = await queue.get()
+              except asyncio.QueueShutDown:
+                  return                               # no more work: leave the loop
+              try:
+                  for link in await visit(page):
+                      if link not in seen:
+                          seen.add(link)
+                          queue.put_nowait(link)       # put without waiting: this queue has no size limit
+                  visited.append(page)
+              except asyncio.QueueShutDown:
+                  visited.append(page)                 # visited, but too late to add its links
+              finally:
+                  queue.task_done()
+
+      async def crawl(start, limit):
+          queue, seen, visited = asyncio.Queue(), {start}, []
+          queue.put_nowait(start)
+          async with asyncio.TaskGroup() as tg:        # waits until all workers have left
+              for _ in range(3):
+                  tg.create_task(worker(queue, seen, visited))
+              try:
+                  async with asyncio.timeout(limit):
+                      await queue.join()
+              except TimeoutError:
+                  print("time is up")
+              queue.shutdown(immediate=True)
+          return sorted(visited)
+      ```
+
+      Why no `maxsize` here? The workers also *add* work. If all three waited in `put` for a free place, nobody would be left
+      to take anything out, and the crawler would hang.
+
+      ```check
+      Q: A task catches `CancelledError`, closes its file and then returns normally. What is wrong?
+      - Nothing, that is the recommended way
+      - The file can't be closed while a task is being cancelled
+      * The code that cancelled it can't see the cancel, so timeouts and task groups may not work properly
+      - Python raises the exception a second time
+      > Clean up, then `raise`. Or use `finally`, which passes the exception on by itself.
+      ```
+
+      ```flashcards
+      task.cancel() :: Asks a task to stop: CancelledError is raised at its await
+      After except CancelledError :: Clean up, then raise it again
+      asyncio.Queue(maxsize=100) :: A line of work. put waits when it is full (backpressure)
+      queue.join() :: Wait until every item is marked with task_done()
+      queue.shutdown() :: No new items; workers get QueueShutDown when it is empty (3.13)
+      @asynccontextmanager :: Write your own async with, using one yield in try/finally
+      ContextVar :: Looks global, but each task has its own value
+      Backoff and jitter :: Wait longer after each failure, plus a small random part
+      asyncio.Event :: A flag tasks can wait for, for example "please stop"
+      python -m asyncio ps PID :: See where the tasks of a running program are waiting (3.14)
+      ```
+
+    quiz:
+      - q: "What does `task.cancel()` do?"
+        options: ["It stops the task at once, in the middle of whatever line it is running", "It deletes the task and its result", "It raises CancelledError at the task's await", "It pauses the task until you start it again"]
+        answer: 2
+        explain: "It is a request: the task can clean up first, so wait for it with `await task`."
+      - q: "Your task catches CancelledError to close a file. What should come after the clean-up?"
+        options: ["raise", "return None", "continue", "task.cancel()"]
+        answer: 0
+        explain: "Timeouts and task groups depend on the exception being passed on."
+      - q: "Does `except Exception:` catch a cancelled task's CancelledError?"
+        options: ["Yes, it catches everything", "Only inside a TaskGroup", "Only if the task has a name", "No, it isn't a kind of Exception"]
+        answer: 3
+        explain: "So ordinary error handling doesn't block a cancel by accident."
+      - q: "A queue has `maxsize=100` and is full. What does `await queue.put(item)` do?"
+        options: ["Raises an error at once", "Waits until there is a free place", "Drops the oldest item", "Makes the queue bigger"]
+        answer: 1
+        explain: "The fast side has to slow down, which is called backpressure."
+      - q: "What does `await queue.join()` wait for?"
+        options: ["Until each item was marked with task_done()", "Until all the worker tasks have returned and ended", "Until the queue is full", "Until the next item arrives"]
+        answer: 0
+        explain: "The workers are still waiting for more work afterwards, so you must stop them."
+      - q: "Two requests run at the same time. Where do you keep each one's request id?"
+        options: ["In a global variable that each request sets", "In a constant", "In a ContextVar", "In the function's default value"]
+        answer: 2
+        explain: "Each task has its own value of a ContextVar, while a global is shared by all."
+      - q: "Why add a random part to the wait between tries?"
+        options: ["To make the first try faster than the ones that come after it", "So that many clients don't all try again at the same moment", "Because asyncio.sleep needs a float", "To hide the retries from the server"]
+        answer: 1
+        explain: "Without jitter, all clients that failed together also come back together."
+      - q: "Which of these should you not simply try again after a timeout?"
+        options: ["Reading today's weather", "Loading a list of products", "Checking whether a page exists", "Sending a payment"]
+        answer: 3
+        explain: "The first try may have worked, so a second one could pay twice."
+      - q: "What is good about an `asyncio.Event` for stopping, compared with a cancel?"
+        options: ["Tasks can finish the step they are in", "It also stops code that blocks the event loop", "It needs no code in the tasks", "It frees more memory"]
+        answer: 0
+        explain: "Each task checks the flag itself, at a moment that suits it."
+      - q: "A Python 3.14 program hangs. How do you see where its tasks are waiting, without changing it?"
+        options: ["python -m pdb app.py", "asyncio.run(debug)", "python -m asyncio ps with its PID", "python -W error app.py"]
+        answer: 2
+        explain: "It looks into the running process and lists each task with the place where it waits."
 
   - slug: performance
     title: Measuring & Improving Performance

@@ -6,12 +6,13 @@ color: "#0c7a4d"
 description: >
   You describe your data as Python classes, and Django creates the tables, writes the SQL and hands you objects.
   This module covers changing tables safely with migrations, asking precise questions, connecting tables, and
-  noticing when a page asks the database a hundred times.
+  noticing when a page asks the database a hundred times. You'll also meet the less common fields, keys and kinds of models.
 outcomes:
   - "Describe tables as models with fitting fields and rules"
   - "Read, create, change and delete rows with the ORM"
   - "Connect tables, and follow the connections in both directions"
   - "Count and sum in the database, and avoid the N+1 problem"
+  - "Choose between JSON details and columns, numbers and random keys, and three kinds of model inheritance"
   - "Ask harder questions with subqueries and rankings, and change full tables safely"
 
 sections:
@@ -984,6 +985,435 @@ sections:
         options: ["A unique rule on the fields you search by", "A longer timeout", "A second call", "The cache"]
         answer: 0
         explain: "Then the database allows only one of them."
+
+  - slug: fields-keys-and-inheritance
+    title: "More Kinds of Fields, Keys and Models"
+    summary: "JSON details, random keys, checked values, proxy models, comments on anything, and data in files."
+    minutes: 20
+    content: |
+      # More Kinds of Fields, Keys and Models
+
+      A lamp has watts, a shirt has a size and a colour. Do you need a column for each of them? This lesson shows the less common
+      tools for models: when they help, and what they cost. Several of them are popular interview questions too.
+
+      ## Loose details, secret numbers, checked values
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      import uuid
+      from django.core.exceptions import ValidationError
+      from django.core.validators import MinValueValidator
+      from django.db import connection, models
+
+      class Product(models.Model):
+          id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+          name = models.CharField(max_length=40)
+          price = models.IntegerField(validators=[MinValueValidator(1)])
+          details = models.JSONField(default=dict, blank=True)
+          def __str__(self): return self.name
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Product)
+
+      lamp = Product.objects.create(name="Lamp", price=900, details={"watt": 40, "size": {"h": 3, "w": 2}})
+      Product.objects.create(name="Shirt", price=500, details={"colour": "blue", "sizes": ["S", "M"]})
+
+      print("key:       ", type(lamp.pk).__name__, "with", len(str(lamp.pk)), "characters")
+      print("nested:    ", Product.objects.filter(details__size__h=3))
+      print("at least:  ", Product.objects.filter(details__watt__gte=30))
+      print("has a key: ", Product.objects.filter(details__has_key="colour"))
+      print("typo:      ", Product.objects.filter(details__color="blue"))
+
+      free = Product(name="Gift", price=0)
+      try:
+          free.full_clean()
+      except ValidationError as error:
+          print("full_clean:", error.message_dict)
+      free.save()
+      print("save:       stored with price", Product.objects.get(name="Gift").price)
+      ```
+
+      **`JSONField`** stores a dictionary or a list in one column. Two underscores lead you inside, as with connected tables. It's
+      good for details that differ from row to row, or for an answer from another service that you want to keep. But look at the typo:
+      no error, just nothing found. A real column has a type, rules, and an ordinary index. If every product has it, or you often
+      search or sort by it, make it a column.
+
+      **`UUIDField`** as the key gives each row a long random number instead of 1, 2, 3. So nobody can guess the next address from
+      `/orders/17/`, or see how many orders you have. It doesn't replace the check **whose** order it is: addresses get forwarded and
+      end up in logs.
+
+      **`validators`** run in `full_clean()`, and so in model forms and the admin. `save()` doesn't call them, as the last line shows.
+      A rule that must always hold belongs in a `CheckConstraint` as well (see "Richer Models").
+
+      ```warning
+      Give the function, without brackets: `default=uuid.uuid4` and `default=dict`. `uuid.uuid4()` runs once, when the file is loaded,
+      and every new row gets the same key. `default={}` is one dictionary that all new objects share.
+      ```
+
+      ## Who fills in the default?
+
+      With `default`, and also with `auto_now_add`, Python fills in the value. Rows that come in without Django don't get it. With
+      `db_default` (since Django 5.0), the **database** knows the value:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import IntegrityError, connection, models, transaction
+      from django.db.models.functions import Now
+
+      class Ticket(models.Model):
+          text = models.CharField(max_length=40)
+          created = models.DateTimeField(db_default=Now())
+          stars = models.IntegerField(db_default=3)
+
+      class OldTicket(models.Model):
+          text = models.CharField(max_length=40)
+          stars = models.IntegerField(default=3)
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Ticket)
+          db.create_model(OldTicket)
+
+      with connection.cursor() as sql:                        # another program writes, without Django
+          sql.execute("INSERT INTO shop_ticket (text) VALUES ('from a script')")
+          try:
+              with transaction.atomic():
+                  sql.execute("INSERT INTO shop_oldticket (text) VALUES ('from a script')")
+          except IntegrityError as error:
+              print("default:   ", error)
+
+      ticket = Ticket.objects.get()
+      print("db_default:", ticket.stars, "stars, has a time:", ticket.created is not None)
+      ```
+
+      Use `default` for everyday things and for anything Python must calculate. Use `db_default` when others write to the table too,
+      or when the database's clock should count.
+
+      ## Three kinds of inheritance
+
+      You know the abstract model. There are two more ways to build a model from another one:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import connection, models
+
+      class Place(models.Model):
+          name = models.CharField(max_length=40)
+          city = models.CharField(max_length=40)
+          def __str__(self): return self.name
+
+      class Restaurant(Place):                                # multi-table: a second table for the extra fields
+          has_thali = models.BooleanField(default=False)
+
+      class PlaceByCity(Place):                               # proxy: the same table, other behaviour
+          class Meta:
+              proxy = True
+              ordering = ["city", "name"]
+
+          def label(self):
+              return f"{self.name}, {self.city}"
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Place)
+          db.create_model(Restaurant)
+
+      Place.objects.create(name="Museum", city="Pune")
+      Restaurant.objects.create(name="Annapurna", city="Mysuru", has_thali=True)
+
+      print("tables:     ", sorted(t for t in connection.introspection.table_names() if t.startswith("shop")))
+      print("all places: ", Place.objects.order_by("name"))
+      place = Place.objects.get(name="Annapurna")
+      print("the child:  ", type(place).__name__, "→", place.restaurant.has_thali)
+      print("needs join: ", "JOIN" in str(Restaurant.objects.all().query))
+      print("proxy:      ", [p.label() for p in PlaceByCity.objects.all()])
+      ```
+
+      | Kind | Tables | Take it when |
+      |---|---|---|
+      | Abstract, `abstract = True` | one for each child, none for the parent | several models share fields |
+      | Multi-table, `class Restaurant(Place)` | one for the parent, one more for the child | you must list all kinds together, and some have extra fields |
+      | Proxy, `proxy = True` | no new one | you want another order, manager or methods for the same rows |
+
+      Multi-table inheritance looks harmless, but every query for restaurants **joins** two tables. And `Place.objects` gives you
+      plain places: you reach the extra fields with `place.restaurant`, and for the museum that raises `DoesNotExist`. If in doubt,
+      use an abstract model, or a normal `OneToOneField` that everyone can see.
+
+      ## One comment model for everything
+
+      A `ForeignKey` points to one model. What if people may comment on photos **and** on articles? A `GenericForeignKey` stores two
+      things: which model, and which row. The list of models comes from Django's app `contenttypes`, which is in every new project:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["django.contrib.contenttypes", "shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.contrib.contenttypes.fields import GenericForeignKey, GenericRelation
+      from django.contrib.contenttypes.models import ContentType
+      from django.core.exceptions import FieldError
+      from django.core.management import call_command
+      from django.db import connection, models
+      call_command("migrate", verbosity=0)                       # the table that lists all models
+
+      class Comment(models.Model):
+          text = models.CharField(max_length=60)
+          content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE)       # which model
+          object_id = models.PositiveBigIntegerField()                                  # which row
+          target = GenericForeignKey("content_type", "object_id")                       # both together, no column
+          class Meta:
+              indexes = [models.Index(fields=["content_type", "object_id"])]
+
+      class Photo(models.Model):
+          title = models.CharField(max_length=40)
+          comments = GenericRelation(Comment)                    # the way back
+
+      class Article(models.Model):
+          title = models.CharField(max_length=40)                # no way back
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          for model in (Comment, Photo, Article):
+              db.create_model(model)
+
+      photo, article = Photo.objects.create(title="Sunset"), Article.objects.create(title="Monsoon")
+      photo.comments.create(text="Lovely!")
+      Comment.objects.create(text="Well written", target=article)
+
+      for comment in Comment.objects.prefetch_related("target").order_by("id"):
+          print(comment.text, "→", type(comment.target).__name__, comment.target.title)
+      try:
+          Comment.objects.filter(target=photo)
+      except FieldError as error:
+          print("FieldError:", str(error).split(" and")[0])
+
+      photo.delete()
+      article.delete()
+      print("left over:", [(c.text, c.target) for c in Comment.objects.all()])
+      ```
+
+      What you lose: the database knows nothing about this connection. It accepts a comment on a row that doesn't exist, and you can't
+      filter by `target`. The photo took its comment along when it was deleted, because `GenericRelation` told Django about it. The
+      article's comment points to nothing now.
+
+      So use it when the list of models is open, as for tags or a history of changes. For two or three known models, a nullable
+      `ForeignKey` for each is easier to query, and the database guards it.
+
+      ## A key made of two columns
+
+      In some tables, no single column names the row, but two together do: line 2 of order A7. Since Django 5.2 the key can consist of
+      both:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.db import IntegrityError, connection, models
+
+      class OrderLine(models.Model):
+          pk = models.CompositePrimaryKey("order_no", "position")
+          order_no = models.CharField(max_length=10)
+          position = models.IntegerField()
+          product = models.CharField(max_length=40)
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(OrderLine)
+
+      OrderLine.objects.create(order_no="A7", position=1, product="Lamp")
+      line = OrderLine.objects.create(order_no="A7", position=2, product="Shirt")
+      print(line.pk, "|", OrderLine.objects.get(pk=("A7", 1)).product)
+      try:
+          OrderLine.objects.create(order_no="A7", position=2, product="Mug")
+      except IntegrityError as error:
+          print("refused:", error)
+      ```
+
+      It mostly helps with **existing** tables that are built this way. The limits in Django 6.1: no `ForeignKey` can point to such a
+      model, the admin can't show it, and migrations can't turn a normal key into a composite one later. For new tables, keep the
+      normal `id` and add a `UniqueConstraint` for both columns. It guards the same rule.
+
+      ## Data in a file
+
+      A **fixture** is a file with rows, usually JSON. Two commands write and read it (create the folder first):
+
+      ```bash
+      python manage.py dumpdata shop.Product --indent 2 -o shop/fixtures/products.json
+      python manage.py loaddata products
+      ```
+
+      `loaddata` looks in the folder `fixtures/` of each app. That's good for example data on a colleague's laptop, and for tests:
+      `fixtures = ["products"]` in a `TestCase`.
+
+      - Loading again **overwrites** the rows with the same keys. Changes made in between are lost.
+      - `loaddata` doesn't call your own `save()`, so nothing that you calculate there happens.
+      - When the model changes, old fixtures break. Data that your code depends on belongs in a data migration, which runs by itself
+        on every server (see "Migrations in Practice").
+
+      ```warning
+      `dumpdata` without a name writes **everything**, also users with their email addresses and password hashes. Never put that in a
+      repository. And it's no replacement for a real database backup.
+      ```
+
+      ## Your turn
+
+      Finish this product model. `details` holds JSON, a price below 1 is refused by `full_clean()`, and `CheapestFirst` is a proxy
+      that sorts by price:
+
+      ```python-run
+      import sys, django
+      from django.conf import settings
+
+      sys.modules["shop"], __name__ = sys.modules[__name__], "shop"      # this one file plays the app "shop"
+      settings.configure(ROOT_URLCONF="shop", INSTALLED_APPS=["shop"], ALLOWED_HOSTS=["*"],
+                         DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+      django.setup()
+
+      from django.core.exceptions import ValidationError
+      from django.core.validators import MinValueValidator
+      from django.db import connection, models
+
+      class Product(models.Model):
+          name = models.CharField(max_length=40)
+          price = models.IntegerField()                       # TODO 1: at least 1
+          details = models.TextField(default="")              # TODO 2: JSON, a new dictionary by default
+          def __str__(self): return self.name
+
+      class CheapestFirst(Product):
+          class Meta:
+              abstract = True                                 # TODO 3: a proxy, sorted by price
+
+      with connection.schema_editor() as db:                  # in a real project: manage.py migrate
+          db.create_model(Product)
+
+      def refuses_zero():
+          try:
+              Product(name="Gift", price=0, details={"a": 1}).full_clean()
+          except ValidationError as error:
+              return list(error.message_dict) == ["price"]
+          return False
+
+      def finds_blue():
+          Product.objects.create(name="Shirt", price=500, details={"colour": "blue"})
+          Product.objects.create(name="Mug", price=200)
+          return [p.name for p in Product.objects.filter(details__colour="blue")] == ["Shirt"] and Product().details == {}
+
+      def sorts():
+          return [p.name for p in CheapestFirst.objects.all()] == ["Mug", "Shirt"]
+
+      results = []
+      for check in (refuses_zero, finds_blue, sorts):
+          try:
+              results.append(check())
+          except Exception as error:
+              results.append(False)
+              print(check.__name__, "→", type(error).__name__)
+          print(check.__name__, results[-1])
+      print("Correct!" if all(results) else "Not yet.")
+      ```
+
+      **Solution**
+
+      ```python
+      class Product(models.Model):
+          name = models.CharField(max_length=40)
+          price = models.IntegerField(validators=[MinValueValidator(1)])      # 1
+          details = models.JSONField(default=dict)                            # 2: dict without brackets
+          def __str__(self): return self.name
+
+      class CheapestFirst(Product):
+          class Meta:
+              proxy = True                                                    # 3
+              ordering = ["price"]
+      ```
+
+      ```check
+      Q: The admin should have a second page for the same orders, showing only the open ones. Which kind of model fits?
+      - An abstract model
+      - A multi-table child
+      * A proxy model with its own manager
+      - A copy of the table
+      > The rows stay in one table. The proxy only changes how they're listed.
+      ```
+
+      ```flashcards
+      JSONField :: Stores a dictionary or list in one column. Look inside with details__size__h=3
+      UUIDField(primary_key=True, default=uuid.uuid4) :: A long random key that nobody can guess. The owner check stays necessary
+      validators=[…] :: Checks in full_clean(), model forms and the admin, but not in save()
+      db_default :: A default that the database fills in, also for rows from other programs
+      Multi-table inheritance :: The child has a table of its own, linked to the parent's. Every query joins both
+      Proxy model :: The same table with another order, manager or methods
+      GenericForeignKey :: Points to a row of any model. The database doesn't guard it
+      CompositePrimaryKey :: A key made of several columns, since Django 5.2
+      Fixture :: A file with rows, written by dumpdata and read by loaddata
+      ```
+    quiz:
+      - q: "`details` is a `JSONField` with `{\"size\": {\"h\": 3}}`. How do you find this row?"
+        options: ["`filter(details=\"size.h=3\")`", "`filter(details__size__h=3)`", "`filter(details[\"size\"][\"h\"]=3)`", "Only with a loop in Python"]
+        answer: 1
+        explain: "Two underscores lead into the JSON, as they do into a connected table."
+      - q: "Every product has a weight, and the shop often sorts by it. Where does it go?"
+        options: ["Into the JSONField, next to the other details", "Into a fixture", "Into a proxy model", "Into a column of its own"]
+        answer: 3
+        explain: "A real column has a type, rules and an ordinary index."
+      - q: "Orders have UUID keys. Do you still check that the order belongs to the visitor?"
+        options: ["Yes, because an address can be passed on", "No, nobody can guess the address", "Only in the admin", "Only if the site has no HTTPS"]
+        answer: 0
+        explain: "A UUID hides the number, but it isn't a permission."
+      - q: "`price` has `MinValueValidator(1)`. What does `Product(name=\"Gift\", price=0).save()` do?"
+        options: ["It raises a ValidationError", "It stores 1 instead", "It stores the row with price 0", "It stores the row without a price"]
+        answer: 2
+        explain: "Validators run in `full_clean()` and forms; `save()` doesn't call them."
+      - q: "What's wrong with `default=uuid.uuid4()`?"
+        options: ["UUIDs can't be a default", "It's slower than a number", "It only works with PostgreSQL", "All new rows get the same value"]
+        answer: 3
+        explain: "The brackets call the function once, when the file is loaded."
+      - q: "A script writes rows with plain SQL and leaves out `created`. Which field still gets a value?"
+        options: ["`DateTimeField(db_default=Now())`", "`DateTimeField(default=timezone.now)`", "`DateTimeField(auto_now_add=True)`", "None of them"]
+        answer: 0
+        explain: "Only `db_default` is known to the database; Python fills in the other two."
+      - q: "`class Restaurant(Place)` is neither abstract nor a proxy. What does a query for restaurants cost?"
+        options: ["One query per restaurant", "A join of two tables", "Nothing extra, all is in one table", "A new table for each query"]
+        answer: 1
+        explain: "The name is in the parent's table, and the extra fields are in the child's."
+      - q: "You want the same rows in another order and with one more method. Which model?"
+        options: ["An abstract model", "A multi-table child", "A proxy model", "A model with a GenericForeignKey"]
+        answer: 2
+        explain: "A proxy uses the parent's table and changes only the behaviour."
+      - q: "What do you give up with a `GenericForeignKey`?"
+        options: ["Comments on more than one model", "The guarantee by the database that the row exists", "The model's own primary key", "The use of `prefetch_related`"]
+        answer: 1
+        explain: "It's stored as a model and a number, and the database doesn't know they belong together."
+      - q: "You change a loaded row, and then run `loaddata` with the same fixture again. What happens?"
+        options: ["The row has the fixture's values again", "Your change stays, existing rows are skipped", "The row is there twice", "The command stops with an error"]
+        answer: 0
+        explain: "Rows with the same key are overwritten."
 
   - slug: advanced-queries
     title: "Questions Inside Questions"

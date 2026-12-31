@@ -8,6 +8,21 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.193 — 31 Dec 2026
+
+- **13 new lessons in six courses**, each with examples to run, an exercise and a 10-question quiz:
+  - **Python:** bits, bytes and text encoding; type hints, part 2; more of the standard library; async in real programs.
+  - **Django:** nested, fast and tested APIs; more kinds of fields, keys and models.
+  - **Flask:** logging in to an API with JWT; background jobs, caching and signals.
+  - **FastAPI:** HTML pages, static files and sub-apps.
+  - **HTML & CSS:** popovers, dialogs and anchor positioning; scroll-driven animations and view transitions.
+  - **JavaScript:** browser APIs you'll actually use; files and binary data.
+- **Fix: Visualize works with Flask code** that imports `request`, `g`, `session` or `current_app`. It used to stop with an error.
+- **Fix: step-by-step lists that showed no steps** now appear, in 12 places in the Git & CI/CD, HTML & CSS and React courses.
+- **Fix: dialogs in HTML & CSS previews close** when you click their Close button.
+- **Fix: flashcards** no longer cut off long code names, and cards that start with `#` or `*` show them as text.
+- **Update** to KaTeX, which draws the maths formulas.
+
 ## 1.0.192 — 31 Dec 2026
 
 - **Fix: JavaScript, TypeScript and React projects, and Visualize, on Intel and AMD computers.** The new Node.js in 1.0.191 reserves more memory when it starts, so grading and the visualizer went over their limit there.

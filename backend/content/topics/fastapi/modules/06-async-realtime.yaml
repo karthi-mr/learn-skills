@@ -1,12 +1,12 @@
 slug: async-realtime
 title: Async & Real-time
-subtitle: async/await, background tasks, middleware, CORS, uploads, WebSockets & streaming
+subtitle: async/await, background tasks, middleware, CORS, uploads, HTML pages, WebSockets & streaming
 icon: zap
 color: "#ffc43d"
 description: >
   Use async/await properly, run work after the response with background tasks, wrap every
   request with middleware, configure CORS for browser clients, handle file uploads and
-  downloads, build real-time features with WebSockets, and stream results with Server-Sent
+  downloads, serve HTML pages and static files, build real-time features with WebSockets, and stream results with Server-Sent
   Events and JSON Lines.
 outcomes:
   - Explain the event loop and choose correctly between def and async def
@@ -14,6 +14,7 @@ outcomes:
   - Schedule background tasks and design 202-Accepted job endpoints
   - Write HTTP middleware and configure CORS correctly
   - Accept, validate, stream and serve files safely
+  - Serve HTML pages, static files and a built frontend, and mount a second app safely
   - Build WebSocket endpoints with connection managers, rooms and auth
   - Stream results with Server-Sent Events and JSON Lines, and resume after a lost connection
 
@@ -984,6 +985,518 @@ sections:
         options: ["Anyone to read the bucket", "A client to upload directly to storage for a short time", "Bypassing auth forever", "Server-side rendering"]
         answer: 1
         explain: "Bytes skip your API servers."
+
+  - slug: pages-static-files-sub-apps
+    title: "Serving Pages, Static Files & Sub-apps"
+    summary: HTML pages with Jinja2 templates, CSS and images, safe escaping, a built frontend, and mounting a second app.
+    minutes: 34
+    content: |
+      # Serving Pages, Static Files & Sub-apps 🖼️
+
+      So far your API has answered with JSON. But sooner or later someone asks for a **page**: a price list for the shop
+      counter, a small admin screen, a status page for the team. You don't need a second project or a JavaScript
+      framework for that. FastAPI can serve HTML too.
+
+      | You want to serve | Use |
+      |---|---|
+      | files that are the same for everyone: CSS, images, a PDF menu | `StaticFiles` |
+      | an HTML page filled with your data | `Jinja2Templates` |
+      | a finished React or Vue app | `app.frontend()` |
+      | a second, separate FastAPI app under one path | `app.mount()` |
+
+      ## 1. Static files
+
+      A **static file** is sent exactly as it is on disk. One line serves a whole folder:
+
+      ```python
+      from pathlib import Path
+
+      from fastapi import FastAPI
+      from fastapi.staticfiles import StaticFiles
+
+      BASE = Path(__file__).parent            # the folder this file is in
+
+      app = FastAPI()
+      app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
+      ```
+
+      - `"/static"` is the start of the URL. `static/css/shop.css` is now at `/static/css/shop.css`.
+      - `directory` is the folder on disk.
+      - `name` lets you refer to the folder later, when you build links.
+
+      To **mount** means: hand over *every* path that starts with `/static` to another small app. `StaticFiles` is that app.
+      It sets the right `Content-Type`, answers 404 for a missing file, and blocks `../` tricks that try to leave the folder.
+
+      ```playground
+      GET /static/shop.css
+      ---
+      from pathlib import Path
+
+      from fastapi import FastAPI
+      from fastapi.staticfiles import StaticFiles
+
+      BASE = Path(__file__).parent
+
+      # The playground has only this one file, so the code writes the CSS file first.
+      # In your project it is a normal file that you create in your editor.
+      (BASE / "static").mkdir(exist_ok=True)
+      (BASE / "static" / "shop.css").write_text("h1 { color: teal; }")
+
+      app = FastAPI()
+      app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
+      ```
+
+      You get the CSS, with an **`ETag`** header: a fingerprint of the file. The browser sends it back next time, and if the
+      file hasn't changed, `StaticFiles` answers a short `304 Not Modified` without the content. Now ask for
+      `/static/shop2.css`: a 404.
+
+      ```warning
+      Everything in that folder is **public**: anyone can ask for any file whose name they know or guess. Never point
+      `StaticFiles` at your project folder (it holds `.env` and your code) or at private uploads. Send private files with
+      `FileResponse` (previous lesson), from an endpoint that checks the user first.
+      ```
+
+      ## 2. A page from a template
+
+      A **template** is an HTML file with gaps. **Jinja2** is the tool that fills the gaps. It is already there if you installed
+      `fastapi[standard]`; otherwise run `pip install jinja2`. A typical layout:
+
+      ```text
+      shop/
+      ├── main.py
+      ├── static/
+      │   └── shop.css
+      └── templates/
+          └── products.html
+      ```
+
+      | In the template | Meaning |
+      |---|---|
+      | `{{ shop }}` | print a value |
+      | `{% for p in products %} … {% endfor %}` | repeat this part for each item |
+      | `{% if p.stock == 0 %} … {% endif %}` | show this part only when it is true |
+      | `{{ url_for('static', path='shop.css').path }}` | the link to a file in the mount named `static` |
+
+      ```playground
+      GET /products
+      ---
+      from pathlib import Path
+
+      from fastapi import FastAPI, Request
+      from fastapi.responses import HTMLResponse
+      from fastapi.staticfiles import StaticFiles
+      from fastapi.templating import Jinja2Templates
+
+      BASE = Path(__file__).parent
+      (BASE / "static").mkdir(exist_ok=True)
+      (BASE / "templates").mkdir(exist_ok=True)
+      (BASE / "static" / "shop.css").write_text("h1 { color: teal; }")
+      (BASE / "templates" / "products.html").write_text("""<!doctype html>
+      <link rel="stylesheet" href="{{ url_for('static', path='shop.css').path }}">
+      <h1>{{ shop }}</h1>
+      <ul>
+      {% for p in products %}<li>{{ p.name }}: ₹{{ p.price }}{% if p.stock == 0 %} (sold out){% endif %}</li>
+      {% endfor %}</ul>
+      """, encoding="utf-8")
+
+      app = FastAPI()
+      app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
+      templates = Jinja2Templates(directory=BASE / "templates")
+
+      PRODUCTS = [
+          {"name": "Filter coffee", "price": 180, "stock": 12},
+          {"name": "Banana chips", "price": 90, "stock": 0},
+      ]
+
+      @app.get("/products", response_class=HTMLResponse)
+      def products_page(request: Request):
+          return templates.TemplateResponse(request, "products.html",
+                                            {"shop": "Meena Stores", "products": PRODUCTS})
+      ```
+
+      The response is a finished page:
+
+      ```text
+      <!doctype html>
+      <link rel="stylesheet" href="/static/shop.css">
+      <h1>Meena Stores</h1>
+      <ul>
+      <li>Filter coffee: ₹180</li>
+      <li>Banana chips: ₹90 (sold out)</li>
+      </ul>
+      ```
+
+      Three things to notice:
+
+      - `TemplateResponse` takes the **request first**, then the file name, then a dictionary: the values the template may use.
+      - `response_class=HTMLResponse` tells `/docs` that this endpoint returns HTML, not JSON.
+      - `url_for(...)` alone gives a full address such as `http://127.0.0.1:8000/static/shop.css`. Behind a proxy, the
+        `http` or the host can come out wrong. `.path` keeps only `/static/shop.css`, which is right for links inside your own site.
+
+      ```info
+      Older tutorials write `TemplateResponse("products.html", {"request": request})`. That order no longer works. With current
+      versions it fails with the puzzling `TypeError: unhashable type: 'dict'`.
+      ```
+
+      Load the data in the endpoint and give the template plain values. Don't query the database from the template.
+      The Flask course has a full module on Jinja2, with shared layouts and macros; the template language is the same.
+
+      ## 3. Escaping: keep other people's text as text
+
+      Suppose a customer writes this review: `<script>stealCookies()</script>`. If your page prints it as it is, the browser
+      **runs** it, for every visitor. That attack is called **XSS** (cross-site scripting).
+
+      Jinja2 can **escape** values: it turns `<` into `&lt;`, so the browser *shows* the character instead of starting a tag.
+      `Jinja2Templates(directory=...)` switches this on by itself. Compare the two lines:
+
+      ```playground
+      GET /reviews
+      ---
+      from pathlib import Path
+
+      from fastapi import FastAPI, Request
+      from fastapi.responses import HTMLResponse
+      from fastapi.templating import Jinja2Templates
+
+      BASE = Path(__file__).parent
+      (BASE / "templates").mkdir(exist_ok=True)
+      (BASE / "templates" / "reviews.html").write_text("""<p>Escaped: {{ review }}</p>
+      <p>DANGER: {{ review | safe }}</p>
+      """)
+
+      app = FastAPI()
+      templates = Jinja2Templates(directory=BASE / "templates")
+
+      @app.get("/reviews", response_class=HTMLResponse)
+      def reviews(request: Request):
+          return templates.TemplateResponse(request, "reviews.html",
+                                            {"review": "<script>stealCookies()</script>"})
+      ```
+
+      ```text
+      <p>Escaped: &lt;script&gt;stealCookies()&lt;/script&gt;</p>
+      <p>DANGER: <script>stealCookies()</script></p>
+      ```
+
+      The first line is harmless. In the second, `| safe` means "I promise this is safe, don't escape it". Never use it on
+      text that came from a user.
+
+      Escaping has limits. Know these four:
+
+      - **The file name decides.** Only templates ending in `.html`, `.htm` or `.xml` are escaped. `reviews.j2`, `reviews.jinja2`
+        and `reviews.html.jinja` are **not**. Name your pages `.html`.
+      - **Building HTML yourself skips it.** `HTMLResponse(f"<p>{review}</p>")` escapes nothing.
+      - **Links need their own check.** `<a href="{{ url }}">` still accepts `javascript:...`, which has no `<` to escape.
+        For links from users, allow only `http://` and `https://`. Always put quotes around attribute values, too.
+      - **Inside `<script>`, use `tojson`.** Write `const items = {{ products | tojson }};` to hand data to JavaScript safely.
+
+      ```check
+      Q: You rename `reviews.html` to `reviews.html.jinja` because your editor colours it better. What changes?
+      - Nothing: Jinja2 looks at the content, not the name
+      - FastAPI can't find templates with two endings
+      * Values are no longer escaped, so a review with a script tag would run
+      - The page is sent as plain text
+      > Escaping is switched on only for names that end in .html, .htm or .xml.
+      ```
+
+      ## 4. The order of routes and mounts
+
+      FastAPI checks routes and mounts **from top to bottom, and the first match wins**, just as `/books/latest` had to come before
+      `/books/{book_id}`. A mount matches everything that starts with its path. And *every* path starts with `/`.
+
+      ```playground
+      GET /api/products
+      ---
+      from pathlib import Path
+
+      from fastapi import FastAPI
+      from fastapi.staticfiles import StaticFiles
+
+      SITE = Path(__file__).parent / "site"
+      SITE.mkdir(exist_ok=True)
+      (SITE / "index.html").write_text("<h1>Welcome to Meena Stores</h1>")
+
+      app = FastAPI()
+
+      app.mount("/", StaticFiles(directory=SITE, html=True), name="site")
+
+      @app.get("/api/products")
+      def products():
+          return ["Filter coffee", "Banana chips"]
+      ```
+
+      You get a **404**, although the endpoint is right there. The mount took the request and looked for a file named
+      `api/products`. Move the `app.mount(...)` line to the very bottom and run again: now the list comes back, and `/` still
+      shows the page. (`html=True` makes `StaticFiles` send `index.html` for a folder.)
+
+      ```tip
+      Mount at a clear prefix such as `/static`, and the problem mostly disappears. If you must mount at `/`, make it the
+      last line, after every `include_router`.
+      ```
+
+      ## 5. A built React or Vue app: `app.frontend()`
+
+      Frontend tools such as Vite **build** an app into a folder of plain files, usually called `dist`. One line serves it
+      (FastAPI **0.138+**):
+
+      ```python
+      app.frontend("/", directory=BASE / "dist")
+      ```
+
+      Why not `StaticFiles` at `/`? There are two differences:
+
+      1. **Your endpoints always win**, wherever the line stands. The trap from section 4 is gone.
+      2. **It understands page addresses that aren't files.** React Router may show a page at `/orders/7`, but there is no file
+         with that name. When someone reloads that page, `StaticFiles` answers 404. `app.frontend()` sends `index.html`, and
+         the JavaScript in it shows order 7.
+
+      ```playground
+      GET /orders/7
+      Accept: text/html
+      ---
+      from pathlib import Path
+
+      from fastapi import FastAPI
+
+      DIST = Path(__file__).parent / "dist"
+      DIST.mkdir(exist_ok=True)
+      (DIST / "index.html").write_text("<div id='root'>The React app starts here</div>")
+
+      app = FastAPI()
+      app.frontend("/", directory=DIST)       # first, and still not in the way
+
+      @app.get("/api/orders")
+      def orders():
+          return [{"id": 7, "status": "shipped"}]
+      ```
+
+      Try `/api/orders`: the endpoint answers. Then go back to `/orders/7` and delete the `Accept` line: **404**. Only a request
+      that asks for HTML gets `index.html`. Browsers do that when you open a page, but not when a page loads a script or an image.
+
+      So a mistyped `/api/ordres` opened in the address bar shows your app with status 200, while a `fetch()` call to it normally
+      gets a 404. If your build has a `404.html`, that file is sent instead, with status 404.
+
+      `app.frontend()` sends finished files only. It doesn't run Next.js-style rendering on the server.
+
+      ## 6. Mounting a second FastAPI app
+
+      `app.mount()` also accepts a whole FastAPI app, called a **sub-app**. Say your partners need a few endpoints, with docs
+      that show nothing about your internal ones:
+
+      ```playground
+      GET /partners/orders
+      ---
+      from typing import Annotated
+
+      from fastapi import Depends, FastAPI, Header, HTTPException
+
+      def staff_only(x_staff: Annotated[str | None, Header()] = None):   # stands in for a real login check
+          if x_staff != "yes":
+              raise HTTPException(401, "Staff only")
+
+      app = FastAPI(title="Shop", dependencies=[Depends(staff_only)])
+
+      @app.get("/sales")
+      def sales():
+          return {"today": 45200}
+
+      partners = FastAPI(title="Partner API")
+
+      @partners.get("/orders")
+      def partner_orders():
+          return [{"id": 7, "status": "shipped"}]
+
+      app.mount("/partners", partners)
+      ```
+
+      Run it, then try `/sales`. `/sales` answers 401, but `/partners/orders` answers **200 to anyone**. The dependency on `app`
+      doesn't reach the sub-app. A mounted app is independent:
+
+      | | `include_router(router)` | `mount("/partners", partners)` |
+      |---|---|---|
+      | Docs | in the main `/docs` | its own `/partners/docs`; not in the main docs |
+      | The main app's `dependencies=[...]` | apply | **don't apply** |
+      | The main app's exception handlers | apply | **don't apply** |
+      | Startup code (**lifespan**, taught in the performance module) | the main app's runs | the sub-app's own **doesn't run** |
+      | The main app's middleware | applies | applies: it wraps everything |
+
+      To protect the sub-app, give it the check too: `FastAPI(title="Partner API", dependencies=[Depends(staff_only)])`.
+      That protects its endpoints, but not its docs page: `/partners/docs` stays open, as `/docs` does.
+
+      The same goes for `StaticFiles`: it is mounted, so your dependencies don't guard it. `app.frontend()` is different. It
+      belongs to the main app, so the main app's dependencies do run for its files.
+
+      **Which one?** Use a router. Mount only when you need separate docs, or when you add an app that already exists.
+
+      ## 7. When should nginx or a CDN send the files?
+
+      `StaticFiles` is fine for an internal tool or a small site. But each image then takes some time from the same Python workers
+      that run your endpoints. Move the files out when you have many visitors, large files, or users far from your server.
+
+      - **nginx** is a web server that often stands in front of your app already. It can send the files itself and pass
+        everything else on to FastAPI.
+      - A **CDN** (content delivery network) keeps copies in many cities, so a user in Kochi isn't waiting for a server in Virginia.
+
+      ```nginx
+      server {
+          listen 80;
+
+          location /static/ {
+              root /srv/shop;                       # /static/shop.css is the file /srv/shop/static/shop.css
+              add_header Cache-Control "public, max-age=3600";
+          }
+
+          location / {
+              proxy_pass http://127.0.0.1:8000;     # everything else goes to FastAPI
+          }
+      }
+      ```
+
+      nginx picks the **longest** matching prefix, not the first, so the order doesn't matter here. Your templates don't change
+      either: the address is still `/static/shop.css`.
+
+      ```tip
+      `max-age=3600` lets browsers keep a file for an hour without asking. If you change `shop.css`, some visitors see the old
+      one until then. Build tools solve this by putting a fingerprint in the name, such as `app.3f9a1c.js`: new content,
+      new name. Files named like that can be kept for a year.
+      ```
+
+      ## 8. Careful: common mistakes
+
+      - **`directory="static"` without `BASE`.** That path starts from the folder where you *run the command*, not where `main.py`
+        is. Start the app from elsewhere and you get `RuntimeError: Directory 'static' does not exist`.
+      - **Forgetting the files in the Docker image.** Copy `static/` and `templates/` too, not only the `.py` files.
+      - **An endpoint below a mount with the same prefix.** `@app.get("/static/version")` after the `/static` mount never runs.
+      - **Trusting a mount to be protected.** Open it once without logging in, or better, write a test for it.
+
+      `TestClient` gives tests two extras for template pages: which template was used, and with which values.
+
+      ```python
+      def test_products_page():
+          r = client.get("/products")
+          assert r.status_code == 200
+          assert r.template.name == "products.html"
+          assert r.context["shop"] == "Meena Stores"
+          assert "Filter coffee" in r.text
+      ```
+
+      ## 9. Your turn: a safe notice board
+
+      Kavya's housing society has a notice board page. It works, but it has three problems: the CSS gives a 404, a notice can run a
+      script, and the HTML is glued together in Python. Repair it:
+
+      1. serve the `static` folder at `/static`, so that `/static/board.css` works and `/static/nope.css` gives 404
+      2. write a template `board.html`, and return it with `TemplateResponse`
+      3. link the CSS with `url_for`, and show every notice as one `<li>`, escaped
+
+      ```playground
+      GET /board
+      ---
+      from pathlib import Path
+
+      from fastapi import FastAPI, Request
+      from fastapi.responses import HTMLResponse
+      from fastapi.staticfiles import StaticFiles
+      from fastapi.templating import Jinja2Templates
+
+      BASE = Path(__file__).parent
+      (BASE / "static").mkdir(exist_ok=True)
+      (BASE / "templates").mkdir(exist_ok=True)
+      (BASE / "static" / "board.css").write_text("li { margin: 8px; }")
+
+      app = FastAPI()
+      NOTICES = ["Water off on Sunday, 10 to 12", "<script>alert('hi')</script>"]
+
+      @app.get("/board", response_class=HTMLResponse)
+      def board():
+          items = "".join(f"<li>{n}</li>" for n in NOTICES)
+          return f"<link rel='stylesheet' href='/static/board.css'><ul>{items}</ul>"
+      ```
+
+      You're done when `/static/board.css` shows the CSS, `/static/nope.css` gives 404, and `/board` contains:
+
+      ```text
+      <li>Water off on Sunday, 10 to 12</li>
+      <li>&lt;script&gt;alert(&#39;hi&#39;)&lt;/script&gt;</li>
+      ```
+
+      Try it before you read on.
+
+      **One solution:** keep the lines down to `board.css`, and replace the rest with this.
+
+      ```python
+      (BASE / "templates" / "board.html").write_text("""<!doctype html>
+      <link rel="stylesheet" href="{{ url_for('static', path='board.css').path }}">
+      <ul>
+      {% for notice in notices %}<li>{{ notice }}</li>
+      {% endfor %}</ul>
+      """)
+
+      app = FastAPI()
+      app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
+      templates = Jinja2Templates(directory=BASE / "templates")
+      NOTICES = ["Water off on Sunday, 10 to 12", "<script>alert('hi')</script>"]
+
+      @app.get("/board", response_class=HTMLResponse)
+      def board(request: Request):
+          return templates.TemplateResponse(request, "board.html", {"notices": NOTICES})
+      ```
+
+      The script is now only text on the page. You didn't write any escaping code: the `.html` ending switched it on.
+
+      ```flashcards
+      Static file :: Sent exactly as it is on disk — CSS, images, scripts
+      app.mount(path, app) :: Hands every path under a prefix to another, independent app
+      Jinja2Templates :: Fills HTML files from a folder with your data
+      TemplateResponse(request, name, context) :: Request first, then the file name, then the values
+      Escaping :: Turning `<` into `&lt;` so that text is shown, not run
+      `| safe` :: Switches escaping off for one value — never use it on user text
+      `app.mount("/", ...)` :: Must come last, or it swallows the routes below it
+      `app.frontend("/", directory="dist")` :: Serves a built React or Vue app; your endpoints always win
+      Sub-app :: Own docs, own dependencies — the main app's checks don't protect it
+      ```
+
+    quiz:
+      - q: "What does `app.mount(\"/static\", StaticFiles(directory=BASE / \"static\"), name=\"static\")` do?"
+        options: ["Copies the folder into the database at startup", "Creates one documented endpoint per file", "Asks for a login before each file is sent", "Hands every path under /static to an app that sends files from the folder"]
+        answer: 3
+        explain: "A mount passes all paths with that prefix to another app, here one that sends files."
+      - q: "Which call returns the page with current versions of FastAPI?"
+        options: ["TemplateResponse(\"page.html\", {\"request\": request})", "TemplateResponse(request, \"page.html\", {\"shop\": shop})", "TemplateResponse({\"shop\": shop}, \"page.html\", request)", "TemplateResponse(\"page.html\", request, {\"shop\": shop})"]
+        answer: 1
+        explain: "The request comes first, then the template's name, then the values."
+      - q: "A user's comment contains a script tag and your `comments.html` prints it with `{{ comment }}`. What happens?"
+        options: ["The browser shows the tag as text", "The browser runs the script", "Jinja2 raises an error", "The comment is left out of the page"]
+        answer: 0
+        explain: "Templates that end in .html are escaped, so `<` becomes `&lt;` and nothing runs."
+      - q: "Which of these pages is open to XSS when `name` comes from a user?"
+        options: ["hello.html with {{ name }}", "hello.htm with {{ name }}", "hello.j2 with {{ name }}", "hello.xml with {{ name }}"]
+        answer: 2
+        explain: "Escaping is on only for .html, .htm and .xml, so a .j2 template prints the value as it is."
+      - q: "`app.mount(\"/\", StaticFiles(...))` stands above `@app.get(\"/api/products\")`. What does GET /api/products return?"
+        options: ["The product list", "404", "A redirect to /", "422"]
+        answer: 1
+        explain: "The mount matches first and looks for a file called api/products, which doesn't exist."
+      - q: "A user reloads the React page /orders/7, and no such file exists in `dist`. What does `app.frontend(\"/\", directory=\"dist\")` send by default when there's no 404.html?"
+        options: ["A 404 with JSON", "A list of the files in dist", "A redirect to /docs", "index.html, so that the React app can show the page"]
+        answer: 3
+        explain: "Browser page requests that match no file get index.html, and the app's own router takes over."
+      - q: "The main app has `dependencies=[Depends(check_login)]` and mounts a second FastAPI app at /partners. Who can call /partners/orders?"
+        options: ["Anyone, unless the sub-app has its own check", "Only users who pass check_login", "Nobody until it is included as a router", "Only users who first open /partners/docs"]
+        answer: 0
+        explain: "A mounted app is independent, so the main app's dependencies don't run for it."
+      - q: "Where do you find the docs of a FastAPI app that is mounted at /partners?"
+        options: ["In the main /docs, under a partners tag", "At /docs/partners", "At /partners/docs", "Mounted apps have no docs"]
+        answer: 2
+        explain: "The sub-app has its own docs under its own prefix, and the main docs don't list its endpoints."
+      - q: "You split a growing API into files, and all endpoints should share one login check and one docs page. What fits?"
+        options: ["Mount one FastAPI app per file", "include_router for each file", "StaticFiles with html=True", "One app.frontend() per file"]
+        answer: 1
+        explain: "Routers become part of the main app, so they share its dependencies and its docs."
+      - q: "When is it worth letting nginx or a CDN send the static files?"
+        options: ["As soon as a page uses a template", "Whenever a file is missing", "With many visitors, large files, or users far away", "Only when the files must stay private"]
+        answer: 2
+        explain: "It frees the Python workers for your endpoints, and a CDN also brings the files closer to users."
 
   - slug: websockets
     title: WebSockets & Real-time

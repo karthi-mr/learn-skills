@@ -26,7 +26,7 @@ def test_course_shape(topic):
     assert len(topic.modules) == 12
     assert topic.playground == {"path": "/playground?lang=web", "label": "Open the HTML & CSS Playground"}
     for m in topic.modules:
-        assert len(m.sections) == 4, m.slug
+        assert len(m.sections) >= 4, m.slug
         assert m.test is None and m.project is not None and m.project.web, m.slug
         for s in m.sections:
             assert len(s.quiz) == 10, f"{m.slug}/{s.slug}"
@@ -107,6 +107,7 @@ def test_runner_page_is_sandboxed_with_its_own_nonce():
     for part in ("sandbox allow-scripts allow-forms", "connect-src 'none'", "frame-ancestors 'self'", "form-action 'none'"):
         assert part in policy
     assert "allow-same-origin" not in policy
+    assert "=== 'dialog') return;" in body                       # <form method="dialog"> may close its dialog
     assert web_runner.page()[1] != web_runner.page()[1]          # a fresh nonce per request
 
 
