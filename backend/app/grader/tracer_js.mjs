@@ -88,7 +88,10 @@ async function runProgram() {
   let error = null
   process.on('uncaughtException', (e) => { error ??= errText(e) })
   process.on('unhandledRejection', (e) => { error ??= errText(e) })
-  const worker = new Worker(new URL(import.meta.url), { workerData: { MARKER, MAX: Number(MAX), MAIN, MAP, ROOT: process.cwd() } })
+  const worker = new Worker(new URL(import.meta.url), {
+    workerData: { MARKER, MAX: Number(MAX), MAIN, MAP, ROOT: process.cwd() },
+    resourceLimits: { codeRangeSizeMb: 64 },      // the default reserves 512 MB on Intel and AMD: over the sandbox's memory limit
+  })
   worker.on('error', (e) => { fs.writeSync(2, `visualizer: ${errText(e)}\n`); process.exit(1) })
   await new Promise((resolve) => worker.once('message', resolve))           // the debugger is attached
   worker.unref()                                                             // so the program's own work decides when it's done

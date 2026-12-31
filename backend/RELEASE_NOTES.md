@@ -8,6 +8,10 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.192 — 31 Dec 2026
+
+- **Fix: JavaScript, TypeScript and React projects, and Visualize, on Intel and AMD computers.** The new Node.js in 1.0.191 reserves more memory when it starts, so grading and the visualizer went over their limit there.
+
 ## 1.0.191 — 31 Dec 2026
 
 - **Node.js 26 for JavaScript, TypeScript and React:** learners' code now runs on the current long-term version, supported until April 2029. The old version, Node 20, stopped getting security fixes in April 2026.

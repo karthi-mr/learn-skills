@@ -136,12 +136,18 @@ def _new_tmp(prefix: str) -> Path:
     return path
 
 
+# Node.js 26 reserves address space for compiled code when it starts, 512 MB on Intel and AMD and 256 MB on ARM, and uses
+# little of it. It counts towards the memory limit, so Node programs get that much more: the memory left for the code stays the same.
+NODE_CODE_RESERVATION = 512 * 1024 * 1024
+
+
 def _sandboxed(cmd: list[str], timeout: float, uid: int | None = None) -> list[str]:
     if not SANDBOX:
         return cmd
     uid = uid or settings.sandbox_uid
     gid = uid if uid != settings.sandbox_uid else settings.sandbox_gid
-    memory = str(settings.sandbox_max_memory_bytes)
+    limit = settings.sandbox_max_memory_bytes + (NODE_CODE_RESERVATION if cmd[0] == "node" else 0)
+    memory = str(limit)
     if any(str(c).endswith(MONGO_SCRIPT) for c in cmd):      # soft:hard - mongo_run.py uses the hard limit for mongod only
         memory += f":{max(MONGO_MAX_MEMORY_BYTES, settings.sandbox_max_memory_bytes)}"
     return [

@@ -400,7 +400,8 @@ class Peer {
     const { port1, port2 } = new MessageChannel();
     this.port = port1;
     this.worker = new Worker(HERE, { workerData: { sfIo: true, port: port2, flag: this.flag, mode, socketPath },
-      transferList: [port2] });
+      transferList: [port2],
+      resourceLimits: { codeRangeSizeMb: 64 } });   // the default reserves 512 MB on Intel and AMD: over the sandbox's memory limit
     this.worker.on('error', () => this.stop(EXITED));
     if (this.side === 't') this.worker.unref();
     // wait for the socket synchronously: the stub module that starts a session is evaluated synchronously too
