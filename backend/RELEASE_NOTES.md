@@ -8,6 +8,18 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.198 — 1 Jan 2027
+
+- **Clearer projects in the Python course.** Eight of the 11 projects were improved, as listed below.
+- **Worked examples** for the two projects that had none: Expense Tracker I/O and Log Analyzer.
+- **Better starter files** for Library System and Typed & Tested Inventory: every class and function is there with its
+  rules, so **Check my code** is useful from the first function you finish. The inventory project also starts you off
+  with a test file.
+- **Rules that were tested but not written down** are now in the instructions, for example that `capitalize_words`
+  turns `mIXed CASE` into `Mixed Case`.
+- **Code checks accept more correct spellings**, such as `@functools.wraps(...)` and `typing.Protocol`.
+- The speed check in Concurrency Toolkit counts only the time your code is working, not pauses of a busy computer.
+
 ## 1.0.197 — 1 Jan 2027
 
 - **Fix: the "time your code" tip** is back in the guides of projects with speed checks. Version 1.0.196 had removed it by mistake.

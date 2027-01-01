@@ -1,4 +1,4 @@
-"""Threads: a parallel map, a thread-safe counter, a worker queue, duplicate files."""
+"""Threads: a parallel map, a thread-safe counter, a worker queue; also finding repeated values."""
 
 import queue
 import threading

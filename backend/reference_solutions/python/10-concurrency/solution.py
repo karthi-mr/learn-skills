@@ -1,5 +1,5 @@
 # The entry point: the grader imports this file. The code lives in modules, by what it does:
-#   threads.py             Threads: a parallel map, a thread-safe counter, a worker queue, duplicate files
+#   threads.py             Threads: a parallel map, a thread-safe counter, a worker queue; also finding repeated values
 #   processes.py           Processes for CPU-bound work: counting primes in parallel
 #   async_tasks.py         asyncio: fetching concurrently, timeouts
 
