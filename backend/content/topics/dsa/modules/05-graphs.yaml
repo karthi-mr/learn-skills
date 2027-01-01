@@ -7,7 +7,7 @@ description: >
   Model problems as graphs and pick the right traversal. Learn adjacency lists and grids, BFS and DFS
   (including multi-source BFS and flood fill), cycle detection, topological sorting, Union-Find,
   Dijkstra / Bellman-Ford / Floyd-Warshall / 0-1 BFS, minimum spanning trees, bipartite checks,
-  strongly connected components, bridges and articulation points.
+  strongly connected components, bridges and articulation points, then Euler paths, A*, maximum flow and matching.
 outcomes:
   - Turn edge lists, grids and implicit state spaces into adjacency lists
   - Choose BFS vs DFS and write both iteratively
@@ -15,6 +15,7 @@ outcomes:
   - Use Union-Find with path compression and union by rank
   - Pick the right shortest-path algorithm from the edge weights
   - Build MSTs with Kruskal and Prim; find bipartiteness, SCCs, bridges and articulation points
+  - Find Euler paths with Hierholzer, guide a search with A*, and recognise max-flow, min-cut and matching problems
 
 sections:
   - slug: representations
@@ -1341,6 +1342,594 @@ sections:
       - {slug: maximum-employees-to-be-invited-to-a-meeting, title: "Maximum Employees to Be Invited to a Meeting", difficulty: Hard, hint: "Functional graph: cycles + longest chains into 2-cycles."}
       - {slug: reconstruct-itinerary, title: "Reconstruct Itinerary", difficulty: Hard, hint: "Use every ticket (edge) once: DFS, add an airport when stuck, reverse the result."}
       - {slug: count-unreachable-pairs-of-nodes-in-an-undirected-graph, title: "Count Unreachable Pairs of Nodes in an Undirected Graph", difficulty: Medium, hint: "Component sizes."}
+
+  - slug: euler-astar-flow
+    title: "Euler Paths, A* & Network Flow"
+    summary: Use every edge once with Hierholzer, guide Dijkstra with an estimate, and find maximum flows, minimum cuts and matchings.
+    minutes: 60
+    content: |
+      # Euler paths, A* & network flow 🚰
+
+      Three ideas that finish the graph toolkit: a route that uses **every edge once**, a shortest-path search that **knows
+      roughly where the goal is**, and **how much can flow** through a network. They look unrelated, but each one is a
+      traversal you already know (DFS, Dijkstra, BFS) with one extra rule.
+
+      This is the hardest lesson of the phase, and most of it is rarely asked. Our honest estimate:
+
+      | Topic | In coding interviews | Learn it to... |
+      |---|---|---|
+      | Euler path | Now and then. The NeetCode 150 list has one such problem, Reconstruct Itinerary | write the 10 lines from memory |
+      | A* | Rarely coded, sometimes discussed: "how would you speed up Dijkstra on a map?" | explain the estimate and its rule |
+      | Max flow, min cut | Very rarely | recognise the problem and name the tool |
+      | Bipartite matching | Rarely; small inputs usually accept bitmask DP | know the short DFS version |
+
+      Short of time? Read the Euler part, the rule for A*, and the "How to recognize it" box.
+
+      ## Part 1 — Euler paths: every edge once
+
+      ```definition
+      - An **Euler path** uses every **edge** exactly once. Vertices may repeat. If it ends where it began, it's an **Euler
+        circuit**.
+      - A **Hamiltonian path** visits every **vertex** exactly once. It sounds similar, but it's NP-complete: no fast algorithm
+        is known for the general case. An Euler path takes only O(V + E).
+      ```
+
+      So read the problem twice: "use every ticket / street / pair" is about edges, "visit every city" is about vertices.
+
+      ### Does one exist?
+
+      Each time a route passes **through** a vertex, it uses two edges: one in, one out. Only the first and the last vertex
+      can have an edge left over. That gives the whole test, as long as all the edges are in one connected piece:
+
+      | Graph | An Euler path exists when... | Where to start |
+      |---|---|---|
+      | Undirected | 0 or 2 vertices have an odd degree (number of edges) | with 2 odd ones, at one of them; with 0, at any vertex that has an edge |
+      | Directed | every vertex has as many edges out as in, **or** one has 1 extra out and one has 1 extra in | at the one with the extra edge out; if there is none, at any vertex that has an edge |
+
+      ("Graph Theory Essentials" in the Maths for AI & DSA course tells the story behind this, the bridges of Königsberg.)
+
+      ### Why plain DFS isn't enough
+
+      Meera has three flight tickets and must use each one once, starting in DEL. When she has a choice, she takes the name that
+      comes first in the alphabet.
+
+      ```diagram
+      graph LR
+        DEL((DEL)) --> BLR((BLR))
+        DEL --> MAA((MAA))
+        MAA --> DEL
+      ```
+
+      Her first choice is BLR, and there she is stuck: no ticket leaves BLR, and two are unused. But the dead end tells us
+      something. If a full route exists, the stop where you get stuck must be its **end**. So write it
+      down last, step back, and use the remaining tickets from there. This is **Hierholzer's algorithm**:
+
+      ```steps
+      ## Walk
+      From the top of the stack, follow any unused edge and push the next vertex. The edge is now used up.
+      ## Stuck? Write it down
+      If the top has no unused edges, pop it and append it to the route.
+      ## Reverse
+      When the stack is empty, the route is complete, but written from the end to the start. Reverse it.
+      ```
+
+      By hand, for Meera's tickets:
+
+      | Step | Stack | Tickets left | Route (backwards) |
+      |---|---|---|---|
+      | start | DEL | DEL→BLR, DEL→MAA, MAA→DEL | |
+      | walk | DEL, BLR | DEL→MAA, MAA→DEL | |
+      | BLR is stuck | DEL | DEL→MAA, MAA→DEL | BLR |
+      | walk | DEL, MAA | MAA→DEL | BLR |
+      | walk | DEL, MAA, DEL | none | BLR |
+      | all stuck: pop, pop, pop | empty | none | BLR, DEL, MAA, DEL |
+
+      Reversed: DEL → MAA → DEL → BLR.
+
+      ```python-run
+      from collections import defaultdict
+      from itertools import pairwise
+
+      def euler_route(tickets, start):
+          adj = defaultdict(list)
+          for a, b in sorted(tickets, reverse=True):
+              adj[a].append(b)                         # largest first, so pop() takes the smallest name
+          stack, route = [start], []
+          while stack:
+              if adj[stack[-1]]:
+                  stack.append(adj[stack[-1]].pop())   # walk on; this ticket is used
+              else:
+                  route.append(stack.pop())            # stuck: write it down
+          route.reverse()
+          return route if sorted(pairwise(route)) == sorted(tickets) else None
+
+      print(euler_route([("DEL", "BLR"), ("DEL", "MAA"), ("MAA", "DEL")], "DEL"))
+      print(euler_route([("DEL", "BLR"), ("DEL", "MAA")], "DEL"))    # two dead ends
+      ```
+
+      It prints `['DEL', 'MAA', 'DEL', 'BLR']` and `None`. The last line of the function checks that the steps of the route
+      are exactly the tickets. Without it, the second call would return DEL → MAA → BLR, with a flight nobody has a ticket
+      for. Checking only the **length** wouldn't catch that.
+
+      Every edge is pushed and popped once, so the walk is O(V + E). Sorting adds O(E log E), and you need it only when
+      the problem asks for the alphabetically smallest route.
+
+      ```tip
+      With `start = "JFK"` this is the core of **Reconstruct Itinerary**, which is in the problem list of the previous
+      lesson. Try it from a blank page. Many solutions there are recursive: then the depth can reach the number of tickets,
+      and Python stops at about 1,000 nested calls. The stack version has no such limit.
+      ```
+
+      ## Part 2 — A*: Dijkstra with a sense of direction
+
+      Dijkstra settles the vertices closest to the start, in **all** directions. If you drive east, it still looks at
+      every town to the west that is closer than your goal. A* (say "A star") adds a guess of what is left:
+
+      - **g** = cost of the best route found so far from the start to this vertex. Dijkstra orders its heap by g.
+      - **h** = estimated cost from this vertex to the goal. It's also called the **heuristic**.
+      - **f = g + h** = estimated cost of the whole trip through this vertex. A* orders its heap by f.
+
+      Five towns on one straight road, with S as the start and G as the goal:
+
+      ```diagram
+      graph LR
+        X((X)) ---|1| W((W)) ---|1| S((S)) ---|2| E((E)) ---|2| G((G))
+      ```
+
+      Take the distance along the road as h: X 6, W 5, S 4, E 2, G 0. In this trace, each cell holds the f of a town:
+
+      ```trace
+      title: A* from S to G — cells are the towns X, W, S, E, G and hold f = g + h
+      array: ∞ ∞ 4 ∞ ∞
+      U=2 found=2 set=1:6,3:4 | settle S (g=0): W gets f = 1 + 5 = 6, E gets f = 2 + 2 = 4
+      U=3 found=2,3 set=4:4 | settle E (g=2): G gets f = 4 + 0 = 4
+      U=4 found=2,3,4 | settle G (g=4): done. W still waits with f = 6 and X was never reached
+      ```
+
+      A* settles 3 towns. Dijkstra settles all 5, because W (1) and X (2) are closer to S than G (4).
+
+      ### The rule for h
+
+      ```definition
+      - h is **admissible** if it never overestimates: h(v) ≤ the true cheapest cost from v to the goal, for every v.
+      - h is **consistent** if it never drops by more than the edge you take: h(u) ≤ cost(u, v) + h(v) for every edge,
+        and h(goal) = 0. Every consistent h is also admissible, but not the other way round.
+      ```
+
+      With non-negative edge costs, and stopping when the goal is **popped** from the heap:
+
+      | Your code | What h must be for a shortest route |
+      |---|---|
+      | may open a vertex again when a cheaper route to it turns up (`if g > best[u]: continue`) | **admissible** |
+      | never opens a settled vertex again (a `done` set) | **consistent**; admissible alone isn't enough |
+
+      With h = 0 everywhere, A* is exactly Dijkstra. The closer h gets to the truth without passing it, the fewer vertices
+      you settle. On a grid, pick h from the allowed moves:
+
+      | Moves, each costing at least 1 | Consistent h |
+      |---|---|
+      | 4 directions | `abs(r - gr) + abs(c - gc)` (Manhattan distance) |
+      | 8 directions | `max(abs(r - gr), abs(c - gc))` |
+
+      ### On a grid with walls
+
+      The code below is the Dijkstra template from "Shortest Paths" with f in front. It draws the cells each search settles
+      as `o`.
+
+      ```python-run
+      import heapq
+
+      def astar(grid, start, goal, h):
+          best, settled = {start: 0}, set()
+          heap = [(h(start), 0, start)]                  # (f, g, cell)
+          while heap:
+              f, g, (r, c) = heapq.heappop(heap)
+              if g > best[r, c]: continue                # stale entry
+              settled.add((r, c))
+              if (r, c) == goal: return g, settled       # stop when the goal is POPPED
+              for cell in ((r + 1, c), (r - 1, c), (r, c + 1), (r, c - 1)):
+                  if grid[cell[0]][cell[1]] != "#" and g + 1 < best.get(cell, float("inf")):
+                      best[cell] = g + 1
+                      heapq.heappush(heap, (g + 1 + h(cell), g + 1, cell))
+          return None, settled
+
+      grid = ["#####################",
+              "#...................#",
+              "#...................#",
+              "#...........#.......#",
+              "#........S..#...G...#",
+              "#...........#.......#",
+              "#...................#",
+              "#...................#",
+              "#####################"]
+      start, goal = (4, 9), (4, 16)
+      searches = {"Dijkstra (h = 0)": lambda p: 0,
+                  "A* (Manhattan)": lambda p: abs(p[0] - goal[0]) + abs(p[1] - goal[1])}
+      for name, h in searches.items():
+          steps, settled = astar(grid, start, goal, h)
+          print(f"{name}: {steps} steps, {len(settled)} cells settled")
+          for r, row in enumerate(grid):
+              print("".join("o" if ch == "." and (r, c) in settled else ch for c, ch in enumerate(row)))
+      ```
+
+      Both find a route of 11 steps. Dijkstra settles 113 cells and A* 41. The worst case of A* is no better than
+      Dijkstra's: with a poor estimate it searches just as much.
+
+      ### When "admissible" isn't enough
+
+      Here the true cheapest route is S → A → C → G = 1 + 1 + 3 = 5.
+
+      ```diagram
+      graph LR
+        S((S)) -->|1| A((A))
+        S -->|3| C((C))
+        A -->|1| C
+        C -->|3| G((G))
+      ```
+
+      Take h(S) = 0, h(A) = 4, h(C) = 0, h(G) = 0. Nothing is overestimated: from A the true cost is 4. But h isn't
+      consistent, because it falls from 4 to 0 over the edge A → C, which costs only 1.
+
+      ```python-run
+      import heapq
+
+      graph = {"S": [("A", 1), ("C", 3)], "A": [("C", 1)], "C": [("G", 3)], "G": []}
+      h = {"S": 0, "A": 4, "C": 0, "G": 0}
+
+      def astar(reopen):
+          best, done, heap = {"S": 0}, set(), [(h["S"], 0, "S")]
+          while heap:
+              f, g, u = heapq.heappop(heap)
+              if g > best[u]: continue
+              if u == "G": return g
+              done.add(u)
+              for v, w in graph[u]:
+                  if v in done and not reopen: continue    # "C is settled, leave it"
+                  if g + w < best.get(v, float("inf")):
+                      best[v] = g + w
+                      heapq.heappush(heap, (g + w + h[v], g + w, v))
+
+      print("never reopen:", astar(reopen=False))
+      print("may reopen:  ", astar(reopen=True))
+      ```
+
+      The first prints 6, which is wrong, and the second 5. C has the smaller f (3 against 5), so it's settled through the
+      expensive edge, before A offers the cheaper way. Distances that come from geometry, like the two grid formulas, are
+      consistent, so you rarely meet this. It matters when you invent your own estimate.
+
+      ## Part 3 — Max flow: how much fits through?
+
+      Now each edge is a one-way pipe, and its number is a **capacity**: the most it can carry per minute. How much water can go
+      from a **source** S to a **sink** T? Two rules: no pipe carries more than its capacity, and at every other point, what
+      comes in goes out.
+
+      ```diagram
+      graph LR
+        S((S)) -->|5| A((A))
+        S -->|2| B((B))
+        A -->|1| B
+        A -->|3| T((T))
+        B -->|6| T
+      ```
+
+      The natural idea is to find a route from S to T with room left, fill it, and repeat. One question remains: what if a
+      route was a bad choice? So we allow an **undo**. After sending 1 unit along u → v, we note that 1 unit
+      can be sent back along v → u. The graph of "room left" plus "can be undone" is the **residual graph**. A route
+      from S to T in it is an **augmenting path**, and its narrowest edge decides how much it adds.
+
+      ### Why undo matters
+
+      All capacities are 1 here:
+
+      ```diagram
+      graph LR
+        S((S)) --> A((A))
+        S --> B((B))
+        A --> B
+        A --> T((T))
+        B --> T
+      ```
+
+      Suppose we start with S → A → B → T. Now S → A and B → T are full, and S → B leads to B, where every way forward is
+      full. Without undo we stop at 1. With undo we go S → B → A → T: the step B → A cancels the unit on A → B. The flow is
+      now S → A → T plus S → B → T, which is 2.
+
+      ### Edmonds–Karp
+
+      Finding any augmenting path again and again is the **Ford–Fulkerson** method. Taking the one with the **fewest
+      edges**, by BFS, is **Edmonds–Karp**, and it runs in O(V·E²) whatever the capacities are. By hand on the first
+      network:
+
+      | Round | Shortest path with room | Room on each edge | Adds | Total |
+      |---|---|---|---|---|
+      | 1 | S → A → T | 5, 3 | 3 | 3 |
+      | 2 | S → B → T | 2, 6 | 2 | 5 |
+      | 3 | S → A → B → T | 2, 1, 4 | 1 | 6 |
+      | 4 | none: from S only A can be reached | | | **6** |
+
+      ```python-run
+      from collections import defaultdict, deque
+
+      def max_flow(edges, s, t):                       # s and t must differ
+          room = defaultdict(lambda: defaultdict(int))
+          for u, v, c in edges:
+              room[u][v] += c
+              room[v][u] += 0                          # the undo edge starts empty
+          total = 0
+          while True:
+              parent, q = {s: None}, deque([s])        # BFS over edges with room
+              while q:
+                  u = q.popleft()
+                  for v, c in room[u].items():
+                      if c > 0 and v not in parent:
+                          parent[v] = u
+                          q.append(v)
+              if t not in parent:
+                  return total, set(parent)            # the flow, and what S can still reach
+              path, v = [], t
+              while v != s:
+                  path.append((parent[v], v))
+                  v = parent[v]
+              add = min(room[u][v] for u, v in path)   # the narrowest edge
+              for u, v in path:
+                  room[u][v] -= add
+                  room[v][u] += add                    # allow undoing it later
+              total += add
+
+      pipes = [("S", "A", 5), ("S", "B", 2), ("A", "B", 1), ("A", "T", 3), ("B", "T", 6)]
+      flow, side = max_flow(pipes, "S", "T")
+      cut = [(u, v, c) for u, v, c in pipes if u in side and v not in side]
+      print("max flow:", flow)
+      print("S can still reach:", sorted(side))
+      print("min cut:", cut, "=", sum(c for _, _, c in cut))
+      ```
+
+      ### Max flow = min cut
+
+      What stops a seventh unit? Draw a line through the network, with S on one side and T on the other. Such a split is a
+      **cut**, and its size is the capacity of the edges that cross from the S side to the T side.
+
+      ```diagram
+      graph LR
+        subgraph L[S side]
+          S((S)) -->|5| A((A))
+        end
+        subgraph R[T side]
+          B((B)) -->|6| T((T))
+        end
+        S ==>|2| B
+        A ==>|1| B
+        A ==>|3| T
+      ```
+
+      The three thick edges carry 2 + 1 + 3 = 6. All water must cross them, so no flow can beat 6, and we found a flow of 6.
+      This always works out: **the maximum flow equals the size of the smallest cut**. When the algorithm stops, the
+      vertices S can still reach are the S side of a smallest cut. So one run answers both "how much fits through?" and
+      "what is the cheapest way to disconnect S from T?".
+
+      ## Part 4 — Matching people to jobs
+
+      A **matching** pairs people with jobs so that nobody, and no job, is used twice. We want as many pairs as possible. It
+      is a flow problem in disguise, on a bipartite graph (two groups, edges only between them):
+
+      ```diagram
+      graph LR
+        S((S)) --> Asha --> design --> T((T))
+        S --> Bilal --> design
+        S --> Chitra --> code --> T
+        Asha --> code
+        Chitra --> test --> T
+      ```
+
+      Every capacity is 1. S → person means "one job each", and job → T means "one person each". The max flow is the number
+      of pairs.
+
+      For plain matching there is a shorter way, often called **Kuhn's algorithm**. Give each person a job in turn. If the
+      job is taken, ask its owner to move to another one, who may ask someone else to move. That chain of moves is an
+      augmenting path.
+
+      - **Asha** takes design.
+      - **Bilal** can do only design. Asha is asked to move, and code is free. Now Asha has code and Bilal design.
+      - **Chitra** wants code. Asha is asked to move: her other job, design, belongs to Bilal, who has nowhere to go. So
+        Chitra takes test. All three have a job.
+
+      ```python-run
+      def match(can_do):                               # {person: [jobs]}
+          owner = {}                                   # job → person
+          def place(person, asked):
+              for job in can_do[person]:
+                  if job in asked: continue            # already asked for it in this round
+                  asked.add(job)
+                  if job not in owner or place(owner[job], asked):
+                      owner[job] = person              # free, or its owner has moved
+                      return True
+              return False
+          pairs = sum(place(person, set()) for person in can_do)
+          return pairs, owner
+
+      pairs, owner = match({"Asha": ["design", "code"], "Bilal": ["design"], "Chitra": ["code", "test"]})
+      print(pairs, owner)
+      ```
+
+      It tries each of P people once and looks at each of the E edges at most once per try: O(P·E).
+
+      ```warning
+      - **Recursion:** `place` calls itself once for every person who is asked to move. A chain of 1,000 or more moves stops
+        with a `RecursionError`. For big inputs use `max_flow`, which has no recursion, or raise the limit in a thread with
+        a larger stack.
+      - **A\*:** stopping when the goal is first **pushed** can return a longer route. Stop when it's popped.
+      - **Flow:** forgetting `room[v][u] += add` still gives a number, but sometimes one that is too small. On small random
+        networks that is rare, so your own tests can miss it.
+      - **"Best" matching:** this finds the **most** pairs. If pairs have costs or scores, it's the *assignment problem*. For up
+        to about 20 people, use bitmask DP (see "Bitmask & Digit DP").
+      ```
+
+      ```recognize
+      - "Use **every ticket / street / pair exactly once**", "arrange the pairs so that each end meets the next start" →
+        Euler path, Hierholzer.
+      - "Visit **every city** exactly once" → Hamiltonian, not Euler. For about 20 vertices or fewer, bitmask DP.
+      - **One** start, **one** goal, and a cheap lower bound on what is left (map, grid, sliding puzzle) → A*. Distances to all
+        vertices, or no useful estimate → Dijkstra or BFS.
+      - "**Maximum amount** from A to B" with limits on the links → max flow.
+      - "**Fewest or cheapest links to remove** so that A can't reach B" → min cut, so the same algorithm.
+      - "Assign people to jobs, **one each, as many as possible**" → bipartite matching.
+      ```
+
+      ```shortcut
+      - Hierholzer: walk while you can, write down when stuck, reverse.
+      - Undirected: 0 or 2 odd vertices. Directed: out − in is 0 everywhere, or +1 at the start and −1 at the end.
+      - A* = Dijkstra with `g + h` in front. h = 0 gives Dijkstra back.
+      - Flow: BFS for a path with room, subtract the narrowest edge, add it to the reverse edge, repeat.
+      - Limits on **vertices** instead of edges? Split each vertex into `in → out` and put the limit on that edge.
+      ```
+
+      ## Your turn
+
+      **1. Every street once.** An inspector wants to walk every street of a small town exactly once. Streets go both ways,
+      so each one is stored at both ends, and its number tells whether it's used. Fill in the blanks. For the streets AB,
+      BC, CD, DA and AC, the degrees are A 3, B 2, C 3, D 2: decide first where she must start.
+
+      ```fill-blank
+      from collections import defaultdict
+
+      def walk_all(streets):
+          adj = defaultdict(list)
+          for i, (a, b) in enumerate(streets):
+              adj[a].append((b, i))
+              adj[b].append((a, i))
+          odd = [x for x in adj if len(adj[x]) % 2 == 1]
+          if len(odd) not in (0, ___):                    # no such walk
+              return None
+          start = odd[0] if odd else streets[0][0]
+          used, stack, route = set(), [start], []
+          while stack:
+              ways = adj[stack[-1]]
+              while ways and ways[-1][1] in ___:          # walked already, from the other end
+                  ways.pop()
+              if ways:
+                  nxt, i = ways.pop()
+                  used.add(___)
+                  stack.append(nxt)
+              else:
+                  route.append(stack.___())               # stuck: write it down
+          return route if len(route) == len(streets) + 1 else None   # None: some streets can't be reached
+      --- answers
+      2
+      used
+      i
+      pop
+      --- explain
+      She walks from A to C, the two odd vertices. `walk_all(["AB", "BC", "CD", "DA", "AC"])` lists the walk backwards, from
+      C to A, and that is fine: on two-way streets a walk works in both directions. Checking the length is enough here,
+      because the degrees were checked first.
+      ```
+
+      **2. Four people, four jobs.** Farah can cook or drive. Gopal can only cook. Hari can drive or cook. Isha can clean or
+      shop.
+
+      ```check
+      Q: How many of them can get a job of their own?
+      - 4
+      - 2
+      * 3
+      - 1
+      > Farah, Gopal and Hari share only two jobs, cook and drive, so one of them is left out. Isha takes clean or shop.
+      ```
+
+      Now let `max_flow` from above find it. Build the edges:
+
+      ```fill-blank
+      can_do = {"Farah": ["cook", "drive"], "Gopal": ["cook"], "Hari": ["drive", "cook"], "Isha": ["clean", "shop"]}
+      jobs = {job for js in can_do.values() for job in js}
+      edges = [("S", person, ___) for person in can_do]
+      edges += [(person, job, 1) for person, js in can_do.items() for job in ___]
+      edges += [(___, "T", 1) for job in jobs]
+      flow, side = max_flow(edges, "S", "T")
+      assert flow == 3
+      --- answers
+      1
+      js
+      job
+      --- explain
+      One unit of flow is one pair. Capacity 1 from S gives each person at most one job, and capacity 1 into T gives each
+      job to at most one person. To run it, paste this under the `max_flow` example.
+      ```
+
+      **3. Spot the bug.** In this game a piece moves one step in any of **8** directions, and each step costs 1. A*
+      sometimes returns a route that is too long.
+
+      ```spot-bug
+      def h(cell):
+          rows = abs(cell[0] - goal[0])
+          cols = abs(cell[1] - goal[1])
+          return rows + cols
+      --- bug 4
+      --- explain
+      One diagonal step covers a row **and** a column, so `rows + cols` can be twice the true cost. That overestimates, and
+      the shortest route is no longer guaranteed. Use `max(rows, cols)`.
+      ```
+
+      ```flashcards
+      Euler path :: Uses every edge exactly once; O(V + E)
+      Hamiltonian path :: Visits every vertex exactly once; NP-complete
+      Euler test, undirected :: Edges in one piece, and 0 or 2 vertices of odd degree
+      Hierholzer :: Walk until stuck, write the vertex down, step back; reverse at the end
+      f = g + h :: Cost so far + estimated cost left; A* pops the smallest f
+      Admissible :: The estimate never exceeds the true remaining cost
+      Consistent :: h(u) ≤ cost(u, v) + h(v), and h(goal) = 0; needed if settled vertices are never reopened
+      Residual graph :: Room left on each edge, plus reverse edges to undo flow
+      Edmonds–Karp :: BFS for augmenting paths; O(V·E²)
+      Max-flow min-cut :: The largest flow equals the smallest cut
+      Bipartite matching as flow :: S → people → jobs → T, every capacity 1
+      ```
+
+    quiz:
+      - q: "An Euler path uses..."
+        options: ["Every vertex exactly once", "Only the cheapest edges", "Every edge exactly once", "Each edge at least twice"]
+        answer: 2
+        explain: "Visiting every vertex once is a Hamiltonian path."
+      - q: "A connected undirected graph has the degrees 3, 3, 2, 2, 2. Which is true?"
+        options: ["It has an Euler path between the two vertices of degree 3", "It has an Euler circuit", "It has no Euler path", "You can't tell without the edges"]
+        answer: 0
+        explain: "Exactly two odd vertices: the path starts at one of them and ends at the other."
+      - q: "In Hierholzer's algorithm, when is a vertex written to the route?"
+        options: ["When it's first visited", "When all its neighbours have been visited", "When it's pushed on the stack", "When it's on top of the stack and has no unused edges"]
+        answer: 3
+        explain: "A dead end must come last in what remains, so it's written when stuck and the route is reversed."
+      - q: "A* takes the vertex from its heap with the smallest..."
+        options: ["Estimated cost to the goal", "Cost so far plus estimated cost to the goal", "Cost so far", "Number of edges from the start"]
+        answer: 1
+        explain: "f = g + h. The cost so far alone gives Dijkstra."
+      - q: "An admissible estimate..."
+        options: ["Never exceeds the true remaining cost", "Is always equal to the true remaining cost", "Never falls below the true remaining cost", "Must be 0 at the start"]
+        answer: 0
+        explain: "It may be too low, never too high."
+      - q: "Your A* never reopens a settled vertex. Which estimate guarantees a shortest route (edge costs are non-negative)?"
+        options: ["Any admissible one", "Any one that is 0 at the goal", "A consistent one", "Any one that overestimates a little"]
+        answer: 2
+        explain: "With an estimate that is only admissible, a vertex can be settled before its cheapest route is known."
+      - q: "Why does the residual graph have reverse edges?"
+        options: ["To make the graph undirected", "To find negative cycles", "To let BFS start from the sink", "To let a later path undo flow that was sent earlier"]
+        answer: 3
+        explain: "Sending flow back along v → u cancels flow on u → v."
+      - q: "An augmenting path has 4, 2 and 7 units of room on its edges. How much does it add to the flow?"
+        options: ["13", "2", "7", "4"]
+        answer: 1
+        explain: "The narrowest edge decides."
+      - q: "Each link of a network has a removal cost. What gives the lowest total cost of cutting A off from B?"
+        options: ["The cheapest path from A to B", "A minimum spanning tree", "The maximum flow from A to B, with the costs as capacities", "An Euler path from A to B"]
+        answer: 2
+        explain: "That cost is the minimum cut, and it equals the maximum flow."
+      - q: "You model 'as many people as possible get one job each' as a flow. What is the capacity of the edge from a job to the sink?"
+        options: ["The number of people", "1", "The number of jobs that person can do", "Unlimited"]
+        answer: 1
+        explain: "Capacity 1 means that a job goes to at most one person."
+    problems:
+      - {slug: valid-arrangement-of-pairs, title: "Valid Arrangement of Pairs", difficulty: Hard, hint: "Each pair is a directed edge. Start where out − in = 1, then Hierholzer."}
+      - {slug: cracking-the-safe, title: "Cracking the Safe", difficulty: Hard, hint: "Vertices = the last n − 1 digits, edges = the next digit; Euler circuit."}
+      - {slug: sliding-puzzle, title: "Sliding Puzzle", difficulty: Hard, hint: "BFS over board states; then A* with the sum of each tile's Manhattan distance (skip the 0)."}
+      - {slug: minimum-moves-to-move-a-box-to-their-target-location, title: "Minimum Moves to Move a Box to Their Target Location", difficulty: Hard, hint: "State = (box, player), only pushes cost 1. 0-1 BFS, or A* with the box's Manhattan distance."}
+      - {slug: disconnect-path-in-a-binary-matrix-by-at-most-one-flip, title: "Disconnect Path in a Binary Matrix by at Most One Flip", difficulty: Medium, hint: "A cut of at most one cell: look for two paths that share no cell except the ends."}
 
 project:
   title: Graph Navigator

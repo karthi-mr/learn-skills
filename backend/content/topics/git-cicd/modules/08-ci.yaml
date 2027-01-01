@@ -1,17 +1,20 @@
 slug: ci
 title: "Continuous Integration with GitHub Actions"
-subtitle: What CI is and why it works, GitHub Actions anatomy (events, jobs, steps, runners, actions), matrix builds, caching, artifacts and job dependencies, quality gates and fast feedback, and CI beyond GitHub
+subtitle: What CI is and why it works, GitHub Actions anatomy (events, jobs, steps, runners, actions), matrix builds, caching, artifacts and job dependencies, passing data, conditions and debugging, quality gates and fast feedback, composite actions and reusable workflows, and CI beyond GitHub
 icon: play
 color: "#10b981"
 description: >
   Continuous Integration means every change is automatically built and tested the moment it's pushed — so "it
   works on my machine" stops being an argument. Learn the principles, then write real GitHub Actions workflows with
-  matrices, caching, artifacts, job dependencies and the guard rails professional teams use.
+  matrices, caching, artifacts, job dependencies and the guard rails professional teams use. Pass values between jobs,
+  find out why a run failed, and share your pipelines as composite actions and reusable workflows.
 outcomes:
   - Explain CI, the pipeline stages and why small frequent integration wins
   - Write GitHub Actions workflows — triggers, jobs, steps, runners, actions
   - Use matrices, caching, artifacts, services and job dependencies
+  - Pass data between steps and jobs, control when they run, and debug a failed run
   - Design fast, reliable quality gates and required checks
+  - Write composite actions and reusable workflows, and version them safely
   - Map the same ideas to GitLab CI, Jenkins and others
 
 sections:
@@ -239,7 +242,8 @@ sections:
         by a hash of the lockfile.
       - **Artifacts**: files a job uploads (`actions/upload-artifact`) — test reports, builds — for download by later
         jobs or humans.
-      - **`needs:`** builds a dependency graph; **service containers** run databases next to the job.
+      - **`needs:`** builds a dependency graph; **service containers** run databases next to the job
+        (the next lesson shows the YAML).
       ```
 
       ```python-run
@@ -334,6 +338,389 @@ sections:
         answer: 1
         explain: "Monorepo speed."
 
+  - slug: workflow-data-conditions
+    title: "Passing Data, Conditions & Debugging Workflows"
+    summary: Step and job outputs, GITHUB_ENV and the job summary, contexts, if conditions that survive a failure, more triggers, a service container, and finding out why a run is red.
+    minutes: 45
+    content: |
+      # Passing data, conditions & debugging 🔎
+
+      So far your jobs only say "done" or "failed" to each other. Real workflows say more: *the version is 1.4.7*, *run the full
+      suite*, *write a report even though the tests failed*. This lesson shows how values travel, how `if:` really decides, and
+      what to do when a run goes red. Workflows run only on GitHub, so they are shown as plain code here. The blocks with a
+      **Run** button imitate the runner.
+
+      ```definition
+      - An **output** is a small named text value that a step or a job hands on.
+      - A **context** is a group of values GitHub gives you inside `${{ }}`, such as `github`, `needs` or `inputs`.
+      - A **status function** (`success()`, `failure()`, `cancelled()`, `always()`) lets an `if:` ask how things went so far.
+      ```
+
+      ## Files that carry values
+
+      Every `run:` step starts a **new shell**, so a variable you set in one step is gone in the next. The runner therefore gives
+      each step the path of a few files. You append a line, and the runner reads it when the step ends.
+
+      | Append to | Example line | Who can read it |
+      |---|---|---|
+      | `"$GITHUB_OUTPUT"` | `number=1.4.7` | later steps, as `${{ steps.<id>.outputs.number }}` |
+      | `"$GITHUB_ENV"` | `REPORT_DIR=reports` | later steps of the **same job**, as `$REPORT_DIR` |
+      | `"$GITHUB_STEP_SUMMARY"` | `### 42 tests passed` | people: Markdown on the run's summary page |
+
+      ```bash-run
+      # A tiny imitation of the runner: every step is a new shell
+      export GITHUB_OUTPUT=$PWD/output GITHUB_ENV=$PWD/env GITHUB_STEP_SUMMARY=$PWD/summary
+
+      bash -c 'number=1.4.7
+               echo "number=$number" >> "$GITHUB_OUTPUT"
+               echo "REPORT_DIR=reports" >> "$GITHUB_ENV"
+               echo "### Version $number" >> "$GITHUB_STEP_SUMMARY"'
+
+      bash -c 'echo "step 2, plain shell variable: [$number]"'      # empty: that shell has ended
+
+      # Between steps, the runner reads the files
+      value=$(grep '^number=' output | cut -d= -f2)                 # what steps.calc.outputs.number would give
+      env $(cat env) NUMBER="$value" bash -c 'echo "step 3, from the files: $NUMBER, $REPORT_DIR"'
+      echo "summary page: $(cat summary)"
+      ```
+
+      ## From step to job to job
+
+      Another job runs on another machine, so a value needs one more hop: **step output → job output → `needs`**.
+
+      ```yaml
+      name: Shop tests
+      on:
+        pull_request:
+        workflow_dispatch:                     # a "Run workflow" button, with a form
+          inputs:
+            suite:
+              description: Which tests to run
+              type: choice
+              options: [quick, full]
+              default: quick
+      permissions:
+        contents: read
+      jobs:
+        plan:
+          runs-on: ubuntu-latest
+          timeout-minutes: 5
+          outputs:
+            suite: ${{ steps.pick.outputs.suite }}         # 2. the job passes the step's output on
+          steps:
+            - id: pick                                     # 1. the step needs an id
+              env:
+                ASKED: ${{ inputs.suite }}                 # empty for a pull request
+              run: echo "suite=${ASKED:-quick}" >> "$GITHUB_OUTPUT"
+        test:
+          needs: plan                                      # 3. without needs, there is no needs.plan
+          runs-on: ubuntu-latest
+          timeout-minutes: 15
+          steps:
+            - uses: actions/checkout@v7
+            - env:
+                SUITE: ${{ needs.plan.outputs.suite }}
+              run: ./run-tests.sh "$SUITE"
+      ```
+
+      `${ASKED:-quick}` is shell for "use `quick` if `ASKED` is empty". Outputs are always text, and up to 1 MB per job. For files,
+      use artifacts, as in the last lesson.
+
+      ```warning
+      **Values are text, so handle them like text from a stranger.** Put an expression in `env:` and use the quoted variable, as
+      above, instead of writing `${{ }}` inside `run:`. Module 10 shows the attack this stops. Never write a pull request title or
+      similar text to `GITHUB_ENV` or `GITHUB_OUTPUT` either: a line break in it would add a second variable. And don't pass
+      secrets as job outputs; GitHub drops an output that seems to contain one, and the next job gets an empty value.
+      ```
+
+      ## Contexts: what you can read, and where
+
+      | Context | Holds |
+      |---|---|
+      | `github` | the event, branch, commit, who started it |
+      | `inputs` | the answers from a `workflow_dispatch` form |
+      | `vars` | settings from the repository's settings page, **not** secret, such as a region name |
+      | `secrets` | the secret ones |
+      | `steps` | outputs and results of earlier steps in this job |
+      | `needs` | outputs and results of the jobs listed in `needs:` |
+
+      Not every context exists everywhere. A **job's** `if:` sees only `github`, `needs`, `vars` and `inputs`: the job has no
+      machine yet, so there are no `steps` and no `env`. A **step's** `if:` sees more, but never `secrets`.
+
+      ## Conditions that survive a failure
+
+      GitHub quietly adds `success()` to every `if:` that has no status function. That one rule explains most surprises:
+
+      ```python-run
+      # How would these conditions decide for a step on the main branch?
+      on_main = True
+      conditions = {
+          "(no if)":                       lambda ok, cancelled: ok,
+          "github.ref == 'refs/heads/main'": lambda ok, cancelled: ok and on_main,       # success() is added for you
+          "failure()":                     lambda ok, cancelled: not ok and not cancelled,
+          "!cancelled()":                  lambda ok, cancelled: not cancelled,
+          "always()":                      lambda ok, cancelled: True,
+      }
+      print(f"{'':34}{'all green':12}{'step failed':13}cancelled")
+      for text, decide in conditions.items():
+          runs = [decide(True, False), decide(False, False), decide(False, True)]
+          a, b, c = ["runs" if r else "-" for r in runs]
+          print(f"{text:34}{a:12}{b:13}{c}")
+      ```
+
+      - For reports and uploads after a failure, GitHub recommends `if: ${{ !cancelled() }}`. `always()` runs even after someone
+        pressed **Cancel**, so keep it for short clean-up work.
+      - Keep the `${{ }}` when a condition starts with `!`, because `!` has its own meaning in YAML.
+      - In a job, the same functions look at the jobs in `needs:`. The result itself is `needs.test.result`: `success`, `failure`,
+        `cancelled` or `skipped`.
+
+      **`continue-on-error: true`** lets the job go on, and stay green, when a step fails. The step then has two results: `outcome`
+      is what really happened (`failure`), `conclusion` is what counts (`success`). So ask for the **outcome**:
+
+      ```yaml
+            - id: audit
+              continue-on-error: true
+              run: pip-audit -r requirements.txt
+            - if: steps.audit.outcome == 'failure'         # failure() would be false here
+              run: echo "::warning::Some packages have known security problems"
+      ```
+
+      ## More ways to start a workflow
+
+      | Trigger | Starts when | Remember |
+      |---|---|---|
+      | `workflow_dispatch` | someone presses the button or runs `gh workflow run` | up to 25 inputs: `string`, `choice`, `boolean`, `number`, `environment` |
+      | `release` (`types: [published]`) | a release is published | good for publishing packages |
+      | `workflow_run` | another workflow starts or finishes | it runs after a **failed** one too; check `github.event.workflow_run.conclusion` |
+      | `repository_dispatch` | a system outside GitHub calls the API | your own event names, in `types:` |
+      | `merge_group` | a pull request enters a **merge queue** (Module 6) | without it, required checks never report and the merge fails |
+
+      `workflow_dispatch`, `workflow_run` and `repository_dispatch` work only when the file is on the **default branch**. That is why
+      the button doesn't appear while you are still on your feature branch. A `workflow_run` workflow can read secrets even if the
+      first one could not, so the "never run a stranger's code" rule from Module 10 applies to it.
+
+      ## A database next to the job
+
+      You met **service containers** in the last lesson. Here is one for tests that need PostgreSQL:
+
+      ```yaml
+      jobs:
+        integration:
+          runs-on: ubuntu-latest                 # service containers need a Linux runner
+          timeout-minutes: 15
+          services:
+            db:
+              image: postgres:18
+              env:
+                POSTGRES_PASSWORD: only-for-tests
+              ports: ["5432:5432"]
+              options: >-
+                --health-cmd pg_isready
+                --health-interval 5s
+                --health-timeout 5s
+                --health-retries 10
+          steps:
+            - uses: actions/checkout@v7
+            - run: ./integration-tests.sh
+              env:
+                DATABASE_URL: postgresql://postgres:only-for-tests@localhost:5432/postgres
+            - if: ${{ !cancelled() }}
+              uses: actions/upload-artifact@v7
+              with:
+                name: test-report
+                path: reports/
+                retention-days: 7
+      ```
+
+      - The **health check** matters: the steps wait until `pg_isready` succeeds. Without it, your first test may connect before the
+        database is ready, and you get a flaky test.
+      - The steps run on the runner itself, so the address is `localhost` plus the port you mapped. If the job also has a
+        `container:`, use the label `db` as the host name instead.
+      - `retention-days` deletes the report after a week. By default artifacts and logs stay for 90 days.
+
+      **Repeating yourself inside one file?** YAML can name a piece with `&` (an *anchor*) and repeat it with `*` (an *alias*):
+
+      ```yaml
+      jobs:
+        lint:
+          runs-on: ubuntu-latest
+          steps:
+            - &checkout                          # give this step a name
+              uses: actions/checkout@v7
+            - run: ruff check .
+        test:
+          runs-on: ubuntu-latest
+          steps:
+            - *checkout                          # the same step again
+            - run: pytest -q
+      ```
+
+      Anchors stop at the end of the file. Sharing between files is a later lesson in this module.
+
+      ## The run is red. Now what?
+
+      ```steps
+      ## Find the first error
+      Open the failed job and the step with the red cross. Scroll up to the **first** error: later ones often only follow from it.
+      In the terminal: `gh run view RUN_ID --log-failed`.
+      ## Ask what kind of failure it is
+      A test failed? That's your code. "Command not found" or a missing file? That's the set-up. Nothing started at all? The YAML or
+      the trigger is wrong; `actionlint` finds many such mistakes before you push.
+      ## Try the same command locally
+      Copy the command from the `run:` step. If it fails on your laptop too, fix it there. That's much quicker than pushing ten
+      commits called "fix ci".
+      ## Look closer
+      Re-run with **Enable debug logging** ticked, or `gh run rerun RUN_ID --failed --debug`. To keep it on, set the repository
+      variable `ACTIONS_STEP_DEBUG` to `true`. An empty value is the usual suspect: a missing `id`, `outputs:` or `needs:`.
+      ## Re-run only for bad luck
+      **Re-run failed jobs** helps when a download timed out. It uses the **same commit** as before, so it can't pick up a fix you
+      pushed since. You can re-run for 30 days.
+      ```
+
+      A workflow that is noisy for a while can be **disabled** on the Actions page; its file and history stay. And a **status badge**
+      in the README shows everybody whether the default branch is green.
+
+      ## Exercise: a report that always arrives
+
+      In this workflow the tests fail on purpose, and the team still wants a summary. Fix the three lines marked `TODO`. The code
+      below the workflow is a mini runner: it runs your steps and tells you if the summary is right.
+
+      ```python-run
+      import os, pathlib, re, subprocess, tempfile, yaml
+
+      WORKFLOW = r"""
+      jobs:
+        version:
+          outputs:
+            number: TODO                         # 1. pass on the output of the step called calc
+          steps:
+            - id: calc
+              run: echo "number=1.4.7" >> "$GITHUB_OUTPUT"
+        test:
+          needs: version
+          steps:
+            - env:
+                VERSION: TODO                    # 2. read the number from the version job
+              run: echo "testing version $VERSION"; exit 1
+        report:
+          needs: [version, test]
+          if: TODO                               # 3. also run when the tests failed, but not after a cancel
+          steps:
+            - env:
+                VERSION: ${{ needs.version.outputs.number }}
+                RESULT: ${{ needs.test.result }}
+              run: echo "Version $VERSION, tests - $RESULT" >> "$GITHUB_STEP_SUMMARY"
+      """
+
+      def fill(text, contexts):                  # replace every ${{ a.b.c }} by its value, or by nothing
+          def look_up(match):
+              value = contexts
+              for name in match[1].split("."):
+                  value = value.get(name, "") if isinstance(value, dict) else ""
+              return str(value)
+          return re.sub(r"\$\{\{\s*([\w.-]+)\s*\}\}", look_up, str(text))
+
+      done, summary = {}, ""
+      for job, spec in yaml.safe_load(WORKFLOW)["jobs"].items():
+          needed = [spec.get("needs", [])] if isinstance(spec.get("needs"), str) else spec.get("needs", [])
+          green = all(done[n]["result"] == "success" for n in needed)
+          condition = re.sub(r"[${}\s]", "", str(spec.get("if", "success()")))
+          runs = {"success()": green, "failure()": not green, "always()": True, "!cancelled()": True}.get(condition, False)
+          steps, result = {}, "success" if runs else "skipped"
+          for step in spec["steps"] if runs else []:
+              contexts = {"steps": steps, "needs": {n: done[n] for n in needed}}
+              with tempfile.TemporaryDirectory() as d:
+                  files = {k: pathlib.Path(d, k) for k in ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY")}
+                  for f in files.values(): f.touch()
+                  env = {k: fill(v, contexts) for k, v in step.get("env", {}).items()}
+                  p = subprocess.run(["bash", "-ec", step["run"]], env=os.environ | env | {k: str(f) for k, f in files.items()},
+                                     capture_output=True, text=True)
+                  print(f"[{job}] {p.stdout.strip()}".rstrip())
+                  outputs = dict(line.split("=", 1) for line in files["GITHUB_OUTPUT"].read_text().splitlines())
+                  steps[step.get("id", "-")] = {"outputs": outputs}
+                  summary += files["GITHUB_STEP_SUMMARY"].read_text()
+              if p.returncode: result = "failure"; break
+          done[job] = {"result": result, "outputs": {k: fill(v, {"steps": steps}) for k, v in spec.get("outputs", {}).items()}}
+          print(f"[{job}] result: {result}")
+
+      print("summary:", summary.strip() or "(empty)")
+      right = summary.strip() == "Version 1.4.7, tests - failure" and condition == "!cancelled()"
+      print("Correct!" if right and "TODO" not in WORKFLOW else "Not yet")
+      ```
+
+      Try it yourself first. **Solution:**
+
+      ```yaml
+            number: ${{ steps.calc.outputs.number }}
+                VERSION: ${{ needs.version.outputs.number }}
+          if: ${{ !cancelled() }}
+      ```
+
+      The run as a whole still ends red, and that's right: the summary explains the failure, it doesn't hide it.
+
+      ```check
+      Q: A deploy job has `needs: test` and `if: always()`. The tests fail. What happens?
+      - The deploy job is skipped, because needs comes first
+      * It deploys anyway, because always() replaces the hidden success()
+      - GitHub asks for approval
+      - The workflow file is rejected
+      > A status function switches the hidden `success()` off. A deploy job should have no status function at all.
+      ```
+
+      ```flashcards
+      `$GITHUB_OUTPUT` :: Append name=value; later steps read `steps.<id>.outputs.name`
+      `$GITHUB_ENV` :: Sets an environment variable for the later steps of the same job
+      `$GITHUB_STEP_SUMMARY` :: Markdown for the run's summary page
+      Value from job to job :: Step output, then the job's `outputs:`, then `needs.<job>.outputs`
+      Hidden rule of every if :: success() is added unless the condition has a status function
+      Report after a failure :: `if: ${{ !cancelled() }}`
+      outcome or conclusion? :: outcome is the real result; conclusion is after continue-on-error
+      merge_group :: The trigger that required checks need when you use a merge queue
+      Re-run failed jobs :: Runs the same commit again, so it can't include a new fix
+      ```
+
+    quiz:
+      - q: "A step sets `number=5` in its `run:` script. Why is `$number` empty in the next step?"
+        options: ["Names must be in capitals", "The runner deletes short variables", "Steps run in parallel", "Each step starts a new shell"]
+        answer: 3
+        explain: "Write it to `$GITHUB_OUTPUT` or `$GITHUB_ENV` to keep it."
+      - q: "What must a step have before others can read its outputs?"
+        options: ["An `id`", "A `name`", "Its own job", "A secret"]
+        answer: 0
+        explain: "Outputs are read as `steps.<id>.outputs.<name>`."
+      - q: "Job `b` reads `needs.a.outputs.tag` but gets nothing. Job `a` has a step that writes `tag`. What is most likely missing?"
+        options: ["An artifact", "A `GITHUB_ENV` line", "The `outputs:` block of job `a`", "A matrix"]
+        answer: 2
+        explain: "A step's output has to be passed on as an output of the job."
+      - q: "Where does text written to `$GITHUB_STEP_SUMMARY` appear?"
+        options: ["In the README of the default branch", "On the summary page of the run", "In the next commit message", "Only in the debug log"]
+        answer: 1
+        explain: "It's Markdown for people, so nobody has to dig through logs."
+      - q: "A step has `if: github.ref == 'refs/heads/main'`. An earlier step failed on main. What happens to this one?"
+        options: ["It runs, because the condition is true", "It runs twice", "It is skipped, because `success()` is added", "The file is invalid"]
+        answer: 2
+        explain: "Without a status function, GitHub adds `success()`."
+      - q: "Which condition suits an upload of the test report, also after failed tests?"
+        options: ["`${{ !cancelled() }}`", "`success()`", "`cancelled()`", "No `if:` at all"]
+        answer: 0
+        explain: "It runs after a success or a failure, but not after a cancel."
+      - q: "A step with `continue-on-error: true` fails. Which value tells you so?"
+        options: ["`steps.x.conclusion`", "`job.status`", "`failure()`", "`steps.x.outcome`"]
+        answer: 3
+        explain: "`conclusion` is `success`, since the error was allowed."
+      - q: "Your repository uses a merge queue with a required check. Which trigger must that workflow have?"
+        options: ["`repository_dispatch`", "`merge_group`", "`release`", "`workflow_run`"]
+        answer: 1
+        explain: "Otherwise the check never reports for the queue, and the merge fails."
+      - q: "Why does the PostgreSQL service have a health check?"
+        options: ["To make queries faster", "So the steps wait until the database is ready", "To keep the data for the next job or the next run", "To hide the password"]
+        answer: 1
+        explain: "Starting a container is not the same as being ready for connections."
+      - q: "You pushed a fix, then pressed **Re-run failed jobs** on the old run. Why is it still red?"
+        options: ["Re-runs need debug logging", "The cache is full", "Runs can be repeated only once", "A re-run uses the original commit"]
+        answer: 3
+        explain: "Look at the new run that your push started."
+
   - slug: quality-gates
     title: "Quality Gates & Fast, Reliable Feedback"
     summary: The test pyramid, keeping CI under ~10 minutes, flaky tests, required status checks, coverage, path filters and concurrency.
@@ -422,6 +809,426 @@ sections:
         options: ["Required", "They fail fast and save time and runner cost", "They're more important", "Random"]
         answer: 1
         explain: "Fail fast."
+
+  - slug: reuse-actions-workflows
+    title: "Reuse: Composite Actions & Reusable Workflows"
+    summary: Write your own composite action, share a whole job as a reusable workflow, pass inputs, secrets and outputs, choose between them, and version and pin what you share.
+    minutes: 45
+    content: |
+      # Composite actions & reusable workflows ♻️
+
+      Chai Shop has twelve repositories, and each one has the same five set-up steps, copied. Then the team moves to a new Python
+      version. Somebody has to edit twelve files, and one is always forgotten. Code that is copied grows apart; that is as true for
+      workflows as for programs. GitHub has two tools for sharing it. Actions run only on GitHub, so the YAML is shown as plain
+      code here, and the **Run** blocks check it the way GitHub would.
+
+      ```definition
+      - A **composite action** packs several **steps** into one. You use it inside a job, like `actions/checkout`.
+      - A **reusable workflow** packs whole **jobs**. Another workflow, the **caller**, starts it in place of a job.
+      ```
+
+      ## Your first composite action
+
+      An action is a folder with a file called `action.yml`. Inside your own repository, the usual place is `.github/actions/`:
+
+      ```yaml
+      # .github/actions/setup-shop/action.yml
+      name: Set up the shop project
+      description: Install Python and the packages
+      inputs:
+        python-version:
+          description: Which Python to install
+          default: "3.13"
+      outputs:
+        packages:
+          description: How many packages are installed
+          value: ${{ steps.count.outputs.number }}
+      runs:
+        using: composite
+        steps:
+          - uses: actions/setup-python@v7
+            with:
+              python-version: ${{ inputs.python-version }}
+              cache: pip
+          - run: pip install -r requirements.txt
+            shell: bash                              # every run step needs a shell here
+          - id: count
+            run: echo "number=$(pip list --format=freeze | wc -l)" >> "$GITHUB_OUTPUT"
+            shell: bash
+      ```
+
+      Now each job needs one step instead of three:
+
+      ```yaml
+      name: Shop CI
+      on:
+        pull_request:
+      permissions:
+        contents: read
+      jobs:
+        test:
+          runs-on: ubuntu-latest
+          timeout-minutes: 10
+          steps:
+            - uses: actions/checkout@v7              # the action needs requirements.txt
+            - id: setup
+              uses: $/.github/actions/setup-shop     # $/ means "this repository, at this commit"
+              with:
+                python-version: "3.12"
+            - env:
+                PACKAGES: ${{ steps.setup.outputs.packages }}
+              run: echo "$PACKAGES packages installed"
+            - run: pytest -q
+      ```
+
+      - `inputs` are like function parameters, `outputs` like the return value. They work as in the lesson on passing data.
+      - **You will also see `./.github/actions/setup-shop`.** That looks in the folder you checked out, so a checkout must come first.
+        GitHub now recommends `$/`, but GitHub Enterprise Server doesn't have it, and the linter `actionlint` (1.7.12) still reports
+        it as an error.
+      - In the log, the whole action appears as **one step**.
+
+      ```warning
+      **Three surprises in composite actions.**
+      1. A `run:` step without `shell:` is an error. A workflow picks a shell for you; an action doesn't.
+      2. There is no `secrets` context. If the action needs a token, the workflow passes it as an input.
+      3. `required: true` on an input doesn't stop the run when the input is missing. Your script has to check.
+
+      And the rule from Module 10 holds inside actions too: an input may hold text from a stranger, so send it through `env:` and
+      quote the variable. Don't write `${{ inputs.title }}` inside `run:`.
+      ```
+
+      ## Three kinds of action
+
+      | Kind | `runs.using` | Good for | Limits |
+      |---|---|---|---|
+      | Composite | `composite` | a few commands and other actions | steps only |
+      | JavaScript | `node24` | real logic, calls to the GitHub API | you must ship the code with its packages |
+      | Docker | `docker` | a tool that needs its own system | Linux runners only, and slower to start |
+
+      Start with a composite action. Most teams never need the other two.
+
+      ## A reusable workflow
+
+      Now the team wants every repository to run the **same test job**: same runner, same timeout, same report. That's a workflow
+      with the trigger `workflow_call`. It lives in `.github/workflows/`, here in a repository called `chai-shop/workflows`:
+
+      ```yaml
+      # chai-shop/workflows: .github/workflows/python-tests.yml
+      name: Python tests
+      on:
+        workflow_call:
+          inputs:
+            python-version:
+              description: Which Python to test with
+              type: string                           # string, number or boolean: required here
+              default: "3.13"
+          secrets:
+            REPORT_TOKEN:
+              required: true
+          outputs:
+            coverage:
+              description: Tested share of the code, in percent
+              value: ${{ jobs.test.outputs.coverage }}
+      permissions:
+        contents: read
+      jobs:
+        test:
+          runs-on: ubuntu-latest
+          timeout-minutes: 15
+          outputs:
+            coverage: ${{ steps.measure.outputs.percent }}
+          steps:
+            - uses: actions/checkout@v7              # checks out the CALLER's code
+            - uses: actions/setup-python@v7
+              with:
+                python-version: ${{ inputs.python-version }}
+            - run: pip install -r requirements.txt coverage
+            - run: coverage run -m pytest
+            - id: measure
+              run: echo "percent=$(coverage report --format=total)" >> "$GITHUB_OUTPUT"
+            - run: ./upload-report.sh
+              env:
+                REPORT_TOKEN: ${{ secrets.REPORT_TOKEN }}
+      ```
+
+      The caller names it with `uses:` **directly under the job**. There are no `steps` and no `runs-on`:
+
+      ```yaml
+      name: CI
+      on:
+        pull_request:
+      permissions:
+        contents: read
+      jobs:
+        tests:
+          # a made-up commit id; yours comes from the release you reviewed
+          uses: chai-shop/workflows/.github/workflows/python-tests.yml@0123456789abcdef0123456789abcdef01234567  # v2.1.0
+          with:
+            python-version: "3.12"
+          secrets:
+            REPORT_TOKEN: ${{ secrets.REPORT_TOKEN }}
+        report:
+          needs: tests
+          runs-on: ubuntu-latest
+          timeout-minutes: 5
+          steps:
+            - env:
+                COVERAGE: ${{ needs.tests.outputs.coverage }}
+              run: echo "Coverage is $COVERAGE%" >> "$GITHUB_STEP_SUMMARY"
+      ```
+
+      In the **same** repository you would write `uses: $/.github/workflows/python-tests.yml`, without `@`.
+
+      ```diagram
+      flowchart LR
+        A["shop/ci.yml"] -->|"with + secrets"| R["python-tests.yml<br/>on: workflow_call"]
+        B["blog/ci.yml"] -->|"with + secrets"| R
+        R -->|"outputs"| A
+      ```
+
+      What crosses the border, and what doesn't:
+
+      - **Permissions only shrink.** The called workflow can't get more rights than the caller's token has.
+      - **Secrets** go only where you send them. Name each one. `secrets: inherit` passes **all** of them, which is more than the
+        called workflow needs to know.
+      - **`env:` doesn't cross.** Use `with:` for values, or `vars` for settings that many repositories share.
+      - **Private repositories** must allow it: the owner opens access in the Actions settings of the repository that is shared.
+
+      The inputs form a contract, and GitHub refuses a call that breaks it. This block makes similar checks:
+
+      ```python-run
+      import yaml
+
+      contract = yaml.safe_load("""
+      python-version: {type: string, default: "3.13"}
+      shards:         {type: number, default: 1}
+      service:        {type: string, required: true}
+      """)
+      calls = yaml.safe_load("""
+      shop:    {service: cart, python-version: "3.12"}
+      blog:    {python-version: "3.12"}
+      billing: {service: invoices, python-version: 3.12}
+      search:  {service: search, shard: 4}
+      """)
+      kinds = {"string": str, "number": (int, float), "boolean": bool}
+
+      for repo, given in calls.items():
+          problems = [f"{k}: not an input" for k in given if k not in contract]
+          problems += [f"{k}: missing" for k, rule in contract.items() if rule.get("required") and k not in given]
+          problems += [f"{k}: {v!r} is not a {contract[k]['type']}" for k, v in given.items()
+                       if k in contract and not isinstance(v, kinds[contract[k]["type"]])]
+          print(f"{repo:8}", "; ".join(problems) or "ok")
+      ```
+
+      Look at `billing`: without quotes, YAML reads `3.12` as a number. It's the same trap as `3.10` earlier in this module.
+
+      ## Which one do I need?
+
+      | Question | Composite action | Reusable workflow |
+      |---|---|---|
+      | What does it share? | steps | one or more jobs |
+      | Where do you write `uses:`? | in a step | directly under a job |
+      | Who chooses the runner? | the job that uses it | the reusable workflow itself |
+      | Can you add steps before and after? | yes | no, only other jobs |
+      | Secrets | only as an input | its own `secrets:` block |
+      | In the log | one step | every job and step |
+
+      A quick rule: **"set things up for me" is an action, "do the whole job for me" is a reusable workflow.** They also combine: a
+      reusable workflow may use your composite action. Workflows can call each other up to ten levels deep, but one level is easier
+      to read.
+
+      There is a third thing with a similar name. A **workflow template** (or starter workflow) is a file that GitHub *copies* into
+      a new repository. It saves typing on the first day, but later changes don't reach the copies. A template that only *calls*
+      your reusable workflow gives you both.
+
+      ## Sharing means versions
+
+      Once other repositories depend on your file, a careless change breaks all of them at once.
+
+      ```steps
+      ## Publish versions, not a branch
+      Callers who use `@main` get every change at once, tested or not. Tag releases with SemVer (Module 6). Renaming an input or
+      making one required is a **breaking change**, so it needs a new major version.
+      ## Protect the release
+      Turn on **immutable releases** in the repository. The tag of a published release then can't be moved to other code.
+      ## Pin what you use
+      Callers pin the full commit SHA and keep the version in a comment, as above; Dependabot can suggest updates. Module 10 shows
+      why tags alone are not enough, and explains the workflow lockfile. That file doesn't cover reusable workflows, so pin those by SHA.
+      ## Try it before the release
+      Let a small workflow in the shared repository call the action or workflow with `$/`, on every pull request.
+      ```
+
+      The examples here use short tags such as `@v7` for GitHub's own actions to stay readable. In a repository that matters, pin
+      those too. Would you like to offer an action to everybody? With a public repository and one `action.yml` at its top level, you
+      can list it in the **GitHub Marketplace**. Reusable workflows can't be listed there.
+
+      ## Exercise 1: find the mistake
+
+      ```spot-bug
+      --- lang yaml
+      jobs:
+        tests:
+          runs-on: ubuntu-latest
+          steps:
+            - uses: actions/checkout@v7
+            - uses: $/.github/workflows/python-tests.yml
+            - run: echo "all tests done"
+      --- bug 6
+      --- explain
+      That file is a reusable **workflow**, so it can't be a step. Give it its own job with `uses:` directly under the job name, and put
+      the `echo` in another job with `needs:`. A step can only use an **action**.
+      ```
+
+      ## Exercise 2: remove the copies
+
+      `lint` and `test` repeat two steps; only the Python version differs. Move these steps into the action, then use the action
+      in both jobs. The check unfolds your action and compares the result with the original steps, so the jobs must do the same as
+      before.
+
+      ```python-run
+      import json, re, yaml
+
+      ACTION = r"""
+      name: Set up the project
+      description: Install Python and the packages
+      inputs:
+        python-version:
+          description: Which Python to install
+          default: "3.13"
+      runs:
+        using: composite
+        steps: []                                # 1. move the two repeated steps here
+      """
+
+      JOBS = r"""
+      lint:                                      # 2. use $/.github/actions/setup in both jobs
+        - uses: actions/checkout@v7
+        - uses: actions/setup-python@v7
+          with: {python-version: "3.13", cache: pip}
+        - run: pip install -r requirements.txt
+        - run: ruff check .
+      test:
+        - uses: actions/checkout@v7
+        - uses: actions/setup-python@v7
+          with: {python-version: "3.12", cache: pip}
+        - run: pip install -r requirements.txt
+        - run: pytest -q
+      """
+
+      def wanted(version, last):
+          return [{"uses": "actions/checkout@v7"},
+                  {"uses": "actions/setup-python@v7", "with": {"python-version": version, "cache": "pip"}},
+                  {"run": "pip install -r requirements.txt"}, {"run": last}]
+
+      action, jobs, problems = yaml.safe_load(ACTION), yaml.safe_load(JOBS), []
+      defaults = {k: v.get("default", "") for k, v in action["inputs"].items()}
+
+      def unfold(steps):                         # replace the action by its steps, with the inputs filled in
+          for step in steps:
+              if step.get("uses") not in ("$/.github/actions/setup", "./.github/actions/setup"):
+                  yield step
+                  continue
+              inputs = defaults | step.get("with", {})
+              for inner in action["runs"]["steps"]:
+                  if "run" in inner and "shell" not in inner:
+                      problems.append(f"no shell for: {inner['run']}")
+                  text = re.sub(r"\$\{\{\s*inputs\.([\w-]+)\s*\}\}", lambda m: str(inputs.get(m[1], "")), json.dumps(inner))
+                  yield {k: v for k, v in json.loads(text).items() if k not in ("shell", "name")}
+
+      for job, version, last in [("lint", "3.13", "ruff check ."), ("test", "3.12", "pytest -q")]:
+          if list(unfold(jobs[job])) != wanted(version, last):
+              problems.append(f"{job} no longer does the same as before")
+          if len(jobs[job]) > 3:
+              problems.append(f"{job} still has the copied steps")
+      print("\n".join(dict.fromkeys(problems)) or "Correct!")
+      ```
+
+      Try it yourself first. **Solution:** the `steps` of the action, then the two jobs.
+
+      ```yaml
+        steps:
+          - uses: actions/setup-python@v7
+            with: {python-version: "${{ inputs.python-version }}", cache: pip}
+          - run: pip install -r requirements.txt
+            shell: bash
+      ```
+
+      ```yaml
+      lint:
+        - uses: actions/checkout@v7
+        - uses: $/.github/actions/setup
+        - run: ruff check .
+      test:
+        - uses: actions/checkout@v7
+        - uses: $/.github/actions/setup
+          with: {python-version: "3.12"}
+        - run: pytest -q
+      ```
+
+      `lint` needs no `with:`, because `3.13` is the default.
+
+      ```check
+      Q: Ten repositories need the same deploy: two jobs, on a special runner, with a deploy key. What do you share?
+      - A composite action with two jobs inside
+      * A reusable workflow with an input and a named secret
+      - A workflow template, so that later fixes reach everyone
+      - An anchor in YAML
+      > Only a reusable workflow holds jobs, chooses the runner and has its own `secrets:` block.
+      ```
+
+      ```flashcards
+      Composite action :: Several steps in one; a folder with action.yml and runs.using: composite
+      Reusable workflow :: Whole jobs, started by on: workflow_call
+      uses: for an action, for a workflow :: In a step; directly under a job
+      What a run step in a composite action must have :: shell:
+      A secret in a composite action :: Not available; pass it as an input
+      `$/` in uses: :: This repository at the running commit, no @ and no checkout needed
+      secrets: inherit :: Passes every secret; naming each one is safer
+      Workflow template :: A starting copy; later changes don't reach it
+      Breaking change in a shared workflow :: Renamed input, or a new required one: new major version
+      ```
+
+    quiz:
+      - q: "What does a composite action contain?"
+        options: ["Several jobs", "A list of runners", "Several steps", "Only JavaScript"]
+        answer: 2
+        explain: "It can't contain jobs; for that you need a reusable workflow."
+      - q: "Your composite action fails at once with a message about a `run:` step. What did you most likely forget?"
+        options: ["`shell:`", "`runs-on:`", "`needs:`", "`timeout-minutes:`"]
+        answer: 0
+        explain: "In an action, each `run:` step has to name its shell."
+      - q: "Which trigger makes a workflow reusable?"
+        options: ["`workflow_run`", "`repository_dispatch`", "`workflow_dispatch`", "`workflow_call`"]
+        answer: 3
+        explain: "Callers can then use it in place of a job."
+      - q: "Where does the caller write `uses:` for a reusable workflow?"
+        options: ["In a step, after the checkout", "Directly under a job, without `steps`", "Next to `on:` at the top of the file", "Inside `permissions:`"]
+        answer: 1
+        explain: "The called workflow brings its own runner and steps."
+      - q: "How does a composite action get a token it needs?"
+        options: ["It reads `secrets.TOKEN` itself", "It asks the user during the run", "The workflow passes it as an input", "From `secrets: inherit`"]
+        answer: 2
+        explain: "Composite actions have no `secrets` context."
+      - q: "A caller sets `env: REGION: mumbai` at the top of its file. What does the reusable workflow see?"
+        options: ["Nothing: `env` isn't passed on", "`REGION` with the value `mumbai`", "An error about a duplicate name", "`REGION`, but only in the first job"]
+        answer: 0
+        explain: "Pass it with `with:`, or store it as a repository or organisation variable."
+      - q: "The caller's token has `contents: read`. What can the called workflow do?"
+        options: ["Give itself `contents: write`", "Use the rights of its own repository", "Ignore `permissions:`", "Keep these rights or reduce them"]
+        answer: 3
+        explain: "Permissions can only shrink on the way down."
+      - q: "What is the difference between a workflow template and a reusable workflow?"
+        options: ["Only templates can have inputs", "A template is copied, so later changes don't reach the copies", "A template runs faster", "There is none"]
+        answer: 1
+        explain: "A reusable workflow is called each time, so a new version reaches everybody who moves to it."
+      - q: "Which reference to another team's reusable workflow is the safest?"
+        options: ["`@main`", "`@v2`", "`@` and the full commit SHA", "`@latest`"]
+        answer: 2
+        explain: "A commit can't be swapped for other code, but a branch or an ordinary tag can move."
+      - q: "You rename an input in a shared workflow that is at v2.3.1. Which version do you release?"
+        options: ["v2.3.2", "v3.0.0", "v2.4.0", "No new version is needed"]
+        answer: 1
+        explain: "Existing callers would break, so it's a major change."
 
   - slug: ci-landscape
     title: "CI Beyond GitHub: GitLab, Jenkins & Reusable Pipelines"

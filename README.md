@@ -43,7 +43,7 @@ cd ../frontend && npm install && npm run dev    # http://localhost:5173
 
 ## 📚 The courses
 
-27 courses, 1,182 lessons, each with a 10-question quiz. A module ends with a graded project or, where marked, a module test.
+27 courses, 1,190 lessons, each with a 10-question quiz. A module ends with a graded project or, where marked, a module test.
 Every course has a final exam and a certificate.
 
 | Area | Course | Modules | Lessons | Each module ends with |
@@ -66,15 +66,15 @@ Every course has a final exam and a certificate.
 | | Statistics for Data Analysis | 8 | 34 | project |
 | | Maths for AI/ML & DSA | 8 | 44 | module test |
 | | Machine Learning | 10 | 49 | project |
-| | AI & LLM Engineering | 6 | 25 | module test |
-| **Cloud & DevOps** | Linux & Shell Scripting | 10 | 58 | project |
-| | Git, Version Control & CI/CD | 12 | 60 | project |
+| | AI & LLM Engineering | 6 | 26 | module test |
+| **Cloud & DevOps** | Linux & Shell Scripting | 10 | 59 | project |
+| | Git, Version Control & CI/CD | 12 | 63 | project |
 | | Docker & Kubernetes | 6 | 27 | module test |
 | | Networking & Security | 6 | 28 | module test |
 | | AWS Cloud Fundamentals | 6 | 26 | module test |
-| **Interviews** | Data Structures & Algorithms | 9 | 63 | project |
-| | System Design | 12 | 73 | project |
-| | Interview Prep | 7 | 31 | 4 projects, 3 module tests |
+| **Interviews** | Data Structures & Algorithms | 9 | 64 | project |
+| | System Design | 12 | 74 | project |
+| | Interview Prep | 7 | 32 | 4 projects, 3 module tests |
 
 **Learning paths** (each with its own certificate): Web developer, Backend developer, Python web developer, Data analyst, AI / ML engineer, Coding
 interviews, and Cloud & DevOps. Admins can also [build new courses in the app](#admin--courses-build-a-new-course-in-the-app).
@@ -1050,7 +1050,7 @@ verified in the browser across all 101 challenges and tasks.
 
 ## 🐧 The Linux & Shell Scripting course
 
-10 modules · 58 sections · 580 quiz questions · 10 graded scripting projects · 129 runnable bash examples
+10 modules · 59 sections · 590 quiz questions · 10 graded scripting projects · 132 runnable bash examples
 
 | # | Module | Sections | Project (bash, graded by hidden tests on Linux) |
 |---|---|---|---|
@@ -1059,7 +1059,7 @@ verified in the browser across all 101 challenges and tasks.
 | 3 | Users, Groups & Permissions | users & groups, rwx & chmod, ownership & umask, setuid/setgid/sticky & ACLs, sudo | Permission Auditor (`perms.sh`) |
 | 4 | Text Processing & Pipelines | redirection & pipes, grep & regex, sed, awk, sort/uniq/cut/tr, xargs | Log Analyzer (`logs.sh`) |
 | 5 | Processes, Services & System | processes, signals & jobs, CPU/memory/disk/load, systemd & journalctl, cron & timers, packages | System Inspector (`sysinfo.sh`) |
-| 6 | Networking & Remote Access | IPs/ports/CIDR, DNS, curl & jq, SSH keys & config, scp/rsync, firewalls | Network Toolkit (`net.sh`) |
+| 6 | Networking & Remote Access | IPs/ports/CIDR, DNS, network settings (Netplan, nmcli, resolvectl), curl & jq, SSH keys & config, scp/rsync, firewalls | Network Toolkit (`net.sh`) |
 | 7 | Bash Scripting Fundamentals | first script, variables & quoting, arguments & exit codes, conditionals, loops, arithmetic | Bash CLI Toolkit (`toolkit.sh`, ShellCheck-clean) |
 | 8 | Functions, Arrays & Robust Scripts | functions, indexed & associative arrays, parameter expansion, read & here-docs, strict mode & trap | Shell Utility Library (`lib.sh`) |
 | 9 | Advanced Scripting & Automation | getopts CLIs, subshells & file descriptors, debugging & ShellCheck, robust patterns, automation, portability | Production Backup Tool (`backup.sh`) |
@@ -1284,7 +1284,7 @@ hidden type tests use `// @ts-expect-error` and exact `Equal<A, B>` checks.
 
 ## 🔀 The Git, Version Control & CI/CD course
 
-12 modules · 60 sections · 600 quiz questions · 12 graded projects (Git scripts run against real repositories, plus GitHub Actions workflows) · 46 runnable `bash-run` Git examples
+12 modules · 63 sections · 630 quiz questions · 12 graded projects (Git scripts run against real repositories, plus GitHub Actions workflows) · 47 runnable `bash-run` Git examples
 
 | # | Module | Sections | Project |
 |---|---|---|---|
@@ -1293,10 +1293,10 @@ hidden type tests use `// @ts-expect-error` and exact `Equal<A, B>` checks.
 | 2 | How Git Works Inside | blobs/trees/commits/tags, computing object ids by hand, the `.git` directory, refs/HEAD/detached HEAD & plumbing, packfiles/gc/fsck | Plumbing Explorer (`plumbing.sh`, builds a commit without `git commit`) |
 | 3 | Branching & Merging | branches, fast-forward vs three-way merges, conflicts (zdiff3, `merge-tree`, rerere), `--no-ff`/`--squash`, branch hygiene & protection | Branch Manager (`branches.sh`) |
 | 4 | Rebase, Rewriting History & Recovery | rebase & the golden rule, interactive rebase & autosquash, cherry-pick & backports, the reflog, `--force-with-lease` & filter-repo | History Surgeon (`rewrite.sh`) |
-| 5 | Remotes, Collaboration & Pull Requests | fetch vs pull, upstreams & pruning, forks, PRs/CODEOWNERS/code review, SSH keys & signed commits | Collaboration Toolkit (`collab.sh`, graded with bare "server" repos) |
+| 5 | Remotes, Collaboration & Pull Requests | fetch vs pull, upstreams & pruning, forks, PRs/CODEOWNERS/code review, issues, Projects & the gh CLI, SSH keys & signed commits | Collaboration Toolkit (`collab.sh`, graded with bare "server" repos) |
 | 6 | Team Workflows, Versioning & Releases | GitFlow vs GitHub Flow vs trunk-based, feature flags, tags & SemVer, automated versions/changelogs, release branches & merge queues | Release Bot (`semver.sh`: next version, changelog, tag, commit-msg lint) |
 | 7 | Power Tools | bisect, worktrees, hooks & pre-commit, blame/`log -L`, LFS/submodules/sparse checkout | Power Tools (`advanced.sh`, incl. a secret-blocking pre-commit hook) |
-| 8 | Continuous Integration with GitHub Actions | CI & DORA, workflow anatomy, matrix/cache/artifacts/needs, quality gates & flaky tests, GitLab CI/Jenkins | Production-grade `ci.yml` |
+| 8 | Continuous Integration with GitHub Actions | CI & DORA, workflow anatomy, matrix/cache/artifacts/needs, passing data, conditions & debugging, quality gates & flaky tests, composite actions & reusable workflows, GitLab CI/Jenkins | Production-grade `ci.yml` |
 | 9 | Continuous Delivery & Deployment | delivery vs deployment, immutable images & registries, blue-green/canary & rollbacks, expand/contract migrations, environments/OIDC/GitOps | Tag-driven `deploy.yml` (GHCR → staging → gated production) |
 | 10 | DevSecOps & Supply-Chain Security | SolarWinds/Codecov/xz/tj-actions lessons, hardening Actions (SHA pinning, pwn requests, script injection), secrets, scanning, signing & SLSA | Workflow Security Auditor (`wfaudit.py`) |
 | 11 | Capstone | commit-to-production brief, Git emergency playbook, Git at monorepo scale, interview prep, platform engineering | **Automated Release Pipeline** (zip: `release.sh` + `.github/workflows/release.yml`) |
@@ -1437,14 +1437,14 @@ relative comparisons ("up to ~90% off") rather than exact figures.
 
 ## 🤖 The AI & LLM Engineering course
 
-A short course: 6 modules · 25 sections · 250 quiz questions · **6 module tests** (90 scenario questions) — no
+A short course: 6 modules · 26 sections · 260 quiz questions · **6 module tests** (90 scenario questions) — no
 projects and no playground (no API key needed to learn).
 
 | # | Module | Sections | Module test (15 questions on a scenario) |
 |---|---|---|---|
 | 1 | How LLMs Work | next-token prediction, transformers & training (pre-training, instruction tuning, RLHF), tokens/context/cost, sampling & reasoning effort, hallucinations & choosing a model | Launching AskHR |
 | 2 | Prompt Engineering & Structured Outputs | anatomy of a good prompt, few-shot/XML structure/chaining, structured JSON with schemas + Pydantic, managing prompts like code (versioning, caching-friendly order) | Fixing InvoiceBot |
-| 3 | Building LLM Applications | Messages API & streaming, tool use and the agent loop, conversation state & memory, caching/batching/retries/rate limits/fallbacks | Scaling TravelMate |
+| 3 | Building LLM Applications | Messages API & streaming, tool use and the agent loop, hosted tools, tool search & Skills, conversation state & memory, caching/batching/retries/rate limits/fallbacks | Scaling TravelMate |
 | 4 | Retrieval-Augmented Generation | embeddings & semantic search, chunking/metadata/pgvector, hybrid search/reranking/query rewriting, grounding, citations & RAG evaluation | The DocsBot Rescue |
 | 5 | Agents, MCP, Fine-Tuning & Open Models | agents vs workflows, workflow patterns & MCP, guardrails/budgets/human approval, fine-tuning vs RAG, LoRA, distillation, self-hosting & quantization | Designing OpsPilot |
 | 6 | Evaluation, Safety & LLMOps | eval sets, code graders & LLM judges, prompt injection & the OWASP LLM Top 10, privacy/fairness/EU AI Act, tracing, cost, model upgrades, incidents, launch checklist, a guided policy-assistant project | Launch Review for ShopAssist |
@@ -1560,7 +1560,7 @@ matplotlib's font cache (`/opt/mplconfig`); each run gets a private copy so plot
 
 ## 🏗️ The System Design course
 
-12 modules · 73 sections · 730 quiz questions · 12 graded projects · every lesson explains ideas through real companies
+12 modules · 74 sections · 740 quiz questions · 12 graded projects · every lesson explains ideas through real companies
 
 | # | Module | Sections | Project |
 |---|---|---|---|
@@ -1574,7 +1574,7 @@ matplotlib's font cache (`/opt/mplconfig`); each run gets a private copy so plot
 | 7 | Reliability & Resilience | failure modes, timeouts/retries/jitter, circuit breakers & bulkheads, rate-limiting algorithms, redundancy & DR, chaos & postmortems | Resilience Toolkit (`resilience.py`) |
 | 8 | Observability, Security & Operations | logs/metrics/traces & percentiles, SLO burn-rate alerting, authn/authz (OIDC, Zanzibar), defence in depth, deployments, cost | Operations Toolkit (`ops.py`) |
 | 9 | Specialised Building Blocks | Snowflake/UUIDv7 IDs, Bloom filters/count-min/HyperLogLog, search & autocomplete, geohash/H3, notifications & scheduling, media pipelines | Building Blocks Lab (`building_blocks.py`) |
-| 10 | Real-World Case Studies | URL shortener, news feed, WhatsApp-style chat, Uber, YouTube/Netflix, ticket booking, payments | Case Study Cores (`case_studies.py`) |
+| 10 | Real-World Case Studies | URL shortener, news feed, WhatsApp-style chat, Uber, YouTube/Netflix, ticket booking, payments, a ChatGPT-style service | Case Study Cores (`case_studies.py`) |
 | 11 | Capstone: Design, Build & Defend | the capstone brief, writing design docs, more designs (crawler, Google Docs, Dropbox, typeahead, metrics), interview playbook, papers & books | **Snip** — FastAPI URL shortener (API keys, aliases, expiry, cache, rate limit, stats) + `DESIGN.md` |
 
 Lessons use two extra callouts — ` ```example ` (🌍 **Real-world example**: how Netflix, Uber, Amazon, Discord, Stripe… solved it)
@@ -1608,7 +1608,7 @@ the React reference tests only run in the container (they're skipped locally whe
 
 ## 🧮 The DSA course
 
-9 phases · 63 sections · 630 quiz questions · 9 graded projects · 565 LeetCode problem links (free problems only)
+9 phases · 64 sections · 640 quiz questions · 9 graded projects · 579 LeetCode problem links (free problems only)
 
 | # | Phase | Sections | Project (hidden tests incl. performance) |
 |---|---|---|---|
@@ -1617,7 +1617,7 @@ the React reference tests only run in the container (they're skipped locally whe
 | 2 | Searching, Sorting & Core Structures | binary search (incl. answer space, rotated), sorting, linked lists, stacks & monotonic stacks, queues & deques, hash tables | Core Structures Toolkit |
 | 3 | Recursion & Backtracking | recursion patterns, subsets/permutations/combinations, backtracking with pruning, divide & conquer | Backtracking Lab |
 | 4 | Trees | DFS/BFS traversals, iterative & Morris, BSTs, height/diameter/LCA/path sums, construction & serialisation, heaps, tries, segment/Fenwick/AVL/Red-Black | Tree Workshop |
-| 5 | Graphs | representations, BFS/DFS & grids, cycle detection, topological sort, Union-Find, shortest paths (BFS, 0-1 BFS, Dijkstra, Bellman-Ford, Floyd-Warshall), MST, bipartite/SCC/bridges | Graph Navigator |
+| 5 | Graphs | representations, BFS/DFS & grids, cycle detection, topological sort, Union-Find, shortest paths (BFS, 0-1 BFS, Dijkstra, Bellman-Ford, Floyd-Warshall), MST, bipartite/SCC/bridges, Euler paths, A* & network flow | Graph Navigator |
 | 6 | Dynamic Programming | recursion→memo→table→space, 1D, 2D (grids, LCS, edit distance), knapsack, string DP, interval DP, trees & graphs, state machines, bitmask & digit DP, state design | DP Gauntlet |
 | 7 | Greedy & Techniques | greedy, exchange-argument proofs, intervals, monotonic patterns, bit manipulation, sieve/mod-pow/combinatorics, KMP/Z/Rabin-Karp | Greedy & Techniques Arsenal |
 | 8 | Advanced & Interview | LRU/LFU/min stack/iterators, sqrt decomposition & Mo's, sweep line & compression, randomised & reservoir sampling, P vs NP & approximation, pattern recognition | Interview Systems Capstone |

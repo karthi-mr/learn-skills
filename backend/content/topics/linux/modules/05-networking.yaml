@@ -1,17 +1,19 @@
 slug: networking
 title: Networking & Remote Access
-subtitle: IP addresses and ports, DNS, curl and APIs, SSH keys and config, scp/rsync and firewalls
+subtitle: IP addresses and ports, DNS, network settings, curl and APIs, SSH keys and config, scp/rsync and firewalls
 icon: cloud
 color: "#3da9ff"
 description: >
   Servers live on networks. Learn the networking essentials every Linux user needs: IP addresses,
-  CIDR, ports and sockets; how DNS resolution works; talking to web services with curl and jq;
+  CIDR, ports and sockets; how DNS resolution works; setting
+  an address, gateway and DNS servers that last; talking to web services with curl and jq;
   secure remote access with SSH keys, config files and tunnels; moving files with scp and rsync; and
   firewall basics.
 outcomes:
   - Read interfaces, routes and listening sockets with ip and ss
   - Calculate subnet sizes from CIDR prefixes
   - Trace DNS resolution and query records with dig and getent
+  - Configure a static address with Netplan or nmcli, without locking yourself out
   - Call HTTP APIs with curl and extract JSON with jq
   - Use SSH keys, ~/.ssh/config and tunnels; synchronise files with rsync; configure a basic firewall
 
@@ -273,6 +275,440 @@ sections:
         options: ["Firewall", "DNS / name resolution", "Disk", "CPU"]
         answer: 1
         explain: "It's always DNS."
+
+  - slug: network-configuration
+    title: "Configuring the Network: Netplan, NetworkManager & resolvectl"
+    summary: DHCP or a fixed address, changes that survive a restart, safe changes over SSH, and the 127.0.0.53 mystery.
+    minutes: 45
+    content: |
+      # Configuring the network: Netplan, NetworkManager & resolvectl 🛠️
+
+      ```definition
+      **Configuring the network** means giving a machine four things: an **address** with its prefix, a **gateway** (the
+      router that leads out of the local network), **DNS servers**, and a place on disk where these settings are saved.
+      **Netplan** saves them on Ubuntu Server. **NetworkManager** does it on Fedora, RHEL and most desktops.
+      ```
+
+      Why it matters: "the server lost its network after a change" is a common outage, and it locks you out of the very
+      machine you must repair. This lesson shows how to make a change that lasts, and how to make it safely. Reading addresses
+      and routes is covered in **IP Addresses, Ports & Sockets**; how names become addresses is in **DNS & Name Resolution**.
+
+      This app can't change real network settings, so those commands are shown as plain text with the output to expect. The
+      `Run in bash` examples work on saved files. Our example server has the network card `enp1s0` and the address
+      `192.168.10.20`. Your card may be called `eth0` or `ens3`: `ip -br addr` tells you.
+
+      ## DHCP or a static address?
+
+      | | DHCP | Static |
+      |---|---|---|
+      | Who chooses the settings? | a DHCP server, often the router | you |
+      | Good for | laptops, phones, most cloud servers | routers, DNS servers, machines others must always find |
+      | You write down | "use DHCP" | address/prefix, gateway and DNS servers |
+
+      With a static address, pick one that no other device uses and that the DHCP server doesn't hand out. Two machines with
+      the same address cause faults that come and go.
+
+      The **prefix** (`/24`) is part of the setting. It tells the machine who is a neighbour and who is behind the gateway.
+      The gateway itself must be a neighbour. Let Python check three combinations:
+
+      ```bash-run
+      check() {
+        python3 - "$1" "$2" <<'EOF'
+      import ipaddress, sys
+      me, gateway = ipaddress.ip_interface(sys.argv[1]), ipaddress.ip_address(sys.argv[2])
+      answer = "neighbour, good" if gateway in me.network else "NOT reachable directly"
+      print(f"{sys.argv[1]:17} gateway {gateway}: {answer}")
+      EOF
+      }
+      check 192.168.10.20/24 192.168.10.1
+      check 192.168.10.20/24 192.168.1.1      # one digit missing
+      check 192.168.10.20/32 192.168.10.1     # /32 means: no neighbours at all
+      ```
+
+      ## Temporary or permanent?
+
+      The `ip` command changes the **running** system only:
+
+      ```text
+      sudo ip addr add 192.168.10.50/24 dev enp1s0      # add a second address
+      sudo ip addr del 192.168.10.50/24 dev enp1s0      # take it away again
+      sudo ip route add default via 192.168.10.1        # set the gateway
+      ```
+
+      These work at once and are **gone after a restart**. That makes them good for a quick test, and bad as a fix. A permanent
+      setting lives in a file, and a program applies that file at every boot:
+
+      ```diagram
+      flowchart LR
+        Y["/etc/netplan/*.yaml"] --> N["Netplan: translates"]
+        N --> D["systemd-networkd (servers)"]
+        N --> M["NetworkManager (desktops)"]
+        C["nmcli (Fedora, RHEL)"] --> M
+        D --> K["Kernel: addresses and routes"]
+        M --> K
+      ```
+
+      Which one does a machine use? Look for files with `ls /etc/netplan`, then ask
+      `systemctl is-active systemd-networkd NetworkManager`. Use the tool that is already there. Two tools that manage the same
+      card will fight over it.
+
+      ## Netplan: one YAML file
+
+      A static address in `/etc/netplan/60-static.yaml`:
+
+      ```yaml
+      network:
+        version: 2
+        ethernets:
+          enp1s0:
+            dhcp4: false
+            addresses:
+              - 192.168.10.20/24
+            routes:
+              - to: default
+                via: 192.168.10.1
+            nameservers:
+              addresses: [192.168.10.1, 1.1.1.1]
+      ```
+
+      | Key | Meaning |
+      |---|---|
+      | `dhcp4: false` | don't ask DHCP for an IPv4 address; `true` is all you need for DHCP |
+      | `addresses` | this machine's address, **always with the prefix** |
+      | `routes`, `to: default` | "everything that isn't local goes through this gateway" |
+      | `nameservers` | the DNS servers, **without** a prefix |
+
+      - **YAML is strict.** Indent with spaces, never tabs, and line up keys of the same level.
+      - **Only root should read the file**, because it can hold Wi-Fi passwords or VPN keys:
+        `sudo chmod 600 /etc/netplan/60-static.yaml`. Otherwise Netplan warns that the permissions are "too open".
+      - **Several files are merged**, in the order of their names. For a single value, the later file wins. Lists are added
+        together. So if an earlier file says `dhcp4: true` and yours doesn't mention it, DHCP stays on.
+
+      On cloud servers the first file is often written by **cloud-init**, a program that sets up new machines. A comment at the
+      top of the file says so. Don't edit that one: it may be written again. Ask your provider's documentation how to change it.
+
+      **Old files** may contain `gateway4: 192.168.10.1` in place of `routes`. Netplan still reads it, but warns that it is
+      deprecated (outdated, to be removed some day). Write `routes` in anything new.
+
+      ## Apply it without locking yourself out
+
+      | Command | Does |
+      |---|---|
+      | `sudo netplan get` | reads and merges all files, and prints the result or an error; changes nothing |
+      | `sudo netplan try` | applies them, and **goes back by itself** unless you confirm within 120 seconds |
+      | `sudo netplan apply` | applies them for good, with no way back |
+      | `netplan status` | shows addresses, routes and DNS servers now in use |
+
+      ```warning
+      Over SSH, one wrong digit can cut the connection you're typing on. Never start with `netplan apply`. Before you change
+      anything, check that you can open the machine's own screen or your provider's **console**, which works without the network.
+      ```
+
+      ```steps
+      ## 1. Keep a copy
+      `sudo cp /etc/netplan/60-static.yaml ~/60-static.bak` keeps the working version.
+      ## 2. Edit, then check
+      Run `sudo netplan get`. Repair any error before you go on, and check that the printed settings are what you meant.
+      ## 3. Try
+      Run `sudo netplan try`. It starts to count down. Don't press anything yet.
+      ## 4. Test from a second terminal
+      Open a **new** SSH connection to the server. An old one that still works proves little.
+      ## 5. Confirm, or wait
+      If the new login works, press `Enter` in the first terminal. If not, wait: the old settings come back.
+      ```
+
+      What the error for a missing prefix looks like in `netplan get`, and what you see when nobody confirms:
+
+      ```text
+      Command failed: /etc/netplan/60-static.yaml:7:9: Error in network definition:
+      address '192.168.10.20' is missing /prefixlength
+              - 192.168.10.20
+              ^
+
+      Changes will revert in 1 seconds
+      Reverting.
+      ```
+
+      The numbers `7:9` are the line and the column. Start there.
+
+      **When `netplan try` can't save you:**
+
+      - **It restores the running settings, not your file.** The bad YAML is still on disk, and the next restart would use it.
+        Repair the file, or copy the old one back, right away.
+      - **You ran `netplan generate` first.** Many guides suggest it as a check. But it already replaces the translated files
+        that `try` would go back to, so the countdown ends with the **new** settings still in place (tested with Netplan 1.2).
+        Check with `netplan get`.
+      - **You change the address you're connected to.** Your SSH session freezes even if the new setting is right, so you can't
+        press `Enter` in it. Work from the console. Or add the new address **next to** the old one, log in through the new one,
+        and then remove the old one.
+      - **Bridges and bonds with their own parameters** (several cards joined together): it refuses to start.
+      - **It may fail to go back.** Netplan's manual lists known bugs, so look at `ip addr` and `ip route` afterwards.
+
+      ## NetworkManager: nmcli
+
+      NetworkManager keeps settings in **connections**, also called profiles. A connection is a saved set of settings; a
+      **device** is the network card that uses it.
+
+      ```text
+      $ nmcli device status
+      DEVICE  TYPE      STATE                   CONNECTION
+      enp1s0  ethernet  connected               office
+      lo      loopback  connected (externally)  lo
+      ```
+
+      So the connection here is called `office`. Give it a static address. The `\` only continues a long line:
+
+      ```text
+      sudo nmcli connection modify office ipv4.method manual \
+           ipv4.addresses 192.168.10.20/24 ipv4.gateway 192.168.10.1 \
+           ipv4.dns "192.168.10.1 1.1.1.1"
+      sudo nmcli connection up office
+      ```
+
+      `modify` only **saves** the change. Nothing happens on the network until `up` activates the connection again. Forgetting
+      `up` gives a nasty surprise: the change seems to do nothing, and then arrives with the next restart.
+
+      | Task | Command |
+      |---|---|
+      | read one setting | `nmcli -g ipv4.addresses connection show office` |
+      | add one more DNS server | `sudo nmcli connection modify office +ipv4.dns 9.9.9.9` |
+      | go back to DHCP | `sudo nmcli connection modify office ipv4.method auto ipv4.addresses "" ipv4.gateway "" ipv4.dns ""` |
+
+      Run `connection up` after the last two as well. The files are in `/etc/NetworkManager/system-connections/`.
+
+      `connection up` has no safety net. Recent versions offer one, tested here with 1.58:
+
+      ```text
+      $ sudo nmcli device checkpoint --timeout 60 -- nmcli connection up office
+      Connection successfully activated (...)
+      Type "Yes" to commit the changes:
+      ```
+
+      Without a `Yes` in 60 seconds, the old settings return to the card. As with `netplan try`, the saved connection keeps the
+      change, so repair it too. If your version doesn't know `checkpoint`, use the console.
+
+      ## Why does resolv.conf say 127.0.0.53?
+
+      You look for the DNS server on Ubuntu or Fedora and find this:
+
+      ```text
+      $ grep nameserver /etc/resolv.conf
+      nameserver 127.0.0.53
+      ```
+
+      That is your own machine. A small service, **systemd-resolved**, listens there. It takes questions from programs, asks
+      the real DNS servers and keeps (**caches**) the answers for a while. `/etc/resolv.conf` is then only a link to a file it
+      writes, so your edits there get lost. Set DNS servers in Netplan or NetworkManager.
+
+      To see the real servers, ask the service. For one card:
+
+      ```text
+      $ resolvectl status enp1s0
+      Link 2 (enp1s0)
+          Current Scopes: DNS
+             DNS Servers: 192.168.10.1 1.1.1.1
+           Default Route: yes
+      ```
+
+      | Command | Does |
+      |---|---|
+      | `resolvectl status` | DNS servers in use, for each card (shortened above) |
+      | `resolvectl query shop.example.com` | looks a name up, and says whether the answer came from the cache or the network |
+      | `sudo resolvectl flush-caches` | forgets all cached answers, for example after a DNS record changed |
+
+      Not every system runs this service. If `resolv.conf` shows another address, that is the DNS server being asked.
+
+      ## When it's broken: work from the bottom up
+
+      Each layer needs the one below it. Check in this order and stop at the first failure:
+
+      | Layer | Check | Typical cause |
+      |---|---|---|
+      | 1. Link | `ip -br link`: is the card `UP`? | cable, switched-off virtual card |
+      | 2. Address | `ip -br addr`: the right one, with the right prefix? | typing error, DHCP gave nothing |
+      | 3. Gateway | `ip route`: a `default via` line? `ping -c 3 192.168.10.1` | missing route, wrong subnet |
+      | 4. DNS | `resolvectl query example.com` | wrong DNS server |
+      | 5. Port | `nc -zv host 443` | service down, firewall (see **Firewall Basics**) |
+
+      Here is saved output from a broken server. The script stops at the first missing layer:
+
+      ```bash-run
+      echo 'enp1s0  UP  192.168.10.20/24' > addr.txt                                # from: ip -br addr
+      echo '192.168.10.0/24 dev enp1s0 scope link src 192.168.10.20' > route.txt    # from: ip route
+      echo 'nameserver 127.0.0.53' > resolv.txt                                     # from: /etc/resolv.conf
+
+      layer() {       # layer NAME PATTERN FILE
+        if grep -qE "$2" "$3"; then echo "ok       $1"; else echo "MISSING  $1  <- start here"; exit; fi
+      }
+      layer link    ' UP '                 addr.txt
+      layer address '[0-9.]+/[0-9]+'       addr.txt
+      layer gateway '^default via '        route.txt
+      layer dns     '^nameserver '         resolv.txt
+      ```
+
+      This server reaches its neighbours but not the internet. DNS looks broken too, but only because the gateway is missing.
+
+      Still puzzled? `sudo tcpdump -ni any port 53` shows DNS packets as they pass; `Ctrl+C` stops it. Questions without
+      answers mean that the server can't be reached or doesn't reply. The course **Networking & Security** has a whole
+      lesson on such tools, and more on DHCP and subnets.
+
+      ## Exercise 1: change an address over SSH
+
+      You correct the gateway of a remote Ubuntu server. Put the steps in the safest order:
+
+      ```order-lines
+      --- lang text
+      Check that the provider's console opens
+      Copy the working YAML file to your home directory
+      Edit the YAML file
+      sudo netplan get
+      sudo netplan try
+      Log in from a second terminal
+      Press Enter to keep the change
+      --- explain
+      The console and the copy are your way back, so they come first. `get` finds errors without changing anything. Confirm only after a new login has worked.
+      ```
+
+      ## Exercise 2: a checker for Netplan files
+
+      Write a check that finds two classic mistakes: an address without a prefix, and no default route. Two helpers are ready:
+      `clean` prints a file without comments, and `host_addresses` prints the machine's own addresses, one per line (it
+      leaves out the DNS servers, which need no prefix).
+
+      Complete the two TODO lines in `check_netplan`:
+
+      1. Set `bad` to the addresses that contain no `/`.
+      2. Set `route` to `no`, unless the cleaned file has `to: default`, `to: 0.0.0.0/0` (the same thing in numbers) or
+         `dhcp4: true` (DHCP brings its own gateway).
+
+      ```bash-run
+      clean() { sed 's/#.*//' "$1"; }
+      host_addresses() {
+        clean "$1" | awk '
+          { indent = match($0, /[^ ]/) }
+          /^ *[a-z0-9_-]+:/ { if (indent <= dns) dns = 0; on = 0 }    # a new key ends the list before it
+          /nameservers:/ { dns = indent }                             # below this key: DNS servers
+          /^ *addresses:/ && !dns { on = 1 }
+          on { gsub(/addresses:|^ *- |[][",]/, " "); for (i = 1; i <= NF; i++) print $i }'
+      }
+
+      check_netplan() {
+        local bad="" route=yes
+        # TODO 1: bad=$( ... )
+        # TODO 2: ... || route=no
+        if [ -n "$bad" ]; then echo "no prefix:" $bad; fi
+        if [ "$route" = no ]; then echo "no default route"; fi
+        if [ -z "$bad" ] && [ "$route" = yes ]; then echo "OK"; fi
+      }
+
+      # --- test files: write NAME, then the lines under the network card ---
+      write() { { printf 'network:\n  version: 2\n  ethernets:\n    enp1s0:\n'; sed 's/^/      /'; } > "$1.yaml"; }
+      dns='nameservers:
+        addresses: [192.168.10.1, 1.1.1.1]'
+      gw='routes:
+        - to: default
+          via: 192.168.10.1'
+      printf '%s\n' 'addresses:' '  - 192.168.10.20/24' "$gw" "$dns"                     | write good
+      printf '%s\n' 'addresses:' '  - 192.168.10.20' "$gw" "$dns"                        | write noprefix
+      printf '%s\n' 'addresses: [192.168.10.20/24]' "$dns"                               | write noroute
+      printf '%s\n' "$dns" 'addresses: [192.168.10.20/24, 192.168.10.21]'                | write both
+      printf '%s\n' 'dhcp4: true'                                                        | write dhcp
+      printf '%s\n' 'addresses:' '  - 192.168.10.20/24' '# - to: default' '# dhcp4: true' | write commented
+      printf '%s\n' 'addresses:' '  - 192.168.10.20/24  # was 192.168.10.9' "$gw"        | write comment-ok
+      printf '%s\n' 'addresses: [192.168.10.20/24]' 'routes:' '  - to: 0.0.0.0/0' '    via: 192.168.10.1' | write numbers
+
+      right=0
+      expect() {
+        local got; got=$(check_netplan "$1.yaml" | paste -sd ';')
+        if [ "$got" = "$2" ]; then right=$((right + 1)); echo "right  $1: $got"
+        else echo "WRONG  $1: got '$got', expected '$2'"; fi
+      }
+      expect good       "OK"
+      expect noprefix   "no prefix: 192.168.10.20"
+      expect noroute    "no default route"
+      expect both       "no prefix: 192.168.10.21;no default route"
+      expect dhcp       "OK"
+      expect commented  "no default route"
+      expect comment-ok "OK"
+      expect numbers    "OK"
+      if [ "$right" = 8 ]; then echo "Correct!"; else echo "Not yet: $right of 8"; fi
+      ```
+
+      Try it yourself first. **Solution**, for the two TODO lines:
+
+      ```bash
+      bad=$(host_addresses "$1" | grep -v /)                                          # keep lines without a slash
+      clean "$1" | grep -qE 'to: *"?(default|0\.0\.0\.0/0)|dhcp4: *true' || route=no    # || runs when grep finds nothing
+      ```
+
+      Using `clean` in the second line matters: in the file `commented`, the route exists only in a comment.
+
+      This check knows only simple files with one network card and IPv4. On a real server, `sudo netplan get` finds the
+      missing prefix too. It says **nothing** about a missing default route, because a machine without one is allowed.
+
+      ```check
+      Q: You ran nmcli connection modify, but ip addr still shows the old address. Why?
+      - NetworkManager refused the change
+      - Only netplan can change addresses
+      * The change is saved, but the connection wasn't activated again with nmcli connection up
+      - ip addr shows old addresses until a restart
+      > modify writes the profile; up applies it.
+      ```
+
+      ```flashcards
+      Lost after a restart :: Changes made with ip addr add and ip route add
+      Four things a static setup needs :: Address, prefix, gateway, DNS servers
+      Netplan files :: /etc/netplan/*.yaml, readable by root only (600)
+      Default route in Netplan :: routes, then to: default and via: the gateway
+      sudo netplan try :: Applies the change and goes back unless you confirm in 120 seconds
+      After netplan try went back :: Repair the YAML file, which still holds the bad change
+      Save and activate with nmcli :: nmcli connection modify, then nmcli connection up
+      127.0.0.53 :: systemd-resolved on your own machine; resolvectl status shows the real DNS servers
+      Check Netplan files without changing anything :: sudo netplan get (not generate, which spoils the way back of try)
+      Repair order :: Link, address, gateway, DNS, port
+      ```
+
+    quiz:
+      - q: "You set an address with `sudo ip addr add`. What happens after a restart?"
+        options: ["It's gone", "It's kept", "Netplan has saved it", "DNS stops working"]
+        answer: 0
+        explain: "The ip command changes only the running system."
+      - q: "Which line gives a Netplan file its gateway in the current style?"
+        options: ["gateway4: 192.168.10.1", "nameservers: [192.168.10.1]", "dhcp4: true, with via: 192.168.10.1 under nameservers", "to: default and via: 192.168.10.1 under routes"]
+        answer: 3
+        explain: "gateway4 is the deprecated form that you still see in old files."
+      - q: "Netplan rejects `addresses: [192.168.10.20]`. What is missing?"
+        options: ["The DNS server", "The prefix, such as /24", "The name of the router", "Quotes around the address"]
+        answer: 1
+        explain: "Without the prefix the machine can't know who its neighbours are."
+      - q: "Nobody presses Enter after `sudo netplan try`. What happens after 120 seconds?"
+        options: ["The server restarts with the new settings", "The new settings become permanent", "The old settings come back", "The YAML file is deleted"]
+        answer: 2
+        explain: "No confirmation counts as a no, which helps if you were cut off."
+      - q: "`netplan try` went back to the old settings. What should you do before the next restart?"
+        options: ["Repair the YAML file, because the bad change is still in it", "Nothing, because the YAML file was restored together with the settings", "Run netplan apply", "Flush the DNS cache"]
+        answer: 0
+        explain: "It restores the running settings; the file on disk stays as you edited it."
+      - q: "Over SSH, you replace the very address you're connected to. Why doesn't `netplan try` work well here?"
+        options: ["It can change routes, but never addresses", "It works only with addresses from DHCP", "It always goes back after one second", "Your session freezes, so you can't confirm"]
+        answer: 3
+        explain: "Use the console, or add the new address next to the old one first."
+      - q: "What makes a change saved by `nmcli connection modify office ...` take effect?"
+        options: ["sudo netplan get", "nmcli connection up office", "sudo resolvectl flush-caches", "nmcli device status"]
+        answer: 1
+        explain: "modify only saves the profile."
+      - q: "`/etc/resolv.conf` says `nameserver 127.0.0.53`. How do you find the real DNS servers?"
+        options: ["ping -c 3 127.0.0.53", "ip route", "resolvectl status", "cat /etc/hosts"]
+        answer: 2
+        explain: "systemd-resolved listens on that address and knows the servers it asks."
+      - q: "A server reaches its neighbours, but nothing outside. `ip route` shows no `default` line. What do you repair first?"
+        options: ["The DNS servers", "The gateway", "The firewall", "The cable"]
+        answer: 1
+        explain: "Link and address work, so the next layer, the gateway, is the first failure."
+      - q: "An earlier Netplan file says `dhcp4: true`. Your later file adds a static address and doesn't mention `dhcp4`. What is the result?"
+        options: ["Netplan reports an error", "Only the static address is used, because later files win", "DHCP stays on, next to the static address", "The earlier file is ignored"]
+        answer: 2
+        explain: "Files are merged, so you must write dhcp4: false to turn it off."
 
   - slug: http-curl
     title: HTTP, curl & JSON with jq

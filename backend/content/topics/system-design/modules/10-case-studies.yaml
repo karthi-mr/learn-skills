@@ -1,6 +1,6 @@
 slug: case-studies
 title: "Real-World Case Studies"
-subtitle: Full designs for a URL shortener, a news feed, a WhatsApp-style chat, Uber-style ride hailing, YouTube/Netflix streaming, ticket booking and a payment system
+subtitle: Full designs for a URL shortener, a news feed, a WhatsApp-style chat, Uber-style ride hailing, YouTube/Netflix streaming, ticket booking, a payment system and a ChatGPT-style service
 icon: trophy
 color: "#ffb020"
 description: >
@@ -8,14 +8,15 @@ description: >
   the framework from Module 0 — requirements, estimates, API, data model, high-level design and deep dives — and
   explains how the real companies solved the hard parts: Twitter's celebrity fan-out, WhatsApp's connections and
   delivery receipts, Uber's geo-matching, Netflix's edge delivery, Ticketmaster's seat holds and Stripe-style
-  ledgers and idempotency.
+  ledgers and idempotency. The last one is a generic design for a ChatGPT-style service, where GPU time is the scarce resource.
 outcomes:
-  - Run the full design framework end to end on seven classic problems
+  - Run the full design framework end to end on eight classic problems
   - Choose fan-out on write vs read (and hybrids) for feeds
   - Design real-time messaging with ordering, receipts and offline delivery
   - Match supply and demand geographically in real time
   - Prevent double booking under extreme contention
   - Build money-moving systems with double-entry ledgers, idempotency and reconciliation
+  - Size a service built on a large language model in tokens, GPU memory and GPUs, and stream its answers safely
 
 sections:
   - slug: url-shortener
@@ -762,6 +763,546 @@ sections:
         options: ["Fraud", "The outcome is being confirmed/reconciled", "Success", "Failure"]
         answer: 1
         explain: "Resolving ambiguity."
+
+  - slug: llm-chat-service
+    title: "Design a ChatGPT-style Service"
+    summary: Estimating in tokens, prefill and decode, KV cache memory, continuous batching, streaming that can resume, prompt caching, queues, token limits and failures in the middle of an answer.
+    minutes: 55
+    content: |
+      # Design a ChatGPT-style service 🤖
+
+      You type a question. Half a second later the first words appear, and the rest of the answer flows in. It looks like the
+      chat app from earlier in this module. But here the other person is a **model**, and every word it writes needs time on
+      an expensive graphics card. That one fact shapes the whole design.
+
+      ```definition
+      - **LLM** (large language model): a program that reads text and predicts the next small piece of it, again and again.
+      - **Token**: one such piece, often a short word or part of a word. In English, a token is roughly 4 characters.
+      - **GPU**: a processor that does thousands of calculations at the same time. LLMs run on GPUs.
+      - **Inference** (or *serving*): running a trained model to get answers. We don't train anything in this lesson.
+      ```
+
+      This is a **generic design**, not a description of any real company's system. The course **AI & LLM Engineering** teaches
+      prompting, RAG, evaluation and safety. Here we design the machinery around the model.
+
+      ## 1. Requirements
+
+      **What it must do**
+
+      - Send a message and see the answer appear piece by piece (**streaming**).
+      - Stop an answer with a button.
+      - Keep conversations, so that users can come back to them.
+      - Limit how much each user can consume.
+
+      **How well**
+
+      - First piece of text in **under 1 second** for a normal message, then about **30 tokens per second**. That is faster
+        than most people read.
+      - A lost connection or a dead server must not lose the answer.
+      - GPUs are the biggest cost, so they must be kept busy.
+
+      **Left out on purpose:** training, images, voice, and searching the web. Say this aloud in an interview.
+
+      ## 2. Two phases: prefill and decode
+
+      You can't estimate anything before you know how a GPU spends its time on an answer. There are two phases:
+
+      | | **Prefill** | **Decode** |
+      |---|---|---|
+      | what happens | the model reads the whole prompt | the model writes the answer |
+      | how | all prompt tokens together, in parallel | one token per step, each step needs the one before |
+      | result | the **first** token of the answer | all the other tokens |
+      | the user feels it as | the wait before anything appears | the speed of the text |
+
+      The **prompt** is everything the model reads: your instructions to the model, the older messages and the new message.
+      The model itself remembers nothing between two calls, so you send the history again each time.
+
+      **Time to first token (TTFT)** is the time from pressing *Send* to seeing the first token. A tiny example, with made-up round
+      numbers. The prompt has 1,500 tokens, and the GPU can read 20,000 prompt tokens per second:
+
+      | Step | Time |
+      |---|---|
+      | network, there and back | 50 ms |
+      | load the history | 20 ms |
+      | safety check of the message | 50 ms |
+      | wait in the queue for a GPU | 200 ms |
+      | prefill: 1,500 ÷ 20,000 s | 75 ms |
+      | **time to first token** | **395 ms** |
+
+      If the answer has 300 tokens, 299 are still missing. At 30 per second they take 299 ÷ 30 ≈ 10 s. So the whole answer takes
+      about **10.4 s**, but the user starts to read after **0.4 s**. That is why we stream.
+
+      Now paste a 30,000-token document into the chat. Prefill alone takes 30,000 ÷ 20,000 = **1.5 s**, and the 1-second goal is
+      missed. Long prompts hurt TTFT; long answers don't.
+
+      ## 3. Estimate in tokens, not requests
+
+      "Requests per second" says little here. One request may cost 100 tokens and the next one 50,000. So count tokens.
+
+      **Our assumptions** (round numbers for the exercise, not measurements of any real service):
+
+      - 10 million users a day, 10 messages each. The peak is 3 times the average.
+      - A prompt has 1,500 tokens: 1,000 tokens of instructions that are **the same for everybody**, 400 of history, 100 of new message.
+      - An answer has 300 tokens, written at 30 tokens per second.
+      - A day is rounded to 10⁵ seconds, as in *Back-of-the-Envelope Estimation*.
+
+      ```python-run
+      DAY = 100_000                                   # 86,400 s, rounded
+      messages = 10_000_000 * 10
+      average = messages / DAY
+      peak = average * 3
+      prompt, answer, speed = 1_500, 300, 30          # tokens, tokens, tokens per second
+
+      seconds = answer / speed
+      at_once = peak * seconds
+      print(f"messages:      {average:,.0f}/s on average, {peak:,.0f}/s at peak")
+      print(f"prompt tokens: {peak * prompt:,.0f}/s at peak")
+      print(f"answer tokens: {peak * answer:,.0f}/s at peak")
+      print(f"one answer takes {seconds:.0f} s, so {at_once:,.0f} answers are being written at once")
+      ```
+
+      The last line is **Little's law**: *things in progress = arrivals per second × seconds each one stays*.
+      3,000 × 10 = **30,000 answers at the same time**. This is the number that decides how many GPUs we need.
+
+      **Storage** is small. The new message and the answer are 100 + 300 = 400 tokens, about 1,600 bytes. With IDs and times, call it
+      2 KB. 100 million × 2 KB = **200 GB a day**, or 73 TB a year before copies. An ordinary sharded database can hold that.
+
+      **Network** is small too. If we send a piece of text every 100 ms, that is 30,000 × 10 = 300,000 pieces per second. At 100 bytes
+      each: 30 MB/s. Compare that with the video lesson! Only the GPUs are hard.
+
+      ## 4. The KV cache: what one answer costs in memory
+
+      In each layer, a model turns every token into two lists of numbers, a **key** and a **value**. To write the next token it needs
+      the keys and values of **all earlier tokens**. Computing them again at every step would be a huge waste, so the GPU keeps them.
+      That store is the **KV cache**. It lives in GPU memory and grows with every token:
+
+      ```text
+      bytes per token = 2 × layers × KV heads × numbers per head × bytes per number
+                        ^ one key and one value
+      ```
+
+      A *layer* is one processing stage of the model; a *head* is one of several parts that work side by side inside a layer. You don't
+      have to know more than that: the numbers are in the model's public description.
+
+      Let's use the sizes of an open model, **Llama 3 8B**: 32 layers, 8 KV heads, 128 numbers per head
+      ([Llama 3 paper](https://arxiv.org/abs/2407.21783), table 3: 4,096 ÷ 32 attention heads = 128). With 16-bit numbers, each
+      takes 2 bytes. We calculate, and then we really build an empty cache for 10 tokens and measure it.
+
+      ```python-run
+      import numpy as np
+
+      def kv_bytes_per_token(layers, kv_heads, per_head, number_bytes=2):
+          return 2 * layers * kv_heads * per_head * number_bytes
+
+      small = kv_bytes_per_token(32, 8, 128)
+      print(f"Llama 3 8B:  {small:,} bytes per token = {small // 1024} KiB")
+
+      # check: key and value arrays for 10 tokens, in every layer
+      cache = [np.zeros((2, 8, 10, 128), dtype=np.float16) for layer in range(32)]
+      print("measured:   ", f"{sum(a.nbytes for a in cache) // 10:,} bytes per token")
+
+      print(f"Llama 3 70B: {kv_bytes_per_token(80, 8, 128) // 1024} KiB per token")
+      print(f"OPT 13B:     {kv_bytes_per_token(40, 40, 128) // 1024} KiB per token")
+      ```
+
+      The last line checks the formula against a published number: the [vLLM paper](https://arxiv.org/abs/2309.06180) gives 800 KB per
+      token for OPT 13B. (1 KiB is 1,024 bytes.)
+
+      **How many answers fit on one GPU?** Take a card with **80 GB** of memory, such as the
+      [NVIDIA H100 SXM](https://www.nvidia.com/en-us/data-center/h100/).
+
+      ```python-run
+      GB = 10**9
+      usable = 80 * GB * 0.9                          # assumption: keep 10% free for other work
+      weights = 8 * GB * 2                            # 8 billion numbers of 2 bytes: the model itself
+      for_cache = usable - weights
+      print(f"left for KV caches: {for_cache / GB:.0f} GB")
+
+      PER_TOKEN = 131_072
+      for name, tokens in [("normal chat", 1_500 + 300), ("long document", 32_000)]:
+          one = tokens * PER_TOKEN
+          print(f"{name}: {tokens:,} tokens = {one / GB:.2f} GB each, {for_cache // one:.0f} fit at once")
+      ```
+
+      (We give every answer its own copy of the shared instructions. Storing them once saves memory; we stay on the safe side.)
+
+      A long conversation doesn't only cost more reading time. It also pushes other users off the GPU.
+
+      ### From memory to the number of GPUs
+
+      Memory allows 237 normal answers. Speed has a limit too: the more answers a GPU writes together, the slower each one gets.
+      You find that limit only with a **load test** of your model on your card. For the exercise, assume the test says: *200 answers
+      at once, each at 30 tokens per second*, with prompt caching (explained below) switched on.
+
+      - 30,000 answers ÷ 200 per GPU = **150 GPUs**.
+      - The same from the other side: 900,000 answer tokens per second ÷ (200 × 30) = **150 GPUs**.
+      - Don't plan for 100% load. At 70%: 150 ÷ 0.7 = 214.3, so **215 GPUs**.
+
+      If one GPU costs **$2 an hour** (again a round assumption; check real prices), a day costs 215 × 24 × 2 = $10,320. For 100
+      million messages that is about **$0.0001 per message**. A model ten times bigger changes this number a lot, so always ask
+      which model.
+
+      ## 5. Continuous batching: never leave a seat empty
+
+      A GPU is good at doing the same work for many answers together. Such a group is a **batch**. In one **step**, every answer in
+      the batch gets one more token.
+
+      The simple way is **static batching**: take a group, and start the next group when **all** answers are finished. Short answers then
+      leave empty seats while the longest one goes on. **Continuous batching** looks at the seats after **every step**: a finished answer
+      leaves, and a waiting one takes its seat.
+
+      Think of a taxi that waits until all four passengers are done shopping, and a city bus where people get on and off at every stop.
+
+      Four questions, two seats. To keep it small, we ignore prefill:
+
+      ```python-run
+      waiting_list = {"A": 2, "B": 6, "C": 3, "D": 1}         # tokens each answer needs
+      SEATS = 2
+
+      def run(continuous):
+          waiting, seats, step, first = list(waiting_list.items()), {}, 0, {}
+          while waiting or seats:
+              if continuous or not seats:                     # static: only refill an empty batch
+                  while waiting and len(seats) < SEATS:
+                      name, tokens = waiting.pop(0)
+                      seats[name] = tokens
+              step += 1
+              for name in list(seats):                        # one step: one token for each seat
+                  first.setdefault(name, step)
+                  seats[name] -= 1
+                  if seats[name] == 0:
+                      del seats[name]
+          return step, first
+
+      for label, mode in (("static", False), ("continuous", True)):
+          steps, first = run(mode)
+          print(f"{label:10} {steps} steps, seats used {12 / (steps * SEATS):.0%}, first token at step {first}")
+      ```
+
+      Same GPU, same 12 tokens. The work is done in 6 steps instead of 9, and C sees its first token at step 3 instead of step 7.
+
+      The idea was published as *iteration-level scheduling* in the [Orca paper](https://www.usenix.org/conference/osdi22/presentation/yu)
+      (2022). Open-source servers such as **vLLM** do it for you, so in practice you choose and tune a server; you don't write one.
+
+      **One more problem:** a big prefill can hold up everybody else. While the GPU reads a 30,000-token document, 199 other
+      answers would freeze. **Chunked prefill** cuts the long prompt into pieces and mixes one piece into each step. The
+      document's owner waits a little longer, and nobody else sees a pause.
+
+      ## 6. API and data
+
+      ```text
+      POST /conversations/{id}/messages       {"text": "..."}   + Idempotency-Key header
+           -> 202 {"answer_id": "a_81"}       (or 429 + Retry-After)
+      GET  /answers/{answer_id}/events        -> a Server-Sent Events stream
+      POST /answers/{answer_id}/stop          -> 202
+      GET  /conversations/{id}/messages?before=<seq>     -> older messages, page by page
+      ```
+
+      Starting an answer and watching it are **two separate calls**. So the browser can lose the stream and open it again without
+      paying for a second answer. The stream uses **SSE** (see *Real-time: Polling, SSE, WebSockets & Webhooks*):
+
+      ```text
+      id: 7
+      data: {"text": " is the capital"}
+
+      id: 8
+      event: done
+      data: {"reason": "finished", "answer_tokens": 300}
+      ```
+
+      After a break, the browser's `EventSource` connects again by itself and sends the last `id` it saw in the `Last-Event-ID` header
+      ([HTML standard](https://html.spec.whatwg.org/multipage/server-sent-events.html)). The server goes on from there.
+
+      | Data | Where | Why there |
+      |---|---|---|
+      | `conversations(id, user_id, title, created_at)` | sharded database, by user | list "my chats" on one shard |
+      | `messages(conversation_id, seq, role, text, status, tokens, model)` | sharded database, by conversation | read one chat in order |
+      | `answer log`: the pieces of an answer being written | Redis Streams, deleted after 10 minutes | fast, and only needed for a short time |
+      | KV cache | GPU memory | can always be computed again |
+
+      `status` is one of `writing`, `complete`, `stopped` or `failed`.
+
+      ## 7. The whole picture
+
+      ```diagram
+      flowchart LR
+        B["Browser"] --> G["API gateway: login"]
+        G --> C["Chat service: token limit, history"]
+        C --> DB[("Conversation store")]
+        C --> SC["Safety check"]
+        C --> Q[["Queue with priorities"]]
+        Q --> S["Scheduler"]
+        S --> W1["GPU worker 1"]
+        S --> W2["GPU worker 2"]
+        W1 --> L[("Answer log")]
+        W2 --> L
+        L --> SG["Stream gateway"]
+        SG -->|"SSE"| B
+        L -->|"finished answer"| C
+      ```
+
+      One message, step by step:
+
+      ```diagram
+      sequenceDiagram
+        participant B as Browser
+        participant C as Chat service
+        participant S as Scheduler
+        participant W as GPU worker
+        participant L as Answer log
+        B->>C: POST message
+        C->>C: check limit and safety, save message
+        C->>S: queue job for answer a_81
+        C-->>B: 202 with answer_id a_81
+        B->>L: open the stream (through the stream gateway)
+        S->>W: start when a seat and memory are free
+        W->>W: prefill
+        loop every 100 ms
+          W->>L: append the next piece of text
+          L-->>B: SSE event
+        end
+        W->>L: done
+        L->>C: finished, save the answer and settle the tokens
+      ```
+
+      The GPU worker never talks to the browser. It writes to the log, and the **stream gateway** reads from it. So a slow phone can't
+      slow down a GPU, and either side can restart alone.
+
+      ## 8. Deep dives
+
+      ### Queueing and priorities
+
+      A new GPU machine can take minutes to start, because it must first load the model. Autoscaling is therefore too slow for a sudden
+      peak, and a **queue** has to absorb it. Three rules keep it healthy:
+
+      - **Keep it short.** A user who waits 30 seconds has already left. If the expected wait is above, say, 2 seconds, stop
+        accepting and answer `429` or use the fallback below. (See *Backpressure*.)
+      - **Give priorities.** Paying users first, then free users, then background jobs. Raise the priority of a job the longer it
+        waits. Otherwise the last group may never get a turn (**starvation**).
+      - **Admit by memory, not only by count.** One 32,000-token chat needs as much memory as about 18 normal ones.
+
+      What if answers grow longer than expected and the cache memory runs out? The scheduler pauses the **newest** answer, throws its
+      cache away and computes it again later. This is called **preemption**. The user sees a pause, not an error.
+
+      ### Prompt caching
+
+      All our prompts begin with the same 1,000 tokens of instructions. Their keys and values are always the same, so the GPU can keep
+      **one** copy and read only the other 500 tokens. This is **prompt caching** (also *prefix caching*). Is it worth it? At peak each of the
+      150 GPUs gets 3,000 ÷ 150 = 20 messages per second:
+
+      - without it: 20 × 1,500 = **30,000** prompt tokens per second. Our GPU can read 20,000. It would fail.
+      - with it: 20 × 500 = **10,000** per second. That fits.
+
+      It works only for a **prefix**: the tokens must be equal from the very start. One different token near the beginning makes
+      everything after it new. So put fixed text first, and things that change, like the time or the user's name, as late as possible.
+
+      The older messages of a chat are a prefix too. But their cache sits on **one** GPU, so send the next message of a chat to the same
+      worker if it has room. If it's busy, use another one: reading again costs a little, waiting costs more.
+
+      ### Long conversations
+
+      The history grows with every turn, and the model has a maximum length. Drop old messages, or replace them with a summary;
+      *Conversation State, Memory & Context Management* in the AI course shows how. One point belongs here: trimming **changes
+      the start** of the history, so its cache is lost. Cut a big part once in a while, not one message on every turn.
+
+      ### Limits in tokens
+
+      "60 requests per minute" is unfair: one user sends 60 short questions, another sends 60 books. Limit **tokens** with the token
+      bucket from *Rate Limiting Algorithms*. (Careful, two meanings: the "tokens" in that bucket are now the model's tokens.)
+
+      But at the start you don't know how long the answer will be. So:
+
+      1. **Reserve** an estimate: prompt tokens plus the expected answer.
+      2. Run the answer.
+      3. **Settle**: give back what wasn't used, or charge the extra.
+
+      It is like a hotel that blocks an amount on your card and corrects it when you leave. You'll build this below.
+
+      ### When things fail
+
+      | What happens | What we do |
+      |---|---|
+      | The user presses **Stop** | the scheduler ends the answer after the current step and frees its seat and memory; keep the partial text, settle the real tokens |
+      | The browser disconnects | **not** the same as Stop: finish the answer (about 10 s) and save it; the user finds it on return |
+      | A GPU worker dies mid-answer | its KV cache is gone, but the text is in the answer log: give another worker the prompt **plus the text so far**, and it writes on |
+      | The "dead" worker was only slow | two workers would write one answer: number the attempts, and let the log refuse an old number (a **fencing token**) |
+      | The queue is too long | use a smaller, faster model, or shorter answers; tell the user; refuse only after that |
+      | The same job kills two workers | stop, mark it `failed`, and move it to a dead-letter queue |
+
+      ### Safety, logging and cost
+
+      - Check the user's message **before** the GPU works on it. Check the answer too, but text that was streamed can't be taken back.
+        So check it in small parts, for example hold back one sentence, and accept the short delay.
+      - Log for every answer: time in queue, TTFT, tokens per second, prompt, cached and answer tokens, model and the reason it ended. Don't put the
+        message text into ordinary logs: it is private.
+      - Add up the tokens per conversation and per user. Then you see who and what costs money, and you can set an alert.
+
+      What to check for, and how to measure answer quality, is in the module *Evaluation, Safety & LLMOps* of the AI course.
+
+      ## 9. Trade-offs
+
+      | Decision | We chose | The price |
+      |---|---|---|
+      | batch size | 200 answers per GPU | a bigger batch is cheaper per token, but every answer gets slower |
+      | worker to browser | through a log | one more system, a few milliseconds; but we can resume |
+      | after a disconnect | finish the answer | some tokens that nobody reads |
+      | routing | same worker for the same chat, if free | less even load, fewer tokens to read again |
+      | overload | smaller model first, then refuse | weaker answers for a short time |
+      | model size | one small model on one GPU | a big model answers better, but may need several GPUs for one copy |
+
+      ```warning
+      **Common mistakes.** Sizing the system by requests per second. Forgetting that the model has no memory, so the prompt grows with every
+      turn. Treating the KV cache as free. Calling the GPU directly from the web request, so that a lost connection loses the answer. Leaving
+      the browser's `EventSource` open after the last piece: it reconnects when the server closes the stream, so call `close()` when `done` arrives.
+      ```
+
+      ## 10. Your turn: reserve, then settle
+
+      Write the limiter for one user. Times are seconds, and they never go back.
+
+      1. The bucket starts full with `capacity` tokens and gains `refill` tokens per second, never above `capacity`.
+      2. `reserve(answer_id, estimate, now)`: if the balance covers the estimate, take it, remember it and return `True`. Otherwise
+         return `False` and take nothing.
+      3. `settle(answer_id, actual, now)`: give back the unused part, or charge the extra. The balance may go **below zero**: the GPU work
+         is already done. It may not go above `capacity`.
+      4. A second `settle` for the same answer, or one for an unknown answer, changes nothing.
+
+      ```python-run
+      class TokenLimiter:
+          def __init__(self, capacity, refill):
+              self.capacity = capacity
+              self.refill = refill
+              self.balance = capacity
+              self.updated = 0
+              self.reserved = {}                              # answer_id -> estimate
+
+          def reserve(self, answer_id, estimate, now):
+              return True                                     # your code
+
+          def settle(self, answer_id, actual, now):
+              pass                                            # your code
+
+
+      lim = TokenLimiter(capacity=1000, refill=10)
+      def after(result):                                      # (what the call returned, the balance now)
+          return result, lim.balance
+      checks = [
+          ("reserve takes the estimate", after(lim.reserve("a", 600, now=0)), (True, 400)),
+          ("refusal takes nothing", after(lim.reserve("b", 500, now=0)), (False, 400)),
+          ("refund: 250 used of 600", after(lim.settle("a", 250, now=0)), (None, 750)),
+          ("second settle changes nothing", after(lim.settle("a", 250, now=0)), (None, 750)),
+          ("a refused answer has nothing to settle", after(lim.settle("b", 500, now=0)), (None, 750)),
+          ("reserve again", after(lim.reserve("c", 700, now=0)), (True, 50)),
+          ("extra charge: 900 used of 700", after(lim.settle("c", 900, now=0)), (None, -150)),
+          ("still in debt after 10 s", after(lim.reserve("d", 100, now=10)), (False, -50)),
+          ("refill pays the debt after 25 s", after(lim.reserve("d", 100, now=25)), (True, 0)),
+          ("refill stops at capacity", after(lim.reserve("e", 300, now=500)), (True, 700)),
+          ("a refund stops at capacity too", after(lim.settle("e", 0, now=520)), (None, 1000)),
+      ]
+      for name, got, want in checks:
+          print("PASS" if got == want else "FAIL", "-", name, "" if got == want else f"(got {got}, want {want})")
+      ```
+
+      You're done when all eleven lines say PASS. Try it before you read on.
+
+      **One solution:** replace the two methods, and add the small helper.
+
+      ```python
+          def _refill(self, now):
+              gained = (now - self.updated) * self.refill
+              self.balance = min(self.capacity, self.balance + gained)
+              self.updated = now
+
+          def reserve(self, answer_id, estimate, now):
+              self._refill(now)
+              if estimate > self.balance:
+                  return False
+              self.balance -= estimate
+              self.reserved[answer_id] = estimate
+              return True
+
+          def settle(self, answer_id, actual, now):
+              self._refill(now)
+              if answer_id not in self.reserved:
+                  return
+              unused = self.reserved.pop(answer_id) - actual  # negative: more was used than reserved
+              self.balance = min(self.capacity, self.balance + unused)
+      ```
+
+      `pop` both reads the estimate and removes it, so a repeated `settle` finds nothing. With many API servers, keep the balance in
+      Redis and do each method in one Lua script, so that two requests can't spend the same tokens. And call `settle` on **every**
+      ending: finished, stopped and failed. A forgotten one keeps the user's tokens forever, so also settle reservations that are very old.
+
+      ```interview
+      Start with: "I'll count tokens, not requests." Then give the chain in one breath: messages per second × seconds per answer =
+      answers at once; answers at once ÷ answers per GPU = GPUs. Name the two limits of a GPU (KV cache memory and speed), and say which
+      numbers you would take from a load test. Then offer a deep dive: batching, resuming a stream, or token limits.
+      ```
+
+      ```check
+      Q: A GPU worker crashes halfway through an answer. How can the user still get the complete answer without starting from zero?
+      - Load the worker's KV cache from the conversation database
+      - Ask the browser to send the keys and values it has
+      * Give another worker the prompt plus the text so far from the answer log
+      - Wait until the crashed worker is repaired
+      > The cache can be computed again from the text, and the text was saved outside the worker.
+      ```
+
+      ```flashcards
+      Prefill :: The model reads the whole prompt at once and produces the first token
+      Decode :: The model writes the rest, one token per step
+      Time to first token (TTFT) :: From pressing Send to seeing the first token: network, checks, queue and prefill
+      Answers at once (Little's law) :: Arrivals per second × seconds per answer: 3,000 × 10 = 30,000
+      KV cache :: Keys and values of all earlier tokens, kept in GPU memory; grows with every token
+      KV bytes per token :: 2 × layers × KV heads × numbers per head × bytes per number
+      Continuous batching :: After every step, finished answers leave the batch and waiting ones join
+      Chunked prefill :: A long prompt is read in pieces, so the other answers don't freeze
+      Prompt (prefix) caching :: Reuse the KV cache of an identical start; fixed text first, changing text last
+      Worker dies mid-answer :: Another worker gets the prompt plus the text so far
+      Reserve, then settle :: Charge an estimate first; refund or charge the difference at the end
+      ```
+
+    quiz:
+      - q: "A user sees the first word quickly, but then the text comes very slowly. Which phase is slow?"
+        options: ["Prefill, because the prompt is long", "The queue in front of the GPU, because it is full", "Decode, which writes token by token", "Loading the history"]
+        answer: 2
+        explain: "Decode writes every token after the first, so it sets the speed of the text."
+      - q: "At peak, 2,000 messages arrive per second and each answer takes 15 seconds to write. How many answers are being written at once?"
+        options: ["30,000", "2,000", "About 133", "300,000"]
+        answer: 0
+        explain: "Little's law: 2,000 per second × 15 seconds = 30,000 in progress."
+      - q: "A model has 40 layers, 8 KV heads, 128 numbers per head and 2 bytes per number. How much KV cache does one token need?"
+        options: ["40,960 bytes", "81,920 bytes", "327,680 bytes", "163,840 bytes"]
+        answer: 3
+        explain: "2 × 40 × 8 × 128 × 2 = 163,840 bytes; the first 2 is for one key and one value."
+      - q: "What does continuous batching do that static batching does not?"
+        options: ["It gives each answer its own GPU", "It fills a free seat after any step", "It writes several tokens of one answer in each step", "It sorts the answers by length before it starts"]
+        answer: 1
+        explain: "Finished answers leave after any step, and waiting ones take their place at once."
+      - q: "Someone sends a 30,000-token document, and all other answers on that GPU freeze for a moment. What helps?"
+        options: ["Chunked prefill", "A longer queue", "Saving messages by user", "Settling tokens earlier"]
+        answer: 0
+        explain: "The long prompt is read in pieces that are mixed in with the decode steps of the others."
+      - q: "Every prompt starts with the current time, then 1,000 tokens of fixed instructions. Why does prompt caching hardly help?"
+        options: ["Only answers can be cached, not prompts", "The instructions are too long to keep in the memory of a GPU", "The cache is stored in the browser", "The start is different each time, so the rest counts as new"]
+        answer: 3
+        explain: "A cached prefix must be equal from the very first token, so changing text belongs at the end."
+      - q: "Why do GPU workers write to an answer log instead of sending text directly to the browser?"
+        options: ["The log makes each token cheaper to compute", "Browsers can't receive text from a server piece by piece", "The stream can resume, and a slow phone can't hold up a GPU", "It removes the need for a conversation store"]
+        answer: 2
+        explain: "The log separates the two sides, so either can break or be slow without hurting the other."
+      - q: "The browser loses its connection while an answer is being written. What does this lesson's design do?"
+        options: ["It deletes the partial answer and refunds all the tokens", "It finishes the answer and saves it", "It treats it exactly like the Stop button", "It starts the answer again on another worker"]
+        answer: 1
+        explain: "A lost connection is often an accident, and the user will look for the answer when they return."
+      - q: "A limiter reserved 800 tokens for an answer, but it used 1,000. What should happen at the end?"
+        options: ["Refund 200 tokens", "Nothing, because the estimate is final", "Delete the last 200 tokens of the answer", "Charge 200 more, even if the balance goes below zero"]
+        answer: 3
+        explain: "The work is already done, so the difference is charged and the refill pays the debt back."
+      - q: "Why is 'requests per minute' a poor limit for this service?"
+        options: ["One request can cost hundreds of times more than another", "Requests can't be counted with several API servers", "GPUs can only handle one request per minute, short or long", "Users never send more than one request per minute"]
+        answer: 0
+        explain: "GPU time and memory depend on the tokens, and those differ hugely between requests."
 
 project:
   title: Case Study Cores

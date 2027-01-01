@@ -8,6 +8,17 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.195 — 1 Jan 2027
+
+- **8 new lessons in six courses**, each with worked examples, exercises and a 10-question quiz:
+  - **Git & CI/CD:** passing data, conditions and debugging workflows; composite actions and reusable workflows; issues, Projects and the `gh` command.
+  - **Data Structures & Algorithms:** Euler paths, A* and network flow.
+  - **System Design:** designing a ChatGPT-style service.
+  - **AI & LLM Engineering:** hosted tools, tool search and Skills.
+  - **Linux & Shell Scripting:** configuring the network with Netplan, NetworkManager and `resolvectl`.
+  - **Interview Prep:** the machine coding round.
+- **Fix: HTML and React tags in code examples** no longer appear in small boxes.
+
 ## 1.0.194 — 31 Dec 2026
 
 - **14 new lessons in the seven data and maths courses**, each with worked examples, an exercise and a 10-question quiz:
