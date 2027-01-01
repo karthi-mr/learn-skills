@@ -8,6 +8,10 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.196 — 1 Jan 2027
+
+- **Fix: speed checks are fair on a busy computer.** Projects in Data Structures & Algorithms and Interview Prep now measure only the time your code is working, so a correct solution no longer loses points because the computer paused.
+
 ## 1.0.195 — 1 Jan 2027
 
 - **8 new lessons in six courses**, each with worked examples, exercises and a 10-question quiz:

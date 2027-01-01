@@ -49,3 +49,10 @@ def test_ready_made_javascript_entry_files_match_the_solution():
         if exports(project.starter) != exports((folder / project.entrypoint).read_text(encoding="utf-8")):
             bad.append(f"{topic.slug}/{module.slug}")
     assert not bad, f"starter and solution export different names: {bad}"
+
+
+def test_algorithm_speed_checks_measure_the_code_not_the_computer():
+    """Clock time includes pauses of a busy computer, so a correct solution could lose points. Use time.process_time()."""
+    bad = [f"{t.slug}/{m.slug} {c['id']}" for t, m in PROJECTS if t.slug in ("dsa", "interview-prep")
+           for c in m.project.criteria if re.search(r"perf_counter|monotonic|time\.time\(", c.get("tests") or "")]
+    assert not bad, f"these measure clock time: {bad}"
