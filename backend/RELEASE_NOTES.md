@@ -8,6 +8,10 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.197 — 1 Jan 2027
+
+- **Fix: the "time your code" tip** is back in the guides of projects with speed checks. Version 1.0.196 had removed it by mistake.
+
 ## 1.0.196 — 1 Jan 2027
 
 - **Fix: speed checks are fair on a busy computer.** Projects in Data Structures & Algorithms and Interview Prep now measure only the time your code is working, so a correct solution no longer loses points because the computer paused.

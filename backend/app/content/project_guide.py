@@ -36,7 +36,7 @@ FLASK_LOCAL = ("Run `flask --app {app} run --debug` and open http://127.0.0.1:50
 DJANGO_LOCAL = ("In the project folder, run `python manage.py migrate --run-syncdb` once, then `python manage.py runserver`, and "
                 "open http://127.0.0.1:8000/; the HTTP checks send the same requests a browser would.")
 
-_TIMED = re.compile(r"perf_counter|time\.time\(|Date\.now\(\)|performance\.now\(\)")
+_TIMED = re.compile(r"perf_counter|process_time|time\.time\(|Date\.now\(\)|performance\.now\(\)")
 
 
 def _is_flask(project: Project) -> bool:
