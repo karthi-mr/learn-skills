@@ -8,6 +8,18 @@ To update a copy to the newest version: `docker compose pull`, then `docker comp
 
 ---
 
+## 1.0.199 — 1 Jan 2027
+
+- **Clearer projects in the other Python courses.** All 85 projects in DSA, FastAPI, Flask, Django, Celery, Redis, MongoDB,
+  System Design, Git & CI/CD, Interview Prep, Machine Learning and Statistics were read against their hidden checks.
+- **More examples to follow:** six FastAPI and System Design projects now show real requests with their answers, and a few
+  briefs spell out rules that only the checks knew, such as what an empty list or an invalid day gives.
+- **Fairer code checks:** they accept more correct ways of writing the same thing, such as a `Dockerfile` with long lines
+  split by `\`, `@fixture` instead of `@pytest.fixture`, or `setex` in Redis.
+- **Untouched starters no longer pass a code check:** five projects gave 5 to 15 points for names that were already in the given
+  files. Saved scores stay as they are.
+- The starter of FastAPI's **Book Catalog API** now works from the first line you write.
+
 ## 1.0.198 — 1 Jan 2027
 
 - **Clearer projects in the Python course.** Eight of the 11 projects were improved, as listed below.
